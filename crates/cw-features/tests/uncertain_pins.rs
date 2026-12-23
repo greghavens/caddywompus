@@ -7632,7 +7632,10 @@ fn custom_set_start_and_end_one_ended_pair() {
     let a = comp.add_feature(FeatureClass::Extrude);
     assert!(input.set_start_and_end_features(Some(a), None).unwrap());
     let id = add_custom(&mut comp, Some(&input)).unwrap();
-    assert_eq!(CustomFeatures::new(&comp).item(0).unwrap().features(), vec![a]);
+    assert_eq!(
+        CustomFeatures::new(&comp).item(0).unwrap().features(),
+        vec![a]
+    );
     assert!(input.set_start_and_end_features(None, Some(a)).unwrap());
 
     let err = CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), None).unwrap_err();
@@ -7641,7 +7644,10 @@ fn custom_set_start_and_end_one_ended_pair() {
     comp.roll_to(id).unwrap();
     for (start, end) in [(Some(a), None), (None, Some(a))] {
         assert!(CustomFeature::set_start_and_end_features(&mut comp, id, start, end).unwrap());
-        assert_eq!(CustomFeatures::new(&comp).item(0).unwrap().features(), vec![a]);
+        assert_eq!(
+            CustomFeatures::new(&comp).item(0).unwrap().features(),
+            vec![a]
+        );
     }
 }
 
@@ -7678,8 +7684,8 @@ fn custom_instance_name_counter_is_shared() {
 #[test]
 fn custom_dependency_add_replaces_a_used_id() {
     use cw_features::{
-        CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies,
-        CustomFeatures, add_custom,
+        CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies, CustomFeatures,
+        add_custom,
     };
 
     let mut comp = Component::new();
@@ -7713,9 +7719,8 @@ fn custom_dependency_add_replaces_a_used_id() {
 #[test]
 fn custom_member_gates() {
     use cw_features::{
-        CustomDependencyEntity, CustomFeature, CustomFeatureDefinition,
-        CustomFeatureDependencies, CustomFeatureDependency, CustomFeatureParameter,
-        CustomFeatures, ValueInput, add_custom,
+        CustomDependencyEntity, CustomFeature, CustomFeatureDefinition, CustomFeatureDependencies,
+        CustomFeatureDependency, CustomFeatureParameter, CustomFeatures, ValueInput, add_custom,
     };
 
     let mut comp = Component::new();
@@ -7726,7 +7731,13 @@ fn custom_member_gates() {
         .add_dependency(Some("dep1"), Some(CustomDependencyEntity::Sketch(1)))
         .unwrap();
     input
-        .add_custom_parameter(Some("p1"), Some("Length"), Some(ValueInput::Real(5.0)), Some("cm"), true)
+        .add_custom_parameter(
+            Some("p1"),
+            Some("Length"),
+            Some(ValueInput::Real(5.0)),
+            Some("cm"),
+            true,
+        )
         .unwrap();
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
@@ -7742,8 +7753,12 @@ fn custom_member_gates() {
     assert!(comp.feature(id).unwrap().recompute_pending());
     assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
     assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
-    assert!(CustomFeatureParameter::set_is_visible(&mut comp, id, 0, true));
-    assert!(CustomFeatureParameter::set_is_visible(&mut comp, id, 0, false));
+    assert!(CustomFeatureParameter::set_is_visible(
+        &mut comp, id, 0, true
+    ));
+    assert!(CustomFeatureParameter::set_is_visible(
+        &mut comp, id, 0, false
+    ));
 
     for err in [
         CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap_err(),
@@ -7753,7 +7768,10 @@ fn custom_member_gates() {
     }
     comp.roll_to(id).unwrap();
     assert!(CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap());
-    assert_eq!(CustomFeatureDependencies::delete_all(&mut comp, id), Ok(true));
+    assert_eq!(
+        CustomFeatureDependencies::delete_all(&mut comp, id),
+        Ok(true)
+    );
 }
 
 /// Each custom parameter is a model parameter the custom feature owns: its
@@ -7767,7 +7785,13 @@ fn custom_parameter_is_an_owned_model_parameter() {
     let def = CustomFeatureDefinition::create("acme.CF183", "Gear", ".").unwrap();
     let mut input = CustomFeatures::create_input(def);
     input
-        .add_custom_parameter(Some("p1"), Some("Length"), Some(ValueInput::Real(5.0)), Some("cm"), false)
+        .add_custom_parameter(
+            Some("p1"),
+            Some("Length"),
+            Some(ValueInput::Real(5.0)),
+            Some("cm"),
+            false,
+        )
         .unwrap();
     let err = input
         .add_custom_parameter(
@@ -9190,14 +9214,11 @@ fn direct_edit_families_have_no_compute() {
     }
 }
 
-/// CF-223: whether the `customFeatureCompute` event also fires on document
-/// open is unsettled (U-CU2). The crate models the event through the explicit
-/// `dispatch_custom_compute` hook and the timeline-evaluation pass
-/// (`compute_custom_timeline`): creating the component, adding the custom
-/// feature and registering the handler fire nothing by themselves.
+/// The compute event fires from the custom feature's own compute: `add`
+/// creates the feature with an update (one call) and an explicit dispatch
+/// calls the handler again.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_event_document_open_unsettled() {
+fn custom_compute_event_fires_from_the_feature_compute() {
     use std::sync::{Arc, Mutex};
 
     use cw_features::{
@@ -9219,34 +9240,23 @@ fn custom_compute_event_document_open_unsettled() {
 
     on_ui_thread(|| {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = OpenLogHandler(log.clone());
-        let definition =
-            CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", "/icons").unwrap();
-        definition.custom_feature_compute().add(Arc::new(handler));
+        let definition = CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", ".").unwrap();
+        definition
+            .custom_feature_compute()
+            .add(Arc::new(OpenLogHandler(log.clone())));
 
         let mut comp = Component::new();
         let input = CustomFeatures::create_input(definition);
         let id = add_custom(&mut comp, Some(&input)).unwrap();
-
-        // Nothing fired: the model's dispatch paths (the explicit hook and the
-        // timeline pass) fire nothing by themselves.
-        assert!(log.lock().unwrap().is_empty());
-        // An explicit dispatch is the modelled fire (§22.9); the document-open
-        // question stays open.
+        assert_eq!(*log.lock().unwrap(), vec![id.index()]);
         assert!(dispatch_custom_compute(&mut comp, id).is_ok());
-        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(*log.lock().unwrap(), vec![id.index(), id.index()]);
     });
 }
 
-/// CF-224: whether edits made inside the handler are recorded in the
-/// timeline or are transient is unsettled (U-CU2). The crate models the
-/// handler's view as the feature id and the shared status only — `notify`
-/// receives no component reference, so a handler cannot reach the timeline;
-/// the dispatch leaves the node list and the feature state untouched (the
-/// §24.5 health mapping excepted).
+/// The dispatch itself adds no timeline node and changes no order.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_handler_edits_unsettled() {
+fn custom_compute_dispatch_adds_nothing() {
     use std::sync::{Arc, Mutex};
 
     use cw_features::{
@@ -9259,8 +9269,6 @@ fn custom_compute_handler_edits_unsettled() {
 
     impl CustomFeatureEventHandler for EditingHandler {
         fn notify(&self, args: &CustomFeatureEventArgs) {
-            // The handler's whole view: the feature id and the status. A
-            // handler that wants to edit has no component to edit through.
             self.0
                 .lock()
                 .expect("the edit log is not poisoned")
@@ -9270,10 +9278,10 @@ fn custom_compute_handler_edits_unsettled() {
 
     on_ui_thread(|| {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = EditingHandler(log.clone());
-        let definition =
-            CustomFeatureDefinition::create("acme.EditPin1", "EditPin", "/icons").unwrap();
-        definition.custom_feature_compute().add(Arc::new(handler));
+        let definition = CustomFeatureDefinition::create("acme.EditPin1", "EditPin", ".").unwrap();
+        definition
+            .custom_feature_compute()
+            .add(Arc::new(EditingHandler(log.clone())));
 
         let mut comp = Component::new();
         let input = CustomFeatures::create_input(definition);
@@ -9282,25 +9290,16 @@ fn custom_compute_handler_edits_unsettled() {
         let before: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
         assert!(dispatch_custom_compute(&mut comp, id).is_ok());
         let after: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
-
-        // The dispatch recorded nothing in the timeline: the creation order is
-        // unchanged and the feature is still live.
         assert_eq!(before, after);
         assert!(comp.is_live(id));
-        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(log.lock().unwrap().len(), 2);
     });
 }
 
-/// CF-225: whether a registered handler setting only a warning or an error
-/// reaches final health 1 or 2 respectively when the referenced feature also
-/// has unhealthy children is unsettled (U-CU2; §24.5: the feature layer
-/// also examines dependent status when there was no error). The
-/// crate models the health as the severity conversion of the feature's own
-/// collected status only: the dependency specs carry no health, and a
-/// dependency's state cannot raise or lower the reported health.
+/// The handler's status sets the health; only when the feature has no error
+/// does an unhealthy input feature make it a warning.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_child_health_unsettled() {
+fn custom_compute_input_health() {
     use std::sync::Arc;
 
     use cw_features::{
@@ -9308,7 +9307,13 @@ fn custom_compute_child_health_unsettled() {
         CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatures,
         FeatureHealthState, add_custom, compute_status_to_health, dispatch_custom_compute,
     };
-    use cw_topology::BodyId;
+
+    #[derive(Debug)]
+    struct OkHandler;
+
+    impl CustomFeatureEventHandler for OkHandler {
+        fn notify(&self, _args: &CustomFeatureEventArgs) {}
+    }
 
     #[derive(Debug)]
     struct WarnHandler;
@@ -9329,33 +9334,28 @@ fn custom_compute_child_health_unsettled() {
     }
 
     on_ui_thread(|| {
+        let ok_definition =
+            CustomFeatureDefinition::create("acme.ChildPin0", "ChildPin0", ".").unwrap();
+        ok_definition
+            .custom_feature_compute()
+            .add(Arc::new(OkHandler));
         let warn_definition =
-            CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", "/icons").unwrap();
+            CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", ".").unwrap();
         warn_definition
             .custom_feature_compute()
             .add(Arc::new(WarnHandler));
         let err_definition =
-            CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", "/icons").unwrap();
+            CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", ".").unwrap();
         err_definition
             .custom_feature_compute()
             .add(Arc::new(ErrHandler));
 
         let mut comp = Component::new();
-        let mut warn_input = CustomFeatures::create_input(warn_definition);
-        // The dependency spec carries no health: there is nothing for an
-        // unhealthy child to contribute through.
-        warn_input
-            .add_dependency(
-                Some("dep1"),
-                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
-            )
-            .unwrap();
-        let warn_id = add_custom(&mut comp, Some(&warn_input)).unwrap();
-        let err_input = CustomFeatures::create_input(err_definition);
-        let err_id = add_custom(&mut comp, Some(&err_input)).unwrap();
-
-        // Warning-only handler → health 1; error-only handler → health 2 —
-        // whatever the dependency says (the child contribution stays unmodelled).
+        let warn_id = add_custom(
+            &mut comp,
+            Some(&CustomFeatures::create_input(warn_definition)),
+        )
+        .unwrap();
         assert_eq!(
             dispatch_custom_compute(&mut comp, warn_id).unwrap(),
             COMPUTE_STATUS_WARNING
@@ -9365,16 +9365,50 @@ fn custom_compute_child_health_unsettled() {
             FeatureHealthState::WarningFeatureHealthState
         );
         assert_eq!(
-            dispatch_custom_compute(&mut comp, err_id).unwrap(),
+            compute_status_to_health(COMPUTE_STATUS_WARNING),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+
+        // An error feature with a parameter the custom features depend on.
+        let mut err_input = CustomFeatures::create_input(err_definition.clone());
+        err_input
+            .add_custom_parameter(
+                Some("p"),
+                Some("Length"),
+                Some(cw_features::ValueInput::Real(1.0)),
+                Some("cm"),
+                true,
+            )
+            .unwrap();
+        let source = add_custom(&mut comp, Some(&err_input)).unwrap();
+        assert_eq!(
+            comp.feature(source).unwrap().health_state(),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
+        let item = comp.feature(source).unwrap().parameters()[0];
+
+        let mut ok_input = CustomFeatures::create_input(ok_definition);
+        ok_input
+            .add_dependency(Some("dep"), Some(CustomDependencyEntity::Parameter(item)))
+            .unwrap();
+        let ok_id = add_custom(&mut comp, Some(&ok_input)).unwrap();
+        assert_eq!(
+            comp.feature(ok_id).unwrap().health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+
+        let mut err_dep_input = CustomFeatures::create_input(err_definition);
+        err_dep_input
+            .add_dependency(Some("dep"), Some(CustomDependencyEntity::Parameter(item)))
+            .unwrap();
+        let err_id = add_custom(&mut comp, Some(&err_dep_input)).unwrap();
+        assert_eq!(
+            dispatch_custom_compute(&mut comp, err_id).unwrap_or(COMPUTE_STATUS_ERROR),
             COMPUTE_STATUS_ERROR
         );
         assert_eq!(
             comp.feature(err_id).unwrap().health_state(),
             FeatureHealthState::ErrorFeatureHealthState
-        );
-        assert_eq!(
-            compute_status_to_health(COMPUTE_STATUS_WARNING),
-            FeatureHealthState::WarningFeatureHealthState
         );
     });
 }

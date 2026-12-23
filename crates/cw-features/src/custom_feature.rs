@@ -1191,7 +1191,8 @@ fn allocate_custom_parameters(
 ) -> Vec<ParamId> {
     let mut ids = Vec::with_capacity(specs.len());
     for spec in specs {
-        let pid = comp.allocate_param_with_units(custom_role(&spec.label), custom_units(&spec.units));
+        let pid =
+            comp.allocate_param_with_units(custom_role(&spec.label), custom_units(&spec.units));
         comp.write_value(pid, &spec.value);
         ids.push(pid);
     }
@@ -1950,12 +1951,9 @@ mod tests {
     fn create_registers_new_definition() {
         // §22.2: a new id constructs the record and stores both values.
         let folder = std::env::temp_dir();
-        let def = CustomFeatureDefinition::create(
-            "acme.GearTest1",
-            "Gear",
-            folder.to_str().unwrap(),
-        )
-        .unwrap();
+        let def =
+            CustomFeatureDefinition::create("acme.GearTest1", "Gear", folder.to_str().unwrap())
+                .unwrap();
         assert_eq!(def.id(), "acme.GearTest1");
         assert_eq!(def.default_name(), "Gear");
         assert_eq!(def.icon_folder(), folder.to_string_lossy());
@@ -1966,8 +1964,7 @@ mod tests {
     #[test]
     fn create_null_id_fails_code_3() {
         // §24.7: a null id fails with code 3 (§22.2, U-CU3).
-        let err =
-            CustomFeatureDefinition::create_raw(None, Some("Gear"), Some(".")).unwrap_err();
+        let err = CustomFeatureDefinition::create_raw(None, Some("Gear"), Some(".")).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(matches!(err, FeatureError::NullArgument("id")));
     }
@@ -1998,9 +1995,8 @@ mod tests {
     fn failed_create_leaves_no_reservation() {
         // Finding D: after an invalid empty-name creation, retrying the same
         // id with a valid name and directory succeeded with that new name.
-        let err =
-            CustomFeatureDefinition::create_raw(Some("acme.GearTest3"), Some(""), Some("."))
-                .unwrap_err();
+        let err = CustomFeatureDefinition::create_raw(Some("acme.GearTest3"), Some(""), Some("."))
+            .unwrap_err();
         assert!(matches!(err, FeatureError::InvalidArgument("defaultName")));
 
         let def = CustomFeatureDefinition::create("acme.GearTest3", "Retry", ".").unwrap();
@@ -2541,7 +2537,10 @@ mod tests {
         );
         assert!(CustomFeatureDependencies::delete_all(&mut comp, id).is_err());
         comp.roll_to(id).unwrap();
-        assert_eq!(CustomFeatureDependencies::delete_all(&mut comp, id), Ok(true));
+        assert_eq!(
+            CustomFeatureDependencies::delete_all(&mut comp, id),
+            Ok(true)
+        );
         assert_eq!(
             CustomFeatures::new(&comp)
                 .item(0)
@@ -3065,7 +3064,10 @@ mod tests {
             );
             assert_eq!(
                 *log.lock().unwrap(),
-                vec![(id.index(), COMPUTE_STATUS_OK), (id.index(), COMPUTE_STATUS_OK)]
+                vec![
+                    (id.index(), COMPUTE_STATUS_OK),
+                    (id.index(), COMPUTE_STATUS_OK)
+                ]
             );
         });
     }
