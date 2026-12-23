@@ -1073,9 +1073,9 @@ impl Cage {
     /// existing grip keeps its cell. The new cells are filled sector by
     /// sector, row by row and then across, each with a new extra grip
     /// standing on the nearest existing grip of its sector. A new cell of a
-    /// sector marked in `empty` would stay without a grip, which a cage
-    /// cannot hold, so that is refused. Returns the new grips in creation
-    /// order.
+    /// sector marked in `empty`, past its first column, would stay without a
+    /// grip, which a cage cannot hold, so that is refused. Returns the new
+    /// grips in creation order.
     pub(crate) fn grow_grip_row(
         &mut self,
         vertex: u32,
@@ -1119,7 +1119,7 @@ impl Cage {
                         block[at] = old(s, a, b);
                         continue;
                     }
-                    if empty[s] {
+                    if empty[s] && b > 0 {
                         return Err(invalid("a grip row would leave a cell without a grip"));
                     }
                     let source = old(s, a.min(old_rows[s]), b.min(old_rows[next]));
