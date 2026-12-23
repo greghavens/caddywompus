@@ -105,6 +105,13 @@ pub fn turning_angle(curve: &super::curve::KernelCurve, range: &super::interval:
         .iter()
         .map(|p| [p.x, p.y, p.z])
         .collect();
+    polygon_angle(&pts)
+}
+
+/// The kernel's `bs3_curve_angle` over a control polygon: the angles between successive
+/// legs, summed, the first leg from the first point to the second and each later leg from
+/// the point the previous leg started after to the next point.
+fn polygon_angle(pts: &[[f64; 3]]) -> f64 {
     if pts.len() < 2 {
         return 0.0;
     }
@@ -236,6 +243,12 @@ pub struct Bs3 {
 }
 
 impl Bs3 {
+    /// The kernel's turning angle of the spline (`bs3_curve_angle`), from its control
+    /// polygon as stored (unweighted).
+    pub fn angle(&self) -> f64 {
+        polygon_angle(&self.points)
+    }
+
     /// The kernel's copy of a curve: each control point taken back from its weighted form as
     /// `Pw·(1/w)`.
     pub fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
@@ -873,6 +886,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The turning angle of a stored polygon: legs P1−P0, P2−P0, P3−P2, … with the angles
+    /// between successive legs summed.
+    #[test]
+    fn turning_angle_of_the_stored_polygon() {
+        let square = Bs3 {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 0.0]],
+            weights: None,
+            periodic: false,
+        };
+        let quarter = std::f64::consts::FRAC_PI_4;
+        assert!((square.angle() - 2.0 * quarter).abs() < 1e-15);
+        let line = Bs3 {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            degree: 1,
+            ..square
+        };
+        assert_eq!(line.angle(), 0.0);
     }
 
     /// The kernel builds a curve's knot records from its knot array sharing a record only
