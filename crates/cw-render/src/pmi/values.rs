@@ -662,7 +662,9 @@ impl PmiSettings {
     /// Code 3 for a size that is not essentially greater than zero.
     pub fn set_annotation_size(&mut self, v: f64) -> ApiResult<bool> {
         if v <= 0.0 || !essentially_greater(v, 0.0) {
-            return Err(ApiError::bad_call("the annotation size must be greater than zero"));
+            return Err(ApiError::bad_call(
+                "the annotation size must be greater than zero",
+            ));
         }
         self.use_automatic_annotation_size = false;
         if !essentially_equal(v, self.annotation_size) {
@@ -737,7 +739,9 @@ impl PmiSettings {
     /// Code 3 for a tolerance that is not essentially greater than zero.
     pub fn set_default_tolerance(&mut self, v: f64) -> ApiResult<bool> {
         if v <= 0.0 || !essentially_greater(v, 0.0) {
-            return Err(ApiError::bad_call("the default tolerance must be greater than zero"));
+            return Err(ApiError::bad_call(
+                "the default tolerance must be greater than zero",
+            ));
         }
         if !essentially_equal(v, self.default_tolerance) {
             self.default_tolerance = v;
@@ -803,7 +807,8 @@ mod tests {
     #[test]
     fn symmetric_and_deviation_keep_fit_classes() {
         let mut t = GeometricValueTolerance::create();
-        t.set_limits_fits_stacked(1.0, Some("H7"), Some("g6")).unwrap();
+        t.set_limits_fits_stacked(1.0, Some("H7"), Some("g6"))
+            .unwrap();
         t.set_symmetric(0.1);
         assert!(t.has_tolerance_class() && t.has_shaft_tolerance_class());
         assert_eq!(t.tolerance_class_grade(), "7");
@@ -840,10 +845,7 @@ mod tests {
             ("g", "6")
         );
         assert!(t.has_tolerance_class() && t.has_shaft_tolerance_class());
-        assert_eq!(
-            t.tolerance_type(),
-            PmiToleranceType::LimitsFitsStacked
-        );
+        assert_eq!(t.tolerance_type(), PmiToleranceType::LimitsFitsStacked);
         // Shaft only.
         t.set_limits_fits_linear(1.0, Some(""), Some("h6")).unwrap();
         assert!((t.lower_tolerance() + 0.0009).abs() < 1e-12);
