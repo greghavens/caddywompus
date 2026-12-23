@@ -68,7 +68,12 @@ impl Shell {
             .app
             .documents
             .active()
-            .map(|d| d.selection.iter().map(|s| s.entity.id().to_owned()).collect())
+            .map(|d| {
+                d.selection
+                    .iter()
+                    .map(|s| s.entity.id().to_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         let bodies = self.selected_bodies();
         let title = crate::labels::label(match dialog {
@@ -91,7 +96,9 @@ impl Shell {
                         String::new()
                     };
                     match it {
-                        Item::Edge(points) => rows.push((format!("Length{n}"), len(length(points)))),
+                        Item::Edge(points) => {
+                            rows.push((format!("Length{n}"), len(length(points))))
+                        }
                         Item::Face(tris) => rows.push((format!("Area{n}"), area(tri_area(tris)))),
                         Item::Vertex(p) => rows.push((format!("Position{n}"), point(xyz(*p)))),
                     }
@@ -330,5 +337,9 @@ fn mass_properties(meshes: &BodyMeshes, bodies: &[usize]) -> (f64, [f64; 3]) {
 fn short(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".to_owned() } else { s.to_owned() }
+    if s == "-0" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
 }
