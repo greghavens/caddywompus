@@ -283,9 +283,10 @@ fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
             GenerationError::InvalidParameter("face")
         }
     })?;
-    let first = passes.passes.first().map_or([s.min.x, s.min.y], |q| {
-        [q.start[0] / mm, q.start[1] / mm]
-    });
+    let first = passes
+        .passes
+        .first()
+        .map_or([s.min.x, s.min.y], |q| [q.start[0] / mm, q.start[1] / mm]);
     let mut b = Builder::new(
         [first[0], first[1], i.clearance_height],
         i.tool_axis,
