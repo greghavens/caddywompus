@@ -1111,6 +1111,7 @@ impl ConstraintSystem {
         if let Constraint2D::OffsetCircles { value, .. } = &c {
             self.attach_offset_variable(id, *value, partner)?;
         }
+        self.build_at_creation(id, &c);
         self.constraints.push((h.clone(), c));
         Ok(h)
     }
