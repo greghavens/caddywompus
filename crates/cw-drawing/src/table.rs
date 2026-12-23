@@ -114,6 +114,13 @@ impl RevisionTableRow {
     }
 }
 
+/// Gives each revision row its position as its index.
+fn renumber(rows: &mut [RevisionTableRow]) {
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.index = i32::try_from(i).unwrap_or(i32::MAX);
+    }
+}
+
 /// What a table shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum TableKind {
@@ -136,7 +143,6 @@ pub(crate) enum TableKind {
     },
     Revision {
         rows: Vec<RevisionTableRow>,
-        next_index: i32,
         auto_populate_sheet: bool,
         auto_update_zone: bool,
     },
@@ -1054,10 +1060,7 @@ impl Drawing {
             ));
         }
         let mut rows = input.rows.clone();
-        for (i, r) in rows.iter_mut().enumerate() {
-            r.index = i32::try_from(i).unwrap_or(i32::MAX);
-        }
-        let next_index = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+        renumber(&mut rows);
         let anchor = match input.placement_point {
             Some(p) => self.to_paper(p.coordinate()),
             None => self.default_table_anchor(sheet)?,
@@ -1066,7 +1069,6 @@ impl Drawing {
             sheet,
             TableKind::Revision {
                 rows,
-                next_index,
                 auto_populate_sheet: input.do_auto_populate_sheet,
                 auto_update_zone: input.do_auto_update_zone,
             },
@@ -1083,19 +1085,19 @@ impl Drawing {
     fn revision_parts(
         &mut self,
         table: EntityId,
-    ) -> DrawingResult<(&mut Vec<RevisionTableRow>, &mut i32, &mut bool, &mut bool)> {
+    ) -> DrawingResult<(&mut Vec<RevisionTableRow>, &mut bool, &mut bool)> {
         match &mut self.table_mut(table)?.kind {
             TableKind::Revision {
                 rows,
-                next_index,
                 auto_populate_sheet,
                 auto_update_zone,
-            } => Ok((rows, next_index, auto_populate_sheet, auto_update_zone)),
+            } => Ok((rows, auto_populate_sheet, auto_update_zone)),
             _ => Err(DrawingError::bad_call("the table is not a revision table")),
         }
     }
 
-    /// Copies of the revision table's rows, with their source indices.
+    /// Copies of the revision table's rows. A row's index is its position among the table's
+    /// rows, so deleting a row moves the later ones down by one.
     pub fn revision_table_rows(&self, table: EntityId) -> DrawingResult<Vec<RevisionTableRow>> {
         match &self.table(table)?.kind {
             TableKind::Revision { rows, .. } => Ok(rows.clone()),
@@ -1112,11 +1114,9 @@ impl Drawing {
         row: Option<&RevisionTableRow>,
     ) -> DrawingResult<bool> {
         let row = row.ok_or_else(|| DrawingError::bad_call("the revision row is missing"))?;
-        let (rows, next, _, _) = self.revision_parts(table)?;
-        let mut r = row.clone();
-        r.index = *next;
-        *next += 1;
-        rows.push(r);
+        let (rows, _, _) = self.revision_parts(table)?;
+        rows.push(row.clone());
+        renumber(rows);
         Ok(true)
     }
 
@@ -1124,11 +1124,12 @@ impl Drawing {
     pub fn delete_revision_row(&mut self, table: EntityId, row_index: i32) -> DrawingResult<bool> {
         let i = usize::try_from(row_index)
             .map_err(|_| DrawingError::bad_call("the revision row index is not valid"))?;
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         if i >= rows.len() {
             check_status(EngineStatus::InvalidRowIndex, "deleteRow")?;
         }
         rows.remove(i);
+        renumber(rows);
         Ok(true)
     }
 
@@ -1144,7 +1145,7 @@ impl Drawing {
                 "the revision row index is not valid",
             ));
         }
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         let r = rows
             .iter_mut()
             .find(|r| r.index == revision_index)
@@ -1164,7 +1165,7 @@ impl Drawing {
         let i = usize::try_from(row_index)
             .map_err(|_| DrawingError::bad_call("the revision row index is not valid"))?;
         let row = row.ok_or_else(|| DrawingError::bad_call("the revision row is missing"))?;
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         if row.rev.is_empty() {
             return Err(DrawingError::bad_call(
                 "an updated revision row needs a revision label",
@@ -1192,7 +1193,7 @@ impl Drawing {
 
     /// Whether an empty sheet column shows the sheet number.
     pub fn revision_auto_populate_sheet(&mut self, table: EntityId) -> DrawingResult<bool> {
-        Ok(*self.revision_parts(table)?.2)
+        Ok(*self.revision_parts(table)?.1)
     }
 
     /// Sets the sheet-column option.
@@ -1201,13 +1202,13 @@ impl Drawing {
         table: EntityId,
         value: bool,
     ) -> DrawingResult<()> {
-        *self.revision_parts(table)?.2 = value;
+        *self.revision_parts(table)?.1 = value;
         Ok(())
     }
 
     /// Whether the zone column is kept up to date.
     pub fn revision_auto_update_zone(&mut self, table: EntityId) -> DrawingResult<bool> {
-        Ok(*self.revision_parts(table)?.3)
+        Ok(*self.revision_parts(table)?.2)
     }
 
     /// Sets the zone-column option.
@@ -1216,7 +1217,7 @@ impl Drawing {
         table: EntityId,
         value: bool,
     ) -> DrawingResult<()> {
-        *self.revision_parts(table)?.3 = value;
+        *self.revision_parts(table)?.2 = value;
         Ok(())
     }
 
@@ -1865,6 +1866,28 @@ mod tests {
         let copy = d.copy_sheet(s, "", false).unwrap();
         let t2 = d.revision_table(copy).unwrap().unwrap();
         assert_ne!(t, t2);
+    }
+
+    #[test]
+    fn a_revision_row_index_is_its_position() {
+        let (mut d, s) = plain();
+        let t = d
+            .add_revision_table(s, Some(&d.create_revision_table_input()))
+            .unwrap();
+        for rev in ["A", "B", "C"] {
+            let mut row = RevisionTableRow::create();
+            row.rev = rev.into();
+            d.add_revision(t, Some(&row)).unwrap();
+        }
+        d.delete_revision_row(t, 1).unwrap();
+        let rows = d.revision_table_rows(t).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.rev.as_str(), r.index()))
+                .collect::<Vec<_>>(),
+            [("A", 0), ("C", 1)]
+        );
+        assert!(d.delete_revision_row(t, 2).is_err());
     }
 
     #[test]
