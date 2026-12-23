@@ -8,15 +8,15 @@
 //! of that stretch.
 
 /// The sample is a root of the function.
-pub(crate) const FVAL_ROOT: u32 = 1;
+pub const FVAL_ROOT: u32 = 1;
 /// The function touches zero tangentially at the sample.
-pub(crate) const FVAL_TANGENT: u32 = 2;
+pub const FVAL_TANGENT: u32 = 2;
 /// The sample lies on a bound of the parameter range.
-pub(crate) const FVAL_BOUND: u32 = 4;
+pub const FVAL_BOUND: u32 = 4;
 
 /// One sample of the root finder's function.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Fval {
+pub struct Fval {
     /// The parameter.
     pub t: f64,
     /// The value and its first and second derivatives.
@@ -30,7 +30,7 @@ pub(crate) struct Fval {
 
 impl Fval {
     /// An empty sample: everything zero, no flags.
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             t: 0.0,
             f: [0.0; 3],
@@ -40,7 +40,7 @@ impl Fval {
     }
 
     /// A sample with the given values.
-    pub(crate) fn new(t: f64, f: f64, df: f64, ddf: f64, kind: u32) -> Self {
+    pub fn new(t: f64, f: f64, df: f64, ddf: f64, kind: u32) -> Self {
         Self {
             t,
             f: [f, df, ddf],
@@ -50,14 +50,14 @@ impl Fval {
     }
 
     /// Replaces every field.
-    pub(crate) fn overwrite(&mut self, f: f64, df: f64, ddf: f64, t: f64, kind: u32) {
+    pub fn overwrite(&mut self, f: f64, df: f64, ddf: f64, t: f64, kind: u32) {
         self.t = t;
         self.f = [f, df, ddf];
         self.kind = kind;
     }
 
     /// The value (`order` 0), first derivative (`order` 1) or second derivative (any other).
-    pub(crate) fn deriv(&self, order: i32) -> f64 {
+    pub fn deriv(&self, order: i32) -> f64 {
         match order {
             0 => self.f[0],
             1 => self.f[1],
@@ -66,41 +66,48 @@ impl Fval {
     }
 
     /// The first derivative.
-    pub(crate) fn derivative(&self) -> f64 {
+    pub fn derivative(&self) -> f64 {
         self.f[1]
     }
 
-    pub(crate) fn is_root(&self) -> bool {
+    /// Whether the sample is a root.
+    pub fn is_root(&self) -> bool {
         self.kind & FVAL_ROOT != 0
     }
 
-    pub(crate) fn is_tangent(&self) -> bool {
+    /// Whether the sample is a tangent root.
+    pub fn is_tangent(&self) -> bool {
         self.kind & FVAL_TANGENT != 0
     }
 
-    pub(crate) fn is_bound(&self) -> bool {
+    /// Whether the sample is at a bound of the range.
+    pub fn is_bound(&self) -> bool {
         self.kind & FVAL_BOUND != 0
     }
 
-    pub(crate) fn set_root(&mut self) {
+    /// Marks the sample a root.
+    pub fn set_root(&mut self) {
         self.kind |= FVAL_ROOT;
     }
 
-    pub(crate) fn set_tangent(&mut self) {
+    /// Marks the sample a tangent root.
+    pub fn set_tangent(&mut self) {
         self.kind |= FVAL_TANGENT;
     }
 
-    pub(crate) fn set_bound(&mut self) {
+    /// Marks the sample a bound.
+    pub fn set_bound(&mut self) {
         self.kind |= FVAL_BOUND;
     }
 
-    pub(crate) fn set_type(&mut self, kind: u32) {
+    /// Sets the sample's flags.
+    pub fn set_type(&mut self, kind: u32) {
         self.kind = kind;
     }
 
     /// The same sample one period further on: the parameter plus `period`, everything else
     /// unchanged.
-    pub(crate) fn periodic_copy(&self, period: f64) -> Self {
+    pub fn periodic_copy(&self, period: f64) -> Self {
         Self {
             t: period + self.t,
             ..*self
@@ -110,7 +117,7 @@ impl Fval {
 
 /// How the function crosses zero at a root, on one side of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RootType {
+pub enum RootType {
     /// The function is positive on that side.
     Positive,
     /// The function is zero or negative on that side.
@@ -133,7 +140,7 @@ impl RootType {
 
 /// A root of the function.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Root {
+pub struct Root {
     /// How the function enters the root.
     pub entry: RootType,
     /// How the function leaves the root.
@@ -146,7 +153,7 @@ pub(crate) struct Root {
 
 impl Root {
     /// A root at `at`, unclassified on both sides.
-    pub(crate) fn new(at: Fval, coi_region: Option<Fval>) -> Self {
+    pub fn new(at: Fval, coi_region: Option<Fval>) -> Self {
         Self {
             entry: RootType::Unknown,
             leave: RootType::Unknown,
@@ -156,35 +163,38 @@ impl Root {
     }
 
     /// The root's parameter.
-    pub(crate) fn t(&self) -> f64 {
+    pub fn t(&self) -> f64 {
         self.at.t
     }
 
     /// Classifies the entry side from a sample before the root.
-    pub(crate) fn classify_entry(&mut self, before: &Fval) {
+    pub fn classify_entry(&mut self, before: &Fval) {
         self.entry = RootType::of(before);
     }
 
     /// Classifies the leaving side from a sample after the root.
-    pub(crate) fn classify_leave(&mut self, after: &Fval) {
+    pub fn classify_leave(&mut self, after: &Fval) {
         self.leave = RootType::of(after);
     }
 
-    pub(crate) fn set_types(&mut self, entry: RootType, leave: RootType) {
+    /// Sets how the function enters and leaves the root.
+    pub fn set_types(&mut self, entry: RootType, leave: RootType) {
         self.entry = entry;
         self.leave = leave;
     }
 
-    pub(crate) fn set_coi_region(&mut self, end: Option<Fval>) {
+    /// Sets the far end of the coincident stretch starting at the root.
+    pub fn set_coi_region(&mut self, end: Option<Fval>) {
         self.coi_region = end;
     }
 
-    pub(crate) fn remove_coi_region(&mut self) {
+    /// Clears the coincident stretch.
+    pub fn remove_coi_region(&mut self) {
         self.coi_region = None;
     }
 
     /// Takes the coincident stretch's far end out of the root.
-    pub(crate) fn steal_coi_region(&mut self) -> Option<Fval> {
+    pub fn steal_coi_region(&mut self) -> Option<Fval> {
         self.coi_region.take()
     }
 }
