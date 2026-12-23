@@ -197,12 +197,34 @@ pub const DIMENSIONING_STANDARDS: [&str; 7] = [
 /// The kind of a tolerance-zone area unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AreaUnitKind {
-    /// Square.
+    /// Square (code 2).
     Square,
-    /// Circular.
+    /// Circular (code 0).
     Circular,
-    /// Rectangular (needs both sizes).
+    /// Rectangular (code 1; needs both sizes).
     Rectangular,
+}
+
+impl AreaUnitKind {
+    /// The kind's code: circular 0, rectangular 1, square 2.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Circular => 0,
+            Self::Rectangular => 1,
+            Self::Square => 2,
+        }
+    }
+
+    /// The kind of a code: 0 circular, 1 rectangular, any other square.
+    #[must_use]
+    pub const fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::Circular,
+            1 => Self::Rectangular,
+            _ => Self::Square,
+        }
+    }
 }
 
 /// An area unit of a geometric tolerance (unit-basis tolerance).
@@ -551,14 +573,159 @@ fn read_id(v: Option<&Json>) -> String {
         .to_string()
 }
 
+/// A double as the protobuf JSON printer writes it: whole values without a fraction.
+fn num(x: f64) -> Json {
+    if x.fract() == 0.0 && x.abs() < 1e15 {
+        json!(x as i64)
+    } else {
+        json!(x)
+    }
+}
+
+/// `ATFX.PBUnitType` value names by code.
+const UNIT_NAMES: [&str; 56] = [
+    "NULL",
+    "YOTTAMETER",
+    "ZETTAMETER",
+    "EXAMETER",
+    "PETAMETER",
+    "TERAMETER",
+    "GIGAMETER",
+    "MEGAMETER",
+    "KILOMETER",
+    "HECTOMETER",
+    "DECAMETER",
+    "METER",
+    "DECIMETER",
+    "CENTIMETER",
+    "MILLIMETER",
+    "MICROMETER",
+    "NANOMETER",
+    "PICOMETER",
+    "FEMTOMETER",
+    "ATTOMETER",
+    "ZEPTOMETER",
+    "YOCTOMETER",
+    "PRINTERPOINT",
+    "PRINTERPICA",
+    "NAUTICALMILE",
+    "ASTRONOMICAL",
+    "LIGHTYEARS",
+    "PARSECS",
+    "INCH",
+    "MIL",
+    "MICROINCH",
+    "FOOT",
+    "YARD",
+    "MILE",
+    "RADIAN",
+    "DEGREE",
+    "MILLIGRAM",
+    "GRAM",
+    "KILOGRAM",
+    "TONNE",
+    "POUND",
+    "OUNCE",
+    "SLUG",
+    "TON",
+    "MILLISECOND",
+    "SECOND",
+    "MINUTE",
+    "HOUR",
+    "DAY",
+    "WEEK",
+    "YEAR",
+    "ANGSTROM",
+    "USSURVEYINCH",
+    "USSURVEYFOOT",
+    "USSURVEYYARD",
+    "USSURVEYMILE",
+];
+
+/// `PBDimensionalSizeSubtypeEnum` value names by code.
+const SIZE_SUBTYPE_NAMES: [&str; 14] = [
+    "kDimensionalSizeSubtype_CurveLength",
+    "kDimensionalSizeSubtype_Diameter",
+    "kDimensionalSizeSubtype_SphericalDiameter",
+    "kDimensionalSizeSubtype_Radius",
+    "kDimensionalSizeSubtype_SphericalRadius",
+    "kDimensionalSizeSubtype_ToroidalMinorDiameter",
+    "kDimensionalSizeSubtype_ToroidalMajorDiameter",
+    "kDimensionalSizeSubtype_ToroidalMinorRadius",
+    "kDimensionalSizeSubtype_ToroidalMajorRadius",
+    "kDimensionalSizeSubtype_ToroidalHighMajorDiameter",
+    "kDimensionalSizeSubtype_ToroidalLowMajorDiameter",
+    "kDimensionalSizeSubtype_ToroidalHighMajorRadius",
+    "kDimensionalSizeSubtype_ToroidalLowMajorRadius",
+    "kDimensionalSizeSubtype_Thickness",
+];
+
+/// `PBLinearDistanceSubtypeEnum` value names by code.
+const LOCATION_SUBTYPE_NAMES: [&str; 10] = [
+    "kLinearDistanceSubtype_LinearDistance",
+    "kLinearDistanceSubtype_LinearDistanceCenterOuter",
+    "kLinearDistanceSubtype_LinearDistanceCenterInner",
+    "kLinearDistanceSubtype_LinearDistanceOuterCenter",
+    "kLinearDistanceSubtype_LinearDistanceOuterOuter",
+    "kLinearDistanceSubtype_LinearDistanceOuterInner",
+    "kLinearDistanceSubtype_LinearDistanceInnerCenter",
+    "kLinearDistanceSubtype_LinearDistanceInnerOuter",
+    "kLinearDistanceSubtype_LinearDistanceInnerInner",
+    "kLinearDistanceSubtype_CurvedDistance",
+];
+
+/// `PBToleranceZoneFormTypeEnum` value names by code (the last is `Unknown`).
+const ZONE_FORM_NAMES: [&str; 10] = [
+    "kToleranceZoneFormType_Diameter",
+    "kToleranceZoneFormType_SphericalDiameter",
+    "kToleranceZoneFormType_WithinACircle",
+    "kToleranceZoneFormType_BetweenTwoConcentricCircles",
+    "kToleranceZoneFormType_BetweenTwoEquidistantCurves",
+    "kToleranceZoneFormType_WithinACylinder",
+    "kToleranceZoneFormType_BetweenTwoCoaxialCylinders",
+    "kToleranceZoneFormType_BetweenTwoEquidistantSurfaces",
+    "kToleranceZoneFormType_NonUniform",
+    "kToleranceZoneFormType_Unknown",
+];
+
+/// `PBAreaUnitTypeEnum` value names by code.
+const AREA_UNIT_NAMES: [&str; 3] = [
+    "kAreaUnitType_Circular",
+    "kAreaUnitType_Rectangular",
+    "kAreaUnitType_Square",
+];
+
+/// An enumeration value as the printer writes it: its name, or the number when the
+/// code has no name.
+fn enum_json(names: &[&str], code: i32) -> Json {
+    usize::try_from(code)
+        .ok()
+        .and_then(|i| names.get(i))
+        .map_or_else(|| json!(code), |n| json!(n))
+}
+
+/// An enumeration value as the parser reads it: a name of the list or a number.
+fn read_enum(names: &[&str], v: Option<&Json>) -> Option<i32> {
+    let v = v?;
+    if let Some(n) = v.as_i64() {
+        return i32::try_from(n).ok();
+    }
+    let name = v.as_str()?;
+    names
+        .iter()
+        .position(|n| *n == name)
+        .and_then(|i| i32::try_from(i).ok())
+}
+
+/// `PBMeasure`: `nominalValue` and `unit`, defaults left out.
 fn measure_json(m: &Measure) -> Json {
     let mut o = JsonMap::new();
     if m.nominal != 0.0 {
-        o.insert("value".into(), json!(m.nominal));
+        o.insert("nominalValue".into(), num(m.nominal));
     }
     let code = m.unit.map_or(0, AtfUnit::code);
     if code != 0 {
-        o.insert("unit".into(), json!(code));
+        o.insert("unit".into(), enum_json(&UNIT_NAMES, code));
     }
     Json::Object(o)
 }
@@ -566,14 +733,13 @@ fn measure_json(m: &Measure) -> Json {
 fn read_measure(v: Option<&Json>) -> Option<Measure> {
     let v = v?;
     Some(Measure {
-        nominal: v.get("value").and_then(Json::as_f64).unwrap_or(0.0),
-        unit: v
-            .get("unit")
-            .and_then(Json::as_i64)
-            .and_then(|c| AtfUnit::from_code(c as i32)),
+        nominal: v.get("nominalValue").and_then(Json::as_f64).unwrap_or(0.0),
+        unit: read_enum(&UNIT_NAMES, v.get("unit")).and_then(AtfUnit::from_code),
     })
 }
 
+/// `PBMeasureWithTolerance`: `value` (1) and the plus/minus `tolerance` (6) with its
+/// `bounds`.
 fn mwt_json(m: &MeasureWithTolerance) -> Json {
     let mut o = JsonMap::new();
     o.insert("value".into(), measure_json(&m.value));
@@ -585,7 +751,7 @@ fn mwt_json(m: &MeasureWithTolerance) -> Json {
             })
         };
         o.insert(
-            "plusMinusTolerance".into(),
+            "tolerance".into(),
             json!({ "bounds": { "lowerBound": bound(t.lower), "upperBound": bound(t.upper) } }),
         );
     }
@@ -597,7 +763,7 @@ fn read_mwt(v: Option<&Json>) -> MeasureWithTolerance {
         nominal: 0.0,
         unit: None,
     });
-    let b = v.and_then(|x| x.pointer("/plusMinusTolerance/bounds"));
+    let b = v.and_then(|x| x.pointer("/tolerance/bounds"));
     // Both bounds must be present.
     let tolerance = b.and_then(|b| {
         let lo = read_measure(b.get("lowerBound"))?;
@@ -610,8 +776,32 @@ fn read_mwt(v: Option<&Json>) -> MeasureWithTolerance {
     MeasureWithTolerance { value, tolerance }
 }
 
-/// The base part (`PBPMIBase`): id, name, description, the placeholder of a note and
-/// the attributes as string variants; `extra` adds boolean attributes.
+/// `ATFX.PBMatrix3d` of a placement at a point: the 16 elements row by row, the
+/// translation in the last column.
+fn placement_json(p: Point3) -> Json {
+    let e = [
+        1.0, 0.0, 0.0, p.x, 0.0, 1.0, 0.0, p.y, 0.0, 0.0, 1.0, p.z, 0.0, 0.0, 0.0, 1.0,
+    ];
+    json!({ "element": e.iter().map(|x| num(*x)).collect::<Vec<_>>() })
+}
+
+/// The translation of an `ATFX.PBMatrix3d` (elements 3, 7 and 11); the origin unless
+/// all 16 elements are there.
+fn read_placement(v: Option<&Json>) -> Point3 {
+    let e: Vec<f64> = v
+        .and_then(|x| x.get("element"))
+        .and_then(Json::as_array)
+        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+        .unwrap_or_default();
+    if e.len() == 16 {
+        Point3::new(e[3], e[7], e[11])
+    } else {
+        Point3::new(0.0, 0.0, 0.0)
+    }
+}
+
+/// The base part (`PBPMIBase`): `id`, `name`, `description`, the `pmiPlaceholder` of a
+/// note and the `attributes` map of variants; `extra` adds boolean attributes.
 fn base_json(o: &PmiObject, anchor: Option<Point3>, extra: &[(&str, bool)]) -> Json {
     let mut b = JsonMap::new();
     for (k, v) in [
@@ -625,8 +815,8 @@ fn base_json(o: &PmiObject, anchor: Option<Point3>, extra: &[(&str, bool)]) -> J
     }
     if let Some(p) = anchor {
         b.insert(
-            "placeholder".into(),
-            json!({ "placement": { "origin": { "x": p.x, "y": p.y, "z": p.z } } }),
+            "pmiPlaceholder".into(),
+            json!({ "placement": placement_json(p) }),
         );
     }
     let mut attrs = JsonMap::new();
@@ -676,12 +866,7 @@ fn read_base(v: Option<&Json>, key: &str) -> Base {
             }
         }
     }
-    let anchor = v
-        .and_then(|x| x.pointer("/placeholder/placement/origin"))
-        .map_or(Point3::new(0.0, 0.0, 0.0), |o| {
-            let c = |k: &str| o.get(k).and_then(Json::as_f64).unwrap_or(0.0);
-            Point3::new(c("x"), c("y"), c("z"))
-        });
+    let anchor = read_placement(v.and_then(|x| x.pointer("/pmiPlaceholder/placement")));
     let id = s("id");
     Base {
         object: PmiObject {
@@ -696,41 +881,31 @@ fn read_base(v: Option<&Json>, key: &str) -> Base {
     }
 }
 
-fn opt_i32(v: Option<&Json>, k: &str) -> Option<i32> {
-    v.and_then(|x| x.get(k))
-        .and_then(Json::as_i64)
-        .map(|c| c as i32)
-}
-
+/// `PBGeometricTolerance` and the kind message around it: the plain kinds hold it as
+/// `geometricTolerance`, the datum-referencing ones inside
+/// `geometricToleranceWithDatumReference` with its `references`, and a projected variant
+/// holds the kind message as `tolerance` beside its `projectedToleranceZone`.
 fn tolerance_json(o: &PmiObject, g: &GeometricTolerance) -> Json {
     let mut gt = JsonMap::new();
-    gt.insert("base".into(), base_json(o, None, &[]));
+    gt.insert("pmiBase".into(), base_json(o, None, &[]));
     if let Some(m) = &g.length_unit {
         gt.insert("lengthUnit".into(), measure_json(m));
     }
     if let Some(a) = &g.area_unit {
         let mut au = JsonMap::new();
-        let kind = match a.kind {
-            AreaUnitKind::Square => 0,
-            AreaUnitKind::Circular => 1,
-            AreaUnitKind::Rectangular => 2,
-        };
+        let kind = a.kind.code();
         if kind != 0 {
-            au.insert("type".into(), json!(kind));
+            au.insert("areaUnitType".into(), enum_json(&AREA_UNIT_NAMES, kind));
         }
         if let Some(m) = &a.size {
-            au.insert("size".into(), measure_json(m));
+            au.insert("firstUnitSize".into(), measure_json(m));
         }
         if let Some(m) = &a.second_size {
-            au.insert("secondSize".into(), measure_json(m));
+            au.insert("secondUnitSize".into(), measure_json(m));
         }
         gt.insert("areaUnit".into(), Json::Object(au));
     }
-    for (k, m) in [
-        ("magnitude", &g.magnitude),
-        ("maxUpper", &g.max_upper),
-        ("displacement", &g.displacement),
-    ] {
+    for (k, m) in [("magnitude", &g.magnitude), ("maxupper", &g.max_upper)] {
         if let Some(m) = m {
             gt.insert(k.into(), measure_json(m));
         }
@@ -740,10 +915,16 @@ fn tolerance_json(o: &PmiObject, g: &GeometricTolerance) -> Json {
             .iter()
             .position(|f| *f == z)
             .unwrap_or(0);
-        gt.insert("toleranceZoneForm".into(), json!(code));
+        gt.insert(
+            "toleranceZoneForm".into(),
+            enum_json(&ZONE_FORM_NAMES, i32::try_from(code).unwrap_or(0)),
+        );
     }
     if !g.toleranced_id.is_empty() {
-        gt.insert("tolerancedId".into(), id_ref(&g.toleranced_id));
+        gt.insert("toleranceId".into(), id_ref(&g.toleranced_id));
+    }
+    if let Some(m) = &g.displacement {
+        gt.insert("displacement".into(), measure_json(m));
     }
     let gt = Json::Object(gt);
     let mut kind = JsonMap::new();
@@ -758,16 +939,19 @@ fn tolerance_json(o: &PmiObject, g: &GeometricTolerance) -> Json {
             .map(|d| {
                 json!({
                     "@type": type_url("PBDatumReferenceSingle"),
-                    "datum": id_ref(d),
+                    "referenceDatumId": id_ref(d),
                 })
             })
             .collect();
         let mut wdr = JsonMap::new();
         wdr.insert("geometricTolerance".into(), gt);
         if !refs.is_empty() {
-            wdr.insert("datumReferences".into(), Json::Array(refs));
+            wdr.insert("references".into(), Json::Array(refs));
         }
-        kind.insert("withDatumReference".into(), Json::Object(wdr));
+        kind.insert(
+            "geometricToleranceWithDatumReference".into(),
+            Json::Object(wdr),
+        );
     } else {
         kind.insert("geometricTolerance".into(), gt);
     }
@@ -777,7 +961,7 @@ fn tolerance_json(o: &PmiObject, g: &GeometricTolerance) -> Json {
             inner.remove("@type");
             let mut zone = JsonMap::new();
             if !p.origin_id.is_empty() {
-                zone.insert("projectionOrigin".into(), id_ref(&p.origin_id));
+                zone.insert("projectionOriginId".into(), id_ref(&p.origin_id));
             }
             if let Some(l) = &p.length {
                 zone.insert("projectedLength".into(), measure_json(l));
@@ -806,15 +990,15 @@ fn read_tolerance(v: &Json, key: &str) -> Option<PmiObject> {
         .find(|c| c.message_name() == plain)?;
     let body = if projected { v.get("tolerance")? } else { v };
     let (gt, refs) = if characteristic.takes_datums() {
-        let w = body.get("withDatumReference");
+        let w = body.get("geometricToleranceWithDatumReference");
         (
             w.and_then(|x| x.get("geometricTolerance")),
-            w.and_then(|x| x.get("datumReferences"))
+            w.and_then(|x| x.get("references"))
                 .and_then(Json::as_array)
                 .map(|a| {
                     a.iter()
                         .filter(|r| any_message(r) == Some("PBDatumReferenceSingle"))
-                        .map(|r| read_id(r.get("datum")))
+                        .map(|r| read_id(r.get("referenceDatumId")))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -822,41 +1006,40 @@ fn read_tolerance(v: &Json, key: &str) -> Option<PmiObject> {
     } else {
         (body.get("geometricTolerance"), Vec::new())
     };
-    let base = read_base(gt.and_then(|g| g.get("base")), key);
+    let base = read_base(gt.and_then(|g| g.get("pmiBase")), key);
     let get = |k: &str| read_measure(gt.and_then(|g| g.get(k)));
     let area_unit = gt.and_then(|g| g.get("areaUnit")).map(|a| AreaUnit {
-        kind: match a.get("type").and_then(Json::as_i64).unwrap_or(0) {
-            0 => AreaUnitKind::Square,
-            1 => AreaUnitKind::Circular,
-            _ => AreaUnitKind::Rectangular,
-        },
-        size: read_measure(a.get("size")),
-        second_size: read_measure(a.get("secondSize")),
+        kind: AreaUnitKind::from_code(
+            read_enum(&AREA_UNIT_NAMES, a.get("areaUnitType")).unwrap_or(0),
+        ),
+        size: read_measure(a.get("firstUnitSize")),
+        second_size: read_measure(a.get("secondUnitSize")),
     });
-    let zone_form = opt_i32(gt, "toleranceZoneForm").map(|c| {
-        ToleranceZoneForm::ALL
-            .get(c as usize)
-            .copied()
-            .unwrap_or(ToleranceZoneForm::NonUniform)
-    });
+    // The unknown form (and any code past it) has no ISO literal and reads as no form.
+    let zone_form = read_enum(
+        &ZONE_FORM_NAMES,
+        gt.and_then(|g| g.get("toleranceZoneForm")),
+    )
+    .and_then(|c| usize::try_from(c).ok())
+    .and_then(|c| ToleranceZoneForm::ALL.get(c).copied());
     let projected = projected.then(|| {
         let z = v.get("projectedToleranceZone");
         ProjectedToleranceZone {
             length: read_measure(z.and_then(|x| x.get("projectedLength"))),
-            origin_id: read_id(z.and_then(|x| x.get("projectionOrigin"))),
+            origin_id: read_id(z.and_then(|x| x.get("projectionOriginId"))),
         }
     });
     let mut object = base.object;
     object.kind = PmiObjectKind::GeometricTolerance(GeometricTolerance {
         characteristic,
         magnitude: get("magnitude"),
-        max_upper: get("maxUpper"),
+        max_upper: get("maxupper"),
         displacement: get("displacement"),
         length_unit: get("lengthUnit"),
         area_unit,
         zone_form,
         projected,
-        toleranced_id: read_id(gt.and_then(|g| g.get("tolerancedId"))),
+        toleranced_id: read_id(gt.and_then(|g| g.get("toleranceId"))),
         datum_references: refs,
     });
     Some(object)
@@ -864,9 +1047,12 @@ fn read_tolerance(v: &Json, key: &str) -> Option<PmiObject> {
 
 /// The `Any` of one object.
 fn object_json(o: &PmiObject) -> Json {
-    let any = |m: &str, mut body: JsonMap<String, Json>| {
-        body.insert("@type".into(), json!(type_url(m)));
-        Json::Object(body)
+    // The printer writes the type URL before the message's fields.
+    let any = |m: &str, body: JsonMap<String, Json>| {
+        let mut out = JsonMap::new();
+        out.insert("@type".into(), json!(type_url(m)));
+        out.extend(body);
+        Json::Object(out)
     };
     let mut b = JsonMap::new();
     match &o.kind {
@@ -875,22 +1061,22 @@ fn object_json(o: &PmiObject) -> Json {
             whole_component,
         } => {
             b.insert(
-                "base".into(),
+                "pmiBase".into(),
                 base_json(o, None, &[(WHOLE_COMPONENT_ATTRIBUTE, *whole_component)]),
             );
             let paths: Vec<Json> = items.iter().map(SubEntityRef::to_json).collect();
             if !paths.is_empty() {
-                b.insert("paths".into(), Json::Array(paths));
+                b.insert("items".into(), Json::Array(paths));
             }
             any("PBShapeAspect", b)
         }
         PmiObjectKind::Datum { label, feature_id } => {
             b.insert(
                 "shapeAspect".into(),
-                json!({ "base": base_json(o, None, &[]) }),
+                json!({ "pmiBase": base_json(o, None, &[]) }),
             );
             if !feature_id.is_empty() {
-                b.insert("targetDatumFeature".into(), id_ref(feature_id));
+                b.insert("targetDatumFeatureId".into(), id_ref(feature_id));
             }
             if !label.is_empty() {
                 b.insert("datumId".into(), json!(label));
@@ -901,7 +1087,7 @@ fn object_json(o: &PmiObject) -> Json {
             let mut c = JsonMap::new();
             c.insert(
                 "shapeAspect".into(),
-                json!({ "base": base_json(o, None, &[]) }),
+                json!({ "pmiBase": base_json(o, None, &[]) }),
             );
             if !target_id.is_empty() {
                 c.insert("componentIds".into(), json!({ "ids": [id_ref(target_id)] }));
@@ -914,13 +1100,16 @@ fn object_json(o: &PmiObject) -> Json {
             target_id,
             value,
         } => {
-            b.insert("base".into(), base_json(o, None, &[]));
+            b.insert("pmiBase".into(), base_json(o, None, &[]));
             b.insert("value".into(), mwt_json(value));
             if !target_id.is_empty() {
-                b.insert("target".into(), id_ref(target_id));
+                b.insert("targetId".into(), id_ref(target_id));
             }
             if let Some(s) = subtype {
-                b.insert("subtype".into(), json!(s));
+                b.insert(
+                    "dimensionalSizeSubtype".into(),
+                    enum_json(&SIZE_SUBTYPE_NAMES, *s),
+                );
             }
             any("PBDimensionalSize", b)
         }
@@ -932,18 +1121,21 @@ fn object_json(o: &PmiObject) -> Json {
             in_hole_pattern,
         } => {
             b.insert(
-                "base".into(),
+                "pmiBase".into(),
                 base_json(o, None, &[(HOLE_PATTERN_ATTRIBUTE, *in_hole_pattern)]),
             );
             b.insert("value".into(), mwt_json(value));
             if !relating_id.is_empty() {
-                b.insert("relatingTarget".into(), id_ref(relating_id));
+                b.insert("relatingTargetId".into(), id_ref(relating_id));
             }
             if !related_id.is_empty() {
-                b.insert("relatedTarget".into(), id_ref(related_id));
+                b.insert("relatedTargetId".into(), id_ref(related_id));
             }
             if let Some(s) = subtype {
-                b.insert("linearDistanceSubtype".into(), json!(s));
+                b.insert(
+                    "linearDistanceSubtype".into(),
+                    enum_json(&LOCATION_SUBTYPE_NAMES, *s),
+                );
             }
             any("PBDimensionalLocation", b)
         }
@@ -952,20 +1144,20 @@ fn object_json(o: &PmiObject) -> Json {
             roughness,
             target_id,
         } => {
-            b.insert("base".into(), base_json(o, None, &[]));
+            b.insert("pmiBase".into(), base_json(o, None, &[]));
             if let Some(r) = roughness {
-                b.insert("roughness".into(), json!(r.nominal));
+                b.insert("meanRoughness".into(), num(r.nominal));
             }
             if !target_id.is_empty() {
-                b.insert("target".into(), id_ref(target_id));
+                b.insert("targetId".into(), id_ref(target_id));
             }
             any("PBSurfaceTexture", b)
         }
         PmiObjectKind::GeneralNote { items } => {
-            b.insert("base".into(), base_json(o, None, &[]));
+            b.insert("pmiBase".into(), base_json(o, None, &[]));
             let subs: Vec<Json> = items.iter().map(|i| id_ref(i)).collect();
             if !subs.is_empty() {
-                b.insert("subItems".into(), Json::Array(subs));
+                b.insert("items".into(), Json::Array(subs));
             }
             any("PBGeneralNote", b)
         }
@@ -974,7 +1166,7 @@ fn object_json(o: &PmiObject) -> Json {
             target_id,
             anchor,
         } => {
-            b.insert("base".into(), base_json(o, Some(*anchor), &[]));
+            b.insert("pmiBase".into(), base_json(o, Some(*anchor), &[]));
             if !text.is_empty() {
                 b.insert("value".into(), json!(text));
             }
@@ -998,9 +1190,9 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
     };
     match (set, msg) {
         (0, "PBShapeAspect") => {
-            let b = base_of("base");
+            let b = base_of("pmiBase");
             let items = v
-                .get("paths")
+                .get("items")
                 .and_then(Json::as_array)
                 .map(|a| a.iter().map(SubEntityRef::from_json).collect())
                 .unwrap_or_default();
@@ -1014,7 +1206,7 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
             ))
         }
         (0, "PBDatum") => {
-            let b = read_base(v.pointer("/shapeAspect/base"), key);
+            let b = read_base(v.pointer("/shapeAspect/pmiBase"), key);
             Some(with(
                 b,
                 PmiObjectKind::Datum {
@@ -1023,32 +1215,32 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
                         .and_then(Json::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                    feature_id: read_id(v.get("targetDatumFeature")),
+                    feature_id: read_id(v.get("targetDatumFeatureId")),
                 },
             ))
         }
         (0, "PBDatumFeature") => {
-            let b = read_base(v.pointer("/compositeShapeAspect/shapeAspect/base"), key);
+            let b = read_base(v.pointer("/compositeShapeAspect/shapeAspect/pmiBase"), key);
             let target_id = read_id(v.pointer("/compositeShapeAspect/componentIds/ids/0"));
             Some(with(b, PmiObjectKind::DatumFeature { target_id }))
         }
         (1, "PBDimensionalSize") => Some(with(
-            base_of("base"),
+            base_of("pmiBase"),
             PmiObjectKind::DimensionalSize {
-                subtype: opt_i32(Some(v), "subtype"),
-                target_id: read_id(v.get("target")),
+                subtype: read_enum(&SIZE_SUBTYPE_NAMES, v.get("dimensionalSizeSubtype")),
+                target_id: read_id(v.get("targetId")),
                 value: read_mwt(v.get("value")),
             },
         )),
         (2, "PBDimensionalLocation") => {
-            let b = base_of("base");
+            let b = base_of("pmiBase");
             let hole = b.flags.iter().any(|f| f == HOLE_PATTERN_ATTRIBUTE);
             Some(with(
                 b,
                 PmiObjectKind::DimensionalLocation {
-                    subtype: opt_i32(Some(v), "linearDistanceSubtype"),
-                    relating_id: read_id(v.get("relatingTarget")),
-                    related_id: read_id(v.get("relatedTarget")),
+                    subtype: read_enum(&LOCATION_SUBTYPE_NAMES, v.get("linearDistanceSubtype")),
+                    relating_id: read_id(v.get("relatingTargetId")),
+                    related_id: read_id(v.get("relatedTargetId")),
                     value: read_mwt(v.get("value")),
                     in_hole_pattern: hole,
                 },
@@ -1056,7 +1248,7 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
         }
         (3, _) => read_tolerance(v, key),
         (4, "PBSimpleNote") => {
-            let b = base_of("base");
+            let b = base_of("pmiBase");
             let anchor = b.anchor;
             let s = |k: &str| {
                 v.get(k)
@@ -1075,20 +1267,26 @@ fn read_object(set: usize, key: &str, v: &Json) -> Option<PmiObject> {
         }
         (5, "PBGeneralNote") => {
             let items = v
-                .get("subItems")
+                .get("items")
                 .and_then(Json::as_array)
                 .map(|a| a.iter().map(|i| read_id(Some(i))).collect())
                 .unwrap_or_default();
-            Some(with(base_of("base"), PmiObjectKind::GeneralNote { items }))
+            Some(with(
+                base_of("pmiBase"),
+                PmiObjectKind::GeneralNote { items },
+            ))
         }
         (6, "PBSurfaceTexture") => Some(with(
-            base_of("base"),
+            base_of("pmiBase"),
             PmiObjectKind::SurfaceTexture {
-                roughness: v.get("roughness").and_then(Json::as_f64).map(|r| Measure {
-                    nominal: r,
-                    unit: None,
-                }),
-                target_id: read_id(v.get("target")),
+                roughness: v
+                    .get("meanRoughness")
+                    .and_then(Json::as_f64)
+                    .map(|r| Measure {
+                        nominal: r,
+                        unit: None,
+                    }),
+                target_id: read_id(v.get("targetId")),
             },
         )),
         _ => None,
@@ -1155,11 +1353,12 @@ const LEGACY_ARCHIVE_MARKER: &str = "serialization::archive";
 impl ExtensionData for SemanticExtensionData {
     const TYPE_ID: &'static str = "27B0057A-06C7-403d-B4EF-B46472F6EF0C";
 
-    /// The protobuf JSON form of `PBSemanticExtensionData`: `objectMap` from id to an
-    /// `Any` of the object's message (type URLs under `type.googleapis.com/`), then the
-    /// seven id sets. Enumerations are written as their numbers, defaults are left out.
-    /// Field names are the schema's where it names them (the string fields and the map);
-    /// the others follow the same lowerCamelCase convention under this crate's names.
+    /// The protobuf JSON form of `PBSemanticExtensionData`, as the default printer writes
+    /// it: `objectMap` from id to an `Any` of the object's message (type URLs under
+    /// `type.googleapis.com/`), then the seven id sets, each `{"ids": [{"id": ...}]}`.
+    /// Fields come in field-number order under their lowerCamelCase JSON names,
+    /// enumerations as value names, whole doubles without a fraction, and fields at their
+    /// default left out (proto3 optional fields are written whenever set).
     fn to_bytes(&self) -> Vec<u8> {
         let mut map = JsonMap::new();
         for (k, o) in &self.objects {
@@ -1494,17 +1693,52 @@ mod tests {
         assert_eq!(
             j.pointer("/objectMap/gt1/geometricTolerance/toleranceZoneForm")
                 .unwrap(),
-            1
+            "kToleranceZoneFormType_SphericalDiameter"
         );
         assert_eq!(j.pointer("/objectMap/sn/noteTargetId").unwrap(), "sa1");
         assert_eq!(
-            j.pointer("/objectMap/sa1/base/attributes/k/aStringValue")
+            j.pointer("/objectMap/sa1/pmiBase/attributes/k/aStringValue")
                 .unwrap(),
             "v"
         );
         assert_eq!(j.pointer("/shapeAspectIdSet/ids/0/id").unwrap(), "d");
-        // Millimetres are unit code 14 of the unit table.
-        assert_eq!(j.pointer("/objectMap/ds/value/value/unit").unwrap(), 14);
+        // Units and subtypes print as value names, whole doubles without a fraction.
+        assert_eq!(
+            j.pointer("/objectMap/ds/value/value/unit").unwrap(),
+            "MILLIMETER"
+        );
+        assert_eq!(
+            j.pointer("/objectMap/dl/value/value").unwrap(),
+            &json!({ "nominalValue": 4, "unit": "INCH" })
+        );
+        // A note's anchor is the translation column of its placement, row by row.
+        assert_eq!(
+            j.pointer("/objectMap/sn/pmiBase/pmiPlaceholder/placement/element")
+                .unwrap(),
+            &json!([1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1])
+        );
+        assert_eq!(j.pointer("/objectMap/st/meanRoughness").unwrap(), 1.6);
+        assert_eq!(
+            j.pointer("/objectMap/sa1/@type").unwrap(),
+            "type.googleapis.com/ATF.PMI3DAExtensionData.PBShapeAspect"
+        );
+        // Field-number order: the type URL first, then the base, then the rest.
+        let keys: Vec<&String> = j
+            .pointer("/objectMap/ds")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(keys[..3], ["@type", "pmiBase", "value"]);
+        // The parser takes enumeration numbers as well as names.
+        let numbered = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("\"kToleranceZoneFormType_SphericalDiameter\"", "1");
+        assert_eq!(
+            SemanticExtensionData::from_bytes(numbered.as_bytes()).unwrap(),
+            s
+        );
         let back = SemanticExtensionData::from_bytes(&bytes).unwrap();
         assert_eq!(back, s);
         // Another host is accepted; an unknown message type empties the whole payload.
