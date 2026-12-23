@@ -224,7 +224,7 @@ pub struct GridSettings {
 }
 
 /// Truncates like the kernel's conversion of a double to an int.
-fn trunc(x: f64) -> i32 {
+pub(crate) fn trunc(x: f64) -> i32 {
     if x.is_finite() && x > f64::from(i32::MIN) - 1.0 && x < f64::from(i32::MAX) + 1.0 {
         x as i32
     } else {
