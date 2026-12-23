@@ -126,6 +126,10 @@ pub struct Dimension {
     pub(crate) user_placed: bool,
     /// The last value measured (kept when the curves are gone).
     pub(crate) last_value: f64,
+    /// The text shown in place of the measurement, `<>` standing for it (auto-dimension
+    /// sets `\u{2205}<>` on diameters seen edge-on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text_override: Option<String>,
 }
 
 impl Dimension {
@@ -750,6 +754,7 @@ impl Drawing {
             automatic,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         d.last_value = self.dimension_value_of(&d);
         self.sheet_mut(sheet)?.content.dimensions.push(d);
@@ -843,6 +848,7 @@ impl Drawing {
             automatic: false,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         if self.measure(&probe).is_none() {
             // Parallel lines have no angle.
@@ -1040,11 +1046,18 @@ impl Drawing {
         let d = self.dimension(id)?;
         let value = self.dimension_value_of(d);
         if matches!(d.kind, DimensionKind::Angular { .. }) {
-            return Ok(self.settings.format_angle(value));
+            let shown = self.settings.format_angle(value);
+            return Ok(match &d.text_override {
+                Some(t) => t.replace("<>", &shown),
+                None => shown,
+            });
         }
         // Model size in mm, then the document unit.
         let mm = value * crate::units::drawing_length_unit_mm(self.standard());
         let shown = self.settings.format_paper_length(mm);
+        if let Some(t) = &d.text_override {
+            return Ok(t.replace("<>", &shown));
+        }
         Ok(match d.kind {
             DimensionKind::Diameter { .. } => format!("\u{2300}{shown}"),
             DimensionKind::Linear { start, end, .. } if self.ends_on_one_cylinder(start, end) => {
