@@ -2231,25 +2231,7 @@ impl Board {
             let c = self.copper.signal(s)?.class;
             self.classes.item_by_number(c)
         };
-        // Copper Width.
-        let min_width = rule_len(self, "msWidth", 6.0 * MIL);
-        for w in &self.copper.wires {
-            let need =
-                min_width.max(class_of(Some(w.signal)).map_or(0, crate::layers::Class::width));
-            if w.width < need {
-                let shape = Shape::Capsule {
-                    a: pt(w.start),
-                    b: pt(w.end),
-                    r: f64::from(w.width) / 2.0,
-                };
-                out.push(Finding::new(
-                    rule::COPPER_WIDTH,
-                    w.layer,
-                    vec![shape_polygon(&shape)],
-                    format!("{} < {}", w.width, need),
-                ));
-            }
-        }
+        self.copper_width_findings(&mut out);
         // Drill Size.
         let min_drill = rule_len(self, "msDrill", 0.35);
         for p in &pieces {
@@ -2369,6 +2351,341 @@ impl Board {
             .enumerate()
             .map(|(i, f)| f.into_error(i))
             .collect()
+    }
+}
+
+impl Board {
+    /// The context the rule scopes are read in on this board: its copper stack,
+    /// via types, named classes and layers, signals and elements.
+    #[must_use]
+    pub fn scope_context(&self) -> crate::scope::ScopeContext {
+        let l16 = |l: usize| u16::try_from(l).unwrap_or(u16::MAX);
+        let copper: Vec<u16> = self.copper_layers().into_iter().map(l16).collect();
+        let outer = (
+            copper.first().copied().unwrap_or(1),
+            copper.last().copied().unwrap_or(16),
+        );
+        crate::scope::ScopeContext {
+            outer,
+            used_layers: copper.clone(),
+            micro_via_drill: None,
+            default_drill: rule_len(self, "msDrill", 0.35),
+            via_pairs: self
+                .stackup
+                .via_types()
+                .iter()
+                .map(|t| crate::scope::ViaPair {
+                    pair: (t.first_layer, t.last_layer),
+                    alternate: t.alternate,
+                    micro: t.kind == crate::stackup::ViaKind::Micro,
+                })
+                .collect(),
+            classes: (0..self.classes.count())
+                .filter_map(|i| self.classes.item(i))
+                .filter(|c| !c.name().is_empty())
+                .map(|c| i32::try_from(c.number()).unwrap_or(i32::MAX))
+                .collect(),
+            layers: self
+                .layers
+                .iter()
+                .filter(|l| !l.name().is_empty())
+                .map(|l| l16(l.number()))
+                .collect(),
+            signal_layers: copper,
+            signals: self
+                .copper
+                .signals
+                .iter()
+                .map(|s| s.name().to_owned())
+                .collect(),
+            elements: self
+                .elements()
+                .iter()
+                .map(|e| e.name().to_owned())
+                .collect(),
+            has_document: true,
+        }
+    }
+
+    /// Whether each end of a wire meets another wire of the board on its layer, as
+    /// the board's point index answers it: any other wire, of any signal or none,
+    /// with an end at the point on the same layer (airwires are not wires here).
+    /// `skip` is the wire itself: `(true, i)` the i-th copper wire, `(false, i)`
+    /// the i-th board wire.
+    fn wire_ends_joined(
+        &self,
+        layer: usize,
+        start: EcadPoint2D,
+        end: EcadPoint2D,
+        skip: (bool, usize),
+    ) -> (bool, bool) {
+        let meets =
+            |p: EcadPoint2D| {
+                self.copper.wires.iter().enumerate().any(|(i, o)| {
+                    skip != (true, i) && o.layer == layer && (o.start == p || o.end == p)
+                }) || self.wires().iter().enumerate().any(|(i, o)| {
+                    skip != (false, i) && o.layer() == layer && (o.start() == p || o.end() == p)
+                })
+            };
+        (meets(start), meets(end))
+    }
+
+    /// The layers the Copper Width rule takes objects on: the stack's copper layers
+    /// and the Pads, Vias and Unrouted layers (17, 18, 19).
+    fn copper_width_layer(&self, layer: usize) -> bool {
+        (17..=19).contains(&layer) || self.copper_layers().contains(&layer)
+    }
+
+    /// A wire's Copper Width finding, when it fails `min`.
+    fn wire_width_finding(
+        &self,
+        shape: crate::outline::WireShape,
+        layer: usize,
+        curve: f64,
+        skip: (bool, usize),
+        min: i32,
+        truetype: bool,
+    ) -> Option<Finding> {
+        use crate::width::{WidthObject, WidthVerdict, copper_width};
+        if copper_width(min, &WidthObject::Wire(shape), truetype) != WidthVerdict::Fail {
+            return None;
+        }
+        let at = |p: (i32, i32)| EcadPoint2D::create(p.0, p.1);
+        let caps = crate::outline::wire_caps(
+            shape.styles.end_cap,
+            shape.styles.join,
+            shape.styles.setting,
+            Some(self.wire_ends_joined(layer, at(shape.start), at(shape.end), skip)),
+            curve,
+        );
+        let marks =
+            crate::drcpoly::marker_polygons(&crate::outline::wire_outline(&shape, 0, 2, caps));
+        Some(Finding::new(
+            rule::COPPER_WIDTH,
+            layer,
+            marks,
+            format!("{} < {}", shape.width, min),
+        ))
+    }
+
+    /// The SMD roundness the design rules ask for.
+    fn smd_roundness_rules(&self) -> crate::outline::SmdRoundness {
+        crate::outline::SmdRoundness {
+            fraction: rule_num(self, "srRoundness", 0.0),
+            minimum: rule_len(self, "srMinRoundness", 0.0),
+            maximum: rule_len(self, "srMaxRoundness", 0.0),
+        }
+    }
+
+    /// Copper Width: each object is measured against the first Copper Width rule
+    /// that applies to it ([`crate::width`]); a failure is marked by the object's
+    /// outline on its layer.
+    ///
+    /// Objects are taken in the order the original's DRC visits the board: its
+    /// own drawing objects first (the board's wires), then each element's
+    /// children (its SMDs), then each signal's children (its wires, in the order
+    /// they were made). The rule takes only objects on the copper layers or on
+    /// layers 17 to 19.
+    fn copper_width_findings(&self, out: &mut Vec<Finding>) {
+        use crate::width::{WidthObject, WidthVerdict, copper_width};
+        let kind = crate::rule::RuleKind(7);
+        let ctx = self.scope_context();
+        let truetype =
+            |r: &crate::rule::Rule| r.options & crate::rules::RuleOption::APPLY_TO_TRUETYPE.0 != 0;
+        let mut found: Vec<Finding> = Vec::new();
+        // The board's own objects, in the order they were made.
+        enum Plain {
+            Wire(usize),
+            Rect(usize),
+            Text(usize),
+        }
+        let mut plain: Vec<(u64, Plain)> = Vec::new();
+        plain.extend(
+            self.wires()
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (w.id().value(), Plain::Wire(i))),
+        );
+        plain.extend(
+            self.objects
+                .rectangles()
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id().value(), Plain::Rect(i))),
+        );
+        plain.extend(
+            self.objects
+                .texts()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.id().value(), Plain::Text(i))),
+        );
+        plain.sort_by_key(|(id, _)| *id);
+        for (_, item) in plain {
+            match item {
+                Plain::Wire(i) => {
+                    let w = &self.wires()[i];
+                    if !self.copper_width_layer(w.layer()) {
+                        continue;
+                    }
+                    let obj = scope_facts::plain_wire(w);
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    found.extend(self.wire_width_finding(
+                        w.shape(),
+                        w.layer(),
+                        w.curve(),
+                        (false, i),
+                        r.value.unwrap_or(0),
+                        truetype(r),
+                    ));
+                }
+                Plain::Rect(i) => {
+                    let rc = &self.objects.rectangles()[i];
+                    if !self.copper_width_layer(rc.layer()) {
+                        continue;
+                    }
+                    let obj = scope_facts::rectangle(rc);
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    let min = r.value.unwrap_or(0);
+                    let (a, b) = (rc.lower_left(), rc.upper_right());
+                    let (a, b) = ((a.x(), a.y()), (b.x(), b.y()));
+                    if copper_width(min, &WidthObject::Rectangle { a, b }, truetype(r))
+                        != WidthVerdict::Fail
+                    {
+                        continue;
+                    }
+                    let steps = crate::outline::round(rc.angle() / 360.0 * 4096.0) & 0xfff;
+                    let marks =
+                        crate::drcpoly::marker_polygons(&crate::outline::rectangle_outline(
+                            a,
+                            b,
+                            u16::try_from(steps).unwrap_or(0),
+                            0,
+                            2,
+                        ));
+                    found.push(Finding::new(
+                        rule::COPPER_WIDTH,
+                        rc.layer(),
+                        marks,
+                        format!("{} < {}", (b.0 - a.0).abs().min((b.1 - a.1).abs()), min),
+                    ));
+                }
+                Plain::Text(i) => {
+                    let t = &self.objects.texts()[i];
+                    if !self.copper_width_layer(t.layer()) {
+                        continue;
+                    }
+                    let vector =
+                        self.drc_text_mode() != 0 || t.font() == crate::enums::Fonts::VectorFont;
+                    let pos = (t.position().x(), t.position().y());
+                    let obj = scope_facts::text(
+                        u16::try_from(t.layer()).unwrap_or(u16::MAX),
+                        (pos.0, pos.1, pos.0, pos.1),
+                    );
+                    // The rule's side refuses a text in another font unless it
+                    // applies to TrueType text.
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    if !vector && !truetype(r) {
+                        continue;
+                    }
+                    let min = r.value.unwrap_or(0);
+                    let text = WidthObject::Text {
+                        empty: t.value().is_empty(),
+                        size: t.size(),
+                        ratio: u8::try_from(t.ratio().clamp(0, 255)).unwrap_or(0),
+                        vector_font: vector,
+                    };
+                    // A text in another font is measured from its drawn outline,
+                    // which waits on the font model.
+                    if copper_width(min, &text, truetype(r)) != WidthVerdict::Fail {
+                        continue;
+                    }
+                    // Until texts have outlines, the marker is the text's anchor.
+                    found.push(Finding::new(
+                        rule::COPPER_WIDTH,
+                        t.layer(),
+                        vec![vec![pos]],
+                        format!("{} < {}", t.ratio() * t.size() / 100, min),
+                    ));
+                }
+            }
+        }
+        let roundness = self.smd_roundness_rules();
+        for el in self.elements() {
+            let Some((_, pkg)) = self.element_package(el.id()) else {
+                continue;
+            };
+            let o = (f64::from(el.x()), f64::from(el.y()));
+            let (ang, mir) = (el.angle(), el.mirror());
+            for smd in pkg.smds() {
+                let layer = if (smd.layer() == 1) != mir { 1 } else { 16 };
+                if !self.copper_width_layer(layer) {
+                    continue;
+                }
+                let Some(obj) = self.contact_scope_facts(el.id(), smd.name()) else {
+                    continue;
+                };
+                let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                    continue;
+                };
+                let min = r.value.unwrap_or(0);
+                let (dx, dy) = (smd.width(), smd.height());
+                if copper_width(min, &WidthObject::Smd { dx, dy }, truetype(r))
+                    != WidthVerdict::Fail
+                {
+                    continue;
+                }
+                let c = place(pt(smd.center()), ang, mir, o);
+                let steps = crate::outline::round((ang + smd.angle()) / 360.0 * 4096.0) & 0xfff;
+                let flags = u16::try_from(steps).unwrap_or(0) | if mir { 0x1000 } else { 0 };
+                let own = u8::try_from(smd.roundness().clamp(0, 100)).unwrap_or(0);
+                let geometry = crate::outline::SmdGeometry {
+                    at: (round_half_away(c.0), round_half_away(c.1)),
+                    dx,
+                    dy,
+                    roundness: crate::outline::smd_roundness(&roundness, false, dx, dy, own),
+                    flags,
+                };
+                let marks = crate::drcpoly::marker_polygons(&crate::outline::smd_outline(
+                    &geometry,
+                    crate::outline::ContactLayer::Copper,
+                    0,
+                    2,
+                ));
+                found.push(Finding::new(
+                    rule::COPPER_WIDTH,
+                    layer,
+                    marks,
+                    format!("{} < {}", dx.min(dy), min),
+                ));
+            }
+        }
+        for sig in &self.copper.signals {
+            for (i, w) in self.copper.wires.iter().enumerate() {
+                if w.signal != sig.id || !self.copper_width_layer(w.layer) {
+                    continue;
+                }
+                let obj = scope_facts::wire(w, sig);
+                let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                    continue;
+                };
+                found.extend(self.wire_width_finding(
+                    w.shape(),
+                    w.layer,
+                    w.curve,
+                    (true, i),
+                    r.value.unwrap_or(0),
+                    truetype(r),
+                ));
+            }
+        }
+        out.extend(found);
     }
 }
 
@@ -2665,6 +2982,43 @@ pub mod scope_facts {
             ringless_layers: Vec::new(),
             bounds,
         }
+    }
+
+    /// A wire of the board's own drawing (no signal): on its layer, bounded by its
+    /// ends widened by half its width.
+    #[must_use]
+    pub fn plain_wire(w: &crate::board::BoardWire) -> ScopeObject {
+        let l = layer(w.layer());
+        let h = w.width() / 2;
+        let (a, b) = (w.start(), w.end());
+        plain(
+            ObjectKind::Wire,
+            56,
+            l,
+            (
+                a.x().min(b.x()) - h,
+                a.y().min(b.y()) - h,
+                a.x().max(b.x()) + h,
+                a.y().max(b.y()) + h,
+            ),
+        )
+    }
+
+    /// A rectangle of the board's own drawing: on its layer, bounded by its corners.
+    #[must_use]
+    pub fn rectangle(r: &crate::primitives::Rectangle) -> ScopeObject {
+        let (a, b) = (r.lower_left(), r.upper_right());
+        plain(
+            ObjectKind::Other,
+            44,
+            layer(r.layer()),
+            (
+                a.x().min(b.x()),
+                a.y().min(b.y()),
+                a.x().max(b.x()),
+                a.y().max(b.y()),
+            ),
+        )
     }
 
     /// A free text on a layer with the bounds of its drawn box.
@@ -3001,6 +3355,202 @@ mod tests {
         b.delete_signal(s).unwrap();
         assert!(b.copper().wires().is_empty());
         assert!(b.contact_ref_by_name("R1.2").is_none());
+    }
+
+    #[test]
+    fn copper_width_follows_the_applying_rule_and_marks_the_outline() {
+        let (mut b, s, _, _) = board();
+        b.route_path(s, &[p(mil2u(50.0), 0), p(mil2u(450.0), 0)], 16, mil2u(4.0))
+            .unwrap();
+        b.route_path(
+            s,
+            &[p(mil2u(50.0), mil2u(50.0)), p(mil2u(450.0), mil2u(50.0))],
+            1,
+            mil2u(5.0),
+        )
+        .unwrap();
+        let width = |b: &mut Board| -> Vec<Error> {
+            b.run_drc()
+                .iter()
+                .filter(|e| e.code == rule::COPPER_WIDTH)
+                .cloned()
+                .collect()
+        };
+        // Both are below the built-in 6 mil; they come in the order they were made.
+        let errs = width(&mut b);
+        assert_eq!(errs.iter().map(|e| e.layer).collect::<Vec<_>>(), [16, 1]);
+        // The marker is the wire's own outline (flags 2), so its centre is the
+        // wire's middle.
+        assert_eq!((errs[1].x, errs[1].y), (mil2u(250.0), mil2u(50.0)));
+        // One unit of slack: a 6 mil rule passes a wire one unit narrower.
+        assert_eq!(b.set_design_rule("msWidth", "5mil"), Some(true));
+        let errs = width(&mut b);
+        assert_eq!(errs.iter().map(|e| e.layer).collect::<Vec<_>>(), [16]);
+        // A disabled rule applies to nothing.
+        b.rules_mut().builtin_mut(14).unwrap().options &= !1;
+        assert!(width(&mut b).is_empty());
+    }
+
+    #[test]
+    fn copper_width_visits_board_wires_first_and_only_on_its_layers() {
+        let (mut b, s, _, _) = board();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(4.0),
+        )
+        .unwrap();
+        // A narrow board wire on copper comes before the signal's wire; one on
+        // tPlace (21) is not taken by the rule.
+        b.add_wire(
+            1,
+            p(0, mil2u(400.0)),
+            p(mil2u(100.0), mil2u(400.0)),
+            mil2u(4.0),
+            0.0,
+        )
+        .unwrap();
+        b.add_wire(
+            21,
+            p(0, mil2u(500.0)),
+            p(mil2u(100.0), mil2u(500.0)),
+            mil2u(4.0),
+            0.0,
+        )
+        .unwrap();
+        let ys: Vec<i32> = b
+            .run_drc()
+            .iter()
+            .filter(|e| e.code == rule::COPPER_WIDTH)
+            .map(|e| e.y)
+            .collect();
+        assert_eq!(ys, [mil2u(400.0), mil2u(200.0)]);
+    }
+
+    #[test]
+    fn wire_ends_join_any_other_wire_of_the_board_on_the_layer() {
+        let (mut b, s, _, _) = board();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(4.0),
+        )
+        .unwrap();
+        let w = b.copper.wires.len() - 1;
+        let (a, e) = (b.copper.wires[w].start, b.copper.wires[w].end);
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, false));
+        // A board wire (no signal) ending at the far end joins it; one on another
+        // layer does not.
+        b.add_wire(16, e, p(mil2u(100.0), mil2u(300.0)), mil2u(4.0), 0.0)
+            .unwrap();
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, false));
+        b.add_wire(1, e, p(mil2u(100.0), mil2u(300.0)), mil2u(4.0), 0.0)
+            .unwrap();
+        assert_eq!(b.wire_ends_joined(1, a, e, (true, w)), (false, true));
+    }
+
+    #[test]
+    fn a_class_width_is_a_copper_width_rule_scoped_to_the_class() {
+        let (mut b, s, _, _) = board();
+        let c = b.classes_mut().add("WIDE", 0, 0, 0).unwrap();
+        b.set_signal_class(s, c).unwrap();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(8.0),
+        )
+        .unwrap();
+        let fails = |b: &mut Board| {
+            b.run_drc()
+                .iter()
+                .filter(|e| e.code == rule::COPPER_WIDTH)
+                .count()
+        };
+        assert_eq!(fails(&mut b), 0);
+        // Wider than the built-in rule: the class rule sorts ahead of it and
+        // applies to the class's wires.
+        assert_eq!(b.set_class_width(c, mil2u(10.0)), Ok(true));
+        assert_eq!(b.class_width(c), mil2u(10.0));
+        assert_eq!(b.classes().item_by_number(c).unwrap().width(), mil2u(10.0));
+        let list = b.rules().rules(crate::rule::RuleKind(7));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].value, Some(mil2u(10.0)));
+        assert_eq!(list[0].name, "");
+        assert_eq!(list.iter().map(|r| r.priority).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(fails(&mut b), 1);
+        assert_eq!(b.set_class_width(c, mil2u(10.0)), Ok(false));
+        // Narrower than the built-in rule: it sorts behind it, so the built-in
+        // rule applies first.
+        assert_eq!(b.set_class_width(c, mil2u(5.0)), Ok(true));
+        assert_eq!(
+            b.rules().rules(crate::rule::RuleKind(7))[1].value,
+            Some(mil2u(5.0))
+        );
+        assert_eq!(fails(&mut b), 0);
+        // 0 removes the class's rule.
+        assert_eq!(b.set_class_width(c, 0), Ok(true));
+        assert_eq!(b.class_width(c), 0);
+        assert_eq!(b.rules().rules(crate::rule::RuleKind(7)).len(), 1);
+        assert_eq!(b.set_class_width(c, 0), Ok(false));
+    }
+
+    #[test]
+    fn copper_width_takes_board_texts_and_rectangles_in_creation_order() {
+        use crate::primitives::TextInput;
+        let mut b = Board::new("b");
+        // A 4 mil wide rectangle on copper, then a vector text of stroke 8 % of
+        // 50 mil = 4 mil, then a proportional text that the rule only takes in
+        // the vector font.
+        b.edit_objects(|d, l| {
+            d.add_rectangle(l, p(0, 0), p(mil2u(4.0), mil2u(100.0)), 1, 0.0)
+                .unwrap();
+            let mut t = TextInput::new("V", p(mil2u(200.0), 0), mil2u(50.0), 1);
+            t.ratio = 8;
+            t.font = crate::enums::Fonts::VectorFont;
+            d.add_text_input(l, &t).unwrap();
+            let mut t = TextInput::new("P", p(mil2u(400.0), 0), mil2u(50.0), 1);
+            t.ratio = 8;
+            t.font = crate::enums::Fonts::ProportionalFont;
+            d.add_text_input(l, &t).unwrap();
+            // Off the copper layers: not taken.
+            d.add_rectangle(l, p(0, 0), p(mil2u(4.0), mil2u(100.0)), 21, 0.0)
+                .unwrap();
+        });
+        let xs = |b: &mut Board| -> Vec<i32> {
+            b.run_drc()
+                .iter()
+                .filter(|e| e.code == rule::COPPER_WIDTH)
+                .map(|e| e.x)
+                .collect()
+        };
+        assert_eq!(xs(&mut b), [mil2u(2.0), mil2u(200.0)]);
+        // alwaysvectorfont measures the proportional text by its stroke too.
+        b.set_always_vector_font(true);
+        assert_eq!(xs(&mut b), [mil2u(2.0), mil2u(200.0), mil2u(400.0)]);
+    }
+
+    #[test]
+    fn copper_width_measures_smds_by_their_shorter_side() {
+        let mut lib = Library::new("L");
+        let pkg = lib.add_package("THIN", "").unwrap();
+        lib.add_smd_inputs(pkg, &[SmdInput::new("1", p(0, 0), mil2u(20.0), mil2u(4.0))])
+            .unwrap();
+        let mut b = Board::new("b");
+        b.add_package(lib.package(pkg).unwrap().clone());
+        b.insert_element("U1", "", "THIN", false, p(mil2u(100.0), mil2u(100.0)))
+            .unwrap();
+        let errs: Vec<Error> = b
+            .run_drc()
+            .iter()
+            .filter(|e| e.code == rule::COPPER_WIDTH)
+            .cloned()
+            .collect();
+        assert_eq!(errs.len(), 1);
+        assert_eq!((errs[0].x, errs[0].y), (mil2u(100.0), mil2u(100.0)));
+        assert_eq!(errs[0].layer, 1);
     }
 
     #[test]

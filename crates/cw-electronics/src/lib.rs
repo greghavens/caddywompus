@@ -60,3 +60,4 @@ pub mod stackup;
 pub mod stdsort;
 pub mod units;
 pub mod variant;
+pub mod width;

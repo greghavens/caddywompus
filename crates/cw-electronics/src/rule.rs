@@ -733,6 +733,56 @@ impl RuleSet {
         self.lists.entry(rule.kind.0).or_default().push(rule);
     }
 
+    /// The rule with an identity, for changing it.
+    pub fn by_id_mut(&mut self, id: i32) -> Option<&mut Rule> {
+        self.lists.values_mut().flatten().find(|r| r.id == id)
+    }
+
+    /// The rule with an identity.
+    #[must_use]
+    pub fn by_id(&self, id: i32) -> Option<&Rule> {
+        self.lists.values().flatten().find(|r| r.id == id)
+    }
+
+    /// Removes the rule with an identity; whether there was one.
+    pub fn remove_id(&mut self, id: i32) -> bool {
+        for list in self.lists.values_mut() {
+            if let Some(i) = list.iter().position(|r| r.id == id) {
+                list.remove(i);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Re-sorts a kind's list the way the original does after a change: when any
+    /// rule has no priority the list goes into the automatic order, otherwise into
+    /// priority order (both sorts stable); the list is then numbered 0, 1, 2, ...
+    pub fn resort(&mut self, kind: RuleKind) {
+        let Some(list) = self.lists.get_mut(&kind.0) else {
+            return;
+        };
+        if list.is_empty() {
+            return;
+        }
+        if list.iter().any(|r| r.priority < 0) {
+            list.sort_by(|a, b| {
+                if auto_order(a, b) {
+                    std::cmp::Ordering::Less
+                } else if auto_order(b, a) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+        } else {
+            list.sort_by_key(|r| r.priority);
+        }
+        for (i, r) in list.iter_mut().enumerate() {
+            r.priority = i32::try_from(i).unwrap_or(i32::MAX);
+        }
+    }
+
     /// Adds a rule to its kind's list at a placement, naming it: a given non-empty
     /// name is used; otherwise a rule with a priority and no name is named after
     /// its kind and its priority plus one (`copper-clearance-3`). The list is then
