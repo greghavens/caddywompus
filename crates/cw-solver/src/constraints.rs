@@ -173,6 +173,17 @@ pub enum Constraint2D {
         line2_body: usize,
         value: f64,
     },
+    /// Signed point-line distance: the point on body a lies on the line `line1 line2` of
+    /// body b shifted by `value` along the line's left normal, so the point's signed
+    /// distance (positive on the left of `line1 → line2`) equals `value`. One row: the
+    /// point-on-line row against the shifted line, `(p − l1) × d̂ + value`.
+    SignedPointLineDistance {
+        geom: BodyPair,
+        point: Local,
+        line1: Local,
+        line2: Local,
+        value: f64,
+    },
     /// Line-line distance between line `a1 a2` on body a and line `b1 b2` on body b,
     /// compared by absolute value. It is solved through pieces: the two lines parallel and
     /// the distance from `a1` to line b (see the compound build). Its own two residual rows
@@ -267,6 +278,7 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CoincidentPoints { geom, .. }
@@ -346,6 +358,7 @@ impl Constraint2D {
             Self::PointPointDistance { value, .. }
             | Self::PointLineDistance { value, .. }
             | Self::LineLineDistance { value, .. }
+            | Self::SignedPointLineDistance { value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
             _ => None,
         }
@@ -365,6 +378,7 @@ impl Constraint2D {
             Self::PointPointDistance { .. }
                 | Self::PointLineDistance { .. }
                 | Self::LineLineDistance { .. }
+                | Self::SignedPointLineDistance { .. }
                 | Self::DirectionAngle { .. }
         )
     }
@@ -388,6 +402,7 @@ impl Constraint2D {
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
             | Self::LineLineDistance { .. }
+            | Self::SignedPointLineDistance { .. }
             | Self::TangentCircles { .. } => 3,
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. } => 14,
@@ -402,6 +417,7 @@ impl Constraint2D {
             Self::PointPointDistance { .. } => "PointPointDistance",
             Self::PointLineDistance { .. } => "PointLineDistance",
             Self::LineLineDistance { .. } => "LineLineDistance",
+            Self::SignedPointLineDistance { .. } => "SignedPointLineDistance",
             Self::DirectionAngle { .. } => "DirectionAngle",
             Self::EqualRadii { .. } => "EqualRadii",
             Self::CoincidentPoints { .. } => "CoincidentPoints",
@@ -458,6 +474,7 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CoincidentPoints { geom, .. }
@@ -595,6 +612,24 @@ impl Constraint2D {
                 };
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
+            }
+            Self::SignedPointLineDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                value,
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let l1 = pt(geom.body_b.unwrap(), *line1);
+                let d = pt(geom.body_b.unwrap(), *line2).minus(l1);
+                let len = d.len();
+                let e = if len.v() > 0.0 {
+                    p.minus(l1).cross(d) / len + *value
+                } else {
+                    p.minus(l1).len()
+                };
+                out[0] = abs_if(e);
             }
             Self::LineLineDistance {
                 geom,
