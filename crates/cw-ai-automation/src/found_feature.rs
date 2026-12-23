@@ -4,6 +4,7 @@
 
 use crate::feature_chamfer::FeatureChamfer;
 use crate::feature_extrude::FeatureExtrude;
+use crate::feature_fillet::FeatureFillet;
 use crate::feature_hole::FeatureHole;
 use crate::feature_revolve::FeatureRevolve;
 use crate::fr_feature::FrFeature;
@@ -19,6 +20,8 @@ pub enum FoundFeature {
     Hole(FeatureHole),
     /// A chamfer.
     Chamfer(FeatureChamfer),
+    /// A fillet.
+    Fillet(FeatureFillet),
 }
 
 impl FoundFeature {
@@ -30,6 +33,7 @@ impl FoundFeature {
             Self::Revolve(f) => &f.base,
             Self::Hole(f) => &f.base,
             Self::Chamfer(f) => &f.base,
+            Self::Fillet(f) => &f.base,
         }
     }
 }
