@@ -660,7 +660,14 @@ impl HoleNoteData {
     pub fn set_depth(&mut self, v: GeometricValue) -> ApiResult<bool> {
         let conical = self.facts.is_conical_part;
         let modeled = self.facts.depth;
-        self.apply_value(|d| &mut d.depth, v, !conical, !conical, modeled, "the hole has no depth")
+        self.apply_value(
+            |d| &mut d.depth,
+            v,
+            !conical,
+            !conical,
+            modeled,
+            "the hole has no depth",
+        )
     }
 
     /// `radius`.
@@ -822,7 +829,14 @@ impl HoleNoteData {
                     self.facts.counterbore_radius,
                 ),
             };
-        self.apply_value(slot, v, ok, ok, modeled, "the hole is not a counterbore hole")
+        self.apply_value(
+            slot,
+            v,
+            ok,
+            ok,
+            modeled,
+            "the hole is not a counterbore hole",
+        )
     }
 
     /// `countersinkDiameter`.
