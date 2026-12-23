@@ -224,6 +224,8 @@ pub struct Board {
     pub(crate) copper: crate::copper::Copper,
     pub(crate) rules: crate::rule::RuleSet,
     pub(crate) class_width_rules: std::collections::BTreeMap<usize, i32>,
+    pub(crate) objects: crate::primitives::Drawing,
+    pub(crate) always_vector_font: bool,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -265,6 +267,8 @@ impl Board {
             copper: crate::copper::Copper::default(),
             rules: crate::builtin::builtin_rule_set(),
             class_width_rules: std::collections::BTreeMap::new(),
+            objects: crate::primitives::Drawing::new(crate::frame::FrameContainer::Board),
+            always_vector_font: false,
         }
     }
 
@@ -390,6 +394,32 @@ impl Board {
     /// The board's rules, mutably.
     pub fn rules_mut(&mut self) -> &mut crate::rule::RuleSet {
         &mut self.rules
+    }
+
+    /// The board's own drawing objects (texts, rectangles, circles and the rest).
+    #[must_use]
+    pub fn objects(&self) -> &crate::primitives::Drawing {
+        &self.objects
+    }
+
+    /// Edits the board's own drawing objects against its layers.
+    pub fn edit_objects<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::primitives::Drawing, &Layers) -> R,
+    ) -> R {
+        f(&mut self.objects, &self.layers)
+    }
+
+    /// Whether the design always draws texts in the vector font (the drawing's
+    /// `alwaysvectorfont` setting).
+    #[must_use]
+    pub fn always_vector_font(&self) -> bool {
+        self.always_vector_font
+    }
+
+    /// Sets the drawing's `alwaysvectorfont` setting.
+    pub fn set_always_vector_font(&mut self, on: bool) {
+        self.always_vector_font = on;
     }
 
     /// A net class's minimum width as the original reads it: the main value of the
