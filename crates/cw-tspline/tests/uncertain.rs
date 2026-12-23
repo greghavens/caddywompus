@@ -1350,3 +1350,193 @@ fn add_face_from_points_keeps_every_corner() {
         .collect();
     assert_eq!(loop_, [a, b, b, c]);
 }
+
+/// The surface of a face built from points, its mutation counter left out.
+fn points_face_text(corners: &[Point3]) -> String {
+    let mut collection = collection();
+    let input =
+        FormAddFaceInput::new(corners.iter().map(|&c| FaceCorner::Point(c)).collect()).unwrap();
+    let (_, error) = collection.manager().add_face(&input);
+    assert!(error.is_none(), "{error:?}");
+    let text = collection.item(0).unwrap().get_tsm_description().unwrap();
+    text.lines()
+        .filter(|l| !l.starts_with("ver "))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+#[test]
+fn add_face_from_points_clamps_a_quad() {
+    let text = points_face_text(&[
+        p(0.0, 0.0, 0.0),
+        p(1.0, 0.0, 0.0),
+        p(1.0, 1.0, 0.0),
+        p(0.0, 1.0, 0.0),
+    ]);
+    assert_eq!(text, QUAD_POINTS);
+}
+
+#[test]
+fn add_face_from_points_clamps_a_triangle() {
+    let text = points_face_text(&[p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(0.0, 1.0, 0.0)]);
+    assert_eq!(text, TRIANGLE_POINTS);
+}
+
+const QUAD_POINTS: &str = "\
+#TS0200
+
+degree 3
+cap-type G1CAPS
+star-smoothness 0
+units 1 meters
+end-conditions SUBD_CREASES
+star-knot-rule NURCCS
+f 0 0
+e 0 1
+e 2 1
+e 4 1
+e 6 1
+v 0 EAST
+v 2 NORTH
+v 4 WEST
+v 6 SOUTH
+l 6 2 1 0 0 0 0
+l 3 7 0 1 -1 0 2
+l 0 4 3 1 0 1 0
+l 5 1 2 2 -1 1 2
+l 2 6 5 2 0 2 0
+l 7 3 4 3 -1 2 2
+l 4 0 7 3 0 3 0
+l 1 5 6 0 -1 3 2
+ec 0 0
+ec 1 0
+ec 2 0
+ec 3 0
+0m odd-grip-map
+0m gvp 0
+0m gvp 1
+0m gvp 2
+0m gvp 3
+0m gv 0
+0m gv 1
+0m gv 1
+0m gv 1
+0m gv 2
+0m gv 2
+0m gv 2
+0m gv 3
+0m gv 3
+0m gv 3
+0m gv 0
+0m gv 0
+0m cg 0 4 1 0 0 1 4 14 15
+0m cg 1 4 1 1 0 0 5 6 7
+0m cg 2 4 0 1 1 0 8 9 10
+0m cg 3 4 0 0 1 1 11 12 13
+0g 0 0 0 1
+0g 1 0 0 1
+0g 1 1 0 1
+0g 0 1 0 1
+0g 0 0.333333333333333315 0 1
+0g 1 0.333333333333333315 0 1
+0g 0.666666666666666741 0.33333333333333337 0 1
+0g 0.66666666666666663 0 0 1
+0g 0.66666666666666663 1 0 1
+0g 0.666666666666666741 0.666666666666666741 0 1.00000000000000022
+0g 1 0.66666666666666663 0 1
+0g 0 0.66666666666666663 0 1
+0g 0.33333333333333337 0.666666666666666741 0 1
+0g 0.333333333333333315 1 0 1
+0g 0.333333333333333315 0 0 1
+0g 0.33333333333333337 0.33333333333333337 0 1.00000000000000022
+100edges 0 1 2 3
+100verts 0 1 2 3
+50000grip 4
+50000grip 5
+50000grip 6
+50000grip 7
+50000grip 8
+50000grip 9
+50000grip 10
+50000grip 11
+50000grip 12
+50000grip 13
+50000grip 14
+50000grip 15
+
+tol 1.00000000000000008e-05
+geom-tol 1.00000000000000008e-05
+behavior-version 14.2.0
+compat-version 13.3.0
+";
+
+const TRIANGLE_POINTS: &str = "\
+#TS0200
+
+degree 3
+cap-type G1CAPS
+star-smoothness 0
+units 1 meters
+end-conditions SUBD_CREASES
+star-knot-rule NURCCS
+f 0 0
+e 0 1
+e 2 1
+e 4 1
+v 0 EAST
+v 2 NORTH
+v 4 WEST
+l 4 2 1 0 0 0 0
+l 3 5 0 1 -1 0 2
+l 0 4 3 1 0 1 0
+l 5 1 2 2 -1 1 2
+l 2 0 5 2 0 2 0
+l 1 3 4 0 -1 2 2
+ec 0 0
+ec 1 0
+ec 2 0
+0m odd-grip-map
+0m gvp 0
+0m gvp 1
+0m gvp 2
+0m gv 0
+0m gv 0
+0m gv 0
+0m gv 1
+0m gv 1
+0m gv 1
+0m gv 2
+0m gv 2
+0m gv 2
+0m cg 0 4 1 0 0 1 3 4 5
+0m cg 1 4 1 1 0 0 7 8 6
+0m cg 2 4 0 1 1 0 10 11 9
+0g 0 0 0 1
+0g 1 0 0 1
+0g 0 1 0 1
+0g 0 0.333333333333333315 0 1
+0g 0.333333333333333315 0 0 1
+0g 0.333333333333333315 0.333333333333333315 0 0.999999999999999778
+0g 0.66666666666666663 0 0 1
+0g 0.66666666666666663 0.333333333333333315 0 1
+0g 0.333333333333333259 0.333333333333333315 0 0.999999999999999778
+0g 0.333333333333333315 0.66666666666666663 0 1
+0g 0 0.66666666666666663 0 1
+0g 0.333333333333333315 0.333333333333333259 0 0.999999999999999889
+100edges 0 1 2
+100verts 0 1 2
+50000grip 3
+50000grip 4
+50000grip 5
+50000grip 6
+50000grip 7
+50000grip 8
+50000grip 9
+50000grip 10
+50000grip 11
+
+tol 1.00000000000000008e-05
+geom-tol 1.00000000000000008e-05
+behavior-version 14.2.0
+compat-version 13.3.0
+";
