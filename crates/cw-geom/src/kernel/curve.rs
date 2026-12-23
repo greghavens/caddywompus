@@ -16,7 +16,7 @@
 use cw_math::{Point3, Vector3};
 use cw_nurbs::NurbsCurve;
 
-use super::cvec::RESNOR;
+use super::cvec::{RESNOR, normalise};
 use super::interval::{Bounds, Interval};
 use super::spline_curve::evaluate_sided;
 
@@ -41,6 +41,13 @@ pub(crate) enum KernelCurve {
         curve: NurbsCurve<Point3>,
         subset: Interval,
     },
+}
+
+/// A cone of directions: a unit axis and a half-angle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TangentCone {
+    pub axis: [f64; 3],
+    pub angle: f64,
 }
 
 /// A point and its derivatives.
@@ -111,6 +118,138 @@ impl KernelCurve {
             }
             _ => false,
         }
+    }
+
+    /// The point and first derivative by the kernel's shorter evaluator, used for boxes and
+    /// tangent cones. A straight gives `(t·s)·D + R` and `s·D`; an ellipse gives
+    /// `(M·c + C) + m·s` and `m·c − s·M`, rounding the point differently from
+    /// [`Self::evaluate`]. `None` for a spline, which does not take this path here.
+    pub(crate) fn eval(&self, t: f64) -> Option<([f64; 3], [f64; 3])> {
+        match self {
+            Self::Straight {
+                root,
+                direction,
+                scale,
+                ..
+            } => {
+                let ts = t * scale;
+                Some((
+                    [
+                        ts * direction.x + root.x,
+                        ts * direction.y + root.y,
+                        ts * direction.z + root.z,
+                    ],
+                    [
+                        direction.x * scale,
+                        direction.y * scale,
+                        scale * direction.z,
+                    ],
+                ))
+            }
+            Self::Ellipse {
+                centre,
+                normal,
+                major,
+                ratio,
+                ..
+            } => {
+                let (n, m) = (normal, major);
+                let mi = [
+                    (m.z * n.y - m.y * n.z) * ratio,
+                    (m.x * n.z - n.x * m.z) * ratio,
+                    (n.x * m.y - m.x * n.y) * ratio,
+                ];
+                let (s, c) = (t.sin(), t.cos());
+                Some((
+                    [
+                        m.x * c + centre.x + mi[0] * s,
+                        m.y * c + centre.y + mi[1] * s,
+                        m.z * c + centre.z + mi[2] * s,
+                    ],
+                    [
+                        mi[0] * c - s * m.x,
+                        mi[1] * c - s * m.y,
+                        mi[2] * c - s * m.z,
+                    ],
+                ))
+            }
+            Self::Spline { .. } => None,
+        }
+    }
+
+    /// The cone holding every tangent direction over the curve's range, narrowed to
+    /// `within` when given. `None` where the kernel reports an error.
+    ///
+    /// - **Straight:** its direction, half-angle 0.
+    /// - **Ellipse:** half-angle 0 about +x over an empty range, π about +x over an unbounded
+    ///   one or one at least a period long. Otherwise, from the unit end tangents `a` and `b`,
+    ///   the turn `θ = atan2((a × b)·N, a·b)` taken into `[0, 2π)`: a range closing on itself
+    ///   over more than half its length with `θ < 1e-10` turns a full 2π, and one that does
+    ///   not with `θ > 2π − 1e-10` turns 0. The axis is the unit
+    ///   `((N × (a − b))·sin(θ/2) + (a + b)·cos(θ/2)) · 0.5` and the half-angle `θ/2`.
+    // The negated comparisons keep the kernel's outcome for NaN.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn tangent_cone(&self, within: Option<&Interval>) -> Option<TangentCone> {
+        let (normal, subset) = match self {
+            Self::Straight { direction, .. } => {
+                return Some(TangentCone {
+                    axis: [direction.x, direction.y, direction.z],
+                    angle: 0.0,
+                });
+            }
+            Self::Ellipse { normal, subset, .. } => (normal, subset),
+            Self::Spline { .. } => return None,
+        };
+        let mut range = *subset;
+        if let Some(w) = within {
+            range.intersect(w);
+        }
+        let x_axis = [1.0, 0.0, 0.0];
+        if range.empty() {
+            return Some(TangentCone {
+                axis: x_axis,
+                angle: 0.0,
+            });
+        }
+        let whole = TangentCone {
+            axis: x_axis,
+            angle: std::f64::consts::PI,
+        };
+        if range.bounds != Bounds::Both
+            || (self.periodic() && self.param_period() <= range.length())
+        {
+            return Some(whole);
+        }
+        let a = normalise(self.eval(range.lo)?.1);
+        let b = normalise(self.eval(range.hi)?.1);
+        let (nx, ny, nz) = (normal.x, normal.y, normal.z);
+        let dot = (a[0] * b[0] + b[1] * a[1]) + a[2] * b[2];
+        let cross = ((b[0] * a[2] - a[0] * b[2]) * ny + (a[1] * b[2] - b[1] * a[2]) * nx)
+            + (a[0] * b[1] - b[0] * a[1]) * nz;
+        if cross == 0.0 && dot == 0.0 {
+            return None;
+        }
+        let mut turn = cross.atan2(dot);
+        if turn < 0.0 {
+            turn += std::f64::consts::TAU;
+        }
+        let wraps = self.closed() && !(range.length() <= self.param_range().length() * 0.5);
+        if !(RESNOR <= turn) && wraps {
+            turn = std::f64::consts::TAU;
+        } else if std::f64::consts::TAU - RESNOR < turn && !wraps {
+            turn = 0.0;
+        }
+        let half = turn * 0.5;
+        let s = half.sin();
+        let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        let c = half.cos();
+        let ay = ((nz * dx - nx * dz) * s + (b[1] + a[1]) * c) * 0.5;
+        let az = ((nx * dy - ny * dx) * s + (a[2] + b[2]) * c) * 0.5;
+        let ax = ((ny * dz - nz * dy) * s + (a[0] + b[0]) * c) * 0.5;
+        Some(TangentCone {
+            axis: normalise([ax, ay, az]),
+            angle: half,
+        })
     }
 
     /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
@@ -215,6 +354,29 @@ mod tests {
         assert!(close(d.derivs[1], [-2.0 * c, -s, 0.0]));
         assert!(close(d.derivs[2], [2.0 * s, -c, 0.0]));
         assert!(close(d.derivs[3], [2.0 * c, s, 0.0]));
+    }
+
+    #[test]
+    fn quarter_arc_tangent_cone() {
+        let e = KernelCurve::Ellipse {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            major: Vector3::new(1.0, 0.0, 0.0),
+            ratio: 1.0,
+            subset: Interval::new(0.0, std::f64::consts::FRAC_PI_2),
+        };
+        let c = e.tangent_cone(None).unwrap();
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((c.axis[0] + h).abs() < 1e-15 && (c.axis[1] - h).abs() < 1e-15);
+        assert!((c.angle - std::f64::consts::FRAC_PI_4).abs() < 1e-15);
+        let full = KernelCurve::Ellipse {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            major: Vector3::new(1.0, 0.0, 0.0),
+            ratio: 1.0,
+            subset: Interval::unbounded(),
+        };
+        assert_eq!(full.tangent_cone(None).unwrap().angle, std::f64::consts::PI);
     }
 
     #[test]
