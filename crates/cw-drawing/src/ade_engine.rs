@@ -416,6 +416,11 @@ impl DimensionEngine {
             }
         }
         if let Some(drawing) = drawing
+            && self.enabled(Algo::CenterMarkDataPopulator)
+        {
+            crate::ade_center_mark::run_center_mark_data_step(drawing, &mut self.views);
+        }
+        if let Some(drawing) = drawing
             && self.enabled(Algo::ExistingDimGenerator)
         {
             crate::ade_existing::run_existing_dimension_step(
