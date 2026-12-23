@@ -215,11 +215,15 @@ impl ConstraintSystem {
     /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED) mode is set. A
     /// change of this state rebuilds the compound.
     fn radii_fixed(&self, c: &Constraint2D) -> bool {
+        // The circles a constraint reads: the second operand of a point or a line against
+        // a circle, both operands otherwise.
+        let circles = match c {
+            Constraint2D::PointOnCircle { geom, .. }
+            | Constraint2D::TangentLineCircle { geom, .. } => geom.body_b.into_iter().collect(),
+            _ => c.bodies(),
+        };
         self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
-            || !c
-                .bodies()
-                .iter()
-                .any(|&b| c.uses_radius() && self.is_radius_variable(b))
+            || !(c.uses_radius() && circles.iter().any(|&b| self.is_radius_variable(b)))
     }
 
     /// The constraint a compound is built as. A tangency of two circles with fixed radii
@@ -245,6 +249,20 @@ impl ConstraintSystem {
                     dir: Local::pt(1.0, 0.0),
                 };
             }
+        }
+        // A point on a fixed circle is the point at the radius from the centre.
+        if let Constraint2D::PointOnCircle { geom, point } = c
+            && let Some(b) = geom.body_b
+            && self.radii_fixed(c)
+        {
+            return Constraint2D::PointPointDistance {
+                geom: *geom,
+                local1: *point,
+                local2: Local::pt(0.0, 0.0),
+                value: self.radius(b).unwrap_or(0.0),
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            };
         }
         c.clone()
     }
@@ -485,51 +503,164 @@ impl ConstraintSystem {
                 ];
                 (Shape::Single, pieces)
             }
-            // A line-circle tangency with a fixed radius: a stick from the centre's foot `Q`
-            // on the line along the unit normal `e` towards the centre (the line's left
-            // normal when the centre is on the line), `Q` on the line, the stick's point
+            // A circle tangency with both radii variable: one helper per circle, each
+            // carrying the line from its centre through its tangent point; each centre on
+            // its own helper's line, the two lines coincident (parallel, and the first
+            // centre on the second line), the first tangent point on the tangent line at
+            // the second, and each tangent point a radius from its centre.
+            Constraint2D::TangentCircles { geom, .. } => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                if !(self.is_radius_variable(a) && self.is_radius_variable(b)) {
+                    return (Shape::Direct, Vec::new());
+                }
+                let origin = Local::pt(0.0, 0.0);
+                let c1 = self.world_point(a, origin);
+                let c2 = self.world_point(b, origin);
+                let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
+                let (t1, t2) = tangent_points(c1, r1, c2, r2, lin);
+                let (u1, u2) = (t1.minus(c1), t2.minus(c2));
+                let s1 = helper(self.new_helper(id, false));
+                let s2 = helper(self.new_helper(id, false));
+                let n2 = u2.unit();
+                let pieces = vec![
+                    (
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(a, s1),
+                            point: origin,
+                            line1: lp(c1),
+                            line2: lp(c1.plus(u1)),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(b, s2),
+                            point: origin,
+                            line1: lp(c2),
+                            line2: lp(c2.plus(u2)),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::Parallel {
+                            geom: pair(s1, s2),
+                            dir1: lp(u1),
+                            dir2: lp(u2),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(s1, s2),
+                            point: lp(c1),
+                            line1: lp(c2),
+                            line2: lp(c2.plus(u2)),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::SignedPointLineDistance {
+                            geom: pair(s1, s2),
+                            point: lp(t1),
+                            line1: lp(t2),
+                            line2: lp(t2.plus(V2::new(n2.y, -n2.x))),
+                            value: 0.0,
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::RadiusDistance {
+                            geom: pair(a, s1),
+                            local1: origin,
+                            local2: lp(t1),
+                            radius_body: a,
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::RadiusDistance {
+                            geom: pair(b, s2),
+                            local1: origin,
+                            local2: lp(t2),
+                            radius_body: b,
+                        },
+                    ),
+                ];
+                (Shape::Single, pieces)
+            }
+            // A line-circle tangency: a stick from the centre's foot `Q` on the line along
+            // the unit normal `e` towards the centre (the line's left normal when the centre
+            // is on the line). With a fixed radius: `Q` on the line, the stick's point
             // `Q + r·e` on the centre, and the stick kept parallel to the line.
             Constraint2D::TangentLineCircle { geom, line1, line2 } => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
                 };
-                let fixed = self.radii_fixed(c);
-                if !fixed {
-                    return (Shape::Direct, Vec::new());
-                }
                 let r = self.radius(cb).unwrap_or(0.0);
                 let o = self.world_point(lb, *line1);
                 let d = self.world_point(lb, *line2).minus(o);
-                let c = self.world_point(cb, Local::pt(0.0, 0.0));
-                let q = o.plus(d.scale(c.minus(o).dot(d) / d.dot(d)));
-                let qc = c.minus(q);
+                let centre = self.world_point(cb, Local::pt(0.0, 0.0));
+                let q = o.plus(d.scale(centre.minus(o).dot(d) / d.dot(d)));
+                let qc = centre.minus(q);
                 let e = if qc.len() == 0.0 {
                     V2::new(-d.y, d.x).scale(1.0 / d.len())
                 } else {
                     qc.unit()
                 };
                 let s = helper(self.new_helper(id, false));
+                let on_line = Constraint2D::SignedPointLineDistance {
+                    geom: pair(s, lb),
+                    point: lp(q),
+                    line1: *line1,
+                    line2: *line2,
+                    value: 0.0,
+                };
+                let parallel = Constraint2D::Parallel {
+                    geom: pair(lb, s),
+                    dir1: Local::dir(line2.x - line1.x, line2.y - line1.y),
+                    dir2: lp(d.unit()),
+                };
+                let origin = Local::pt(0.0, 0.0);
+                if self.radii_fixed(c) {
+                    let pieces = vec![
+                        (self.next_seq(), on_line),
+                        (
+                            self.next_seq(),
+                            coincidence(s, lp(q.plus(e.scale(r))), cb, origin),
+                        ),
+                        (self.next_seq(), parallel),
+                    ];
+                    return (Shape::Single, pieces);
+                }
+                // With a variable radius the stick carries the line `M` through `Q` with
+                // left normal `e`: the centre lies the radius from `M` on its left (and never
+                // on its right), `Q` on the line, the stick parallel to the line.
+                let m1 = lp(q);
+                let m2 = lp(q.plus(V2::new(e.y, -e.x)));
                 let pieces = vec![
                     (
                         self.next_seq(),
-                        Constraint2D::SignedPointLineDistance {
-                            geom: pair(s, lb),
-                            point: lp(q),
-                            line1: *line1,
-                            line2: *line2,
-                            value: 0.0,
+                        Constraint2D::SignedPointLineRadius {
+                            geom: pair(cb, s),
+                            point: origin,
+                            line1: m1,
+                            line2: m2,
                         },
                     ),
+                    (self.next_seq(), on_line),
+                    (self.next_seq(), parallel),
                     (
                         self.next_seq(),
-                        coincidence(s, lp(q.plus(e.scale(r))), cb, Local::pt(0.0, 0.0)),
-                    ),
-                    (
-                        self.next_seq(),
-                        Constraint2D::Parallel {
-                            geom: pair(lb, s),
-                            dir1: Local::dir(line2.x - line1.x, line2.y - line1.y),
-                            dir2: lp(d.unit()),
+                        Constraint2D::SignedPointLineLimit {
+                            geom: pair(cb, s),
+                            point: origin,
+                            line1: m1,
+                            line2: m2,
+                            value: 0.0,
+                            at_most: false,
                         },
                     ),
                 ];
@@ -896,6 +1027,34 @@ impl ConstraintSystem {
             h.body.angle = a;
             h.body.norm = n;
         }
+    }
+}
+
+/// The tangent points of a circle tangency: the line through both centres (along `x` when
+/// they coincide) meets each circle twice, at `c − r·u` then `c + r·u`; of the four
+/// pairs the nearest is taken, an earlier pair winning a tie within `lin`.
+fn tangent_points(c1: V2<f64>, r1: f64, c2: V2<f64>, r2: f64, lin: f64) -> (V2<f64>, V2<f64>) {
+    let d = c2.minus(c1);
+    let u = if d.len() <= 1e-9 {
+        V2::new(1.0, 0.0)
+    } else {
+        d.unit()
+    };
+    let (a1, a2) = (c1.minus(u.scale(r1)), c1.plus(u.scale(r1)));
+    let (b1, b2) = (c2.minus(u.scale(r2)), c2.plus(u.scale(r2)));
+    let dist = |p: V2<f64>, q: V2<f64>| q.minus(p).len();
+    let (d11, d12, d21, d22) = (dist(a1, b1), dist(a1, b2), dist(a2, b1), dist(a2, b2));
+    let first = if d12 <= d11 { d12 } else { d11 };
+    let second = if d22 <= d21 { d22 } else { d21 };
+    let m = if second <= first { second } else { first };
+    if (m - d11).abs() < lin {
+        (a1, b1)
+    } else if (m - d12).abs() < lin {
+        (a1, b2)
+    } else if (m - d21).abs() < lin {
+        (a2, b1)
+    } else {
+        (a2, b2)
     }
 }
 
