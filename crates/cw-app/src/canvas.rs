@@ -1181,6 +1181,8 @@ impl Shell {
         }
         let grid_count = prims.len() - origins.len();
         // A line or point under the pointer wins over a face; a face over a plane or profile.
+        let priority = self.priority;
+        let drag_mode = self.drag_mode;
         let pick_at = |px: [f64; 2]| -> Option<Selection> {
             let prim = viewport::pick(&prims, &camera, rect, px);
             if let Some(p) = prim
@@ -1188,13 +1190,16 @@ impl Shell {
             {
                 return p.entity.clone().map(|e| Selection::new(e, None));
             }
-            crate::modeling::pick_vertex(&meshes, &camera, rect, px)
-                .or_else(|| crate::modeling::pick_edge(&meshes, &camera, rect, px))
-                .or_else(|| crate::modeling::pick_face(&meshes, &camera, rect, px))
+            let face = crate::modeling::pick_face(&meshes, &camera, rect, px);
+            let edge = crate::modeling::pick_edge(&meshes, &camera, rect, px);
+            let hit = crate::modeling::pick_vertex(&meshes, &camera, rect, px)
+                .or_else(|| edge.clone())
+                .or_else(|| face.clone())
                 .or_else(|| {
-                prim.and_then(|p| p.entity.clone())
-                    .map(|e| Selection::new(e, None))
-            })
+                    prim.and_then(|p| p.entity.clone())
+                        .map(|e| Selection::new(e, None))
+                });
+            crate::select_tools::prioritised(priority, hit, face, edge)
         };
         // Selection.
         let selecting = nav_mode.is_none() && !picking_center && !sketching;
@@ -1216,9 +1221,81 @@ impl Shell {
             && let Some(p) = response.interact_pointer_pos()
             && (selecting || nav_mode == Some(NavMode::ZoomWindow))
         {
-            self.drag = Some(Drag::Window(local(p)));
+            self.drag = Some(if nav_mode == Some(NavMode::ZoomWindow) {
+                Drag::Window(local(p))
+            } else {
+                match drag_mode {
+                    crate::select_tools::DragMode::Window => Drag::Window(local(p)),
+                    crate::select_tools::DragMode::Freeform => Drag::Freeform(vec![local(p)]),
+                    crate::select_tools::DragMode::Paint => {
+                        if !mods.shift && !ctrl {
+                            doc.selection.clear();
+                        }
+                        Drag::Paint
+                    }
+                }
+            });
         }
-        if let Some(Drag::Window(a)) = self.drag {
+        // Paint Selection takes what the pointer passes over.
+        if matches!(self.drag, Some(Drag::Paint)) {
+            if let Some(p) = response.interact_pointer_pos()
+                && let Some(hit) = pick_at(local(p))
+            {
+                if ctrl && !mods.shift {
+                    doc.selection.remove(&hit.entity);
+                } else {
+                    doc.selection.add(hit);
+                }
+            }
+            if response.drag_stopped() || response.interact_pointer_pos().is_none() {
+                self.drag = None;
+            }
+        }
+        // Freeform Selection takes what lies inside the outline drawn.
+        if let Some(Drag::Freeform(outline)) = &mut self.drag {
+            if let Some(p) = response.interact_pointer_pos() {
+                let q = local(p);
+                if outline.last().is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 2.0) {
+                    outline.push(q);
+                }
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let pts: Vec<egui::Pos2> = outline
+                .iter()
+                .map(|q| pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
+                .collect();
+            painter.add(egui::Shape::closed_line(
+                pts,
+                Stroke::new(1.0, highlight::window_border()),
+            ));
+            if response.drag_stopped() || response.interact_pointer_pos().is_none() {
+                let outline = outline.clone();
+                let inside = |q: [f64; 2]| crate::select_tools::in_outline(&outline, q);
+                let mut hits: Vec<Selection> = prims
+                    .iter()
+                    .filter(|p| {
+                        let pts = viewport::shape_points(&p.shape);
+                        !pts.is_empty()
+                            && pts.iter().all(|w| {
+                                viewport::project(&camera, rect, *w).is_some_and(inside)
+                            })
+                    })
+                    .filter_map(|p| p.entity.clone())
+                    .map(|e| Selection::new(e, None))
+                    .collect();
+                hits.extend(crate::select_tools::area_hits(&meshes, &camera, rect, false, &inside));
+                viewport::window_select(
+                    &mut doc.selection,
+                    hits,
+                    Modifiers {
+                        shift: mods.shift,
+                        ctrl,
+                    },
+                );
+                self.drag = None;
+            }
+        }
+        if let Some(Drag::Window(a)) = self.drag.clone() {
             if let Some(p) = response
                 .interact_pointer_pos()
                 .or_else(|| response.hover_pos())
@@ -1263,11 +1340,21 @@ impl Shell {
                         let mid = [rect.width / 2.0, rect.height / 2.0];
                         viewport::zoom_at(&mut doc.camera, rect, f, mid);
                     } else {
-                        let hits = viewport::window(&prims, &camera, rect, a, b)
+                        let mut hits: Vec<Selection> = viewport::window(&prims, &camera, rect, a, b)
                             .into_iter()
                             .filter_map(|h| h.entity.clone())
                             .map(|e| Selection::new(e, None))
                             .collect();
+                        let (lo, hi) = (
+                            [a[0].min(b[0]), a[1].min(b[1])],
+                            [a[0].max(b[0]), a[1].max(b[1])],
+                        );
+                        let inside = |q: [f64; 2]| {
+                            q[0] >= lo[0] && q[0] <= hi[0] && q[1] >= lo[1] && q[1] <= hi[1]
+                        };
+                        hits.extend(crate::select_tools::area_hits(
+                            &meshes, &camera, rect, crossing, &inside,
+                        ));
                         viewport::window_select(
                             &mut doc.selection,
                             hits,
