@@ -753,8 +753,9 @@ impl RipFeatures {
             }
         }
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
-        // unmeasured for rips (UNCERTAIN SM-32).
+        // Base name "Rip" verified (the rip constructor resolves it from the
+        // FeatureSheetMetalRip string-table key); first plain, nth "Rip{n}"
+        // per the per-metatype counter composition.
         let name = if self.count <= 1 {
             "Rip".to_owned()
         } else {
@@ -1084,7 +1085,7 @@ mod tests {
 
     #[test]
     fn naming_is_modeled_by_convention() {
-        // UNCERTAIN SM-32: first plain, nth "Rip{n}" (unmeasured).
+        // Base name "Rip" verified; first plain, nth "Rip{n}" per the counter.
         let mut features = RipFeatures::new();
         let first = features.add(along_edge_input()).unwrap();
         assert_eq!(first.name(), "Rip");
