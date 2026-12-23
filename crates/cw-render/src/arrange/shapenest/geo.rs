@@ -225,6 +225,39 @@ impl Geo {
     }
 
     // Spline table.
+    pub(crate) fn cp_x(&self, i: i32) -> f32 {
+        self.spx(i)
+    }
+    pub(crate) fn cp_y(&self, i: i32) -> f32 {
+        self.spy(i)
+    }
+    pub(crate) fn cp_z(&self, i: i32) -> f32 {
+        self.spz(i)
+    }
+    pub(crate) fn cp_kind(&self, i: i32) -> i16 {
+        self.sp_kind(i)
+    }
+    pub(crate) fn set_cp_xy(&mut self, i: i32, x: f32, y: f32) {
+        self.sp.set_f(o4(SP_X, i), x);
+        self.sp.set_f(o4(SP_Y, i), y);
+    }
+    pub(crate) fn set_cp_z(&mut self, i: i32, z: f32) {
+        self.sp.set_f(o4(SP_Z, i), z);
+    }
+    pub(crate) fn set_cp_kind(&mut self, i: i32, k: i16) {
+        self.set_sp_kind(i, k);
+    }
+    /// Copies control point `src` (position and kind) to `dst`.
+    pub(crate) fn move_cp(&mut self, dst: i32, src: i32) {
+        let (x, y, z, k) = (
+            self.spx(src),
+            self.spy(src),
+            self.spz(src),
+            self.sp_kind(src),
+        );
+        self.set_sp(dst, x, y, z);
+        self.set_sp_kind(dst, k);
+    }
     fn spx(&self, i: i32) -> f32 {
         self.sp.f(o4(SP_X, i))
     }
