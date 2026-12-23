@@ -103,6 +103,18 @@ pub(crate) fn eval_p(
             None => Err(LawError::Crash("a missing law is evaluated")),
         },
         Kind::Unary { class, sub } => unary(p, *class, sub, x, side),
+        Kind::Multiple {
+            class: class @ (Class::Bend | Class::TwistPath | Class::Unbend),
+            ..
+        } => match law.helper() {
+            Some(h) => eval_p(p, h, x, side),
+            // TWIST leaves the result untouched when it built nothing; BEND and UNBEND call
+            // through the missing law.
+            None if *class == Class::TwistPath => {
+                Err(LawError::Crash("a result that was never written is read"))
+            }
+            None => Err(LawError::Crash("a missing law is evaluated")),
+        },
         Kind::Binary { class, left, right } => binary(p, law, *class, left, right, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
