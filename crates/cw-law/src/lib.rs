@@ -25,10 +25,12 @@ pub mod parse;
 mod poly;
 pub mod problem;
 mod props;
+mod qsort;
 pub mod registry;
 mod roots;
 mod same;
 mod simplify;
+pub mod singular;
 pub mod transf;
 
 pub use data::{DataKind, LawData};
