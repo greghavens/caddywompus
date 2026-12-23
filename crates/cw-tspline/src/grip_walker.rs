@@ -401,18 +401,18 @@ pub(crate) fn sector_form(s: i32, a: i32, b: i32, n: i32) -> (i32, i32, i32) {
 /// A walk of the line of grips at ring position `s` of a vertex, row
 /// `row` out: the grips of sector `s − 1` along it, then those of sector
 /// `s` across it.
-struct GripLine {
+pub(crate) struct GripLine {
     vertex: i32,
     s: i32,
     backwards: bool,
     column: i32,
     row: i32,
-    lo: i32,
-    hi: i32,
+    pub(crate) lo: i32,
+    pub(crate) hi: i32,
 }
 
 impl GripLine {
-    fn new(groups: &Groups<'_>, vertex: i32, s: i32, backwards: bool) -> Self {
+    pub(crate) fn new(groups: &Groups<'_>, vertex: i32, s: i32, backwards: bool) -> Self {
         let row = groups.line_count(vertex, s) - 1;
         let mut line = GripLine {
             vertex,
