@@ -142,7 +142,11 @@ impl TripleProduct {
             return unset;
         };
         let speed = c1.length();
-        let unset = FunctionValue { speed, curve: [p, c1, c2], ..unset };
+        let unset = FunctionValue {
+            speed,
+            curve: [p, c1, c2],
+            ..unset
+        };
         let Some(t) = unit_derivatives(c1, c2, c3) else {
             return unset;
         };
