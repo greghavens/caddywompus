@@ -155,16 +155,16 @@ fn hole_note_setters_follow_the_geometry() {
     z.set_has_value(true);
     d.set_depth(z).unwrap();
     assert_eq!(d.depth().value(), 2.0);
-    assert!(
-        d.set_countersink_diameter(GeometricValue::create())
-            .is_err()
-    );
+    // A guard refuses only a value with `hasValue`.
+    d.set_countersink_diameter(GeometricValue::create()).unwrap();
+    assert!(d.set_countersink_diameter(GeometricValue::modeled(0.9)).is_err());
     d.set_counterbore(2, GeometricValue::create()).unwrap();
     d.set_want_quantity_note(false);
     assert!(!d.layout.plain_text().contains("QTYNOTE"));
     d.set_through(true);
     assert!(!d.depth().has_value());
-    assert!(d.set_radius(GeometricValue::create()).is_err());
+    d.set_radius(GeometricValue::create()).unwrap();
+    assert!(d.set_radius(GeometricValue::modeled(0.1)).is_err());
     // A shaft fit carried by the diameter replaces the shaft tolerance on the input.
     let mut fit = GeometricValue::create();
     fit.set_value(0.6);
@@ -191,12 +191,13 @@ fn conical_segments_refuse_threads() {
     let d = &mut input.data;
     assert!(d.set_threaded(true).is_err());
     assert!(d.set_threaded_through(true).is_err());
-    assert!(d.set_depth(GeometricValue::create()).is_err());
+    d.set_depth(GeometricValue::create()).unwrap();
+    assert!(d.set_depth(GeometricValue::modeled(1.0)).is_err());
     let mut a = GeometricValue::create();
     a.set_value(1.57);
     a.tolerance.set_symmetric(0.1);
     d.set_countersink_angle(a).unwrap();
-    assert!(!d.countersink_angle().tolerance.has_tolerances());
+    assert!(d.countersink_angle().tolerance.has_tolerances());
 }
 
 #[test]
@@ -385,7 +386,8 @@ fn created_notes_and_conversion() {
         .unwrap();
     let note = all.get(h).unwrap();
     assert_eq!(note.name(), "HoleThreadNote 1");
-    assert!(note.is_parametric());
+    assert!(note.is_parametric(false));
+    assert!(!note.is_parametric(true));
     assert!(all.convert_imported(&HOST, &settings, h).is_err());
     let dim = ImportedDimension {
         nominal_distance: GeometricValue::modeled(0.6),
@@ -871,25 +873,26 @@ fn leader_default_planes_supported_types_and_text_point() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_hole_note_inputs() {
-    // U-PMI-18: the quantity note is wanted for more than one hole; hasValue with 0 means
-    // the modeled value. U-PMI-13: a basic tolerance on the diameter is accepted. U-PMI-17:
-    // created notes are parametric. U-PMI-8: ASME user text keyed " R<RAD>" is placed after
-    // the radius.
+fn hole_note_inputs_follow_the_resolved_rules() {
+    // A new input always wants the quantity note, whatever the hole count; a basic
+    // tolerance on the diameter is accepted; a created note is parametric unless the
+    // design is direct-modelling; ASME user text keyed by the radius text follows the
+    // radius.
     let mut input = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(1)]).unwrap();
     assert!(input.data.is_want_quantity_note());
     let mut basic = GeometricValue::create();
     basic.set_value(0.6);
     basic.tolerance.set_basic();
     input.data.set_diameter(basic).unwrap();
+    assert_eq!(input.data.diameter().tolerance.tolerance_type(), crate::enums::PmiToleranceType::Basic);
     let mut all = PmiAnnotations::default();
     let id = all
         .add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input)
         .unwrap();
-    assert!(all.get(id).unwrap().is_parametric());
+    assert!(all.get(id).unwrap().is_parametric(false));
+    assert!(!all.get(id).unwrap().is_parametric(true));
     let single = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(2)]).unwrap();
-    assert!(!single.data.is_want_quantity_note());
+    assert!(single.data.is_want_quantity_note());
     let mut user = hole_text::UserText::new();
     user.insert(" R&lt;RAD&gt;".into(), " typ".into());
     let p = hole_text::HoleNoteTextParameters {
