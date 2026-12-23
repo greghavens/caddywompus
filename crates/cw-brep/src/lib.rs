@@ -19,6 +19,7 @@ pub mod builder;
 pub mod conventions;
 pub mod convexity;
 pub mod error;
+pub mod facet;
 pub mod manager;
 
 mod extent;
@@ -44,4 +45,4 @@ pub use conventions::{
 pub use error::{BRepError, GenericErrorCode};
 pub use face_eval::FaceEvaluator;
 pub use manager::{ImprintOutput, TemporaryBRepManager};
-pub use mass::MassProperties;
+pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};

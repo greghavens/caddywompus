@@ -180,6 +180,27 @@ fn polygon_area(points: &[Point2]) -> f64 {
 }
 
 impl<'a> FaceEvaluator<'a> {
+    /// The face's area as the boundary integral gives it, before the negative floor:
+    /// see [`SurfaceEvaluator::area`].
+    pub(crate) fn raw_area(&self) -> Result<f64, EvalError> {
+        Ok(match self.surface {
+            Surface::Plane(p) => face_area::plane_area(self.topo, self.slot, p, self.reversed)?,
+            Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::EllipticalCylinder(_)
+            | Surface::EllipticalCone(_) => {
+                face_area::cone_area(self.topo, self.slot, self.surface, self.reversed)?
+            }
+            Surface::Nurbs(_) => {
+                face_area::spline_area(self.topo, self.slot, self.surface, self.reversed)?
+            }
+            _ => match &self.region {
+                None => self.whole_area()?,
+                Some(region) => self.trimmed_area(region)?,
+            },
+        })
+    }
+
     /// The parameters of a point given in assembly space: moved back by the inverse of
     /// the occurrence transform, then projected onto the native surface.
     fn native_parameter(&self, point: Point3) -> Result<Point2, EvalError> {
@@ -1039,22 +1060,7 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     /// An evaluation failure along the boundary, or a computed area at or below
     /// −1e-12 cm². Each is an internal failure (code 2) at the API.
     fn area(&self) -> Result<f64, EvalError> {
-        let raw = match self.surface {
-            Surface::Plane(p) => face_area::plane_area(self.topo, self.slot, p, self.reversed)?,
-            Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::EllipticalCylinder(_)
-            | Surface::EllipticalCone(_) => {
-                face_area::cone_area(self.topo, self.slot, self.surface, self.reversed)?
-            }
-            Surface::Nurbs(_) => {
-                face_area::spline_area(self.topo, self.slot, self.surface, self.reversed)?
-            }
-            _ => match &self.region {
-                None => self.whole_area()?,
-                Some(region) => self.trimmed_area(region)?,
-            },
-        };
+        let raw = self.raw_area()?;
         if raw <= NEGATIVE_AREA_FLOOR {
             return Err(EvalError::NoSolution);
         }
