@@ -15,6 +15,8 @@ pub struct TFace {
     pub cone: Option<ConeInfo>,
     pub torus: Option<TorusInfo>,
     pub sphere: (V3, f64),
+    /// The box the face fills, for position tests; none means every point is on it.
+    pub extent: Option<(V3, V3)>,
 }
 
 /// A loop of the table kernel.
@@ -275,8 +277,8 @@ impl Kernel for TableKernel {
     fn sphere_info(&self, face: usize) -> (V3, f64) {
         self.faces[face].sphere
     }
-    fn check_position_on_face(&self, _point: V3, _face: usize) -> bool {
-        true
+    fn check_position_on_face(&self, point: V3, face: usize) -> bool {
+        self.face_point_distance(face, point) < 1e-6
     }
     fn face_vertices(&self, face: usize) -> Vec<usize> {
         let mut out = Vec::new();
@@ -323,6 +325,17 @@ impl Kernel for TableKernel {
         (0..self.edges.len())
             .filter(|e| self.edge_vertices(*e).contains(&vertex))
             .collect()
+    }
+    fn face_point_distance(&self, face: usize, point: V3) -> f64 {
+        let Some((lo, hi)) = self.faces[face].extent else {
+            return 0.0;
+        };
+        let mut sq = 0.0;
+        for i in 0..3 {
+            let d = (lo[i] - point[i]).max(point[i] - hi[i]).max(0.0);
+            sq += d * d;
+        }
+        f64::sqrt(sq)
     }
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64 {
         let e = &self.edges[edge];
