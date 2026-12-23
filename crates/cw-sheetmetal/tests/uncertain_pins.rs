@@ -638,16 +638,18 @@ fn lofted_facet_parameter_modeling() {
     assert!(feature.facet_control_parameter().is_none());
 }
 
-/// SM-28: the Undefined-type add rejection literal is unverified (the modeled candidate
-/// sits in the HemFeature string region) and the hem naming convention is flange
-/// analogy — no hem-name measurement exists.
+/// SM-28 settled: the Undefined-type add rejection throws the verified literal
+/// "Unsupported Hem Feature Definition Type" (code 3) — the input-side type
+/// dispatch rejects any definition type outside 1..6. The hem base name is
+/// "Hem" (verified from the flange-type name resolver's hem-flagged case); the
+/// first instance is plain, later instances compose the base name with the
+/// per-type counter ("Hem2", …).
 #[test]
-#[ignore = "needs differential confirmation"]
 fn hem_undefined_type_literal_and_naming() {
     use cw_sheetmetal::enums::BendPositionTypes;
     use cw_sheetmetal::hem::{HemFeatureInput, HemFeatures};
 
-    // Undefined type → add fails with the modeled literal (code 3).
+    // Undefined type → add fails with the verified literal (code 3).
     let mut features = HemFeatures::new();
     let err = features
         .add(features.create_hem_feature_input())
@@ -655,7 +657,7 @@ fn hem_undefined_type_literal_and_naming() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(err.message(), "Unsupported Hem Feature Definition Type");
 
-    // Naming by flange analogy: first plain, nth "Hem{n}" (unmeasured).
+    // Verified base name "Hem": first plain, nth "Hem{n}" per the counter.
     let mut input = HemFeatureInput::new();
     assert!(
         input
