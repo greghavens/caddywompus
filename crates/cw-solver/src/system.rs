@@ -3332,9 +3332,14 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
         Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
         Constraint2D::Parallel { geom, .. } => push_geom(*geom),
-        Constraint2D::TangentCircles { geom, internal } => {
+        Constraint2D::TangentCircles {
+            geom,
+            internal,
+            gap,
+        } => {
             push_geom(*geom);
             args.push(JournalArg::Flag(*internal));
+            args.push(JournalArg::Number(*gap));
         }
         Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::TangentLineCircle { geom, .. }
@@ -4596,6 +4601,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: false,
+            gap: 0.0,
         })
         .unwrap();
         s.solve().unwrap();
@@ -4620,6 +4626,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: false,
+            gap: 0.0,
         })
         .unwrap();
         // Two grounded points 10 apart can never be 1 apart: the solve fails.
