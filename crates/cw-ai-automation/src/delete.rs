@@ -424,7 +424,7 @@ mod tests {
         // Delete the two outer features by name; the middle one survives.
         let value = run(
             &mut design,
-            &json!({"featureNames": ["BoxPrimitive1", "Sphere1"]}),
+            &json!({"featureNames": ["BoxPrimitive1", "SpherePrimitive1"]}),
         );
         assert_eq!(value["deletedCount"], 2);
         assert_eq!(design.entries().len(), 1);
