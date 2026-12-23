@@ -1968,7 +1968,7 @@ mod tests {
         assert_eq!(RuledSurfaceCornerTypes::from_api_value(2), None);
         assert_eq!(
             FeatureClass::RuledSurface.class_type(),
-            "cw::features::RuledSurfaceFeature"
+            "cw::fusion::RuledSurfaceFeature"
         );
     }
 
