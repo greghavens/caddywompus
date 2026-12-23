@@ -194,6 +194,35 @@ impl ConstraintSystem {
         }
     }
 
+    /// Whether user body `b` can move (neither grounded nor externally driven) and no
+    /// active constraint is attached to it (a tangency's tangent point does not attach
+    /// the tangency to the point's body).
+    fn unconstrained_free_body(&self, b: usize) -> bool {
+        let body = self.stored_body(b);
+        if body.grounded || body.externally_driven {
+            return false;
+        }
+        !self.constraints.iter().any(|(h, c)| {
+            let attached = match c {
+                Constraint2D::TangentLineCircle { geom, .. } => {
+                    geom.body_a == Some(b) || geom.body_b == Some(b)
+                }
+                _ => c.bodies().contains(&b),
+            };
+            h.active && attached
+        })
+    }
+
+    /// Appends a helper body for `owner` placed at `at` (unturned); returns its key.
+    fn new_helper_at(&mut self, owner: usize, grounded: bool, at: V2<f64>) -> usize {
+        let key = self.new_helper(owner, grounded);
+        if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
+            h.body.x = at.x;
+            h.body.y = at.y;
+        }
+        key
+    }
+
     /// The global index of an owner's helper ordinal.
     fn helper_index(&self, owner: usize, ordinal: usize) -> Option<usize> {
         self.helpers
@@ -920,12 +949,16 @@ impl ConstraintSystem {
             // `Q + r·e` on the centre, and the stick kept parallel to the line.
             // A line-circle tangency with a gap and a fixed radius: the centre's signed
             // distance from the line, turned so the centre is on its left, is the radius
-            // less the gap.
+            // less the gap. A tangent point lies on the line, and a helper placed (and
+            // turning about) `H = C + v·u` (`u` the unit vector from the centre to its foot)
+            // holds the centre at `H` and the point `T = foot(tangent point) − s·dir`,
+            // `s = √(r² − (r − v)²)`, at the tangent point.
             Constraint2D::TangentLineCircle {
                 geom,
                 line1,
                 line2,
                 gap,
+                tangent_point,
             } if gap.abs() > lin && self.radii_fixed(c) => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -949,15 +982,41 @@ impl ConstraintSystem {
                     line2: b,
                     value: r - gap,
                 };
-                (Shape::Single, vec![(self.next_seq(), piece)])
+                let mut pieces = vec![(self.next_seq(), piece)];
+                if let Some((tb, tl)) = *tangent_point {
+                    pieces.push((
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(tb, lb),
+                            point: tl,
+                            line1: *line1,
+                            line2: *line2,
+                        },
+                    ));
+                    let du = d.unit();
+                    let foot = |p: V2<f64>| o.plus(du.scale(p.minus(o).dot(du)));
+                    let s = (r * r - (r - gap) * (r - gap)).sqrt();
+                    let t = foot(self.world_point(tb, tl)).minus(du.scale(s));
+                    let h = centre.plus(foot(centre).minus(centre).unit().scale(*gap));
+                    let sk = helper(self.new_helper_at(id, false, h));
+                    let pose = self.pose_of(sk);
+                    pieces.push((
+                        self.next_seq(),
+                        coincidence(cb, Local::pt(0.0, 0.0), sk, to_local(pose, h)),
+                    ));
+                    pieces.push((self.next_seq(), coincidence(sk, to_local(pose, t), tb, tl)));
+                }
+                (Shape::Single, pieces)
             }
             // With a variable radius: the centre's signed distance from the line, turned so
-            // the centre is on its left and moved the gap to its right, is the radius.
+            // the centre is on its left and moved the gap to its right, is the radius. A
+            // tangent point lies on the line and on the circle.
             Constraint2D::TangentLineCircle {
                 geom,
                 line1,
                 line2,
                 gap,
+                tangent_point,
             } if gap.abs() > lin => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -976,10 +1035,33 @@ impl ConstraintSystem {
                     line1: to_local(pose, shifted),
                     line2: to_local(pose, shifted.plus(u)),
                 };
-                (Shape::Single, vec![(self.next_seq(), piece)])
+                let mut pieces = vec![(self.next_seq(), piece)];
+                if let Some((tb, tl)) = *tangent_point {
+                    pieces.push((
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(tb, lb),
+                            point: tl,
+                            line1: *line1,
+                            line2: *line2,
+                        },
+                    ));
+                    pieces.push((
+                        self.next_seq(),
+                        Constraint2D::PointOnCircle {
+                            geom: pair(tb, cb),
+                            point: tl,
+                        },
+                    ));
+                }
+                (Shape::Single, pieces)
             }
             Constraint2D::TangentLineCircle {
-                geom, line1, line2, ..
+                geom,
+                line1,
+                line2,
+                tangent_point,
+                ..
             } => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -1012,35 +1094,48 @@ impl ConstraintSystem {
                     value: 0.0,
                 };
                 let origin = Local::pt(0.0, 0.0);
-                if self.radii_fixed(c) {
-                    let pieces = vec![
+                let mut pieces = if self.radii_fixed(c) {
+                    vec![
                         (self.next_seq(), on_line),
                         (
                             self.next_seq(),
                             coincidence(s, lp(q.plus(e.scale(r))), cb, origin),
                         ),
                         (self.next_seq(), parallel),
+                    ]
+                } else {
+                    // With a variable radius the stick carries the line `M` through `Q`
+                    // with left normal `e`: the centre lies the radius from `M` on its left
+                    // (and never on its right), `Q` on the line, the stick parallel to the
+                    // line; with a tangent point the centre also stays on the stick's
+                    // normal through `Q`.
+                    let m1 = lp(q);
+                    let m2 = lp(q.plus(V2::new(e.y, -e.x)));
+                    let mut pieces = vec![
+                        (
+                            self.next_seq(),
+                            Constraint2D::SignedPointLineRadius {
+                                geom: pair(cb, s),
+                                point: origin,
+                                line1: m1,
+                                line2: m2,
+                            },
+                        ),
+                        (self.next_seq(), on_line),
+                        (self.next_seq(), parallel),
                     ];
-                    return (Shape::Single, pieces);
-                }
-                // With a variable radius the stick carries the line `M` through `Q` with
-                // left normal `e`: the centre lies the radius from `M` on its left (and never
-                // on its right), `Q` on the line, the stick parallel to the line.
-                let m1 = lp(q);
-                let m2 = lp(q.plus(V2::new(e.y, -e.x)));
-                let pieces = vec![
-                    (
-                        self.next_seq(),
-                        Constraint2D::SignedPointLineRadius {
-                            geom: pair(cb, s),
-                            point: origin,
-                            line1: m1,
-                            line2: m2,
-                        },
-                    ),
-                    (self.next_seq(), on_line),
-                    (self.next_seq(), parallel),
-                    (
+                    if tangent_point.is_some() {
+                        pieces.push((
+                            self.next_seq(),
+                            Constraint2D::PointOnLine {
+                                geom: pair(cb, s),
+                                point: origin,
+                                line1: lp(q),
+                                line2: lp(q.plus(e)),
+                            },
+                        ));
+                    }
+                    pieces.push((
                         self.next_seq(),
                         Constraint2D::SignedPointLineLimit {
                             geom: pair(cb, s),
@@ -1050,8 +1145,35 @@ impl ConstraintSystem {
                             value: 0.0,
                             at_most: false,
                         },
-                    ),
-                ];
+                    ));
+                    pieces
+                };
+                // A tangent point is the stick's foot `Q`; when the radii count as fixed by
+                // the solve mode and the point's body is free and has no other constraint,
+                // the point lies on the line and on the circle instead.
+                if let Some((tb, tl)) = *tangent_point {
+                    let as_fixed = self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0;
+                    if as_fixed && self.unconstrained_free_body(tb) {
+                        pieces.push((
+                            self.next_seq(),
+                            Constraint2D::PointOnLine {
+                                geom: pair(tb, lb),
+                                point: tl,
+                                line1: *line1,
+                                line2: *line2,
+                            },
+                        ));
+                        pieces.push((
+                            self.next_seq(),
+                            Constraint2D::PointOnCircle {
+                                geom: pair(tb, cb),
+                                point: tl,
+                            },
+                        ));
+                    } else {
+                        pieces.push((self.next_seq(), coincidence(s, lp(q), tb, tl)));
+                    }
+                }
                 (Shape::Single, pieces)
             }
             _ => (Shape::Direct, Vec::new()),
@@ -1368,7 +1490,13 @@ impl ConstraintSystem {
     /// Appends what the solver works on for constraint `id` (a handle or a nested
     /// compound) with attach order `seq` when it is solved as itself: its pieces, each
     /// nested compound among them expanded in its place.
-    fn expand_one(&self, id: usize, c: &Constraint2D, seq: u64, out: &mut Vec<(u64, Constraint2D)>) {
+    fn expand_one(
+        &self,
+        id: usize,
+        c: &Constraint2D,
+        seq: u64,
+        out: &mut Vec<(u64, Constraint2D)>,
+    ) {
         let resolve = |piece: &Constraint2D| self.resolved(piece);
         match self.prepared.get(&id) {
             Some(p) if p.shape == Shape::Empty => {}
@@ -1889,7 +2017,9 @@ impl ConstraintSystem {
                 p.pieces.iter().enumerate().all(|(i, (_, piece))| {
                     match p.nested.iter().find(|(k, _)| *k == i) {
                         Some(&(_, sub)) => self.met_of(sub, piece),
-                        None => self.resolved(piece).is_some_and(|q| self.constraint_met(&q)),
+                        None => self
+                            .resolved(piece)
+                            .is_some_and(|q| self.constraint_met(&q)),
                     }
                 })
             }
