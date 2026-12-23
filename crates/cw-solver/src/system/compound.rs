@@ -72,8 +72,13 @@ pub(super) enum Shape {
     Stick { value: f64 },
     /// Signed point-point stick: `[A ~ stick, stick end ~ B, lower limit, upper limit]`.
     SignedStick { value: f64 },
-    /// Point-line stick: `[P ~ stick, stick line parallel, stick origin on the line]`.
-    LineStick { value: f64 },
+    /// Point-line stick: `[P ~ stick, stick line parallel, stick origin on the line]`,
+    /// starting at piece `at`, against the line on `line_body`.
+    LineStick {
+        value: f64,
+        at: usize,
+        line_body: usize,
+    },
 }
 
 /// The inverse of a pose `(p0, p1, tx, ty)` applied to a world point.
@@ -273,42 +278,209 @@ impl ConstraintSystem {
                     };
                     return (Shape::Single, vec![(self.next_seq(), piece)]);
                 }
-                let p = self.world_point(*point_body, *point);
-                let o = self.world_point(lb, *line1);
-                let d = self.world_point(lb, *line2).minus(o);
-                let foot = o.plus(d.scale(p.minus(o).dot(d) / d.dot(d)));
-                let fp = foot.minus(p);
-                let u = if fp.len() == 0.0 {
-                    V2::new(-d.y, d.x).scale(1.0 / d.len())
-                } else {
-                    fp.unit()
+                let pieces = self.point_line_stick(id, *point_body, *point, lb, *line1, *line2, v);
+                (
+                    Shape::LineStick {
+                        value: v,
+                        at: 0,
+                        line_body: lb,
+                    },
+                    pieces,
+                )
+            }
+            Constraint2D::LineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (Some(ba), Some(bb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
                 };
-                let q = p.plus(u.scale(v));
-                let s = helper(self.new_helper(id, false));
-                let pieces = vec![
-                    (self.next_seq(), coincidence(*point_body, *point, s, lp(p))),
-                    (
-                        self.next_seq(),
-                        Constraint2D::Parallel {
-                            geom: pair(s, lb),
-                            dir1: lp(d.unit()),
-                            dir2: Local::dir(line2.x - line1.x, line2.y - line1.y),
-                        },
-                    ),
-                    (
-                        self.next_seq(),
-                        Constraint2D::PointOnLine {
-                            geom: pair(s, lb),
-                            point: lp(q),
-                            line1: *line1,
-                            line2: *line2,
-                        },
-                    ),
-                ];
-                (Shape::LineStick { value: v }, pieces)
+                let v = *value;
+                let parallel = Constraint2D::Parallel {
+                    geom: pair(ba, bb),
+                    dir1: Local::dir(a2.x - a1.x, a2.y - a1.y),
+                    dir2: Local::dir(b2.x - b1.x, b2.y - b1.y),
+                };
+                // Created at zero: when other zero distances already put a point on both
+                // lines, only the parallel piece is built.
+                if self.zero_lines.contains(&id) && self.lines_already_joined(c) {
+                    return (Shape::Single, vec![(self.next_seq(), parallel)]);
+                }
+                if v.abs() < lin {
+                    // Collinear: parallel, and line a's foot of `b1` on line b.
+                    let pa = self.world_point(ba, *a1);
+                    let da = self.world_point(ba, *a2).minus(pa);
+                    let q = self.world_point(bb, *b1);
+                    let foot = pa.plus(da.scale(q.minus(pa).dot(da) / da.dot(da)));
+                    let on = Constraint2D::PointOnLine {
+                        geom: pair(ba, bb),
+                        point: to_local(self.pose_of(ba), foot),
+                        line1: *b1,
+                        line2: *b2,
+                    };
+                    let pieces = vec![(self.next_seq(), parallel), (self.next_seq(), on)];
+                    return (Shape::Single, pieces);
+                }
+                // The parallel piece, then the distance from `a1` to line b as a stick.
+                let mut pieces = vec![(self.next_seq(), parallel)];
+                pieces.extend(self.point_line_stick(id, ba, *a1, bb, *b1, *b2, v));
+                (
+                    Shape::LineStick {
+                        value: v,
+                        at: 1,
+                        line_body: bb,
+                    },
+                    pieces,
+                )
             }
             _ => (Shape::Direct, Vec::new()),
         }
+    }
+
+    /// The point-line stick pieces for a distance `v` (at least the linear tolerance) from
+    /// the point on `point_body` to the line on `lb`: the point coincident with a new stick
+    /// helper, the stick line parallel to the line and its origin
+    /// `Q = P + v·unit(F − P)` on the line (`F` the foot of `P`; the line's left normal
+    /// when `P` is on the line).
+    #[allow(clippy::too_many_arguments)]
+    fn point_line_stick(
+        &mut self,
+        id: usize,
+        point_body: usize,
+        point: Local,
+        lb: usize,
+        line1: Local,
+        line2: Local,
+        v: f64,
+    ) -> Vec<(u64, Constraint2D)> {
+        let p = self.world_point(point_body, point);
+        let o = self.world_point(lb, line1);
+        let d = self.world_point(lb, line2).minus(o);
+        let foot = o.plus(d.scale(p.minus(o).dot(d) / d.dot(d)));
+        let fp = foot.minus(p);
+        let u = if fp.len() == 0.0 {
+            V2::new(-d.y, d.x).scale(1.0 / d.len())
+        } else {
+            fp.unit()
+        };
+        let q = p.plus(u.scale(v));
+        let s = HELPER_BASE + self.new_helper(id, false);
+        vec![
+            (self.next_seq(), coincidence(point_body, point, s, lp(p))),
+            (
+                self.next_seq(),
+                Constraint2D::Parallel {
+                    geom: pair(s, lb),
+                    dir1: lp(d.unit()),
+                    dir2: Local::dir(line2.x - line1.x, line2.y - line1.y),
+                },
+            ),
+            (
+                self.next_seq(),
+                Constraint2D::PointOnLine {
+                    geom: pair(s, lb),
+                    point: lp(q),
+                    line1,
+                    line2,
+                },
+            ),
+        ]
+    }
+
+    /// Whether zero distances already join the two lines of a line-line distance. For each
+    /// line, the active zero point-line distances (value below the linear tolerance)
+    /// touching that line's body whose own line is collinear with it collect one point per
+    /// point body. The lines are joined when one body has the same point (within the
+    /// linear tolerance) in both collections, or when an active zero unsigned point-point
+    /// distance touches two different bodies of the two collections.
+    fn lines_already_joined(&self, c: &Constraint2D) -> bool {
+        let Constraint2D::LineLineDistance {
+            geom,
+            a1,
+            a2,
+            b1,
+            b2,
+            ..
+        } = c
+        else {
+            return false;
+        };
+        let (Some(ba), Some(bb)) = (geom.body_a, geom.body_b) else {
+            return false;
+        };
+        let lin = self.tol.linear_tolerance();
+        let ang = self.tol.angular_tolerance();
+        let collect = |body: usize, l1: Local, l2: Local| -> Vec<(usize, V2<f64>)> {
+            let o = self.world_point(body, l1);
+            let d = self.world_point(body, l2).minus(o);
+            let mut out: Vec<(usize, V2<f64>)> = Vec::new();
+            for (h, k) in &self.constraints {
+                if !h.active || !k.bodies().contains(&body) {
+                    continue;
+                }
+                let Constraint2D::PointLineDistance {
+                    point,
+                    point_body,
+                    line1,
+                    line1_body,
+                    line2,
+                    line2_body,
+                    value,
+                    ..
+                } = k
+                else {
+                    continue;
+                };
+                if value.abs() >= lin {
+                    continue;
+                }
+                let ko = self.world_point(*line1_body, *line1);
+                let kd = self.world_point(*line2_body, *line2).minus(ko);
+                if collinear(o, d, ko, kd, lin, ang) {
+                    let p = self.world_point(*point_body, *point);
+                    if let Some(e) = out.iter_mut().find(|(b, _)| b == point_body) {
+                        e.1 = p;
+                    } else {
+                        out.push((*point_body, p));
+                    }
+                }
+            }
+            out
+        };
+        let first = collect(ba, *a1, *a2);
+        let second = collect(bb, *b1, *b2);
+        for (b, p) in &first {
+            if let Some((_, q)) = second.iter().find(|(k, _)| k == b) {
+                let e = p.minus(*q);
+                if e.dot(e) <= lin * lin {
+                    return true;
+                }
+            }
+        }
+        for (k1, _) in &first {
+            for (k2, _) in &second {
+                if k1 == k2 {
+                    continue;
+                }
+                let joined = self.constraints.iter().any(|(h, k)| {
+                    let zero = matches!(
+                        k,
+                        Constraint2D::PointPointDistance { signed: false, value, .. }
+                            if value.abs() < lin
+                    );
+                    let bs = k.bodies();
+                    h.active && zero && bs.contains(k1) && bs.contains(k2)
+                });
+                if joined {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Re-snaps the pieces of constraint `id` to the current geometry.
@@ -380,21 +552,31 @@ impl ConstraintSystem {
                     *v2 = dir_to_local(s2, ab);
                 }
             }
-            (Shape::LineStick { value }, Constraint2D::PointLineDistance { line1_body, .. }) => {
+            (
+                Shape::LineStick {
+                    value,
+                    at,
+                    line_body,
+                },
+                _,
+            ) => {
                 let Some(s) = self.helper_index(id, 0) else {
                     return;
                 };
-                let lb = *line1_body;
+                let lb = line_body;
                 let stick = self.pose_of(s);
-                let (ps_local, q_local, d_local) =
-                    match (prep.pieces.first(), prep.pieces.get(1), prep.pieces.get(2)) {
-                        (
-                            Some((_, Constraint2D::CoincidentPoints { local2, .. })),
-                            Some((_, Constraint2D::Parallel { dir1, .. })),
-                            Some((_, Constraint2D::PointOnLine { point, .. })),
-                        ) => (*local2, *point, *dir1),
-                        _ => return,
-                    };
+                let (ps_local, q_local, d_local) = match (
+                    prep.pieces.get(at),
+                    prep.pieces.get(at + 1),
+                    prep.pieces.get(at + 2),
+                ) {
+                    (
+                        Some((_, Constraint2D::CoincidentPoints { local2, .. })),
+                        Some((_, Constraint2D::Parallel { dir1, .. })),
+                        Some((_, Constraint2D::PointOnLine { point, .. })),
+                    ) => (*local2, *point, *dir1),
+                    _ => return,
+                };
                 // Everything is measured against the stick's own line (its point and
                 // direction), so the stick keeps its gap of `value` to the stick point.
                 let ps = self.world_point(s, ps_local);
@@ -415,7 +597,7 @@ impl ConstraintSystem {
                     let u = if fp.len() == 0.0 { left } else { fp.unit() };
                     let origin = ps.plus(u.scale(value));
                     if let Some((_, Constraint2D::PointOnLine { point, .. })) =
-                        prep.pieces.get_mut(2)
+                        prep.pieces.get_mut(at + 2)
                     {
                         *point = to_local(stick, origin);
                     }
@@ -425,7 +607,7 @@ impl ConstraintSystem {
                     let u = if pf.len() == 0.0 { left } else { pf.unit() };
                     let np = foot.plus(u.scale(value));
                     if let Some((_, Constraint2D::CoincidentPoints { local2, .. })) =
-                        prep.pieces.get_mut(0)
+                        prep.pieces.get_mut(at)
                     {
                         *local2 = to_local(stick, np);
                     }
@@ -503,4 +685,28 @@ impl ConstraintSystem {
             h.body.norm = n;
         }
     }
+}
+
+/// Whether the line through `o2` along `d2` is collinear with the line through `o1` along
+/// `d1`: the unit directions (the second flipped onto the first's side) differ by at most
+/// `ang`, and `o1` is within `lin` of the second line.
+fn collinear(o1: V2<f64>, d1: V2<f64>, o2: V2<f64>, d2: V2<f64>, lin: f64, ang: f64) -> bool {
+    let unit = |v: V2<f64>| {
+        let l = v.len();
+        if l == 0.0 { v } else { v.scale(1.0 / l) }
+    };
+    let (u1, mut u2) = (unit(d1), unit(d2));
+    if u1.dot(u2) < 0.0 {
+        u2 = u2.scale(-1.0);
+    }
+    if u1.minus(u2).len() > ang {
+        return false;
+    }
+    let e = o1.minus(o2);
+    if e.dot(e) <= lin * lin {
+        return true;
+    }
+    let foot = o2.plus(u2.scale(e.dot(u2)));
+    let f = foot.minus(o1);
+    f.dot(f) <= lin * lin
 }
