@@ -446,7 +446,10 @@ mod tests {
         let via = set.builtin(30).and_then(|r| r.sizing.clone()).unwrap();
         assert_eq!(via.variant, Some(RingVariant::InnerVia));
         assert!(via.calculated);
-        assert_eq!((via.absolute, via.minimum, via.maximum), (65_024, 65_024, 162_560));
+        assert_eq!(
+            (via.absolute, via.minimum, via.maximum),
+            (65_024, 65_024, 162_560)
+        );
         assert!((via.percentage - 0.25).abs() < 1e-12);
         assert_eq!(via.match_outer, Some(false));
         let nf = set.builtin(33).and_then(|r| r.sizing.clone()).unwrap();
