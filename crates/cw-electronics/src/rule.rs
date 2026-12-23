@@ -576,6 +576,20 @@ impl RuleSet {
         self.lists.get(&kind.0).map_or(&[], Vec::as_slice)
     }
 
+    /// The built-in rule with an identity, for changing it.
+    pub fn builtin_mut(&mut self, id: u8) -> Option<&mut Rule> {
+        self.lists
+            .values_mut()
+            .flatten()
+            .find(|r| r.builtin == Some(id))
+    }
+
+    /// The built-in rule with an identity.
+    #[must_use]
+    pub fn builtin(&self, id: u8) -> Option<&Rule> {
+        self.lists.values().flatten().find(|r| r.builtin == Some(id))
+    }
+
     /// Appends a rule to its kind's list.
     pub fn push(&mut self, rule: Rule) {
         self.lists.entry(rule.kind.0).or_default().push(rule);
