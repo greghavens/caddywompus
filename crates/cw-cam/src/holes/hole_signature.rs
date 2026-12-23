@@ -4,7 +4,7 @@
 use super::dimension::DimensionConstraint as Dc;
 use super::segment::{HoleFaceType, RadialChange, TemplateError};
 use super::pmi::BadOptionalAccess;
-use super::segment::{extract_double_attribute, stoi, FilletType};
+use super::segment::{extract_double_attribute, stoi, DimensionMatchingType, FilletType};
 use super::segment_signature::{SegmentKind, SegmentMatchingOptions, SegmentSignature};
 use crate::additive::fea::format_f;
 use crate::xml::Element;
@@ -798,6 +798,18 @@ impl HoleSignature {
             r.set_bottom_radius(&self.segments[i].top_radius());
         } else {
             r.set_top_radius(&self.segments[i].bottom_radius());
+            if fillet {
+                if let SegmentKind::Cylinder(c) = &self.segments[i].kind {
+                    let pmi = &c.pmi_counterbore_radius;
+                    if cylinder_has_pmi_counterbore_radius(c) && pmi.dimension.has_nominal_value() {
+                        if let SegmentKind::Fillet(f) = &mut r.kind {
+                            f.set_fillet_radius(&pmi.dimension);
+                            f.set_fillet_radius_matching_type(DimensionMatchingType::Pmi);
+                            f.pmi_radius = pmi.clone();
+                        }
+                    }
+                }
+            }
         }
         if let Some(f) = flat {
             if upper {
@@ -818,6 +830,180 @@ impl HoleSignature {
     /// `addLowerChamfer`: a chamfer on the bottom edge of the cylinder at `i`.
     pub fn add_lower_chamfer(&mut self, i: usize) -> bool {
         self.add_edge_round(i, false, false)
+    }
+
+    /// `addLowerFillet`: a fillet on the bottom edge of the cylinder at `i`. A cylinder
+    /// with a PMI counterbore radius that has a nominal gives the fillet that radius,
+    /// matched by PMI.
+    pub fn add_lower_fillet(&mut self, i: usize) -> bool {
+        self.add_edge_round(i, false, true)
+    }
+
+    /// `addLowerFilletForCounterborePMI`: below a cylinder that has a PMI counterbore
+    /// radius and no torus under it, a fillet whose radius is that PMI value (or
+    /// Undefined), widening when the cylinder's bottom is narrower than the next top. A
+    /// flat two below starts at the fillet's bottom.
+    pub fn add_lower_fillet_for_counterbore_pmi(&mut self, i: usize) -> bool {
+        let n = self.len();
+        let SegmentKind::Cylinder(c) = &self.segments[i].kind else {
+            return false;
+        };
+        if !cylinder_has_pmi_counterbore_radius(c) {
+            return false;
+        }
+        if i < n - 1 && self.face(i + 1) == HoleFaceType::Torus {
+            return false;
+        }
+        let pmi = c.pmi_counterbore_radius.clone();
+        let id = self.next_available_segment_id();
+        let mut r = SegmentSignature::fillet(id, false);
+        let cyl_bottom = self.segments[i].bottom_radius();
+        let expanding = i < n - 1 && {
+            let next_top = self.segments[i + 1].top_radius();
+            next_top.has_nominal_value()
+                && cyl_bottom.has_nominal_value()
+                && cyl_bottom.exact_or_nominal_value() < next_top.exact_or_nominal_value()
+        };
+        if let SegmentKind::Fillet(f) = &mut r.kind {
+            f.set_top_radius(&cyl_bottom);
+            let radius = if pmi.dimension.has_nominal_value() { pmi.dimension } else { Dc::undefined() };
+            f.set_fillet_radius(&radius);
+        }
+        r.set_is_expanding(expanding);
+        if let SegmentKind::Fillet(f) = &mut r.kind {
+            f.set_fillet_radius_matching_type(DimensionMatchingType::Pmi);
+            f.pmi_radius = pmi;
+        }
+        let bottom = r.bottom_radius();
+        self.segments.insert(i + 1, r);
+        if i + 2 < self.len() && self.is_flat(i + 2) {
+            self.segments[i + 2].set_top_radius(&bottom);
+        }
+        true
+    }
+
+    /// `updateFilletedSegmentHeight`: the cylinder at `i` takes its full height less the
+    /// heights of the fillets on its edges (each at least 0, a missing nominal read as 0),
+    /// at least 0. Without fillets it takes the full height; an Undefined full height
+    /// leaves it Undefined. False when a value is invalid.
+    pub fn update_filleted_segment_height(&mut self, i: usize) -> bool {
+        let n = self.len();
+        let SegmentKind::Cylinder(c) = &self.segments[i].kind else {
+            panic!("updateFilletedSegmentHeight needs a cylinder");
+        };
+        let full = c.full_height;
+        if full.is_undefined() {
+            self.set_cylinder_height(i, Dc::undefined());
+            return true;
+        }
+        let mut up = Dc::exact(0.0);
+        let mut lo = Dc::exact(0.0);
+        let upper = i > 0 && self.segments[i - 1].is_upper_fillet();
+        if upper {
+            up = self.segments[i - 1].height();
+        }
+        let lower = i < n - 1 && self.segments[i + 1].is_lower_fillet();
+        if lower {
+            lo = self.segments[i + 1].height();
+        } else if !upper {
+            self.set_cylinder_height(i, full);
+            return true;
+        }
+        if !(full.is_valid() && up.is_valid() && lo.is_valid()) {
+            return false;
+        }
+        let mut u = up.intersect(&Dc::minimum(0.0), EPS);
+        let mut l = lo.intersect(&Dc::minimum(0.0), EPS);
+        if !u.has_nominal_value() {
+            u.set_nominal_value(0.0);
+        }
+        if !l.has_nominal_value() {
+            l.set_nominal_value(0.0);
+        }
+        let mut h = full.subtract(&u).subtract(&l);
+        if !h.is_undefined() {
+            h = h.intersect(&Dc::minimum(0.0), EPS);
+        }
+        let ok = h.is_valid();
+        if ok {
+            self.set_cylinder_height(i, h);
+        }
+        ok
+    }
+
+    fn set_cylinder_height(&mut self, i: usize, h: Dc) {
+        if let SegmentKind::Cylinder(c) = &mut self.segments[i].kind {
+            c.height = h;
+        }
+    }
+
+    /// `updateLowerFlat`: a blind hole that does not close to a point ends in a flat built
+    /// under its last segment; any other hole loses a bottom flat. A bottom flat that no
+    /// longer starts at the segment above is rebuilt with the same id.
+    pub fn update_lower_flat(&mut self) {
+        let n = self.len();
+        if n == 0 {
+            return;
+        }
+        let closes = |d: &Dc, need_nominal: bool| {
+            let known = if need_nominal { d.has_nominal_value() } else { !d.is_undefined() };
+            known && {
+                let v = d.exact_or_nominal_value();
+                -EPS < v && v < EPS
+            }
+        };
+        if self.is_flat(n - 1) {
+            if n < 2 {
+                return;
+            }
+            let above = self.segments[n - 2].bottom_radius();
+            if self.hole_type != HoleType::Blind || closes(&above, false) {
+                self.segments.pop();
+            } else if !above.is_equal(&self.segments[n - 1].top_radius(), EPS) {
+                let id = self.segments[n - 1].base.segment_id;
+                self.segments.pop();
+                let f = SegmentSignature::flat_under(id, &self.segments[n - 2]);
+                self.segments.push(f);
+            }
+        } else {
+            let b = self.segments[n - 1].bottom_radius();
+            if self.hole_type == HoleType::Blind && !closes(&b, true) {
+                let id = self.next_available_segment_id();
+                let f = SegmentSignature::flat_under(id, &self.segments[n - 1]);
+                self.segments.push(f);
+            }
+        }
+    }
+
+    /// `getAverageRadius`: the running mean of the radii with a nominal over the display
+    /// segments that are not fillets: a torus gives its major radius, any other segment its
+    /// top radius and, when it widens or narrows, its bottom radius too.
+    #[must_use]
+    pub fn average_radius(&self) -> f64 {
+        let mut avg = 0.0;
+        let mut k = 0i32;
+        for s in &self.segments {
+            if !s.is_display_segment() || s.is_fillet() {
+                continue;
+            }
+            let radii = if s.base.face_type == HoleFaceType::Torus {
+                vec![s.torus_data().map_or_else(Dc::undefined, |t| t.major)]
+            } else {
+                let mut v = vec![s.top_radius()];
+                if s.is_expanding() || s.is_contracting() {
+                    v.push(s.bottom_radius());
+                }
+                v
+            };
+            for d in radii {
+                if d.has_nominal_value() {
+                    let x = d.exact_or_nominal_value();
+                    k += 1;
+                    avg = avg * (f64::from(k - 1) / f64::from(k)) + x / f64::from(k);
+                }
+            }
+        }
+        avg
     }
 
     /// `addUpperFillet`: a fillet on the top edge of the cylinder at `i`.
@@ -1511,6 +1697,13 @@ impl HoleSignature {
     }
 }
 
+/// `CylinderSegmentSignature::hasPMICounterboreRadius`: the PMI counterbore radius has a
+/// nominal or is Undefined.
+fn cylinder_has_pmi_counterbore_radius(c: &super::segment_signature::CylinderData) -> bool {
+    let d = &c.pmi_counterbore_radius.dimension;
+    d.has_nominal_value() || d.is_undefined()
+}
+
 /// The comparison switches of `HoleSignature::matches` (`HoleSignature::MatchingOptions`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HoleMatchingOptions {
@@ -1661,6 +1854,40 @@ mod tests {
         t.hole_type = HoleType::Blind;
         f.hole_type = HoleType::Blind;
         assert!(!t.hole_type_matches_signature(&f));
+    }
+
+    #[test]
+    fn a_blind_hole_gets_a_closing_flat_and_others_lose_it() {
+        let mut s = one_cylinder();
+        s.hole_type = HoleType::Blind;
+        s.update_lower_flat();
+        assert_eq!(s.segments.len(), 2);
+        let f = &s.segments[1];
+        assert_eq!(f.base.face_type, HoleFaceType::Flat);
+        assert!(f.top_radius().is_equal(&Dc::exact(5.0), EPS));
+        assert!(f.bottom_radius().is_equal(&Dc::exact(0.0), EPS));
+        assert_eq!(f.radial_change(), RadialChange::Decreasing);
+        s.hole_type = HoleType::Through;
+        s.update_lower_flat();
+        assert_eq!(s.segments.len(), 1);
+    }
+
+    #[test]
+    fn the_average_radius_is_a_running_mean_of_display_radii() {
+        let mut s = HoleSignature::new();
+        cylinder(&mut s, 5.0, 10.0);
+        cylinder(&mut s, 3.0, 4.0);
+        assert!((s.average_radius() - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_cylinder_without_fillets_takes_its_full_height() {
+        let mut s = one_cylinder();
+        if let SegmentKind::Cylinder(c) = &mut s.segments[0].kind {
+            c.full_height = Dc::exact(12.0);
+        }
+        assert!(s.update_filleted_segment_height(0));
+        assert!(s.segments[0].height().is_equal(&Dc::exact(12.0), EPS));
     }
 
     #[test]
