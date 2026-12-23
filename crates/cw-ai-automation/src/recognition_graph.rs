@@ -522,6 +522,52 @@ pub struct FaceNode {
     pub convex_count: i32,
     /// The extra flag; 0 when built from a face.
     pub flag: bool,
+    /// The template test a template node runs; data nodes are `Face`.
+    pub kind: NodeKind,
+}
+
+/// The template node kinds, each with its own node test (§11.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeKind {
+    /// The default test.
+    #[default]
+    Face,
+    /// The chamfer face test.
+    ChamferBase,
+    /// The extrude cut floor test.
+    ExtrudeCutClue,
+    /// The extrude cut floor test with side interaction.
+    ExtrudeCutClueSideInteraction,
+    /// The extrude cut-through test.
+    ExtrudeCutThroughClue,
+    /// The extrude join floor test.
+    ExtrudeJoinClue,
+    /// The extrude join floor test with side interaction.
+    ExtrudeJoinClueSideInteraction,
+    /// The extrude side test.
+    ExtrudeSide,
+    /// The fillet face test.
+    Fillet,
+    /// The hole face test.
+    Hole,
+    /// The revolve face test.
+    Revolve,
+}
+
+/// The template arc kinds, each with its own arc test (§11.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArcKind {
+    /// The default test.
+    #[default]
+    Edge,
+    /// The chamfer rail test.
+    Chamfer,
+    /// The extrude convexity test.
+    Extrude,
+    /// The fillet rail test.
+    Fillet,
+    /// The hole edge test.
+    Hole,
 }
 
 impl Default for FaceNode {
@@ -534,6 +580,7 @@ impl Default for FaceNode {
             concave_count: 0,
             convex_count: 0,
             flag: false,
+            kind: NodeKind::Face,
         }
     }
 }
@@ -569,6 +616,8 @@ pub struct EdgeArc {
     pub concave: bool,
     /// The signed dihedral value of the edge.
     pub angle: f64,
+    /// The template test a template arc runs; data arcs are `Edge`.
+    pub kind: ArcKind,
 }
 
 impl Default for EdgeArc {
@@ -580,6 +629,7 @@ impl Default for EdgeArc {
             convex: true,
             concave: true,
             angle: 0.0,
+            kind: ArcKind::Edge,
         }
     }
 }
