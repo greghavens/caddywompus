@@ -96,6 +96,28 @@ impl Finder {
         out
     }
 
+    /// Adds the faces a search starts from at `face`: an extrude's or revolve's
+    /// seed, a hole candidate, a fillet chain, or a chamfer's plane or cone.
+    fn seed(&mut self, k: &dyn Kernel, m: &FrFeatureManager, face: usize, out: &mut Vec<usize>) {
+        match self {
+            Self::Extrude => FeatureExtrudeFinder::seed(k, m, face, out),
+            Self::Revolve(r) => {
+                r.seed(k, m, face, out);
+            }
+            Self::Hole(h) => {
+                h.grow(k, m, face, out);
+            }
+            Self::Fillet(f) => {
+                f.seed(k, face, out);
+            }
+            Self::Chamfer => {
+                if matches!(crate::recognition_geometry::surface_type(k, face), 0 | 3) {
+                    out.push(face);
+                }
+            }
+        }
+    }
+
     /// One mode-0 search; true while the finder may find more.
     fn find(
         &mut self,
@@ -340,21 +362,19 @@ pub fn process_existing_feature(
     }
     let mut search = faces.clone();
     let mut finder = match t {
-        types::EXTRUDE => {
-            for &f in &faces {
-                FeatureExtrudeFinder::seed(body.kernel(), m, f, &mut search);
+        types::EXTRUDE | types::REVOLVE | types::HOLE => {
+            let Some(mut f) = Finder::for_type(t) else {
+                return true;
+            };
+            let seeds: &[usize] = if t == types::EXTRUDE {
+                &faces
+            } else {
+                &faces[..1]
+            };
+            for &face in seeds {
+                f.seed(body.kernel(), m, face, &mut search);
             }
-            Finder::Extrude
-        }
-        types::REVOLVE => {
-            let mut r = FeatureRevolveFinder::new();
-            r.seed(body.kernel(), m, faces[0], &mut search);
-            Finder::Revolve(r)
-        }
-        types::HOLE => {
-            let mut h = FeatureHoleFinder::default();
-            h.grow(body.kernel(), m, faces[0], &mut search);
-            Finder::Hole(h)
+            f
         }
         8 if !USE_KERNEL_FILLET_FINDER => Finder::Fillet(FeatureFilletFinder::new()),
         8 | 0x20 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x40_0000 => {
@@ -550,6 +570,152 @@ pub fn do_recognition(
         m.shells = get_shells_from_inner_to_outer(body);
     }
     body.delete_body();
+    let targets: Vec<i32> = m.target_feature_types.iter().copied().collect();
+    crate::feature_pattern_finder::search_patterns(body.source_kernel(), &targets, &mut m.features);
+    combine_features(body.source_kernel(), m);
+    m.features.reverse();
+    true
+}
+
+/// Drops `tag` from the targeted faces.
+fn untarget(m: &mut FrFeatureManager, tag: usize) {
+    m.target_faces.retain(|&t| t != tag);
+}
+
+/// `doRecognition` of `faces` for one feature type. Fillets are found by the
+/// kernel's fillet finder among the faces (chained apart when fillets are the
+/// only target) and each found is listed with its faces untargeted; false when
+/// there are none. Any other type is searched from the faces' seeds, and each
+/// feature found that holds one of the faces is listed on the source body's faces,
+/// its faces untargeted and taken off the copy (protected when they cannot go).
+/// False when no finder searches the type or the seeds are empty.
+pub fn do_recognition_of_faces(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    fillets: &mut dyn KernelFilletFinder,
+    faces: &[usize],
+    feature_type: i32,
+) -> bool {
+    const FILLET: i32 = flags::FILLET as i32;
+    if faces.is_empty() {
+        return true;
+    }
+    let search = if feature_type == FILLET {
+        if USE_KERNEL_FILLET_FINDER {
+            let mut found = FilletsByKernel::new();
+            if m.target_feature_types.len() == 1 {
+                found.find_in_faces_chained(fillets, body, m, false, faces);
+            } else {
+                found.find_in_faces(fillets, body, m, faces);
+            }
+            if found.features.is_empty() {
+                return false;
+            }
+            for f in found.features {
+                for &face in &f.base.faces {
+                    untarget(m, face);
+                }
+                m.features.push(FoundFeature::Fillet(f));
+            }
+            return true;
+        }
+        let mut chain = Vec::new();
+        FeatureFilletFinder::new().gather(body.kernel(), faces, &mut chain);
+        if chain.is_empty() {
+            return false;
+        }
+        chain
+    } else {
+        Vec::new()
+    };
+    let Some(mut finder) = Finder::for_type(feature_type) else {
+        return false;
+    };
+    let mut search = search;
+    if feature_type != FILLET {
+        for &face in faces {
+            finder.seed(body.kernel(), m, face, &mut search);
+        }
+        if search.is_empty() {
+            return false;
+        }
+    }
+    let mut found = Vec::new();
+    let ok = match load(body.kernel(), &search) {
+        Some(mut graph) => finder.find(body.kernel(), m, &mut graph, &mut found),
+        None => false,
+    };
+    if ok {
+        for mut f in found {
+            if !f.base().faces.iter().any(|x| faces.contains(x)) {
+                continue;
+            }
+            let map = find_feature_source_faces(body, m, f.base());
+            let own = f.base().faces.clone();
+            for &face in &own {
+                untarget(m, body.face_tag(face));
+            }
+            if !delete_faces(body, &own) {
+                protect(body, m, &own);
+            }
+            f.base_mut().reset_face_map(&map);
+            m.features.push(f);
+        }
+    }
+    true
+}
+
+/// `doRecognitionByFaces`: recognises the targeted kinds on the targeted faces
+/// only. The feature list starts empty. When `existing` is set the recorded
+/// features are re-recognised first and every face still carrying a feature tag
+/// is protected; when `only_targets` is set every face not targeted is
+/// protected. Then, while faces stay targeted and a pass finds more, fillets,
+/// holes, extrudes, revolves and chamfers are each searched on the faces still
+/// targeted. Last, patterns are searched, features combined, and the list
+/// reversed.
+pub fn do_recognition_by_faces(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    fillets: &mut dyn KernelFilletFinder,
+    existing: bool,
+    only_targets: bool,
+) -> bool {
+    const FILLET: i32 = flags::FILLET as i32;
+    const CHAMFER: i32 = flags::CHAMFER as i32;
+    set_selective_fr(true);
+    m.features.clear();
+    if existing || only_targets {
+        let targets = if only_targets {
+            get_target_faces(body, m)
+        } else {
+            Vec::new()
+        };
+        if existing {
+            process_existing_features(body, m);
+        }
+        for f in body.body_faces() {
+            let tag = body.face_tag(f);
+            let recorded = existing && m.copy_tags.find_feature_attrib_def(tag, -1).is_some();
+            if recorded || (only_targets && !targets.contains(&f)) {
+                m.non_removed_faces.push(tag);
+            }
+        }
+    }
+    let mut targets = get_target_faces(body, m);
+    let mut last = None;
+    while !targets.is_empty() && last != Some(m.features.len()) {
+        last = Some(m.features.len());
+        if m.is_in_target_features_map(FILLET) {
+            do_recognition_of_faces(body, m, fillets, &targets, FILLET);
+        }
+        for t in [types::HOLE, types::EXTRUDE, types::REVOLVE, CHAMFER] {
+            if m.is_in_target_features_map(t) {
+                targets = get_target_faces(body, m);
+                do_recognition_of_faces(body, m, fillets, &targets, t);
+            }
+        }
+        targets = get_target_faces(body, m);
+    }
     let targets: Vec<i32> = m.target_feature_types.iter().copied().collect();
     crate::feature_pattern_finder::search_patterns(body.source_kernel(), &targets, &mut m.features);
     combine_features(body.source_kernel(), m);
@@ -970,5 +1136,74 @@ mod tests {
         assert!(matches!(m.features[0], FoundFeature::Extrude(_)));
         assert_eq!(m.features[0].base().faces, vec![1, 2, 3, 4, 5]);
         assert!(matches!(m.features[1], FoundFeature::Fillet(_)));
+    }
+
+    #[test]
+    fn recognition_by_faces_finds_the_pocket_on_its_faces_and_protects_the_rest() {
+        let (mut body, mut m) = setup(false);
+        m.add_target_feature_type(types::EXTRUDE);
+        for f in 1..=5 {
+            m.add_target_face(f);
+        }
+        let mut finder = Fillets {
+            data: Vec::new(),
+            protect: Vec::new(),
+            convexity: Vec::new(),
+        };
+        assert!(do_recognition_by_faces(
+            &mut body,
+            &mut m,
+            &mut finder,
+            false,
+            true
+        ));
+        assert_eq!(m.non_removed_faces, vec![0]);
+        assert_eq!(m.features.len(), 1);
+        assert_eq!(m.features[0].base().faces, vec![1, 2, 3, 4, 5]);
+        assert!(m.target_faces.is_empty());
+        let mut gone = body.deleted.clone();
+        gone.sort_unstable();
+        assert_eq!(gone, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn recognition_of_faces_needs_faces_a_finder_and_a_found_fillet() {
+        let (mut body, mut m) = setup(false);
+        let mut finder = Fillets {
+            data: Vec::new(),
+            protect: Vec::new(),
+            convexity: Vec::new(),
+        };
+        assert!(do_recognition_of_faces(
+            &mut body,
+            &mut m,
+            &mut finder,
+            &[],
+            types::EXTRUDE
+        ));
+        assert!(!do_recognition_of_faces(
+            &mut body,
+            &mut m,
+            &mut finder,
+            &[1],
+            types::SWEEP
+        ));
+        assert!(!do_recognition_of_faces(
+            &mut body,
+            &mut m,
+            &mut finder,
+            &[1],
+            flags::FILLET as i32
+        ));
+        m.add_target_face(1);
+        assert!(do_recognition_of_faces(
+            &mut body,
+            &mut m,
+            &mut finder,
+            &[1],
+            types::EXTRUDE
+        ));
+        assert_eq!(m.features.len(), 1);
+        assert!(m.target_faces.is_empty());
     }
 }
