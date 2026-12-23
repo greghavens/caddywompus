@@ -11,4 +11,19 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # The sample-design corpus is not public, so CI runs every test except the nine that
+      # read it; they fail on purpose without it (a skip must never read as a pass) and run
+      # locally with CW_TEST_F3D_DIR and CW_TEST_F3D_ORIGINALS_DIR set (see README.md).
+      - name: cargo test (excluding the nine corpus tests)
+        run: >-
+          cargo test --workspace --
+          --exact
+          --skip corpus_round_trips_through_c3d_byte_identically
+          --skip every_container_verifies_and_resaves_to_the_same_sections
+          --skip every_sample_round_trips_byte_identically
+          --skip edits_persist_and_leave_other_members_unchanged
+          --skip every_sample_reencodes_byte_identically
+          --skip every_sample_satisfies_every_invariant
+          --skip every_sample_saves_byte_identically
+          --skip migrated_records_match_the_reference_resave
+          --skip corpus_bodies_build
