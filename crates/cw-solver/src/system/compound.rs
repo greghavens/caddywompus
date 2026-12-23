@@ -174,7 +174,7 @@ impl ConstraintSystem {
 
     /// A stored piece with its helper references turned into global indices (none when a
     /// helper it names is gone).
-    fn resolved(&self, c: &Constraint2D) -> Option<Constraint2D> {
+    pub(super) fn resolved(&self, c: &Constraint2D) -> Option<Constraint2D> {
         let mut c = c.clone();
         let ok = std::cell::Cell::new(true);
         c.map_bodies(|b| {
@@ -283,6 +283,8 @@ impl ConstraintSystem {
         for id in zeroed {
             self.modes.remove(&id);
         }
+        // Groups are built before any constraint is prepared.
+        self.build_groups();
         let items: Vec<(usize, Constraint2D, bool)> = self
             .constraints
             .iter()
