@@ -811,6 +811,88 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// Whether `pos` lies on the surface within `tol` (the absolute resolution when `tol` is
+    /// not positive), each test strict:
+    ///
+    /// - **Plane:** the distance along the normal.
+    /// - **Circular cylinder** (sine under `1e-10`, ratio 1): the distance from the axis against
+    ///   the radius.
+    /// - **Other cones:** a point more than `tol` behind the apex plane is off. Otherwise the
+    ///   distance from the axis in the major-minor frame times the cosine against the radius
+    ///   at its height; past `tol`, a circular cone is off, and an elliptical one is off when
+    ///   the gap times the ratio reaches `tol`, else it is measured to the foot of the
+    ///   perpendicular.
+    /// - **Sphere:** the distance from the centre against the radius.
+    /// - **Torus:** the distance to the foot of the perpendicular, each component within `tol`
+    ///   and the square at most `tol²` (not strict).
+    ///
+    /// `None` for a spline, which this does not take.
+    pub(crate) fn test_point_tol(&self, pos: V, tol: f64) -> Option<bool> {
+        let tol = if tol <= 0.0 { RESABS } else { tol };
+        match self {
+            Self::Plane {
+                root, normal: n, ..
+            } => {
+                let d = ((pos[1] - root[1]) * n[1]
+                    + (pos[0] - root[0]) * n[0]
+                    + (pos[2] - root[2]) * n[2])
+                    .abs();
+                Some(d < tol)
+            }
+            Self::Cone {
+                centre: c,
+                normal: n,
+                major: m,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+                if sine.abs() < RESNOR && *ratio == 1.0 {
+                    let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                    let r = [d[0] - h * n[0], d[1] - h * n[1], d[2] - h * n[2]];
+                    return Some((len(r) - len(*m)).abs() < tol);
+                }
+                let lm = len(*m);
+                let s = cosine * lm + (d[1] * n[1] + d[0] * n[0] + d[2] * n[2]) * sine;
+                let signed = if *cosine < 0.0 { -s } else { s };
+                if signed < -tol {
+                    return Some(false);
+                }
+                let mh = [m[0] / lm, m[1] / lm, m[2] / lm];
+                let x = d[1] * mh[1] + d[0] * mh[0] + d[2] * mh[2];
+                let y = ((n[0] * mh[1] - n[1] * mh[0]) * d[2]
+                    + (n[2] * mh[0] - n[0] * mh[2]) * d[1]
+                    + (n[1] * mh[2] - n[2] * mh[1]) * d[0])
+                    / ratio;
+                let rho = (y * y + x * x).sqrt();
+                let e = (rho * cosine - s).abs();
+                if e < tol {
+                    return Some(true);
+                }
+                if *ratio == 1.0 || tol <= ratio * e {
+                    return Some(false);
+                }
+                let f = elliptic_cone_relax(*c, *n, *m, *ratio, *sine, *cosine, pos, pos);
+                Some(len([f[0] - pos[0], f[1] - pos[1], f[2] - pos[2]]) < tol)
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                Some((len(d) - radius.abs()).abs() < tol)
+            }
+            Self::Torus { .. } => {
+                let (f, _) = self.point_perp(pos, None)?;
+                let d = [pos[0] - f[0], pos[1] - f[1], pos[2] - f[2]];
+                Some(
+                    d.iter().all(|v| -tol <= *v && *v <= tol)
+                        && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= tol * tol,
+                )
+            }
+            Self::Spline { .. } => None,
+        }
+    }
+
     /// The kernel's unit normal at the parameters `uv`. The plane gives its normal, the sphere
     /// its radial direction and the torus the normal at its point. The other surfaces take the
     /// cross product of the first derivatives (of the unit first derivatives where that
