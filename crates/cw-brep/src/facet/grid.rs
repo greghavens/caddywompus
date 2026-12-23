@@ -364,3 +364,107 @@ pub fn grid_counts(b: &UvBox, g: &GridScale, s: &GridSettings) -> (i32, i32) {
         (nu, nv)
     }
 }
+
+/// One direction's grid lines: `n` equal intervals from `lo` to `hi`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ladder {
+    /// The intervals.
+    pub n: i32,
+    /// The first line.
+    pub lo: f64,
+    /// The last line.
+    pub hi: f64,
+    /// The spacing (1 when there is no interval or no range).
+    pub spacing: f64,
+}
+
+impl Ladder {
+    fn new(n: i32, a: f64, b: f64) -> Self {
+        let (lo, hi) = if b < a { (b, a) } else { (a, b) };
+        let mut l = Self {
+            n,
+            lo,
+            hi,
+            spacing: 1.0,
+        };
+        if n != 0 && hi != lo {
+            l.spacing = (hi - lo) / f64::from(n);
+        }
+        l
+    }
+
+    /// Resets the intervals to `n` (at most `max` when that is positive).
+    fn set(&mut self, n: i32, max: i32) {
+        if 0 < n {
+            let n = if max < n && 0 < max { max } else { n };
+            self.n = n;
+            self.spacing = if self.hi != self.lo {
+                (self.hi - self.lo) / f64::from(n)
+            } else {
+                1.0
+            };
+        }
+    }
+
+    /// The parameter of every line, first to last.
+    #[must_use]
+    pub fn lines(&self) -> Vec<f64> {
+        (0..=self.n.max(0))
+            .map(|i| self.lo + f64::from(i) * self.spacing)
+            .collect()
+    }
+}
+
+/// A face's initial grid and the parameter scaling its triangulation works in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceGrid {
+    /// The lines along u.
+    pub u: Ladder,
+    /// The lines along v.
+    pub v: Ladder,
+    /// The factors u and v are multiplied by.
+    pub scale: (f64, f64),
+}
+
+/// The initial grid of a face on an analytic surface: the line counts, rebalanced so no
+/// cell is longer than `aspect` times its width (when `aspect` is positive), and the
+/// scaling that makes the cells' sides comparable.
+#[must_use]
+pub fn face_grid(b: &UvBox, g: &GridScale, s: &GridSettings, aspect: f64) -> FaceGrid {
+    let (nu, nv) = grid_counts(b, g, s);
+    let mut u = Ladder::new(nu, b.u0, b.u1);
+    let mut v = Ladder::new(nv, b.v0, b.v1);
+    let v_first = s.min_edge_length <= 0.0;
+    if 0.0 < aspect && (1 < nu || 1 < nv) {
+        let a = if aspect < 1.0 { 1.0 / aspect } else { aspect };
+        let (s9, s8) = (g.s[9], g.s[8]);
+        let (g0, g1) = if v_first {
+            (&mut v, &mut u)
+        } else {
+            (&mut u, &mut v)
+        };
+        let d0 = s9 * g0.spacing;
+        let d1 = s8 * g1.spacing;
+        let lim1 = d1.abs() * a;
+        if d0.abs() <= lim1 || d1.abs() <= RESABS {
+            let lim0 = d0.abs() * a;
+            if !(d1.abs() <= lim0) && !(d0.abs() <= RESABS) {
+                let n = ((g1.hi - g1.lo).abs() * s8 / lim0 + 0.9) as i32;
+                g1.set(n, s.max_grid_lines);
+            }
+        } else {
+            let n = ((g0.hi - g0.lo).abs() * s9 / lim1 + 0.9) as i32;
+            g0.set(n, s.max_grid_lines);
+        }
+    }
+    let (s4, s5) = (g.s[4], g.s[5]);
+    let mut scale = (1.0, 1.0);
+    if s4 != 0.0 && s5 != 0.0 {
+        let (first, second) = if v_first { (v, u) } else { (u, v) };
+        let r = (first.spacing * s5) / (second.spacing * s4);
+        if r != 0.0 {
+            scale = (1.0 / (r * s4), 1.0 / s5);
+        }
+    }
+    FaceGrid { u, v, scale }
+}
