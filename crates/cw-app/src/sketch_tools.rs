@@ -171,12 +171,22 @@ fn straight_slot(c1: P, c2: P, w: f64) -> Option<Vec<SketchCurveInput>> {
             start: z(d),
             end: z(c),
         },
-        arc(c2, w, base - std::f64::consts::FRAC_PI_2, std::f64::consts::PI),
+        arc(
+            c2,
+            w,
+            base - std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        ),
         SketchCurveInput::Line {
             start: z(b),
             end: z(a),
         },
-        arc(c1, w, base + std::f64::consts::FRAC_PI_2, std::f64::consts::PI),
+        arc(
+            c1,
+            w,
+            base + std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        ),
     ])
 }
 
@@ -356,11 +366,7 @@ pub fn preview_points(curves: &[SketchCurveInput]) -> Vec<Vec<P>> {
                 // The rational quadratic through the start and end with the apex weighted
                 // by rho / (1 - rho).
                 let w = CONIC_RHO / (1.0 - CONIC_RHO);
-                let (s, e, a) = (
-                    [start[0], start[1]],
-                    [end[0], end[1]],
-                    [apex[0], apex[1]],
-                );
+                let (s, e, a) = ([start[0], start[1]], [end[0], end[1]], [apex[0], apex[1]]);
                 (0..=steps)
                     .map(|i| {
                         let t = f64::from(i) / f64::from(steps);
@@ -601,9 +607,15 @@ impl Shell {
                 session.tool = None;
                 self.click_edit = Some(id);
             }
-            "ConstraintCoincident" | "ConstraintCollinear" | "ConstraintEqual"
-            | "CircleThreeTangent" | "BlendG1CurveSketchCmd" | "ProjectNewCmd"
-            | "Include3DGeometry" | "ProjectToSurface" | "IntersectCmd"
+            "ConstraintCoincident"
+            | "ConstraintCollinear"
+            | "ConstraintEqual"
+            | "CircleThreeTangent"
+            | "BlendG1CurveSketchCmd"
+            | "ProjectNewCmd"
+            | "Include3DGeometry"
+            | "ProjectToSurface"
+            | "IntersectCmd"
             | "IntersectionCurve" => self.apply_sketch_edit(id, &[]),
             _ => {
                 self.sketch_edit = Some(EditDialog {
@@ -620,7 +632,8 @@ impl Shell {
         let session = self.sketch.as_ref()?;
         let doc = self.app.documents.active()?;
         let shapes = doc.design().sketch_shapes(session.sketch).ok()?;
-        let tol = crate::viewport::PICK_TOLERANCE * 2.0 * crate::viewport::pixel_size(&doc.camera, rect);
+        let tol =
+            crate::viewport::PICK_TOLERANCE * 2.0 * crate::viewport::pixel_size(&doc.camera, rect);
         tangent_at(&shapes.curves, p, tol)
     }
 
@@ -642,12 +655,12 @@ impl Shell {
         let Some(id) = self.click_edit else {
             return false;
         };
-        let (Some(session), Some(doc)) = (self.sketch.as_ref(), self.app.documents.active())
-        else {
+        let (Some(session), Some(doc)) = (self.sketch.as_ref(), self.app.documents.active()) else {
             return true;
         };
         let key = session.sketch;
-        let tol = crate::viewport::PICK_TOLERANCE * 2.0 * crate::viewport::pixel_size(&doc.camera, rect);
+        let tol =
+            crate::viewport::PICK_TOLERANCE * 2.0 * crate::viewport::pixel_size(&doc.camera, rect);
         let Ok(shapes) = doc.design().sketch_shapes(key) else {
             return true;
         };
@@ -668,7 +681,9 @@ impl Shell {
             SketchEdit::Break { curve, point: z(p) }
         };
         if let Some(doc) = self.app.documents.active_mut()
-            && let Err(e) = doc.design_mut().edit_sketch(key, edit, &crate::labels::label(id))
+            && let Err(e) = doc
+                .design_mut()
+                .edit_sketch(key, edit, &crate::labels::label(id))
         {
             self.status = format!("{}: {}", crate::labels::label(id), e.message());
         }
@@ -725,7 +740,10 @@ impl Shell {
     /// The bodies the canvas shows, in the order the selection numbers them.
     fn solid_bodies_cached(&mut self) -> std::rc::Rc<Vec<cw_brep::BRepBody>> {
         let _ = self.body_meshes();
-        self.meshes.as_ref().map(|m| m.0.clone()).unwrap_or_default()
+        self.meshes
+            .as_ref()
+            .map(|m| m.0.clone())
+            .unwrap_or_default()
     }
 
     /// The bodies the selection names (a selected face or edge names its body).
@@ -981,9 +999,15 @@ impl Shell {
                     let Some(body) = bodies.get(b) else {
                         continue;
                     };
-                    if let Ok(wire) = cw_brep::TemporaryBRepManager::get().plane_intersection(body, &geom) {
+                    if let Ok(wire) =
+                        cw_brep::TemporaryBRepManager::get().plane_intersection(body, &geom)
+                    {
                         let m = crate::bodies::BodyMeshes::build(std::slice::from_ref(&wire));
-                        runs.extend(m.edges.iter().map(|e| e.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>()));
+                        runs.extend(
+                            m.edges
+                                .iter()
+                                .map(|e| e.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>()),
+                        );
                     }
                 }
                 let made = edge_curves(&plane, &runs);
@@ -1044,7 +1068,15 @@ impl Shell {
                                 if let Some(v) = dialog.values.get_mut(k) {
                                     ui.text_edit_singleline(v);
                                 }
-                                if matches!(*name, "Radius" | "Distance" | "Distance 1" | "Distance 2" | "Offset position" | "Height") {
+                                if matches!(
+                                    *name,
+                                    "Radius"
+                                        | "Distance"
+                                        | "Distance 1"
+                                        | "Distance 2"
+                                        | "Offset position"
+                                        | "Height"
+                                ) {
                                     ui.label(&unit);
                                 }
                             });
@@ -1078,4 +1110,3 @@ impl Shell {
         }
     }
 }
-
