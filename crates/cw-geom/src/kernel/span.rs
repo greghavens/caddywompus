@@ -13,10 +13,12 @@
 //!   of the point about the centre, or the middle of the span when the point is on the axis,
 //!   taken into the turn centred on the span.
 //!
-//! This is the kernel's span for straights and ellipses.
+//! This is the kernel's span for straights and ellipses. A spline's spans (the kernel's
+//! `PARA_SPAN`) each also carry the piece of the spline they cover.
 
 use super::bbox::Bbox;
 use super::curve::KernelCurve;
+use super::spline_curve::Bs3;
 use super::cvec::{Cvec, RESMCH};
 use super::interval::Interval;
 use super::periodic::{MapSetting, map_near_target};
@@ -43,6 +45,8 @@ pub(crate) struct Span {
     halves: Option<(usize, usize)>,
     cone: SpanCone,
     turning: Option<f64>,
+    /// For a spline, the piece of the spline over the span, until the span is halved.
+    pub piece: Option<Bs3>,
 }
 
 /// The spans of one curve and the curve points they share.
@@ -77,7 +81,13 @@ impl<'a> SpanTree<'a> {
             halves: None,
             cone: SpanCone::default(),
             turning: None,
+            piece: None,
         });
+        if let KernelCurve::Spline { curve: c, .. } = curve {
+            let lo = (tree.points[1].p(), tree.points[1].tangent());
+            let hi = (tree.points[2].p(), tree.points[2].tangent());
+            tree.spans[0].piece = Some(root_piece(Bs3::from_nurbs(c), range, lo, hi));
+        }
         tree
     }
 
@@ -122,6 +132,7 @@ impl<'a> SpanTree<'a> {
             halves: None,
             cone: SpanCone::default(),
             turning: None,
+            piece: None,
         });
         self.spans.len() - 1
     }
@@ -258,6 +269,22 @@ impl<'a> SpanTree<'a> {
     }
 }
 
+/// The piece of a spline a root span covers (the kernel's `intcurve::make_span`): the
+/// spline cut at the range's lower end, keeping the part above, then at its upper end,
+/// keeping the part below, each cut meeting the curve point and unit tangent at that end
+/// (`(point, tangent)` in `lo` and `hi`). When nothing is left, the whole spline.
+fn root_piece(
+    whole: Bs3,
+    range: &Interval,
+    lo: ([f64; 3], [f64; 3]),
+    hi: ([f64; 3], [f64; 3]),
+) -> Bs3 {
+    let above = whole.clone().kernel_split_meeting(range.lo, Some(lo)).1;
+    above
+        .and_then(|a| a.kernel_split_meeting(range.hi, Some(hi)).0)
+        .unwrap_or(whole)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +312,37 @@ mod tests {
         assert!(ba.hi[0] > 0.99 && ba.lo[0] > -1e-12);
         assert_eq!(whole.hi[1], 1.0);
         assert_eq!(t.turning_angle(a), Some(std::f64::consts::FRAC_PI_2));
+    }
+
+    fn cubic() -> KernelCurve {
+        let pts = [
+            (0.0, 0.0, 0.0),
+            (1.0, 2.0, 0.5),
+            (2.0, -1.0, 1.0),
+            (3.0, 1.0, -0.5),
+            (4.0, 0.0, 0.0),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        KernelCurve::Spline {
+            curve: cw_nurbs::NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap(),
+            subset: Interval::unbounded(),
+        }
+    }
+
+    #[test]
+    fn a_spline_root_span_carries_the_piece_over_its_range() {
+        let c = cubic();
+        let mut t = SpanTree::new(&c, &Interval::new(0.25, 1.5));
+        let piece = t.spans[0].piece.clone().unwrap();
+        let (lo, hi) = (t.points[1].p(), t.points[2].p());
+        assert_eq!(piece.points[0], lo);
+        assert_eq!(*piece.points.last().unwrap(), hi);
+        assert!((piece.knots[0] - 0.25).abs() < 1e-12);
+        assert!((piece.knots.last().unwrap() - 1.5).abs() < 1e-12);
+        let whole = SpanTree::new(&c, &Interval::new(0.0, 2.0));
+        assert_eq!(whole.spans[0].piece.as_ref().unwrap().points.len(), 5);
+        assert!(SpanTree::new(&arc(), &Interval::new(0.0, 1.0)).spans[0].piece.is_none());
     }
 
     #[test]
