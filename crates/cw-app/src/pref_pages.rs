@@ -12,6 +12,9 @@
 //! - `text <id> <default or -> <label>`
 //! - `choice <id> <default value> <label>` followed by `item <value> <label>` lines.
 //! - `heading <text>`: a group caption.
+//! - `tab <name>`: starts a tab; the page then shows a tab strip and only the items of the
+//!   chosen tab.
+//! - `color <id> <AARRGGBB> <label>`: a colour with its alpha, stored as the hex text.
 //! - `label <id> <text> <label>`: a read-only row showing `text`.
 //! - `itemif <option>=<value> <value> <label>`: a list item offered only while another
 //!   option of the page holds `value`.
@@ -49,6 +52,10 @@ pub enum Kind {
     Label(String),
     /// A group caption.
     Heading,
+    /// The start of a tab.
+    Tab,
+    /// A colour with alpha: the default `AARRGGBB` text.
+    Color(String),
 }
 
 /// One list item: its stored value, its text, and the (option, value) it is offered with.
@@ -96,8 +103,8 @@ impl Item {
             Kind::Bool(b) => json!(b),
             Kind::Int(v, _, _) => json!(v),
             Kind::Double(v, _, _, _) => json!(v),
-            Kind::Text(t) | Kind::Choice(t, _) | Kind::Label(t) => json!(t),
-            Kind::Heading => Value::Null,
+            Kind::Text(t) | Kind::Choice(t, _) | Kind::Label(t) | Kind::Color(t) => json!(t),
+            Kind::Heading | Kind::Tab => Value::Null,
         }
     }
 }
@@ -159,6 +166,24 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                 parent: None,
                 when: None,
             }),
+            "tab" => Some(Item {
+                id: String::new(),
+                label: rest.to_owned(),
+                kind: Kind::Tab,
+                parent: None,
+                when: None,
+            }),
+            "color" => {
+                let id = next();
+                let (d, label) = split1(&next());
+                Some(Item {
+                    id,
+                    label,
+                    kind: Kind::Color(d),
+                    parent: None,
+                    when: None,
+                })
+            }
             "label" => {
                 let id = next();
                 let (t, label) = split1(&next());
@@ -307,8 +332,33 @@ fn split_n(s: &str, n: usize) -> (Vec<String>, String) {
 /// defaults). Returns whether anything changed.
 pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -> bool {
     let mut changed = false;
+    let tabs: Vec<&str> = items
+        .iter()
+        .filter(|i| i.kind == Kind::Tab)
+        .map(|i| i.label.as_str())
+        .collect();
+    let tab_id = ui
+        .scope_id()
+        .with(("pref-tab", tabs.first().copied().unwrap_or("")));
+    let mut chosen: usize = ui.ctx().data(|d| d.get_temp(tab_id)).unwrap_or(0);
+    if !tabs.is_empty() {
+        ui.horizontal(|ui| {
+            for (i, t) in tabs.iter().enumerate() {
+                if ui.selectable_label(i == chosen, *t).clicked() {
+                    chosen = i;
+                }
+            }
+        });
+        ui.end_row();
+        ui.ctx().data_mut(|d| d.insert_temp(tab_id, chosen));
+    }
+    let mut tab: Option<usize> = None;
     for item in items {
-        if !shows(item, items, values) {
+        if item.kind == Kind::Tab {
+            tab = Some(tab.map_or(0, |t| t + 1));
+            continue;
+        }
+        if tab.is_some_and(|t| t != chosen) || !shows(item, items, values) {
             continue;
         }
         if item.kind == Kind::Heading {
@@ -384,7 +434,15 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
                     ui.label(current.as_str().unwrap_or(""));
                     None
                 }
-                Kind::Heading => None,
+                Kind::Color(_) => {
+                    let argb = u32::from_str_radix(current.as_str().unwrap_or(""), 16).unwrap_or(0);
+                    let [a, r, g, b] = argb.to_be_bytes();
+                    let mut c = [r, g, b, a];
+                    ui.color_edit_button_srgba_unmultiplied(&mut c)
+                        .changed()
+                        .then(|| json!(format!("{:02X}{:02X}{:02X}{:02X}", c[3], c[0], c[1], c[2])))
+                }
+                Kind::Heading | Kind::Tab => None,
             })
             .inner;
         ui.end_row();
