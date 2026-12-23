@@ -121,6 +121,11 @@ pub struct BodyTessellation {
     pub surface: Surface,
     /// The face entity id of each tag.
     pub faces: Vec<u64>,
+    /// The polyline of each edge entity (cm), for loads, supports and bolt
+    /// locations placed on edges.
+    pub edges: BTreeMap<u64, Vec<[f64; 3]>>,
+    /// The point of each vertex entity (cm).
+    pub vertices: BTreeMap<u64, [f64; 3]>,
 }
 
 impl BodyTessellation {
@@ -331,8 +336,45 @@ impl EntityRegistry {
                     face_of,
                 },
                 faces,
+                edges: BTreeMap::new(),
+                vertices: BTreeMap::new(),
             },
         );
+        true
+    }
+
+    /// Records the polyline of edge `edge` in its body's tessellation; false
+    /// when the edge is not a live edge, its body has no tessellation, the
+    /// polyline is empty or a point is not finite.
+    pub fn set_edge_polyline(&mut self, edge: EntityRef, points: Vec<[f64; 3]>) -> bool {
+        if edge.kind != EntityKind::Edge
+            || self.entities.get(&(edge.body, edge.entity)) != Some(&EntityKind::Edge)
+            || points.is_empty()
+            || points.iter().flatten().any(|c| !c.is_finite())
+        {
+            return false;
+        }
+        let Some(t) = self.tessellations.get_mut(&edge.body) else {
+            return false;
+        };
+        t.edges.insert(edge.entity, points);
+        true
+    }
+
+    /// Records the point of vertex `vertex` in its body's tessellation; false
+    /// when the vertex is not a live vertex, its body has no tessellation or
+    /// the point is not finite.
+    pub fn set_vertex_point(&mut self, vertex: EntityRef, point: [f64; 3]) -> bool {
+        if vertex.kind != EntityKind::Vertex
+            || self.entities.get(&(vertex.body, vertex.entity)) != Some(&EntityKind::Vertex)
+            || point.iter().any(|c| !c.is_finite())
+        {
+            return false;
+        }
+        let Some(t) = self.tessellations.get_mut(&vertex.body) else {
+            return false;
+        };
+        t.vertices.insert(vertex.entity, point);
         true
     }
 
@@ -883,6 +925,21 @@ mod tests {
         nan[0][1] = f64::NAN;
         assert!(!reg.set_body_tessellation(body, nan, tris.clone(), &faces));
         assert!(!reg.set_body_tessellation(body + 1, verts, tris, &faces));
+
+        // Edge polylines and vertex points go into the body's tessellation.
+        let vertex = reg.add_entity(body, EntityKind::Vertex).unwrap();
+        assert!(reg.set_edge_polyline(edge, vec![[0.0; 3], [1.0, 0.0, 0.0]]));
+        assert!(reg.set_vertex_point(vertex, [0.0, 1.0, 0.0]));
+        assert!(!reg.set_edge_polyline(edge, Vec::new()));
+        assert!(!reg.set_edge_polyline(f0, vec![[0.0; 3]]));
+        assert!(!reg.set_vertex_point(edge, [0.0; 3]));
+        assert!(!reg.set_vertex_point(vertex, [f64::INFINITY, 0.0, 0.0]));
+        let t = reg.tessellation(body).unwrap();
+        assert_eq!(t.edges[&edge.entity].len(), 2);
+        assert_eq!(t.vertices[&vertex.entity], [0.0, 1.0, 0.0]);
+        let other = reg.add_body();
+        let lone = reg.add_entity(other, EntityKind::Vertex).unwrap();
+        assert!(!reg.set_vertex_point(lone, [0.0; 3]), "no tessellation yet");
 
         // Deleting the body drops its tessellation and design material.
         let steel = Material::new(
