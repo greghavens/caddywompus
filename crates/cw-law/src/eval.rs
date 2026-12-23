@@ -408,7 +408,7 @@ fn binary(
             sub_all(p, left, &inner, side)
         }
         C::Division => division(p, left, right, x, side),
-        C::Plus | C::Minus => sum(p, law, class == C::Plus, left, right, same, x, side),
+        C::Plus | C::Minus => sum(p, law, class == C::Plus, (left, right), same, x, side),
         C::Times => times(p, left, right, same, x, side),
         _ => unreachable!("not a binary class"),
     }
@@ -454,8 +454,7 @@ fn sum(
     p: &mut dyn Problems,
     law: &Law,
     plus: bool,
-    left: &Option<Law>,
-    right: &Option<Law>,
+    (left, right): (&Option<Law>, &Option<Law>),
     same: bool,
     x: &[f64],
     side: Option<i32>,
