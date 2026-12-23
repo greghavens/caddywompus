@@ -181,7 +181,7 @@ pub(crate) fn handle_tangent_on(
     index: usize,
 ) -> Option<Vector3> {
     let u = *params.get(index)?;
-    let d1 = curve.eval_mapped(curve.map_parameter(u), 1)[1];
+    let d1 = curve.eval_at(u, 1)[1];
     let derivative = Vector3::new(d1[0], d1[1], d1[2]);
     let mut sum = Vector3::ZERO;
     let mut weight = 0.0;
@@ -319,10 +319,10 @@ pub(crate) fn piece_on_unit(curve: &NurbsCurve3, a: f64, b: f64) -> Option<Nurbs
     let knots: Vec<f64> = part.knots().iter().map(|k| (k - a) / (b - a)).collect();
     match part.weights() {
         Some(w) => {
-            NurbsCurve3::create_rational(part.control_points(), part.degree(), &knots, w, false)
+            NurbsCurve3::create_rational(&part.control_points(), part.degree(), &knots, &w, false)
         }
         None => {
-            NurbsCurve3::create_non_rational(part.control_points(), part.degree(), &knots, false)
+            NurbsCurve3::create_non_rational(&part.control_points(), part.degree(), &knots, false)
         }
     }
     .ok()
@@ -442,7 +442,7 @@ pub(crate) fn approximate(
             let within = (0..count).all(|i| {
                 let mid = f(at(i as f64 + 0.5));
                 let t = curve.closest_parameter(mid);
-                let d = curve.eval_mapped(curve.map_parameter(t), 0)[0];
+                let d = curve.eval_at(t, 0)[0];
                 mid.distance_to(Point3::new(d[0], d[1], d[2])) <= tol
             });
             if within {
@@ -459,7 +459,7 @@ mod tests {
     use super::*;
 
     fn at(c: &NurbsCurve3, t: f64) -> Point3 {
-        let d = c.eval_mapped(c.map_parameter(t), 0)[0];
+        let d = c.eval_at(t, 0)[0];
         Point3::new(d[0], d[1], d[2])
     }
 
@@ -544,7 +544,7 @@ mod tests {
     }
 
     fn derivative(c: &NurbsCurve3, t: f64, order: usize) -> Vector3 {
-        let d = c.eval_mapped(c.map_parameter(t), order)[order];
+        let d = c.eval_at(t, order)[order];
         Vector3::new(d[0], d[1], d[2])
     }
 
