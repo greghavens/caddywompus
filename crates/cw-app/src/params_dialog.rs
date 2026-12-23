@@ -9,6 +9,18 @@ use eframe::egui;
 
 use crate::shell::Shell;
 
+/// A parameter row: the key, name, unit, expression, value and comment as shown, and
+/// the feature that owns it.
+type Row = (
+    ParamKey,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<cw_design::types::EntryKey>,
+);
+
 /// The command this module runs.
 pub const ID: &str = "ChangeParameterCommand";
 
@@ -120,15 +132,7 @@ impl Shell {
                             ui.end_row();
                             let mut section = |ui: &mut egui::Ui,
                                                title: &str,
-                                               rows: &[(
-                                ParamKey,
-                                String,
-                                String,
-                                String,
-                                String,
-                                String,
-                                Option<cw_design::types::EntryKey>,
-                            )],
+                                               rows: &[Row],
                                                by_owner: bool| {
                                 ui.strong(title);
                                 ui.end_row();
