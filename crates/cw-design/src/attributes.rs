@@ -24,7 +24,7 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::Op;
 use crate::state::State;
-use crate::types::{ComponentKey, EntryKey, OccurrenceKey};
+use crate::types::{BodyKey, ComponentKey, EntryKey, OccurrenceKey};
 
 /// An object that can carry attributes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +46,21 @@ pub enum AttributeTarget {
     ContactSet(ContactSetKey),
     /// An assembly constraint.
     Constraint(ConstraintKey),
+    /// A B-Rep face of a body, by its id within the body (a face seen through an
+    /// occurrence carries the attributes of its native face).
+    Face {
+        /// The body.
+        body: BodyKey,
+        /// The face's id within the body.
+        id: u32,
+    },
+    /// A B-Rep edge of a body, by its id within the body.
+    Edge {
+        /// The body.
+        body: BodyKey,
+        /// The edge's id within the body.
+        id: u32,
+    },
 }
 
 /// A handle to an attribute.
@@ -74,6 +89,8 @@ pub enum StoredOwner {
     ContactSet(u64),
     /// An assembly constraint: its set and its id.
     Constraint(u64, u64),
+    /// A B-Rep face or edge: the saved naming tag that names it.
+    Topology(Vec<u8>),
 }
 
 /// One attribute.
@@ -204,6 +221,55 @@ impl Pattern {
     }
 }
 
+/// The approach ids of the naming entries: a face or an edge.
+const FACE: i32 = 0;
+const EDGE: i32 = 1;
+
+/// The naming tag of a face or edge, saved: one naming entry whose primary id names the
+/// body, whose secondary id is the entity's id within the body, whose operation is the
+/// body's source and whose approach tells a face from an edge.
+fn naming_tag(body: BodyKey, id: u32, kind: i32) -> DesignResult<Vec<u8>> {
+    let primary = format!("body-{}-{}", body.source, body.ordinal).into_bytes();
+    let entry = cw_pim::tags::TagData {
+        primary_id_len: i32::try_from(primary.len()).unwrap_or(i32::MAX),
+        primary_id: primary,
+        secondary_id: i32::try_from(id).map_err(|_| bad("the entity id is too large"))?,
+        operation_ids: vec![i32::try_from(body.source).unwrap_or(i32::MAX)],
+        approach_id: kind,
+        ..cw_pim::tags::TagData::default()
+    };
+    let mut tag = cw_pim::tags::GenericTagAttribDef {
+        tag_info: vec![entry],
+        ..cw_pim::tags::GenericTagAttribDef::default()
+    };
+    tag.generate_shared_string();
+    let mut w = cw_pim::tags::TagWriter::new();
+    tag.save(&mut w)
+        .map_err(|_| DesignError::internal("the naming tag could not be written"))?;
+    Ok(w.into_bytes())
+}
+
+/// The body source, ordinal, entity id and approach a saved naming tag names.
+fn named_entity(bytes: &[u8]) -> Option<(u64, u32, u32, i32)> {
+    let mut r = cw_pim::tags::TagReader::new(bytes);
+    let tag = cw_pim::tags::GenericTagAttribDef::restore(
+        &mut r,
+        cw_pim::tags::GENERIC_TAG_ATTRIB_DEF_VERSION,
+    )
+    .ok()?;
+    let entry = tag.tag_info.first()?;
+    let text = std::str::from_utf8(&entry.primary_id).ok()?;
+    let mut parts = text.strip_prefix("body-")?.split('-');
+    let source = parts.next()?.parse().ok()?;
+    let ordinal = parts.next()?.parse().ok()?;
+    Some((
+        source,
+        ordinal,
+        u32::try_from(entry.secondary_id).ok()?,
+        entry.approach_id,
+    ))
+}
+
 /// The order of names in the attribute tables: by UTF-16 code units.
 fn utf16_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
@@ -258,6 +324,14 @@ impl Design {
                 }
                 StoredOwner::ContactSet(s.index)
             }
+            AttributeTarget::Face { body, id } => {
+                self.body_check(*body).map_err(invalid)?;
+                StoredOwner::Topology(naming_tag(*body, *id, FACE)?)
+            }
+            AttributeTarget::Edge { body, id } => {
+                self.body_check(*body).map_err(invalid)?;
+                StoredOwner::Topology(naming_tag(*body, *id, EDGE)?)
+            }
             AttributeTarget::Constraint(c) => {
                 let live = c.design == self.state().uid
                     && self
@@ -311,6 +385,16 @@ impl Design {
                         design: state.uid,
                         index: *i,
                     }))
+            }
+            StoredOwner::Topology(tag) => {
+                let (source, ordinal, id, kind) = named_entity(tag)?;
+                let body = self.body_key(source, ordinal);
+                self.body_check(body).ok()?;
+                Some(if kind == FACE {
+                    AttributeTarget::Face { body, id }
+                } else {
+                    AttributeTarget::Edge { body, id }
+                })
             }
             StoredOwner::Constraint(set, id) => state
                 .assemblies
