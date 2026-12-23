@@ -115,7 +115,18 @@ impl RuledCore {
     /// Height along the axis per unit of `u`.
     #[inline]
     fn axial_scale(&self) -> f64 {
-        self.a * self.cos_h
+        self.a * self.cos_h.abs()
+    }
+
+    /// The sine the kernel's evaluator uses: the stored sine, negated when
+    /// the cosine is negative (the inward form keeps its points).
+    #[inline]
+    fn effective_sin(&self) -> f64 {
+        if self.cos_h < 0.0 {
+            -self.sin_h
+        } else {
+            self.sin_h
+        }
     }
 
     /// The `u` range: unbounded for cylinders (and cones with a NaN half-angle), from the apex
@@ -290,7 +301,7 @@ impl RuledCore {
         }
         // Elliptical cone: start from the scaled angle at the point's height, refine.
         let u0 = self.u_range().clamp(l.z / scale);
-        let w = 1.0 + u0 * self.sin_h;
+        let w = 1.0 + u0 * self.effective_sin();
         let (ra, rb) = (self.a * w, self.b * w);
         let v0 = if ra > 0.0 && rb > 0.0 {
             (l.y / rb).atan2(l.x / ra)
@@ -485,6 +496,26 @@ macro_rules! ruled_evaluator {
             #[must_use]
             pub fn distance_to(&self, point: Point3) -> f64 {
                 self.core.distance(self, point)
+            }
+
+            /// True when the surface's normals point toward its axis: the
+            /// kernel stores such a surface with a negative cosine of its
+            /// half-angle.
+            #[inline]
+            #[must_use]
+            pub fn is_inward(&self) -> bool {
+                self.core.cos_h < 0.0
+            }
+
+            /// Turns the normals toward the axis (`true`) or away from it.
+            /// The stored sine and cosine are both negated, which the
+            /// evaluator reads as the same points with the normals reversed.
+            pub fn set_inward(&mut self, inward: bool) {
+                if inward != self.is_inward() {
+                    self.core.cos_h = -self.core.cos_h;
+                    self.core.sin_h = -self.core.sin_h;
+                    self.core.update_slopes();
+                }
             }
 
             #[inline]
