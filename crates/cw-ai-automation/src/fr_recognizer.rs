@@ -12,7 +12,7 @@ use crate::feature_hole_finder::FeatureHoleFinder;
 use crate::feature_revolve_finder::FeatureRevolveFinder;
 use crate::found_feature::FoundFeature;
 use crate::fr_feature::types;
-use crate::fr_feature_manager::FrFeatureManager;
+use crate::fr_feature_manager::{FrFeatureManager, put_feature_attributes};
 use crate::recognition::flags;
 use crate::recognition_geometry::Kernel;
 use crate::recognition_graph::FaceGraph;
@@ -158,12 +158,7 @@ pub fn recognize_feature(
         let mut covered: i32 = 0;
         let face_total = faces.len();
         for mut feature in found {
-            let mut map = BTreeMap::new();
-            for (&face, &role) in &feature.base().face_roles {
-                if let Some(src) = m.find_source_face(body.face_tag(face)) {
-                    map.entry(src).or_insert(role);
-                }
-            }
+            let map = find_feature_source_faces(body, m, feature.base());
             let own_faces = feature.base().faces.clone();
             let face_count = i32::try_from(own_faces.len()).unwrap_or(i32::MAX);
             m.features.push(feature.clone());
@@ -190,6 +185,277 @@ pub fn recognize_feature(
         if !more {
             return RecognitionResult::Done;
         }
+    }
+}
+
+/// Whether fillets are found by the geometry kernel's own fillet finder rather
+/// than by the fillet templates; it is on.
+pub const USE_KERNEL_FILLET_FINDER: bool = true;
+
+/// `findFeatureSourceFaces`: the source-body faces of `feature`'s faces, each with
+/// the role of the first of its faces found.
+pub fn find_feature_source_faces(
+    body: &dyn RecognitionBody,
+    m: &FrFeatureManager,
+    feature: &crate::fr_feature::FrFeature,
+) -> BTreeMap<usize, i32> {
+    let mut map = BTreeMap::new();
+    for (&face, &role) in &feature.face_roles {
+        if let Some(src) = m.find_source_face(body.face_tag(face)) {
+            map.entry(src).or_insert(role);
+        }
+    }
+    map
+}
+
+/// `getTargetFaces`: the working copy's faces with the targeted tags, in target
+/// order, leaving out faces recognition must not remove.
+pub fn get_target_faces(body: &dyn RecognitionBody, m: &FrFeatureManager) -> Vec<usize> {
+    let faces = body.body_faces();
+    let mut out = Vec::new();
+    for &tag in &m.target_faces {
+        if let Some(&f) = faces.iter().find(|&&f| body.face_tag(f) == tag)
+            && !m.non_removed_faces.contains(&tag)
+        {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// `getExistingFeatureInfo`: the working copy's faces tagged with feature or
+/// pattern `id`, and the recorded type of the last of them: a pattern's type
+/// for a pattern tag, a feature tag's own type for the types recognition knows,
+/// and 0 otherwise. None when no face carries the id.
+pub fn get_existing_feature_info(
+    body: &dyn RecognitionBody,
+    m: &FrFeatureManager,
+    id: i32,
+) -> Option<(Vec<usize>, i32)> {
+    let mut faces = Vec::new();
+    let mut t = 0;
+    for f in body.body_faces() {
+        let tag = body.face_tag(f);
+        if let Some(d) = m.copy_tags.find_feature_attrib_def(tag, id) {
+            faces.push(f);
+            t = match d.feature_type {
+                x @ (1 | 8 | 4 | 2 | 0x100 | 0x200 | 0x40_0000 | 0x20) => x,
+                _ => 0,
+            };
+        } else if let Some(p) = m.copy_tags.find_pattern_attrib_def(tag, id) {
+            faces.push(f);
+            if p.is_rectangular_pattern() {
+                t = 0x400;
+            } else if p.is_circular_pattern() {
+                t = 0x800;
+            } else if p.is_mirror() {
+                t = 0x1000;
+            }
+        }
+    }
+    (!faces.is_empty()).then_some((faces, t))
+}
+
+/// `deleteFacesWithChecking`: deletes `faces` from the working copy unless an
+/// inner loop of one of them borders a face not among them; true when there are
+/// none to delete or the kernel deletes them.
+pub fn delete_faces_with_checking(body: &mut dyn RecognitionBody, faces: &[usize]) -> bool {
+    if faces.is_empty() {
+        return true;
+    }
+    let k = body.kernel();
+    for &face in faces {
+        for lp in k.face_loops(face) {
+            if k.loop_is_external(lp) {
+                continue;
+            }
+            for e in k.loop_edges(lp) {
+                let near = k.edge_faces(e);
+                let other = match near.first() {
+                    Some(&f) if f == face => near.get(1).copied(),
+                    f => f.copied(),
+                };
+                if !other.is_some_and(|o| faces.contains(&o)) {
+                    return false;
+                }
+            }
+        }
+    }
+    body.delete_faces(faces)
+}
+
+/// Takes a recorded feature's faces off the working copy; when they cannot go, or
+/// they are the whole copy, their tags become faces recognition must not remove.
+fn take_off_existing(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    faces: &[usize],
+    body_count: usize,
+) {
+    if faces.len() < body_count && delete_faces_with_checking(body, faces) {
+        return;
+    }
+    if faces.len() <= body_count {
+        protect(body, m, faces);
+    }
+}
+
+/// Lists the tags of `faces` as faces recognition must not remove.
+fn protect(body: &dyn RecognitionBody, m: &mut FrFeatureManager, faces: &[usize]) {
+    for &f in faces {
+        m.non_removed_faces.push(body.face_tag(f));
+    }
+}
+
+/// `processExistingFeature`: re-recognises the feature recorded on the body under
+/// `id`. A weak feature, and a feature of a type with no finder here, only has its
+/// faces taken off. Extrudes, revolves and holes are searched again from their
+/// faces: a feature found again with more faces, none of them belonging whole to
+/// another recorded feature, is tagged afresh on the source body and listed as
+/// modified, recorded features it took part of being listed as modified too;
+/// otherwise the faces are taken off. False when no face carries the id.
+pub fn process_existing_feature(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    id: i32,
+) -> bool {
+    let Some((faces, t)) = get_existing_feature_info(body, m, id) else {
+        return false;
+    };
+    let body_count = body.body_faces().len();
+    if m.weak_feature_ids.contains(&id) {
+        take_off_existing(body, m, &faces, body_count);
+        return true;
+    }
+    let mut search = faces.clone();
+    let mut finder = match t {
+        types::EXTRUDE => {
+            for &f in &faces {
+                FeatureExtrudeFinder::seed(body.kernel(), m, f, &mut search);
+            }
+            Finder::Extrude
+        }
+        types::REVOLVE => {
+            let mut r = FeatureRevolveFinder::new();
+            r.seed(body.kernel(), m, faces[0], &mut search);
+            Finder::Revolve(r)
+        }
+        types::HOLE => {
+            let mut h = FeatureHoleFinder::default();
+            h.grow(body.kernel(), m, faces[0], &mut search);
+            Finder::Hole(h)
+        }
+        8 if !USE_KERNEL_FILLET_FINDER => Finder::Fillet(FeatureFilletFinder::new()),
+        8 | 0x20 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x40_0000 => {
+            take_off_existing(body, m, &faces, body_count);
+            return true;
+        }
+        _ => return true,
+    };
+    let mut found = Vec::new();
+    let more = match load(body.kernel(), &search) {
+        Some(mut graph) => finder.find(body.kernel(), m, &mut graph, &mut found),
+        None => false,
+    };
+    let failed = if more && !found.is_empty() {
+        let f = found.swap_remove(0);
+        accept_existing(body, m, id, t, &faces, f)
+    } else {
+        !delete_faces_with_checking(body, &faces)
+    };
+    if failed {
+        protect(body, m, &faces);
+    }
+    true
+}
+
+/// The end of `processExistingFeature` once a feature `f` is found again: whether
+/// the recorded faces must be protected because they could not be taken off.
+fn accept_existing(
+    body: &mut dyn RecognitionBody,
+    m: &mut FrFeatureManager,
+    id: i32,
+    t: i32,
+    faces: &[usize],
+    mut f: FoundFeature,
+) -> bool {
+    if faces.iter().any(|x| !f.base().faces.contains(x)) {
+        return !delete_faces_with_checking(body, faces);
+    }
+    if f.base().faces.len() == faces.len() {
+        return !delete_faces_with_checking(body, faces);
+    }
+    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+    for &face in &f.base().faces {
+        let tag = body.face_tag(face);
+        let fid = m.copy_tags.get_form_feature_id(tag);
+        if id != -1 && fid != id {
+            *counts.entry(fid).or_insert(0) += 1;
+        }
+        for pid in m.copy_tags.get_pattern_ids(tag) {
+            *counts.entry(pid).or_insert(0) += 1;
+        }
+    }
+    let all_tags: Vec<usize> = body
+        .body_faces()
+        .iter()
+        .map(|&x| body.face_tag(x))
+        .collect();
+    let mut swallowed = false;
+    for (&other, &count) in &counts {
+        let tagged = m.copy_tags.find_feature_faces(&all_tags, other);
+        if tagged.is_empty() {
+            continue;
+        }
+        if tagged.len() == count {
+            swallowed = true;
+        } else {
+            m.modified_features.push(other);
+        }
+    }
+    if swallowed || f.base().feature_type != t {
+        return !delete_faces_with_checking(body, faces);
+    }
+    let map = find_feature_source_faces(body, m, f.base());
+    m.modified_features.push(f.base().id);
+    let own = f.base().faces.clone();
+    if !delete_faces(body, &own) {
+        protect(body, m, &own);
+    }
+    f.base_mut().reset_face_map(&map);
+    put_feature_attributes(&mut m.tags, &f);
+    false
+}
+
+/// `processExistingFeatures`: re-recognises every feature recorded on the
+/// targeted faces, or on the whole working copy when no face is targeted: first
+/// the feature tags' ids, then the pattern ids, each in ascending order, leaving
+/// out filtered ids.
+pub fn process_existing_features(body: &mut dyn RecognitionBody, m: &mut FrFeatureManager) {
+    let faces = if m.target_faces.is_empty() {
+        body.body_faces()
+    } else {
+        get_target_faces(body, m)
+    };
+    let mut feature_ids = std::collections::BTreeSet::new();
+    let mut pattern_ids = std::collections::BTreeSet::new();
+    for f in faces {
+        let tag = body.face_tag(f);
+        let fid = m.copy_tags.get_form_feature_id(tag);
+        if fid != -1 && !m.filter_features.contains(&fid) {
+            feature_ids.insert(fid);
+        }
+        for pid in m.copy_tags.get_pattern_ids(tag) {
+            if !m.filter_features.contains(&pid) {
+                pattern_ids.insert(pid);
+            }
+        }
+    }
+    for id in feature_ids {
+        process_existing_feature(body, m, id);
+    }
+    for id in pattern_ids {
+        process_existing_feature(body, m, id);
     }
 }
 
@@ -438,5 +704,61 @@ mod tests {
         };
         combine_features(&k, &mut m);
         assert_eq!(m.features.len(), 2);
+    }
+
+    /// The pocket body with `faces` of it recorded as extrude 7.
+    fn recorded(faces: &[usize]) -> (Body, FrFeatureManager) {
+        let (body, mut m) = setup(false);
+        let mut tags = crate::feature_tags::FeatureTags::default();
+        for &f in faces {
+            tags.create_general_feature_attrib(f, 7, types::EXTRUDE, 0, 6);
+        }
+        let source: Vec<usize> = body.faces.clone();
+        m.initialize(&source, tags);
+        (body, m)
+    }
+
+    #[test]
+    fn a_recorded_feature_found_again_unchanged_is_only_taken_off() {
+        let (mut body, mut m) = recorded(&[1, 2, 3, 4, 5]);
+        process_existing_features(&mut body, &mut m);
+        let mut gone = body.deleted.clone();
+        gone.sort_unstable();
+        assert_eq!(gone, vec![1, 2, 3, 4, 5]);
+        assert!(m.modified_features.is_empty());
+        assert!(m.features.is_empty());
+        assert_eq!(m.tags.get_form_feature_id(1), 7);
+    }
+
+    #[test]
+    fn a_recorded_feature_found_again_with_more_faces_is_tagged_afresh_as_modified() {
+        let (mut body, mut m) = recorded(&[1, 2, 3, 4]);
+        process_existing_features(&mut body, &mut m);
+        let new_id = m.tags.get_form_feature_id(5);
+        assert_ne!(new_id, -1);
+        assert_ne!(new_id, 7);
+        for f in 1..=5 {
+            assert_eq!(m.tags.get_form_feature_id(f), new_id);
+        }
+        assert_eq!(m.modified_features, vec![-1, new_id]);
+        let mut gone = body.deleted.clone();
+        gone.sort_unstable();
+        assert_eq!(gone, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_weak_or_filtered_feature_is_not_searched_again() {
+        let (mut body, mut m) = recorded(&[1, 2, 3, 4]);
+        m.add_weak_feature_id(7);
+        process_existing_features(&mut body, &mut m);
+        let mut gone = body.deleted.clone();
+        gone.sort_unstable();
+        assert_eq!(gone, vec![1, 2, 3, 4]);
+        assert!(m.modified_features.is_empty());
+
+        let (mut body, mut m) = recorded(&[1, 2, 3, 4]);
+        m.add_filter_feature(7);
+        process_existing_features(&mut body, &mut m);
+        assert!(body.deleted.is_empty());
     }
 }
