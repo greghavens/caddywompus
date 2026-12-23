@@ -72,6 +72,9 @@ pub struct DimensionRunSettings {
     pub slider: u64,
     /// The datum corner: bottom left 0, bottom right 1, top left 2, top right 3.
     pub datum: i32,
+    /// Millimetres per drawing unit: the engine works in paper millimetres, the length
+    /// thresholds below are in drawing units (inches when the measurement is English).
+    pub unit_mm: f64,
     /// The small-dimension threshold (paper units of the drawing).
     pub small_threshold: f64,
     /// The edge length below which slanted edges get no angle (paper units).
@@ -99,6 +102,7 @@ impl DimensionRunSettings {
             max_dimensions: 35,
             slider: 10,
             datum: 0,
+            unit_mm: if metric { 1.0 } else { 25.4 },
             small_threshold: small,
             angular_edge_threshold: small,
             radial_arc_length_threshold: small,
@@ -154,9 +158,9 @@ fn recipe_settings(run: &DimensionRunSettings, flags: u32) -> RecipeSettings {
         slider: run.slider,
         datum: run.datum,
         flags,
-        small_threshold: run.small_threshold,
-        slant_threshold: run.angular_edge_threshold,
-        long_threshold: run.radial_arc_length_threshold,
+        small_threshold: run.small_threshold * run.unit_mm,
+        slant_threshold: run.angular_edge_threshold * run.unit_mm,
+        long_threshold: run.radial_arc_length_threshold * run.unit_mm,
         sweep_threshold: run.radial_arc_angle_threshold,
         hole_notes: run.prefer_hole_notes,
         remove_disassociated: run.remove_disassociated,
