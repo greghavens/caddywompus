@@ -1019,9 +1019,7 @@ impl AnimationManager {
         {
             return Ok(());
         }
-        let inverse = sb
-            .animation_transform(path, e)
-            .inverse();
+        let inverse = sb.animation_transform(path, e).inverse();
         // Inversion always yields a matrix; a singular transform inverts to non-finite
         // cells and cannot be undone.
         if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
@@ -1779,8 +1777,7 @@ pub(crate) mod tests {
         let ActionPayload::Rotation { matrix } = list[1].payload else {
             panic!()
         };
-        let expected =
-            Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * r.inverse();
+        let expected = Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * r.inverse();
         assert!(matrix.is_equal_to(&expected));
         assert_eq!((list[1].start, list[1].end), (0.0, 1.0));
     }
