@@ -18,7 +18,7 @@
 
 use super::bbox::Bbox;
 use super::curve::KernelCurve;
-use super::cvec::RESABS;
+use super::cvec::{NULL_VALUE, RESABS, normalise};
 use super::discontinuity::{discontinuities_up_to, discontinuous_at, spline_discontinuities};
 use super::para_span::{coincident, split_parameter};
 use super::spline_curve::Bs3;
@@ -228,6 +228,10 @@ impl<'a> SpanTree<'a> {
 
     /// Works out a span's tangent cone for its lower use (`lower`) or its upper one.
     fn make_cone(&mut self, s: usize, lower: bool) -> Option<()> {
+        if matches!(self.curve, KernelCurve::Spline { .. }) {
+            self.make_spline_cone(s, lower);
+            return Some(());
+        }
         let c = self.curve.tangent_cone(Some(&self.range(s)))?;
         let angle = if std::f64::consts::FRAC_PI_2 < c.angle {
             std::f64::consts::FRAC_PI_2
@@ -241,6 +245,75 @@ impl<'a> SpanTree<'a> {
         }
         cone.upper = Some(angle);
         Some(())
+    }
+
+    /// Works out a spline span's tangent cone as the kernel's `PARA_SPAN::make_cone` does,
+    /// for its lower use (`lower`) or its upper one; the half-angle is not narrowed.
+    ///
+    /// - **With a piece:** the piece's cone ([`Bs3::tangent_cone`]) sets the axis and the
+    ///   half-angle for that use. When the piece's control points all coincide, the upper use
+    ///   instead takes the unit vector of the sum of the unit tangents at the span's ends as
+    ///   axis, and the arc cosine of its cosine with the lower end's tangent as half-angle (π
+    ///   unless that cosine is positive), unless a tangent vanishes.
+    /// - **Halved:** the union of its halves' cones for the same use ([`union_cones`]).
+    /// - **Neither:** the X axis, lower half-angle π/2.
+    fn make_spline_cone(&mut self, s: usize, lower: bool) {
+        let pi = std::f64::consts::PI;
+        let set = |cone: &mut SpanCone, axis, angle| {
+            cone.axis = axis;
+            if lower {
+                cone.lower = Some(angle);
+            } else {
+                cone.upper = Some(angle);
+            }
+        };
+        if let Some(piece) = &self.spans[s].piece {
+            let tc = piece.tangent_cone(lower);
+            if !tc.degenerate || lower {
+                set(&mut self.spans[s].cone, tc.axis, tc.angle);
+                return;
+            }
+            let (lo, hi) = (self.spans[s].lo, self.spans[s].hi);
+            let ta = self.points[lo].tangent();
+            let tb = self.points[hi].tangent();
+            if ta == [0.0; 3] || tb == [0.0; 3] {
+                set(&mut self.spans[s].cone, tc.axis, tc.angle);
+                return;
+            }
+            let a = normalise([ta[0] + tb[0], ta[1] + tb[1], ta[2] + tb[2]]);
+            let c = (a[1] * ta[1] + a[0] * ta[0]) + a[2] * ta[2];
+            let angle = if !(c > 0.0) {
+                pi
+            } else if c > 1.0 {
+                0.0
+            } else if -1.0 > c {
+                pi
+            } else {
+                c.acos()
+            };
+            set(&mut self.spans[s].cone, a, angle);
+            return;
+        }
+        match self.spans[s].halves {
+            Some((a, b)) => {
+                for h in [a, b] {
+                    let have = if lower {
+                        self.spans[h].cone.lower
+                    } else {
+                        self.spans[h].cone.upper
+                    };
+                    if have.is_none() {
+                        self.make_spline_cone(h, lower);
+                    }
+                }
+                self.spans[s].cone = union_cones(&self.spans[a].cone, &self.spans[b].cone);
+            }
+            None => {
+                let cone = &mut self.spans[s].cone;
+                cone.axis = [1.0, 0.0, 0.0];
+                cone.lower = Some(std::f64::consts::FRAC_PI_2);
+            }
+        }
     }
 
     /// A span's cone half-angle for its lower use.
@@ -355,6 +428,58 @@ impl<'a> SpanTree<'a> {
     }
 }
 
+/// The kernel's union of two cones (`BOUNDING_CONE::operator|`).
+///
+/// Each cone's width is its upper half-angle, or its lower one when it has none. When one
+/// cone's width less the angle between the axes still exceeds the other's, it is the union.
+/// Otherwise the union's half-angle is half the sum of the widths and that angle, given as
+/// lower half-angle, and as upper one too unless either cone lacked an upper one; its axis
+/// is the unit vector of `sin(h − w_b)·a + sin(h − w_a)·b` — the first cone's axis where that
+/// vanishes.
+fn union_cones(a: &SpanCone, b: &SpanCone) -> SpanCone {
+    let mut partial = false;
+    let mut width = |c: &SpanCone| match c.upper {
+        Some(u) => u,
+        None => {
+            partial = true;
+            c.lower.unwrap_or(NULL_VALUE)
+        }
+    };
+    let wa = width(a);
+    let wb = width(b);
+    let (x, y) = (a.axis, b.axis);
+    let c = (y[1] * x[1] + y[0] * x[0]) + x[2] * y[2];
+    let gap = if c > 1.0 {
+        0.0
+    } else if -1.0 > c {
+        std::f64::consts::PI
+    } else {
+        c.acos()
+    };
+    if wa - gap > wb {
+        return *a;
+    }
+    if wb - gap > wa {
+        return *b;
+    }
+    let half = ((wb + wa) + gap) * 0.5;
+    let sa = (half - wb).sin();
+    let sb = (half - wa).sin();
+    let mut axis = normalise([
+        sa * x[0] + sb * y[0],
+        sa * x[1] + sb * y[1],
+        sb * y[2] + sa * x[2],
+    ]);
+    if axis == [0.0; 3] {
+        axis = x;
+    }
+    SpanCone {
+        axis,
+        lower: Some(half),
+        upper: (!partial).then_some(half),
+    }
+}
+
 /// The piece of a spline a root span covers (the kernel's `intcurve::make_span`): the
 /// spline cut at the range's lower end, keeping the part above, then at its upper end,
 /// keeping the part below, each cut meeting the curve point and unit tangent at that end
@@ -455,6 +580,46 @@ mod tests {
         assert_eq!(t.bx(b), Some(pb.control_box(0.0)));
         let united = t.bx(0).unwrap();
         assert_eq!(united, Bbox::union(&t.bx(a).unwrap(), &t.bx(b).unwrap()));
+    }
+
+    #[test]
+    fn spline_span_cones_come_from_pieces_and_unite_over_halves() {
+        let c = cubic();
+        let mut t = SpanTree::new(&c, &Interval::new(0.0, 2.0));
+        let tc = t.spans[0].piece.as_ref().unwrap().tangent_cone(false);
+        assert_eq!(t.cone_angle_upper(0), Some(tc.angle));
+        assert_eq!(t.cone_axis(0), Some(tc.axis));
+        let mut h = SpanTree::new(&c, &Interval::new(0.0, 2.0));
+        let (a, b) = h.halves(0).unwrap();
+        h.cone_angle_upper(0);
+        let ca = h.spans[a].cone;
+        let cb = h.spans[b].cone;
+        assert_eq!(h.spans[0].cone, union_cones(&ca, &cb));
+        assert!(h.spans[0].cone.upper.is_some());
+    }
+
+    #[test]
+    fn cone_union() {
+        let z = |lower, upper| SpanCone {
+            axis: [0.0, 0.0, 1.0],
+            lower,
+            upper,
+        };
+        let wide = z(Some(1.0), Some(1.0));
+        let narrow = z(Some(0.2), Some(0.2));
+        assert_eq!(union_cones(&wide, &narrow), wide);
+        assert_eq!(union_cones(&narrow, &wide), wide);
+        let x = SpanCone {
+            axis: [1.0, 0.0, 0.0],
+            lower: Some(0.1),
+            upper: None,
+        };
+        let u = union_cones(&narrow, &x);
+        let half = ((0.1 + 0.2) + std::f64::consts::FRAC_PI_2) * 0.5;
+        assert_eq!(u.lower, Some(half));
+        assert_eq!(u.upper, None);
+        let w = normalise([(half - 0.2).sin(), 0.0, (half - 0.1).sin()]);
+        assert_eq!(u.axis, w);
     }
 
     #[test]
