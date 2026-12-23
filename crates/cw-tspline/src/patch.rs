@@ -2853,3 +2853,89 @@ impl PatchMesh {
         b != NONE && self.border_run(&mut b)
     }
 }
+
+impl PatchMesh {
+    fn pair_on_border(&self, pair: i32) -> bool {
+        usize::try_from(pair)
+            .ok()
+            .and_then(|p| self.edges.get(p))
+            .is_some_and(|e| e.face[0] == NONE || e.face[1] == NONE)
+    }
+
+    /// Brings a sub-patch's home spans in line with the larger patch's
+    /// (`spans`, `marks`: two per spoke, see [`PatchMesh::home_spans`]):
+    /// seats the home node, then along each spoke gives the border edges
+    /// the larger patch's spans where the sub-patch stops short of them.
+    pub(crate) fn fix_home_spans(
+        &mut self,
+        pairs: &std::collections::BTreeMap<i32, i32>,
+        spans: &[(i32, f64)],
+        marks: &[bool],
+    ) {
+        let ids: Vec<i32> = spans.iter().map(|s| s.0).collect();
+        self.seat_home(&ids, pairs);
+        let mut ring = NodeRing::new(self, self.home);
+        let first = ring.idx;
+        while ring.idx != 0 {
+            ring.back(self);
+            if ring.idx == first {
+                break;
+            }
+        }
+        let total = ring.total();
+        let mut s = 0;
+        while s < total {
+            let at = |k: usize| spans.get(k).map_or(-1.0, |v| v.1);
+            let d0 = at(2 * s as usize);
+            let d1 = at(2 * s as usize + 1);
+            let mark = i32::from(marks.get(2 * s as usize + 1).copied().unwrap_or(false));
+            if ring.sub == 0 && ring.cur != NONE {
+                let pair = ring.cur >> 1;
+                if ring.count > 3 && self.pair_on_border(pair) && !self.border_run_at(&ring) {
+                    let length = self.pair_length(pair);
+                    self.set_span_value(s, 0, length, -1);
+                }
+                let (far, end) = ring.across_full(self);
+                if !end {
+                    let mut tail = far.sub != 0 || far.cur == NONE;
+                    if tail {
+                        if !self.border_run_at(&far) {
+                            self.set_span_value(s, 1, d1, 0);
+                            tail = false;
+                        } else {
+                            tail = far.sub == 0;
+                        }
+                    } else {
+                        tail = true;
+                    }
+                    if tail
+                        && far.cur != NONE
+                        && far.count > 3
+                        && self.pair_on_border(far.cur >> 1)
+                        && !self.border_run_at(&far)
+                    {
+                        self.set_span_value(s, 1, d1, -1);
+                    }
+                }
+            } else if d0 >= 0.0 || d1 >= 0.0 {
+                let e = self.get_span(s, 0);
+                if e < 0 {
+                    let idx = (!e) & 0x7fff;
+                    if idx == 0x7fff {
+                        let enc = self.encode_new(d0, false);
+                        self.set_span(2 * s, enc);
+                    } else if self.knots.get(idx as usize) != Some(&d0) {
+                        let enc = self.encode_new(d0, false);
+                        self.set_span(2 * s, enc);
+                    }
+                } else {
+                    let enc = !(self.knot_index(d0) as i32);
+                    self.set_span(2 * s, enc);
+                }
+                self.set_span_value(s, 1, d1, mark);
+            }
+            s += 1;
+            ring.forward(self);
+        }
+    }
+}
