@@ -1,8 +1,12 @@
 //! The extrude feature of the validation library (§11.3): its profile, extent,
 //! direction, operation and taper, and the profile centre it measures.
 
+use std::cmp::Ordering;
+
 use crate::fr_feature::{FrFeature, types};
-use crate::recognition_geometry::{Kernel, V3, curve_type, edge_middle_position};
+use crate::recognition_geometry::{
+    EQUAL_VECTOR, Kernel, V3, curve_type, dot, edge_middle_position, is_codirectional_to, sub,
+};
 
 /// Extrude operations.
 pub mod operations {
@@ -67,6 +71,52 @@ impl Default for FeatureExtrude {
 }
 
 impl FeatureExtrude {
+    /// `compare`: by type code; then, for extrudes along the same direction at
+    /// different heights, by the direction's Z, and for extrudes along different
+    /// directions, by profile face; then by distance, operation, taper and the number
+    /// of profile edges.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> Ordering {
+        let by_type = self.base.feature_type.cmp(&other.base.feature_type);
+        if by_type != Ordering::Equal {
+            return by_type;
+        }
+        if is_codirectional_to(self.direction, other.direction, EQUAL_VECTOR) {
+            let height = dot(
+                sub(self.base.profile_center, other.base.profile_center),
+                self.direction,
+            );
+            if height.abs() > 1e-6 {
+                let e = self.direction[2] - other.direction[2];
+                if e < -1e-6 {
+                    return Ordering::Less;
+                }
+                if e > 1e-6 {
+                    return Ordering::Greater;
+                }
+            }
+        } else {
+            let by_face = self.profile_face.cmp(&other.profile_face);
+            if by_face != Ordering::Equal {
+                return by_face;
+            }
+        }
+        let within = |a: f64, b: f64| {
+            let d = a - b;
+            if d < -1e-6 {
+                Ordering::Less
+            } else if d > 1e-6 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        };
+        within(self.distance, other.distance)
+            .then(self.operation.cmp(&other.operation))
+            .then(within(self.taper_angle, other.taper_angle))
+            .then(self.profile.len().cmp(&other.profile.len()))
+    }
+
     /// An empty join extrude with the next feature id.
     #[must_use]
     pub fn new() -> Self {
