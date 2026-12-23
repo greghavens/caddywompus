@@ -1042,13 +1042,25 @@ impl<'a> SabFile<'a> {
     }
 
     /// Copies the header bytes as read (a header may take values from a text block, which the
-    /// writer does not produce), re-encodes the items token by token, then appends the ignored
-    /// tail. For a parsed stream the result equals [`SabFile::data`].
+    /// writer does not produce), writes each item as it was read with [`Writer::item`], then
+    /// appends the ignored tail. Markers are copied as read too: the kernel knows them by
+    /// their joined name text, which one name token can also spell. Nothing is re-tokenized,
+    /// since the kernel's typed reads accept forms a whole-token read refuses, so the result
+    /// equals [`SabFile::data`] for every parsed stream.
     pub fn to_vec(&self) -> Result<Vec<u8>> {
         let mut w = Writer::with_buffer(Vec::with_capacity(self.data.len()), self.format());
         w.raw(&self.data[..self.body_start]);
-        for token in self.tokens() {
-            w.token(&token?)?;
+        let mut items = self.items();
+        let mut start = items.offset();
+        while let Some(item) = items.next() {
+            let item = item?;
+            let end = items.offset();
+            match item {
+                Item::Marker(..) | Item::End(_) => w.raw(&self.data[start..end]),
+                Item::Stop(_) => {}
+                _ => w.item(&item, self.header.marker_word())?,
+            }
+            start = end;
         }
         w.raw(self.ignored_tail());
         Ok(w.into_inner())
