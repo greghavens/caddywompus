@@ -8,9 +8,7 @@ use std::rc::Rc;
 
 use cw_brep::BRepBody;
 use cw_design::EntryKey;
-use cw_design::geometry::{
-    BodyOperation, PrimitiveShape, ProfileLoop, SketchCurve, SketchPlane,
-};
+use cw_design::geometry::{BodyOperation, PrimitiveShape, ProfileLoop, SketchCurve, SketchPlane};
 use cw_math::{Point3, Vector3};
 use eframe::egui;
 
@@ -423,7 +421,10 @@ pub fn pick_vertex(
     Some(Selection::new(
         EntityRef::new(
             "Vertices",
-            format!("vertex:{}:{}", meshes.vertex_bodies[i], meshes.vertex_ids[i]),
+            format!(
+                "vertex:{}:{}",
+                meshes.vertex_bodies[i], meshes.vertex_ids[i]
+            ),
         ),
         None,
     ))
@@ -907,7 +908,9 @@ impl Shell {
             _ => "create arc",
         };
         if let Some(doc) = self.app.documents.active_mut()
-            && let Err(e) = doc.design_mut().add_sketch_curve_inputs(key, &curves, label)
+            && let Err(e) = doc
+                .design_mut()
+                .add_sketch_curve_inputs(key, &curves, label)
         {
             self.status = e.message().to_owned();
         }
@@ -1153,16 +1156,20 @@ impl Shell {
                     Some(C::Vertical(*i))
                 }
             }
-            ("ConstraintParallel", [(i, SketchCurve::Line { .. }), (j, SketchCurve::Line { .. })]) => {
-                Some(C::Parallel(*i, *j))
-            }
+            (
+                "ConstraintParallel",
+                [(i, SketchCurve::Line { .. }), (j, SketchCurve::Line { .. })],
+            ) => Some(C::Parallel(*i, *j)),
             (
                 "ConstraintPerpendicular",
                 [(i, SketchCurve::Line { .. }), (j, SketchCurve::Line { .. })],
             ) => Some(C::Perpendicular(*i, *j)),
             (
                 "ConstraintConcentric",
-                [(i, SketchCurve::Circle { .. }), (j, SketchCurve::Circle { .. })],
+                [
+                    (i, SketchCurve::Circle { .. }),
+                    (j, SketchCurve::Circle { .. }),
+                ],
             ) => Some(C::Concentric(*i, *j)),
             _ => None,
         };
@@ -1356,11 +1363,14 @@ impl Shell {
             };
             let plane = match self.selected_sketch_plane() {
                 Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
-                    d.design().construction_plane_geometry(&k).ok().map(|f| SketchPlane {
-                        origin: f.origin,
-                        x_axis: f.u_direction,
-                        y_axis: f.v_direction,
-                    })
+                    d.design()
+                        .construction_plane_geometry(&k)
+                        .ok()
+                        .map(|f| SketchPlane {
+                            origin: f.origin,
+                            x_axis: f.u_direction,
+                            y_axis: f.v_direction,
+                        })
                 }),
                 _ => self
                     .selected_planar_faces()
@@ -1375,7 +1385,10 @@ impl Shell {
                     let mut out = Vec::new();
                     for s in d.selection.iter() {
                         let id = s.entity.id();
-                        if Some(id) == tool_face.as_deref() && out.is_empty() && d.selection.iter().count() > 1 {
+                        if Some(id) == tool_face.as_deref()
+                            && out.is_empty()
+                            && d.selection.iter().count() > 1
+                        {
                             continue;
                         }
                         if let Some(b) = crate::select_tools::body_of(id)
@@ -1546,8 +1559,12 @@ impl Shell {
                             ui.end_row();
                             ui.label("Center Point");
                             ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut center[0]).desired_width(60.0));
-                                ui.add(egui::TextEdit::singleline(&mut center[1]).desired_width(60.0));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut center[0]).desired_width(60.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut center[1]).desired_width(60.0),
+                                );
                                 ui.label(&unit);
                             });
                             ui.end_row();
@@ -1640,7 +1657,11 @@ impl Shell {
                             operation,
                         } => {
                             ui.label("Placement");
-                            ui.label(if placement.is_some() { "1 selected" } else { "Select" });
+                            ui.label(if placement.is_some() {
+                                "1 selected"
+                            } else {
+                                "Select"
+                            });
                             ui.end_row();
                             let labels: &[&str] = match shape {
                                 PrimitiveShape::Box => &["Length", "Width", "Height"],
@@ -1861,7 +1882,10 @@ impl Shell {
                         }
                         add_curves(design, key, &copies)
                     }
-                    _ => Err("Select curves and enter a centre, a quantity of 2 or more and an angle".to_owned()),
+                    _ => Err(
+                        "Select curves and enter a centre, a quantity of 2 or more and an angle"
+                            .to_owned(),
+                    ),
                 }
             }
             FeatureDialog::SketchRectangularPattern { quantity, distance } => {
@@ -1874,8 +1898,11 @@ impl Shell {
                     parse(&distance[0]),
                     parse(&distance[1]),
                 ) {
-                    (Some(key), Some(nu), Some(nv), Some(du), Some(dv)) if nu >= 1.0 && nv >= 1.0 => {
-                        let step = |d: f64, n: f64| if n > 1.5 { unit_cm(d) / (n - 1.0) } else { 0.0 };
+                    (Some(key), Some(nu), Some(nv), Some(du), Some(dv))
+                        if nu >= 1.0 && nv >= 1.0 =>
+                    {
+                        let step =
+                            |d: f64, n: f64| if n > 1.5 { unit_cm(d) / (n - 1.0) } else { 0.0 };
                         let (su, sv) = (step(du, nu), step(dv, nv));
                         let mut copies = Vec::new();
                         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1888,7 +1915,8 @@ impl Shell {
                                 #[allow(clippy::cast_precision_loss)]
                                 let (ox, oy) = (su * i as f64, sv * j as f64);
                                 let shift = |p: [f64; 2]| [p[0] + ox, p[1] + oy];
-                                copies.extend(curve_shapes.iter().map(|(_, s)| map_curve(s, &shift)));
+                                copies
+                                    .extend(curve_shapes.iter().map(|(_, s)| map_curve(s, &shift)));
                             }
                         }
                         add_curves(design, key, &copies)
@@ -1897,7 +1925,9 @@ impl Shell {
                 }
             }
             FeatureDialog::SketchMirror => match (sketch_key, curve_shapes.split_last()) {
-                (Some(key), Some(((_, SketchCurve::Line { start, end }), rest))) if !rest.is_empty() => {
+                (Some(key), Some(((_, SketchCurve::Line { start, end }), rest)))
+                    if !rest.is_empty() =>
+                {
                     let (a, b) = (*start, *end);
                     let d = [b[0] - a[0], b[1] - a[1]];
                     let l2 = d[0] * d[0] + d[1] * d[1];
