@@ -18,6 +18,7 @@
 
 mod analysis;
 mod compound;
+mod dimensions;
 mod least_motion;
 pub(crate) mod linsolve;
 
@@ -473,6 +474,14 @@ pub struct ConstraintSystem {
     /// The at-most and at-least distances: their mode and the value they bound, taken
     /// when the mode was set.
     modes: HashMap<usize, (DistanceMode, f64)>,
+    /// The equation system of the dimension variables.
+    equations: crate::equations::EquationSystem,
+    /// The dimension variable driving each distance, by handle id.
+    dim_vars: std::collections::BTreeMap<usize, crate::equations::VarId>,
+    /// The current solve carries the free dimension variables and the equations.
+    dims_in_solve: bool,
+    /// The variables' values and constant flags from before the current solve.
+    dims_saved: Option<dimensions::Saved>,
 }
 
 impl Default for ConstraintSystem {
@@ -527,6 +536,12 @@ impl ConstraintSystem {
             next_seq: 0,
             zero_lines: std::collections::HashSet::new(),
             modes: HashMap::new(),
+            equations: crate::equations::EquationSystem::new(
+                Tolerances::default().linear_tolerance(),
+            ),
+            dim_vars: std::collections::BTreeMap::new(),
+            dims_in_solve: false,
+            dims_saved: None,
         }
     }
 
@@ -1068,6 +1083,7 @@ impl ConstraintSystem {
         self.drop_compound(handle);
         self.seqs.remove(&handle);
         self.modes.remove(&handle);
+        self.dim_vars.remove(&handle);
         self.journal_call(
             "remove_constraint",
             vec![JournalArg::Handle(handle)],
@@ -1308,6 +1324,7 @@ impl ConstraintSystem {
         let cons = self.active_solve_list();
         self.positioned.iter_mut().for_each(|p| *p = false);
         let result = self.newton_solve_with(&cons, None, None);
+        self.finish_dimensions(result.is_ok());
         if result.is_ok() {
             for i in 0..self.bodies.len() {
                 self.positioned[i] = !self.bodies[i].grounded;
@@ -1341,6 +1358,7 @@ impl ConstraintSystem {
             format!("solve_body(body={body})"),
         );
         let result = self.solve_body_inner(body);
+        self.finish_dimensions(result.is_ok());
         self.end("solve_body", status_of(&result));
         result
     }
@@ -1444,6 +1462,7 @@ impl ConstraintSystem {
     pub fn quick_solve(&mut self) -> Result<SolveReport, SolverError> {
         self.begin("quick_solve", Vec::new(), "quick_solve".to_string());
         let result = self.quick_solve_inner();
+        self.finish_dimensions(result.is_ok());
         self.end("quick_solve", status_of(&result));
         result
     }
@@ -1616,6 +1635,9 @@ impl ConstraintSystem {
                 .map(|i| self.radius_variable.get(i).copied().unwrap_or(false))
                 .collect(),
             aux: self.aux.clone(),
+            dims: (0..self.equations.variable_count())
+                .map(|v| self.equations.value(v).unwrap_or(0.0))
+                .collect(),
             least_motion: self.least_motion_active,
             lin: self.tol.linear_tolerance(),
             ang: self.tol.angular_tolerance(),
@@ -1669,6 +1691,7 @@ impl ConstraintSystem {
                     self.sync_linked_radii();
                 }
                 Unknown::Aux(id) => self.aux[id] = st.aux[id],
+                Unknown::Dim(v) => self.equations.set_value(v, st.dims[v]),
                 Unknown::P1(_) | Unknown::Angle(_) => {}
             }
         }
@@ -1932,6 +1955,12 @@ impl ConstraintSystem {
                 }
             }
         }
+        if self.dims_in_solve {
+            for v in self.equations.free_variables() {
+                unknowns.push(Unknown::Dim(v));
+            }
+            rows.push(RowItem::Equations);
+        }
         Layout { unknowns, rows }
     }
 
@@ -1970,6 +1999,7 @@ impl ConstraintSystem {
         let linear_tol = self.tol.linear_tolerance();
         let base = self.state();
         let x0: Vec<f64> = layout.unknowns.iter().map(|&u| base.read(u)).collect();
+        let eqs = self.equations.clone();
         let mut problem = SystemProblem {
             system: self,
             cons,
@@ -1977,6 +2007,7 @@ impl ConstraintSystem {
             base,
             weight: &weight,
             column_pivoting: false,
+            eqs: std::cell::RefCell::new(eqs),
         };
         // The probe on the starting Jacobian picks the linear-solve path for the whole call.
         if layout.unknowns.len() < HALVING_UNKNOWN_LIMIT {
@@ -2115,6 +2146,7 @@ impl ConstraintSystem {
         self.prepare();
         let cons = self.active_solve_list();
         let report = self.newton_solve_with(&cons, None, priority);
+        self.finish_dimensions(report.is_ok());
         // The flag is restored to its PRIOR value on every return path.
         self.bodies[body].externally_driven = prior;
         self.track_changes(&before);
@@ -3342,6 +3374,8 @@ enum Unknown {
     Radius(usize),
     /// An auxiliary variable, by id.
     Aux(usize),
+    /// A free dimension variable of the equation system, by variable id.
+    Dim(usize),
 }
 
 impl Unknown {
@@ -3349,7 +3383,7 @@ impl Unknown {
     fn body(self) -> Option<usize> {
         match self {
             Self::P0(b) | Self::P1(b) | Self::X(b) | Self::Y(b) | Self::Angle(b) => Some(b),
-            Self::Radius(_) | Self::Aux(_) => None,
+            Self::Radius(_) | Self::Aux(_) | Self::Dim(_) => None,
         }
     }
 
@@ -3370,6 +3404,8 @@ enum RowItem {
     Norm(usize),
     /// The equation rows of the constraint at this index.
     Con(usize),
+    /// One row per equation of the equation system.
+    Equations,
 }
 
 /// The unknowns and row order of one Newton solve.
@@ -3400,6 +3436,8 @@ struct State {
     /// Whether each body's radius is a solve variable.
     variable: Vec<bool>,
     aux: Vec<f64>,
+    /// The equation system's variable values.
+    dims: Vec<f64>,
     least_motion: bool,
     lin: f64,
     ang: f64,
@@ -3415,6 +3453,7 @@ impl State {
             Unknown::Angle(b) => (-self.poses[b][1]).atan2(self.poses[b][0]),
             Unknown::Radius(r) => self.radii[r],
             Unknown::Aux(id) => self.aux[id],
+            Unknown::Dim(v) => self.dims[v],
         }
     }
 
@@ -3437,6 +3476,7 @@ impl State {
                 }
             }
             Unknown::Aux(id) => self.aux[id] = v,
+            Unknown::Dim(id) => self.dims[id] = v,
         }
     }
 
@@ -3492,6 +3532,14 @@ impl<R: Real> Ctx<R> for EvalCtx<'_> {
         R::dual(self.st.aux[id], if seeded { 1.0 } else { 0.0 })
     }
 
+    fn dim(&self, id: usize, slope: f64) -> R {
+        let seeded = self.seed == Some(Unknown::Dim(id));
+        R::dual(
+            self.st.dims.get(id).copied().unwrap_or(0.0),
+            if seeded { slope } else { 0.0 },
+        )
+    }
+
     fn radius_variable(&self, body: usize) -> bool {
         self.st.variable.get(body).copied().unwrap_or(false)
     }
@@ -3511,6 +3559,7 @@ fn depends_on(c: &Constraint2D, u: Unknown, st: &State) -> bool {
                     .any(|&b| st.roots.get(b).is_some_and(|&root| root == r))
         }
         Unknown::Aux(id) => c.aux_ids().contains(&id),
+        Unknown::Dim(id) => c.dim_var() == Some(id),
         other => other.body().is_some_and(|b| c.bodies().contains(&b)),
     }
 }
@@ -3552,9 +3601,27 @@ struct SystemProblem<'a> {
     weight: &'a [f64],
     /// The linear solves use the column-pivoting path (chosen once per solve).
     column_pivoting: bool,
+    /// The equation system, evaluated at the trial values of its free variables.
+    eqs: std::cell::RefCell<crate::equations::EquationSystem>,
 }
 
 impl SystemProblem<'_> {
+    /// The equations' sketch rows at the dimension-variable values of `st`.
+    fn equation_rows(&self, st: &State) -> Vec<(f64, Vec<f64>)> {
+        let mut e = self.eqs.borrow_mut();
+        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        e.load_free(&x);
+        e.sketch_rows()
+    }
+
+    /// The equations' residual sum at the dimension-variable values of `st`.
+    fn equation_residual(&self, st: &State) -> f64 {
+        let mut e = self.eqs.borrow_mut();
+        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        e.load_free(&x);
+        e.residual_sum()
+    }
+
     fn state_at(&self, x: &[f64]) -> State {
         let mut st = self.base.clone();
         for (&u, &v) in self.layout.unknowns.iter().zip(x) {
@@ -3580,6 +3647,7 @@ impl SystemProblem<'_> {
                     c.residuals(0, ctx, &mut rows);
                     out.push(l2_norm(&rows[..c.rows()]));
                 }
+                RowItem::Equations => out.push(self.equation_residual(st)),
             }
         }
         out
@@ -3595,10 +3663,16 @@ impl SystemProblem<'_> {
             .map(|item| match *item {
                 RowItem::Norm(_) => 1,
                 RowItem::Con(i) => self.cons[i].eq_rows(),
+                RowItem::Equations => self.eqs.borrow().equation_count(),
             })
             .sum();
         let n = self.layout.unknowns.len();
         let lin = self.system.tol.linear_tolerance();
+        let eq_rows = if self.layout.rows.contains(&RowItem::Equations) {
+            self.equation_rows(st)
+        } else {
+            Vec::new()
+        };
         let mut jac = vec![0.0; rows * n];
         let mut buf = Vec::new();
         for (j, &u) in self.layout.unknowns.iter().enumerate() {
@@ -3632,6 +3706,14 @@ impl SystemProblem<'_> {
                         }
                         off += k;
                     }
+                    RowItem::Equations => {
+                        for (r, (_, g)) in eq_rows.iter().enumerate() {
+                            if let Unknown::Dim(v) = u {
+                                jac[(off + r) * n + j] = g[v];
+                            }
+                        }
+                        off += eq_rows.len();
+                    }
                 }
             }
         }
@@ -3651,6 +3733,9 @@ impl SystemProblem<'_> {
                 RowItem::Con(i) => {
                     let off = out.len();
                     self.cons[i].equations(off, ctx, &mut out);
+                }
+                RowItem::Equations => {
+                    out.extend(self.equation_rows(st).into_iter().map(|(v, _)| v));
                 }
             }
         }
@@ -3722,10 +3807,16 @@ impl AttemptProblem for SystemProblem<'_> {
         }
         let ctx = st.ctx();
         let mut rows = Vec::new();
-        self.cons.iter().all(|c| {
-            c.residuals(0, ctx, &mut rows);
-            self.system.rows_satisfied(c, &rows)
-        })
+        let lin = self.system.tol.linear_tolerance();
+        let equations_met = !self.layout.rows.contains(&RowItem::Equations) || {
+            let r = self.equation_residual(&st);
+            r < lin && -lin < r
+        };
+        equations_met
+            && self.cons.iter().all(|c| {
+                c.residuals(0, ctx, &mut rows);
+                self.system.rows_satisfied(c, &rows)
+            })
     }
 }
 
