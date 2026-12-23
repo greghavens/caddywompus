@@ -236,6 +236,8 @@ pub(crate) struct EntryResult {
     pub extents: Vec<crate::recompute::BodyExtent>,
     /// The solid of each body, when the compute reported one (empty when unknown).
     pub solids: Vec<crate::properties::solid::BodySolid>,
+    /// The exact B-Rep body of each body, when the compute reported one.
+    pub breps: Vec<Option<cw_brep::BRepBody>>,
     /// How many times the entry was computed.
     pub computations: u64,
     /// The wall-clock seconds the last compute of the entry took.
@@ -352,6 +354,8 @@ pub(crate) struct State {
     pub analyses: crate::analyses::AnalysisStore,
     /// The contact sets and contact-analysis flags.
     pub contacts: crate::assemblies::contact::ContactStore,
+    /// The attributes of design objects.
+    pub attributes: crate::attributes::AttributeStore,
     /// Materials, appearances and rules.
     pub assets: crate::assets::AssetStore,
     /// The geometry of placed sketches and the profile inputs of features.
@@ -535,6 +539,7 @@ impl State {
             construction: crate::construction::record::ConstructionStore::default(),
             analyses: crate::analyses::AnalysisStore::default(),
             contacts: crate::assemblies::contact::ContactStore::default(),
+            attributes: crate::attributes::AttributeStore::default(),
             configs: crate::configurations::table::ConfigStore::default(),
             assets: crate::assets::AssetStore::default(),
             sketches: crate::sketch_geometry::SketchStore::default(),
@@ -1261,6 +1266,7 @@ impl State {
             Op::Construction(c) => self.apply_construction(c, &mut events)?,
             Op::Analysis(a) => self.apply_analysis(a)?,
             Op::Contact(c) => self.apply_contact(c)?,
+            Op::Attribute(a) => self.apply_attribute(a)?,
             Op::Config(c) => self.apply_config(c, &mut events)?,
             Op::Asset(a) => self.apply_asset(a)?,
             Op::Sketch(s) => self.apply_sketch_op(s, &mut events)?,

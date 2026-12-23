@@ -2076,6 +2076,7 @@ dependencies = [
  "cw-math",
  "cw-sketch",
  "cw-units",
+ "fancy-regex",
  "serde",
  "serde_json",
  "uuid",

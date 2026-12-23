@@ -306,7 +306,7 @@ impl Design {
         Ok(k.index)
     }
 
-    fn origin_index(&self, k: JointOriginKey) -> DesignResult<u64> {
+    pub(crate) fn origin_index(&self, k: JointOriginKey) -> DesignResult<u64> {
         if k.design != self.state.uid {
             return Err(bad("the joint origin belongs to another design"));
         }

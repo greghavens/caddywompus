@@ -13,6 +13,7 @@ pub mod analyses;
 pub mod assemblies;
 pub mod assembly;
 pub mod assets;
+pub mod attributes;
 pub mod blends;
 pub mod components;
 pub mod configurations;
