@@ -1128,6 +1128,116 @@ impl Design {
         api(|| Ok(self.config_column(k)?.0.count()))
     }
 
+    /// `ConfigurationColumn.isCustomized`: whether a custom configuration may set the
+    /// column's value.
+    ///
+    /// # Errors
+    /// Code 4 for a deleted or moved column.
+    pub fn config_column_is_customized(&self, k: &ConfigColumnKey) -> DesignResult<bool> {
+        api(|| {
+            let (t, c) = self.config_column(k)?;
+            Ok(self.configs().customized.contains(&t.columns[c].id))
+        })
+    }
+
+    /// Sets `ConfigurationColumn.isCustomized`. Only theme and parameter columns can be
+    /// customized. Setting the current value changes nothing; a column outside the top
+    /// table is left as it is (the change applies to top-table columns only).
+    ///
+    /// # Errors
+    /// Code 3 for another kind of column; code 4 for a deleted or moved column.
+    pub fn set_config_column_is_customized(
+        &mut self,
+        k: &ConfigColumnKey,
+        customized: bool,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let (t, c) = self.config_column(k)?;
+            let col = &t.columns[c];
+            if !matches!(col.target, Target::Theme(_) | Target::Parameter(_)) {
+                return Err(invalid(
+                    "only theme and parameter columns can be customized",
+                ));
+            }
+            let id = col.id.clone();
+            if self.configs().customized.contains(&id) == customized || t.kind != TableKind::Top {
+                return Ok(true);
+            }
+            self.commit_config(
+                "customize column",
+                true,
+                ConfigOp::SetCustomized(id, customized),
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `ConfigurationColumn.getCell`: the column's cell in the row at an index (as
+    /// `ConfigurationRows.item`).
+    ///
+    /// # Errors
+    /// Code 3 for an index at or past the row count; code 4 for a deleted or moved
+    /// column.
+    pub fn config_column_cell(
+        &self,
+        k: &ConfigColumnKey,
+        row: usize,
+    ) -> DesignResult<ConfigCellKey> {
+        api(|| {
+            let (t, c) = self.config_column(k)?;
+            let r = t
+                .visible_at(row)
+                .ok_or_else(|| invalid("the index is out of range"))?;
+            Ok(ConfigCellKey {
+                column: self.column_key(&t.id, &t.columns[c].id),
+                row: r.id.clone(),
+            })
+        })
+    }
+
+    /// `ConfigurationColumn.getCellByRowName` (`None` when no row has the name).
+    ///
+    /// # Errors
+    /// Code 3 for an empty name; code 4 for a deleted or moved column.
+    pub fn config_column_cell_by_row_name(
+        &self,
+        k: &ConfigColumnKey,
+        name: &str,
+    ) -> DesignResult<Option<ConfigCellKey>> {
+        self.config_column_cell_where(k, name, "the name is empty", |r| r.name == name)
+    }
+
+    /// `ConfigurationColumn.getCellByRowId` (`None` when no row has the id).
+    ///
+    /// # Errors
+    /// Code 3 for an empty id; code 4 for a deleted or moved column.
+    pub fn config_column_cell_by_row_id(
+        &self,
+        k: &ConfigColumnKey,
+        id: &str,
+    ) -> DesignResult<Option<ConfigCellKey>> {
+        self.config_column_cell_where(k, id, "the id is empty", |r| r.id == id)
+    }
+
+    fn config_column_cell_where(
+        &self,
+        k: &ConfigColumnKey,
+        arg: &str,
+        empty: &str,
+        matches: impl Fn(&super::table::Row) -> bool,
+    ) -> DesignResult<Option<ConfigCellKey>> {
+        api(|| {
+            if arg.is_empty() {
+                return Err(invalid(empty));
+            }
+            let (t, c) = self.config_column(k)?;
+            Ok(t.visible().find(|r| matches(r)).map(|r| ConfigCellKey {
+                column: self.column_key(&t.id, &t.columns[c].id),
+                row: r.id.clone(),
+            }))
+        })
+    }
+
     /// The kind of a column.
     ///
     /// # Errors
