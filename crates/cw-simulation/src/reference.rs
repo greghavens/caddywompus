@@ -902,7 +902,12 @@ mod tests {
         let f0 = reg.add_entity(body, EntityKind::Face).unwrap();
         let f1 = reg.add_entity(body, EntityKind::Face).unwrap();
         let edge = reg.add_entity(body, EntityKind::Edge).unwrap();
-        let verts = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         let tris = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         let faces = [f1.entity, f0.entity, f1.entity, f0.entity];
         assert!(reg.set_body_tessellation(body, verts.clone(), tris.clone(), &faces));
@@ -942,14 +947,7 @@ mod tests {
         assert!(!reg.set_vertex_point(lone, [0.0; 3]), "no tessellation yet");
 
         // Deleting the body drops its tessellation and design material.
-        let steel = Material::new(
-            "Steel".into(),
-            "Metal".into(),
-            7.85e-3,
-            2.0e9,
-            2.5e6,
-            4.0e6,
-        );
+        let steel = Material::new("Steel".into(), "Metal".into(), 7.85e-3, 2.0e9, 2.5e6, 4.0e6);
         assert!(reg.set_design_material(body, steel.clone()));
         assert_eq!(reg.design_material(body), Some(&steel));
         reg.remove_body(body);
