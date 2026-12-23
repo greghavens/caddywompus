@@ -2723,3 +2723,47 @@ fn a_line_tangent_to_a_host_curve_runs_along_its_tangent() {
     let off = (a.cos() * -y - a.sin() * -x).abs();
     assert!((off - 2.0).abs() < 1e-7, "({x}, {y}, {a})");
 }
+
+#[test]
+fn a_line_tangent_to_a_grounded_b_spline_meets_it_at_unit_scaled_derivative() {
+    // The scale is 1/|C'| at the apex, so the direction row holds the parameter there:
+    // the line's bias foot lands on the apex with the line along the tangent.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 1.3, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(2.0, 1.3),
+            foot: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(close(pose(&s, 1), (0.0, 1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_b_spline_on_a_free_body_moves_its_apex_onto_a_grounded_tangent_line() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 0.4, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(0, 1),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(2.0, 0.5),
+            foot: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(close(pose(&s, 1), (0.0, -1.0, 0.0)), "{:?}", pose(&s, 1));
+}
