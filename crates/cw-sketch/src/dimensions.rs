@@ -1086,7 +1086,8 @@ impl Sketch {
     /// driving dimension moves its geometry to the new value first (`solve` module rules:
     /// the second entity moves, shared points carry the curves attached to them); a value
     /// that is not finite and positive, a kind the crate cannot drive, or a result that
-    /// breaks another constraint or driving dimension fails code 3 and changes nothing. An
+    /// breaks another constraint or driving dimension fails code 3 and changes nothing; a value
+    /// no geometry can reach is taken and nothing moves. An
     /// unknown id fails code 4 (the dimension no longer exists).
     pub fn set_dimension_value(&mut self, id: DimensionId, value: f64) -> Result<(), SketchError> {
         let (kind, is_driving) = self
@@ -1101,10 +1102,13 @@ impl Sketch {
         if !value.is_finite() || value <= 0.0 {
             return Err(SketchError::InvalidArgument("dimensionValue"));
         }
-        if let Some(Err(e)) = self.clone().solve_dimension_value(id, value) {
-            return Err(e);
+        match self.clone().solve_dimension_value(id, value) {
+            // A value the sketch cannot reach is still taken: the geometry stays where it
+            // is, unsolved.
+            Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
+            Some(Err(e)) => return Err(e),
+            _ => self.drive_dimension(id, &kind, value)?,
         }
-        self.drive_dimension(id, &kind, value)?;
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
             d.value = value;
         }
