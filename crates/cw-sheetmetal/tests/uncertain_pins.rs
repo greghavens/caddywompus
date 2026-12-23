@@ -412,19 +412,23 @@ fn change_flange_type_renames() {
 /// SM-22: the modeled distanceTwo messages — the verified fragment for the wrong mode and
 /// the definition-side literal for the null rejection.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn contour_distance_two_messages() {
+    // SM-22 settled 2026-12-22: both message texts are verified verbatim from the
+    // input-side distanceTwo(value) body. The wrong-mode literal is the full string
+    // (the string-dump tool split it on the em dash, leaving only the tail fragment
+    // " call setTwoSidesDirection() first" in the dumped table); the null-rejection
+    // literal is the input body's own inline string, not borrowed from the definition.
     let features = FlangeFeatures::new();
     let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
     let err = input
         .set_distance_two(Some(ValueInput::Real(2.0)))
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // Verified fragment (leading space verbatim); the message prefix is unsettled.
-    assert_eq!(err.message(), " call setTwoSidesDirection() first");
+    assert_eq!(
+        err.message(),
+        "distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first"
+    );
     input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
-    // No verified input-side message for the null rejection; modeled with the verified
-    // definition-side literal.
     let err = input.set_distance_two(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(err.message(), "distanceTwo must not be null");
