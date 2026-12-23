@@ -442,6 +442,13 @@ pub fn fresh(type_id: &str) -> Result<Object> {
     })
 }
 
+/// A type's schema, the version a new object's members are laid out at, and the members.
+type FreshMembers = (
+    &'static crate::members::TypeSchema,
+    u32,
+    Vec<(&'static str, Value)>,
+);
+
 /// The members of type `type_id`'s own part of a new object, as its constructor makes them, and
 /// the registered version they are laid out at.
 ///
@@ -453,9 +460,7 @@ pub fn fresh_part(type_id: &str) -> Result<(u32, Vec<Value>)> {
     Ok((version, members.into_iter().map(|(_, v)| v).collect()))
 }
 
-fn fresh_members(
-    type_id: &str,
-) -> Result<(&'static crate::members::TypeSchema, u32, Vec<(&'static str, Value)>)> {
+fn fresh_members(type_id: &str) -> Result<FreshMembers> {
     let s = schema(type_id.as_bytes())
         .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
     let version = registered_version(type_id.as_bytes())
