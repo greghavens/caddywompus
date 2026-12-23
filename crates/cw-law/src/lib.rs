@@ -12,6 +12,7 @@ mod make;
 pub mod parse;
 pub mod problem;
 pub mod registry;
+pub mod transf;
 
 pub use data::{DataKind, LawData};
 pub use eval::evaluate;
