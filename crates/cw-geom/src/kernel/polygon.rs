@@ -11,6 +11,7 @@
 
 use super::cvec::{is_zero, len_sq, normalise};
 use super::interval::Interval;
+use super::periodic::{MapSetting, map_into_range};
 use super::surface::map_into_interval;
 use std::cmp::Ordering::{Equal, Less};
 
@@ -1165,6 +1166,189 @@ pub fn self_intersects(frame: &PsFrame, ring: &mut [PsLoc], adjust: bool) -> boo
     }
     found
 }
+
+/// How far the point `m` sampled between ring points `a` and `b` lies off the chord from `a`
+/// to `b`, after moving `b` and `m` by periods to lie by `a` in closed directions: 0 when `m`
+/// is at either end, infinite when the chord goes the long way round past `m` or `m` lies
+/// behind `a` or beyond `b`. A point taken back down a period in v moves its u up a period
+/// instead, as the kernel does.
+pub fn deviation(frame: &PsFrame, m: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (mut m, mut b) = (m, b);
+    let tol = frame.tol;
+    if ((m[0] - a[0]).abs() < tol && (m[1] - a[1]).abs() < tol)
+        || ((m[0] - b[0]).abs() < tol && (m[1] - b[1]).abs() < tol)
+    {
+        return 0.0;
+    }
+    if frame.closed_u {
+        let l = frame.u_range.length();
+        let h = l * 0.5 - tol;
+        let d = b[0] - a[0];
+        if d.abs() > h {
+            if (d < 0.0 && b[0] < m[0] && m[0] < a[0]) || (d > 0.0 && a[0] < m[0] && m[0] < b[0]) {
+                return f64::INFINITY;
+            }
+            b[0] += if d < 0.0 { l } else { -l };
+        }
+        let e = m[0] - a[0];
+        if e.abs() > h {
+            m[0] += if e < 0.0 { l } else { -l };
+        }
+    }
+    if frame.closed_v {
+        let l = frame.v_range.length();
+        let h = l * 0.5 - tol;
+        let d = b[1] - a[1];
+        if d.abs() > h {
+            if (d < 0.0 && m[1] < a[1] && b[1] < m[1]) || (d > 0.0 && a[1] < m[1] && m[1] < b[1]) {
+                return f64::INFINITY;
+            }
+            b[1] += if d < 0.0 { l } else { -l };
+        }
+        let e = m[1] - a[1];
+        if h < e.abs() {
+            if e >= 0.0 {
+                m[1] -= l;
+            } else {
+                m[0] += l;
+            }
+        }
+    }
+    let du = m[0] - a[0];
+    let dv = m[1] - a[1];
+    let bu = b[0] - a[0];
+    let bv = b[1] - a[1];
+    if bv * dv + bu * du < -1e-11 || bv * bv + bu * bu < dv * dv + du * du {
+        return f64::INFINITY;
+    }
+    let mut nx = a[0] - b[0];
+    let mut ny = b[1] - a[1];
+    let l = (nx * nx + ny * ny).sqrt();
+    if 1e-11 < l {
+        ny /= l;
+        nx /= l;
+    }
+    (dv * nx + du * ny).abs()
+}
+
+/// Whether a parameter step of `gap` is too small to split, against the edge's fine step
+/// and the ring's sample tolerance: under `resnor`; or under the fine step and under
+/// `resabs`, under a hundredth of the fine step, or between points `p` and `q` no more than
+/// five sample tolerances apart.
+pub fn param_gap_too_small(gap: f64, fine: f64, p: [f64; 2], q: [f64; 2], sample_tol: f64) -> bool {
+    if gap < RESNOR {
+        return true;
+    }
+    if gap < fine {
+        if gap < RESABS || gap < fine / 100.0 {
+            return true;
+        }
+        let du = p[0] - q[0];
+        let dv = p[1] - q[1];
+        return (dv * dv + du * du).sqrt() <= sample_tol * 5.0;
+    }
+    false
+}
+
+/// Whether the middle sample `m` between `a` and `b` jumps across the range of a closed
+/// direction `r`: the ends on one side of the middle of the range and the sample on the
+/// other, one of them away from the range's end by a twentieth of the range.
+pub fn jumps(r: &Interval, a: f64, m: f64, b: f64) -> bool {
+    let l = r.length();
+    let e = l / 20.0;
+    let mid = r.mid_pt();
+    let (mut a, mut m, mut b) = (a, m, b);
+    for x in [&mut a, &mut m, &mut b] {
+        let _ = map_into_range(r.lo, r.hi, x, l, MapSetting::HiOpen);
+    }
+    if a < mid - 1e-11 && b < mid - 1e-11 && mid + 1e-11 < m {
+        r.lo + e <= a || r.lo + e <= b || m <= r.hi - e
+    } else if mid + 1e-11 < a && mid + 1e-11 < b && m < mid - 1e-11 {
+        a <= r.hi - e || b <= r.hi - e || r.lo + e <= m
+    } else {
+        false
+    }
+}
+
+/// Whether two parameter points agree within `tol` in each direction, or differ by a period
+/// (`pu`, `pv`) within it.
+pub fn same_mod_period(a: [f64; 2], b: [f64; 2], pu: f64, pv: f64, tol: f64) -> bool {
+    let du = (a[0] - b[0]).abs();
+    if tol < du && tol < (du - pu).abs() {
+        return false;
+    }
+    let dv = (a[1] - b[1]).abs();
+    if tol < dv {
+        return (dv - pv).abs() <= tol;
+    }
+    true
+}
+
+/// Where the lines `p1 + s·d1` and `p2 + t·d2` come closest, as `(s, t)`; both 0 when the
+/// lines are parallel to `resnor`.
+pub fn int_2_lines_3d(p1: [f64; 3], d1: [f64; 3], p2: [f64; 3], d2: [f64; 3]) -> (f64, f64) {
+    let w = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+    let a = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];
+    let b = d2[0] * d1[0] + d2[1] * d1[1] + d2[2] * d1[2];
+    let c = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2];
+    let den = b * b - c * a;
+    if RESNOR <= den.abs() {
+        let w2 = w[0] * d2[0] + w[1] * d2[1] + w[2] * d2[2];
+        let w1 = w[0] * d1[0] + w[1] * d1[1] + w[2] * d1[2];
+        let w2b = w[1] * d2[1] + w[0] * d2[0] + w[2] * d2[2];
+        ((w2 * b - w1 * c) / den, (w2b * a - w1 * b) / den)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// Inserts the points the kernel puts between `from` and `to` across a closed direction:
+/// as many evenly spaced points as half periods the step spans (to `resabs`), the ring made
+/// continuous meanwhile. Returns the index of the last point inserted, or `from`.
+pub fn add_virtual_edge(
+    frame: &PsFrame,
+    ring: &mut Vec<PsLoc>,
+    pu: f64,
+    pv: f64,
+    from: usize,
+    to: usize,
+) -> usize {
+    frame.adjust_ring(ring, true);
+    let tol = frame.tol;
+    let (f, t) = (ring[from].uv, ring[to].uv);
+    let mut k = 0i32;
+    if 0.0 < pu {
+        let d = (f[0] - t[0]).abs();
+        if pu * 0.5 - tol <= d {
+            k = 1 - ((d * -2.0) / pu) as i32;
+        }
+    }
+    if 0.0 < pv {
+        let d = (f[1] - t[1]).abs();
+        if pv * 0.5 - tol <= d {
+            let kv = 1 - ((d * -2.0) / pv) as i32;
+            if k < kv {
+                k = kv;
+            }
+        }
+    }
+    let mut last = from;
+    if 0 < k {
+        let n = f64::from(k + 1);
+        for _ in 0..k {
+            let p = ring[last].uv;
+            let node = PsLoc {
+                uv: [(t[0] - f[0]) / n + p[0], (t[1] - f[1]) / n + p[1]],
+                t: 0.0,
+                kind: 0,
+            };
+            ring.insert(last + 1, node);
+            last += 1;
+        }
+    }
+    frame.adjust_ring(ring, false);
+    last
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1331,5 +1515,26 @@ mod tests {
         assert!(!self_intersects(&f, &mut square, true));
         let mut bow = vec![loc(0.0, 0.0), loc(1.0, 1.0), loc(1.0, 0.0), loc(0.0, 1.0)];
         assert!(self_intersects(&f, &mut bow, true));
+    }
+
+    #[test]
+    fn deviation_is_the_distance_off_the_chord() {
+        let f = frame();
+        assert_eq!(deviation(&f, [0.5, 0.0], [0.0, 0.0], [1.0, 0.0]), 0.0);
+        assert!((deviation(&f, [0.5, 0.1], [0.0, 0.0], [1.0, 0.0]) - 0.1).abs() < 1e-15);
+        assert_eq!(
+            deviation(&f, [1.5, 0.0], [0.0, 0.0], [1.0, 0.0]),
+            f64::INFINITY
+        );
+    }
+
+    #[test]
+    fn a_virtual_edge_splits_a_long_step() {
+        let f = frame();
+        let mut ring = vec![loc(0.0, 0.0), loc(0.9, 0.0)];
+        let last = add_virtual_edge(&f, &mut ring, 1.0, 0.0, 0, 1);
+        assert_eq!(last, 2);
+        assert_eq!(ring.len(), 4);
+        assert!((ring[1].uv[0] - 0.3).abs() < 1e-15 && (ring[2].uv[0] - 0.6).abs() < 1e-15);
     }
 }
