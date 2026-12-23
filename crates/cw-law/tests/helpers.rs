@@ -77,3 +77,18 @@ fn two_argument_arctan_differentiates_through_its_pieces() {
         &[0.75 * std::f64::consts::PI]
     ));
 }
+
+#[test]
+fn bend_wraps_a_line_round_a_circle() {
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let v = at(
+        "BEND(VEC(0,0,0),VEC(1,0,0),VEC(0,1,0),1)",
+        &[0.0, -1.0, half_pi],
+    );
+    assert!(close(&v, &[0.0, 0.0, 1.0]), "{v:?}");
+    let v = at(
+        "BEND(VEC(0,0,0),VEC(1,0,0),VEC(0,1,0),1)",
+        &[0.0, -1.0, 0.0],
+    );
+    assert!(close(&v, &[0.0, -1.0, 0.0]), "{v:?}");
+}
