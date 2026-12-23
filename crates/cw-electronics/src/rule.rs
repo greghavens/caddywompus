@@ -223,8 +223,8 @@ pub struct Rule {
 /// maximum.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sizing {
-    /// Calculated (fraction, clamped) rather than absolute.
-    pub calculated: bool,
+    /// How the size is given.
+    pub parameter_type: SizingType,
     /// The absolute length.
     pub absolute: i32,
     /// The fraction of the reference size.
@@ -245,6 +245,19 @@ pub struct Sizing {
     pub remove_nf_pads: Option<bool>,
     /// Annular rings: which pads or vias the rule sizes.
     pub variant: Option<RingVariant>,
+}
+
+/// How a sizing rule gives its size, numbered as the engine numbers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SizingType {
+    /// An absolute length.
+    #[default]
+    Absolute = 0,
+    /// A fraction of the reference size, clamped.
+    Calculated = 1,
+    /// Neither (a solder mask or stencil rule never given a type). Ring sizing
+    /// counts it as calculated; mask sizing as no size at all.
+    Undefined = 2,
 }
 
 /// The pads or vias an annular ring rule sizes, numbered as the engine numbers
