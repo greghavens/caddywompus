@@ -84,7 +84,11 @@ pub struct AliveCell {
 impl AliveCell {
     /// A cell value at a point.
     pub fn new(x: f64, y: f64, value: u64) -> AliveCell {
-        AliveCell { cell: Cell(value), x, y }
+        AliveCell {
+            cell: Cell(value),
+            x,
+            y,
+        }
     }
 
     /// Distance between the two points.
@@ -147,7 +151,11 @@ pub struct Resolution {
 impl Resolution {
     /// A resolution.
     pub fn new(value: f64, map_strategy: MapStrategy, bbox_strategy: i32) -> Resolution {
-        Resolution { value, map_strategy, bbox_strategy }
+        Resolution {
+            value,
+            map_strategy,
+            bbox_strategy,
+        }
     }
 
     /// A length as a whole number of cells.
@@ -718,7 +726,11 @@ impl Cellmap {
             return 0;
         }
         (0..self.cols - 1)
-            .filter(|&c| self.get_col(c).iter().any(|&i| self.cells[i].0 & mask.0 != 0))
+            .filter(|&c| {
+                self.get_col(c)
+                    .iter()
+                    .any(|&i| self.cells[i].0 & mask.0 != 0)
+            })
             .count() as i32
     }
 
@@ -728,7 +740,11 @@ impl Cellmap {
             return 0;
         }
         (0..self.rows - 1)
-            .filter(|&r| self.get_row(r).iter().any(|&i| self.cells[i].0 & mask.0 != 0))
+            .filter(|&r| {
+                self.get_row(r)
+                    .iter()
+                    .any(|&i| self.cells[i].0 & mask.0 != 0)
+            })
             .count() as i32
     }
 
@@ -741,12 +757,20 @@ impl Cellmap {
 
     /// Storage indices of one column's cells, bottom to top.
     pub fn get_col(&self, col: u32) -> Vec<usize> {
-        (0..self.rows).map(|r| (r * self.cols + col) as usize).collect()
+        (0..self.rows)
+            .map(|r| (r * self.cols + col) as usize)
+            .collect()
     }
 
     /// Storage indices of the cells in rows `row_start..row_end` and columns
     /// `col_start..col_end`, row after row.
-    pub fn get_cells(&self, row_start: u32, row_end: u32, col_start: u32, col_end: u32) -> Vec<usize> {
+    pub fn get_cells(
+        &self,
+        row_start: u32,
+        row_end: u32,
+        col_start: u32,
+        col_end: u32,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         for r in row_start..row_end {
             for c in col_start..col_end {
@@ -888,7 +912,10 @@ impl Cellmap {
             return (0, 0);
         }
         let n = count as f64;
-        ((rows as f64 / n) as i64 as i32, (cols as f64 / n) as i64 as i32)
+        (
+            (rows as f64 / n) as i64 as i32,
+            (cols as f64 / n) as i64 as i32,
+        )
     }
 
     /// The centroid as sheet cell row and column.
@@ -981,7 +1008,11 @@ impl Cellmap {
                         found = true;
                     }
                     let cell = &mut self.cells[(rr * cols + cc) as usize];
-                    cell.0 = if (max_col_run as u64) < n { cell.0 & !2 } else { cell.0 | 2 };
+                    cell.0 = if (max_col_run as u64) < n {
+                        cell.0 & !2
+                    } else {
+                        cell.0 | 2
+                    };
                 }
                 run.clear();
             }
@@ -1047,7 +1078,11 @@ impl Cellmap {
     pub fn mirror(&mut self, vertical: bool) {
         let cols = self.cols;
         let rows = self.rows;
-        let (row_limit, col_limit) = if vertical { (rows >> 1, cols) } else { (rows, cols >> 1) };
+        let (row_limit, col_limit) = if vertical {
+            (rows >> 1, cols)
+        } else {
+            (rows, cols >> 1)
+        };
         for r in 0..row_limit {
             for c in 0..col_limit {
                 let a = (cols * r + c) as usize;
@@ -1114,8 +1149,15 @@ impl Cellmap {
     /// The part of the map in rows `row_start..row_end` and columns `col_start..col_end`, or
     /// none when the range is reversed or reaches past the map. The part is placed at sheet
     /// cell (first column + `col_end`, first row + `row_end`).
-    pub fn slice(&self, row_start: u32, row_end: u32, col_start: u32, col_end: u32) -> Option<Cellmap> {
-        if row_end < row_start || col_end < col_start || self.rows < row_end || self.cols < col_end {
+    pub fn slice(
+        &self,
+        row_start: u32,
+        row_end: u32,
+        col_start: u32,
+        col_end: u32,
+    ) -> Option<Cellmap> {
+        if row_end < row_start || col_end < col_start || self.rows < row_end || self.cols < col_end
+        {
             return None;
         }
         let mut out = Cellmap::with_cells(
@@ -1139,27 +1181,35 @@ impl Cellmap {
     pub fn trim(&mut self, sides: u8) {
         if sides & side::BOTTOM != 0 {
             let n = (0..self.rows)
-                .position(|r| (0..self.cols).any(|c| self.cells[(self.cols * r + c) as usize].0 != 0))
+                .position(|r| {
+                    (0..self.cols).any(|c| self.cells[(self.cols * r + c) as usize].0 != 0)
+                })
                 .map_or(self.rows, |p| p as u32);
             self.negative_padd(n, side::BOTTOM);
         }
         if sides & side::TOP != 0 {
             let n = (0..self.rows)
                 .rev()
-                .position(|r| (0..self.cols).any(|c| self.cells[(self.cols * r + c) as usize].0 != 0))
+                .position(|r| {
+                    (0..self.cols).any(|c| self.cells[(self.cols * r + c) as usize].0 != 0)
+                })
                 .map_or(self.rows, |p| p as u32);
             self.negative_padd(n, side::TOP);
         }
         if sides & side::LEFT != 0 {
             let n = (0..self.cols)
-                .position(|c| (0..self.rows).any(|r| self.cells[(self.cols * r + c) as usize].0 != 0))
+                .position(|c| {
+                    (0..self.rows).any(|r| self.cells[(self.cols * r + c) as usize].0 != 0)
+                })
                 .map_or(self.cols, |p| p as u32);
             self.negative_padd(n, side::LEFT);
         }
         if sides & side::RIGHT != 0 {
             let n = (0..self.cols)
                 .rev()
-                .position(|c| (0..self.rows).any(|r| self.cells[(self.cols * r + c) as usize].0 != 0))
+                .position(|c| {
+                    (0..self.rows).any(|r| self.cells[(self.cols * r + c) as usize].0 != 0)
+                })
                 .map_or(self.cols, |p| p as u32);
             self.negative_padd(n, side::RIGHT);
         }
@@ -1472,11 +1522,7 @@ trait MinByLe {
 impl MinByLe for f64 {
     /// `self` when it is at most `other`, otherwise `other`.
     fn min_by_le(self, other: f64) -> f64 {
-        if self <= other {
-            self
-        } else {
-            other
-        }
+        if self <= other { self } else { other }
     }
 }
 
@@ -1490,7 +1536,11 @@ mod tests {
 
     #[test]
     fn alive_cells_fill_the_cells_under_them() {
-        let pts = [AliveCell::new(0.0, 0.0, 1), AliveCell::new(2.0, 1.0, 4), AliveCell::new(2.0, 1.0, 2)];
+        let pts = [
+            AliveCell::new(0.0, 0.0, 1),
+            AliveCell::new(2.0, 1.0, 4),
+            AliveCell::new(2.0, 1.0, 2),
+        ];
         let map = Cellmap::from_alive_cells(res(1.0), &pts, false);
         assert_eq!((map.rows(), map.cols()), (2, 3));
         assert_eq!(map.get_cell(0, 0), Cell(1));
@@ -1503,9 +1553,15 @@ mod tests {
     fn padding_and_trimming_round_trip() {
         let mut map = Cellmap::with_size(res(1.0), 2, 2, 1);
         map.padd(3, side::ALL, 0);
-        assert_eq!((map.rows(), map.cols(), map.min_x_loc(), map.min_y_loc()), (8, 8, -3, -3));
+        assert_eq!(
+            (map.rows(), map.cols(), map.min_x_loc(), map.min_y_loc()),
+            (8, 8, -3, -3)
+        );
         map.trim(side::ALL);
-        assert_eq!((map.rows(), map.cols(), map.min_x_loc(), map.min_y_loc()), (2, 2, 0, 0));
+        assert_eq!(
+            (map.rows(), map.cols(), map.min_x_loc(), map.min_y_loc()),
+            (2, 2, 0, 0)
+        );
         assert!(map.is_entirely_filled());
     }
 
@@ -1515,9 +1571,18 @@ mod tests {
         *map.get_cell_mut(0, 2) = Cell(0);
         *map.get_cell_mut(2, 0) = Cell(0);
         let z = Cell(0);
-        assert_eq!(map.get_first_cell_location(z, NestCorner::UpperLeft, NestDirection::Horizontal), Some((2, 0)));
-        assert_eq!(map.get_first_cell_location(z, NestCorner::LowerRight, NestDirection::Vertical), Some((0, 2)));
-        assert_eq!(map.get_first_cell_location(Cell(7), NestCorner::LowerLeft, NestDirection::Horizontal), None);
+        assert_eq!(
+            map.get_first_cell_location(z, NestCorner::UpperLeft, NestDirection::Horizontal),
+            Some((2, 0))
+        );
+        assert_eq!(
+            map.get_first_cell_location(z, NestCorner::LowerRight, NestDirection::Vertical),
+            Some((0, 2))
+        );
+        assert_eq!(
+            map.get_first_cell_location(Cell(7), NestCorner::LowerLeft, NestDirection::Horizontal),
+            None
+        );
     }
 
     #[test]
