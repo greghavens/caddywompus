@@ -993,7 +993,7 @@ impl Shell {
         if let Some(doc) = self.app.documents.active() {
             for s in doc.selection.iter() {
                 let mut parts = s.entity.id().split(':');
-                if matches!(parts.next(), Some("face" | "edge" | "vertex"))
+                if matches!(parts.next(), Some("face" | "edge" | "vertex" | "body"))
                     && let Some(b) = parts.next().and_then(|b| b.parse::<usize>().ok())
                     && !out.contains(&b)
                 {
@@ -1631,7 +1631,8 @@ pub fn paint_bodies(
     let mut tris: Vec<(f64, [egui::Pos2; 3], egui::Color32)> = Vec::new();
     for face in &meshes.faces {
         let id = face_id(face.body, face.face);
-        let overlay = if selected.contains(&id) {
+        let whole = crate::select_tools::body_id(face.body);
+        let overlay = if selected.contains(&id) || selected.contains(&whole) {
             Some(highlight::selected_fill())
         } else if hovered == Some(id.as_str()) {
             Some(highlight::hover_fill())
