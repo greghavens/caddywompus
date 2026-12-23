@@ -1,10 +1,8 @@
 //! The fillet feature of the validation library (§11.3): which faces can be fillet
 //! faces.
 
-use crate::feature_validation_geometry::{
-    biparallel, circular_edge_definition, curve_type, surface_type,
-};
 use crate::recognition_geometry::Kernel;
+use crate::recognition_geometry::{biparallel, circular_edge_definition, curve_type, surface_type};
 use std::f64::consts::PI;
 
 /// `isValidFace`: whether `face` can be a fillet face.
