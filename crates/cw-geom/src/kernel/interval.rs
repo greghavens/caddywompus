@@ -4,7 +4,7 @@ use super::cvec::RESABS;
 
 /// Which ends of an interval are bounded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bounds {
+pub enum Bounds {
     /// Both ends; empty when `lo > hi`.
     Both = 1,
     /// Only the lower end.
@@ -18,15 +18,18 @@ pub(crate) enum Bounds {
 /// A parameter interval. Unbounded ends keep whatever value is stored there; only the
 /// bounded ends mean anything.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Interval {
+pub struct Interval {
+    /// The lower end.
     pub lo: f64,
+    /// The upper end.
     pub hi: f64,
+    /// Which ends are bounded.
     pub bounds: Bounds,
 }
 
 impl Interval {
     /// The bounded interval between `a` and `b`, whichever is lower first.
-    pub(crate) fn new(a: f64, b: f64) -> Self {
+    pub fn new(a: f64, b: f64) -> Self {
         if a <= b {
             Self {
                 lo: a,
@@ -43,7 +46,7 @@ impl Interval {
     }
 
     /// The interval with no bounds.
-    pub(crate) fn unbounded() -> Self {
+    pub fn unbounded() -> Self {
         Self {
             lo: 1.0,
             hi: 0.0,
@@ -52,7 +55,7 @@ impl Interval {
     }
 
     /// The empty interval.
-    pub(crate) fn empty_interval() -> Self {
+    pub fn empty_interval() -> Self {
         Self {
             lo: 1.0,
             hi: 0.0,
@@ -61,7 +64,7 @@ impl Interval {
     }
 
     /// The interval reflected through zero: `[-hi, -lo]`, a lower bound becoming an upper.
-    pub(crate) fn negated(&self) -> Self {
+    pub fn negated(&self) -> Self {
         Self {
             lo: -self.hi,
             hi: -self.lo,
@@ -74,12 +77,12 @@ impl Interval {
     }
 
     /// Whether the interval is bounded and has `lo > hi`.
-    pub(crate) fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.bounds == Bounds::Both && self.hi <= self.lo && self.lo != self.hi
     }
 
     /// `hi − lo` when bounded, `-1` when empty and `-2` when not bounded.
-    pub(crate) fn length(&self) -> f64 {
+    pub fn length(&self) -> f64 {
         if self.bounds != Bounds::Both {
             return -2.0;
         }
@@ -91,14 +94,14 @@ impl Interval {
     }
 
     /// `(hi + lo) · 0.5`.
-    pub(crate) fn mid_pt(&self) -> f64 {
+    pub fn mid_pt(&self) -> f64 {
         (self.hi + self.lo) * 0.5
     }
 
     /// The sum of two intervals; an empty one stays as it is, an empty `o` is the result.
     /// An end is bounded when it is bounded in both.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn add(&self, o: &Interval) -> Interval {
+    pub fn add(&self, o: &Interval) -> Interval {
         let mut r = *self;
         if self.bounds == Bounds::Both && !(self.lo <= self.hi) {
             return r;
@@ -123,7 +126,7 @@ impl Interval {
     }
 
     /// Both ends less `d`.
-    pub(crate) fn sub_scalar(&self, d: f64) -> Interval {
+    pub fn sub_scalar(&self, d: f64) -> Interval {
         Interval {
             lo: self.lo - d,
             hi: self.hi - d,
@@ -134,7 +137,7 @@ impl Interval {
     /// Both ends divided by `d`, swapped (with which end is bounded) when `d ≤ 0`; dividing
     /// by zero leaves no bounds. An empty interval stays as it is.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn div(&self, d: f64) -> Interval {
+    pub fn div(&self, d: f64) -> Interval {
         let mut r = *self;
         if self.bounds == Bounds::Both && !(self.lo <= self.hi) {
             return r;
@@ -164,7 +167,7 @@ impl Interval {
     /// unbounded one, otherwise no more than `tol` past a bounded end.
     // The negated comparison keeps the kernel's outcome for NaN.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn contains(&self, t: f64, tol: f64) -> bool {
+    pub fn contains(&self, t: f64, tol: f64) -> bool {
         match self.bounds {
             Bounds::Both if self.empty() => return false,
             Bounds::Neither => return true,
@@ -183,7 +186,7 @@ impl Interval {
 
     /// Narrows the interval to its overlap with `o`. Bounded ends that cross by no more than
     /// the absolute resolution meet at their midpoint; crossing by more leaves it empty.
-    pub(crate) fn intersect(&mut self, o: &Interval) {
+    pub fn intersect(&mut self, o: &Interval) {
         let k = self.bounds;
         if self.empty() {
             return;
