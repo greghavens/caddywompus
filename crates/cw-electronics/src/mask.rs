@@ -139,7 +139,8 @@ pub enum PadMask {
 }
 
 /// The mask growth of a pad on one stop layer: `None` when the pad has no stop
-/// opening. `diameter` is its diameter on that side's copper layer.
+/// opening. `diameter` is its diameter on that side's copper layer (for an SMD
+/// the shorter of its sides).
 #[must_use]
 pub fn pad_stop(
     mask_rule: &Rule,
