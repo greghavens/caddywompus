@@ -150,6 +150,56 @@ pub(crate) fn asin_f(x: f32) -> f32 {
     v
 }
 
+/// `(sin(x), cos(x))` (double results) as one x87 `fsincos` gives them, with the same
+/// `fprem1` reduction as [`sin_d`].
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn sincos_d(x: f64) -> (f64, f64) {
+    let mut s = x;
+    let mut c = 0.0_f64;
+    let cw = X87_CONTROL;
+    let mut saved: u16 = 0;
+    // SAFETY: only x87 state is touched; the control word is restored and the stack is left
+    // empty.
+    unsafe {
+        std::arch::asm!(
+            "fnstcw word ptr [{sv}]",
+            "fldcw word ptr [{cw}]",
+            "fld qword ptr [{s}]",
+            "fsincos",
+            "fnstsw ax",
+            "test ax, 0x400",
+            "jz 3f",
+            "fldpi",
+            "fadd st(0), st(0)",
+            "fxch st(1)",
+            "2:",
+            "fprem1",
+            "fnstsw ax",
+            "test ax, 0x400",
+            "jnz 2b",
+            "fstp st(1)",
+            "fsincos",
+            "3:",
+            "fstp qword ptr [{c}]",
+            "fstp qword ptr [{s}]",
+            "fldcw word ptr [{sv}]",
+            s = in(reg) &raw mut s,
+            c = in(reg) &raw mut c,
+            cw = in(reg) &raw const cw,
+            sv = in(reg) &raw mut saved,
+            out("ax") _,
+            out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+            out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+        );
+    }
+    (s, c)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn sincos_d(x: f64) -> (f64, f64) {
+    (x.sin(), x.cos())
+}
+
 #[cfg(not(target_arch = "x86_64"))]
 pub(crate) fn sin_d(x: f64) -> f64 {
     x.sin()
