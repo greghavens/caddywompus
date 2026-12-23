@@ -672,7 +672,7 @@ pub(crate) fn multiple(
         }
         C::MinRotation => {
             min_rotation_check(p, &laws)?;
-            unported("the frames a MINROT works out for itself")
+            Ok(Some(min_rotation(p, laws)?))
         }
         C::Mod => {
             if n == 2 {
@@ -1161,4 +1161,29 @@ fn domain_of(p: &mut dyn Problems, law: &Law) -> Result<Interval> {
     let mut d = Interval::EMPTY;
     crate::domain::term_domain(p, law, 0, &mut d)?;
     Ok(d)
+}
+
+/// A MINROT over its arguments: given only a curve and a starting vector, it spans the curve's
+/// range, which must be bounded; it then works out its frames.
+pub(crate) fn min_rotation(p: &mut dyn Problems, mut laws: Vec<Option<Law>>) -> Result<Law> {
+    if laws.len() != 4 {
+        let mut range = Interval::EMPTY;
+        crate::domain::term_domain(p, at(&laws, 0).ok_or(NO_LAW)?, 0, &mut range)?;
+        if laws.len() == 2 && range.bound == Bound::Finite {
+            laws.push(Some(Law::constant(range.low)));
+            laws.push(Some(Law::constant(range.high)));
+        } else {
+            return Err(LawError::Hard(0x17716));
+        }
+    }
+    let frames = crate::minrot::frames(p, &laws, false)?;
+    let law = Law::new(Kind::Multiple {
+        class: Class::MinRotation,
+        subs: Some(laws),
+    });
+    law.set_state(crate::law::State::MinRotation {
+        frames,
+        corrected: false,
+    });
+    Ok(law)
 }
