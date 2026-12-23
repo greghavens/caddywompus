@@ -346,6 +346,7 @@ impl ConstraintSystem {
         self.link_line_ellipse(id, &c);
         self.resnap_param(&c);
         self.resnap_circle_ellipse(id, &c);
+        self.resnap_tangent_ellipses(&c);
         let subs: Vec<(usize, Constraint2D)> = self
             .prepared
             .get(&id)
@@ -570,6 +571,88 @@ impl ConstraintSystem {
             }
         }
         (false, true, p)
+    }
+
+    /// An ellipse of `body`'s frame in world coordinates.
+    fn world_ellipse(&self, body: usize, e: &crate::geom::Ellipse) -> crate::geom::Ellipse {
+        let c = self.world_point(body, Local::pt(e.center.x, e.center.y));
+        let along = |d: V2<f64>| {
+            self.world_point(body, Local::pt(e.center.x + d.x, e.center.y + d.y))
+                .minus(c)
+        };
+        crate::geom::Ellipse {
+            center: c,
+            major: along(e.major),
+            minor: along(e.minor),
+            a: e.a,
+            b: e.b,
+        }
+    }
+
+    /// The two world ellipses of a tangency of ellipses and its auxiliary variables.
+    fn tangent_ellipses_parts(
+        &self,
+        c: &Constraint2D,
+    ) -> Option<(crate::geom::Ellipse, crate::geom::Ellipse, [usize; 3])> {
+        let Constraint2D::TangentEllipses {
+            geom,
+            ellipse1,
+            ellipse2,
+            aux,
+            ..
+        } = c
+        else {
+            return None;
+        };
+        let (a, b) = (geom.body_a?, geom.body_b?);
+        if aux.iter().any(|&k| k >= self.aux.len()) {
+            return None;
+        }
+        Some((
+            self.world_ellipse(a, ellipse1),
+            self.world_ellipse(b, ellipse2),
+            *aux,
+        ))
+    }
+
+    /// At creation: the parameters of two tangent ellipses go from their bias points'
+    /// closest points to the ellipses' nearest points.
+    pub(super) fn tangent_ellipses_start(&mut self, c: &Constraint2D) {
+        let Some((w1, w2, aux)) = self.tangent_ellipses_parts(c) else {
+            return;
+        };
+        let (t1, t2) = w1.closest_params_to_ellipse(&w2, self.aux[aux[0]], self.aux[aux[1]]);
+        self.aux[aux[0]] = t1;
+        self.aux[aux[1]] = t2;
+    }
+
+    /// The re-snap of two tangent ellipses before each solve: the parameters go to the
+    /// nearest points (from the current ones) when the two points are farther apart than
+    /// the linear tolerance; then `σ = ±|T₁|/|T₂|` (both tangents at least 1e-9 long),
+    /// negative when the unit tangents point apart.
+    fn resnap_tangent_ellipses(&mut self, c: &Constraint2D) {
+        let Some((w1, w2, aux)) = self.tangent_ellipses_parts(c) else {
+            return;
+        };
+        let (mut t1, mut t2) = (self.aux[aux[0]], self.aux[aux[1]]);
+        if w1.point(t1).minus(w2.point(t2)).len() > self.tol.linear_tolerance() {
+            (t1, t2) = w1.closest_params_to_ellipse(&w2, t1, t2);
+            self.aux[aux[0]] = t1;
+            self.aux[aux[1]] = t2;
+        }
+        let d1 = w1.tangent(t1);
+        let l1 = d1.len();
+        if l1 < 1e-9 {
+            return;
+        }
+        let d2 = w2.tangent(t2);
+        let l2 = d2.len();
+        if l2 < 1e-9 {
+            return;
+        }
+        let k = l1 / l2;
+        let dot = d2.x / l2 * (d1.x / l1) + d2.y / l2 * (d1.y / l1);
+        self.aux[aux[2]] = if dot < 0.0 { -k } else { k };
     }
 
     /// The met error of `c` (its first met row) at the current state.
