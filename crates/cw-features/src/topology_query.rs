@@ -93,10 +93,13 @@ pub(crate) fn faces_connected(topo: &Topology, faces: &[FaceId]) -> bool {
     reached.len() == set.len()
 }
 
-/// Whether every shell of the topology is closed: the body is a solid.
+/// Whether the topology is a solid: it has shells, every shell is closed and
+/// no edge is free (a body with faces taken away is open).
 pub(crate) fn is_solid(topo: &Topology) -> bool {
-    let shells = &topo.parts().shells;
-    !shells.is_empty() && shells.iter().all(|s| s.closed)
+    let parts = topo.parts();
+    !parts.shells.is_empty()
+        && parts.shells.iter().all(|s| s.closed)
+        && (0..parts.edges.len()).all(|i| !is_free_edge(topo, EdgeId::new(i as u32)))
 }
 
 /// Whether `edge` is a free edge: used by exactly one face side (a boundary
