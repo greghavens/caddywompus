@@ -10,7 +10,7 @@ use std::f64::consts::{PI, TAU};
 use crate::fr_feature::{FrFeature, types};
 use crate::recognition_geometry::{
     EQUAL_POINT, EQUAL_VECTOR, Kernel, Line, V3, angle_to, biparallel, circular_edge_definition,
-    cone_base_point_and_axis, cross, cylinder_radius, curve_type, dot, elliptical_arc_center,
+    cone_base_point_and_axis, cross, curve_type, cylinder_radius, dot, elliptical_arc_center,
     is_exterior_face, is_line_on_plane, is_perpendicular_to, is_point_on_line, is_point_on_plane,
     length, line_direction, line_of_edge, line_plane_intersection, loop_center, next_face,
     normalize, plane_of, points_equal, sub, surface_type, two_lines_coaxis, vectors_equal,
@@ -818,9 +818,9 @@ fn plane_turns_about(k: &dyn Kernel, plane: usize, axis: Option<Line>) -> bool {
             || is_vertex_on_revolve_face(k, v, axis)
     });
     vertices_ok
-        && k.face_edges(plane).into_iter().all(|e| {
-            curve_type(k, e) == 7 || is_edge_on_revolve_face(k, e, plane, axis)
-        })
+        && k.face_edges(plane)
+            .into_iter()
+            .all(|e| curve_type(k, e) == 7 || is_edge_on_revolve_face(k, e, plane, axis))
 }
 
 /// `isOKToDeleteFace`: whether a cylinder or cone can leave the body as part of a
