@@ -167,6 +167,7 @@ mod tests {
             knots,
             points,
             weights: None,
+            periodic: false,
         }
     }
 

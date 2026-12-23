@@ -607,6 +607,7 @@ impl<C: ApproxCurve + ?Sized> Segm<'_, C> {
             knots,
             points,
             weights: None,
+            periodic: false,
         };
         Ok(Some((spline, form)))
     }
