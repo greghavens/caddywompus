@@ -545,6 +545,8 @@ pub struct ConfigStore {
     pub rules_counter: u64,
     /// The statuses of the last rule run.
     pub statuses: Vec<super::rules::engine::RuleStatus>,
+    /// The ids of the top-table columns whose values a custom configuration may set.
+    pub customized: std::collections::BTreeSet<String>,
 }
 
 impl ConfigStore {
