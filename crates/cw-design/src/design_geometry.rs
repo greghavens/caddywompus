@@ -429,6 +429,177 @@ impl Design {
         })
     }
 
+    /// Adds a revolve of a sketch profile about an axis by an angle: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for a stale sketch, an unknown profile, a zero axis or an angle that does
+    /// not evaluate.
+    pub fn add_revolve(
+        &mut self,
+        sketch: EntryKey,
+        profile: usize,
+        origin: [f64; 3],
+        axis: [f64; 3],
+        angle: &str,
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !exceeds(axis.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the axis has no direction"));
+            }
+            let index = self.entry_index(sketch)?;
+            let count = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .map(|g| profiles_of(&g.sketch).len())
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
+            if profile >= count {
+                return Err(DesignError::bad_call("the profile does not exist"));
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Revolve,
+                &["AlongAngle"],
+                &[angle],
+                FeatureGeometry::Revolve {
+                    sketch: index,
+                    profile,
+                    origin,
+                    axis,
+                    operation,
+                },
+            )
+        })
+    }
+
+    /// The body's index among its component's bodies, after checking it exists.
+    fn local_body(&self, body: usize) -> DesignResult<usize> {
+        let (_, owners) = self.built_bodies();
+        let component = *owners
+            .get(body)
+            .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+        Ok(owners[..body].iter().filter(|c| **c == component).count())
+    }
+
+    /// The local indexes of bodies of one component.
+    fn local_bodies(&self, bodies: &[usize]) -> DesignResult<Vec<usize>> {
+        if bodies.is_empty() {
+            return Err(DesignError::bad_call("no bodies"));
+        }
+        let (_, owners) = self.built_bodies();
+        let first = *owners
+            .get(bodies[0])
+            .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+        bodies
+            .iter()
+            .map(|b| {
+                if owners.get(*b) != Some(&first) {
+                    return Err(DesignError::bad_call(
+                        "the bodies must belong to one component",
+                    ));
+                }
+                self.local_body(*b)
+            })
+            .collect()
+    }
+
+    /// Adds a shell of a body: the faces at the open points removed and the walls
+    /// `thickness` thick inward; one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for an unknown body or a thickness that does not evaluate.
+    pub fn add_shell(
+        &mut self,
+        body: usize,
+        open: &[[f64; 3]],
+        thickness: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_body(body)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Shell,
+                &["InsideThickness"],
+                &[thickness],
+                FeatureGeometry::Shell {
+                    body: local,
+                    open: open.to_vec(),
+                },
+            )
+        })
+    }
+
+    /// Moves bodies, or copies of them, by a row-major 4×4 transform: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body or bodies of two components.
+    pub fn add_move_bodies(
+        &mut self,
+        bodies: &[usize],
+        matrix: [f64; 16],
+        copy: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Move,
+                &[],
+                &[],
+                FeatureGeometry::MoveBodies {
+                    bodies: local,
+                    matrix,
+                    copy,
+                },
+            )
+        })
+    }
+
+    /// Scales bodies about a point: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body, bodies of two components or a factor that
+    /// does not evaluate.
+    pub fn add_scale_bodies(
+        &mut self,
+        bodies: &[usize],
+        origin: [f64; 3],
+        factor: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Scale,
+                &["ScaleFactor"],
+                &[factor],
+                FeatureGeometry::ScaleBodies {
+                    bodies: local,
+                    origin,
+                },
+            )
+        })
+    }
+
+    /// Takes bodies out of the design (the timeline keeps a Remove): one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body or bodies of two components.
+    pub fn add_remove_bodies(&mut self, bodies: &[usize]) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Remove,
+                &[],
+                &[],
+                FeatureGeometry::RemoveBodies { bodies: local },
+            )
+        })
+    }
+
     /// Adds a mirror of feature entries across a plane: one undo step.
     ///
     /// # Errors
