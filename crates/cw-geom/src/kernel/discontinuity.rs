@@ -3,7 +3,16 @@
 //! The comparisons keep the kernel's operand order, and with it its outcome for NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use cw_math::Point3;
+use cw_nurbs::NurbsCurve;
+
 use super::cvec::{RESABS, RESNOR, is_zero};
+use super::spline_curve::evaluate_sided;
+
+/// The kernel's knot tolerance.
+const KNOT_TOLERANCE: f64 = 1e-10;
+/// The most derivatives the kernel compares at a knot.
+const COMPARED_DERIVATIVES: usize = 3;
 
 /// The default tolerances are this many angular resolutions.
 const TOLERANCE_FACTOR: f64 = 100.0;
@@ -112,6 +121,48 @@ pub(crate) fn test_discontinuity(
     }
 }
 
+/// The discontinuities the kernel records for a non-periodic spline curve, in parameter
+/// order, each with its order.
+///
+/// Each interior knot (runs of knots within `1e-10` of each other count once, at their
+/// last value) is tested by [`test_discontinuity`] on the first three derivatives looked at
+/// from below and from above. Where that finds a discontinuity, its order is raised to
+/// `p − (m − 1)` if that is higher (`m` the knot's multiplicity). `None` for a periodic
+/// curve.
+pub(crate) fn spline_discontinuities(c: &NurbsCurve<Point3>) -> Option<Vec<(f64, u32)>> {
+    if c.is_periodic() {
+        return None;
+    }
+    let p = c.degree();
+    let u = c.knots();
+    let n = u.len();
+    let mut out = Vec::new();
+    let mut extra = 0usize;
+    let mut i = p + 1;
+    while i + p + 1 < n {
+        let k = u[i];
+        i += 1;
+        if KNOT_TOLERANCE >= (k - u[i]).abs() {
+            extra += 1;
+            continue;
+        }
+        let below = evaluate_sided(c, k, COMPARED_DERIVATIVES, -1)?;
+        let above = evaluate_sided(c, k, COMPARED_DERIVATIVES, 1)?;
+        let ord = test_discontinuity(&below[1..], &above[1..], COMPARED_DERIVATIVES, None);
+        if ord > 0 {
+            let floor = p as i64 - extra as i64;
+            let ord = if (ord as i64) < floor {
+                floor as u32
+            } else {
+                ord
+            };
+            out.push((k, ord));
+        }
+        extra = 0;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +181,32 @@ mod tests {
         let flat = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         assert_eq!(test_discontinuity(&flat, &flat, 3, None), 0);
         assert_eq!(test_discontinuity(&flat, &s, 3, None), 1);
+    }
+
+    #[test]
+    fn spline_knots() {
+        let pts: Vec<Point3> = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [5.0, 2.0, 0.0],
+        ]
+        .iter()
+        .map(|p| Point3::new(p[0], p[1], p[2]))
+        .collect();
+        let smooth = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &smooth, false).unwrap();
+        let d = spline_discontinuities(&c).unwrap();
+        assert!(d.iter().all(|&(_, o)| o == 3), "{d:?}");
+        let kinked = [0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.5, 3.0, 3.0, 3.0, 3.0];
+        let pts7: Vec<Point3> = pts
+            .iter()
+            .copied()
+            .chain([Point3::new(6.0, 0.0, 0.0)])
+            .collect();
+        let k = NurbsCurve::create_non_rational(&pts7, 3, &kinked, false).unwrap();
+        assert_eq!(spline_discontinuities(&k).unwrap(), vec![(1.5, 1)]);
     }
 }
