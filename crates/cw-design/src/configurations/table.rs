@@ -179,6 +179,28 @@ impl FeatureAspect {
         )
     }
 
+    /// The aspects that drive this one (a change to any of them recommends new values
+    /// for it): within a thread family each of type, size and designation drives the
+    /// ones after it, and within a clearance hole the standard drives the fastener type
+    /// and both drive the size.
+    #[must_use]
+    pub const fn driving(self) -> &'static [Self] {
+        match self {
+            Self::ThreadSize => &[Self::ThreadType],
+            Self::ThreadDesignation => &[Self::ThreadType, Self::ThreadSize],
+            Self::ThreadClass => &[
+                Self::ThreadType,
+                Self::ThreadSize,
+                Self::ThreadDesignation,
+            ],
+            Self::ClearanceHoleType => &[Self::ClearanceHoleStandard],
+            Self::ClearanceHoleSize => {
+                &[Self::ClearanceHoleStandard, Self::ClearanceHoleType]
+            }
+            _ => &[],
+        }
+    }
+
     /// Whether the aspect belongs to a thread (a thread feature or a tapped hole).
     #[must_use]
     pub const fn is_thread(self) -> bool {
