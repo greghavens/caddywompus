@@ -1910,3 +1910,24 @@ fn a_line_circle_tangency_gap_keeps_the_circle_off_the_line() {
     let (_, y, _) = pose(&s, 1);
     assert!((y + 1.5).abs() < 1e-9, "{y}");
 }
+
+#[test]
+fn a_line_circle_tangency_gap_with_a_variable_radius_holds_the_radius_offset() {
+    // The circle may only grow or shrink: grounded centre (1, −4) with variable radius 2
+    // and gap 0.5 below the x axis ends with radius 4.5.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(grounded(1, 1.0, -4.0));
+    s.set_radius(1, 2.0).unwrap();
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap: 0.5,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let r = s.radius(1).unwrap();
+    assert!((r - 4.5).abs() < 1e-9, "{r}");
+}
