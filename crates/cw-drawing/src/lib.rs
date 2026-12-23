@@ -13,6 +13,7 @@ pub mod ade_chamfer;
 pub mod ade_circular;
 pub mod ade_constraint;
 pub mod ade_engine;
+pub mod ade_hole_note;
 pub mod ade_interloop;
 pub mod ade_linear;
 pub mod ade_loops;
