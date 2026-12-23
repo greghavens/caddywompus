@@ -207,10 +207,11 @@ pub struct Rule {
     /// The preferred value of the clearance, size and width kinds; never left
     /// below the main value by an add or change.
     pub preferred: Option<i32>,
-    /// The matched-lengths gap factor.
+    /// The matched-lengths gap factor, a double as the original reads it from
+    /// text.
     pub gap_factor: Option<f64>,
-    /// The teardrop ratios: length and width for a pad or via, then length and
-    /// width for a trace. The built-in teardrop rule of identity 24 keeps its
+    /// The teardrop ratios, doubles: length and width for a pad or via, then
+    /// length and width for a trace. The built-in teardrop rule of identity 24 keeps its
     /// ratios in the trace pair; every other teardrop rule in the first pair.
     pub teardrop: [Option<f64>; 4],
 }
