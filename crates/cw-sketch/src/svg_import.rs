@@ -363,33 +363,47 @@ impl Reader {
     }
 
     /// The children of an `svg` element (the root or a nested one).
-    fn walk(&mut self, node: &Element, m: &Matrix4) -> Result<(), SketchError> {
+    fn walk(&mut self, node: &Element, m: &Matrix4, skewed: bool) -> Result<(), SketchError> {
         for child in &node.children {
             if child.name.eq_ignore_ascii_case("use") {
                 // `use` is read by its own handler, not yet ported.
             } else if child.name.eq_ignore_ascii_case("svg") {
-                self.walk(child, m)?;
+                self.walk(child, m, skewed)?;
             } else {
-                self.element(child, m)?;
+                self.element(child, m, skewed)?;
             }
         }
         Ok(())
     }
 
-    fn element(&mut self, node: &Element, m: &Matrix4) -> Result<(), SketchError> {
+    fn element(&mut self, node: &Element, m: &Matrix4, skewed: bool) -> Result<(), SketchError> {
         let name = node.name.as_str();
         if name.eq_ignore_ascii_case("line") {
             self.line(node, m)
         } else if name.eq_ignore_ascii_case("switch") {
             for child in &node.children {
-                self.element(child, m)?;
+                self.element(child, m, skewed)?;
             }
             Ok(())
+        } else if name.eq_ignore_ascii_case("g") {
+            self.group(node, m, skewed)
         } else {
-            // circle, ellipse, rect, polyline, polygon, text, path and g have their own
+            // circle, ellipse, rect, polyline, polygon, text and path have their own
             // handlers, ported one at a time; other elements are ignored.
             Ok(())
         }
+    }
+
+    /// A group: its `transform` applies to everything inside it, which is walked like an
+    /// `svg` element. A transform naming a skew marks everything inside as skewed.
+    fn group(&mut self, node: &Element, parent: &Matrix4, skewed: bool) -> Result<(), SketchError> {
+        let mut own = Matrix4::IDENTITY;
+        let mut skewed = skewed;
+        if let Some((_, value)) = node.attributes.iter().find(|(k, _)| k == "transform") {
+            own = read_transform(value)?;
+            skewed = skewed || value.contains("skew");
+        }
+        self.walk(node, &(*parent * own), skewed)
     }
 
     fn line(&mut self, node: &Element, parent: &Matrix4) -> Result<(), SketchError> {
@@ -425,7 +439,7 @@ fn read_svg(text: &str) -> Result<Vec<ReadCurve>, SketchError> {
         points: PointGrid::new(POINT_TOLERANCE),
         curves: Vec::new(),
     };
-    reader.walk(&root, &Matrix4::IDENTITY)?;
+    reader.walk(&root, &Matrix4::IDENTITY, false)?;
     Ok(reader.curves)
 }
 
@@ -601,7 +615,7 @@ mod tests {
                 <line x1="10.00005" y1="0" x2="10" y2="10"/>
                 <line x1="5" y1="5" x2="5.00001" y2="5.00001"/>
                 <switch><line x1="0" y1="0" x2="0" y2="3" transform="translate(1)"/></switch>
-                <g><line x1="0" y1="0" x2="1" y2="1"/></g></svg>"#,
+                <g transform="translate(0 100)"><g transform="scale(2)"><line x1="0" y1="0" x2="1" y2="1"/></g></g></svg>"#,
         )
         .unwrap();
         assert_eq!(
@@ -610,6 +624,7 @@ mod tests {
                 ReadCurve::Line(Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)),
                 ReadCurve::Line(Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 10.0, 0.0)),
                 ReadCurve::Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 3.0, 0.0)),
+                ReadCurve::Line(Point3::new(0.0, 100.0, 0.0), Point3::new(2.0, 102.0, 0.0)),
             ]
         );
     }
