@@ -32,31 +32,48 @@
 //!
 //! # Reading rules (§4.2)
 //!
-//! * The `Version` attribute of the root splits at dots into exactly three
-//!   fields, each through signed base-10 conversion ([`parse_version`]).
-//!   A field count other than three gives all components −1; negative
-//!   components fail the format check (−9991); a higher major fails
-//!   (−9992); an equal major with a higher minor is a warning (2); a higher
-//!   patch alone is not.
+//! Every outcome carries a code of the status table ([`ReaderKind`]):
+//! zero and the positive codes are successes or warnings, the negative codes
+//! failures.
+//!
+//! * The root's `attributes` is searched for `Version`; a root without one
+//!   is accepted unchecked. The value is taken as text (null is empty, a
+//!   Boolean `true`/`false`, a number its literal), split at dots into
+//!   exactly three fields, each through signed base-10 conversion
+//!   ([`parse_version`]: leading white space skipped, a digit prefix read,
+//!   the signed 32-bit range enforced). A field count other than three
+//!   gives all components −1. Negative components, a field without digits
+//!   and an array or object value fail the format check (−9991); a higher
+//!   major fails (−9992); an equal major with a higher minor is a warning
+//!   (2); a higher patch alone is silent.
+//! * A relationship member holds `data`: one `{ "id", "type" }` entry or an
+//!   array of them. A `relationships` member is either one such member or
+//!   an object of named ones. A missing `data`, a `data` that is neither
+//!   and an entry without its id or type are syntax failures (−9995). A
+//!   member as read is written back unchanged while its entries are
+//!   unchanged.
 //! * An object whose type is unknown to this library version is a future
-//!   object: it is reported ([`ReaderKind::ReadingFutureObject`]); when a
-//!   known base type can be created for it the data is carried forward
-//!   unchanged for re-saving ([`ReaderKind::FutureObjectLoaded`]),
-//!   otherwise it is skipped with a warning. A base type can be created
-//!   when the type name ends with the family stem of a known `*Base` type
-//!   (port rule: `ThermalShockLoad` has the base `LoadBase`).
+//!   object. When a known base type can hold it, the data is carried
+//!   forward unchanged for re-saving (3, [`ReaderKind::FutureObjectLoaded`]);
+//!   otherwise it is skipped (1000, [`ReaderKind::ReadingFutureObject`]).
+//!   A base type can hold it when the type name ends with the family stem
+//!   of a known `*Base` type (`ThermalShockLoad` has the base `LoadBase`).
 //! * A related object whose type does not match the type the relationship
-//!   names is skipped with a warning, not an error.
+//!   names is skipped with a warning (−9987), not an error.
 //! * Attribute values of a known type are checked against the kinds of its
 //!   field table; a mismatch is a warning and the value is kept as read.
 //! * A binary serializer object can be loaded and saved directly, not only
 //!   through a project ([`read_object_document`],
 //!   [`write_object_document`]).
 //!
-//! Port choices where the spec leaves the reader open: JSON syntax errors
-//! and unreadable files are fatal for any document; a missing root
-//! `Version` is accepted; a version field that fails conversion is a format
-//! failure (−9991); the other reader failures carry code −1.
+//! # Value encoding
+//!
+//! Doubles are written with 17 significant digits and floats with 9, both
+//! in a real form (`1.0`); NaN is `null` and either infinity is written as
+//! the largest finite double ([`double_value`], [`float_value`]). Strings
+//! escape backspace, tab, line feed, form feed, carriage return, the
+//! quotation mark and the backslash only ([`string_value`]). Times are UTC
+//! `YYYY-MM-DDTHH:MM:SSZ` ([`time_value`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -65,44 +82,105 @@ use std::path::Path;
 
 use crate::json::{self, Json};
 
-/// The reader error and status kinds (§4.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderKind {
-    /// `ReadingJson`.
-    ReadingJson,
-    /// `JsonSyntax`.
-    JsonSyntax,
-    /// `HigherVersion`: a higher major fails with −9992.
-    HigherVersion,
-    /// `BadVersionFormat`: negative components fail with −9991.
-    BadVersionFormat,
-    /// `ReadingFile`.
-    ReadingFile,
-    /// `ReadingObject`.
-    ReadingObject,
-    /// `ReadingFutureObject`: an unknown type is skipped.
-    ReadingFutureObject,
-    /// `FutureObjectLoaded`: the unknown data is carried forward.
-    FutureObjectLoaded,
-    /// `JsonValueOutOfRange`.
-    JsonValueOutOfRange,
-    /// `JsonValueNotConvertibleToReal`.
-    JsonValueNotConvertibleToReal,
-    /// `PathNotDirectory`.
-    PathNotDirectory,
+/// Declares the status table: each kind with its numeric code and its name.
+macro_rules! status_table {
+    ($($kind:ident = $code:expr, $name:literal;)*) => {
+        /// The reader and writer status kinds with their numeric codes. Zero
+        /// and the positive codes are successes or warnings; the negative
+        /// codes are failures.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReaderKind {
+            $(
+                #[doc = concat!("`", $name, "` (", stringify!($code), ").")]
+                $kind,
+            )*
+        }
+
+        impl ReaderKind {
+            /// The numeric code.
+            #[must_use]
+            pub const fn code(self) -> i32 {
+                match self {
+                    $(Self::$kind => $code,)*
+                }
+            }
+
+            /// The status name.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)*
+                }
+            }
+
+            /// The kind of a numeric code; `None` for a code outside the
+            /// table.
+            #[must_use]
+            pub const fn from_code(code: i32) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$kind),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+status_table! {
+    Ok = 0, "Ok";
+    OperationSuccessful = 1, "OperationSuccessful";
+    HigherVersionWarning = 2, "HigherVersion";
+    FutureObjectLoaded = 3, "FutureObjectLoaded";
+    ReadingFutureObject = 1000, "ReadingFutureObject";
+    ExternalFileNotFound = 1001, "ExternalFileNotFound";
+    ScaTextFileNotSaved = 1002, "ScaTextFileNotSaved";
+    UnknownObject = -10000, "UnknownObject";
+    UnknownPropertyType = -9999, "UnknownPropertyType";
+    EmptyName = -9998, "EmptyName";
+    PrimitiveTypeWithMode = -9997, "PrimitiveTypeWithMode";
+    ReadingJson = -9996, "ReadingJson";
+    JsonSyntax = -9995, "JsonSyntax";
+    PathNotFound = -9994, "PathNotFound";
+    CannotCreateDir = -9993, "CannotCreateDir";
+    HigherVersion = -9992, "HigherVersion";
+    BadVersionFormat = -9991, "BadVersionFormat";
+    NullObject = -9990, "NullObject";
+    ReadingFile = -9989, "ReadingFile";
+    WritingFile = -9988, "WritingFile";
+    ReadingObject = -9987, "ReadingObject";
+    PathNotDirectory = -9986, "PathNotDirectory";
+    CannotCreateFile = -9985, "CannotCreateFile";
+    PathNotFile = -9984, "PathNotFile";
+    CannotDeleteFile = -9983, "CannotDeleteFile";
+    NameNotFound = -9982, "NameNotFound";
+    NameNotUnique = -9981, "NameNotUnique";
+    CopyingFile = -9980, "CopyingFile";
+    RenamingFile = -9979, "RenamingFile";
+    InvalidId = -9978, "InvalidId";
+    MoreThanOneObjectFound = -9977, "MoreThanOneObjectFound";
+    NotFullyLoaded = -9976, "NotFullyLoaded";
+    JsonValueOutOfRange = -9975, "JsonValueOutOfRange";
+    JsonValueNotConvertibleToReal = -9974, "JsonValueNotConvertibleToReal";
+    WritingJson = -9973, "WritingJson";
+    ObjectNotFound = -9972, "ObjectNotFound";
+    EmptyPath = -9971, "EmptyPath";
+    EmptyVector = -9970, "EmptyVector";
+    InvalidType = -9969, "InvalidType";
+    UndefinedId = -9968, "UndefinedId";
+    InconsistentId = -9967, "InconsistentId";
 }
 
 /// The library version (§4.2).
 pub const LIBRARY_VERSION: &str = "14.160.6";
 
 /// The format-check failure code: negative components fail with it (§4.2).
-pub const NEGATIVE_COMPONENT_CODE: i32 = -9991;
+pub const NEGATIVE_COMPONENT_CODE: i32 = ReaderKind::BadVersionFormat.code();
 
 /// The higher-major failure code (§4.2).
-pub const HIGHER_MAJOR_CODE: i32 = -9992;
+pub const HIGHER_MAJOR_CODE: i32 = ReaderKind::HigherVersion.code();
 
 /// The higher-minor warning code (§4.2).
-pub const HIGHER_MINOR_WARNING: i32 = 2;
+pub const HIGHER_MINOR_WARNING: i32 = ReaderKind::HigherVersionWarning.code();
 
 /// A version-component parse failure (§4.2): a field without digits raises
 /// `invalid_argument`; signed 32-bit overflow raises `out_of_range`.
@@ -114,13 +192,18 @@ pub enum VersionParseError {
     OutOfRange,
 }
 
-/// One version field through signed base-10 conversion (§4.2): an optional
-/// sign, then the decimal prefix (a prefix suffices even with trailing
-/// text); a field without digits raises `invalid_argument` and signed 32-bit
-/// overflow raises `out_of_range`.
+/// One version field through signed base-10 conversion (§4.2): leading
+/// white space (space, tab, line feed, vertical tab, form feed, carriage
+/// return) is skipped, then an optional sign and the decimal prefix (a
+/// prefix suffices even with trailing text); a field without digits raises
+/// `invalid_argument` and a value outside the signed 32-bit range raises
+/// `out_of_range`.
 fn parse_signed_base10(field: &str) -> Result<i64, VersionParseError> {
     let bytes = field.as_bytes();
     let mut i = 0;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
+    }
     let mut negative = false;
     if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
         negative = bytes[i] == b'-';
@@ -137,8 +220,8 @@ fn parse_signed_base10(field: &str) -> Result<i64, VersionParseError> {
     let mut value: i64 = 0;
     for b in digits.bytes() {
         value = value * 10 + i64::from(b - b'0');
-        // Signed 32-bit overflow raises out_of_range at conversion.
-        if value > i64::from(i32::MAX) {
+        // A value outside the signed 32-bit range raises out_of_range.
+        if value > i64::from(i32::MAX) + i64::from(negative) {
             return Err(VersionParseError::OutOfRange);
         }
     }
@@ -2355,6 +2438,10 @@ pub struct ScalarisObject {
     /// The type is unknown to this library version; the data was carried
     /// forward unchanged.
     pub future: bool,
+    /// The `relationships` member as read: written back unchanged while the
+    /// entries it gives are still [`ScalarisObject::relationships`], so the
+    /// named relationships of a read document keep their names and shapes.
+    pub relationships_source: Option<Json>,
     /// The external file, when the object has one.
     pub external: Option<ExternalFile>,
 }
@@ -2371,6 +2458,7 @@ impl ScalarisObject {
             relationships: Vec::new(),
             extra: Vec::new(),
             future: false,
+            relationships_source: None,
             external: None,
         }
     }
@@ -2409,12 +2497,22 @@ impl ScalarisObject {
         }
         members.extend(self.extra.iter().cloned());
         if inline_relationships && !self.relationships.is_empty() {
-            members.push((
-                "relationships".to_owned(),
-                relationships_member(&self.relationships),
-            ));
+            members.push(("relationships".to_owned(), self.relationships_json()));
         }
         Json::Object(members)
+    }
+
+    /// The `relationships` member to write: the member as read while it
+    /// still gives the current entries, otherwise every entry under one
+    /// `data` array.
+    #[must_use]
+    pub fn relationships_json(&self) -> Json {
+        if let Some(source) = &self.relationships_source
+            && relationships_of(Some(source), &self.id).is_ok_and(|e| e == self.relationships)
+        {
+            return source.clone();
+        }
+        relationships_member(&self.relationships)
     }
 
     /// The object document text: `{"data": ...}`.
@@ -2529,7 +2627,8 @@ impl Project {
             .get("data")
             .ok_or_else(|| syntax("the single document has no data member"))?;
         let mut root = object_from_data(root_data, None, "the single document")?;
-        root.relationships = inline_relationships(root_data)?;
+        root.relationships = inline_relationships(root_data, &root.id)?;
+        root.relationships_source = root_data.get("relationships").cloned();
         check_root_version(&root, &mut diags)?;
         let mut project = Project {
             root,
@@ -2542,7 +2641,8 @@ impl Project {
                 .ok_or_else(|| syntax("included is not an array"))?;
             for item in items {
                 let mut object = object_from_data(item, None, "the single document")?;
-                object.relationships = inline_relationships(item)?;
+                object.relationships = inline_relationships(item, &object.id)?;
+                object.relationships_source = item.get("relationships").cloned();
                 if let Some(object) = admit(object, &mut diags) {
                     project.add(object)?;
                 }
@@ -2607,7 +2707,7 @@ pub struct Diagnostic {
     pub kind: ReaderKind,
     /// The severity.
     pub severity: Severity,
-    /// The code (2 for the higher-minor warning, −1 otherwise).
+    /// The status code of the kind.
     pub code: i32,
     /// The message.
     pub message: String,
@@ -2618,7 +2718,7 @@ impl Diagnostic {
         Self {
             kind,
             severity: Severity::Warning,
-            code: -1,
+            code: kind.code(),
             message: message.into(),
         }
     }
@@ -2629,7 +2729,7 @@ impl Diagnostic {
 pub struct ReadError {
     /// The kind.
     pub kind: ReaderKind,
-    /// The code (−9991 format, −9992 higher major, −1 otherwise).
+    /// The status code of the kind.
     pub code: i32,
     /// The message.
     pub message: String,
@@ -2639,7 +2739,7 @@ impl ReadError {
     fn new(kind: ReaderKind, message: impl Into<String>) -> Self {
         Self {
             kind,
-            code: -1,
+            code: kind.code(),
             message: message.into(),
         }
     }
@@ -2664,6 +2764,123 @@ pub struct ReadOutcome {
     pub project: Project,
     /// The diagnostics, in reading order.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+// ---------------------------------------------------------------------------
+// value encoding
+// ---------------------------------------------------------------------------
+
+/// `value` in the C `%.{precision}g` form: `precision` significant digits,
+/// scientific notation when the decimal exponent is below −4 or not below
+/// `precision`, trailing zeros (and a bare decimal point) removed, and an
+/// exponent of at least two digits with its sign.
+fn format_g(value: f64, precision: usize) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
+    }
+    let scientific = format!("{:.*e}", precision - 1, value);
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let strip = |text: &str| -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text.to_owned()
+        }
+    };
+    let digits = i32::try_from(precision).unwrap_or(i32::MAX);
+    if exponent < -4 || exponent >= digits {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip(mantissa), exponent.unsigned_abs())
+    } else {
+        let decimals = usize::try_from(digits - 1 - exponent).unwrap_or(0);
+        strip(&format!("{value:.decimals$}"))
+    }
+}
+
+/// Appends `.0` to a number text with neither a decimal point nor an
+/// exponent, so it reads back as a real.
+fn as_real_text(mut text: String) -> String {
+    if !text.contains(['.', 'e', 'E']) {
+        text.push_str(".0");
+    }
+    text
+}
+
+/// A double attribute value: 17 significant digits, a real form always
+/// (`1.0`, never `1`), NaN as `null` and either infinity as the largest
+/// finite double.
+#[must_use]
+pub fn double_value(value: f64) -> Json {
+    if value.is_nan() {
+        return Json::Null;
+    }
+    let value = if value.is_infinite() { f64::MAX } else { value };
+    Json::Number(as_real_text(format_g(value, 17)))
+}
+
+/// A single-precision attribute value: 9 significant digits, otherwise as
+/// [`double_value`] (an infinity becomes the largest finite double, printed
+/// with 9 digits).
+#[must_use]
+pub fn float_value(value: f32) -> Json {
+    if value.is_nan() {
+        return Json::Null;
+    }
+    let value = if value.is_infinite() {
+        f64::MAX
+    } else {
+        f64::from(value)
+    };
+    Json::Number(as_real_text(format_g(value, 9)))
+}
+
+/// A string attribute value. Backspace, tab, line feed, form feed, carriage
+/// return, the quotation mark and the backslash are escaped; every other
+/// character is written as is. The text ends at its first NUL.
+#[must_use]
+pub fn string_value(text: &str) -> Json {
+    let text = text.split('\0').next().unwrap_or_default();
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Json::StringLit(out)
+}
+
+/// A time attribute value from seconds since the Unix epoch, in UTC as
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+#[must_use]
+pub fn time_value(unix_seconds: i64) -> Json {
+    let days = unix_seconds.div_euclid(86_400);
+    let secs = unix_seconds.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    string_value(&format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2731,77 +2948,116 @@ fn object_from_data(
         relationships: Vec::new(),
         extra,
         future: false,
+        relationships_source: None,
         external: None,
     })
 }
 
-/// The entries of a `{"data": [...]}` relationships member.
-fn relationship_entries(
-    member: &Json,
-    document: &str,
-) -> Result<Vec<RelationshipEntry>, ReadError> {
-    let items = member
-        .get("data")
-        .and_then(Json::as_array)
-        .ok_or_else(|| syntax(format!("{document}: relationships data is not an array")))?;
-    items
-        .iter()
-        .map(|item| {
-            let id = item.get("id").and_then(Json::text);
-            let type_name = item.get("type").and_then(Json::text);
-            match (id, type_name) {
-                (Some(id), Some(type_name)) => Ok(RelationshipEntry { id, type_name }),
-                _ => Err(syntax(format!(
-                    "{document}: a relationship entry lacks its id or type"
-                ))),
-            }
-        })
-        .collect()
-}
-
-fn inline_relationships(data: &Json) -> Result<Vec<RelationshipEntry>, ReadError> {
-    match data.get("relationships") {
-        Some(member) => relationship_entries(member, "the inline relationships"),
-        None => Ok(Vec::new()),
+/// The entries of one relationship member of `owner`: its `data` is one
+/// `{ "id", "type" }` entry (a single related object) or an array of them.
+/// A member without `data` is a syntax error, so is a `data` that is
+/// neither and an entry without its `id` or `type`; each message names the
+/// owner id.
+fn relationship_entries(member: &Json, owner: &str) -> Result<Vec<RelationshipEntry>, ReadError> {
+    let Some(data) = member.get("data") else {
+        return Err(syntax(format!(
+            "the relationships of {owner} are malformed"
+        )));
+    };
+    let entry = |item: &Json| {
+        let id = item.get("id").and_then(Json::text);
+        let type_name = item.get("type").and_then(Json::text);
+        match (id, type_name) {
+            (Some(id), Some(type_name)) => Ok(RelationshipEntry { id, type_name }),
+            _ => Err(syntax(format!(
+                "a relationship entry of {owner} lacks its id or type"
+            ))),
+        }
+    };
+    match data {
+        Json::Object(_) => Ok(vec![entry(data)?]),
+        Json::Array(items) => items.iter().map(entry).collect(),
+        _ => Err(syntax(format!(
+            "a relationship of {owner} has a data member that is neither an entry nor an array"
+        ))),
     }
 }
+
+/// The entries of the inline `relationships` member of `data`: each member
+/// of it is one named relationship.
+fn inline_relationships(data: &Json, owner: &str) -> Result<Vec<RelationshipEntry>, ReadError> {
+    relationships_of(data.get("relationships"), owner)
+}
+
+/// The entries of every named relationship of a `relationships` member.
+fn relationships_of(
+    member: Option<&Json>,
+    owner: &str,
+) -> Result<Vec<RelationshipEntry>, ReadError> {
+    let Some(member) = member else {
+        return Ok(Vec::new());
+    };
+    // The written form keeps every entry under one `data` member; a member
+    // of named relationships holds one `data` member each.
+    if member.get("data").is_some() {
+        return relationship_entries(member, owner);
+    }
+    let Some(named) = member.as_object() else {
+        return Err(syntax(format!(
+            "the relationships of {owner} are malformed"
+        )));
+    };
+    let mut out = Vec::new();
+    for (_, relation) in named {
+        out.extend(relationship_entries(relation, owner)?);
+    }
+    Ok(out)
+}
+
+/// The message of every version-format failure.
+pub const BAD_VERSION_FORMAT_MESSAGE: &str =
+    "the Version is not three non-negative numbers major.minor.patch";
 
 /// The version rules on the root's `Version` attribute.
 fn check_root_version(root: &ScalarisObject, diags: &mut Vec<Diagnostic>) -> Result<(), ReadError> {
+    // The root's `attributes` is searched for `Version`; a root without one
+    // is accepted unchecked. The value is taken as text the way a JSON value
+    // converts to a string: null is empty, a Boolean is `true`/`false`, a
+    // number is its literal.
     let Some(value) = root.attribute("Version") else {
         return Ok(());
     };
-    let text = value.text().ok_or_else(|| ReadError {
-        kind: ReaderKind::BadVersionFormat,
-        code: NEGATIVE_COMPONENT_CODE,
-        message: "the Version attribute is not a string".to_owned(),
-    })?;
-    let bad_format = |message: String| ReadError {
-        kind: ReaderKind::BadVersionFormat,
-        code: NEGATIVE_COMPONENT_CODE,
-        message,
+    let bad_format = || ReadError::new(ReaderKind::BadVersionFormat, BAD_VERSION_FORMAT_MESSAGE);
+    let text = match value {
+        Json::Null => String::new(),
+        Json::Bool(b) => b.to_string(),
+        Json::Number(literal) => literal.clone(),
+        Json::StringLit(_) => value.text().unwrap_or_default(),
+        // An array or object does not convert to text; conversion failures
+        // are reported as the format failure.
+        Json::Array(_) | Json::Object(_) => return Err(bad_format()),
     };
-    let components =
-        parse_version(&text).map_err(|e| bad_format(format!("Version {text:?}: {e:?}")))?;
+    let components = parse_version(&text).map_err(|_| bad_format())?;
     if !version_format_ok(components) {
-        return Err(bad_format(format!(
-            "Version {text:?} is not a valid version"
-        )));
+        return Err(bad_format());
     }
     let library = parse_version(LIBRARY_VERSION).unwrap_or([0, 0, 0]);
     match check_version(components, library) {
-        VersionCheck::MajorFailure => Err(ReadError {
-            kind: ReaderKind::HigherVersion,
-            code: HIGHER_MAJOR_CODE,
-            message: format!("Version {text} is newer than {LIBRARY_VERSION}"),
-        }),
+        VersionCheck::MajorFailure => Err(ReadError::new(
+            ReaderKind::HigherVersion,
+            format!(
+                "the project's version {text} has a newer major than this reader's \
+                 {LIBRARY_VERSION}"
+            ),
+        )),
         VersionCheck::MinorWarning => {
-            diags.push(Diagnostic {
-                kind: ReaderKind::HigherVersion,
-                severity: Severity::Warning,
-                code: HIGHER_MINOR_WARNING,
-                message: format!("Version {text} has a newer minor than {LIBRARY_VERSION}"),
-            });
+            diags.push(Diagnostic::warning(
+                ReaderKind::HigherVersionWarning,
+                format!(
+                    "the project's version {text} has a newer minor than this reader's \
+                     {LIBRARY_VERSION}"
+                ),
+            ));
             Ok(())
         }
         VersionCheck::Ok | VersionCheck::Bypassed => Ok(()),
@@ -2842,21 +3098,14 @@ fn admit(mut object: ScalarisObject, diags: &mut Vec<Diagnostic>) -> Option<Scal
         }
         FutureObjectOutcome::CarriedForward => {
             diags.push(Diagnostic {
-                kind: ReaderKind::ReadingFutureObject,
-                severity: Severity::Information,
-                code: -1,
-                message: format!(
-                    "object {} has the unknown type {}",
-                    object.id, object.type_name
-                ),
-            });
-            diags.push(Diagnostic {
                 kind: ReaderKind::FutureObjectLoaded,
                 severity: Severity::Information,
-                code: -1,
+                code: ReaderKind::FutureObjectLoaded.code(),
                 message: format!(
-                    "object {} is carried forward as {}",
+                    "object {} has the type {}, unknown to reader version {LIBRARY_VERSION}; it \
+                     is kept as a {} and its unknown data is written back unchanged",
                     object.id,
+                    object.type_name,
                     base_type_for(&object.type_name).unwrap_or_default()
                 ),
             });
@@ -2867,7 +3116,8 @@ fn admit(mut object: ScalarisObject, diags: &mut Vec<Diagnostic>) -> Option<Scal
             diags.push(Diagnostic::warning(
                 ReaderKind::ReadingFutureObject,
                 format!(
-                    "object {} has the unknown type {} and no known base type; skipped",
+                    "object {} has the type {}, unknown to reader version {LIBRARY_VERSION}, \
+                     and no known base type can hold it; skipped",
                     object.id, object.type_name
                 ),
             ));
@@ -2919,7 +3169,6 @@ fn check_relationship_types(project: &mut Project, diags: &mut Vec<Diagnostic>) 
         .map(|o| (o.id.clone(), o.type_name.clone()))
         .collect();
     for owner in std::iter::once(&mut project.root).chain(project.objects.iter_mut()) {
-        let owner_id = owner.id.clone();
         owner
             .relationships
             .retain(|entry| match types.get(&entry.id) {
@@ -2927,7 +3176,8 @@ fn check_relationship_types(project: &mut Project, diags: &mut Vec<Diagnostic>) 
                     diags.push(Diagnostic::warning(
                         ReaderKind::ReadingObject,
                         format!(
-                            "{owner_id} relates {} as {}, but it is a {actual}; skipped",
+                            "a relationship names {} as a {}, but its document holds a \
+                             {actual}; skipped",
                             entry.id, entry.type_name
                         ),
                     ));
@@ -3142,17 +3392,25 @@ pub fn read_project(dir: &Path) -> Result<ReadOutcome, ReadError> {
             .unwrap_or_default()
             .to_owned();
         let doc = parse_json(&read_text(&path)?, &name)?;
+        let owner_id = if owner == ROOT_RELATIONSHIPS_STEM {
+            project.root.id.clone()
+        } else {
+            owner.clone()
+        };
         let member = doc
             .get("relationships")
-            .ok_or_else(|| syntax(format!("{name} has no relationships member")))?;
-        let entries = relationship_entries(member, &name)?;
+            .ok_or_else(|| syntax(format!("the relationships of {owner_id} are malformed")))?;
+        let entries = relationships_of(Some(member), &owner_id)?;
         let target = if owner == ROOT_RELATIONSHIPS_STEM {
             Some(&mut project.root)
         } else {
             project.objects.iter_mut().find(|o| o.id == owner)
         };
         match target {
-            Some(object) => object.relationships.extend(entries),
+            Some(object) => {
+                object.relationships.extend(entries);
+                object.relationships_source = Some(member.clone());
+            }
             None => diags.push(Diagnostic::warning(
                 ReaderKind::ReadingObject,
                 format!("{name} names no object of this project; skipped"),
@@ -3222,16 +3480,16 @@ pub fn write_project(project: &Project, dir: &Path) -> Result<(), ReadError> {
         &dir.join(PROJECT_FILE),
         project.root.document_text().as_bytes(),
     )?;
-    let relationships_doc = |entries: &[RelationshipEntry]| {
+    let relationships_doc = |object: &ScalarisObject| {
         json::to_text(&Json::Object(vec![(
             "relationships".to_owned(),
-            relationships_member(entries),
+            object.relationships_json(),
         )]))
     };
     if !project.root.relationships.is_empty() {
         write_file(
             &dir.join(format!("{ROOT_RELATIONSHIPS_STEM}{RELATIONSHIPS_SUFFIX}")),
-            relationships_doc(&project.root.relationships).as_bytes(),
+            relationships_doc(&project.root).as_bytes(),
         )?;
     }
     for object in &project.objects {
@@ -3239,7 +3497,7 @@ pub fn write_project(project: &Project, dir: &Path) -> Result<(), ReadError> {
         if !object.relationships.is_empty() {
             write_file(
                 &dir.join(format!("{}{RELATIONSHIPS_SUFFIX}", object.id)),
-                relationships_doc(&object.relationships).as_bytes(),
+                relationships_doc(object).as_bytes(),
             )?;
         }
     }
@@ -3396,6 +3654,181 @@ mod tests {
         dir
     }
 
+    /// The project with the as-read relationship members dropped, for
+    /// comparing a read project with a built one.
+    fn without_sources(mut project: Project) -> Project {
+        project.root.relationships_source = None;
+        for object in &mut project.objects {
+            object.relationships_source = None;
+        }
+        project
+    }
+
+    #[test]
+    fn status_table_codes_and_names() {
+        assert_eq!(ReaderKind::Ok.code(), 0);
+        assert_eq!(ReaderKind::OperationSuccessful.code(), 1);
+        assert_eq!(ReaderKind::HigherVersionWarning.code(), 2);
+        assert_eq!(ReaderKind::HigherVersionWarning.name(), "HigherVersion");
+        assert_eq!(ReaderKind::FutureObjectLoaded.code(), 3);
+        assert_eq!(ReaderKind::ReadingFutureObject.code(), 1000);
+        assert_eq!(ReaderKind::ScaTextFileNotSaved.code(), 1002);
+        assert_eq!(ReaderKind::UnknownObject.code(), -10_000);
+        assert_eq!(ReaderKind::ReadingJson.code(), -9996);
+        assert_eq!(ReaderKind::JsonSyntax.code(), -9995);
+        assert_eq!(ReaderKind::HigherVersion.code(), -9992);
+        assert_eq!(ReaderKind::BadVersionFormat.code(), -9991);
+        assert_eq!(ReaderKind::ReadingObject.code(), -9987);
+        assert_eq!(ReaderKind::InvalidId.code(), -9978);
+        assert_eq!(ReaderKind::InvalidType.code(), -9969);
+        assert_eq!(ReaderKind::InconsistentId.code(), -9967);
+        // Every code from −10000 to −9967 is in the table, once.
+        for code in -10_000..=-9967 {
+            let kind = ReaderKind::from_code(code).expect("in the table");
+            assert_eq!(kind.code(), code);
+        }
+        assert_eq!(ReaderKind::from_code(-9966), None);
+        assert_eq!(ReaderKind::from_code(4), None);
+    }
+
+    #[test]
+    fn version_fields_convert_like_signed_base10() {
+        assert_eq!(parse_version(" 14.\t160.\n6").unwrap(), [14, 160, 6]);
+        assert_eq!(parse_version("1x.2y.3z").unwrap(), [1, 2, 3]);
+        assert_eq!(
+            parse_version("-2147483648.0.0").unwrap(),
+            [-2_147_483_648, 0, 0]
+        );
+        assert_eq!(
+            parse_version("2147483648.0.0"),
+            Err(VersionParseError::OutOfRange)
+        );
+        assert_eq!(
+            parse_version("1..3"),
+            Err(VersionParseError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn version_attribute_of_other_json_kinds() {
+        let doc = |version: &str| {
+            format!(
+                r#"{{"data":{{"type":"Project","id":"p","attributes":{{"Version":{version}}}}}}}"#
+            )
+        };
+        // A number converts to its literal: one field, so the format fails.
+        let err = Project::from_single_document(&doc("14")).unwrap_err();
+        assert_eq!((err.kind, err.code), (ReaderKind::BadVersionFormat, -9991));
+        assert_eq!(err.message, BAD_VERSION_FORMAT_MESSAGE);
+        // Null converts to the empty text: one field.
+        let err = Project::from_single_document(&doc("null")).unwrap_err();
+        assert_eq!(err.code, -9991);
+        let err = Project::from_single_document(&doc("[1]")).unwrap_err();
+        assert_eq!(err.code, -9991);
+        // A higher minor is a warning with code 2 that names both versions.
+        let outcome = Project::from_single_document(&doc("\"14.161.0\"")).unwrap();
+        assert_eq!(outcome.diagnostics.len(), 1);
+        let warning = &outcome.diagnostics[0];
+        assert_eq!(
+            (warning.kind, warning.code),
+            (ReaderKind::HigherVersionWarning, 2)
+        );
+        assert!(warning.message.contains("14.161.0") && warning.message.contains(LIBRARY_VERSION));
+        // A higher patch alone is silent.
+        let outcome = Project::from_single_document(&doc("\"14.160.99\"")).unwrap();
+        assert_eq!(outcome.diagnostics, []);
+    }
+
+    #[test]
+    fn doubles_use_seventeen_significant_digits_in_real_form() {
+        let text = |v: f64| json::to_text(&double_value(v));
+        assert_eq!(text(1.0), "1.0");
+        assert_eq!(text(-0.0), "-0.0");
+        assert_eq!(text(0.1), "0.10000000000000001");
+        assert_eq!(text(12.5), "12.5");
+        assert_eq!(text(1e17), "1e+17");
+        assert_eq!(text(1e16), "10000000000000000.0");
+        assert_eq!(text(1.5e-5), "1.5e-05");
+        assert_eq!(text(0.0001), "0.0001");
+        assert_eq!(text(f64::NAN), "null");
+        assert_eq!(text(f64::INFINITY), "1.7976931348623157e+308");
+        assert_eq!(text(f64::NEG_INFINITY), "1.7976931348623157e+308");
+        assert_eq!(text(1e300), "1.0000000000000001e+300");
+    }
+
+    #[test]
+    fn floats_use_nine_significant_digits() {
+        let text = |v: f32| json::to_text(&float_value(v));
+        assert_eq!(text(1.0), "1.0");
+        assert_eq!(text(0.1), "0.100000001");
+        assert_eq!(text(f32::INFINITY), "1.79769313e+308");
+        assert_eq!(text(f32::NAN), "null");
+    }
+
+    #[test]
+    fn strings_escape_the_seven_characters_only() {
+        let text = |s: &str| json::to_text(&string_value(s));
+        assert_eq!(text("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(text("\u{8}\t\n\u{c}\r"), r#""\b\t\n\f\r""#);
+        // Other control characters and the solidus are written as is.
+        assert_eq!(text("\u{1}/"), "\"\u{1}/\"");
+        // The text ends at its first NUL.
+        assert_eq!(text("ab\0cd"), r#""ab""#);
+    }
+
+    #[test]
+    fn times_are_utc_iso_seconds() {
+        assert_eq!(json::to_text(&time_value(0)), r#""1970-01-01T00:00:00Z""#);
+        assert_eq!(
+            json::to_text(&time_value(951_782_400 + 86_399)),
+            r#""2000-02-29T23:59:59Z""#
+        );
+        assert_eq!(json::to_text(&time_value(-1)), r#""1969-12-31T23:59:59Z""#);
+    }
+
+    #[test]
+    fn relationship_members_single_named_and_malformed() {
+        let doc = |rel: &str| {
+            format!(
+                r#"{{"data":{{"type":"Project","id":"p","attributes":{{}},"relationships":{rel}}},
+                   "included":[{{"type":"LoadCase","id":"lc","attributes":{{}}}},
+                               {{"type":"Mesh","id":"m","attributes":{{}}}}]}}"#
+            )
+        };
+        // Named relationships: one entry object and one array.
+        let named = r#"{"loadcases":{"data":[{"id":"lc","type":"LoadCase"}]},
+                        "mesh":{"data":{"id":"m","type":"Mesh"}}}"#;
+        let outcome = Project::from_single_document(&doc(named)).unwrap();
+        let ids: Vec<&str> = outcome
+            .project
+            .root
+            .relationships
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(ids, ["lc", "m"]);
+        // Written back unchanged while the entries are unchanged.
+        let written = outcome.project.to_single_document();
+        assert!(written.contains(r#""mesh":{"data":{"id":"m","type":"Mesh"}}"#));
+        let mut edited = outcome.project.clone();
+        edited.root.relationships.pop();
+        assert!(!edited.to_single_document().contains(r#""mesh""#));
+        for bad in [
+            r#"{"mesh":{"id":"m"}}"#,
+            r#"{"mesh":{"data":3}}"#,
+            r#"{"mesh":{"data":{"id":"m"}}}"#,
+            "7",
+        ] {
+            let err = Project::from_single_document(&doc(bad)).unwrap_err();
+            assert_eq!(
+                (err.kind, err.code),
+                (ReaderKind::JsonSyntax, -9995),
+                "{bad}"
+            );
+            assert!(err.message.contains('p'), "{bad}: {}", err.message);
+        }
+    }
+
     fn sample_project() -> Project {
         let mut project = Project::new("p");
         let mut load = ScalarisObject::new("0", "ForceLoad");
@@ -3480,7 +3913,7 @@ mod tests {
         );
         let outcome = read_project(&dir).unwrap();
         assert_eq!(outcome.diagnostics, []);
-        assert_eq!(outcome.project, project);
+        assert_eq!(without_sources(outcome.project.clone()), project);
         // Numeric ids come first, by value.
         let ids: Vec<&str> = outcome
             .project
@@ -3499,7 +3932,7 @@ mod tests {
         let outcome = Project::from_single_document(&text).unwrap();
         // External files are not part of the single-file form.
         project.objects[1].external = None;
-        assert_eq!(outcome.project, project);
+        assert_eq!(without_sources(outcome.project), project);
     }
 
     #[test]
@@ -3570,7 +4003,6 @@ mod tests {
             [
                 ReaderKind::JsonValueNotConvertibleToReal,
                 ReaderKind::ReadingObject,
-                ReaderKind::ReadingFutureObject,
                 ReaderKind::ReadingFutureObject,
                 ReaderKind::FutureObjectLoaded,
                 ReaderKind::ReadingObject,
