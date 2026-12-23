@@ -51,6 +51,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::SymmetricDirections { .. } => "SymmetricDirections",
         Constraint2D::SymmetricLines { .. } => "SymmetricLines",
         Constraint2D::PointOnEllipse { .. } => "PointOnEllipse",
+        Constraint2D::PointOnPolyline { .. } => "PointOnPolyline",
     }
 }
 
@@ -334,6 +335,22 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
         ),
         ("EqualPointLineDistances", equal_point_line(false)),
         (
+            "PointOnPolyline",
+            Constraint2D::PointOnPolyline {
+                geom: geom(),
+                point: Local::pt(0.0, 0.0),
+                polyline: cw_solver::geom::Polyline::new(
+                    vec![
+                        cw_solver::geom::V2::new(0.0, 0.0),
+                        cw_solver::geom::V2::new(2.0, 0.0),
+                    ],
+                    false,
+                ),
+                param: 0,
+                bias: None,
+            },
+        ),
+        (
             "PointOnEllipse",
             Constraint2D::PointOnEllipse {
                 geom: geom(),
@@ -444,10 +461,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 34);
+    assert_eq!(names.len(), 35);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 34);
+    assert_eq!(names.len(), 35);
 }
 
 #[test]
