@@ -460,6 +460,8 @@ pub struct ConstraintSystem {
     /// The attach order of each user constraint, by handle id.
     seqs: HashMap<usize, u64>,
     next_seq: u64,
+    /// The line-line distances created with a value below the linear tolerance.
+    zero_lines: std::collections::HashSet<usize>,
 }
 
 impl Default for ConstraintSystem {
@@ -510,6 +512,7 @@ impl ConstraintSystem {
             prepared: HashMap::new(),
             seqs: HashMap::new(),
             next_seq: 0,
+            zero_lines: std::collections::HashSet::new(),
         }
     }
 
@@ -1018,6 +1021,11 @@ impl ConstraintSystem {
         );
         self.next_seq += 1;
         self.seqs.insert(id, self.next_seq);
+        if let Constraint2D::LineLineDistance { value, .. } = &c
+            && value.abs() < self.tol.linear_tolerance()
+        {
+            self.zero_lines.insert(id);
+        }
         self.constraints.push((h.clone(), c));
         Ok(h)
     }
@@ -1143,6 +1151,7 @@ impl ConstraintSystem {
         match c {
             Constraint2D::PointPointDistance { value: v, .. }
             | Constraint2D::PointLineDistance { value: v, .. }
+            | Constraint2D::LineLineDistance { value: v, .. }
             | Constraint2D::DirectionAngle { value: v, .. } => *v = value,
             _ => {}
         }
@@ -1162,6 +1171,7 @@ impl ConstraintSystem {
         match self.constraint(id)? {
             Constraint2D::PointPointDistance { value, .. }
             | Constraint2D::PointLineDistance { value, .. }
+            | Constraint2D::LineLineDistance { value, .. }
             | Constraint2D::DirectionAngle { value, .. } => Some(*value),
             _ => None,
         }
@@ -2893,6 +2903,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
     match c {
         Constraint2D::PointPointDistance { geom, .. }
         | Constraint2D::PointLineDistance { geom, .. }
+        | Constraint2D::LineLineDistance { geom, .. }
         | Constraint2D::DirectionAngle { geom, .. }
         | Constraint2D::EqualRadii { geom }
         | Constraint2D::CoincidentPoints { geom, .. }
@@ -3002,6 +3013,10 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Body(*point_body));
             args.push(JournalArg::Body(*line1_body));
             args.push(JournalArg::Body(*line2_body));
+            args.push(JournalArg::Number(*value));
+        }
+        Constraint2D::LineLineDistance { geom, value, .. } => {
+            push_geom(*geom);
             args.push(JournalArg::Number(*value));
         }
         Constraint2D::DirectionAngle { geom, value, .. } => {
