@@ -9,6 +9,7 @@
 //! API boundary follow the drawing's document dimension unit; sheet geometry is held in
 //! millimetres internally (paper space).
 pub mod ade;
+pub mod ade_chamfer;
 pub mod ade_circular;
 pub mod ade_constraint;
 pub mod ade_engine;
