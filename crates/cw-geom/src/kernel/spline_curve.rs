@@ -584,6 +584,25 @@ mod tests {
         }
     }
 
+    /// The kernel builds a curve's knot records from its knot array sharing a record only
+    /// between neighbours of exactly equal value (no tolerance, and never for NaN), and
+    /// counts spans by record: knots one ulp apart bound a span of their own.
+    #[test]
+    fn spans_follow_exact_knot_equality() {
+        let a = 0.6_f64;
+        let b = f64::from_bits(a.to_bits() + 1);
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, a, b, 1.7, 1.7, 1.7, 1.7];
+        let mut pts = net();
+        pts.push(Point3::new(6.0, 0.5, 0.1));
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let spans = Bs3::from_nurbs(&c).spans();
+        let ends: Vec<(f64, f64)> = spans.iter().map(|s| (s.lo, s.hi)).collect();
+        assert_eq!(ends, vec![(0.0, 0.25), (0.25, a), (a, b), (b, 1.7)]);
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        assert_eq!(Bs3::from_nurbs(&c).spans().len(), 3);
+    }
+
     #[test]
     fn agrees_with_the_general_evaluator() {
         let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
