@@ -226,6 +226,7 @@ pub struct Board {
     pub(crate) class_width_rules: std::collections::BTreeMap<usize, i32>,
     pub(crate) objects: crate::primitives::Drawing,
     pub(crate) always_vector_font: bool,
+    pub(crate) linked_always_vector_font: bool,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -269,6 +270,7 @@ impl Board {
             class_width_rules: std::collections::BTreeMap::new(),
             objects: crate::primitives::Drawing::new(crate::frame::FrameContainer::Board),
             always_vector_font: false,
+            linked_always_vector_font: false,
         }
     }
 
@@ -420,6 +422,25 @@ impl Board {
     /// Sets the drawing's `alwaysvectorfont` setting.
     pub fn set_always_vector_font(&mut self, on: bool) {
         self.always_vector_font = on;
+    }
+
+    /// Whether the linked schematic always draws texts in the vector font; a
+    /// linked design keeps it in step with the schematic.
+    #[must_use]
+    pub fn linked_always_vector_font(&self) -> bool {
+        self.linked_always_vector_font
+    }
+
+    /// The text mode the DRC reads at its start: 2 when the board itself always
+    /// uses the vector font, otherwise 1 when its linked schematic does, otherwise
+    /// 0. Any mode but 0 measures every text by its vector-font stroke.
+    #[must_use]
+    pub fn drc_text_mode(&self) -> u8 {
+        if self.always_vector_font {
+            2
+        } else {
+            u8::from(self.linked_always_vector_font)
+        }
     }
 
     /// A net class's minimum width as the original reads it: the main value of the
