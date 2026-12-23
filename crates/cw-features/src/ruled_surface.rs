@@ -1773,8 +1773,9 @@ fn build_ruled_sheet(
         list.dedup();
         list
     };
+    // Groups that only touch at a corner share the vertex there: distinct
+    // coincident vertices fail the duplicate-vertex check.
     for gi in groups {
-        b.forget_vertices();
         let shell = b.shell(false, false)?;
         let mut lines = Lines { list: Vec::new() };
         for i in (0..n).filter(|i| group[*i] == gi) {
