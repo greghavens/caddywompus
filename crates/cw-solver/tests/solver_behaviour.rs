@@ -2573,3 +2573,44 @@ fn a_tangent_point_is_held_at_the_ellipse_point_of_the_first_solve() {
     let (x, y, _) = pose(&s, 2);
     assert!((x * x / 9.0 + y * y / 4.0 - 1.0).abs() < 1e-7, "({x}, {y})");
 }
+
+#[test]
+fn the_nearest_points_of_two_ellipses_face_each_other() {
+    use cw_solver::geom::{Ellipse, V2};
+    let small = Ellipse::new(V2::new(7.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let (t1, t2) = oval().closest_params_to_ellipse(&small, 1.0, 1.0);
+    let (p, q) = (oval().point(t1), small.point(t2));
+    assert!((p.x - 3.0).abs() < 1e-6 && p.y.abs() < 1e-6, "{p:?}");
+    assert!((q.x - 5.0).abs() < 1e-6 && q.y.abs() < 1e-6, "{q:?}");
+}
+
+#[test]
+fn two_tangent_ellipses_touch() {
+    use cw_solver::geom::{Ellipse, V2};
+    let small = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.6, 0.4, 0.2));
+    let h = s
+        .add_constraint(Constraint2D::TangentEllipses {
+            geom: pair(0, 1),
+            ellipse1: oval(),
+            ellipse2: small,
+            bias1: Local::pt(3.0, 0.0),
+            bias2: Local::pt(-2.0, 0.0),
+            angle: 0.0,
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The moved ellipse in world coordinates is within reach of the fixed one.
+    let (x, y, a) = pose(&s, 1);
+    let (c, sn) = (a.cos(), a.sin());
+    let world = Ellipse::new(V2::new(x, y), V2::new(c, sn), 2.0, 1.0);
+    let (t1, t2) = oval().closest_params_to_ellipse(&world, 0.0, std::f64::consts::PI);
+    assert!(
+        oval().point(t1).minus(world.point(t2)).len() < 1e-6,
+        "({x}, {y}, {a})"
+    );
+}
