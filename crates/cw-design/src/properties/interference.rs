@@ -92,7 +92,10 @@ struct Placed {
 }
 
 /// A body's exact B-Rep moved by a placement.
-fn placed_brep(body: Option<cw_brep::BRepBody>, placement: &Transform) -> Option<cw_brep::BRepBody> {
+fn placed_brep(
+    body: Option<cw_brep::BRepBody>,
+    placement: &Transform,
+) -> Option<cw_brep::BRepBody> {
     let mut body = body?;
     if *placement != IDENTITY {
         let m = cw_math::Matrix4::from_array(placement).ok()?;
