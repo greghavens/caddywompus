@@ -2270,6 +2270,7 @@ dependencies = [
  "cw-nurbs",
  "cw-solver",
  "cw-units",
+ "xml-rs",
 ]
 
 [[package]]
