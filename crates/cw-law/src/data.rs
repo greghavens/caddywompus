@@ -5,6 +5,8 @@
 //! the symbol only says what kind of reference it is. Laws that take data check the item's
 //! [`DataKind::type_id`].
 
+use std::rc::Rc;
+
 use crate::interval::Interval;
 use crate::law::Law;
 
@@ -55,6 +57,8 @@ pub struct LawData {
     size: i32,
     range: (f64, f64),
     uv: (Interval, Interval),
+    /// The item's identity: copies of one item share it, as the kernel shares one item.
+    token: Rc<()>,
 }
 
 const NO_RANGE: (f64, f64) = (0.0, 0.0);
@@ -69,6 +73,7 @@ impl LawData {
             size: 0,
             range: NO_RANGE,
             uv: NO_UV,
+            token: Rc::new(()),
         }
     }
 
@@ -80,6 +85,7 @@ impl LawData {
             size: 0,
             range: NO_RANGE,
             uv: NO_UV,
+            token: Rc::new(()),
         }
     }
 
@@ -91,6 +97,7 @@ impl LawData {
             size: values,
             range: NO_RANGE,
             uv: NO_UV,
+            token: Rc::new(()),
         }
     }
 
@@ -102,6 +109,7 @@ impl LawData {
             size: inputs,
             range: NO_RANGE,
             uv: NO_UV,
+            token: Rc::new(()),
         }
     }
 
@@ -139,6 +147,11 @@ impl LawData {
     /// What the item is.
     pub const fn kind(&self) -> DataKind {
         self.kind
+    }
+
+    /// Whether `self` and `other` are copies of one item.
+    pub fn same_item(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.token, &other.token)
     }
 
     /// The law of a law item.
