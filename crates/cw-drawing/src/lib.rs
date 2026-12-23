@@ -15,6 +15,7 @@ pub mod ade_aligned_priority;
 pub mod ade_angular;
 pub mod ade_chamfer;
 pub mod ade_circular;
+pub mod ade_command;
 pub mod ade_constraint;
 pub mod ade_engine;
 pub mod ade_existing;
