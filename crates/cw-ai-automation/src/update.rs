@@ -1372,7 +1372,7 @@ mod tests {
         let mut tokens = token_cache_with(&design);
         let value = run(
             &mut design,
-            &json!({"featureType": "extrude", "featureName": "Box1"}),
+            &json!({"featureType": "extrude", "featureName": "BoxPrimitive1"}),
             &mut tokens,
             &buffers,
         );
@@ -1383,7 +1383,7 @@ mod tests {
         // With a modification: the edit is unavailable in the design layer.
         let value = run(
             &mut design,
-            &json!({"featureType": "extrude", "featureName": "Box1", "modifications": {"newOperation": "Cut"}}),
+            &json!({"featureType": "extrude", "featureName": "BoxPrimitive1", "modifications": {"newOperation": "Cut"}}),
             &mut tokens,
             &buffers,
         );
