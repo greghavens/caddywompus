@@ -62,6 +62,9 @@ pub mod solve_mode {
     /// still counts its body as solved and reports
     /// [`SolverError::BodyNotPlaced`](super::SolverError::BodyNotPlaced).
     pub const CONTINUE_PAST_INCONSISTENT: u32 = 4;
+    /// The compound constraints treat every variable radius as fixed when they choose
+    /// their pieces.
+    pub const RADII_AS_FIXED: u32 = 128;
     /// Several bodies are driven at once (stored and journaled; the solve stages this
     /// mode skips are not part of this solver).
     pub const MULTI_DRIVEN: u32 = 1024;
