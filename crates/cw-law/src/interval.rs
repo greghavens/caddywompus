@@ -142,7 +142,7 @@ impl Interval {
             *self = *o;
             return;
         }
-        if o.bound == B::Finite && !(o.low < o.high || o.low == o.high) {
+        if o.bound == B::Finite && (o.low > o.high || o.low.is_nan() || o.high.is_nan()) {
             return;
         }
         if o.low < self.low {
