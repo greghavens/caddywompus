@@ -210,3 +210,20 @@ fn data_the_kernel_cannot_read_on_past_fails_in_every_restore() {
         assert_eq!(error(&bytes, restore).restore_code(), Some(75015));
     }
 }
+
+#[test]
+fn a_plane_needs_a_normal_or_an_axis() {
+    // A zero normal (a unit vector read from a tiny vector) with a zero axis leaves no U
+    // axis to build: a hard error in every restore.
+    let mut flat = plane();
+    flat[2] = Token::Vector([1e-11, 0.0, 0.0]);
+    flat[3] = Token::Vector([0.0; 3]);
+    let kind = error(&stream(&[exppc(bs2(), flat.clone())]), Restore::FUSION_BODY);
+    assert_eq!(kind.restore_code(), Some(73007));
+    // With an axis it reads, and a slanted axis on a real normal is only replaced.
+    flat[3] = Token::Vector([1.0, 0.0, 0.0]);
+    SabFile::parse(&stream(&[exppc(bs2(), flat)]), STOP).unwrap();
+    let mut slanted = plane();
+    slanted[3] = Token::Vector([1.0, 0.0, 1.0]);
+    SabFile::parse(&stream(&[exppc(bs2(), slanted)]), STOP).unwrap();
+}
