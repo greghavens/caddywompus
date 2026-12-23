@@ -540,14 +540,16 @@ impl ConeSense {
     }
 
     /// The kernel cone's axis and signed half angle: the radius grows by
-    /// `tan(half)` per unit along the axis.
+    /// `tan(half)` per unit along the axis, `tan(half)` being the record's sine over its
+    /// cosine, signs included (a negative cosine turns a widening cone into a narrowing
+    /// one, and also points its normal at the axis).
     #[must_use]
     pub fn kernel_axis_and_half_angle(self, axis: Vector3) -> (Vector3, f64) {
-        (axis, (self.sine / self.cosine.abs()).atan())
+        (axis, (self.sine / self.cosine).atan())
     }
 
-    /// The record's normal at `q`: away from the axis tilted back by the half angle,
-    /// inward when the cosine is negative.
+    /// The record's normal at `q`: square to the cone's surface, away from the axis, or
+    /// towards it when the cosine is negative.
     #[must_use]
     pub fn normal(self, center: Point3, axis: Vector3, q: Point3) -> Option<Vector3> {
         let d = q - center;
@@ -557,6 +559,35 @@ impl ConeSense {
         }
         let r = radial.normalized();
         let s = if self.cosine < 0.0 { -1.0 } else { 1.0 };
-        Some((r * self.cosine.abs() - axis * self.sine) * s)
+        Some((r * self.cosine.abs() - axis * self.sine * s) * s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cone_sense_follows_the_signs_of_sine_and_cosine() {
+        let axis = Vector3::new(0.0, 0.0, 1.0);
+        let c = Point3::new(0.0, 0.0, 0.0);
+        let (s, k) = (0.5_f64, 0.75_f64.sqrt());
+        // Positive cosine: widening along the axis, normal away from it.
+        let (_, half) = ConeSense::new(s, k).kernel_axis_and_half_angle(axis);
+        assert!((half - s.atan2(k)).abs() < 1e-15 && half > 0.0);
+        let n = ConeSense::new(s, k)
+            .normal(c, axis, Point3::new(1.0, 0.0, 0.0))
+            .unwrap();
+        assert!((n.x - k).abs() < 1e-15 && (n.z + s).abs() < 1e-15);
+        // Negative cosine: narrowing along the axis, normal towards it.
+        let (_, half) = ConeSense::new(s, -k).kernel_axis_and_half_angle(axis);
+        assert!(half < 0.0 && (half.tan() + s / k).abs() < 1e-15);
+        let n = ConeSense::new(s, -k)
+            .normal(c, axis, Point3::new(1.0, 0.0, 0.0))
+            .unwrap();
+        assert!((n.x + k).abs() < 1e-15 && (n.z + s).abs() < 1e-15);
+        // The normal is square to the narrowing generator (direction (−tan, 1) per unit).
+        let generator = Vector3::new(-s / k, 0.0, 1.0);
+        assert!(n.dot(generator).abs() < 1e-15);
     }
 }
