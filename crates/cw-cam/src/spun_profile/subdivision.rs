@@ -63,6 +63,14 @@ pub struct PsSegment {
     pub is_arc: bool,
     /// Leaf boxes listing this segment, in creation order.
     pub boxes: Vec<BoxId>,
+    /// Face on the segment's left.
+    pub left_face: Option<FaceId>,
+    /// Face on the segment's right.
+    pub right_face: Option<FaceId>,
+    /// Caller tag the segment was added with; searches can be limited to one tag.
+    pub base: Option<usize>,
+    /// Caller flag the segment was added with.
+    pub flag: bool,
 }
 
 /// A vertex of the arrangement.
@@ -1636,6 +1644,221 @@ impl PlanarSubdivision {
     }
 }
 
+/// The first segment a curve meets on its way through the box index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveHit {
+    /// The meeting point.
+    pub point: V2,
+    /// The leaf box the curve continues in from the meeting point.
+    pub next_box: BoxId,
+    /// The segment met.
+    pub segment: SegId,
+    /// The curve runs along the segment from the meeting point.
+    pub overlap: bool,
+}
+
+/// The ordering of a set of boxes: narrower first, then by lower x, then by lower y.
+#[must_use]
+pub fn box_less(a: &PsBox, b: &PsBox) -> bool {
+    let wa = a.xmax - a.xmin;
+    let wb = b.xmax - b.xmin;
+    if wa < wb {
+        return true;
+    }
+    wa == wb && (a.xmin < b.xmin || (a.xmin == b.xmin && a.ymin < b.ymin))
+}
+
+fn dot(a: V2, b: V2) -> f64 {
+    a[1] * b[1] + a[0] * b[0]
+}
+
+fn sub(a: V2, b: V2) -> V2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+impl PlanarSubdivision {
+    /// Insert `b` into the box set `set`, kept in [`box_less`] order without duplicates.
+    pub fn insert_box(&self, set: &mut Vec<BoxId>, b: BoxId) {
+        let at = set.partition_point(|&x| box_less(&self.boxes[x], &self.boxes[b]));
+        if let Some(&x) = set.get(at)
+            && !box_less(&self.boxes[b], &self.boxes[x])
+        {
+            return;
+        }
+        set.insert(at, b);
+    }
+
+    /// True when `p` lies inside box `b` widened by the minimum distance (upper bounds
+    /// exclusive).
+    #[must_use]
+    pub fn box_contains_loose(&self, b: BoxId, p: V2) -> bool {
+        let bx = &self.boxes[b];
+        bx.xmin - MIN_DIST <= p[0]
+            && p[0] < MIN_DIST + bx.xmax
+            && bx.ymin - MIN_DIST <= p[1]
+            && p[1] < MIN_DIST + bx.ymax
+    }
+
+    /// True when `p` lies on the boundary of box `b`.
+    #[must_use]
+    pub fn on_box_boundary(&self, b: BoxId, p: V2) -> bool {
+        box_edges(&self.boxes[b])
+            .iter()
+            .any(|&(a, e)| segment_contains_point(a, e, p, MIN_DIST_SQ, true))
+    }
+
+    /// Add to `boxes` the neighbour of `b` that the probe line from `p` along `d` enters,
+    /// when it holds `p`.
+    fn add_probe_neighbour(&self, boxes: &mut Vec<BoxId>, b: BoxId, p: V2, d: V2) {
+        let probe = InputCurve::line(p, [p[0] + d[0], p[1] + d[1]]);
+        if let Some((nb, _)) = self.neighbour(b, &probe)
+            && self.box_contains_loose(nb, p)
+        {
+            self.insert_box(boxes, nb);
+        }
+    }
+
+    /// Walk `curve` from its start through the leaf boxes, starting in `box0`, and find the
+    /// first segment it meets. Every box visited is added to `boxes`. With `vprev` (the
+    /// vertex the curve starts from), meetings must lie ahead of the start and nearer the
+    /// curve's end than `vprev`. With `base`, only segments added with that tag count.
+    pub fn find_first_intersecting_segment(
+        &self,
+        curve: &InputCurve,
+        vprev: Option<VertId>,
+        box0: BoxId,
+        boxes: &mut Vec<BoxId>,
+        base: Option<usize>,
+    ) -> Option<CurveHit> {
+        let p = *curve;
+        let ms = MIN_DIST_SQ;
+        if self.on_box_boundary(box0, p.start) {
+            let d = if p.is_arc {
+                [p.start[1] - p.center[1], -(p.start[0] - p.center[0])]
+            } else {
+                sub(p.start, p.end)
+            };
+            self.add_probe_neighbour(boxes, box0, p.start, d);
+        }
+        let vpos = vprev.map(|v| self.vertices[v].pos);
+        let ahead = |pt: V2, along: f64| match vpos {
+            None => true,
+            Some(vp) => 0.0 < along && d2(p.end, pt) < d2(p.end, vp),
+        };
+        let mut cur = p;
+        let mut done = false;
+        let mut b = box0;
+        loop {
+            self.insert_box(boxes, b);
+            let mut over: Vec<(SegId, V2)> = Vec::new();
+            let mut proper: Vec<(SegId, V2)> = Vec::new();
+            for &s in &self.boxes[b].segments {
+                let seg = &self.segments[s];
+                if base.is_some() && seg.base != base {
+                    continue;
+                }
+                let (ss, se) = (self.start_of(s), self.end_of(s));
+                let has_prev = vprev.is_some();
+                let on_prev = |ov: bool| {
+                    ov && !(has_prev && seg.start != vprev.unwrap() && seg.end != vprev.unwrap())
+                };
+                let hit = if !seg.is_arc {
+                    if p.is_arc {
+                        intersect_segment_arc(ss, se, p.start, p.end, p.center, true, has_prev)
+                            .map(|pt| (pt, false))
+                    } else {
+                        intersect_segment_segment(ss, se, p.start, p.end, has_prev)
+                            .map(|(pt, ov)| (pt, on_prev(ov)))
+                    }
+                } else if p.is_arc {
+                    intersect_arc_arc(ss, se, seg.center, p.start, p.end, p.center, has_prev)
+                        .map(|(pt, ov)| (pt, on_prev(ov)))
+                } else {
+                    intersect_segment_arc(p.start, p.end, ss, se, seg.center, false, has_prev)
+                        .map(|pt| (pt, false))
+                };
+                if let Some((pt, ov)) = hit {
+                    if ov {
+                        over.push((s, pt));
+                    } else if self.box_contains_loose(b, pt) {
+                        proper.push((s, pt));
+                    }
+                }
+            }
+            let dir = sub(p.end, p.start);
+            let mut best_a: Option<(SegId, V2)> = None;
+            let mut da = f64::NEG_INFINITY;
+            for &(s, pt) in &over {
+                let pr = dot(sub(pt, p.start), dir);
+                if da < pr && ahead(pt, pr) {
+                    best_a = Some((s, pt));
+                    da = pr;
+                }
+            }
+            let mut best_b: Option<(SegId, V2)> = None;
+            if da <= 0.0 {
+                let mut bd = f64::INFINITY;
+                for (i, &(_, pt)) in proper.iter().enumerate() {
+                    let shadowed = proper
+                        .iter()
+                        .enumerate()
+                        .any(|(j, &(sj, _))| j != i && self.in_shadow_of(&p, pt, sj))
+                        || over.iter().any(|&(sk, _)| self.in_shadow_of(&p, pt, sk));
+                    if shadowed {
+                        continue;
+                    }
+                    let d = d2(p.start, pt);
+                    if d < bd && ahead(pt, dot(dir, sub(pt, p.start))) {
+                        best_b = Some(proper[i]);
+                        bd = d;
+                    }
+                }
+            }
+            let result = if 0.0 < da {
+                best_a.map(|h| (h, true))
+            } else if best_a.is_none() {
+                best_b.map(|h| (h, false))
+            } else {
+                match best_b {
+                    Some(hb) if vprev.is_some() && 0.0 < dot(dir, sub(hb.1, p.start)) => {
+                        Some((hb, false))
+                    }
+                    _ => best_a.map(|h| (h, true)),
+                }
+            };
+            if let Some(((s, point), overlap)) = result {
+                let next_box = if overlap {
+                    self.locate_box(point, None)?
+                } else {
+                    b
+                };
+                if self.on_box_boundary(next_box, point) {
+                    let d = if p.is_arc {
+                        [-(point[1] - p.center[1]), point[0] - p.center[0]]
+                    } else {
+                        let from = if point == p.end { p.start } else { point };
+                        sub(p.end, from)
+                    };
+                    self.add_probe_neighbour(boxes, next_box, point, d);
+                }
+                return Some(CurveHit {
+                    point,
+                    next_box,
+                    segment: s,
+                    overlap,
+                });
+            }
+            if done {
+                return None;
+            }
+            let (nb, exit) = self.neighbour(b, &cur)?;
+            cur.start = exit;
+            done = d2(exit, p.end) < ms;
+            b = nb;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,6 +1918,10 @@ mod tests {
                 end: a + 1,
                 is_arc: false,
                 boxes: vec![0],
+                left_face: None,
+                right_face: None,
+                base: None,
+                flag: false,
             });
             ps.insert_into_box(0, s);
         }
