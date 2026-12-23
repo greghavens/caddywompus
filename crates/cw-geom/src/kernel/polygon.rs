@@ -141,6 +141,106 @@ impl PsFrame {
     }
 }
 
+/// `acos`, 0 above 1 and π below −1.
+fn safe_acos(c: f64) -> f64 {
+    if 1.0 < c {
+        0.0
+    } else if c < -1.0 {
+        std::f64::consts::PI
+    } else {
+        c.acos()
+    }
+}
+
+/// An angle snapped to π within `tol` of ±π and to 0 within `tol` of 0 (strict).
+fn snap_angle(a: f64, tol: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    if 0.0 < tol {
+        if (a - pi).abs() < tol || (a + pi).abs() < tol {
+            return pi;
+        }
+        if a.abs() < tol {
+            return 0.0;
+        }
+    }
+    a
+}
+
+/// The signed turn from the unit direction `a` to `b`: negative when `a × b` is below
+/// `−tol`, snapped to π and 0 within `tol`.
+pub(crate) fn turn_angle(a: [f64; 3], b: [f64; 3], tol: f64) -> f64 {
+    let cross = a[0] * b[1] - b[0] * a[1];
+    let dot = b[0] * a[0] + b[1] * a[1] + a[2] * b[2];
+    let c = if -1.0 <= dot { dot } else { -1.0 };
+    let c = if c <= 1.0 { c } else { 1.0 };
+    let pi = std::f64::consts::PI;
+    let ang = if cross.abs() <= 1e-11 || 0.0 <= cross {
+        if c <= 1.0 {
+            if -1.0 <= c { c.acos() } else { pi }
+        } else {
+            0.0
+        }
+    } else if c <= 1.0 {
+        if -1.0 <= c { -c.acos() } else { -pi }
+    } else {
+        -0.0
+    };
+    snap_angle(ang, tol)
+}
+
+/// The signed turn from `a` to the next point's direction `b` for a point of `kind`. Unless
+/// asked to `follow` the cross product (or the kind is 0) and not at a kind 3 or 4 point, the
+/// sign is the kind's (negative for kind 2) unless the cross product passes 0.1. Otherwise
+/// the sign is the cross product's (negative below `−1e-11`); `straight` is set when the turn
+/// is a half-turn (past `π − 1e-11`) with the cross product under `1e-11`. Snapped as
+/// [`turn_angle`] within `tol`.
+pub(crate) fn turn_angle_of_kind(
+    a: [f64; 3],
+    b: [f64; 3],
+    follow: bool,
+    kind: i32,
+    tol: f64,
+    straight: Option<&mut bool>,
+) -> f64 {
+    let dot = (b[1] * a[1] + a[0] * b[0]) + a[2] * b[2];
+    let c = dot.clamp(-1.0, 1.0);
+    let ang = if (!follow || kind != 0) && !(3..=4).contains(&kind) {
+        let cross = a[0] * b[1] - b[0] * a[1];
+        let mut neg = kind == 2;
+        if cross.abs() > 0.1 {
+            neg = 0.0 > cross;
+        }
+        let r = safe_acos(c);
+        if neg { -r } else { r }
+    } else {
+        let cross = a[0] * b[1] - b[0] * a[1];
+        let pi = std::f64::consts::PI;
+        let r = if -1e-11 > cross {
+            if c > 1.0 {
+                -0.0
+            } else if -1.0 > c {
+                -pi
+            } else {
+                -c.acos()
+            }
+        } else if c > 1.0 {
+            0.0
+        } else if -1.0 > c {
+            pi
+        } else {
+            c.acos()
+        };
+        if let Some(s) = straight
+            && r.abs() > 3.141592653579793
+            && 1e-11 > cross.abs()
+        {
+            *s = true;
+        }
+        r
+    };
+    snap_angle(ang, tol)
+}
+
 /// Twice-halved shoelace area of the closed ring of `x` and `y`, summed four terms at a time.
 pub(crate) fn shoelace(x: &[f64], y: &[f64]) -> f64 {
     let n = x.len();
