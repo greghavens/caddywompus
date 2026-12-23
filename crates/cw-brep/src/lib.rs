@@ -21,6 +21,7 @@ pub mod error;
 pub mod manager;
 
 mod extent;
+mod face_area;
 mod face_eval;
 mod file_io;
 mod kernel;
