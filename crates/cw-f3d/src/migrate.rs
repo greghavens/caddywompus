@@ -153,11 +153,14 @@ pub fn migrate_part(
                     assigned.push(out.len());
                     zero(&m.encoding)?
                 }
-                Some(i) => from_initial(i, &m.encoding)?,
+                Some(i) => value_of(i, &m.encoding)?,
                 None => zero(&m.encoding)?,
             },
         };
         out.push(v);
+    }
+    if from != to {
+        crate::migrators::apply(type_id, from, &mut out)?;
     }
     Ok(Migrated {
         values: out,
@@ -305,7 +308,7 @@ fn nested(v: &Value, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Value> {
 }
 
 /// The value of default `i` for a member of `encoding`.
-fn from_initial(i: Initial, encoding: &Encoding) -> Result<Value> {
+pub(crate) fn value_of(i: Initial, encoding: &Encoding) -> Result<Value> {
     Ok(match i {
         Initial::Bool(x) => Value::Bool(x),
         Initial::I8(x) => Value::I8(x),
@@ -329,7 +332,7 @@ fn from_initial(i: Initial, encoding: &Encoding) -> Result<Value> {
             Value::Record(
                 es.iter()
                     .zip(items)
-                    .map(|(e, i)| from_initial(*i, e))
+                    .map(|(e, i)| value_of(*i, e))
                     .collect::<Result<_>>()?,
             )
         }
@@ -370,7 +373,7 @@ fn set_fields(o: &mut Object, fields: &[(Field, Initial)]) -> Result<()> {
                 Field::Base => false,
             })
             .ok_or_else(|| invalid(format!("{} has no member {f:?}", o.type_id)))?;
-        o.members[k].1 = from_initial(*i, &layout[k].encoding)?;
+        o.members[k].1 = value_of(*i, &layout[k].encoding)?;
     }
     Ok(())
 }
@@ -429,7 +432,7 @@ pub fn fresh(type_id: &str) -> Result<Object> {
     for m in layout {
         let v = match initial(s.id, m) {
             Some(Initial::Assigned) | None => zero(&m.encoding)?,
-            Some(i) => from_initial(i, &m.encoding)?,
+            Some(i) => value_of(i, &m.encoding)?,
         };
         members.push((m.name, v));
     }
