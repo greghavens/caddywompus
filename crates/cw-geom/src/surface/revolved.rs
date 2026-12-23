@@ -123,6 +123,12 @@ impl Sphere {
         (point.distance_to(self.frame.origin) - self.radius).abs()
     }
 
+    /// The sphere's frame: `x` the direction of zero longitude, `z` the pole.
+    #[inline]
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
     #[inline]
     fn u_interval() -> Interval {
         Interval::new(SPHERE_LATITUDE_RANGE.0, SPHERE_LATITUDE_RANGE.1)
