@@ -323,6 +323,7 @@ pub struct Shell {
     pub(crate) drag_mode: crate::select_tools::DragMode,
     pub(crate) priority: crate::select_tools::Priority,
     pub(crate) size_dialog: Option<crate::select_tools::SizeDialog>,
+    pub(crate) name_dialog: Option<String>,
     pub(crate) params_dialog: Option<crate::params_dialog::ParamsDialog>,
     /// Display Component Colors is on.
     pub(crate) component_colors: bool,
@@ -443,6 +444,7 @@ impl Shell {
             drag_mode: crate::select_tools::DragMode::Window,
             priority: crate::select_tools::Priority::None,
             size_dialog: None,
+            name_dialog: None,
             params_dialog: None,
             component_colors: false,
             picking_orbit_center: false,
@@ -916,6 +918,7 @@ impl Shell {
         self.construction_dialog_window(&ctx, canvas);
         self.inspect_dialog_window(&ctx, canvas);
         self.size_dialog_window(&ctx, canvas);
+        self.name_dialog_window(&ctx, canvas);
         self.params_dialog_window(&ctx);
         self.feature_dialog_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
