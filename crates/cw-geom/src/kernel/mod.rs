@@ -27,7 +27,7 @@ pub(crate) mod fval;
 #[allow(dead_code)]
 pub(crate) mod hull;
 #[allow(dead_code)]
-pub(crate) mod interval;
+pub mod interval;
 #[allow(dead_code)]
 pub(crate) mod para_span;
 #[allow(dead_code)]
@@ -35,7 +35,7 @@ pub(crate) mod pcurve;
 #[allow(dead_code)]
 pub(crate) mod periodic;
 #[allow(dead_code)]
-pub(crate) mod polygon;
+pub mod polygon;
 #[allow(dead_code)]
 pub(crate) mod span;
 #[allow(dead_code)]
