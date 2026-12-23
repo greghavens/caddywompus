@@ -1,6 +1,7 @@
 //! Faceting: turning a body's faces into triangles the way the kernel's faceter does.
 
 pub mod calculator;
+pub mod discontinuity;
 pub mod edge;
 pub mod refinement;
 
