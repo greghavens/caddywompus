@@ -39,6 +39,8 @@ pub mod texture;
 pub mod topology;
 pub mod tsm;
 pub mod tss;
+#[allow(dead_code)]
+pub(crate) mod walker;
 
 pub use body::{DerivedBRep, FormFeatureHandle, TsplineBody};
 pub use cage::{
