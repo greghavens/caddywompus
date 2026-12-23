@@ -448,7 +448,7 @@ pub fn face_grid(b: &UvBox, g: &GridScale, s: &GridSettings, aspect: f64) -> Fac
         let lim1 = d1.abs() * a;
         if d0.abs() <= lim1 || d1.abs() <= RESABS {
             let lim0 = d0.abs() * a;
-            if !(d1.abs() <= lim0) && !(d0.abs() <= RESABS) {
+            if lim0 < d1.abs() && RESABS < d0.abs() {
                 let n = ((g1.hi - g1.lo).abs() * s8 / lim0 + 0.9) as i32;
                 g1.set(n, s.max_grid_lines);
             }
