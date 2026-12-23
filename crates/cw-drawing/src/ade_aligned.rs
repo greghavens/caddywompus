@@ -222,6 +222,7 @@ mod tests {
             curves,
             points,
             direction: Vector3::new(0.0, 0.0, -1.0),
+            features: std::collections::BTreeMap::new(),
         };
         let dims: Vec<DimensionPoint> = crate::ade::dimension_points(&ev);
         let lp = EngineLoop {

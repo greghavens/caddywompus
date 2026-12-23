@@ -110,6 +110,124 @@ impl CurveFeature {
     }
 }
 
+/// How a hole is shaped at its mouth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoleType {
+    /// A plain hole.
+    Simple = 0,
+    /// A counterbored hole.
+    Counterbore = 1,
+    /// A countersunk hole.
+    Countersink = 2,
+}
+
+/// The thread a hole or thread feature carries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadSpec {
+    /// The thread's number in its table.
+    pub id: i32,
+    /// Its designation, for example `M6x1`.
+    pub designation: String,
+    /// Its class, for example `6H`.
+    pub class: String,
+    /// Its hand.
+    pub direction: String,
+    /// The threaded depth.
+    pub depth: f64,
+    /// Whether it runs the full length.
+    pub full_length: bool,
+    /// Whether it is modelled in the geometry.
+    pub modeled: bool,
+}
+
+/// What a hole feature records.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleFeatureData {
+    /// The mouth shape.
+    pub hole_type: HoleType,
+    /// The hole's diameter.
+    pub diameter: f64,
+    /// Its depth (unused when it goes through).
+    pub depth: f64,
+    /// The counterbore's diameter.
+    pub counterbore_diameter: f64,
+    /// The counterbore's depth.
+    pub counterbore_depth: f64,
+    /// The countersink's diameter.
+    pub countersink_diameter: f64,
+    /// The countersink's angle.
+    pub countersink_angle: f64,
+    /// Whether it goes through.
+    pub through: bool,
+    /// Whether its thread is a feature of its own.
+    pub separate_thread_feature: bool,
+    /// Whether it is threaded.
+    pub threaded: bool,
+    /// The thread, when threaded.
+    pub thread: ThreadSpec,
+}
+
+/// What a hole or thread feature records.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureData {
+    /// A hole.
+    Hole(HoleFeatureData),
+    /// A thread.
+    Thread(ThreadSpec),
+}
+
+/// Two lengths equal within 1e-6, compared strictly.
+fn close(a: f64, b: f64) -> bool {
+    let d = a - b;
+    d < 1e-6 && -1e-6 < d
+}
+
+impl ThreadSpec {
+    /// Whether two threads are alike: designation, class, hand and full-length flag. The depth
+    /// is compared with itself, so it never tells two threads apart.
+    #[must_use]
+    pub fn is_similar(&self, other: &ThreadSpec) -> bool {
+        self.designation == other.designation
+            && self.class == other.class
+            && self.direction == other.direction
+            && self.full_length == other.full_length
+            && (self.full_length || close(self.depth, self.depth))
+    }
+}
+
+impl FeatureData {
+    /// Whether two features are alike: both holes or both threads, of the same shape and
+    /// sizes.
+    #[must_use]
+    pub fn is_similar(&self, other: &FeatureData) -> bool {
+        match (self, other) {
+            (FeatureData::Thread(a), FeatureData::Thread(b)) => a.is_similar(b),
+            (FeatureData::Hole(a), FeatureData::Hole(b)) => {
+                if a.hole_type != b.hole_type
+                    || !close(a.diameter, b.diameter)
+                    || a.through != b.through
+                    || (!a.through && !close(a.depth, b.depth))
+                {
+                    return false;
+                }
+                let mouth = match a.hole_type {
+                    HoleType::Counterbore => {
+                        close(a.counterbore_diameter, b.counterbore_diameter)
+                            && close(a.counterbore_depth, b.counterbore_depth)
+                    }
+                    HoleType::Countersink => {
+                        close(a.countersink_diameter, b.countersink_diameter)
+                            && close(a.countersink_angle, b.countersink_angle)
+                    }
+                    HoleType::Simple => true,
+                };
+                mouth && a.threaded == b.threaded && (!a.threaded || a.thread.is_similar(&b.thread))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The kind of a view geometry, as the engine numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeometryType {
@@ -390,6 +508,8 @@ pub struct EngineView {
     pub points: Vec<ViewPoint>,
     /// The direction the view looks along (from the eye to the target).
     pub direction: Vector3,
+    /// What each hole or thread feature its edges belong to records, by feature id.
+    pub features: std::collections::BTreeMap<u32, FeatureData>,
 }
 
 /// Whether a view is left out of the engine: an isometric view, or a view projected from
@@ -437,6 +557,7 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
         curves: Vec::new(),
         points: Vec::new(),
         direction: -v.frame().z,
+        features: std::collections::BTreeMap::new(),
     };
     for e in &v.edges {
         // Tangent edges carry no dimension.
@@ -695,6 +816,7 @@ mod tests {
                 mk(1.0, 1.0),
             ],
             direction: Vector3::new(0.0, 0.0, -1.0),
+            features: std::collections::BTreeMap::new(),
         };
         let dp = dimension_points(&ev);
         let groups: Vec<Vec<usize>> = dp.iter().map(|p| p.points.clone()).collect();
