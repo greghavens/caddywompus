@@ -6,6 +6,7 @@ pub mod filters;
 pub mod pmi;
 pub mod recognition;
 pub mod segment;
+pub mod segment_signature;
 pub mod signature;
 pub mod thread;
 pub mod thread_data;
