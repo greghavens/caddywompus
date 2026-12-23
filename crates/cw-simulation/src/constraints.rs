@@ -17,7 +17,9 @@ use cw_math::Vector3;
 
 use crate::enums::ConstraintTypes;
 use crate::error::{ErrorCode, NOT_IMPLEMENTED_MESSAGE, SimError};
-use crate::reference::{EdgeCurve, EntityKind, EntityRef, EntityRegistry, FaceSurface, object_health};
+use crate::reference::{
+    EdgeCurve, EntityKind, EntityRef, EntityRegistry, FaceSurface, object_health,
+};
 use crate::values::AxisMaskDefinition;
 
 /// The identity stamp a constraint input carries: an input created for a different
@@ -825,13 +827,16 @@ impl Constraints {
             .iter()
             .filter(|e| registry.contains(e) && !registry.is_unsupported(e))
             .count();
-        let deleted = entities.iter().any(|e| registry.was_deleted_body(e.body));
+        // A reference that no longer resolves is a deleted entity (code 4, below).
+        let deleted = entities.iter().any(|e| !registry.contains(e));
         if !deleted {
             if mapped == 0 {
                 return Err(bad_api("none of the entities is valid for a constraint"));
             }
             if mapped < entities.len() {
-                return Err(bad_api("one or more of the entities is not valid for a constraint"));
+                return Err(bad_api(
+                    "one or more of the entities is not valid for a constraint",
+                ));
             }
         }
         // Step 3: whole-body selections are refused, solid and sheet alike.
@@ -1340,8 +1345,12 @@ mod tests {
         let solid = reg.add_body_in_model(1);
         let sheet = reg.add_body_in_model(1);
         reg.mark_body_sheet(sheet);
-        let cyl = reg.add_face_with_surface(solid, FaceSurface::Cylindrical).unwrap();
-        let plane = reg.add_face_with_surface(solid, FaceSurface::Planar).unwrap();
+        let cyl = reg
+            .add_face_with_surface(solid, FaceSurface::Cylindrical)
+            .unwrap();
+        let plane = reg
+            .add_face_with_surface(solid, FaceSurface::Planar)
+            .unwrap();
         let solid_arc = reg.add_edge_with_curve(solid, EdgeCurve::Circular).unwrap();
         let sheet_arc = reg.add_edge_with_curve(sheet, EdgeCurve::Circular).unwrap();
         let sheet_curve = reg.add_edge_with_curve(sheet, EdgeCurve::Planar).unwrap();
