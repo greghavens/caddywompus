@@ -172,6 +172,9 @@ pub enum ApiValue {
     Vector(VectorValue),
     /// An event handler object.
     Handler(HandlerHandle),
+    /// A value of a type the API does not take (named by its type), kept so that the
+    /// argument check can refuse it.
+    Foreign(String),
 }
 
 /// An array a member returns.
@@ -214,6 +217,7 @@ impl ApiValue {
             Self::List(_) => "list",
             Self::Vector(_) => "vector",
             Self::Handler(_) => "handler",
+            Self::Foreign(_) => "object",
         }
     }
 
@@ -443,6 +447,9 @@ pub struct MemberDef {
     pub name: &'static str,
     /// What it is.
     pub kind: MemberKind,
+    /// The member reads the last error the previous call left (`getLastError`): it runs
+    /// without clearing it and without the final check.
+    pub reads_last_error: bool,
 }
 
 /// What kind of class a definition is.
@@ -629,11 +636,19 @@ impl Schema {
     /// Calls a method of an object.
     pub fn call(&self, object: &ObjRef, name: &str, args: &[ApiValue]) -> BindingResult<ApiValue> {
         let class_type = object.object_type();
-        match self.member(&class_type, name).map(|member| &member.kind) {
-            Some(MemberKind::Method { params, call, .. }) => {
+        match self.member(&class_type, name) {
+            Some(MemberDef {
+                kind: MemberKind::Method { params, call, .. },
+                reads_last_error,
+                ..
+            }) => {
                 let member = format!("{}_{name}", class_name(&class_type));
                 let args = self.bind_arguments(&member, params, args)?;
-                finish(scoped(|| call(object, &args)))
+                if *reads_last_error {
+                    call(object, &args)
+                } else {
+                    finish(scoped(|| call(object, &args)))
+                }
             }
             _ => Err(no_attribute(&class_type, name)),
         }
@@ -819,6 +834,7 @@ mod tests {
             members: vec![
                 MemberDef {
                     name: "value",
+                    reads_last_error: false,
                     kind: MemberKind::Property {
                         ty: "int",
                         get: |object| Ok(ApiValue::Int(*thing(object).value.borrow())),
@@ -830,6 +846,7 @@ mod tests {
                 },
                 MemberDef {
                     name: "toggle",
+                    reads_last_error: false,
                     kind: MemberKind::Method {
                         params: vec![
                             Param::new("flag", ParamType::Bool),
@@ -845,6 +862,7 @@ mod tests {
                 },
                 MemberDef {
                     name: "fail",
+                    reads_last_error: false,
                     kind: MemberKind::Method {
                         params: vec![],
                         returns: "bool",

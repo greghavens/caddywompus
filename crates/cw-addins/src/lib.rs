@@ -11,6 +11,7 @@
 pub mod api;
 pub mod binding;
 pub mod context;
+pub mod core_api;
 pub mod create;
 pub mod dialog;
 pub mod discovery;

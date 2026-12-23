@@ -1276,7 +1276,7 @@ pub(crate) mod tests {
         fn run(
             &mut self,
             context: &ContextArgument,
-            runtime: &ProgramRuntime,
+            runtime: &Rc<ProgramRuntime>,
         ) -> Result<bool, ProgramFailure> {
             self.log.borrow_mut().push(format!(
                 "run {} startup={}",
@@ -1302,7 +1302,7 @@ pub(crate) mod tests {
         fn stop(
             &mut self,
             context: &ContextArgument,
-            _runtime: &ProgramRuntime,
+            _runtime: &Rc<ProgramRuntime>,
         ) -> Result<bool, ProgramFailure> {
             self.log.borrow_mut().push(format!(
                 "stop {} closing={}",

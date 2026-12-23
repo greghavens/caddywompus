@@ -153,6 +153,12 @@ fn missing(entry: &EntryPath) -> AddinError {
 }
 
 impl Script {
+    /// The program at `entry` of a manager.
+    #[must_use]
+    pub fn new(manager: SharedManager, entry: EntryPath) -> Self {
+        Self { manager, entry }
+    }
+
     /// The program's entry path.
     #[must_use]
     pub fn entry(&self) -> &EntryPath {
