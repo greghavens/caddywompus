@@ -237,7 +237,7 @@ pub(crate) fn face_loops(topo: &Topology, face: FaceId) -> Option<Vec<Vec<Point3
         for &coedge_id in topo.loop_coedges(loop_id) {
             let coedge = topo.coedge(coedge_id)?;
             let edge = topo.edge(coedge.edge)?;
-            if !matches!(edge.curve, Curve3D::Line(_)) {
+            if !matches!(edge.curve, Some(Curve3D::Line(_))) {
                 return None;
             }
             let from = if coedge.forward { edge.start } else { edge.end };
@@ -1020,7 +1020,7 @@ mod tests {
             topo.parts()
                 .edges
                 .iter()
-                .any(|e| matches!(e.curve, Curve3D::Arc(_)))
+                .any(|e| matches!(e.curve, Some(Curve3D::Arc(_))))
         );
     }
 }
