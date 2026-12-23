@@ -213,9 +213,12 @@ impl TemporaryBRepManager {
     /// temporary open sheet with `body_one`'s outward normals. Each body is taken under
     /// its assembly-context transform. `None` when the bodies do not touch over an area.
     ///
+    /// Pairs the prismatic engine covers (both prismatic along the axis of a cylinder face
+    /// of one of them) go through it; every other pair goes through the general sheet of
+    /// touching faces.
+    ///
     /// # Errors
-    /// An internal error (code 2) for a pair outside the prismatic engine's class (both
-    /// prismatic along the axis of a cylinder face of one of them).
+    /// An internal error (code 2) when an edge or the sheet's topology cannot be built.
     pub fn contact_sheet(
         &self,
         body_one: &BRepBody,
@@ -225,12 +228,11 @@ impl TemporaryBRepManager {
         kernel::transform_body(&mut one, &body_one.assembly_transform())?;
         let mut two = kernel::copy_body(body_two);
         kernel::transform_body(&mut two, &body_two.assembly_transform())?;
-        if !crate::prism::applies(&one, &two) {
-            return Err(BRepError::internal(
-                "contact: the bodies are not prismatic along a common cylinder axis",
-            ));
-        }
-        let result = crate::prism::contact(&one, &two)?;
+        let result = if crate::prism::applies(&one, &two) {
+            crate::prism::contact(&one, &two)?
+        } else {
+            crate::contact::contact(&one, &two)?
+        };
         one.replace_topology(result.topology);
         for face in result.reversed {
             one.mark_param_reversed(face);
