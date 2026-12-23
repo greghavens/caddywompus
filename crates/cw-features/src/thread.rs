@@ -906,6 +906,47 @@ impl ThreadDataQuery {
         is_internal: bool,
         thread_type: &str,
     ) -> Result<(String, String), FeatureError> {
+        self.recommend_by(diameter, is_internal, thread_type, false)
+            .map(|(_, designation, class)| (designation, class))
+    }
+
+    /// The reader's recommendation scored on the minor diameter in place of the major one
+    /// (the reader's field flag set, as manufacturing asks for a tap size): the size,
+    /// designation and class of the straight thread whose minor diameter in centimetres is
+    /// closest to `diameter`, the last of equal scores winning.
+    pub fn recommend_thread_by_minor_diameter(
+        &self,
+        diameter: f64,
+        is_internal: bool,
+        thread_type: &str,
+    ) -> Result<(String, String, String), FeatureError> {
+        self.recommend_by(diameter, is_internal, thread_type, true)
+    }
+
+    /// The minor diameter in centimetres of a straight thread's designation and class for a
+    /// gender (`ThreadDataReader::getThreadData`'s minor field), none when the family,
+    /// designation or class is unknown.
+    #[must_use]
+    pub fn minor_diameter_of(
+        &self,
+        thread_type: &str,
+        designation: &str,
+        class: &str,
+        is_internal: bool,
+    ) -> Option<f64> {
+        let family = resolve_family(thread_type, false)?;
+        let (_, di) = find_designation(family, designation)?;
+        let ei = resolve_entry(di, is_internal, class, false)?;
+        Some(THREAD_ENTRIES[ei].minor_dia * unit_factor(THREAD_FAMILIES[family].unit))
+    }
+
+    fn recommend_by(
+        &self,
+        diameter: f64,
+        is_internal: bool,
+        thread_type: &str,
+        use_minor: bool,
+    ) -> Result<(String, String, String), FeatureError> {
         if diameter <= 0.0 {
             return Err(FeatureError::InvalidArgument("diameter"));
         }
@@ -918,7 +959,7 @@ impl ThreadDataQuery {
         let bit = gender_bit(is_internal);
         let factor = unit_factor(THREAD_FAMILIES[family].unit);
         let mut best_score = 1.0e10;
-        let mut best: Option<(String, String)> = None;
+        let mut best: Option<(String, String, String)> = None;
 
         for si in sizes_of_family(family) {
             for di in designations_of_size(si) {
@@ -933,6 +974,8 @@ impl ThreadDataQuery {
                     }
                     let val = if self.is_tapered {
                         e.tap_drill.unwrap_or(0.0)
+                    } else if use_minor {
+                        e.minor_dia
                     } else {
                         e.major_dia
                     };
@@ -947,14 +990,14 @@ impl ThreadDataQuery {
                         } else {
                             e.class.to_string()
                         };
-                        best = Some((designation, class));
+                        best = Some((THREAD_SIZES[si].0.to_string(), designation, class));
                     }
                 }
             }
         }
 
         match best {
-            Some((designation, class)) => {
+            Some((size, designation, class)) => {
                 // Straight threads need a non-empty designation and class
                 // (M–Z §14.2: "A success with an empty designation or class
                 // raises code 2"). Tapered threads echo the designation into
@@ -964,7 +1007,7 @@ impl ThreadDataQuery {
                         "recommendation has an empty designation or class",
                     ))
                 } else {
-                    Ok((designation, class))
+                    Ok((size, designation, class))
                 }
             }
             None => Err(FeatureError::RequestFailedRuntime(format!(
@@ -1679,6 +1722,20 @@ mod tests {
             .expect("recommendation");
         assert_eq!(designation, "M10x1.5");
         assert_eq!(class, "6H");
+    }
+
+    #[test]
+    fn minor_diameter_recommendation_uses_the_minor_field() {
+        let q = ThreadDataQuery::create(false);
+        // M10x1.5 6H internal: minor 0.8526 cm against major 1.0198 cm.
+        let minor = q.minor_diameter_of("ISO Metric profile", "M10x1.5", "6H", true).expect("minor");
+        assert!((minor - 0.8526).abs() < 1e-9);
+        let (size, designation, _) = q
+            .recommend_thread_by_minor_diameter(0.85, true, "ISO Metric profile")
+            .expect("recommendation");
+        assert_eq!(designation, "M10x1.5");
+        assert_eq!(size, "10.0");
+        assert!(q.minor_diameter_of("No such family", "M10x1.5", "6H", true).is_none());
     }
 
     #[test]
