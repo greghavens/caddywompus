@@ -89,3 +89,32 @@ fn attributes_upsert_search_and_survive_a_save() {
     assert_eq!(d.find_attributes("", "").unwrap().len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn faces_and_edges_carry_attributes_by_their_naming() {
+    let mut d = Design::new_parametric();
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let body = d.feature_bodies(b).unwrap()[0];
+    let face = AttributeTarget::Face { body, id: 2 };
+    let edge = AttributeTarget::Edge { body, id: 2 };
+    let a = d.add_attribute(&face, "g", "n", "face").unwrap();
+    d.add_attribute(&edge, "g", "n", "edge").unwrap();
+    // A face and an edge with the same id are different owners.
+    assert_eq!(d.attributes(&face).unwrap(), [a]);
+    assert_eq!(d.attribute_parent(a).unwrap(), Some(face.clone()));
+    assert_eq!(d.find_attributes("g", "n").unwrap().len(), 2);
+
+    let dir = scratch_dir("face-attributes");
+    let path = dir.join("f.c3d");
+    let mut doc = Document::new(d);
+    doc.save_as(&path, "s").unwrap();
+    drop(doc);
+    let mut doc = Document::open(&path).unwrap();
+    let d = doc.design_mut();
+    let a = d.attribute_by_name(&face, "g", "n").unwrap().unwrap();
+    assert_eq!(d.attribute_value(a).unwrap(), "face");
+    // Without its body the face is gone: the attribute stays, with no parent.
+    assert!(d.delete_object(b).unwrap());
+    assert_eq!(d.attribute_parent(a).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
