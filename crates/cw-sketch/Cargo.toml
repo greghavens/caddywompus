@@ -10,6 +10,8 @@ cw-nurbs = { path = "../cw-nurbs" }
 cw-expr = { path = "../cw-expr" }
 cw-units = { path = "../cw-units" }
 cw-solver = { path = "../cw-solver" }
+# SVG import: the XML reader the workspace already uses.
+xml-rs = "0.8"
 
 [lints]
 workspace = true
