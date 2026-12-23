@@ -910,8 +910,8 @@ impl Sketch {
         normal: Vector3,
         radius: f64,
     ) -> Result<EntityId, SketchError> {
-        let circle = cw_geom::Circle3D::create_by_center(centre, normal, radius)
-            .map_err(|_| not_computed())?;
+        let circle =
+            cw_geom::Circle3D::create_proper(centre, normal, radius).map_err(|_| not_computed())?;
         let centre_id = self.add_raw_point(centre);
         Ok(push(
             self,
