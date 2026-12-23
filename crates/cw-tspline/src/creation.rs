@@ -1306,7 +1306,7 @@ const BOX_LINK_ORDER: [(i64, i64, i64); 6] = [
 ///   starts as the kernel's does (see [`box_face_loop`]).
 /// * A vertex is oriented by its +Y link, else its +Z link, else its −Z
 ///   link, running `NORTH`.
-fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
+pub(crate) fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
     let [nx, ny, nz] = n;
     debug_assert!(nx >= 1 && ny >= 1 && nz >= 1, "validated before the build");
     let on_surface =
@@ -1620,7 +1620,7 @@ fn build_grid_cage(
 /// surface over `[0, xSize] × [0, ySize]`: control fractions from
 /// [`clamped_fractions`], one vertex per knot, knot interval `1/n` along
 /// each direction.
-fn build_plane_cage(input: &PlaneInput) -> Cage {
+pub(crate) fn build_plane_cage(input: &PlaneInput) -> Cage {
     let (nx, ny) = (input.x_face_count as usize, input.y_face_count as usize);
     debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
     let fu = clamped_fractions(nx);

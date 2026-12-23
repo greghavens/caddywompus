@@ -26,6 +26,8 @@ pub mod design;
 pub mod enums;
 pub mod error;
 pub mod fbx;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
 pub mod ops;
