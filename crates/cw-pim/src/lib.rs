@@ -24,6 +24,7 @@ pub mod asm_interface;
 pub mod asm_operation_context;
 pub mod cjson;
 pub mod configuration;
+pub mod duplicate_tags;
 pub mod enums;
 pub mod export;
 pub mod json_text;
