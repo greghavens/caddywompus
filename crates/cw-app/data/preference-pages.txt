@@ -267,18 +267,18 @@ item 2.11 2.11mm
 bool FusionDocDisplayLineWidth 0 Display Line Widths
 
 # Material: the default physical material and appearance of new designs. The categories
-# and names are listed from the material libraries.
+# and names are listed from the material libraries (`catalog <id> <list> <default> <label>`).
 page Material
 choice PhysicalMaterialLibraryID Fusion_Material_Library Physical Material Library
 item Fusion_Material_Library Fusion Material Library
 item Fusion_Nonlinear_Material_Library Fusion Nonlinear Material Library
-text PhysicalMaterialCategoryID - Physical Material Category
-text PhysicalMaterialIDID PrismMaterial-018 Physical Material Name
+catalog PhysicalMaterialCategoryID material-category - Physical Material Category
+catalog PhysicalMaterialIDID material-name PrismMaterial-018 Physical Material Name
 bool VisualNotAsMaterialID 0 Apply a different appearance
 > choice VisualMaterialLibraryID Fusion_Appearance_Library Appearance Material Library
 item Fusion_Appearance_Library Fusion Appearance Library
-> text VisualMaterialCategoryID - Appearance Category
-> text VisualMaterialIDID Prism-256 Material Name
+> catalog VisualMaterialCategoryID appearance-category - Appearance Category
+> catalog VisualMaterialIDID appearance-name Prism-256 Material Name
 double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
 
 # Simulation. The study types offered are those the product lists with its development
