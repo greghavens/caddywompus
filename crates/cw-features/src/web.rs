@@ -124,7 +124,9 @@ pub(crate) fn chain_curves(
     let mut previous: Option<(SketchCurveId, bool)> = None;
     for curve in curves {
         let Some(geometry) = comp.sketch_curve_geometry(*curve) else {
-            return Err(FeatureError::InternalValidation("a web curve does not resolve"));
+            return Err(FeatureError::InternalValidation(
+                "a web curve does not resolve",
+            ));
         };
         let closed = is_closed_curve(geometry);
         let joins = match previous {
@@ -138,7 +140,9 @@ pub(crate) fn chain_curves(
         previous = Some((*curve, closed));
     }
     if chains.is_empty() {
-        return Err(FeatureError::InternalValidation("the web curves make no chain"));
+        return Err(FeatureError::InternalValidation(
+            "the web curves make no chain",
+        ));
     }
     Ok(chains)
 }
@@ -623,7 +627,12 @@ fn create_web(comp: &mut Component, input: &WebFeatureInput) -> Result<FeatureId
         params.push(allocate(comp, DEPTH_ROLE, "cm", &input.depth));
     }
     params.push(allocate(comp, DRAFT_ANGLE_ROLE, "rad", &input.draft_angle));
-    params.push(allocate(comp, FILLET_RADIUS_ROLE, "cm", &input.fillet_radius));
+    params.push(allocate(
+        comp,
+        FILLET_RADIUS_ROLE,
+        "cm",
+        &input.fillet_radius,
+    ));
     if let Some(f) = comp.feature_mut(id) {
         f.param_ids = params;
     }
@@ -889,7 +898,9 @@ impl<'a> WebFeature<'a> {
                         .copied()
                         .find(|p| comp.param(*p).is_some_and(|m| m.role() == DEPTH_ROLE))
                 })
-                .ok_or(FeatureError::InternalValidation("the depth parameter is gone"))?;
+                .ok_or(FeatureError::InternalValidation(
+                    "the depth parameter is gone",
+                ))?;
             comp.write_value(pid, &distance);
         } else {
             let pid = allocate(comp, DEPTH_ROLE, "cm", &distance);
@@ -973,7 +984,10 @@ mod tests {
         assert!(!input.is_flipped());
         assert!(input.is_extended());
         assert!(!input.is_thickness_from_top());
-        assert_eq!(input.extent_type(), RibWebExtentTypes::ToNextRibWebExtentType);
+        assert_eq!(
+            input.extent_type(),
+            RibWebExtentTypes::ToNextRibWebExtentType
+        );
         assert!(input.thickness().is_none());
         assert!(input.target_body().is_none());
         assert!(input.curves().is_empty());
