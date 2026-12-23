@@ -936,10 +936,18 @@ pub(crate) fn build_bodies<'a>(
                 let manager = TemporaryBRepManager::get();
                 let (mut above, mut below) = (target.clone(), target);
                 if manager
-                    .boolean_operation(Some(&mut above), Some(&slab), BooleanType::Intersection.to_raw())
+                    .boolean_operation(
+                        Some(&mut above),
+                        Some(&slab),
+                        BooleanType::Intersection.to_raw(),
+                    )
                     .is_err()
                     || manager
-                        .boolean_operation(Some(&mut below), Some(&slab), BooleanType::Difference.to_raw())
+                        .boolean_operation(
+                            Some(&mut below),
+                            Some(&slab),
+                            BooleanType::Difference.to_raw(),
+                        )
                         .is_err()
                 {
                     continue;
@@ -967,7 +975,12 @@ pub(crate) fn build_bodies<'a>(
                 let d = vec3(*origin).dot(n);
                 let sources: Vec<Tool> = inputs
                     .iter()
-                    .flat_map(|i| tools.iter().filter(move |(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .flat_map(|i| {
+                        tools
+                            .iter()
+                            .filter(move |(k, _)| k == i)
+                            .map(|(_, t)| t.clone())
+                    })
                     .collect();
                 let mut added = Vec::new();
                 for source in &sources {
@@ -976,11 +989,19 @@ pub(crate) fn build_bodies<'a>(
                     };
                     let point = |p: [f64; 3]| {
                         let k = vec3(p).dot(n) - d;
-                        [p[0] - 2.0 * k * n.x, p[1] - 2.0 * k * n.y, p[2] - 2.0 * k * n.z]
+                        [
+                            p[0] - 2.0 * k * n.x,
+                            p[1] - 2.0 * k * n.y,
+                            p[2] - 2.0 * k * n.z,
+                        ]
                     };
                     let vector = |v: [f64; 3]| {
                         let k = vec3(v).dot(n);
-                        [v[0] - 2.0 * k * n.x, v[1] - 2.0 * k * n.y, v[2] - 2.0 * k * n.z]
+                        [
+                            v[0] - 2.0 * k * n.x,
+                            v[1] - 2.0 * k * n.y,
+                            v[2] - 2.0 * k * n.z,
+                        ]
                     };
                     let image = from.mapped(&point, &vector, true);
                     let Some((body, padded)) = image.build() else {
@@ -1061,7 +1082,11 @@ pub(crate) fn build_bodies<'a>(
                 let unit = |v: [f64; 3]| {
                     let v = vec3(v);
                     let l = v.length();
-                    if exceeds(l, 1e-12) { v * (1.0 / l) } else { v * 0.0 }
+                    if exceeds(l, 1e-12) {
+                        v * (1.0 / l)
+                    } else {
+                        v * 0.0
+                    }
                 };
                 let (u, v) = (unit(directions[0]), unit(directions[1]));
                 // The copies spread over the whole distance (the extent).
@@ -1096,9 +1121,7 @@ pub(crate) fn build_bodies<'a>(
                                 operation: source.operation,
                                 source: source.source.as_ref().map(|s| {
                                     s.mapped(
-                                        &|p| {
-                                            [p[0] + offset.x, p[1] + offset.y, p[2] + offset.z]
-                                        },
+                                        &|p| [p[0] + offset.x, p[1] + offset.y, p[2] + offset.z],
                                         &|v| v,
                                         false,
                                     )
