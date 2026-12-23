@@ -1605,14 +1605,14 @@ mod tests {
         db.set_element_dimensions(vec![9, 8]);
         db.set_solver_data_summary(Some(vec![4, 5]));
         db.set_solver_data_mesh_details(None);
-        db.set_solver_output(Some(b"FEACS output".to_vec()));
+        db.set_solver_output(Some(b"solver output".to_vec()));
         db.set_revision_id(42);
         db.set_content_revision(Some("rev-1".to_string()));
         assert_eq!(db.results_descriptor(), &[1, 2, 3]);
         assert_eq!(db.element_dimensions(), &[9, 8]);
         assert_eq!(db.solver_data_summary(), Some(&[4u8, 5][..]));
         assert_eq!(db.solver_data_mesh_details(), None);
-        assert_eq!(db.solver_output(), Some(&b"FEACS output"[..]));
+        assert_eq!(db.solver_output(), Some(&b"solver output"[..]));
         assert_eq!(db.revision_id(), 42);
         assert_eq!(db.content_revision(), Some("rev-1"));
     }
