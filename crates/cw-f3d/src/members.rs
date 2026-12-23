@@ -11,7 +11,9 @@
 //! [`decode`] reads a value of a type into a [`Value`] tree and [`encode`] writes it back byte for
 //! byte.
 
-use crate::codec::{NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64, put_wide};
+use crate::codec::{
+    NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64, put_wide,
+};
 use crate::error::{F3dError, Result};
 use crate::prefix::{Grammar, Reference};
 use crate::registry::registered_version;
@@ -241,7 +243,9 @@ pub(crate) fn decode(r: &mut Reader<'_>, id: &[u8], cx: Context<'_>) -> Result<O
     let s = schema(id).ok_or_else(|| unknown(&lossy(), None))?;
     let id = s.id;
     let version = cx.version_of(id).ok_or_else(|| unknown(id, None))?;
-    let layout = s.layout(version).ok_or_else(|| unknown(id, Some(version)))?;
+    let layout = s
+        .layout(version)
+        .ok_or_else(|| unknown(id, Some(version)))?;
     let mut members = Vec::with_capacity(layout.len());
     for m in layout {
         members.push((m.name, read(r, &m.encoding, cx)?));
