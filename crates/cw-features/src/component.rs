@@ -202,6 +202,12 @@ pub struct Component {
     sketch_curve_geometries: HashMap<crate::loft::SketchCurveId, cw_geom::Curve3D>,
     /// The registered sketch point positions, in model space.
     sketch_point_positions: HashMap<crate::loft::SketchPointId, cw_math::Point3>,
+    /// The sketch points at the two ends of an open sketch curve.
+    sketch_curve_ends:
+        HashMap<crate::loft::SketchCurveId, (crate::loft::SketchPointId, crate::loft::SketchPointId)>,
+    /// The coincident-constraint groups of sketch points: each point maps to
+    /// the point that names its group.
+    coincident_groups: HashMap<crate::loft::SketchPointId, crate::loft::SketchPointId>,
     /// The registered construction point positions.
     construction_point_positions: HashMap<crate::loft::ConstructionPointId, cw_math::Point3>,
     /// The plane normals of sketches the sketch layer registered: a hole on a sketch
@@ -453,6 +459,8 @@ impl Component {
             axis_geometries: HashMap::new(),
             sketch_curve_geometries: HashMap::new(),
             sketch_point_positions: HashMap::new(),
+            sketch_curve_ends: HashMap::new(),
+            coincident_groups: HashMap::new(),
             construction_point_positions: HashMap::new(),
             sketch_normals: HashMap::new(),
             sketch_driven_states: Vec::new(),
@@ -2784,6 +2792,60 @@ impl Component {
         curve: crate::loft::SketchCurveId,
     ) -> Option<&cw_geom::Curve3D> {
         self.sketch_curve_geometries.get(&curve)
+    }
+
+    /// Records the sketch points at the start and end of an open sketch curve.
+    pub fn set_sketch_curve_ends(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        start: crate::loft::SketchPointId,
+        end: crate::loft::SketchPointId,
+    ) {
+        self.sketch_curve_ends.insert(curve, (start, end));
+    }
+
+    /// The sketch points at the start and end of a sketch curve, when
+    /// recorded.
+    #[must_use]
+    pub fn sketch_curve_ends(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<(crate::loft::SketchPointId, crate::loft::SketchPointId)> {
+        self.sketch_curve_ends.get(&curve).copied()
+    }
+
+    /// Adds a coincident constraint between two sketch points: their groups
+    /// merge.
+    pub fn add_coincident_constraint(
+        &mut self,
+        a: crate::loft::SketchPointId,
+        b: crate::loft::SketchPointId,
+    ) {
+        let (ga, gb) = (self.coincident_root(a), self.coincident_root(b));
+        if ga != gb {
+            self.coincident_groups.insert(gb, ga);
+        }
+    }
+
+    fn coincident_root(&self, mut point: crate::loft::SketchPointId) -> crate::loft::SketchPointId {
+        while let Some(next) = self.coincident_groups.get(&point) {
+            if *next == point {
+                break;
+            }
+            point = *next;
+        }
+        point
+    }
+
+    /// Whether two sketch points meet: the same point, or points of one
+    /// coincident-constraint group.
+    #[must_use]
+    pub fn sketch_points_meet(
+        &self,
+        a: crate::loft::SketchPointId,
+        b: crate::loft::SketchPointId,
+    ) -> bool {
+        self.coincident_root(a) == self.coincident_root(b)
     }
 
     /// Registers the model-space position of a sketch point.
