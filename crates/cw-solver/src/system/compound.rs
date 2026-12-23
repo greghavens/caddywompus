@@ -135,11 +135,18 @@ fn lp(v: V2<f64>) -> Local {
 impl ConstraintSystem {
     /// The world position of a local point on a user body or a helper (by global index).
     fn world_point(&self, body: usize, l: Local) -> V2<f64> {
+        if body >= HELPER_BASE {
+            // A helper the running build made: it sits at the identity pose.
+            return V2::new(l.x, l.y);
+        }
         self.state().ctx().pose(body).point(l)
     }
 
     /// The pose unknowns of a body or helper (by global index).
     fn pose_of(&self, body: usize) -> [f64; 4] {
+        if body >= HELPER_BASE {
+            return [1.0, 0.0, 0.0, 0.0];
+        }
         self.state().poses[body]
     }
 
@@ -427,6 +434,19 @@ impl ConstraintSystem {
                     return (Shape::Kept, pieces);
                 }
                 self.mirrored_points(id, b1, o, b2, o, *line_body, *line1, *line2)
+            }
+            Constraint2D::SymmetricDirections {
+                geom,
+                dir1,
+                dir2,
+                line1,
+                line2,
+                line_body,
+            } => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                self.symmetric_directions(id, [b1, b2], [*dir1, *dir2], *line_body, *line1, *line2)
             }
             Constraint2D::MirroredPoints {
                 geom,
@@ -1207,6 +1227,57 @@ impl ConstraintSystem {
                 absolute: false,
             },
         ));
+        (Shape::Single, pieces)
+    }
+
+    /// The symmetry of direction `dirs[0]` on `bodies[0]` and `dirs[1]` on `bodies[1]`
+    /// about line `a → c` on body `lb`: two helpers, each with the line's point `P`
+    /// coincident with the line's, the helpers' points `P + v1` and `P + v2` symmetric
+    /// about the line, and each direction keeping its angle zero (codirectional) to its
+    /// helper's copy.
+    #[allow(clippy::too_many_arguments)]
+    fn symmetric_directions(
+        &mut self,
+        id: usize,
+        bodies: [usize; 2],
+        dirs: [Local; 2],
+        lb: usize,
+        a: Local,
+        c: Local,
+    ) -> (Shape, Vec<(u64, Constraint2D)>) {
+        let p = self.world_point(lb, a);
+        let v: Vec<V2<f64>> = bodies
+            .iter()
+            .zip(dirs)
+            .map(|(&b, d)| self.state().ctx().pose(b).dir(d))
+            .collect();
+        let s = [
+            HELPER_BASE + self.new_helper(id, false),
+            HELPER_BASE + self.new_helper(id, false),
+        ];
+        let mut pieces = Vec::new();
+        for &h in &s {
+            pieces.push((self.next_seq(), coincidence(h, lp(p), lb, a)));
+        }
+        // The point symmetry is made before the angles but builds its own pieces after
+        // them.
+        self.next_seq();
+        let mut angles = Vec::new();
+        for k in 0..2 {
+            angles.push((
+                self.next_seq(),
+                Constraint2D::DirectionAngle {
+                    geom: pair(bodies[k], s[k]),
+                    dir1: dirs[k],
+                    dir2: Local::dir(v[k].x, v[k].y),
+                    value: 0.0,
+                },
+            ));
+        }
+        let (_, sym) =
+            self.mirrored_points(id, s[0], lp(p.plus(v[0])), s[1], lp(p.plus(v[1])), lb, a, c);
+        pieces.extend(angles);
+        pieces.extend(sym);
         (Shape::Single, pieces)
     }
 
