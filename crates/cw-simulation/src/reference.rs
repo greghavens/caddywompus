@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use cw_math::Vector3;
 
 use crate::enums::HealthStatuses;
+use crate::materials::Material;
+use crate::tetmesh::Surface;
 
 /// The kind of a tracked geometry entity (§7, §8, §9, §11, §12).
 ///
@@ -110,6 +112,28 @@ pub enum EdgeCurve {
     Other,
 }
 
+/// The closed triangulation of one body: the surface the local mesher fills.
+/// Each triangle's tag in [`Surface::face_of`] indexes [`BodyTessellation::faces`],
+/// the face entity the triangle belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyTessellation {
+    /// The triangulated surface; its face tags index `faces`.
+    pub surface: Surface,
+    /// The face entity id of each tag.
+    pub faces: Vec<u64>,
+}
+
+impl BodyTessellation {
+    /// The tag of face entity `entity`, if the tessellation carries it.
+    #[must_use]
+    pub fn tag_of(&self, entity: u64) -> Option<u32> {
+        self.faces
+            .iter()
+            .position(|&f| f == entity)
+            .and_then(|i| u32::try_from(i).ok())
+    }
+}
+
 /// The document's geometry registry: which tracked bodies and entities exist (§24).
 ///
 /// Deleting a body removes the body and every entity of it, which is the geometry
@@ -157,6 +181,11 @@ pub struct EntityRegistry {
     pub(crate) assembly_models: BTreeSet<u32>,
     /// Bodies that are sheet (surface) bodies rather than solids.
     pub(crate) sheet_bodies: BTreeSet<u32>,
+    /// The closed triangulation of each body the local solver meshes.
+    pub(crate) tessellations: BTreeMap<u32, BodyTessellation>,
+    /// The design material of each body: what a material assignment without a
+    /// study override resolves to in the local solver.
+    pub(crate) design_materials: BTreeMap<u32, Material>,
 }
 
 impl EntityRegistry {
@@ -240,6 +269,8 @@ impl EntityRegistry {
         }
         self.models.remove(&body);
         self.sheet_bodies.remove(&body);
+        self.tessellations.remove(&body);
+        self.design_materials.remove(&body);
         self.entities.retain(|(b, _), _| *b != body);
         self.unsupported.retain(|(b, _)| *b != body);
         self.surfaces.retain(|&(b, _), _| b != body);
@@ -254,6 +285,77 @@ impl EntityRegistry {
     #[must_use]
     pub fn has_body(&self, body: u32) -> bool {
         self.bodies.contains(&body)
+    }
+
+    /// Records the closed triangulation of `body`: `vertices` (cm),
+    /// outward-wound `triangles`, and the face entity each triangle belongs
+    /// to. Returns false (and records nothing) when the body is not alive, a
+    /// triangle index is out of range, the per-triangle list has the wrong
+    /// length, a vertex is not finite, or a face entity is not a live face of
+    /// the body.
+    pub fn set_body_tessellation(
+        &mut self,
+        body: u32,
+        vertices: Vec<[f64; 3]>,
+        triangles: Vec<[usize; 3]>,
+        triangle_faces: &[u64],
+    ) -> bool {
+        if !self.bodies.contains(&body)
+            || triangles.len() != triangle_faces.len()
+            || triangles.iter().flatten().any(|&i| i >= vertices.len())
+            || vertices.iter().flatten().any(|c| !c.is_finite())
+        {
+            return false;
+        }
+        let mut faces: Vec<u64> = Vec::new();
+        let mut face_of = Vec::with_capacity(triangles.len());
+        for &f in triangle_faces {
+            if self.entities.get(&(body, f)) != Some(&EntityKind::Face) {
+                return false;
+            }
+            let tag = faces.iter().position(|&g| g == f).unwrap_or_else(|| {
+                faces.push(f);
+                faces.len() - 1
+            });
+            let Ok(tag) = u32::try_from(tag) else {
+                return false;
+            };
+            face_of.push(tag);
+        }
+        self.tessellations.insert(
+            body,
+            BodyTessellation {
+                surface: Surface {
+                    vertices,
+                    triangles,
+                    face_of,
+                },
+                faces,
+            },
+        );
+        true
+    }
+
+    /// The triangulation of `body`, if one was recorded.
+    #[must_use]
+    pub fn tessellation(&self, body: u32) -> Option<&BodyTessellation> {
+        self.tessellations.get(&body)
+    }
+
+    /// Records the design material of `body`; false when the body is not
+    /// alive or the material has no valid definition.
+    pub fn set_design_material(&mut self, body: u32, material: Material) -> bool {
+        if !self.bodies.contains(&body) || !material.has_valid_definition() {
+            return false;
+        }
+        self.design_materials.insert(body, material);
+        true
+    }
+
+    /// The design material of `body`, if one was recorded.
+    #[must_use]
+    pub fn design_material(&self, body: u32) -> Option<&Material> {
+        self.design_materials.get(&body)
     }
 
     /// Whether a body was alive and has been deleted (§12: references to it
@@ -749,5 +851,53 @@ mod tests {
         assert!(!reg.set_thread_engagement(edge, 0.0, 1.0));
         reg.remove_body(body);
         assert_eq!(reg.thread_engagement(face), None);
+    }
+
+    #[test]
+    fn body_tessellation_maps_face_entities_to_tags() {
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let f0 = reg.add_entity(body, EntityKind::Face).unwrap();
+        let f1 = reg.add_entity(body, EntityKind::Face).unwrap();
+        let edge = reg.add_entity(body, EntityKind::Edge).unwrap();
+        let verts = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let tris = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let faces = [f1.entity, f0.entity, f1.entity, f0.entity];
+        assert!(reg.set_body_tessellation(body, verts.clone(), tris.clone(), &faces));
+        let t = reg.tessellation(body).unwrap();
+        // Tags follow first appearance.
+        assert_eq!(t.faces, vec![f1.entity, f0.entity]);
+        assert_eq!(t.surface.face_of, vec![0, 1, 0, 1]);
+        assert_eq!(t.tag_of(f0.entity), Some(1));
+        assert_eq!(t.tag_of(edge.entity), None);
+
+        // Refusals: an edge tag, a short tag list, an index out of range, a
+        // non-finite vertex, an unknown body.
+        let bad_faces = [edge.entity, f0.entity, f0.entity, f0.entity];
+        assert!(!reg.set_body_tessellation(body, verts.clone(), tris.clone(), &bad_faces));
+        assert!(!reg.set_body_tessellation(body, verts.clone(), tris.clone(), &faces[..3]));
+        let mut out_of_range = tris.clone();
+        out_of_range[0][0] = 4;
+        assert!(!reg.set_body_tessellation(body, verts.clone(), out_of_range, &faces));
+        let mut nan = verts.clone();
+        nan[0][1] = f64::NAN;
+        assert!(!reg.set_body_tessellation(body, nan, tris.clone(), &faces));
+        assert!(!reg.set_body_tessellation(body + 1, verts, tris, &faces));
+
+        // Deleting the body drops its tessellation and design material.
+        let steel = Material::new(
+            "Steel".into(),
+            "Metal".into(),
+            7.85e-3,
+            2.0e9,
+            2.5e6,
+            4.0e6,
+        );
+        assert!(reg.set_design_material(body, steel.clone()));
+        assert_eq!(reg.design_material(body), Some(&steel));
+        reg.remove_body(body);
+        assert!(reg.tessellation(body).is_none());
+        assert!(reg.design_material(body).is_none());
+        assert!(!reg.set_design_material(body, steel));
     }
 }
