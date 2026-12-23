@@ -399,10 +399,7 @@ impl Shell {
             })
             .collect();
         if let Some(s) = screen {
-            painter.add(egui::Shape::line(
-                s,
-                egui::Stroke::new(1.0, color),
-            ));
+            painter.add(egui::Shape::line(s, egui::Stroke::new(1.0, color)));
         }
     }
 
