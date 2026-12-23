@@ -25,6 +25,7 @@ pub mod electronics;
 pub mod electronics_catalog;
 pub mod execute;
 pub mod feature_chamfer;
+pub mod feature_chamfer_finder;
 pub mod feature_fillet;
 pub mod feature_hole;
 pub mod feature_hole_finder;
