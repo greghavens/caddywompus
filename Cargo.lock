@@ -2150,6 +2150,7 @@ name = "cw-materials"
 version = "0.1.0"
 dependencies = [
  "cw-math",
+ "cw-units",
  "cw-zip",
  "flate2",
  "libz-sys",
