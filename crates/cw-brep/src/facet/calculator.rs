@@ -130,10 +130,14 @@ impl TriangleMeshCalculator {
     pub fn faceter_settings(&self) -> Result<FaceterSettings, BRepError> {
         let status = || BRepError::internal("InternalValidationError : status");
         let mut s = FaceterSettings::default();
-        s.set_surface_tolerance(self.surface_tolerance).ok_or_else(status)?;
-        s.set_max_aspect_ratio(self.side_or_aspect).ok_or_else(status)?;
-        s.set_max_normal_deviation(self.normal_deviation).ok_or_else(status)?;
-        s.set_max_side_length(self.side_or_aspect).ok_or_else(status)?;
+        s.set_surface_tolerance(self.surface_tolerance)
+            .ok_or_else(status)?;
+        s.set_max_aspect_ratio(self.side_or_aspect)
+            .ok_or_else(status)?;
+        s.set_max_normal_deviation(self.normal_deviation)
+            .ok_or_else(status)?;
+        s.set_max_side_length(self.side_or_aspect)
+            .ok_or_else(status)?;
         Ok(s)
     }
 }
