@@ -229,7 +229,7 @@ fn into_face(topo: &Topology, id: CoEdgeId, frame: &EdgeFrame) -> Option<(Vector
 /// `direction`, signed against `normal`. Zero when the surface cannot be
 /// evaluated there.
 fn normal_curvature(surface: &Surface, point: Point3, normal: Vector3, direction: Vector3) -> f64 {
-    let Ok(uv) = surface.parameter_at_point(point) else {
+    let Some(uv) = crate::loops::project_uv(surface, point) else {
         return 0.0;
     };
     let Ok(d) = surface.evaluate(uv, 2) else {
