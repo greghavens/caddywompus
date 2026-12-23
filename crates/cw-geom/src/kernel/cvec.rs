@@ -22,7 +22,7 @@ pub(crate) const RESMCH: f64 = 1e-11;
 const MAX_DERIVS: usize = 5;
 /// The kernel's angular resolution.
 pub(crate) const RESNOR: f64 = 1e-10;
-/// The kernel's absolute resolution, at its default value.
+/// The kernel's absolute resolution; the application reports this same value at run time.
 pub(crate) const RESABS: f64 = 1e-6;
 /// The kernel's "no value" marker.
 const NULL_VALUE: f64 = 1e37;
