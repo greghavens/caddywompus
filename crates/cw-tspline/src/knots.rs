@@ -298,10 +298,10 @@ impl<'a> Mesh<'a> {
                 match self.step(at) {
                     Step::Span(span, next) => {
                         spans[d][i] = span;
-                        if let At::Vertex { vertex: u, heading } = next {
-                            if u != vertex || !matches!(at, At::Vertex { .. }) {
-                                zeros = self.repeated_at(u, heading);
-                            }
+                        if let At::Vertex { vertex: u, heading } = next
+                            && (u != vertex || !matches!(at, At::Vertex { .. }))
+                        {
+                            zeros = self.repeated_at(u, heading);
                         }
                         at = next;
                     }
