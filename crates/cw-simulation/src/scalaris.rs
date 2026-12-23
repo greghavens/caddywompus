@@ -3644,14 +3644,8 @@ mod tests {
     }
 
     /// A fresh, empty scratch folder for one test.
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "cw-simulation-scalaris-{}-{name}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("scalaris-{name}"))
     }
 
     /// The project with the as-read relationship members dropped, for
