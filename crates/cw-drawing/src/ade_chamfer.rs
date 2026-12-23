@@ -165,6 +165,25 @@ pub fn chamfer_group(view: &EngineViewData, c: usize) -> Option<ChamferGroup> {
     }
 }
 
+/// Whether a dimension point lies on a chamfer edge, and if so the direction of the chamfer's
+/// neighbouring edge at that point: the edge before the chamfer when the point is one of its
+/// ends, else the edge after it. The first of the point's edges that is a chamfer decides.
+#[must_use]
+pub fn chamfer_point_direction(view: &EngineViewData, d: usize) -> Option<[f64; 3]> {
+    let ends = |c: usize, d: usize| {
+        [PointRole::Start, PointRole::End]
+            .into_iter()
+            .any(|r| curve_end_point(view, c, r).and_then(|p| dim_of(view, p)) == Some(d))
+    };
+    for e in crate::ade_linear::dimension_point_edges(view, d) {
+        if let Some(g) = chamfer_group(view, e) {
+            let side = if ends(g[0], d) { g[0] } else { g[2] };
+            return Some(edge_direction(view, side));
+        }
+    }
+    None
+}
+
 /// Every chamfer of a view, in curve order.
 #[must_use]
 pub fn chamfer_groups(view: &EngineViewData) -> Vec<ChamferGroup> {
