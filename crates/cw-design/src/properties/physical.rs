@@ -290,7 +290,8 @@ impl Design {
         (!solid.is_empty()).then_some(solid)
     }
 
-    /// The exact B-Rep body a compute reported for a body, when it reported one.
+    /// The exact B-Rep body of a body: the one a compute reported, or the one a body
+    /// without history was added with.
     pub(crate) fn computed_brep(&self, body: BodyKey) -> Option<cw_brep::BRepBody> {
         if body.design != self.state().uid || self.state().direct_solids.contains_key(&body.source)
         {
@@ -303,6 +304,9 @@ impl Design {
             .any(|b| b.source == body.source && b.ordinal == body.ordinal);
         if !live {
             return None;
+        }
+        if let Some(b) = self.state().direct_breps.get(&body.source) {
+            return Some(b.0.clone());
         }
         self.state()
             .results
