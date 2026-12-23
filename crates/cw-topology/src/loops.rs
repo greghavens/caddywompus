@@ -242,10 +242,10 @@ impl UvLoop {
         }
         if only_degenerate {
             let p = degenerate_vertex?;
-            return Some(Self::point_loop(topo, id, surface, p, face_sign));
+            return Some(Self::point_loop(id, surface, p, face_sign));
         }
         if let Some(p) = there_and_back(topo, id, surface) {
-            let mut uv = Self::point_loop(topo, id, surface, p, face_sign);
+            let mut uv = Self::point_loop(id, surface, p, face_sign);
             uv.kind = LoopType::Unknown;
             return Some(uv);
         }
@@ -286,50 +286,46 @@ impl UvLoop {
                 (true, true) => LoopType::SeparationUV,
                 (true, false) => LoopType::SeparationU,
                 (false, true) => LoopType::SeparationV,
-                (false, false) => uv.winding_type(surface, area_fallback),
+                (false, false) => uv.winding_type(area_fallback),
             }
         };
         Some(uv)
     }
 
     /// A loop with no extent at `p`: at a cone apex, the apex line (one full
-    /// period along u, run so the face's material lies on its left); at a
-    /// torus or spline singularity, a separating loop along the arbitrary
-    /// parameter; at a regular point of a torus, a hole; otherwise of
-    /// unknown role.
-    fn point_loop(
-        topo: &Topology,
-        id: LoopId,
-        surface: &Surface,
-        p: Point3,
-        face_sign: f64,
-    ) -> UvLoop {
+    /// period around the axis, toward decreasing angle when the cone's axial
+    /// range is bounded below and increasing otherwise, never turned with the
+    /// face's sense); at a torus or spline singularity, a separating loop
+    /// along the arbitrary parameter; at a regular point of a torus, a hole;
+    /// otherwise of unknown role.
+    fn point_loop(id: LoopId, surface: &Surface, p: Point3, face_sign: f64) -> UvLoop {
         let period = (surface.period_u(), surface.period_v());
         let singular = singular_parameter(surface, p);
         let cone = matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_));
         if cone
-            && let Some((true, apex_v)) = singular
-            && period.0.is_some()
+            && let Some((false, apex_u)) = singular
+            && let Some(angular) = period.1
         {
-            let material = material_side_of_apex(topo, id, surface, apex_v);
-            let sign =
-                orientation_sign(surface, &[Point2::new(0.0, apex_v + material)]) * face_sign;
-            let direction = material * sign;
+            let direction = if surface.u_range().start.is_finite() {
+                -1.0
+            } else {
+                1.0
+            };
             // The apex point, then two more a third of a period apart.
-            let u0 = surface.parameter_at_point(p).map_or(0.0, |uv| uv.x);
-            let third = direction * period.0.unwrap_or(TAU) / 3.0;
+            let v0 = surface.parameter_at_point(p).map_or(0.0, |uv| uv.y);
+            let third = direction * angular / 3.0;
             return UvLoop {
                 points: vec![
-                    Point2::new(u0, apex_v),
-                    Point2::new(u0 + third, apex_v),
-                    Point2::new(u0 + 2.0 * third, apex_v),
+                    Point2::new(apex_u, v0),
+                    Point2::new(apex_u, v0 + third),
+                    Point2::new(apex_u, v0 + 2.0 * third),
                 ],
                 period,
-                wraps: (direction as i64, 0),
-                sign,
+                wraps: (0, direction as i64),
+                sign: 1.0,
                 point_loop: true,
                 apex: true,
-                kind: LoopType::SeparationU,
+                kind: LoopType::SeparationV,
                 id,
             };
         }
@@ -376,15 +372,15 @@ impl UvLoop {
                         .map(|side| side == SingularSide::Increasing);
                 }
                 if singular_parameter(surface, point).is_some() {
-                    let range = surface.v_range();
+                    let range = surface.u_range();
                     let uv = surface.parameter_at_point(point).ok()?;
-                    return Some(0.5 * (range.start + range.end) < uv.y);
+                    return Some(0.5 * (range.start + range.end) < uv.x);
                 }
             }
             return None;
         }
-        let period = self.period.0?;
-        let advance: f64 = self.points.windows(2).map(|w| w[1].x - w[0].x).sum();
+        let period = self.period.1?;
+        let advance: f64 = self.points.windows(2).map(|w| w[1].y - w[0].y).sum();
         let turns = advance.abs() / period;
         ((0.9..=1.1).contains(&turns)).then_some(advance > ZERO)
     }
@@ -395,15 +391,17 @@ impl UvLoop {
     }
 
     /// Whether the loop is not a single point and every boundary point lies
-    /// on a singular line of the surface (constant v at a value where u is
-    /// arbitrary).
+    /// on a singular line of the surface (constant u or v at a value where
+    /// the other parameter is arbitrary).
     pub(crate) fn lies_on_singular_line(&self, surface: &Surface) -> bool {
-        let lines = surface.singularities_v();
-        !self.point_loop
-            && lines
+        let on = |values: cw_math::eval::Singularities, of: fn(&Point2) -> f64| {
+            values
                 .as_slice()
                 .iter()
-                .any(|&v| self.points.iter().all(|p| (p.y - v).abs() <= RESOLUTION))
+                .any(|&s| self.points.iter().all(|p| (of(p) - s).abs() <= RESOLUTION))
+        };
+        !self.point_loop
+            && (on(surface.singularities_u(), |p| p.x) || on(surface.singularities_v(), |p| p.y))
     }
 
     /// The loop's first boundary point.
@@ -439,10 +437,10 @@ impl UvLoop {
     /// `area_fallback`, a winding under half a turn is decided by the sign
     /// of the enclosed area when that is at least 1e-11 (and, for a polygon
     /// crossing itself, at least the square of the fit tolerance).
-    fn winding_type(&self, surface: &Surface, area_fallback: bool) -> LoopType {
+    fn winding_type(&self, area_fallback: bool) -> LoopType {
         let crosses = self.crosses_itself();
         let winding = self
-            .interior_point(surface, crosses)
+            .interior_point(crosses)
             .map(|p| self.winding_about(p))
             .filter(|w| w.abs() <= 3.0 * PI && (w.abs() - TAU).abs() < PI / 100.0)
             .or_else(|| self.turning().filter(|t| t.abs() > PI))
@@ -566,9 +564,7 @@ impl UvLoop {
 
     /// A point well inside the polygon. Lines are cast across its box at
     /// the quarters (elevenths when the polygon crosses itself), first at
-    /// constant values of the surface's first parameter in the product's
-    /// order (v here on cylinders, cones, spheres and tori, u elsewhere),
-    /// then of the other. On each line the stretches inside the polygon are
+    /// constant u, then at constant v. On each line the stretches inside the polygon are
     /// candidates, scored by their length; the middle of the longest wins.
     /// The first direction's best is used at once when it reaches a tenth of
     /// the box across; it fails below the resolution, or below the fit
@@ -576,24 +572,11 @@ impl UvLoop {
     /// replaces it when longer (or when the first failed); it fails like the
     /// first, its fit-tolerance rule applying only to a polygon crossing
     /// itself.
-    fn interior_point(&self, surface: &Surface, crosses: bool) -> Option<Point2> {
+    fn interior_point(&self, crosses: bool) -> Option<Point2> {
         let n = if crosses { 11 } else { 4 };
         let (lo, hi) = self.bounds();
-        let (du, dv) = (hi.x - lo.x, hi.y - lo.y);
-        // Constant-v lines here are constant-u lines in the product's
-        // parameters on the surfaces whose parameters are swapped.
-        let swapped = matches!(
-            surface,
-            Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-                | Surface::EllipticalCylinder(_)
-                | Surface::EllipticalCone(_)
-        );
-        let first_constant_v = swapped;
-        let (first_across, second_across) = if first_constant_v { (du, dv) } else { (dv, du) };
-        let first = self.best_stretch(first_constant_v, n);
+        let (first_across, second_across) = (hi.y - lo.y, hi.x - lo.x);
+        let first = self.best_stretch(false, n);
         let first = match first {
             Some((len, p)) if len >= 0.1 * first_across => return Some(p),
             Some((len, _))
@@ -603,7 +586,7 @@ impl UvLoop {
             }
             other => other,
         };
-        let second = self.best_stretch(!first_constant_v, n).filter(|&(len, _)| {
+        let second = self.best_stretch(true, n).filter(|&(len, _)| {
             !(len < RESOLUTION || (len < FIT_TOLERANCE && len < 0.01 * second_across && crosses))
         });
         match (first, second) {
@@ -1264,10 +1247,28 @@ fn sample_at(surface: &Surface, point: Point3) -> Option<Sample> {
     })
 }
 
+/// A cone's apex: the end of its axial range (u) where the angle around the
+/// axis is arbitrary, and its point.
+pub(crate) fn cone_apex(surface: &Surface) -> Option<(f64, Point3)> {
+    if !matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_)) {
+        return None;
+    }
+    let range = surface.u_range();
+    [range.start, range.end].into_iter().find_map(|end| {
+        let a = surface.point_at(Point2::new(end, 0.0)).ok()?;
+        let b = surface.point_at(Point2::new(end, PI / 2.0)).ok()?;
+        (end.is_finite() && a.distance_squared_to(b) <= RESOLUTION * RESOLUTION).then_some((end, a))
+    })
+}
+
 /// When `point` sits at a singularity of the surface: which parameter is
 /// arbitrary there (`true`: u, at the returned fixed v) and the fixed
 /// parameter's value.
 pub(crate) fn singular_parameter(surface: &Surface, point: Point3) -> Option<(bool, f64)> {
+    if let Some((apex_u, apex)) = cone_apex(surface) {
+        return (apex.distance_squared_to(point) <= RESOLUTION * RESOLUTION)
+            .then_some((false, apex_u));
+    }
     let sing_u = surface.singularities_u();
     let sing_v = surface.singularities_v();
     if sing_u.is_empty() && sing_v.is_empty() {
@@ -1474,32 +1475,4 @@ fn distance_to_segment(p: Point2, a: Point2, b: Point2) -> f64 {
     };
     let (cx, cy) = (a.x + t * dx, a.y + t * dy);
     ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt()
-}
-
-/// Which side of the apex line `v = apex_v` the face's material lies on:
-/// +1 toward larger v, -1 toward smaller v, judged from the vertices of the
-/// face's other loops (+1 when the face has no other vertex).
-fn material_side_of_apex(topo: &Topology, id: LoopId, surface: &Surface, apex_v: f64) -> f64 {
-    let Some(face) = topo.loop_(id).and_then(|l| topo.face(l.face)) else {
-        return 1.0;
-    };
-    for &other in &face.loops {
-        if other == id {
-            continue;
-        }
-        for &cid in topo.loop_coedges(other) {
-            let Some(edge) = topo.coedge(cid).and_then(|c| topo.edge(c.edge)) else {
-                continue;
-            };
-            let Some(vertex) = topo.vertex(edge.start) else {
-                continue;
-            };
-            if let Ok(uv) = surface.parameter_at_point(vertex.point)
-                && (uv.y - apex_v).abs() > 0.0
-            {
-                return (uv.y - apex_v).signum();
-            }
-        }
-    }
-    1.0
 }
