@@ -312,8 +312,15 @@ fn transforms_compose_down_the_tree() {
 #[test]
 fn uri_detection() {
     assert!(looks_like_uri("file:///x.png"));
+    assert!(looks_like_uri("dot.png"));
+    assert!(looks_like_uri("/abs/dot.png"));
+    assert!(looks_like_uri("http://user@host.example:8080/a/b?q=1#top"));
+    assert!(looks_like_uri(""));
     assert!(!looks_like_uri("C:"));
-    assert!(!looks_like_uri("dot.png"));
+    assert!(!looks_like_uri("C:\\x.png"));
+    assert!(!looks_like_uri("my image.png"));
+    assert!(!looks_like_uri("a_b.png"));
+    assert!(!looks_like_uri("host:123456"));
 }
 
 #[test]
@@ -382,10 +389,9 @@ fn infinite_line_assignment_and_screen_boxes() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_text_codes_and_point_image_resolution() {
-    // U-CG-4: inline formatting codes are kept verbatim. U-RND-CG-IMAGE: without a
-    // resource folder a relative image name must read as a URI; absolute paths pass.
+fn text_codes_and_point_image_resolution() {
+    // Inline formatting codes are kept verbatim. A missing image passes only as a string of
+    // the URI form; a string outside that form needs an existing file.
     let mut g = CustomGraphicsGroups::new(None);
     let a = g.add();
     let raw = "<b>bold</b> plain";
@@ -397,24 +403,27 @@ fn pin_text_codes_and_point_image_resolution() {
     };
     assert_eq!(text.formatted_text(), raw);
     let pts = coords(1);
-    assert!(
-        g.add_point_set(a, Some(&pts), &[], PointType::UserDefined, Some("dot.png"))
-            .is_err()
+    for ok in ["dot.png", "file:///dot.png", "/abs/dot.png"] {
+        g.add_point_set(a, Some(&pts), &[], PointType::UserDefined, Some(ok))
+            .unwrap();
+    }
+    assert_eq!(
+        g.add_point_set(a, Some(&pts), &[], PointType::UserDefined, Some("my dot.png"))
+            .unwrap_err()
+            .code_value(),
+        3
     );
+    let dir = std::env::temp_dir().join(format!("cw-render-pt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("my dot.png");
+    std::fs::write(&file, b"x").unwrap();
     g.add_point_set(
         a,
         Some(&pts),
         &[],
         PointType::UserDefined,
-        Some("file:///dot.png"),
+        Some(file.to_str().unwrap()),
     )
     .unwrap();
-    g.add_point_set(
-        a,
-        Some(&pts),
-        &[],
-        PointType::UserDefined,
-        Some("/abs/dot.png"),
-    )
-    .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
