@@ -11633,4 +11633,34 @@ mod tests {
         );
         assert_eq!(registered_version(b""), None);
     }
+
+    /// Entries 2707 writes for types it adds to a new segment's table, and the module rules:
+    /// value types derived from another value type, and value types registered without a
+    /// module, name no module.
+    #[test]
+    fn parents_and_modules_follow_the_registration() {
+        let t = |id: &str| {
+            let r = registered_type(id.as_bytes()).unwrap();
+            (r.parent, r.module)
+        };
+        assert_eq!(t("98542EB9-A4F2-4137-A808-DBB5B3CD6159"), ("", ""));
+        assert_eq!(
+            t("E47053DB-8AF6-4521-81D6-523964C0C97A"),
+            ("CB844AB6-240D-4fc9-9C9F-3679DC896D6F", "DataModel")
+        );
+        assert_eq!(
+            t("596618BE-CD74-4BC9-A627-2DA799696C2D"),
+            ("E47053DB-8AF6-4521-81D6-523964C0C97A", "ACT")
+        );
+        assert_eq!(
+            t("6AE9DE8C-A6F6-40CB-B13D-4091AEA4968D"),
+            ("01CAE6B2-DF44-4569-A7E8-70486A17F4BD", "BrowserAddInIdentifier")
+        );
+        assert_eq!(
+            t("E9577D96-F5AA-4B6A-B7DE-AB4B6FA509D1"),
+            ("fb5325c6-2345-49f4-b584-f63b50a85390", "")
+        );
+        assert_eq!(t("4194E2B1-204B-44F5-B359-A6DD5071F16A"), ("", "Fusion"));
+        assert_eq!(t("1E8B9FB0-77E5-4489-B63D-EEC6408D1283"), ("", ""));
+    }
 }
