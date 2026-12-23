@@ -687,9 +687,13 @@ pub(crate) fn multiple(
             let subs = laws[0].clone().map(|first| vec![Some(first), second]);
             Ok(Some(Law::new(Kind::Multiple { class, subs })))
         }
-        C::MultipleCurve | C::MultipleCurveperp => {
+        C::MultipleCurve => {
             multiple_curve_check(p, &laws)?;
-            unported("the pieces a multiple curve works out for itself")
+            Ok(Some(crate::multicur::multiple_curve(p, &laws)?))
+        }
+        C::MultipleCurveperp => {
+            multiple_curve_check(p, &laws)?;
+            Ok(Some(crate::multicur::multiple_curveperp(p, &laws)?))
         }
         C::PermanentDomain => {
             if n.is_multiple_of(2) || at(&laws, 0).is_none() {
