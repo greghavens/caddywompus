@@ -3023,6 +3023,7 @@ impl ConstraintSystem {
                     | Constraint2D::TangentLineEllipse { .. }
                     | Constraint2D::TangentCircleEllipse { .. }
                     | Constraint2D::TangentEllipses { .. }
+                    | Constraint2D::EqualEllipses { .. }
                     | Constraint2D::TangentCurves { .. }
                     | Constraint2D::TangentCircleCurve { .. }
                     | Constraint2D::TangentEllipseCurve { .. }
@@ -3522,6 +3523,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::TangentLineEllipse { geom, .. }
         | Constraint2D::TangentCircleEllipse { geom, .. }
         | Constraint2D::TangentEllipses { geom, .. }
+        | Constraint2D::EqualEllipses { geom, .. }
         | Constraint2D::TangentCurves { geom, .. }
         | Constraint2D::TangentCircleCurve { geom, .. }
         | Constraint2D::TangentEllipseCurve { geom, .. }
@@ -3863,6 +3865,18 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 bias.y,
             ] {
                 args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::EqualEllipses {
+            geom,
+            ellipse1,
+            ellipse2,
+        } => {
+            push_geom(*geom);
+            for e in [ellipse1, ellipse2] {
+                for v in [e.center.x, e.center.y, e.major.x, e.major.y, e.a, e.b] {
+                    args.push(JournalArg::Number(v));
+                }
             }
         }
         Constraint2D::TangentEllipses {
