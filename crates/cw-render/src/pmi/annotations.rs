@@ -1,7 +1,9 @@
 //! `PMIAnnotation`, the imported PMI classes and the `PMIAnnotations` collections.
 
 use super::notes::{HoleNoteData, HoleThreadNoteInput, LeaderNoteData, PmiGeometryHost};
-use super::values::{GeometricValue, GeometricValueTolerance, PmiSettings};
+use super::values::{
+    GeometricValue, GeometricValueTolerance, PmiSettings, automatic_annotation_size,
+};
 use crate::enums::{
     FeatureHealthState, HoleType, PmiAngleRelatorType, PmiDatumModifierType, PmiDatumTargetType,
     PmiLaySymbolType, PmiSurfaceTextureParameterType, PmiSurfaceTextureStandardType,
@@ -783,22 +785,49 @@ impl PmiAnnotations {
         }
     }
 
-    /// `PMIHoleThreadNotes.add(input)`: the note is named `HoleThreadNote <n>`.
+    /// `PMIHoleThreadNotes.add(input)`: the note is named `HoleThreadNote <n>`. The design's
+    /// first annotation seeds `settings` from the application's preferences.
     ///
     /// # Errors
     /// Code 3 when the input is not complete.
-    pub fn add_hole_thread_note(&mut self, input: &HoleThreadNoteInput) -> ApiResult<PmiId> {
+    pub fn add_hole_thread_note(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        settings: &mut PmiSettings,
+        input: &HoleThreadNoteInput,
+    ) -> ApiResult<PmiId> {
         let note = self.prepare_hole_thread_note(input)?;
+        self.seed_settings(host, settings);
         Ok(self.commit_note(note))
     }
 
-    /// `PMILeaderLineNotes.add(input)`: the note is named `LeaderLineNote <n>`.
+    /// `PMILeaderLineNotes.add(input)`: the note is named `LeaderLineNote <n>`. The design's
+    /// first annotation seeds `settings` from the application's preferences.
     ///
     /// # Errors
     /// Code 3 when the input has no geometry.
-    pub fn add_leader_line_note(&mut self, input: &LeaderNoteData) -> ApiResult<PmiId> {
+    pub fn add_leader_line_note(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        settings: &mut PmiSettings,
+        input: &LeaderNoteData,
+    ) -> ApiResult<PmiId> {
         let note = self.prepare_leader_line_note(input)?;
+        self.seed_settings(host, settings);
         Ok(self.commit_note(note))
+    }
+
+    /// Seeds the settings when the design has no annotation yet.
+    fn seed_settings(&self, host: &dyn PmiGeometryHost, settings: &mut PmiSettings) {
+        if self.items.is_empty() {
+            settings.initialize_for_first_annotation(
+                host.pmi_preferences(),
+                automatic_annotation_size(
+                    host.bodies_box_diameter(),
+                    host.document_length_unit_cm(),
+                ),
+            );
+        }
     }
 
     /// Validates a hole/thread note input and builds the note under the name it would get,
