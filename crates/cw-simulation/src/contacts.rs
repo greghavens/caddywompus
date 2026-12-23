@@ -824,7 +824,7 @@ pub struct Contacts {
     /// `autoGenerate` fail code 3 (§9.1).
     pub(crate) auto_contacts_supported: bool,
     /// The study's default automatic contact type: `BondedContactType`
-    /// (`SimBonded`) unless the general settings provide another (§9.1).
+    /// unless the general settings provide another (§9.1).
     pub(crate) default_auto_contact_type: ContactTypes,
     /// Any job for the study in progress makes `autoGenerate` fail code 3
     /// (§9.1).
@@ -1141,7 +1141,7 @@ impl Contacts {
     /// `autoGenerate()`: merges the job's result pairs into the study (§9.1):
     ///
     /// 1. solver-generated contacts are skipped — this collection never holds
-    ///    them (they are the solver's internal `SimSolverContacts`);
+    ///    them (they belong to the solver);
     /// 2. every other existing contact is compared with the result: a contact
     ///    whose primary/secondary references equal a result pair, in either
     ///    order (the forward test runs first), consumes that pair and is kept
@@ -1659,7 +1659,7 @@ mod tests {
         assert_eq!(
             new.kind(),
             ContactTypes::BondedContactType,
-            "SimBonded default"
+            "bonded default"
         );
         assert!(!new.is_manual());
     }
