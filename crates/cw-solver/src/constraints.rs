@@ -745,6 +745,34 @@ pub enum Constraint2D {
         bias: Local,
         fixed: Option<f64>,
     },
+    /// Line `line1 → line2` on body A tangent to B-spline `curve` (in body B's frame)
+    /// away from its ends. The line carries the point `foot` (in body A's frame): the foot
+    /// on the line of the world point `bias`, taken when the constraint is added. The
+    /// auxiliary variables are the curve parameter `aux[0]` (it starts at the curve point
+    /// closest to `bias`), the tangent scale `aux[1]` and, as `1` or `0`, whether body B was
+    /// grounded at the last preparation (`aux[2]`); only the parameter has a column.
+    ///
+    /// Four rows, at the parameter clamped into the curve's range: the line point minus the
+    /// curve point (two), and the line's unit direction minus the scale times the curve
+    /// derivative (two). The parameter's column is the negated derivative in the first two
+    /// rows and the negated scale times the second derivative in the last two while body B
+    /// is grounded; otherwise it is empty in the first two rows and the negated derivative
+    /// in the last two.
+    ///
+    /// Before each solve, when the line point is farther than the linear tolerance from the
+    /// curve point, the parameter moves to the curve point closest to the line point and
+    /// the scale becomes `±1/|C'|` (`1` when `|C'|` is at most `1e-9`), negative when the
+    /// derivative points against the line. The met row is `½·|1 − |d̂·Ĉ'|| + ½·dist(line,
+    /// C(t))`, met at or below the linear tolerance.
+    TangentLineBSpline {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        curve: crate::geom::BSpline,
+        aux: [usize; 3],
+        bias: Local,
+        foot: Local,
+    },
     /// Line `line1 → line2` on body A perpendicular to host curve `curve` (in body B's
     /// frame), solved as two pieces built once: the curve point at parameter `param` (a
     /// point fixed on body B) on the line, and the line's direction at `π/2` from the curve
@@ -886,6 +914,7 @@ impl Constraint2D {
             | Self::TangentCircleCurve { geom, .. }
             | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
+            | Self::TangentLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::TangentLineCurve { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
@@ -967,6 +996,7 @@ impl Constraint2D {
             | Self::PointOnBSpline { .. }
             | Self::PointOnCurve { .. } => 2,
             Self::PerpendicularLineBSpline { .. } => 3,
+            Self::TangentLineBSpline { .. } => 4,
             Self::TangentLineEllipse { .. }
             | Self::TangentEllipses { .. }
             | Self::TangentCurves { .. }
@@ -1088,6 +1118,7 @@ impl Constraint2D {
             | Self::TangentCurves { aux, .. }
             | Self::TangentEllipseCurve { aux, .. } => aux,
             Self::TangentCircleCurve { aux, .. } => aux,
+            Self::TangentLineBSpline { aux, .. } => aux,
             Self::PointOnPolyline { param, .. }
             | Self::PointOnBSpline { param, .. }
             | Self::PointOnCurve { param, .. }
@@ -1162,7 +1193,8 @@ impl Constraint2D {
             | Self::CircleVarDistance { .. }
             | Self::PointOnEllipse { .. }
             | Self::PerpendicularLineCurve { .. }
-            | Self::TangentLineCurve { .. } => 14,
+            | Self::TangentLineCurve { .. }
+            | Self::TangentLineBSpline { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
             Self::EqualPointLineDistances { .. } => 13,
             Self::PointOnPolyline { .. }
@@ -1222,6 +1254,7 @@ impl Constraint2D {
             Self::TangentCircleCurve { .. } => "TangentCircleCurve",
             Self::TangentEllipseCurve { .. } => "TangentEllipseCurve",
             Self::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
+            Self::TangentLineBSpline { .. } => "TangentLineBSpline",
             Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
             Self::TangentLineCurve { .. } => "TangentLineCurve",
             Self::AngleLimit { .. } => "AngleLimit",
@@ -1363,6 +1396,7 @@ impl Constraint2D {
             | Self::TangentCircleCurve { geom, .. }
             | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
+            | Self::TangentLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::TangentLineCurve { geom, .. }
             | Self::SymmetricLines { geom, .. }
@@ -2027,6 +2061,63 @@ impl Constraint2D {
                     };
                     let du = dir.scale(R::c(1.0) / dir.len());
                     out[0] = du.dot(tu).abs() * 0.5 + on.minus(l1).cross(du).abs() * 0.5;
+                }
+            }
+            Self::TangentLineBSpline {
+                geom,
+                line1,
+                line2,
+                curve,
+                aux,
+                foot,
+                ..
+            } => {
+                let (lb, cb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let t = ctx.aux(aux[0]);
+                let tc = t.v();
+                // Zero valued, with the parameter's column: carries the hand-set columns.
+                let dt = t - R::c(tc);
+                let (lo, hi) = curve.range();
+                let [c0, c1, c2] = curve.eval(tc.clamp(lo, hi), ctx.lin());
+                let cpose = ctx.pose(cb);
+                let on = cpose.point_r(c0.lift());
+                let origin = cpose.point_r(V2::new(R::c(0.0), R::c(0.0)));
+                let d1 = cpose.point_r(c1.lift()).minus(origin);
+                let local = V2::<f64>::new(line2.x - line1.x, line2.y - line1.y).unit();
+                let lpose = ctx.pose(lb);
+                let l1 = lpose.point(*line1);
+                let dir = lpose
+                    .point(Local::pt(line1.x + local.x, line1.y + local.y))
+                    .minus(l1);
+                if equations {
+                    let s = R::c(ctx.aux(aux[1]).v());
+                    let lp = lpose.point(*foot);
+                    let grounded = ctx.aux(aux[2]).v() != 0.0;
+                    let (d1v, d2v) = {
+                        let lo = cpose.point(Local::pt(0.0, 0.0));
+                        let a = cpose.point(Local::pt(c1.x, c1.y)).minus(lo);
+                        let b = cpose.point(Local::pt(c2.x, c2.y)).minus(lo);
+                        (V2::new(a.x.v(), a.y.v()), V2::new(b.x.v(), b.y.v()))
+                    };
+                    let (k0, k1) = if grounded {
+                        (d1v, d2v.scale(s.v()))
+                    } else {
+                        (V2::new(0.0, 0.0), d1v)
+                    };
+                    out[0] = lp.x - on.x - dt * R::c(k0.x);
+                    out[1] = lp.y - on.y - dt * R::c(k0.y);
+                    out[2] = dir.x - s * d1.x - dt * R::c(k1.x);
+                    out[3] = dir.y - s * d1.y - dt * R::c(k1.y);
+                } else {
+                    let tl = d1.len();
+                    let tu = if tl.v() > 0.0 {
+                        d1.scale(R::c(1.0) / tl)
+                    } else {
+                        d1
+                    };
+                    let du = dir.scale(R::c(1.0) / dir.len());
+                    out[0] = (R::c(1.0) - du.dot(tu).abs()).abs() * 0.5
+                        + on.minus(l1).cross(du).abs() * 0.5;
                 }
             }
             Self::PointOnPolyline {
