@@ -37,8 +37,8 @@ fn xy(p: Point3) -> Xy {
 enum Solver {
     /// A point: its body and its offset in that body's frame.
     Point { body: usize, local: Xy },
-    /// A line body.
-    Line { body: usize },
+    /// A line body and the line's direction in that body's frame.
+    Line { body: usize, dir: Xy },
     /// A circle body.
     Circle { body: usize },
 }
@@ -74,7 +74,7 @@ impl SolverContext {
 
     fn body(&self, id: EntityId) -> Option<usize> {
         match self.geometry.get(&id)? {
-            Solver::Line { body } | Solver::Circle { body } => Some(*body),
+            Solver::Line { body, .. } | Solver::Circle { body } => Some(*body),
             Solver::Point { body, .. } => Some(*body),
         }
     }
@@ -125,9 +125,13 @@ impl SolverContext {
         let Some(SketchEntity::Curve(curve)) = sketch.entity_by_id(id) else {
             return None;
         };
+        let Some(Solver::Line { dir, .. }) = self.geometry.get(&id) else {
+            return None;
+        };
         let start = self.point_now(*curve.point_refs().first()?)?;
         let (_, _, a) = self.iface.body_pose(body).ok()?;
-        Some((start, (a.cos(), a.sin())))
+        let (s, c) = a.sin_cos();
+        Some((start, (c * dir.0 - s * dir.1, s * dir.0 + c * dir.1)))
     }
 
     /// Add the constraint of the driving dimension `kind` (value `value`) to the system.
@@ -378,7 +382,7 @@ impl Sketch {
             let body = match shared_bodies.get(&r) {
                 Some(b) => *b,
                 None => {
-                    let b = ctx.iface.create_rbody(xy(p.geometry()), 0.0);
+                    let b = ctx.iface.create_rbody((0.0, 0.0), 0.0);
                     shared_bodies.insert(r, b);
                     b
                 }
@@ -397,12 +401,12 @@ impl Sketch {
                 && let CurveGeometry::Line(l) = &c.curve
             {
                 let d = l.direction();
-                let body = ctx.iface.create_rbody(xy(l.start()), d.y.atan2(d.x));
+                let body = ctx.iface.create_rbody((0.0, 0.0), 0.0);
                 if c.is_fixed() {
                     ctx.iface.ground(body).ok()?;
                 }
-                ctx.geometry.insert(c.id(), Solver::Line { body });
                 let dir = (d.x, d.y);
+                ctx.geometry.insert(c.id(), Solver::Line { body, dir });
                 for r in c.point_refs() {
                     let (pb, _) = ctx.point(*r)?;
                     if pb != body {
@@ -426,6 +430,10 @@ impl Sketch {
             let h = ctx.add_dimension(self, &d.kind, d.value)?;
             ctx.dimensions.insert(d.id, h);
         }
+        // A point body only translates.
+        for body in shared_bodies.values() {
+            ctx.iface.remove_rotation_freedom(*body).ok()?;
+        }
         Some(ctx)
     }
 
@@ -443,8 +451,39 @@ impl Sketch {
         Some(ctx.solve(self, h))
     }
 
+    /// The point an angular dimension's two lines share, held in place while the angle's
+    /// value changes so that the lines turn about it. The first line's start point is
+    /// tried before its end point; `None` for other dimensions and for lines with no
+    /// common end point.
+    fn angle_vertex(&self, kind: &DimensionKind) -> Option<EntityId> {
+        let DimensionKind::Angular {
+            line_one, line_two, ..
+        } = kind
+        else {
+            return None;
+        };
+        let ends = |id: &EntityId| match self.entity_by_id(*id) {
+            Some(SketchEntity::Curve(c)) if matches!(c.curve, CurveGeometry::Line(_)) => {
+                match c.point_refs() {
+                    [s, e, ..] => Some((*s, *e)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let (s1, e1) = ends(line_one)?;
+        let (s2, e2) = ends(line_two)?;
+        if s1 == s2 || s1 == e2 {
+            Some(s1)
+        } else if e1 == s2 || e1 == e2 {
+            Some(e1)
+        } else {
+            None
+        }
+    }
+
     /// The driving dimension `id` driven to `value` through the solver. `None` when the
-    /// sketch has no solver context.
+    /// sketch has no solver context. Changing an angle holds the lines' common point.
     pub(crate) fn solve_dimension_value(
         &mut self,
         id: DimensionId,
@@ -452,6 +491,16 @@ impl Sketch {
     ) -> Option<Result<(), SketchError>> {
         let mut ctx = self.solver_context(None)?;
         let h = *ctx.dimensions.get(&id)?;
+        if let Some(vertex) = self
+            .dimensions
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| self.angle_vertex(&d.kind))
+            && let Some((body, _)) = ctx.point(vertex)
+            && ctx.iface.ground(body).is_err()
+        {
+            return Some(Err(SketchError::InvalidGeometry("failed_to_solve")));
+        }
         if ctx.iface.change_value(h, value).is_err() {
             return Some(Err(SketchError::InvalidGeometry("failed_to_solve")));
         }
