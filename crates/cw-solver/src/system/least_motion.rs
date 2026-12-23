@@ -15,8 +15,9 @@
 //! 3. Otherwise the main path: a constraint between bodies that cannot move and that is
 //!    unmet ends the call as inconsistent with nothing moved; with the check on a new
 //!    constraint already marked redundant returns redundant, and new constraints that are
-//!    already met are tested for redundancy (implied by the others: redundant; independent:
-//!    solved with nothing moved; met only at a singular configuration: the disturbance test
+//!    already met are tested for redundancy (a single new constraint first through the
+//!    quick checks of [`super::quick_checks`]; then by rank: implied by the others:
+//!    redundant; independent: solved with nothing moved; met only at a singular configuration: the disturbance test
 //!    perturbs the target by the disturbance tolerance both ways and reports redundant when
 //!    both perturbed solves are inconsistent). Then the movable region grows from the new
 //!    constraint's bodies — excluded bodies are skipped — trying, in order, the side not
@@ -595,6 +596,21 @@ impl ConstraintSystem {
             return Ok(None);
         }
         let new = news[0];
+        // The quick checks first: implied (redundant), then free (solved, no rank test).
+        if self.quick_implied(new) {
+            self.mark_redundant(&[new]);
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Redundant,
+                disturbed: [None, None],
+            }));
+        }
+        if self.quick_free(new) {
+            self.mark_processed(&[new]);
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Solved,
+                disturbed: [None, None],
+            }));
+        }
         match self.rank_verdict(new, full_rank)? {
             Some(true) => {
                 self.mark_redundant(&[new]);

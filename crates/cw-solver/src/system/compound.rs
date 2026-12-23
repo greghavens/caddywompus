@@ -54,6 +54,12 @@ pub(super) struct Helper {
     pub body: RigidBody,
     /// Made by a group constraint (a group helper in the body tree).
     pub group: bool,
+    /// The bodies the helper stands for, each once, in the order its maker named them
+    /// (stored references: a helper as `HELPER_BASE + key`). The quick checks read the
+    /// last one.
+    pub stands_for: Vec<usize>,
+    /// Its creation stamp, on the same count as the user bodies'.
+    pub born: u64,
 }
 
 /// What the preparation pass knows of one constraint.
@@ -162,7 +168,7 @@ impl ConstraintSystem {
 
     /// The global index of a stored body reference: a user body as is, a helper
     /// (`HELPER_BASE + key`) by its key.
-    fn global_body(&self, body: usize) -> Option<usize> {
+    pub(super) fn global_body(&self, body: usize) -> Option<usize> {
         if body < HELPER_BASE {
             return Some(body);
         }
@@ -241,13 +247,30 @@ impl ConstraintSystem {
         self.next_helper_key += 1;
         let mut body = RigidBody::new(usize::MAX, 0.0, 0.0, 0.0);
         body.set_grounded(grounded);
+        let born = self.next_birth;
+        self.next_birth += 1;
         self.helpers.push(Helper {
             owner,
             key,
             body,
             group: false,
+            stands_for: Vec::new(),
+            born,
         });
         key
+    }
+
+    /// Records the bodies helper `key` stands for (stored references), each kept once in
+    /// the order given.
+    pub(super) fn set_stands_for(&mut self, key: usize, bodies: &[usize]) {
+        if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
+            h.stands_for.clear();
+            for &b in bodies {
+                if !h.stands_for.contains(&b) {
+                    h.stands_for.push(b);
+                }
+            }
+        }
     }
 
     /// The next attach order.
@@ -1508,6 +1531,7 @@ impl ConstraintSystem {
                 let ends = curve.end_pair(V2::new(eb.x, eb.y));
                 let keys = ends.map(|_| {
                     let k = self.new_helper(id, false);
+                    self.set_stands_for(k, &[lb, cb]);
                     if let Some(h) = self.helpers.iter_mut().find(|h| h.key == k) {
                         h.body.lock_rotation();
                     }
@@ -1563,6 +1587,8 @@ impl ConstraintSystem {
                     let u = ab.unit();
                     let s1 = helper(self.new_helper(id, false));
                     let s2 = helper(self.new_helper(id, true));
+                    self.set_stands_for(s1 - HELPER_BASE, &[a, b]);
+                    self.set_stands_for(s2 - HELPER_BASE, &[a, b]);
                     let end = pa.plus(u.scale(v));
                     let w = lp(ab);
                     let limit = |upper: bool| Constraint2D::AngleLimit {
@@ -1590,7 +1616,9 @@ impl ConstraintSystem {
                 } else {
                     ab.unit()
                 };
-                let s = helper(self.new_helper(id, false));
+                let key = self.new_helper(id, false);
+                self.set_stands_for(key, &[a, b]);
+                let s = helper(key);
                 let end = pa.plus(dir.scale(v));
                 let pieces = vec![
                     (self.next_seq(), coincidence(a, *local1, s, lp(pa))),
@@ -1933,6 +1961,7 @@ impl ConstraintSystem {
                 let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
                 let (p1, p2) = gap_centres(c1, r1, c2, r2, *gap, lin);
                 let s = helper(self.new_helper(id, false));
+                self.set_stands_for(s - HELPER_BASE, &[a, b]);
                 let pieces = vec![
                     (self.next_seq(), coincidence(s, lp(p1), a, origin)),
                     (self.next_seq(), coincidence(s, lp(p2), b, origin)),
@@ -2180,6 +2209,7 @@ impl ConstraintSystem {
                     let t = foot(self.world_point(tb, tl)).minus(du.scale(s));
                     let h = centre.plus(foot(centre).minus(centre).unit().scale(*gap));
                     let sk = helper(self.new_helper_at(id, false, h));
+                    self.set_stands_for(sk - HELPER_BASE, &[lb, cb]);
                     let pose = self.pose_of(sk);
                     pieces.push((
                         self.next_seq(),
@@ -2401,6 +2431,7 @@ impl ConstraintSystem {
         };
         let q = p.plus(u.scale(v));
         let s = HELPER_BASE + self.new_helper(id, false);
+        self.set_stands_for(s - HELPER_BASE, &[point_body, lb]);
         vec![
             (self.next_seq(), coincidence(point_body, point, s, lp(p))),
             (
@@ -2755,6 +2786,7 @@ impl ConstraintSystem {
         let mut pieces = Vec::new();
         if !self.points_on_perpendiculars(b1, p1, b2, p2, lb, dir) {
             let s = HELPER_BASE + self.new_helper(id, false);
+            self.set_stands_for(s - HELPER_BASE, &[b1, b2]);
             // The helper sits at the identity pose: its local frame is the world's.
             let mid = p1.plus(p2).scale(0.5);
             let along = Local::dir(n.x, n.y);
@@ -2840,6 +2872,9 @@ impl ConstraintSystem {
             HELPER_BASE + self.new_helper(id, false),
             HELPER_BASE + self.new_helper(id, false),
         ];
+        for &h in &s {
+            self.set_stands_for(h - HELPER_BASE, &[lines[0].0, lines[1].0]);
+        }
         let mut pieces = Vec::new();
         // The two point symmetries are made among the other pieces but build their own
         // pieces after them.
@@ -2901,6 +2936,9 @@ impl ConstraintSystem {
             HELPER_BASE + self.new_helper(id, false),
             HELPER_BASE + self.new_helper(id, false),
         ];
+        for &h in &s {
+            self.set_stands_for(h - HELPER_BASE, &bodies);
+        }
         let mut pieces = Vec::new();
         for &h in &s {
             pieces.push((self.next_seq(), coincidence(h, lp(p), lb, a)));

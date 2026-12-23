@@ -404,6 +404,13 @@ impl ConstraintSystem {
             (e.y * e.y + e.x * e.x).sqrt()
         };
         let key = self.new_helper_at(owner, false, c);
+        let stands: Vec<usize> = g
+            .members
+            .iter()
+            .map(|&(b, _)| b)
+            .chain(std::iter::once(g.centre.0))
+            .collect();
+        self.set_stands_for(key, &stands);
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.group = true;
         }
@@ -604,6 +611,8 @@ impl ConstraintSystem {
         let p0 = self.world_point(g.members[0].0, g.members[0].1);
         let (i0, j0) = g.cells[0];
         let key = self.new_helper_at(owner, false, V2::new(0.0, 0.0));
+        let stands: Vec<usize> = g.members.iter().map(|&(b, _)| b).collect();
+        self.set_stands_for(key, &stands);
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.group = true;
         }
@@ -707,6 +716,14 @@ impl ConstraintSystem {
             h.group = true;
             h.body.scalable = !pinned;
         }
+        // The helper stands for the members' bodies, then the centre's.
+        let stands: Vec<usize> = g
+            .members
+            .iter()
+            .map(|&(b, _)| b)
+            .chain(std::iter::once(g.centre.0))
+            .collect();
+        self.set_stands_for(key, &stands);
         let radius = if pinned { d } else { -1.0 };
         let on_helper = |w: V2<f64>| Local::pt(w.x - c.x, w.y - c.y);
         let hb = HELPER_BASE + key;

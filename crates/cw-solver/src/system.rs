@@ -25,6 +25,7 @@ mod do_solve;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
+mod quick_checks;
 mod reduction;
 
 use std::collections::HashMap;
@@ -488,6 +489,10 @@ pub struct ConstraintSystem {
     next_seq: u64,
     /// The key the next helper body gets (keys are never reused).
     next_helper_key: usize,
+    /// The creation order of each user body (shared with the helpers' `born`).
+    body_births: Vec<u64>,
+    /// The creation stamp the next user or helper body gets.
+    next_birth: u64,
     /// The id the next nested compound gets (above every handle id).
     next_sub_id: usize,
     /// The line-line distances created with a value below the linear tolerance.
@@ -571,6 +576,8 @@ impl ConstraintSystem {
             seqs: HashMap::new(),
             next_seq: 0,
             next_helper_key: 0,
+            body_births: Vec::new(),
+            next_birth: 0,
             next_sub_id: compound::SUB_BASE,
             zero_lines: std::collections::HashSet::new(),
             modes: HashMap::new(),
@@ -601,6 +608,8 @@ impl ConstraintSystem {
         self.radius_link.push(None);
         self.positioned.push(false);
         self.solved_externally.push(false);
+        self.body_births.push(self.next_birth);
+        self.next_birth += 1;
         self.next_body += 1;
         idx
     }
@@ -940,6 +949,7 @@ impl ConstraintSystem {
         self.radius_link.remove(body);
         self.positioned.remove(body);
         self.solved_externally.remove(body);
+        self.body_births.remove(body);
         for link in self.radius_link.iter_mut() {
             match *link {
                 Some(l) if l == body => *link = None,

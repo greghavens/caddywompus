@@ -67,6 +67,7 @@ pub(super) mod code {
     pub const SIGNED_POINT_LINE: u16 = 0x50;
     pub const POINT_LINE: u16 = 0x51;
     pub const LINE_LINE: u16 = 0x52;
+    pub const SYMMETRIC_POINTS: u16 = 0x53;
     pub const TANGENT_LINE_CIRCLE: u16 = 0x56;
     pub const SYMMETRIC_CIRCLES: u16 = 0x5d;
     pub const POINT_ON_CURVE: u16 = 0x60;
@@ -101,6 +102,7 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         C::CoincidentPoints { .. } => code::COINCIDENT,
         C::PointOnCircle { .. } => code::POINT_ON_CIRCLE,
         C::TangentLineCircle { .. } => code::TANGENT_LINE_CIRCLE,
+        C::MirroredPoints { .. } => code::SYMMETRIC_POINTS,
         C::SymmetricCircles { .. } => code::SYMMETRIC_CIRCLES,
         C::PointOnCurve { .. } => code::POINT_ON_CURVE,
         C::PointOnBSpline { .. } => code::POINT_ON_BSPLINE,
@@ -373,7 +375,7 @@ impl ConstraintSystem {
     }
 
     /// Whether every geometry the constraints place on `body` is a point at one position.
-    fn is_point_body(&self, body: usize) -> bool {
+    pub(super) fn is_point_body(&self, body: usize) -> bool {
         let tol = self.linear_tolerance();
         let mut first: Option<V2<f64>> = None;
         for (_, c) in &self.constraints {
