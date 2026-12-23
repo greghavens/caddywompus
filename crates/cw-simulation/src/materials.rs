@@ -545,7 +545,7 @@ impl MaterialAssignments {
     }
 
     /// `item(index)`: 0-based; **fails with code 3 when out of range**
-    /// (the reference header said null, the code raises).
+    /// (it does not return null).
     ///
     /// # Errors
     /// Code 4 when the collection was deleted with its study; code 3 when the
