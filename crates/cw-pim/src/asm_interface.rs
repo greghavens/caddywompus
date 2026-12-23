@@ -1261,6 +1261,17 @@ impl Ord for ProfileEdgeTagData {
     }
 }
 
+/// The decimal text of `value` in the C locale, as kernel character bytes.
+pub fn to_asm_bytes(value: i32) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+/// Replaces `out` with the decimal text of `value` in the C locale.
+pub fn to_byte_array(value: i32, out: &mut Vec<u8>) {
+    out.clear();
+    out.extend_from_slice(value.to_string().as_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1665,5 +1676,14 @@ mod tests {
 
         let mut late = ProfileEdgeTagData::default();
         assert_eq!(late.restore_from_string("SA EA AD"), Err(TextRangeError));
+    }
+
+    #[test]
+    fn integers_become_their_decimal_text() {
+        assert_eq!(to_asm_bytes(-1203), b"-1203");
+        assert_eq!(to_asm_bytes(0), b"0");
+        let mut out = b"stale bytes".to_vec();
+        to_byte_array(i32::MIN, &mut out);
+        assert_eq!(out, b"-2147483648");
     }
 }
