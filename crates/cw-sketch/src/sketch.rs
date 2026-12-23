@@ -1997,6 +1997,9 @@ pub(crate) fn conic_nurbs(
     if !(1e-11..=1.0 - 1e-11).contains(&rho) {
         return None;
     }
+    if ![start, apex, end].into_iter().all(all_finite) {
+        return None;
+    }
     if (apex - start).cross(end - start).length() < 1e-10 {
         return None;
     }
@@ -6224,6 +6227,16 @@ mod tests {
             )
             .expect("created");
         assert!(!unbuilt(&s, id));
+    }
+
+    #[test]
+    fn a_conic_with_a_point_that_is_not_finite_is_not_built() {
+        let a = Point3::new(0.0, 0.0, 0.0);
+        let b = Point3::new(4.0, 0.0, 0.0);
+        let far = Point3::new(f64::INFINITY, 2.0, 0.0);
+        assert!(conic_nurbs(a, far, b, 0.5).is_none());
+        assert!(conic_nurbs(far, Point3::new(2.0, 2.0, 0.0), b, 0.5).is_none());
+        assert!(conic_nurbs(a, Point3::new(2.0, f64::NAN, 0.0), b, 0.5).is_none());
     }
 
     #[test]
