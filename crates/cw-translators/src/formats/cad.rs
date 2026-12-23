@@ -409,7 +409,7 @@ const fn object_class(dxf: &'static str, cpp: &'static str, proxy_flags: i16) ->
 }
 
 /// The classes the writers declare, in the order the DWG writer numbers them from 500.
-pub const DRAWING_CLASSES: [CadClass; 9] = [
+pub const DRAWING_CLASSES: [CadClass; 11] = [
     object_class("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", 0),
     object_class("ACDBPLACEHOLDER", "AcDbPlaceHolder", 0),
     object_class("LAYOUT", "AcDbLayout", 0),
@@ -425,6 +425,8 @@ pub const DRAWING_CLASSES: [CadClass; 9] = [
         entity: false,
     },
     object_class("DICTIONARYVAR", "AcDbDictionaryVar", 0),
+    object_class("ACDBDETAILVIEWSTYLE", "AcDbDetailViewStyle", 1025),
+    object_class("ACDBSECTIONVIEWSTYLE", "AcDbSectionViewStyle", 1025),
 ];
 
 // ---------------------------------------------------------------------------------------
@@ -706,13 +708,23 @@ pub fn default_scales(metric: bool) -> &'static [ScaleDef] {
     }
 }
 
-/// The drawing variables kept in the variables dictionary: the current annotation scale,
-/// multileader style and table style.
-pub const DEFAULT_VARIABLES: &[(&str, &str)] = &[
-    ("CANNOSCALE", "1:1"),
-    ("CMLEADERSTYLE", "Standard"),
-    ("CTABLESTYLE", "Standard"),
-];
+/// The number of drawing variables a new drawing keeps.
+pub const DEFAULT_VARIABLE_COUNT: usize = 5;
+
+/// The drawing variables kept in the variables dictionary of a drawing with the given
+/// measurement: the current annotation scale, multileader style, table style, detail view
+/// style and section view style.
+#[must_use]
+pub fn default_variables(metric: bool) -> [(&'static str, &'static str); DEFAULT_VARIABLE_COUNT] {
+    let view = super::view_styles::view_style_name(metric);
+    [
+        ("CANNOSCALE", "1:1"),
+        ("CMLEADERSTYLE", "Standard"),
+        ("CTABLESTYLE", "Standard"),
+        ("CVIEWDETAILSTYLE", view),
+        ("CVIEWSECTIONSTYLE", view),
+    ]
+}
 
 /// The values of a multileader style.
 #[derive(Clone, Copy, Debug, PartialEq)]
