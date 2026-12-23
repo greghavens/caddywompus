@@ -1859,6 +1859,448 @@ impl PlanarSubdivision {
     }
 }
 
+/// The largest distance from the arc `s1 e1` about `c1` to the arc `s2 e2` about `c2`, as
+/// the kernel measures it.
+#[must_use]
+pub fn dist_arc_arc(s1: V2, e1: V2, c1: V2, s2: V2, e2: V2, c2: V2) -> f64 {
+    let r1 = d2(s1, c1).sqrt();
+    let r2 = d2(s2, c2).sqrt();
+    let on = |c: V2, r: f64, n: V2| [r * n[0] + c[0], r * n[1] + c[1]];
+    if is_improper(sub(c1, c2)) {
+        if arc_contains_point(s1, e1, c1, on(c1, r1, normalized2(sub(c2, s2))), 0.0, false)
+            || arc_contains_point(s1, e1, c1, on(c1, r1, normalized2(sub(c2, e2))), 0.0, false)
+            || arc_contains_point(s2, e2, c2, on(c2, r2, normalized2(sub(c1, s1))), 0.0, false)
+            || arc_contains_point(s2, e2, c2, on(c2, r2, normalized2(sub(c1, e1))), 0.0, false)
+        {
+            return r2 + r1;
+        }
+        let de = dist_point_arc(e1, s2, e2, c2);
+        let ds = dist_point_arc(s1, s2, e2, c2);
+        return if ds <= de { de } else { ds };
+    }
+    let n = normalized2(sub(c2, c1));
+    let q1 = [n[0] * r1 + c1[0], n[1] * r1 + c1[1]];
+    let a = if arc_contains_point(s1, e1, c1, q1, 0.0, false) {
+        dist_point_arc(q1, s2, e2, c2)
+    } else {
+        -1.0
+    };
+    let q2 = [c1[0] - n[0] * r1, c1[1] - n[1] * r1];
+    let b = if arc_contains_point(s1, e1, c1, q2, 0.0, false) {
+        dist_point_arc(q2, s2, e2, c2)
+    } else {
+        -1.0
+    };
+    let ds = dist_point_arc(s1, s2, e2, c2);
+    let mut m = if a <= b { b } else { a };
+    let de = dist_point_arc(e1, s2, e2, c2);
+    let d = if ds <= de { de } else { ds };
+    if m <= d {
+        m = d;
+    }
+    m
+}
+
+/// The largest distance from the arc `s e` about `c` to the segment `a b`, as the kernel
+/// measures it.
+#[must_use]
+pub fn dist_arc_segment(s: V2, e: V2, c: V2, a: V2, b: V2) -> f64 {
+    let dps = super::dist_point_segment;
+    let r = d2(s, c).sqrt();
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = ((c[1] - a[1]) * dy + (c[0] - a[0]) * dx) / (dy * dy + dx * dx);
+    let f = [t * dx + a[0], t * dy + a[1]];
+    let mut res;
+    if is_improper(sub(f, c)) {
+        let n1 = normalized2([-(a[1] - b[1]), a[0] - b[0]]);
+        let q1 = [r * n1[0] + c[0], r * n1[1] + c[1]];
+        let n2 = normalized2([a[1] - b[1], -(a[0] - b[0])]);
+        let q2 = [r * n2[0] + c[0], r * n2[1] + c[1]];
+        let mut x = if arc_contains_point(s, e, c, q1, 0.0, false) {
+            dps(q1, a, b)
+        } else {
+            -1.0
+        };
+        res = -1.0;
+        if arc_contains_point(s, e, c, q2, 0.0, false) {
+            let d = dps(q2, a, b);
+            if x <= d {
+                x = d;
+            }
+        } else if x <= -1.0 {
+            x = -1.0;
+        }
+        if -1.0 <= x {
+            res = x;
+        }
+    } else {
+        let n = normalized2(sub(c, f));
+        let q = [r * n[0] + c[0], r * n[1] + c[1]];
+        res = if arc_contains_point(s, e, c, q, 0.0, false) {
+            dps(q, a, b)
+        } else {
+            -1.0
+        };
+    }
+    let de = dps(e, a, b);
+    let mut d = dps(s, a, b);
+    if d <= de {
+        d = de;
+    }
+    if res <= d {
+        res = d;
+    }
+    res
+}
+
+/// The largest distance from the segment `a b` to the arc `s e` about `c`, as the kernel
+/// measures it.
+#[must_use]
+pub fn dist_segment_arc(a: V2, b: V2, s: V2, e: V2, c: V2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = ((c[1] - a[1]) * dy + (c[0] - a[0]) * dx) / (dy * dy + dx * dx);
+    let f = [t * dx + a[0], t * dy + a[1]];
+    let (ay, ax) = (a[1] - f[1], a[0] - f[0]);
+    let outside = 0.0 < ay * ay + ax * ax
+        && 0.0 < (b[1] - f[1]) * (b[1] - f[1]) + (b[0] - f[0]) * (b[0] - f[0])
+        && (f[1] - b[1]) * ay + (f[0] - b[0]) * ax < 0.0;
+    let mut x = if outside {
+        -1.0
+    } else {
+        dist_point_arc(f, s, e, c)
+    };
+    let db = dist_point_arc(b, s, e, c);
+    let mut da = dist_point_arc(a, s, e, c);
+    if da <= db {
+        da = db;
+    }
+    if x <= da {
+        x = da;
+    }
+    x
+}
+
+/// Direction from `p` along `curve`: towards its end, or towards its start.
+#[must_use]
+pub fn curve_direction(curve: &InputCurve, p: V2, toward_end: bool) -> V2 {
+    if curve.is_arc {
+        let (dx, dy) = (p[0] - curve.center[0], p[1] - curve.center[1]);
+        return if toward_end { [-dy, dx] } else { [dy, -dx] };
+    }
+    if toward_end {
+        if p == curve.end {
+            sub(curve.end, curve.start)
+        } else {
+            sub(curve.end, p)
+        }
+    } else if p == curve.start {
+        sub(curve.start, curve.end)
+    } else {
+        sub(curve.start, p)
+    }
+}
+
+/// A segment as the angular order sees it; `id` is `None` for a probe that is not stored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegView {
+    /// The stored segment, if any.
+    pub id: Option<SegId>,
+    /// Start vertex.
+    pub start: VertId,
+    /// End vertex.
+    pub end: VertId,
+    /// Start position.
+    pub sp: V2,
+    /// End position.
+    pub ep: V2,
+    /// Arc rather than line.
+    pub is_arc: bool,
+    /// Arc centre.
+    pub center: V2,
+}
+
+/// A vertex id for a probe end that is not stored.
+pub const PROBE_VERTEX: VertId = usize::MAX;
+
+fn leaving(v: &SegView, from_start: bool) -> V2 {
+    let c = v.center;
+    let d = if from_start {
+        if v.is_arc {
+            [-(v.sp[1] - c[1]), v.sp[0] - c[0]]
+        } else {
+            sub(v.ep, v.sp)
+        }
+    } else if v.is_arc {
+        [v.ep[1] - c[1], -(v.ep[0] - c[0])]
+    } else {
+        sub(v.sp, v.ep)
+    };
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if l == 0.0 {
+        [0.0, 0.0]
+    } else {
+        [d[0] * (1.0 / l), (1.0 / l) * d[1]]
+    }
+}
+
+fn curvature_sign(c: V2, p: V2, d: V2, first: bool) -> f64 {
+    let x = (c[1] - (d[1] + p[1])) * ((p[0] + d[0]) - p[0]) - (c[0] - (p[0] + d[0])) * ((d[1] + p[1]) - p[1]);
+    let negative = if first { x < 0.0 } else { !(0.0 <= x) };
+    if negative { -1.0 } else { 1.0 }
+}
+
+
+impl PlanarSubdivision {
+    /// The view of a stored segment.
+    #[must_use]
+    pub fn view(&self, s: SegId) -> SegView {
+        let seg = &self.segments[s];
+        SegView {
+            id: Some(s),
+            start: seg.start,
+            end: seg.end,
+            sp: self.start_of(s),
+            ep: self.end_of(s),
+            is_arc: seg.is_arc,
+            center: seg.center,
+        }
+    }
+
+    /// The order of the segments around the vertex `pivot`: by the angle at which they
+    /// leave it, counter-clockwise from the positive x direction; nearly equal directions
+    /// of arcs order by signed curvature, equal ones by [`left_of_segment`].
+    #[must_use]
+    pub fn angular_less(&self, a: &SegView, b: &SegView, pivot: VertId) -> bool {
+        if a.id.is_some() && a.id == b.id {
+            return false;
+        }
+        let a_start = pivot == a.start;
+        let b_start = pivot == b.start;
+        let da = leaving(a, a_start);
+        let db = leaving(b, b_start);
+        let (ax, ay) = (da[0], da[1]);
+        let (bx, by) = (db[0], db[1]);
+        let mut less = (0.0 <= ay && (by < 0.0 || (0.0 <= by && bx < ax)))
+            || (ay <= 0.0 && by < 0.0 && ax < bx);
+        if MIN_DIST_SQ * 1_000_000.0 <= (ay - by) * (ay - by) + (ax - bx) * (ax - bx)
+            || (!a.is_arc && !b.is_arc)
+        {
+            if ax == bx && ay == by {
+                less = left_of_segment((a.sp, a.ep, a.is_arc, a.center), (b.sp, b.ep, b.is_arc, b.center));
+            }
+            return less;
+        }
+        let p = if a_start { a.sp } else { a.ep };
+        let ka = if a.is_arc {
+            (1.0 / d2(a.sp, a.center)) * curvature_sign(a.center, p, da, true)
+        } else {
+            0.0
+        };
+        let kb = if b.is_arc {
+            (1.0 / d2(b.sp, b.center)) * curvature_sign(b.center, p, da, false)
+        } else {
+            0.0
+        };
+        ka < kb
+    }
+
+    /// Insert `s` into the angular list of vertex `v`; false when an equal one is there.
+    pub fn insert_at_vertex(&mut self, v: VertId, s: SegId) -> bool {
+        let sv = self.view(s);
+        let list = &self.vertices[v].segments;
+        let at = list.partition_point(|&x| self.angular_less(&self.view(x), &sv, v));
+        if let Some(&x) = list.get(at)
+            && !self.angular_less(&sv, &self.view(x), v)
+        {
+            return false;
+        }
+        self.vertices[v].segments.insert(at, s);
+        true
+    }
+
+    /// Direction from `p` along stored segment `s`: towards its end, or towards its start.
+    #[must_use]
+    pub fn segment_direction(&self, s: SegId, p: V2, toward_end: bool) -> V2 {
+        let seg = &self.segments[s];
+        if seg.is_arc {
+            let (dx, dy) = (p[0] - seg.center[0], p[1] - seg.center[1]);
+            return if toward_end { [-dy, dx] } else { [dy, -dx] };
+        }
+        let (sp, ep) = (self.start_of(s), self.end_of(s));
+        if toward_end { sub(ep, sp) } else { sub(sp, ep) }
+    }
+
+    /// True when the part of `curve` on one side of `p` (before `p` with `before`, after it
+    /// otherwise) stays within the minimum distance of the part of segment `s` on one side
+    /// of `p` (before `p` with `reversed`).
+    #[must_use]
+    pub fn curve_stays_on_segment(
+        &self,
+        s: SegId,
+        curve: &InputCurve,
+        before: bool,
+        reversed: bool,
+        p: V2,
+    ) -> bool {
+        let seg = &self.segments[s];
+        let (pa, pb) = if reversed {
+            (self.start_of(s), p)
+        } else {
+            (p, self.end_of(s))
+        };
+        let (ca, cb) = if before { (curve.start, p) } else { (p, curve.end) };
+        let adj = if curve.is_arc {
+            adjusted_center(ca, cb, curve.center)
+        } else {
+            [0.0, 0.0]
+        };
+        let d = match (seg.is_arc, curve.is_arc) {
+            (false, false) => {
+                let d1 = super::dist_point_segment(ca, pa, pb);
+                let d2 = super::dist_point_segment(cb, pa, pb);
+                if d1 <= d2 { d2 } else { d1 }
+            }
+            (false, true) => dist_arc_segment(ca, cb, adj, pa, pb),
+            (true, false) => dist_segment_arc(ca, cb, pa, pb, seg.center),
+            (true, true) => dist_arc_arc(ca, cb, adj, pa, pb, seg.center),
+        };
+        !(MIN_DIST < d) && MIN_DIST != d
+    }
+
+    /// The same test with the roles swapped: the segment part stays within the minimum
+    /// distance of the curve part.
+    #[must_use]
+    pub fn segment_stays_on_curve(
+        &self,
+        curve: &InputCurve,
+        s: SegId,
+        p: V2,
+        before: bool,
+        reversed: bool,
+    ) -> bool {
+        let seg = &self.segments[s];
+        let (sa, sb) = if reversed {
+            (self.start_of(s), p)
+        } else {
+            (p, self.end_of(s))
+        };
+        let (ca, cb) = if before { (curve.start, p) } else { (p, curve.end) };
+        let d = match (curve.is_arc, seg.is_arc) {
+            (false, false) => {
+                let d1 = super::dist_point_segment(sa, ca, cb);
+                let d2 = super::dist_point_segment(sb, ca, cb);
+                if d1 <= d2 { d2 } else { d1 }
+            }
+            (false, true) => dist_arc_segment(sa, sb, seg.center, ca, cb),
+            (true, false) => dist_segment_arc(sa, sb, ca, cb, curve.center),
+            (true, true) => dist_arc_arc(sa, sb, seg.center, ca, cb, curve.center),
+        };
+        !(MIN_DIST < d) && MIN_DIST != d
+    }
+
+    /// True when `curve` leaves `p` in the direction segment `s` does (within one degree)
+    /// and the two run together.
+    #[must_use]
+    pub fn runs_along(&self, s: SegId, curve: &InputCurve, before: bool, reversed: bool, p: V2) -> bool {
+        let ds = self.segment_direction(s, p, !reversed);
+        let dc = curve_direction(curve, p, !before);
+        let diff = ds[1].atan2(ds[0]) - dc[1].atan2(dc[0]);
+        let deg = 0.017453292519943295;
+        let two_pi = 6.283185307179586;
+        if diff.abs() <= deg || (diff.abs() - two_pi).abs() <= deg {
+            self.curve_stays_on_segment(s, curve, before, reversed, p)
+                || self.segment_stays_on_curve(curve, s, p, before, reversed)
+        } else {
+            false
+        }
+    }
+
+    /// The face that the part of `curve` on one side of `p` (before `p` with `before`, after
+    /// it otherwise) runs into where it crosses segment `s` at `p`; `None` when it runs along
+    /// a segment.
+    #[must_use]
+    pub fn decide_face_at_cross(
+        &self,
+        curve: &InputCurve,
+        p: V2,
+        s: SegId,
+        before: bool,
+    ) -> Option<FaceId> {
+        let far = if before { curve.start } else { curve.end };
+        let mut local = *curve;
+        if curve.is_arc {
+            if before {
+                local.end = p;
+            } else {
+                local.start = p;
+            }
+            if !arc_is_consistent(local.start, local.end, local.center) {
+                local.center = adjusted_center(local.start, local.end, local.center);
+            }
+        }
+        let seg = &self.segments[s];
+        let (ss, se) = (self.start_of(s), self.end_of(s));
+        if p == ss || p == se {
+            let v1 = if p == ss { seg.start } else { seg.end };
+            let vp = self.vertices[v1].pos;
+            let probe = SegView {
+                id: None,
+                start: if before { PROBE_VERTEX } else { v1 },
+                end: if before { v1 } else { PROBE_VERTEX },
+                sp: if before { far } else { vp },
+                ep: if before { vp } else { far },
+                is_arc: curve.is_arc,
+                center: if curve.is_arc { local.center } else { [0.0, 0.0] },
+            };
+            let list = &self.vertices[v1].segments;
+            let mut at = list.partition_point(|&x| !self.angular_less(&probe, &self.view(x), v1));
+            if at == list.len() {
+                at = 0;
+            }
+            let test = |x: SegId| {
+                let rev = self.segments[x].end == v1;
+                if before {
+                    self.curve_stays_on_segment(x, curve, true, rev, p)
+                } else {
+                    self.runs_along(x, curve, false, rev, p)
+                }
+            };
+            let next = list[at];
+            if test(next) {
+                return None;
+            }
+            let prev = list[if at == 0 { list.len() - 1 } else { at - 1 }];
+            if test(prev) {
+                return None;
+            }
+            let n = &self.segments[next];
+            return if n.start == v1 { n.right_face } else { n.left_face };
+        }
+        if !seg.is_arc && !curve.is_arc {
+            if line_contains_point(ss, se, far, MIN_DIST_SQ) {
+                return None;
+            }
+        } else if seg.is_arc && curve.is_arc {
+            let c = local.center;
+            if d2(seg.center, c) < MIN_DIST_SQ
+                && (d2(ss, seg.center).sqrt() - d2(local.start, c).sqrt()).abs() < MIN_DIST
+            {
+                return None;
+            }
+        }
+        let d = if seg.is_arc {
+            [p[1] - seg.center[1], -(p[0] - seg.center[0])]
+        } else {
+            sub(ss, se)
+        };
+        let ns = normalized2(d);
+        let nc = normalized2(curve_direction(&local, p, !before));
+        let x = (p[0] - (ns[0] + p[0])) * ((nc[1] + p[1]) - p[1])
+            - (p[1] - (ns[1] + p[1])) * ((nc[0] + p[0]) - p[0]);
+        if x < 0.0 { seg.right_face } else { seg.left_face }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
