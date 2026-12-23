@@ -2059,11 +2059,11 @@ fn leaving(v: &SegView, from_start: bool) -> V2 {
 }
 
 fn curvature_sign(c: V2, p: V2, d: V2, first: bool) -> f64 {
-    let x = (c[1] - (d[1] + p[1])) * ((p[0] + d[0]) - p[0]) - (c[0] - (p[0] + d[0])) * ((d[1] + p[1]) - p[1]);
+    let x = (c[1] - (d[1] + p[1])) * ((p[0] + d[0]) - p[0])
+        - (c[0] - (p[0] + d[0])) * ((d[1] + p[1]) - p[1]);
     let negative = if first { x < 0.0 } else { !(0.0 <= x) };
     if negative { -1.0 } else { 1.0 }
 }
-
 
 impl PlanarSubdivision {
     /// The view of a stored segment.
@@ -2101,7 +2101,10 @@ impl PlanarSubdivision {
             || (!a.is_arc && !b.is_arc)
         {
             if ax == bx && ay == by {
-                less = left_of_segment((a.sp, a.ep, a.is_arc, a.center), (b.sp, b.ep, b.is_arc, b.center));
+                less = left_of_segment(
+                    (a.sp, a.ep, a.is_arc, a.center),
+                    (b.sp, b.ep, b.is_arc, b.center),
+                );
             }
             return less;
         }
@@ -2163,7 +2166,11 @@ impl PlanarSubdivision {
         } else {
             (p, self.end_of(s))
         };
-        let (ca, cb) = if before { (curve.start, p) } else { (p, curve.end) };
+        let (ca, cb) = if before {
+            (curve.start, p)
+        } else {
+            (p, curve.end)
+        };
         let adj = if curve.is_arc {
             adjusted_center(ca, cb, curve.center)
         } else {
@@ -2199,7 +2206,11 @@ impl PlanarSubdivision {
         } else {
             (p, self.end_of(s))
         };
-        let (ca, cb) = if before { (curve.start, p) } else { (p, curve.end) };
+        let (ca, cb) = if before {
+            (curve.start, p)
+        } else {
+            (p, curve.end)
+        };
         let d = match (curve.is_arc, seg.is_arc) {
             (false, false) => {
                 let d1 = super::dist_point_segment(sa, ca, cb);
@@ -2216,7 +2227,14 @@ impl PlanarSubdivision {
     /// True when `curve` leaves `p` in the direction segment `s` does (within one degree)
     /// and the two run together.
     #[must_use]
-    pub fn runs_along(&self, s: SegId, curve: &InputCurve, before: bool, reversed: bool, p: V2) -> bool {
+    pub fn runs_along(
+        &self,
+        s: SegId,
+        curve: &InputCurve,
+        before: bool,
+        reversed: bool,
+        p: V2,
+    ) -> bool {
         let ds = self.segment_direction(s, p, !reversed);
         let dc = curve_direction(curve, p, !before);
         let diff = ds[1].atan2(ds[0]) - dc[1].atan2(dc[0]);
@@ -2265,7 +2283,11 @@ impl PlanarSubdivision {
                 sp: if before { far } else { vp },
                 ep: if before { vp } else { far },
                 is_arc: curve.is_arc,
-                center: if curve.is_arc { local.center } else { [0.0, 0.0] },
+                center: if curve.is_arc {
+                    local.center
+                } else {
+                    [0.0, 0.0]
+                },
             };
             let list = &self.vertices[v1].segments;
             let mut at = list.partition_point(|&x| !self.angular_less(&probe, &self.view(x), v1));
@@ -2289,7 +2311,11 @@ impl PlanarSubdivision {
                 return None;
             }
             let n = &self.segments[next];
-            return if n.start == v1 { n.right_face } else { n.left_face };
+            return if n.start == v1 {
+                n.right_face
+            } else {
+                n.left_face
+            };
         }
         if !seg.is_arc && !curve.is_arc {
             if line_contains_point(ss, se, far, MIN_DIST_SQ) {
@@ -2312,7 +2338,11 @@ impl PlanarSubdivision {
         let nc = normalized2(curve_direction(&local, p, !before));
         let x = (p[0] - (ns[0] + p[0])) * ((nc[1] + p[1]) - p[1])
             - (p[1] - (ns[1] + p[1])) * ((nc[0] + p[0]) - p[0]);
-        if x < 0.0 { seg.right_face } else { seg.left_face }
+        if x < 0.0 {
+            seg.right_face
+        } else {
+            seg.left_face
+        }
     }
 }
 
@@ -2336,7 +2366,11 @@ impl PlanarSubdivision {
             sp: vp,
             ep: p,
             is_arc: curve.is_arc,
-            center: if curve.is_arc { local.center } else { [0.0, 0.0] },
+            center: if curve.is_arc {
+                local.center
+            } else {
+                [0.0, 0.0]
+            },
         };
         let list = &self.vertices[v].segments;
         let mut at = list.partition_point(|&x| !self.angular_less(&probe, &self.view(x), v));
@@ -2353,7 +2387,11 @@ impl PlanarSubdivision {
             return None;
         }
         let n = &self.segments[next];
-        if n.start == v { n.right_face } else { n.left_face }
+        if n.start == v {
+            n.right_face
+        } else {
+            n.left_face
+        }
     }
 }
 
@@ -2382,8 +2420,7 @@ impl PlanarSubdivision {
         let lo = self
             .components
             .partition_point(|c| left_of(verts[c.root].pos, p));
-        let hi = lo
-            + self.components[lo..].partition_point(|c| !left_of(p, verts[c.root].pos));
+        let hi = lo + self.components[lo..].partition_point(|c| !left_of(p, verts[c.root].pos));
         self.components.drain(lo..hi);
     }
 
@@ -2502,7 +2539,10 @@ impl PlanarSubdivision {
             self.arcs = arcs;
             (s1, s2)
         } else {
-            (self.push_piece(v1, vn, None, s), self.push_piece(vn, v2, None, s))
+            (
+                self.push_piece(v1, vn, None, s),
+                self.push_piece(vn, v2, None, s),
+            )
         };
         for f in [self.segments[s].left_face, self.segments[s].right_face]
             .into_iter()
@@ -2736,6 +2776,125 @@ impl PlanarSubdivision {
             walks[k].v = nv;
             if nn.is_none() {
                 return true;
+            }
+        }
+    }
+}
+
+impl PlanarSubdivision {
+    /// Index of the component whose root sits exactly at `p`.
+    #[must_use]
+    pub fn component_at(&self, p: V2) -> Option<usize> {
+        let at = self
+            .components
+            .partition_point(|c| left_of(self.vertices[c.root].pos, p));
+        self.components
+            .get(at)
+            .filter(|c| !left_of(p, self.vertices[c.root].pos))
+            .map(|_| at)
+    }
+
+    /// Make `new` the root of the component rooted at `old`. The component keeps its extent;
+    /// it is re-keyed at the new root's position unless a component is already keyed there.
+    pub fn change_representative(&mut self, old: VertId, new: VertId) {
+        self.vertices[old].parent = Some(new);
+        self.vertices[new].parent = None;
+        let Some(at) = self.component_at(self.vertices[old].pos) else {
+            return;
+        };
+        let mut c = self.components.remove(at);
+        c.root = new;
+        if self.component_at(self.vertices[new].pos).is_none() {
+            let q = self.vertices[new].pos;
+            let pos = self
+                .components
+                .partition_point(|k| left_of(self.vertices[k.root].pos, q));
+            self.components.insert(pos, c);
+        }
+    }
+
+    /// Replace `old` by `new` as the representative or an isolated segment of `face`;
+    /// `new` of `None` only drops `old`.
+    pub fn change_face_segment_pointer_if_necessary(
+        &mut self,
+        old: SegId,
+        new: Option<SegId>,
+        face: FaceId,
+    ) {
+        if self.faces[face].representative == Some(old) && new.is_some() {
+            self.faces[face].representative = new;
+        }
+        let Some(i) = self.faces[face].isolated.iter().position(|&x| x == old) else {
+            return;
+        };
+        let mut iso = std::mem::take(&mut self.faces[face].isolated);
+        iso.remove(i);
+        if let Some(n) = new {
+            self.insert_segment_sorted(&mut iso, n);
+        }
+        self.faces[face].isolated = iso;
+    }
+
+    /// Take segment `s` out of the arrangement: off the arc list, its boxes and both end
+    /// vertices. With `hint`, a component rooted at an end of `s` is handed to `hint`;
+    /// without it, a component whose root end is left with no segment is dropped.
+    pub fn remove_segment(&mut self, s: SegId, hint: Option<VertId>) {
+        if self.segments[s].is_arc {
+            let mut arcs = std::mem::take(&mut self.arcs);
+            self.erase_segment_sorted(&mut arcs, s);
+            self.arcs = arcs;
+        }
+        for b in self.segments[s].boxes.clone() {
+            let mut list = std::mem::take(&mut self.boxes[b].segments);
+            self.erase_segment_sorted(&mut list, s);
+            self.boxes[b].segments = list;
+        }
+        let (a, e) = (self.segments[s].start, self.segments[s].end);
+        self.erase_at_vertex(a, s);
+        self.erase_at_vertex(e, s);
+        let cs = self
+            .component_at(self.vertices[a].pos)
+            .map(|i| self.components[i].root);
+        let ce = self
+            .component_at(self.vertices[e].pos)
+            .map(|i| self.components[i].root);
+        match hint {
+            Some(h) => {
+                if cs == Some(a) && a != h {
+                    self.change_representative(a, h);
+                }
+                if ce == Some(e) && e != h {
+                    self.change_representative(e, h);
+                }
+            }
+            None => {
+                if cs == Some(a) && self.vertices[a].segments.is_empty() {
+                    self.erase_component(a);
+                }
+                if ce == Some(e) && self.vertices[e].segments.is_empty() {
+                    self.erase_component(e);
+                }
+            }
+        }
+    }
+
+    /// Remove every segment of the component holding `v`, vertex by vertex.
+    pub fn remove_component(&mut self, v: VertId) {
+        let mut stack = vec![v];
+        while let Some(v) = stack.pop() {
+            let segs = self.vertices[v].segments.clone();
+            let mut next = Vec::new();
+            for s in segs {
+                let o = if self.segments[s].start == v {
+                    self.segments[s].end
+                } else {
+                    self.segments[s].start
+                };
+                next.push(o);
+                self.remove_segment(s, None);
+            }
+            for o in next.into_iter().rev() {
+                stack.push(o);
             }
         }
     }
