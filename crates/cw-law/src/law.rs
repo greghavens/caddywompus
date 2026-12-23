@@ -119,6 +119,17 @@ impl Law {
         })
     }
 
+    /// The law simplified as the kernel simplifies it, problems going to `problems`. The law
+    /// keeps its simplified form, so asking again gives the same law.
+    pub fn simplified(&self, problems: &mut dyn crate::Problems) -> Result<Law> {
+        crate::simplify::simplify(problems, self, 1)
+    }
+
+    /// The law's derivative by input `which` (zero-based), simplified and kept on the law.
+    pub fn derivative(&self, problems: &mut dyn crate::Problems, which: i32) -> Result<Law> {
+        crate::deriv::derivative(problems, self, which)
+    }
+
     /// A constant law.
     pub fn constant(value: f64) -> Self {
         Self::new(Kind::Constant { class: None, value })
