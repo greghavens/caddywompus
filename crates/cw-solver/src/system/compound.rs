@@ -401,6 +401,28 @@ impl ConstraintSystem {
                     curve.closest_param(V2::new(local.x, local.y), self.aux[*param], lin);
             }
         }
+        // A line perpendicular to an ellipse re-snaps its parameter and sets the normal's
+        // factor so that it carries the normal onto the line's direction at unit length.
+        if let Constraint2D::PerpendicularLineEllipse {
+            geom, ellipse, aux, ..
+        } = c
+            && let Some(eb) = geom.body_b
+            && let Some((_, dir)) = self.perpendicular_ellipse_line(c)
+            && let Some(t) = self.perpendicular_ellipse_param(c)
+        {
+            self.aux[aux[0]] = t;
+            let n = ellipse.normal(t);
+            let origin = self.world_point(eb, Local::pt(0.0, 0.0));
+            let n = self.world_point(eb, Local::pt(n.x, n.y)).minus(origin);
+            let len = n.len();
+            if len >= 1e-9 {
+                self.aux[aux[1]] = if n.scale(1.0 / len).dot(dir) < 0.0 {
+                    -1.0 / len
+                } else {
+                    1.0 / len
+                };
+            }
+        }
         // A point on a host curve with a free parameter, farther than the linear tolerance
         // from the curve point at its parameter, has the host place the parameter at the
         // point's closest curve point.
@@ -443,6 +465,49 @@ impl ConstraintSystem {
                 self.aux[*param] = polyline.closest_param(V2::new(local.x, local.y));
             }
         }
+    }
+
+    /// The world line of a line perpendicular to an ellipse: its first point and its unit
+    /// body-frame direction turned with the body.
+    fn perpendicular_ellipse_line(&self, c: &Constraint2D) -> Option<(V2<f64>, V2<f64>)> {
+        let Constraint2D::PerpendicularLineEllipse {
+            geom, line1, line2, ..
+        } = c
+        else {
+            return None;
+        };
+        let lb = geom.body_a?;
+        let local = V2::new(line2.x - line1.x, line2.y - line1.y).unit();
+        let l1 = self.world_point(lb, *line1);
+        let tip = self.world_point(lb, Local::pt(line1.x + local.x, line1.y + local.y));
+        Some((l1, tip.minus(l1)))
+    }
+
+    /// The parameter a line perpendicular to an ellipse snaps to: the ellipse point
+    /// closest to the mate point (searching from the current parameter), or without one
+    /// the point whose tangent is parallel to the line, nearer the line.
+    pub(super) fn perpendicular_ellipse_param(&self, c: &Constraint2D) -> Option<f64> {
+        let Constraint2D::PerpendicularLineEllipse {
+            geom,
+            ellipse,
+            mate,
+            aux,
+            ..
+        } = c
+        else {
+            return None;
+        };
+        let eb = geom.body_b?;
+        let pose = self.pose_of(eb);
+        let current = self.aux.get(aux[0]).copied().unwrap_or(0.0);
+        if let Some((mb, mp)) = mate {
+            let q = to_local(pose, self.world_point(*mb, *mp));
+            return Some(ellipse.closest_param(V2::new(q.x, q.y), current));
+        }
+        let (l1, dir) = self.perpendicular_ellipse_line(c)?;
+        let p = to_local(pose, l1);
+        let tip = to_local(pose, l1.plus(dir));
+        Some(ellipse.closest_param_to_line(V2::new(p.x, p.y), V2::new(tip.x - p.x, tip.y - p.y)))
     }
 
     /// Whether every radius `c` reads counts as fixed: no radius is variable, or the
