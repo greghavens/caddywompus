@@ -1072,13 +1072,15 @@ impl Shell {
             self.picking_orbit_center = false;
         }
         // A sketch tool takes the clicks; Esc puts it down.
-        let sketching = self.sketch.as_ref().is_some_and(|s| s.tool.is_some());
+        let sketching = self.sketch.as_ref().is_some_and(|s| s.tool.is_some())
+            || (self.sketch.is_some() && self.click_edit.is_some());
         if sketching {
             if ui.input(|i| i.key_pressed(egui::Key::Escape))
                 && let Some(s) = self.sketch.as_mut()
             {
                 s.tool = None;
                 s.points.clear();
+                self.click_edit = None;
             }
             if response.clicked_by(egui::PointerButton::Primary)
                 && let Some(p) = response.interact_pointer_pos()
