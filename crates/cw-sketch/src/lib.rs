@@ -16,6 +16,7 @@ mod entity_relations;
 pub mod error;
 mod fillet;
 pub mod helpers;
+mod intersections;
 pub mod lists;
 pub mod offsets;
 pub mod patterns;
