@@ -885,9 +885,13 @@ mod tests {
         assert!(s.set_annotation_size(0.0).is_err());
         assert!(s.set_default_tolerance(-1.0).is_err());
         assert!(s.set_default_precision(10).is_err());
+        assert!(s.set_annotation_size(1e-9).is_err());
+        assert!(s.set_annotation_size(f64::NAN).is_err());
         s.set_default_precision(4).unwrap();
-        s.is_trailing_zero_shown = true;
-        let mut d = DisplaySettings::create(&s);
+        let mut d = DisplaySettings::create(UnitDisplayPreferences {
+            general_precision: 4,
+            hide_trailing_zeros: false,
+        });
         assert_eq!(d.precision(), 4);
         assert!(d.has_trailing_zeros && d.has_leading_zeros && !d.has_unit_abbreviation);
         assert_eq!(d.unit_type, PmiUnitType::UseDocumentUnit);
