@@ -15,6 +15,7 @@ use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
 use crate::error::SketchError;
+use crate::lists::SketchLineList;
 use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
 
 /// The degenerate-input tolerances, chosen to match the reference behaviour (all lengths in
@@ -207,7 +208,7 @@ impl Sketch {
         &mut self,
         point_one: PointArg,
         point_two: PointArg,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         let (p1, _) =
             self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
@@ -224,7 +225,8 @@ impl Sketch {
             p2,
             Point3::new(p1.x, p2.y, p2.z),
         ];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// §8.2.2 `addThreePointRectangle(Base pointOne, Base pointTwo, Point3D pointThree)`:
@@ -238,7 +240,7 @@ impl Sketch {
         point_one: PointArg,
         point_two: PointArg,
         point_three: Point3,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         let (p1, _) =
             self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
@@ -262,7 +264,8 @@ impl Sketch {
         // The four corners are p1, p2, p2+side*h, p1+side*h — build them directly.
         let side_vec = side * height;
         let corners = [p1, p2, p2 + side_vec, p1 + side_vec];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// §8.2.3 `addCenterPointRectangle(Point3D centerPoint, Base cornerPoint)`: the centre is a
@@ -273,7 +276,7 @@ impl Sketch {
         &mut self,
         center_point: Point3,
         corner_point: PointArg,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         if !is_finite(center_point.x) || !is_finite(center_point.y) || !is_finite(center_point.z) {
             return Err(SketchError::InvalidArgument("centerPoint"));
         }
@@ -303,7 +306,8 @@ impl Sketch {
             opposite,
             Point3::new(corner.x, corner.y + dy, corner.z),
         ];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// Pushes the four shared-corner lines of a rectangle: exactly four shared corners, zero
@@ -591,7 +595,25 @@ impl Sketch {
     /// walks the rest around the computed centre. An edge count below 3 is refused (code 3);
     /// there is no upper limit, but a count whose points and lines cannot be stored fails
     /// as an internal failure (code 2) before anything is created.
-    pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
+    pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<SketchLineList, SketchError> {
+        let lines = self.polygon_lines(input)?;
+        Ok(self.line_list(&lines))
+    }
+
+    /// The §18 line list of the created lines `ids`, in order.
+    fn line_list(&self, ids: &[EntityId]) -> SketchLineList {
+        SketchLineList::new(
+            ids.iter()
+                .filter_map(|id| match self.entity_by_id(*id) {
+                    Some(crate::entity::SketchEntity::Curve(c)) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// The polygon creator behind [`Self::add_polygon`]: the created line ids in order.
+    fn polygon_lines(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
         match input {
             PolygonInput::Scribed {
                 center_point,
@@ -2080,6 +2102,10 @@ fn uniform_clamped_knots(n: usize, p: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(lines: crate::lists::SketchLineList) -> Vec<EntityId> {
+        lines.iter().map(crate::entity::SketchCurve::id).collect()
+    }
     use crate::entity::SketchEntity;
     use crate::error::SketchErrorCode;
     use cw_math::Matrix4;
@@ -2259,6 +2285,7 @@ mod tests {
         let mut s = sketch();
         let lines = s
             .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, true))
+            .map(ids)
             .expect("polygon");
         let starts: Vec<Point3> = lines.iter().map(|l| line_of(&s, *l).start()).collect();
         assert!(near(starts[0], Point3::new(1.0, 0.0, 0.0)));
@@ -2272,6 +2299,7 @@ mod tests {
         let mut s = sketch();
         let lines = s
             .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, false))
+            .map(ids)
             .expect("polygon");
         // The first edge's midpoint sits at the angle on the circle; the vertices sit at
         // r / cos(π/4) from the centre.
@@ -2299,6 +2327,7 @@ mod tests {
                 1.0,
                 true,
             ))
+            .map(ids)
             .expect("polygon");
         let polygon = s.constraints().iter().find_map(|k| match k {
             crate::constraints::GeometricConstraint::Polygon { vertices, center } => {
@@ -2414,6 +2443,7 @@ mod tests {
         let mut s = sketch();
         let lines = s
             .add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 4.0))
+            .map(ids)
             .expect("two-point");
         assert_eq!(
             rectangle_corners(&s, &lines),
@@ -2422,6 +2452,7 @@ mod tests {
         // The centre-point rectangle starts at the given corner.
         let lines = s
             .add_center_point_rectangle(p(3.0, 2.0), raw(5.0, 4.0))
+            .map(ids)
             .expect("centre-point");
         assert_eq!(
             rectangle_corners(&s, &lines),
@@ -2431,6 +2462,7 @@ mod tests {
         for (third, far) in [(p(3.0, 2.0), 2.0), (p(3.0, -2.0), -2.0)] {
             let lines = s
                 .add_three_point_rectangle(raw(0.0, 0.0), raw(4.0, 0.0), third)
+                .map(ids)
                 .expect("three-point");
             assert_eq!(
                 rectangle_corners(&s, &lines),
@@ -2510,6 +2542,7 @@ mod tests {
         for (n, x) in [(1000_u32, 0.0), (100_000, 10.0)] {
             let lines = s
                 .add_polygon(PolygonInput::scribed(raw(x, 0.0), n, 0.0, 1.0, true))
+                .map(ids)
                 .expect("large polygon");
             assert_eq!(lines.len(), n as usize);
         }
