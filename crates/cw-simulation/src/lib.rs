@@ -6,7 +6,7 @@
 //! (settings, constraints, loads, contacts, connectors, point masses, local mesh controls,
 //! material assignments, units), the enumerations, the local solve pipeline
 //! (command line, solve folder, error file, progress pipe, job XML), result
-//! post-processing, the Krypton mouldability engine, the Scalaris data model,
+//! post-processing, the mouldability engine, the Scalaris data model,
 //! Design Variations and the persistence contract of the Simulations
 //! product.
 //!
@@ -38,12 +38,12 @@ pub mod heat;
 pub mod insolve;
 pub mod jobxml;
 pub mod json;
-pub mod krypton;
 pub mod loadcase;
 pub mod loads;
 pub mod localsolve;
 pub mod materials;
 pub mod meshcontrols;
+pub mod mouldcheck;
 pub mod persist;
 pub mod pointmass;
 pub mod precheck;
@@ -85,16 +85,16 @@ pub use jobxml::{
     write_auto_contacts, write_contact_settings, write_mesh_settings, write_model_attributes,
     write_solver_contacts,
 };
-pub use krypton::{
-    DesignAdvice, Engine, EngineResults, EntityGroup, InspectorConfig, MouldInput, MouldResultsExt,
-    RuleBase, RuleCollection, RuleInput, RulesManager, RunResult, ThicknessSampleGroup,
-    UndercutScan, VoxelGrid, execute_rules, mould_rules,
-};
 pub use loadcase::{ActiveLoadCase, LoadCase, LoadCases};
 pub use localsolve::{ERROR_FILE, LocalSolver};
 pub use materials::{Material, MaterialAssignment, MaterialAssignments};
 pub use meshcontrols::{
     LocalMeshControl, LocalMeshControlInput, LocalMeshControls, size_type_from_raw,
+};
+pub use mouldcheck::{
+    DesignAdvice, Engine, EngineResults, EntityGroup, InspectorConfig, MouldInput, MouldResultsExt,
+    RuleBase, RuleCollection, RuleInput, RulesManager, RunResult, ThicknessSampleGroup,
+    UndercutScan, VoxelGrid, execute_rules, mould_rules,
 };
 pub use pointmass::{PointMass, PointMassInput, PointMasses};
 pub use ranges::{BoundKind, DblRange, IntRange};
