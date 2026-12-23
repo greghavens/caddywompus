@@ -1,26 +1,24 @@
-//! `SimVtkUtils` file formats (§7.5 of the extensions reference): the raw
-//! unstructured-grid and raw polydata writers and readers, and the ASCII
-//! VTK XML (VTU) exports behind the two the post-processing UI export
-//! commands.
+//! The simulation VTK file formats (§7.5 of the extensions reference): the
+//! raw unstructured-grid and raw polydata writers and readers, and the ASCII
+//! VTK XML (VTU) exports behind the two post-processing export commands.
 //!
-//! The raw writers ([`write_ug`] for `mySaveUG`, [`write_pd`] for
-//! `mySavePD`) and the raw readers ([`read_ug`] for `myReadUG`, [`read_pd`]
-//! for `myReadPD`) do **not** agree: the writer stores cell locations and
-//! point ids as 8-byte integers while the reader expects 4-byte ones, so a
-//! written file that contains any cell is misread. Both layouts are
-//! implemented separately, exactly as traced, and the mismatch is covered by
-//! tests against hand-built fixtures.
+//! The raw writers ([`write_ug`], [`write_pd`]) and the raw readers
+//! ([`read_ug`], [`read_pd`]) do **not** agree: the writer stores cell
+//! locations and point ids as 8-byte integers while the reader expects
+//! 4-byte ones, so a written file that contains any cell is misread. Both
+//! layouts are implemented separately, as specified, and the mismatch is
+//! covered by tests against hand-built fixtures.
 //!
-//! The VTU exports (`saveMeshDataToXMLFormat` / `saveResultsDataToXMLFormat`)
-//! write VTK XML unstructured grids in ASCII data mode. The product's two
-//! callers are text commands that check for a simulation asset, current case
-//! and computed results before calling in; those command-level checks and
-//! the declined-overwrite confirmation live in the UI layer and are not
-//! modelled here. The fully traced path rule — append `.vtu` only when the
-//! full path contains no period — is [`vtu_path_for`].
+//! The VTU exports ([`save_mesh_vtu`] / [`save_results_vtu`]) write VTK XML
+//! unstructured grids in ASCII data mode. Their callers are text commands
+//! that check for a simulation asset, current case and computed results
+//! before calling in; those command-level checks and the declined-overwrite
+//! confirmation live in the UI layer and are not modelled here. The path
+//! rule — append `.vtu` only when the full path contains no period — is
+//! [`vtu_path_for`].
 //!
-//! Judgement calls (reported with the build, UNCERTAIN U-22 leaves the
-//! exported arrays and further normalisation open):
+//! Port choices (the exported arrays and further normalisation are left
+//! open by the specification):
 //!
 //! * The VTU header uses `version="1.0"` and `header_type="UInt64"`, the
 //!   64-bit convention of the raw writer's cell block.
@@ -164,7 +162,7 @@ fn write_u8(w: &mut impl Write, v: u8) -> io::Result<()> {
 
 // ------------------------------------------------- raw unstructured grid (§7.5)
 
-/// Writes the unstructured grid in the writer layout (`mySaveUG`): little
+/// Writes the unstructured grid in the writer layout: little
 /// endian, no header or magic — int32 point count, float64 coordinate
 /// triples, int32 scalar-tuple count with the float32 component 0 of each
 /// tuple, int32 cell-type count with one byte per type, int32 location count
@@ -202,7 +200,7 @@ pub fn write_ug(ug: &UnstructuredGrid, w: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the unstructured grid in the reader layout (`myReadUG`): the point,
+/// Reads the unstructured grid in the reader layout: the point,
 /// scalar and cell-type blocks match the writer, but locations and point ids
 /// are **int32** — the mismatch that makes writer output misreadable when it
 /// contains any cell.
@@ -260,7 +258,7 @@ pub fn read_ug(r: &mut impl Read) -> io::Result<UnstructuredGrid> {
 }
 
 /// Writes the unstructured grid to `path`, creating or truncating it
-/// (`mySaveUG` opens the file `"wb"`).
+/// (the file is opened for binary writing).
 ///
 /// # Errors
 /// Whatever the file open or [`write_ug`] reports.
@@ -269,7 +267,7 @@ pub fn write_ug_to_file(path: impl AsRef<Path>, ug: &UnstructuredGrid) -> io::Re
     write_ug(ug, &mut file)
 }
 
-/// Reads the unstructured grid from `path` (`myReadUG` opens the file
+/// Reads the unstructured grid from `path` (the file is opened
 /// `"rb"` and returns null when the file cannot be opened; the port reports
 /// that as an error).
 ///
@@ -283,7 +281,7 @@ pub fn read_ug_from_file(path: impl AsRef<Path>) -> io::Result<UnstructuredGrid>
 
 // --------------------------------------------------------- raw polydata (§7.5)
 
-/// Writes the polydata in the writer layout (`mySavePD`): the point block of
+/// Writes the polydata in the writer layout: the point block of
 /// the unstructured grid writer (int32 count, float64 triples) followed by
 /// the polygon cell block (int32 cell count, then per cell an **int64** point
 /// count followed by **int64** point ids).
@@ -307,7 +305,7 @@ pub fn write_pd(pd: &PolyData, w: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the polydata in the reader layout (`myReadPD`): the point block
+/// Reads the polydata in the reader layout: the point block
 /// matches the writer, but the cell block uses **int32** point counts and
 /// **int32** point ids — the same mismatch as the unstructured grid.
 ///
@@ -336,7 +334,7 @@ pub fn read_pd(r: &mut impl Read) -> io::Result<PolyData> {
     Ok(PolyData { points, polygons })
 }
 
-/// Writes the polydata to `path`, creating or truncating it (`mySavePD`).
+/// Writes the polydata to `path`, creating or truncating it.
 ///
 /// # Errors
 /// Whatever the file open or [`write_pd`] reports.
@@ -345,7 +343,7 @@ pub fn write_pd_to_file(path: impl AsRef<Path>, pd: &PolyData) -> io::Result<()>
     write_pd(pd, &mut file)
 }
 
-/// Reads the polydata from `path` (`myReadPD`; the file-open failure of the
+/// Reads the polydata from `path` (the file-open failure of the
 /// product's null return is an error here).
 ///
 /// # Errors
@@ -371,7 +369,7 @@ pub fn vtu_path_for(path: &Path) -> PathBuf {
 }
 
 /// The integer bounding box of the points, floor / ceil per axis; `0 0` per
-/// axis when there are no points (a judgement call under UNCERTAIN U-22).
+/// axis when there are no points (a port choice).
 fn grid_extent(points: &[Vector3]) -> String {
     if points.is_empty() {
         return "0 0 0 0 0 0".to_string();
@@ -397,7 +395,7 @@ fn grid_extent(points: &[Vector3]) -> String {
 }
 
 /// Writes the VTK XML unstructured grid in ASCII data mode
-/// (`vtkXMLUnstructuredGridWriter`'s output shape). `include_scalars` selects
+/// (the shape of the standard VTK XML writer's output). `include_scalars` selects
 /// between the mesh export (geometry only) and the results export (point
 /// scalars as a `Float32` `PointData` array).
 ///
@@ -499,10 +497,7 @@ fn save_vtu(ug: &UnstructuredGrid, include_scalars: bool, path: &Path) -> io::Re
 /// # Errors
 /// The directory-creation or file-write error, otherwise whatever
 /// [`write_vtu`] reports.
-pub fn save_mesh_data_to_xml_format(
-    ug: &UnstructuredGrid,
-    path: impl AsRef<Path>,
-) -> io::Result<()> {
+pub fn save_mesh_vtu(ug: &UnstructuredGrid, path: impl AsRef<Path>) -> io::Result<()> {
     save_vtu(ug, false, path.as_ref())
 }
 
@@ -514,10 +509,7 @@ pub fn save_mesh_data_to_xml_format(
 /// # Errors
 /// The directory-creation or file-write error, otherwise whatever
 /// [`write_vtu`] reports.
-pub fn save_results_data_to_xml_format(
-    ug: &UnstructuredGrid,
-    path: impl AsRef<Path>,
-) -> io::Result<()> {
+pub fn save_results_vtu(ug: &UnstructuredGrid, path: impl AsRef<Path>) -> io::Result<()> {
     save_vtu(ug, true, path.as_ref())
 }
 
@@ -573,7 +565,7 @@ mod tests {
 
     // ------------------------------------------------- raw UG writer layout
 
-    /// The writer output matches the traced layout byte-for-byte: int32
+    /// The writer output matches the specified layout byte-for-byte: int32
     /// counts, float64 coordinate triples, one byte per cell type, int64
     /// locations and int64 per-cell point counts and ids.
     #[test]
@@ -661,8 +653,8 @@ mod tests {
 
     /// Writer output containing a cell is misread by the reader layout: the
     /// int64 cell block desynchronises the int32 reads and the cell vanishes
-    /// (§7.5: "a file written by mySaveUG that contains any cell is therefore
-    /// misread by myReadUG"). The point block is unaffected.
+    /// (§7.5: "a file written by the raw writer that contains any cell is therefore
+    /// misread by the raw reader"). The point block is unaffected.
     #[test]
     fn ug_writer_output_is_misread() {
         let ug = UnstructuredGrid {
@@ -838,7 +830,7 @@ mod tests {
     fn mesh_export_is_geometry_only() {
         let scratch = ScratchDir::new("mesh-export");
         let path = scratch.path().join("out");
-        save_mesh_data_to_xml_format(&sample_grid(), &path).expect("save");
+        save_mesh_vtu(&sample_grid(), &path).expect("save");
         let written = scratch.path().join("out.vtu");
         let text = fs::read_to_string(&written).expect("read file");
         assert!(text.contains("<Coordinates"));
@@ -856,7 +848,7 @@ mod tests {
     fn results_export_includes_scalars() {
         let scratch = ScratchDir::new("results-export");
         let path = scratch.path().join("res.vtu");
-        save_results_data_to_xml_format(&sample_grid(), &path).expect("save");
+        save_results_vtu(&sample_grid(), &path).expect("save");
         let text = fs::read_to_string(&path).expect("read file");
         assert!(text.contains("<PointData Scalars=\"point_scalars\">"));
         assert!(text.contains("type=\"Float32\" Name=\"point_scalars\""));
@@ -914,7 +906,7 @@ mod tests {
     fn vtu_creates_parent_directories() {
         let scratch = ScratchDir::new("dirs");
         let path = scratch.path().join("sub/deep/out");
-        save_results_data_to_xml_format(&sample_grid(), &path).expect("save");
+        save_results_vtu(&sample_grid(), &path).expect("save");
         assert!(scratch.path().join("sub/deep/out.vtu").exists());
     }
 }
