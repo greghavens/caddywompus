@@ -358,6 +358,8 @@ pub(crate) struct State {
     pub sketches: crate::sketch_geometry::SketchStore,
     /// The fillet and chamfer definitions.
     pub(crate) blends: crate::blends::BlendStore,
+    /// The named selection sets.
+    pub(crate) selection_sets: crate::selection_sets::SelectionSetStore,
     /// The configuration tables.
     pub configs: crate::configurations::table::ConfigStore,
     /// The joint origins, joints, rigid groups, motion links, tangent relationships and
@@ -537,6 +539,7 @@ impl State {
             assets: crate::assets::AssetStore::default(),
             sketches: crate::sketch_geometry::SketchStore::default(),
             blends: crate::blends::BlendStore::default(),
+            selection_sets: crate::selection_sets::SelectionSetStore::default(),
             assemblies: crate::assemblies::store::AssemblyStore::default(),
             direct_solids: BTreeMap::new(),
         }
@@ -1262,6 +1265,7 @@ impl State {
             Op::Asset(a) => self.apply_asset(a)?,
             Op::Sketch(s) => self.apply_sketch_op(s, &mut events)?,
             Op::Blend(b) => self.apply_blend_op(b)?,
+            Op::SelectionSet(s) => self.apply_selection_set_op(s)?,
             Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
             Op::AddSolidBodies(component, solids) => {
                 if !self.components.contains_key(component) {
