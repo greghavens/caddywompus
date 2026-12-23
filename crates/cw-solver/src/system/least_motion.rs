@@ -1109,6 +1109,31 @@ impl ConstraintSystem {
         }
         sorted_unique(out)
     }
+    /// The number of constraints, active or not, that act on `body`.
+    fn constraint_count(&self, body: usize) -> usize {
+        self.constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().contains(&body))
+            .count()
+    }
+
+    /// The number of distinct bodies joined to `body` by an active constraint.
+    fn neighbour_count(&self, body: usize) -> usize {
+        let mut seen: Vec<usize> = Vec::new();
+        for (_, c) in self.active_iter(&[]) {
+            let bs = c.bodies();
+            if !bs.contains(&body) {
+                continue;
+            }
+            for b in bs {
+                if b != body && !seen.contains(&b) {
+                    seen.push(b);
+                }
+            }
+        }
+        seen.len()
+    }
+
     /// The minimum-movement solve of the new constraint `new`: every body starts held
     /// except the start body, and each failed solve frees one more ring of the bodies
     /// sharing an active constraint with a free one (at most 20 rings, 5 when the system
@@ -1129,18 +1154,30 @@ impl ConstraintSystem {
         self.validate_poses(None)?;
         let start = self.poses();
         let cons = self.active_solve_list();
-        // The newer body (the later one created) moves first; the older one is held.
         let first = bodies.iter().copied().min();
         let second = bodies.iter().copied().max();
         let max_rings = if self.bodies.len() > 249 { 5 } else { 20 };
         let mut trials: Vec<(usize, Option<usize>)> = Vec::new();
-        if let Some(b) = second {
-            trials.push((b, first.filter(|&f| f != b)));
-        }
-        if let Some(b) = first
-            && Some(b) != second
+        if let (Some(b1), Some(b2)) = (first, second)
+            && b1 != b2
         {
-            trials.push((b, second));
+            // A body with a single neighbour moves and nothing is held; otherwise the
+            // body carrying fewer constraints moves and the other is held, the second
+            // body moving on a tie.
+            let (n1, n2) = (self.neighbour_count(b1), self.neighbour_count(b2));
+            if n1 == 1 && n2 >= 2 {
+                trials.push((b1, None));
+            } else if n1 >= 2 && n2 == 1 {
+                trials.push((b2, None));
+            } else if self.constraint_count(b1) < self.constraint_count(b2) {
+                trials.push((b1, Some(b2)));
+                trials.push((b2, Some(b1)));
+            } else {
+                trials.push((b2, Some(b1)));
+                trials.push((b1, Some(b2)));
+            }
+        } else if let Some(b) = second {
+            trials.push((b, None));
         }
         for (from, held) in trials {
             if !self.movable_body(from) {
