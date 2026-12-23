@@ -11,6 +11,10 @@ use super::fval::{FVAL_TANGENT, Fval, Root};
 
 /// The functions the root finder solves. The default methods are the kernel's base versions.
 pub(crate) trait RootFunction {
+    /// The root finder's state, which the function shares with the driver (its samples can
+    /// set the abort code).
+    fn state(&mut self) -> &mut Finder;
+
     /// The root finder's zero tolerance on the function value.
     fn epsilon(&self) -> f64;
 
@@ -286,25 +290,21 @@ pub(crate) struct Finder {
     pub calls: i32,
 }
 
-impl Finder {
-    /// Adds the root `f.new_root(at, coi_end)` at the end of the list. The pending sample, if
-    /// any, classifies how the root is entered and is then dropped.
-    pub(crate) fn store_root<F: RootFunction + ?Sized>(
-        &mut self,
-        f: &mut F,
-        at: Fval,
-        coi_end: Option<Fval>,
-    ) {
-        let mut r = f.new_root(at, coi_end);
-        if let Some(p) = self.pending.take() {
-            r.classify_entry(&p);
-        }
-        self.roots.push(r);
-        if self.first_new.is_none() {
-            self.first_new = Some(self.roots.len() - 1);
-        }
+/// Adds the root `f.new_root(at, coi_end)` at the end of the list. The pending sample, if
+/// any, classifies how the root is entered and is then dropped.
+pub(crate) fn store_root<F: RootFunction + ?Sized>(f: &mut F, at: Fval, coi_end: Option<Fval>) {
+    let mut r = f.new_root(at, coi_end);
+    let s = f.state();
+    if let Some(p) = s.pending.take() {
+        r.classify_entry(&p);
     }
+    s.roots.push(r);
+    if s.first_new.is_none() {
+        s.first_new = Some(s.roots.len() - 1);
+    }
+}
 
+impl Finder {
     /// Records `v`, a sample that is not a root. Once the search has found a root, the sample
     /// classifies how the last root is left.
     pub(crate) fn store_non_zero_fval(&mut self, v: Fval) {
@@ -323,15 +323,429 @@ impl Finder {
     }
 }
 
+/// A sample taken by the driver, with the kernel's evaluation side code `0x55`.
+fn sample<F: RootFunction + ?Sized>(f: &mut F, t: f64) -> Option<Fval> {
+    f.fval(t, 0x55)
+}
+
+/// The kernel's `|a − b| ≤ resabs`.
+fn near(a: f64, b: f64) -> bool {
+    RESABS >= (a - b).abs()
+}
+
+/// The kernel's `|a| > |resnor·b|`.
+fn big(a: f64, b: f64) -> bool {
+    a.abs() > (RESNOR * b).abs()
+}
+
+/// The slope the monotonic search follows: the steeper end's, or the other end's where one
+/// end is a tangency.
+fn search_slope(a: &Fval, b: &Fval) -> f64 {
+    if a.kind & FVAL_TANGENT != 0 {
+        b.f[1]
+    } else if b.kind & FVAL_TANGENT != 0 {
+        a.f[1]
+    } else if b.f[1].abs() > a.f[1].abs() {
+        b.f[1]
+    } else {
+        a.f[1]
+    }
+}
+
+/// Whether a sample's slope runs against the search slope.
+fn against(d1: f64, slope: f64) -> bool {
+    if 0.0 > d1 { slope > 0.0 } else { 0.0 > slope }
+}
+
+/// The kernel's search for a sample between `a` and `b` where the function turns back, so
+/// that a root may lie on either side of it; `None` where the stretch is monotonic. `count`
+/// limits the refinements (5 when absent); `depth` limits the flat-ends recursion.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+pub(crate) fn monotonic<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    count: Option<i32>,
+    depth: i32,
+) -> Option<Fval> {
+    if a.f[1] == NULL_VALUE || b.f[1] == NULL_VALUE {
+        return None;
+    }
+    if (a.f[1] > 0.0) != (b.f[1] > 0.0)
+        && ((a.kind & FVAL_TANGENT != 0 && a.f[1].abs() > 0.01)
+            || (b.kind & FVAL_TANGENT != 0 && b.f[1].abs() > 0.01))
+    {
+        return None;
+    }
+    if f.flat(a) && f.flat(b) {
+        return monotonic_flat_ends(f, a, b, b.f[0] - a.f[0], depth);
+    }
+    let x = if a.f[2] == NULL_VALUE || b.f[2] == NULL_VALUE {
+        let h = b.t - a.t;
+        let sa = h * a.f[1];
+        let sb = h * b.f[1];
+        let den = (sb + sa) * 6.0 + (a.f[0] - b.f[0]) * 12.0;
+        let m = max_element(&[a.f[0].abs(), b.f[0].abs(), 1.0]);
+        if den.abs() > (RESNOR * m).abs() {
+            (sa - sb) / den + 0.5
+        } else {
+            NULL_VALUE
+        }
+    } else {
+        monotonic_estimate(a, b)
+    };
+    if x == NULL_VALUE || RESNOR > x || x > 1.0 - RESNOR {
+        return None;
+    }
+    let mid = sample(f, (b.t - a.t) * x + a.t);
+    if f.state().abort != 0 {
+        f.state().abort = 0;
+        return None;
+    }
+    let mid = mid?;
+    if mid.f[1] == NULL_VALUE {
+        return None;
+    }
+    let slope = search_slope(a, b);
+    if against(mid.f[1], slope) {
+        if a.kind & FVAL_TANGENT != 0 && f.fvals_equal(a, &mid) {
+            return None;
+        }
+        if b.kind & FVAL_TANGENT != 0 && f.fvals_equal(&mid, b) {
+            return None;
+        }
+        return Some(mid);
+    }
+    if f.fvals_equal(a, &mid) || f.fvals_equal(&mid, b) {
+        return None;
+    }
+    let mut flagged = false;
+    let mut step;
+    if mid.f[0] > a.f[0] + RESNOR && mid.f[0] > RESNOR + b.f[0] {
+        step = slope;
+        flagged = true;
+    } else if a.f[0] - RESNOR > mid.f[0] && b.f[0] - RESNOR > mid.f[0] {
+        step = -slope;
+        flagged = true;
+    } else {
+        let mut d2 = mid.f[2];
+        if d2 == NULL_VALUE {
+            let p = mid.t - a.t;
+            let q = mid.t - b.t;
+            let r = q - p;
+            let r2 = r * r;
+            let p2 = p * p;
+            let q2 = q * q;
+            let r3 = r2 * r;
+            let mut e = (((r * 3.0 - (p + p)) * q2) / (r3 * p2)) * a.f[0];
+            e += (q2 / (r2 * p)) * a.f[1];
+            e += ((p * -10.0 * q - r2 * 3.0) / (q2 * p2)) * mid.f[0];
+            e += (((q + p) + (q + p)) / (q * p)) * mid.f[1];
+            e += ((((q + q) + r * 3.0) * p2) / (r3 * q2)) * b.f[0];
+            e += (p2 / (r2 * q)) * b.f[1];
+            d2 = e + e;
+        }
+        if !(RESNOR < d2.abs()) {
+            return None;
+        }
+        step = -mid.f[1] / d2;
+        if 0.0 > step {
+            if (a.t - mid.t) > step {
+                return None;
+            }
+        } else if step > (b.t - mid.t) {
+            return None;
+        }
+    }
+    let cnt = count.unwrap_or(5);
+    let frac = f64::from(6 - cnt) * 0.1;
+    let bound = if x > frac && (1.0 - frac) > x {
+        mid
+    } else {
+        let tf = if x > 0.5 { 1.0 - frac } else { frac };
+        let bnd = match sample(f, (b.t - a.t) * tf + a.t) {
+            None => mid,
+            Some(m2) => {
+                if against(m2.f[1], slope) {
+                    return Some(m2);
+                }
+                m2
+            }
+        };
+        let mut d = bnd.f[2];
+        if d == 0.0 {
+            d = 1.0;
+        }
+        step = -bnd.f[1] / d;
+        bnd
+    };
+    if cnt < 0 {
+        return None;
+    }
+    let left = cnt - 1;
+    if 0.0 > step {
+        if !flagged && f.flat(a) && a.f[2] != NULL_VALUE && a.f[2] * slope > 0.0 {
+            let q = (b.t - a.t) * 0.5;
+            let v = ((q * 0.5) * q) * a.f[2] + a.f[0];
+            let go = if slope > 0.0 { v > b.f[0] } else { b.f[0] > v };
+            if !go {
+                return None;
+            }
+        }
+        monotonic(f, a, &bound, Some(left), depth)
+    } else {
+        if !flagged && f.flat(b) && b.f[2] != NULL_VALUE && 0.0 > b.f[2] * slope {
+            let q = (b.t - a.t) * 0.5;
+            let v = ((q * 0.5) * q) * b.f[2] + b.f[0];
+            let go = if 0.0 > slope { v > a.f[0] } else { a.f[0] > v };
+            if !go {
+                return None;
+            }
+        }
+        monotonic(f, &bound, b, Some(left), depth)
+    }
+}
+
+/// [`monotonic`] where both ends are flat: `df` is the change in value across the stretch.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn monotonic_flat_ends<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    df: f64,
+    depth: i32,
+) -> Option<Fval> {
+    let d = depth + 1;
+    if d > 8 {
+        return None;
+    }
+    if RESABS >= (a.t - b.t).abs() {
+        return None;
+    }
+    if !(RESABS < df.abs()) {
+        return flat_ends_small_change(f, a, b, df, d);
+    }
+    let eps = f.epsilon();
+    if a.f[2] == NULL_VALUE && b.f[2] == NULL_VALUE {
+        let m = sample(f, (a.t + b.t) * 0.5);
+        if f.state().abort != 0 {
+            return None;
+        }
+        let m = m?;
+        if 0.0 > df * m.f[1] {
+            return Some(m);
+        }
+        let below = a.f[0] - eps > m.f[0] && b.f[0] - eps > m.f[0];
+        let above = m.f[0] > a.f[0] + eps && m.f[0] > eps + b.f[0];
+        if !below && !above {
+            return None;
+        }
+        return if (0.0 > df) == below {
+            monotonic(f, &m, b, None, d)
+        } else {
+            monotonic(f, a, &m, None, d)
+        };
+    }
+    let fa = a.f[0];
+    let fb = b.f[0];
+    let h = b.t - a.t;
+    let h2 = h * h;
+    let c1 = if a.f[2] == NULL_VALUE {
+        0.0
+    } else {
+        a.f[2] * h2
+    };
+    let c2 = if b.f[2] == NULL_VALUE {
+        0.0
+    } else {
+        b.f[2] * h2
+    };
+    let e = fb - fa;
+    let qa = (c1 - c2) * 2.5 - e * 30.0;
+    let qb = (e * 15.0 + c2 * 0.75) - c1 * 1.75;
+    let mut x1 = 2.0;
+    let mx = if c1.abs() > qb.abs() {
+        c1.abs()
+    } else {
+        qb.abs()
+    };
+    let x0;
+    if big(qa, mx) {
+        let disc = qb * qb - qa * c1;
+        if -RESNOR > disc {
+            return None;
+        }
+        let mut s = if disc > 0.0 { disc.sqrt() } else { 0.0 };
+        if qb > 0.0 {
+            s = -s;
+        }
+        x0 = (s - qb) / qa;
+        if x0 != 0.0 {
+            x1 = c1 / (x0 * qa);
+        }
+    } else if big(qb, c1) {
+        x0 = c1 * -0.5 / qb;
+    } else {
+        return None;
+    }
+    let hi = if fb > fa { fb } else { fa };
+    let lo = if fb < fa { fb } else { fa };
+    let tip_a = a.f[2] != NULL_VALUE && c1.abs() > RESMCH && ((c1 > RESMCH) != (df > 0.0));
+    let tip_b = b.f[2] != NULL_VALUE && c2.abs() > RESMCH && ((RESMCH > c2) != (df > 0.0));
+    let mut prev: Option<Fval> = None;
+    for k in 0..2 {
+        let x = if k == 0 { x0 } else { x1 };
+        if RESNOR >= x || x >= 1.0 - RESNOR {
+            prev = None;
+            continue;
+        }
+        let m = sample(f, x * h + a.t)?;
+        if m.f[1] != NULL_VALUE && 0.0 > m.f[1] * df && !f.flat(&m) {
+            return Some(m);
+        }
+        let above = m.f[0] > hi;
+        let below = lo > m.f[0];
+        if above || below || tip_a || tip_b {
+            let mut m = m;
+            if f.flat(&m) {
+                let tgt = if (0.0 > df) != (fa > m.f[0]) { a } else { b };
+                let n = sample(f, (tgt.t + m.t) * 0.5)?;
+                if n.f[1] != NULL_VALUE && 0.0 > n.f[1] * df {
+                    return Some(n);
+                }
+                m = n;
+            }
+            let right = if above {
+                df > 0.0
+            } else if below {
+                0.0 > df
+            } else {
+                tip_b
+            };
+            return if right {
+                monotonic(f, &m, b, None, d)
+            } else {
+                monotonic(f, a, &m, None, d)
+            };
+        }
+        if k == 0 {
+            prev = Some(m);
+            continue;
+        }
+        let p = prev?;
+        let rising = df > 0.0;
+        let turn = (0.0 > (p.f[0] - m.f[0])) ^ (m.t <= p.t);
+        if turn == rising {
+            let n = sample(f, (p.t + m.t) * 0.5);
+            if f.state().abort != 0 {
+                return None;
+            }
+            let n = n?;
+            if n.f[1] == NULL_VALUE || (n.f[1] > 0.0) == rising {
+                return None;
+            }
+            return Some(n);
+        }
+        let r = if f.flat(&m) && f.flat(&p) {
+            sample(f, (m.t + p.t) * 0.5)
+        } else if m.t > p.t {
+            monotonic(f, &p, &m, None, d)
+        } else {
+            monotonic(f, &m, &p, None, d)
+        };
+        if f.state().abort != 0 {
+            return None;
+        }
+        let r = r?;
+        if r.f[1] == NULL_VALUE {
+            return None;
+        }
+        return Some(r);
+    }
+    None
+}
+
+/// [`monotonic_flat_ends`] where the value hardly changes across the stretch; `d` is the
+/// recursion depth already increased.
+fn flat_ends_small_change<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    df: f64,
+    d: i32,
+) -> Option<Fval> {
+    let m = sample(f, a.t * 0.45 + b.t * 0.55);
+    if f.state().abort != 0 {
+        return None;
+    }
+    let mut m = m?;
+    if m.f[1] != NULL_VALUE && !f.flat(&m) {
+        if 0.0 >= m.f[1] * df {
+            return Some(m);
+        }
+        if 0.0 >= m.f[1] * a.f[1] && 0.0 >= m.f[1] * b.f[1] {
+            return Some(m);
+        }
+        if near(a.f[0], m.f[0]) && near(m.f[0], b.f[0]) {
+            let mut g = (m.f[0].abs() + f.epsilon()) / m.f[1].abs();
+            if g > (b.t - a.t) * 0.5 {
+                return None;
+            }
+            if (m.f[0] > 0.0) != (m.f[1] > 0.0) {
+                g = -g;
+            }
+            m = sample(f, g + m.t)?;
+            if near(a.f[0], m.f[0]) && near(m.f[0], b.f[0]) {
+                return None;
+            }
+        } else {
+            return if (a.f[0] > m.f[0]) == (df > 0.0) {
+                monotonic(f, a, &m, None, d)
+            } else {
+                monotonic(f, &m, b, None, d)
+            };
+        }
+    }
+    if near(a.f[0], m.f[0]) && near(m.f[0], b.f[0]) {
+        return None;
+    }
+    if d >= 8 {
+        return None;
+    }
+    let step = (b.t - a.t) * 0.1;
+    let mut t = a.t + step;
+    let mut k = 0;
+    while b.t > t {
+        k += 1;
+        if k > 10 {
+            return None;
+        }
+        let m = sample(f, t);
+        if f.state().abort != 0 {
+            return None;
+        }
+        let m = m?;
+        if m.f[1] != NULL_VALUE && !f.flat(&m) {
+            return Some(m);
+        }
+        t += step;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     struct Line {
         a: f64,
+        state: Finder,
     }
 
     impl RootFunction for Line {
+        fn state(&mut self) -> &mut Finder {
+            &mut self.state
+        }
         fn epsilon(&self) -> f64 {
             1e-10
         }
@@ -345,7 +759,10 @@ mod tests {
 
     #[test]
     fn the_base_tests() {
-        let l = Line { a: 0.0 };
+        let l = Line {
+            a: 0.0,
+            state: Finder::default(),
+        };
         assert!(l.zero(&Fval::new(0.0, 5e-11, 1.0, 0.0, 0)));
         assert!(!l.zero(&Fval::new(0.0, 1e-10, 1.0, 0.0, 0)));
         assert!(l.flat(&Fval::new(0.0, 1.0, 5e-7, 0.0, 0)));
@@ -375,16 +792,60 @@ mod tests {
         assert!(x > 0.0 && x < 1.0, "{x}");
     }
 
+    struct Parabola {
+        state: Finder,
+    }
+
+    impl RootFunction for Parabola {
+        fn state(&mut self) -> &mut Finder {
+            &mut self.state
+        }
+        fn epsilon(&self) -> f64 {
+            1e-10
+        }
+        fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+            // Rising at both ends, falling in the middle.
+            let u = t - 0.5;
+            Some(Fval::new(
+                t,
+                u * u * u - 0.05 * u,
+                3.0 * u * u - 0.05,
+                6.0 * u,
+                0,
+            ))
+        }
+        fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+            (a.t - b.t).abs() < 1e-12
+        }
+    }
+
+    #[test]
+    fn a_dip_between_rising_ends_is_found() {
+        let mut p = Parabola {
+            state: Finder::default(),
+        };
+        let a = p.fval(0.0, 0).unwrap();
+        let b = p.fval(1.0, 0).unwrap();
+        let m = monotonic(&mut p, &a, &b, None, 0).expect("a turning sample");
+        // The sample lies where the slope has turned against the ends'.
+        assert!(m.t > 0.0 && m.t < 1.0);
+        assert!(against(m.f[1], search_slope(&a, &b)));
+    }
+
     #[test]
     fn roots_are_classified_by_their_neighbours() {
-        let mut l = Line { a: 0.5 };
-        let mut s = Finder::default();
-        s.store_non_zero_fval(Fval::new(0.0, -0.5, 1.0, 0.0, 0));
-        s.store_root(&mut l, Fval::new(0.5, 0.0, 1.0, 0.0, 1), None);
-        s.store_non_zero_fval(Fval::new(1.0, 0.5, 1.0, 0.0, 0));
-        let r = &s.roots[0];
+        let mut l = Line {
+            a: 0.5,
+            state: Finder::default(),
+        };
+        l.state
+            .store_non_zero_fval(Fval::new(0.0, -0.5, 1.0, 0.0, 0));
+        store_root(&mut l, Fval::new(0.5, 0.0, 1.0, 0.0, 1), None);
+        l.state
+            .store_non_zero_fval(Fval::new(1.0, 0.5, 1.0, 0.0, 0));
+        let r = &l.state.roots[0];
         assert_eq!(r.entry, super::super::fval::RootType::NonPositive);
         assert_eq!(r.leave, super::super::fval::RootType::Positive);
-        assert_eq!(s.first_new, Some(0));
+        assert_eq!(l.state.first_new, Some(0));
     }
 }
