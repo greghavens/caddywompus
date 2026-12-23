@@ -455,7 +455,7 @@ impl<'k> PatternFillet<'k> {
     }
 
     /// Builds a fillet from the faces of `result`, with their roles; `None` when the
-    /// fillet does not validate.
+    /// fillet cannot be parameterised.
     pub fn build(&self, result: &FaceGraph) -> Option<FeatureFillet> {
         let mut f = FeatureFillet::new();
         for n in result.nodes.values() {
@@ -463,7 +463,7 @@ impl<'k> PatternFillet<'k> {
                 f.base.add_face(face, n.data.role);
             }
         }
-        f.validate_feature(self.kernel).then_some(f)
+        f.parameterize(self.kernel).then_some(f)
     }
 }
 
