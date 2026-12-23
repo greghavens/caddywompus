@@ -108,7 +108,7 @@ pub use study::{
 };
 pub use units::{
     INTERNAL_FORCE_TO_NEWTON, INTERNAL_MOMENT_TO_NM, INTERNAL_PRESSURE_TO_PA, SimDefaultUnits,
-    SimUnitsManager, SimUnitsState,
+    SimUnitsManager, SimUnitsState, UnitQuantity,
 };
 pub use values::{AxisMaskDefinition, AxisSelectionDefinition, OptionalDouble};
 pub use vtkio::{
