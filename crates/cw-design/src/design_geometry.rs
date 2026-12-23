@@ -10,8 +10,8 @@ use cw_features::FeatureClass;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{
-    BlendEdge, BodyOperation, FeatureGeometry, PrimitiveShape, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
-    build_bodies, curve_shape, exceeds, profiles_of,
+    BlendEdge, BodyOperation, FeatureGeometry, LiveFeature, PrimitiveShape, SketchPlane,
+    SketchProfile, SketchShapes, build_bodies, curve_shape, exceeds, profiles_of,
 };
 use crate::journal::Op;
 use crate::sketch_geometry::SketchOp;
