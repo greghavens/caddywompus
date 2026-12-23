@@ -933,6 +933,54 @@ pub fn run_symmetry_fungibility(views: &[EngineViewData], recipe: &mut Dimension
     }
 }
 
+/// The different-x-and-y step's footprint bit.
+pub const DIFFERENT_XY_FOOTPRINT: u64 = 0x20_0000;
+
+/// The priority the different-x-and-y step takes off by default.
+pub const DIFFERENT_XY_PRIORITY: i64 = 80;
+
+/// The different-x-and-y step: a horizontal or vertical dimension (not one between loops)
+/// whose ends do not line up across the way it measures loses `by` priority.
+pub fn run_different_xy(views: &[EngineViewData], recipe: &mut DimensionRecipe, by: i64) {
+    for g in 0..recipe.groups.len() {
+        for k in 0..recipe.groups[g].members.len() {
+            let m = recipe.groups[g].members[k];
+            let c = &recipe.constraints[m];
+            let ConstraintKind::Linear(l) = c.kind else {
+                continue;
+            };
+            if c.has_footprint_of(&[INTER_LOOP_FOOTPRINT, 0, 0, 0]) {
+                continue;
+            }
+            let d = v3(l.direction(views));
+            let along_x = d.is_parallel_to_with(Vector3::X, GLOBAL);
+            let along_y = d.is_parallel_to_with(Vector3::Y, GLOBAL);
+            if !along_x && !along_y {
+                continue;
+            }
+            let lined_up = match (
+                dimension_point_of(views, l.start),
+                dimension_point_of(views, l.end),
+            ) {
+                (Some(_), Some(_)) => {
+                    let (s, e) = (
+                        merged_position(views, l.start),
+                        merged_position(views, l.end),
+                    );
+                    (along_x && (s[1] - e[1]).abs() <= 1e-6)
+                        || (along_y && (s[0] - e[0]).abs() <= 1e-6)
+                }
+                _ => false,
+            };
+            if !lined_up {
+                let c = &mut recipe.constraints[m];
+                c.decrease_priority(by);
+                c.set_footprint(&[DIFFERENT_XY_FOOTPRINT, 0, 0, 0]);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1273,5 +1321,21 @@ pub(crate) mod tests {
                 SYMMETRY_FUNGIBILITY_FOOTPRINT
             );
         }
+    }
+
+    #[test]
+    fn a_dimension_whose_ends_do_not_line_up_loses_priority() {
+        let views = vec![lines_view(&[
+            ((0.0, 0.0), (10.0, 5.0), [0.0; 3], [10.0, 5.0, 0.0]),
+            ((0.0, 8.0), (10.0, 8.0), [0.0, 8.0, 0.0], [10.0, 8.0, 0.0]),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let offset = along_x(&views, &mut r, 0, 1);
+        let level = along_x(&views, &mut r, 2, 3);
+        run_different_xy(&views, &mut r, DIFFERENT_XY_PRIORITY);
+        assert_eq!(r.constraints[offset].priority, 1 - DIFFERENT_XY_PRIORITY);
+        assert_eq!(r.constraints[offset].footprint[0], DIFFERENT_XY_FOOTPRINT);
+        assert_eq!(r.constraints[level].priority, 1);
+        assert_eq!(r.constraints[level].footprint[0], 0);
     }
 }
