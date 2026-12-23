@@ -159,6 +159,8 @@ pub trait Kernel {
     fn vertex_position(&self, vertex: usize) -> V3;
     /// The faces that meet at a vertex.
     fn vertex_faces(&self, vertex: usize) -> Vec<usize>;
+    /// The edges that meet at a vertex.
+    fn vertex_edges(&self, vertex: usize) -> Vec<usize>;
     /// The distance from a point to the nearest point of an edge.
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
 }
@@ -579,6 +581,138 @@ pub fn project_point_on_line(point: V3, origin: V3, direction: V3) -> V3 {
         d.abs() * len
     };
     add(origin, scale(direction, t))
+}
+
+/// `createFRLine`: the line of an edge, through its start along the unit direction
+/// from start to end.
+#[must_use]
+pub fn line_of_edge(k: &dyn Kernel, edge: usize) -> Line {
+    let s = k.edge_start(edge);
+    Line {
+        point: s,
+        direction: normalize(sub(k.edge_end(edge), s)),
+    }
+}
+
+/// `isPointOnFRPlane`: whether a point lies on a plane, within 1e-6 of it; false
+/// without a plane.
+#[must_use]
+pub fn is_point_on_plane(point: V3, plane: Option<Plane>) -> bool {
+    let Some(plane) = plane else {
+        return false;
+    };
+    points_equal(point, plane.point, EQUAL_POINT)
+        || dot(sub(point, plane.point), plane.normal).abs() <= 1e-6
+}
+
+/// `isTwoFRLineCoaxis`: whether two lines are one line; false when one is missing.
+#[must_use]
+pub fn two_lines_coaxis(a: Option<Line>, b: Option<Line>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    if points_equal(a.point, b.point, EQUAL_POINT) {
+        is_parallel_to(a.direction, b.direction, EQUAL_VECTOR)
+    } else {
+        is_parallel_to(a.direction, b.direction, EQUAL_VECTOR)
+            && is_parallel_to(sub(a.point, b.point), a.direction, EQUAL_VECTOR)
+    }
+}
+
+/// `isPointOnFRLine`: whether a point lies on a line; false without a line.
+#[must_use]
+pub fn is_point_on_line(point: V3, line: Option<Line>) -> bool {
+    let Some(line) = line else {
+        return false;
+    };
+    if points_equal(line.point, point, EQUAL_POINT) {
+        return true;
+    }
+    let towards = Line {
+        point,
+        direction: normalize(sub(line.point, point)),
+    };
+    two_lines_coaxis(Some(towards), Some(line))
+}
+
+/// `isLineOnPlane`: whether a line lies in a plane; false when one is missing.
+#[must_use]
+pub fn is_line_on_plane(line: Option<Line>, plane: Option<Plane>) -> bool {
+    let (Some(line), Some(plane)) = (line, plane) else {
+        return false;
+    };
+    if !is_perpendicular_to(line.direction, plane.normal, EQUAL_VECTOR) {
+        return false;
+    }
+    points_equal(line.point, plane.point, EQUAL_POINT)
+        || is_perpendicular_to(sub(line.point, plane.point), plane.normal, EQUAL_VECTOR)
+}
+
+/// `getLinePlaneIntersection`: the point the geometry library reports where a line
+/// meets a plane, `p + t·d` with `t = ((p − q)·n) / (d·n)`; none when the line is
+/// within 1e-6 of parallel or a part is missing.
+#[must_use]
+pub fn line_plane_intersection(line: Option<Line>, plane: Option<Plane>) -> Option<V3> {
+    let (line, plane) = (line?, plane?);
+    let dn = dot(line.direction, plane.normal);
+    if dn.abs() <= 1e-6 {
+        return None;
+    }
+    let t = dot(sub(line.point, plane.point), plane.normal) / dn;
+    Some(add(scale(line.direction, t), line.point))
+}
+
+/// `getNextFace`: the face across `edge` from `face`; the edge's first face when that
+/// is not `face`, else its second, else none.
+#[must_use]
+pub fn next_face(k: &dyn Kernel, edge: usize, face: usize) -> Option<usize> {
+    let faces = k.edge_faces(edge);
+    match faces.first() {
+        None => None,
+        Some(f) if *f != face => Some(*f),
+        Some(_) => faces.get(1).copied(),
+    }
+}
+
+/// `getEllipticalArcCenter`: the centre of an elliptical or circular edge.
+#[must_use]
+pub fn elliptical_arc_center(k: &dyn Kernel, edge: usize) -> Option<V3> {
+    (k.is_edge_elliptical(edge) || k.is_edge_circular(edge))
+        .then(|| k.ellipse_parameters(edge).centre)
+}
+
+/// `getEdgeLoopCenter` over edges: the mean of the edges' middle positions; none for
+/// no edges.
+#[must_use]
+pub fn edges_center(k: &dyn Kernel, edges: &[usize]) -> Option<V3> {
+    if edges.is_empty() {
+        return None;
+    }
+    let sum = edges
+        .iter()
+        .fold([0.0; 3], |acc, e| add(acc, edge_middle_position(k, *e)));
+    Some(scale(sum, 1.0 / edges.len() as f64))
+}
+
+/// `getEdgeLoopCenter` of a loop: the centre of a single circular or elliptical
+/// edge, the average of a single other edge's start and middle position, else the
+/// mean of the edges' middle positions; none for an empty loop.
+#[must_use]
+pub fn loop_center(k: &dyn Kernel, lp: usize) -> Option<V3> {
+    let edges = k.loop_edges(lp);
+    match edges.as_slice() {
+        [] => None,
+        [e] => {
+            if k.is_edge_circular(*e) || k.is_edge_elliptical(*e) {
+                Some(k.ellipse_parameters(*e).centre)
+            } else {
+                let s = k.edge_start(*e);
+                let m = edge_middle_position(k, *e);
+                Some(scale(add(s, m), 0.5))
+            }
+        }
+        _ => edges_center(k, &edges),
+    }
 }
 
 /// `|v|` comparison helper: `a ≤ b` or within 1e-6.
