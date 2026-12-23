@@ -205,6 +205,21 @@ impl Refiner {
         self.view = View::new(cage, &self.meta);
     }
 
+    /// Brings the refiner up to the edits made since its last hook: the grip
+    /// rows are lined up across the edges, and every grip that creates
+    /// starts with no function of its own.
+    pub(crate) fn sync(&mut self, cage: &mut Cage) -> Result<(), TsplineError> {
+        let created = crate::grip_rows::line_up(cage, &self.meta)?;
+        self.refresh(cage);
+        for slot in created {
+            let g = cage.raw_grip(slot).expect("live grip").record() as i32;
+            if !self.active.contains_key(&g) && !self.done.contains_key(&g) {
+                self.done.insert(g, Vec::new());
+            }
+        }
+        Ok(())
+    }
+
     /// Registers the grips of a vertex an edit created: they start with no
     /// function of their own.
     pub(crate) fn new_vertex(&mut self, cage: &Cage, vertex: u32) {
@@ -254,7 +269,7 @@ impl Refiner {
     }
 
     /// The edge a walker stands on and its distance from the edge's start.
-    fn edge_point(links: &Links<'_>, w: &Walker) -> Option<(i32, f64)> {
+    pub(crate) fn edge_point(links: &Links<'_>, w: &Walker) -> Option<(i32, f64)> {
         if !w.valid || w.param == AT_VERTEX {
             return None;
         }
