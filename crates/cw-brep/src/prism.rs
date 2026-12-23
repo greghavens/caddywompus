@@ -1146,12 +1146,19 @@ fn frame_of(d: Vector3) -> Frame {
     }
 }
 
-/// The boolean of two prismatic operands (see the module documentation).
-///
-/// # Errors
-/// An internal error (code 2) when an operand is not prismatic along a common direction,
-/// or when the result cannot be assembled.
-pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outcome, BRepError> {
+/// The shared layout of two prismatic operands: the frame, the cap heights and slabs, the
+/// arrangement of every cap boundary with its cells, and which operand holds material in
+/// each cell per slab (`[target, tool]`).
+struct Prepared {
+    frame: Frame,
+    levels: Vec<f64>,
+    slabs: usize,
+    arr: Arr2,
+    cells: Cells,
+    occupancy: Vec<Vec<[bool; 2]>>,
+}
+
+fn prepare(target: &BRepBody, tool: &BRepBody) -> Result<Prepared, BRepError> {
     let d = direction([target, tool])
         .ok_or_else(|| BRepError::internal("prism engine: no cylinder gives a direction"))?;
     let frame = frame_of(d);
@@ -1167,7 +1174,6 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
     levels.dedup_by(|a, b| (*a - *b).abs() <= TOL);
     let slabs = levels.len().saturating_sub(1);
 
-    // The arrangement of every cap boundary, and each cell's result per slab.
     let curves: Vec<Curve2> = caps
         .iter()
         .flatten()
@@ -1175,26 +1181,169 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
         .collect();
     let arr = Arr2::build(&curves);
     let cells = cells_of(&arr)?;
-    let mut result: Vec<Vec<bool>> = vec![vec![false; slabs]; cells.points.len()];
+    let mut occupancy = vec![vec![[false; 2]; slabs]; cells.points.len()];
     for (ci, &q) in cells.points.iter().enumerate() {
         for (k, &level) in levels.iter().take(slabs).enumerate() {
-            let inside = |side: usize| {
+            for side in 0..2 {
                 let mut count = 0i32;
                 for cap in &caps[side] {
                     if cap.h <= level + TOL && rings_contain(&cap.rings, q) {
                         count += if cap.up { -1 } else { 1 };
                     }
                 }
-                count > 0
-            };
-            let (x, y) = (inside(0), inside(1));
-            result[ci][k] = match op {
-                Op::Union => x || y,
-                Op::Intersect => x && y,
-                Op::Subtract => x && !y,
-            };
+                occupancy[ci][k][side] = count > 0;
+            }
         }
     }
+    Ok(Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    })
+}
+
+/// Where two prismatic operands touch without sharing material: the faces of the
+/// target that lie on a face of the tool facing the other way, as an open sheet with the
+/// target's outward normals. The sheet is empty when the operands do not touch over an
+/// area. Each connected piece of the sheet is its own lump.
+///
+/// # Errors
+/// An internal error (code 2) as for [`boolean`].
+pub(crate) fn contact(target: &BRepBody, tool: &BRepBody) -> Result<Outcome, BRepError> {
+    let Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    } = prepare(target, tool)?;
+    let state = |cell: Option<usize>, k: Option<usize>| match (cell, k) {
+        (Some(c), Some(k)) if k < slabs => occupancy[c][k],
+        _ => [false, false],
+    };
+    // Only one operand, and which one.
+    let only = |s: [bool; 2], side: usize| s[side] && !s[1 - side];
+
+    let mut faces: Vec<PFace> = Vec::new();
+    // Caps: one operand ends at the height and the other starts there.
+    for (k, &h) in levels.iter().enumerate() {
+        let below = k.checked_sub(1);
+        for up in [true, false] {
+            let kept = |c: usize| {
+                let (b, a) = (state(Some(c), below), state(Some(c), Some(k)));
+                // The target's outward normal points up when the target is below.
+                if up {
+                    only(b, 0) && only(a, 1)
+                } else {
+                    only(b, 1) && only(a, 0)
+                }
+            };
+            for region in merged(&arr, &cells, &kept) {
+                let mut loops: Vec<Vec<(Point3, Span)>> =
+                    region.iter().map(|ring| lift(&frame, ring, h)).collect();
+                if !up {
+                    for lp in &mut loops {
+                        reverse_loop(lp, &frame);
+                    }
+                }
+                let normal = if up { frame.d } else { -frame.d };
+                faces.push(PFace {
+                    surface: Surface::Plane(face_plane(frame.to3((0.0, 0.0), h), normal)?),
+                    reversed: false,
+                    loops,
+                });
+            }
+        }
+    }
+
+    // Sides: a piece with the target alone on one side and the tool alone on the other.
+    let mut groups: Vec<SideGroup> = Vec::new();
+    for (pi, (_, _, curve)) in arr.pieces.iter().enumerate() {
+        let (l, r) = (cells.left[2 * pi], cells.left[2 * pi + 1]);
+        let carrier = Carrier::of(curve);
+        let increasing = match (carrier, *curve) {
+            (Carrier::Line { t, .. }, Curve2::Line { a, b }) => {
+                t.0 * (b.0 - a.0) + t.1 * (b.1 - a.1) > 0.0
+            }
+            (_, Curve2::Arc { sweep, .. }) => sweep > 0.0,
+            _ => true,
+        };
+        for k in 0..slabs {
+            let (sl, sr) = (state(l, Some(k)), state(r, Some(k)));
+            let target_left = if only(sl, 0) && only(sr, 1) {
+                true
+            } else if only(sl, 1) && only(sr, 0) {
+                false
+            } else {
+                continue;
+            };
+            let material_left = target_left == increasing;
+            let index = match groups
+                .iter()
+                .position(|g| g.carrier.same(&carrier) && g.material_left == material_left)
+            {
+                Some(i) => i,
+                None => {
+                    groups.push(SideGroup {
+                        carrier,
+                        material_left,
+                        pieces: Vec::new(),
+                    });
+                    groups.len() - 1
+                }
+            };
+            groups[index]
+                .pieces
+                .push((*curve, levels[k], levels[k + 1]));
+        }
+    }
+    for group in &groups {
+        faces.extend(side_faces(&frame, group)?);
+    }
+
+    merge_two_edge_vertices(&mut faces, &frame);
+    // Every shell of the sheet is a piece of its own; none bounds material.
+    let next = std::cell::Cell::new(0usize);
+    let mut outcome = assemble(faces, &frame, &|_| {
+        next.set(next.get() + 1);
+        Some(next.get())
+    })?;
+    for shell in &mut outcome.topology.parts_mut().shells {
+        shell.closed = false;
+    }
+    Ok(outcome)
+}
+
+/// The boolean of two prismatic operands (see the module documentation).
+///
+/// # Errors
+/// An internal error (code 2) when an operand is not prismatic along a common direction,
+/// or when the result cannot be assembled.
+pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outcome, BRepError> {
+    let Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    } = prepare(target, tool)?;
+    let result: Vec<Vec<bool>> = occupancy
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&[x, y]| match op {
+                    Op::Union => x || y,
+                    Op::Intersect => x && y,
+                    Op::Subtract => x && !y,
+                })
+                .collect()
+        })
+        .collect();
     let material = |cell: Option<usize>, k: Option<usize>| match (cell, k) {
         (Some(c), Some(k)) if k < slabs => result[c][k],
         _ => false,
