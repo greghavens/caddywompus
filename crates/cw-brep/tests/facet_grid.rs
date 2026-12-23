@@ -85,3 +85,26 @@ fn plane() {
     // v takes the u minimum (7) and is then capped at 3; u keeps its 4, capped at 3.
     assert_eq!(counts(&s, b, g), (3, 3));
 }
+
+/// Balancing on the radius-2 cylinder at aspect 3: round it 32 cells of 2·2π/32 ≈ 0.39
+/// cm; along it one 5 cm cell, more than 3 times that, so the generators are cut into
+/// ⌊5/(3·0.39) + 0.9⌋ = 5. The scaling then makes a cell's two sides equal: u by
+/// 1/(r·2) with r = (2π/32·2)/(0.5·2), v by 1/2.
+#[test]
+fn aspect_balancing() {
+    use cw_brep::facet::grid::face_grid;
+    let s = Surface::Cylinder(
+        Cylinder::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1.0), 2.0).expect("cylinder"),
+    );
+    let b = uv(0.0, 2.5, 0.0, TAU);
+    let scale = analytic_scale(&s, &b).expect("scale").expect("analytic");
+    let g = face_grid(&b, &scale, &settings(0.01, 15.0, 0.0), 3.0);
+    assert_eq!((g.u.n, g.v.n), (5, 32));
+    assert!((g.u.spacing - 0.5).abs() < 1e-12);
+    let r = (TAU / 32.0 * 2.0) / (0.5 * 2.0);
+    assert!((g.scale.0 - 1.0 / (r * 2.0)).abs() < 1e-12);
+    assert!((g.scale.1 - 0.5).abs() < 1e-12);
+    // Without an aspect ratio the counts stay as laid.
+    let plain = face_grid(&b, &scale, &settings(0.01, 15.0, 0.0), 0.0);
+    assert_eq!((plain.u.n, plain.v.n), (1, 32));
+}
