@@ -85,7 +85,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            model = model.with_body(ModelBody::new(&format!("b{i}"), "c", b));
+            model = model.with_body(ModelBody::new(format!("b{i}"), "c", b));
         }
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         d.set_model_reference(model.into_ref(), None);
