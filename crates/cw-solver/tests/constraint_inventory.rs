@@ -164,6 +164,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             Constraint2D::TangentCircles {
                 geom: geom(),
                 internal: false,
+                gap: 0.0,
             },
         ),
         (
