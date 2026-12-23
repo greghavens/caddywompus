@@ -251,7 +251,10 @@ const ALIASES: [(&str, &str); 7] = [
     ("SimIsolateCommand", "IsolateCmd"),
     ("SimUnisolateCommand", "UnisolateCmd"),
     ("SimMeasureCommand", "MeasureCommand"),
-    ("SimSelectBodiesBySizeCommand", "FusionSelectBodiesBySizeCommand"),
+    (
+        "SimSelectBodiesBySizeCommand",
+        "FusionSelectBodiesBySizeCommand",
+    ),
     ("SimSelectByInvertCommand", "SelectByInvertCommand"),
     ("SimVisibilityAllCommand", "ShowAllBodiesCmd"),
     ("FusionComputeUnresolvedCommand", "FusionComputeAllCommand"),
