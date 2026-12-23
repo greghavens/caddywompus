@@ -117,7 +117,8 @@ impl BodyMeshes {
         }
         for (edge, b) in self.edges.iter().zip(&self.edge_bodies) {
             for m in of(*b) {
-                out.edges.push(edge.iter().map(|p| place_point(m, *p)).collect());
+                out.edges
+                    .push(edge.iter().map(|p| place_point(m, *p)).collect());
                 out.edge_bodies.push(*b);
             }
         }
