@@ -23,7 +23,7 @@ mod linsolve;
 
 use std::collections::HashMap;
 
-use crate::constraints::{BodyPair, Constraint2D, Ctx, Local, Pose};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local, Pose};
 use crate::real::{Dual, Real};
 use crate::rigid::{Axis, DofMode, RigidBody};
 use crate::tol::Tolerances;
@@ -470,6 +470,9 @@ pub struct ConstraintSystem {
     next_seq: u64,
     /// The line-line distances created with a value below the linear tolerance.
     zero_lines: std::collections::HashSet<usize>,
+    /// The at-most and at-least distances: their mode and the value they bound, taken
+    /// when the mode was set.
+    modes: HashMap<usize, (DistanceMode, f64)>,
 }
 
 impl Default for ConstraintSystem {
@@ -523,6 +526,7 @@ impl ConstraintSystem {
             seqs: HashMap::new(),
             next_seq: 0,
             zero_lines: std::collections::HashSet::new(),
+            modes: HashMap::new(),
         }
     }
 
@@ -1063,6 +1067,7 @@ impl ConstraintSystem {
         self.failed.retain(|&id| id != handle);
         self.drop_compound(handle);
         self.seqs.remove(&handle);
+        self.modes.remove(&handle);
         self.journal_call(
             "remove_constraint",
             vec![JournalArg::Handle(handle)],
@@ -1204,6 +1209,47 @@ impl ConstraintSystem {
             format!("set_sense(handle={id}, sense={sense})"),
         );
         Ok(())
+    }
+
+    /// Makes an unsigned point-point or point-line distance an at-most or at-least
+    /// distance (or an equal one again). The bound is the constraint's value at this call:
+    /// a later [`Self::set_value`] does not move it. While the mode is set the distance is
+    /// solved through its one-sided row ([`Constraint2D::PointPointLimit`],
+    /// [`Constraint2D::PointLineLimit`]) instead of its pieces, and it is met while the
+    /// bound holds. An at-most distance whose value is zero is turned into an equal
+    /// distance at the next solve. Any other constraint is an [`SolverError::InvalidHandle`].
+    pub fn set_distance_mode(&mut self, id: usize, mode: DistanceMode) -> Result<(), SolverError> {
+        let value = match self.constraint(id) {
+            Some(Constraint2D::PointPointDistance {
+                value,
+                signed: false,
+                ..
+            })
+            | Some(Constraint2D::PointLineDistance { value, .. }) => *value,
+            _ => return Err(SolverError::InvalidHandle),
+        };
+        if mode == DistanceMode::Equal {
+            self.modes.remove(&id);
+        } else {
+            self.modes.insert(id, (mode, value));
+        }
+        self.journal_call(
+            "set_distance_mode",
+            vec![
+                JournalArg::Handle(id),
+                JournalArg::Number(mode as u8 as f64),
+            ],
+            Vec::new(),
+            format!("set_distance_mode(handle={id}): {mode:?}"),
+        );
+        Ok(())
+    }
+
+    /// The mode of a distance ([`Self::set_distance_mode`]); [`DistanceMode::Equal`] for
+    /// every other constraint.
+    #[must_use]
+    pub fn distance_mode(&self, id: usize) -> DistanceMode {
+        self.modes.get(&id).map_or(DistanceMode::Equal, |m| m.0)
     }
 
     /// Sets the bias pair (weighting of the two geometries in the residual).
@@ -2990,6 +3036,8 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::RadiusDistance { geom, .. }
         | Constraint2D::SignedPointLineRadius { geom, .. }
         | Constraint2D::SignedPointLineLimit { geom, .. }
+        | Constraint2D::PointPointLimit { geom, .. }
+        | Constraint2D::PointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. } => *geom = g,
@@ -3128,8 +3176,30 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             value,
             at_most,
             ..
+        }
+        | Constraint2D::PointPointLimit {
+            geom,
+            value,
+            at_most,
+            ..
         } => {
             push_geom(*geom);
+            args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Flag(*at_most));
+        }
+        Constraint2D::PointLineLimit {
+            geom,
+            point_body,
+            line1_body,
+            line2_body,
+            value,
+            at_most,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*point_body));
+            args.push(JournalArg::Body(*line1_body));
+            args.push(JournalArg::Body(*line2_body));
             args.push(JournalArg::Number(*value));
             args.push(JournalArg::Flag(*at_most));
         }
