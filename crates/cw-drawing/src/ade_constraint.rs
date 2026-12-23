@@ -372,6 +372,12 @@ fn is_parallel(a: [f64; 3], b: [f64; 3]) -> bool {
 }
 
 impl LinearDimension {
+    /// The direction it measures along: `x`, `y`, or from its start to its end.
+    #[must_use]
+    pub fn direction(&self, views: &[EngineViewData]) -> [f64; 3] {
+        direction_vector(views, self)
+    }
+
     /// Whether it measures anything: an aligned dimension between coinciding points does not.
     #[must_use]
     pub fn is_valid(&self, views: &[EngineViewData]) -> bool {
