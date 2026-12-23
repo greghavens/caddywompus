@@ -5,6 +5,7 @@
 //! application's graphics layer, which receives [`LocalRenderRequest`]s and reports job
 //! status back as [`JobStatus`] records.
 
+pub mod encode;
 pub mod in_canvas;
 pub mod light_color;
 pub mod lights;

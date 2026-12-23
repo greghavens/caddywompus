@@ -2223,12 +2223,17 @@ dependencies = [
 name = "cw-render"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "cw-brep",
  "cw-expr",
  "cw-features",
  "cw-geom",
  "cw-math",
  "cw-units",
+ "libc",
+ "libz-sys",
+ "png",
+ "tiff",
 ]
 
 [[package]]
