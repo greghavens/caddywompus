@@ -245,14 +245,17 @@ impl ContourFlangeInput {
     }
 
     /// `distanceTwo(value)` setter (§6.4, U-27 resolved): in any mode other than TwoSides
-    /// the setter throws BadApiCallError (the verified fragment below; the message prefix
-    /// is UNCERTAIN SM-22) and nothing changes; in TwoSides mode a null value is also
-    /// rejected (code 3) — the modeled message is the verified definition-side literal
-    /// (UNCERTAIN SM-22).
+    /// the setter throws BadApiCallError with the full verified message and nothing
+    /// changes; in TwoSides mode a null value is also rejected (code 3). Both message
+    /// texts are verified verbatim from the input-side `distanceTwo(value)` body
+    /// (UNCERTAIN SM-22, settled 2026-12-22): the wrong-mode literal is the full string
+    /// (the string-dump tool split it on the em dash, leaving only the verified tail
+    /// fragment), and the null-rejection literal `"distanceTwo must not be null"` is the
+    /// input body's own inline string, not borrowed from the definition side.
     pub fn set_distance_two(&mut self, value: Option<ValueInput>) -> Result<bool, SheetMetalError> {
         if self.direction != FlangeDirections::TwoSides {
             return Err(SheetMetalError::BadApi(
-                " call setTwoSidesDirection() first",
+                "distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first",
             ));
         }
         let Some(value) = value else {
@@ -1381,17 +1384,21 @@ mod tests {
             .set_distance_two(Some(ValueInput::Real(2.0)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), " call setTwoSidesDirection() first");
+        assert_eq!(
+            err.message(),
+            "distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first"
+        );
         input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
         assert_eq!(input.direction(), FlangeDirections::TwoSides);
         assert_eq!(input.distance_two(), Some(&ValueInput::Real(2.0)));
         input.set_symmetric_direction(ValueInput::Real(-3.0));
         assert_eq!(input.direction(), FlangeDirections::Symmetric);
         assert!(input.distance_two().is_none());
-        // Null in TwoSides mode is rejected (code 3).
+        // Null in TwoSides mode is rejected (code 3) with the input body's own literal.
         input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
         let err = input.set_distance_two(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "distanceTwo must not be null");
     }
 
     #[test]
