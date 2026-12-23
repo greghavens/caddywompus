@@ -351,6 +351,15 @@ pub enum FeatureGeometry {
         /// The body operation.
         operation: BodyOperation,
     },
+    /// A rectangular pattern of feature entries along one or two directions: `countU`
+    /// copies spread over `distanceU` along the first, `countV` over `distanceV` along
+    /// the second (a zero second direction: none).
+    RectangularPattern {
+        /// The patterned feature entry indexes.
+        features: Vec<u64>,
+        /// The two directions.
+        directions: [[f64; 3]; 2],
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -520,6 +529,67 @@ pub(crate) fn build_bodies<'a>(
                         operation: BodyOperation::Cut,
                     };
                     apply_tool(&mut bodies, &tool);
+                    tools.push((f.index, tool));
+                }
+            }
+            FeatureGeometry::RectangularPattern {
+                features: inputs,
+                directions,
+            } => {
+                let count = |r: &str| {
+                    role(&f.parameters, r)
+                        .map(f64::round)
+                        .filter(|c| *c >= 1.0 && *c <= 10_000.0)
+                };
+                let (Some(nu), Some(du)) = (count("countU"), role(&f.parameters, "distanceU"))
+                else {
+                    continue;
+                };
+                let nv = count("countV").unwrap_or(1.0);
+                let dv = role(&f.parameters, "distanceV").unwrap_or(0.0);
+                let unit = |v: [f64; 3]| {
+                    let v = vec3(v);
+                    let l = v.length();
+                    if exceeds(l, 1e-12) { v * (1.0 / l) } else { v * 0.0 }
+                };
+                let (u, v) = (unit(directions[0]), unit(directions[1]));
+                // The copies spread over the whole distance (the extent).
+                let step = |d: f64, n: f64| if n > 1.5 { d / (n - 1.0) } else { 0.0 };
+                let (su, sv) = (step(du, nu), step(dv, nv));
+                let sources: Vec<Tool> = inputs
+                    .iter()
+                    .filter_map(|i| tools.iter().find(|(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .collect();
+                let mut added = Vec::new();
+                for i in 0..nu as usize {
+                    for j in 0..nv as usize {
+                        if i == 0 && j == 0 {
+                            continue;
+                        }
+                        let offset = u * (su * i as f64) + v * (sv * j as f64);
+                        let matrix = Matrix4::from_translation(offset);
+                        for source in &sources {
+                            let shift = |b: &BRepBody| {
+                                let mut b = b.clone();
+                                TemporaryBRepManager::get()
+                                    .transform(Some(&mut b), Some(matrix))
+                                    .ok()
+                                    .map(|_| b)
+                            };
+                            let Some(body) = shift(&source.body) else {
+                                continue;
+                            };
+                            let tool = Tool {
+                                body,
+                                padded: source.padded.as_ref().and_then(shift),
+                                operation: source.operation,
+                            };
+                            apply_tool(&mut bodies, &tool);
+                            added.push(tool);
+                        }
+                    }
+                }
+                for tool in added {
                     tools.push((f.index, tool));
                 }
             }
