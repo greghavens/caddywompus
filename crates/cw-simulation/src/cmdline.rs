@@ -1,4 +1,4 @@
-//! The `FEACSCommandLine.exe` command-line parser (ext §6.2).
+//! The solver front end command-line parser (ext §6.2).
 //!
 //! The product copies the whole command line and lower-cases it per UTF-16
 //! unit; an empty command line or one whose lower-cased copy contains the
@@ -61,7 +61,7 @@ pub fn lowered_copy(command_line: &str) -> String {
 /// lookup): leading whitespace and an optional sign, then digits; a decimal
 /// prefix with trailing text is accepted (end-of-input is not required) and
 /// the value stops at the first non-digit. No digits at all is a failed
-/// extraction, which leaves the value at zero (the C++ stream zero-fills on
+/// extraction, which leaves the value at zero (stream extraction zero-fills on
 /// failure and the caller never checks the stream state). Overflow clamps to
 /// the `i32` limits (the stream writes the limit value on overflow).
 #[must_use]
@@ -324,7 +324,7 @@ pub struct ParsedCommandLine {
     /// or `/breps` present).
     pub regularize: bool,
     /// The `FEACS_Nastran` value (step 13): the single character after
-    /// `/nastran:` parsed with `wcstoul`.
+    /// `/nastran:` parsed as an unsigned base-10 number.
     pub nastran: Option<u32>,
     /// The `/conforming` flag (step 14).
     pub conforming: bool,
@@ -364,7 +364,7 @@ pub struct ArgvOutcome {
     /// The debug flag (`--debug`, `-d` or `--writeDebugData` — all three set
     /// the same flag).
     pub debug_flag: bool,
-    /// The Fusion-session flag (`/fusion`).
+    /// The host-session flag (`/fusion`).
     pub fusion: bool,
     /// The `--version` flag (`FEACS_WriteOutVersion=1`, as in step 2).
     pub write_out_version: bool,
@@ -456,7 +456,7 @@ fn scan_int(raw: &str) -> Option<(i32, &str)> {
 }
 
 /// Parse one `/output:`-style token (parser steps 9, 10, 13): the **single
-/// character** after the token is parsed with base-10 `wcstoul` — a non-digit
+/// character** after the token is parsed as an unsigned base-10 number — a non-digit
 /// gives 0 and extra digits are ignored (only the first character is read).
 fn single_char_mode(command_line: &str, token: &str) -> Option<u32> {
     let pos = command_line.find(token)? + token.len();
