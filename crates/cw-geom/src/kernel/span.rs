@@ -273,7 +273,9 @@ impl<'a> SpanTree<'a> {
     }
 
     /// How far a span's tangent turns: zero for a straight, the parameter length of an
-    /// ellipse span; `None` for other curves.
+    /// ellipse span. For a spline span, the turning angle of its piece
+    /// ([`Bs3::angle`]); once halved, the sum of its halves' angles, no more than 2π (2π when
+    /// it has no halves). `None` for other curves.
     pub(crate) fn turning_angle(&mut self, s: usize) -> Option<f64> {
         if self.spans[s].turning.is_none() {
             let sp = &self.spans[s];
@@ -282,7 +284,19 @@ impl<'a> SpanTree<'a> {
                 KernelCurve::Ellipse { .. } => {
                     Some((self.points[sp.lo].t - self.points[sp.hi].t).abs())
                 }
-                KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
+                KernelCurve::Spline { .. } => Some(match (&sp.piece, sp.halves) {
+                    (Some(piece), _) => piece.angle(),
+                    (None, None) => std::f64::consts::TAU,
+                    (None, Some((a, b))) => {
+                        let sum = self.turning_angle(a)? + self.turning_angle(b)?;
+                        if sum > std::f64::consts::TAU {
+                            std::f64::consts::TAU
+                        } else {
+                            sum
+                        }
+                    }
+                }),
+                KernelCurve::Evaluated { .. } => None,
             };
         }
         self.spans[s].turning
@@ -428,6 +442,10 @@ mod tests {
         let joint = t.points[m].p();
         assert_eq!(*t.spans[aa].piece.as_ref().unwrap().points.last().unwrap(), joint);
         assert_eq!(t.halves(0), Some((a, b)));
+        let whole = t.turning_angle(0).unwrap();
+        let parts = t.turning_angle(a).unwrap() + t.turning_angle(b).unwrap();
+        assert_eq!(whole, parts);
+        assert_eq!(t.turning_angle(b), Some(pb.angle()));
     }
 
     #[test]
