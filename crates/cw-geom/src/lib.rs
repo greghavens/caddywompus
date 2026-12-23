@@ -27,7 +27,8 @@ pub mod curve3d;
 mod dispatch;
 pub mod error;
 pub mod intersect;
-mod kernel;
+#[doc(hidden)]
+pub mod kernel;
 mod nurbs_form;
 mod polyline_common;
 mod proper;
