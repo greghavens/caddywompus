@@ -195,6 +195,14 @@ impl DesignView {
 }
 
 impl AssemblyView for DesignView {
+    fn active_camera(&self) -> Option<cw_render::animation::CameraPose> {
+        None
+    }
+
+    fn original_annotation_visibility(&self, _annotation: u64) -> bool {
+        true
+    }
+
     fn resolves(&self, path: &OccurrencePath) -> bool {
         path.is_root() || self.find(path).is_some()
     }
@@ -495,7 +503,7 @@ impl Shell {
         let (sid, t) = anim.active();
         let result: Result<(), String> = match dialog {
             AnimationDialog::NewStoryboard { clean } => {
-                let id = anim.manager.add(*clean);
+                let id = anim.manager.add(&view, *clean);
                 anim.manager
                     .activate(&id)
                     .map(|_| ())
