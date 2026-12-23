@@ -171,6 +171,7 @@ impl ConstraintSystem {
     /// The preparation pass at the start of a solve call: build what changed, then
     /// re-project every constraint.
     pub(super) fn prepare(&mut self) {
+        self.prepare_dimensions();
         let lin = self.tol.linear_tolerance();
         // An at-most distance whose value is zero is an equal distance from now on.
         let zeroed: Vec<usize> = self
@@ -192,6 +193,7 @@ impl ConstraintSystem {
         for (id, c, sense) in items {
             let fixed = self.radii_fixed(&c);
             let c = self.moded(id, self.effective(&c));
+            let c = self.dimensioned(id, &c).unwrap_or(c);
             let value = c.value().unwrap_or(0.0);
             let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
@@ -330,9 +332,13 @@ impl ConstraintSystem {
         let ang = self.tol.angular_tolerance();
         let helper = |k: usize| HELPER_BASE + k;
         match c {
-            // A one-sided bound stands in for its distance under the distance's own
-            // attach order.
-            Constraint2D::PointPointLimit { .. } | Constraint2D::PointLineLimit { .. } => {
+            // A one-sided bound, or a distance a free dimension variable drives, stands in
+            // for its distance under the distance's own attach order.
+            Constraint2D::PointPointLimit { .. }
+            | Constraint2D::PointLineLimit { .. }
+            | Constraint2D::PointPointVarDistance { .. }
+            | Constraint2D::PointLineVarDistance { .. }
+            | Constraint2D::SignedPointLineVarDistance { .. } => {
                 (Shape::Single, vec![(self.seq_of(id), c.clone())])
             }
             Constraint2D::PointPointDistance {
