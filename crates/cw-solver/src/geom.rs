@@ -319,6 +319,79 @@ impl BSpline {
             .scale(R::c(1.0) / (w0 * w0 * w0));
         [c, c1, c2]
     }
+
+    /// The parameter of the curve point closest to `q`. Fifty samples spread evenly over
+    /// the range (the first strictly closer than every earlier one and than 1e5 wins; with
+    /// none, the search starts from `start` and the origin); then Newton steps on the
+    /// squared distance, each step halved up to ten times while it leaves the range or
+    /// does not get strictly closer, stopping when the point is within 1e-9, the
+    /// curvature term is at most 1e-12, a halved step is below 1e-9 or fifty steps were
+    /// taken. The result is kept only if the point evaluated last is closer to `q` than
+    /// the best sample.
+    #[must_use]
+    pub fn closest_param(&self, q: V2<f64>, start: f64, lin_tol: f64) -> f64 {
+        let (lo, hi) = self.range();
+        let mut best = 1e5;
+        let mut t0 = start;
+        let mut p0 = V2::c(0.0, 0.0);
+        for i in 0..50 {
+            let t = f64::from(i) * ((hi - lo) / 49.0) + lo;
+            let p = self.eval(t, lin_tol)[0];
+            let d = p.minus(q).len();
+            if d < best {
+                best = d;
+                t0 = t;
+                p0 = p;
+            }
+        }
+        let base = q.minus(p0).len();
+        let mut best = base;
+        let mut t = t0;
+        let mut iterations = 0;
+        let last = loop {
+            let [c, d1, d2] = self.eval(t, lin_tol);
+            let e = c.minus(q);
+            if e.len() < 1e-9 {
+                break c;
+            }
+            let den = d1.dot(d1) + d2.dot(e);
+            if den.abs() <= 1e-12 {
+                break c;
+            }
+            let dt = -d1.dot(e) / den;
+            let mut k = 1.0;
+            let mut halvings = 0;
+            let mut accepted = false;
+            loop {
+                let tn = k * dt + t;
+                if tn <= hi && lo <= tn {
+                    let d = self.eval(tn, lin_tol)[0].minus(q).len();
+                    if d < best {
+                        best = d;
+                        t = tn;
+                        accepted = true;
+                        break;
+                    }
+                }
+                k *= 0.5;
+                if (k * dt).abs() < 1e-9 {
+                    break;
+                }
+                halvings += 1;
+                if halvings > 9 {
+                    break;
+                }
+            }
+            if !accepted {
+                break c;
+            }
+            iterations += 1;
+            if iterations > 49 {
+                break c;
+            }
+        };
+        if q.minus(last).len() < base { t } else { t0 }
+    }
 }
 
 /// The non-zero basis functions of span `k` and their first two derivatives at `t`:
