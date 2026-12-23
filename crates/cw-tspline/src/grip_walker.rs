@@ -287,9 +287,7 @@ impl<'s> Groups<'s> {
             return 1;
         }
         let n = self.links.positions(vertex);
-        if real
-            && let Some(&(link, _)) = self.links.ring(vertex).iter().find(|&&(_, p)| p == pos)
-        {
+        if real && let Some(&(link, _)) = self.links.ring(vertex).iter().find(|&&(_, p)| p == pos) {
             let before = wrap(pos - 1, n);
             let after = wrap(pos + 1, n);
             let c = self.line_count(vertex, before) - 1 + self.line_count(vertex, after);
@@ -311,7 +309,7 @@ impl<'s> Groups<'s> {
         let rec_n = self.group(vertex).map_or(0, Group::n);
         let before = wrap(pos - 1, rec_n);
         if self.cross_count(vertex, before) == self.line_count(vertex, pos) {
-            c = self.line_count(vertex, before) - 1 + c;
+            c += self.line_count(vertex, before) - 1;
         }
         c
     }
