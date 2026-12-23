@@ -28,6 +28,7 @@ pub mod enums;
 pub mod export;
 pub mod json_text;
 pub mod legacy_recipe;
+pub mod match_context;
 pub mod pim_blob;
 pub mod properties;
 pub mod recipe;
