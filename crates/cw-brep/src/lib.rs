@@ -17,6 +17,7 @@ pub mod bbox;
 pub mod body;
 pub mod builder;
 pub mod conventions;
+pub mod convexity;
 pub mod error;
 pub mod manager;
 
