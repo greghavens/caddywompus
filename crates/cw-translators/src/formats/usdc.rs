@@ -404,8 +404,10 @@ pub fn write_usdc(layer: &Layer) -> Vec<u8> {
     f.push(t.field("defaultPrim", r));
     let off = t.put(&layer.meters_per_unit.to_le_bytes());
     f.push(t.field("metersPerUnit", rep(T_DOUBLE, false, off)));
-    let r = rep(T_TOKEN, true, u64::from(t.token(layer.up_axis)));
-    f.push(t.field("upAxis", r));
+    if let Some(axis) = layer.up_axis {
+        let r = rep(T_TOKEN, true, u64::from(t.token(axis)));
+        f.push(t.field("upAxis", r));
+    }
     let names: Vec<&str> = layer.prims.iter().map(|p| p.name.as_str()).collect();
     let r = t.token_vector(&names);
     f.push(t.field("primChildren", r));
@@ -597,7 +599,7 @@ mod tests {
         let layer = Layer {
             default_prim: "r".into(),
             meters_per_unit: 0.01,
-            up_axis: "Z",
+            up_axis: Some("Z"),
             prims: vec![Prim::def("Xform", "r")],
         };
         let b = write_usdc(&layer);
