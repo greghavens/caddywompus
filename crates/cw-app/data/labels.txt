@@ -1213,3 +1213,225 @@ FusionSuppressCommand	Suppress Features
 FusionUnsuppressCommand	Unsuppress Features
 FusionCreateGroupFeatureCommand	Create Group
 FusionExpandGroupFeatureCommand	Expand Group
+3DComponentPanel	Transform
+3DStoryboardPanel	Storyboard
+Animation	ANIMATION
+AnimationSyncCommand	Synchronize Animations
+AnnotationPanel	Annotation
+AnsysPanel	ANSYS
+CalloutCommand	Create Callout
+CameraSyncCommand	Synchronize Cameras
+CenterOfMassCommand	Center of Mass
+CompareCommand	Compare
+CompareDebugTab	DEBUG
+CompareLayoutsPanel	Layouts
+ComparePanel	COMPARE
+CompareTab	COMPARE
+ContactsPanel	Contacts
+ConvergencePlotCommand	Convergence Plot
+CuttingPlaneCommand	Cutting Planes
+DeformationPanel	DEFORMATION
+DeleteAllProbesCommand	Delete All Probes
+DisplacementScaleActualCmd	Actual
+DisplacementScaleLargeCmd	Adjusted 2x
+DisplacementScaleLargestCmd	Adjusted 5x
+DisplacementScaleNoneCmd	Undeformed
+DisplacementScaleNormalCmd	Adjusted
+DisplacementScaleSmallCmd	Adjusted 0.5x
+DisplayPanel	Display
+ExportVideoCommand	Publish Video
+FinishCompareCmd	Finish Compare
+FinishComparePanel	Finish Compare
+FinishDoraCmd	Finish Results
+FinishResultsCmd	Finish Results
+FinishResultsPanel	Finish Results
+FinishSimComparePanel	Finish Compare
+FinishWebViewerPanel	Finish Results
+GuidedResultsCommand	Guided Results
+HideAllProbesCommand	Hide All Probes
+Layout1H2VCommand	One Horizontal and Two Vertical Views
+Layout1H3VCommand	One Horizontal and Three Vertical Views
+Layout1V2HCommand	One Vertical and Two Horizontal Views
+Layout1V3HCommand	One Vertical and Three Horizontal Views
+Layout2HCommand	Two Horizontal Views
+Layout2VCommand	Two Vertical Views
+Layout2x2Command	Four Views
+LegendSyncCommand	Synchronize Legends
+LoadCaseAttributesCommand	Load Case Attributes
+LoadsPanel	Loads
+MassParticipationCommand	Mass Participation Factors
+MaterialsPanel	Materials
+MinMaxProbesCommand	Min/Max Probes
+MoldingProcessCommand	Molding Process
+OptimizationPanel	Shape Optimization
+PointProbesCommand	Point Probes
+PostMeshPanel	Display
+PublisherAppearanceCommand	Appearance
+PublisherCreateStoryboardCommand	New Storyboard
+PublisherExplodeAllPartsCommand	Auto Explode: All Levels
+PublisherExplodeDirectChildrenCommand	Auto Explode: One Level
+PublisherManualExplodeCommand	Manual Explode
+PublisherMoveComponentsCommand	Transform Components
+PublisherRestoreHomeCommand	Restore Home
+PublisherToggleCameraRecordingCmd	View
+PublisherViewPanel	View
+PublisherVisibilityToggleCmd	Show/Hide
+PublishVideoPanel	Publish
+ReactionsCommand	Reactions
+ResultsAnimatePanel	Animate
+ResultsBrowserCommand	Results
+ResultsCmdPanel	Results
+ResultsDisplayPanel	Display
+ResultsInspectPanel	Inspect
+ResultsManagePanel	Manage
+ResultsOptionsPanel	Options
+ResultsPanel	Results
+ResultsSolvePanel	Solve
+ResultSyncCommand	Synchronize Result Types
+ResultToolsPanel	RESULT TOOLS
+RigidBodiesPanel	Rigid Bodies
+selectAdjacent	Select Adjacent Faces
+ShowAllProbesCommand	Show All Probes
+SimActivateCompareCmd	Compare
+SimAngularBodyLoadCommand	Angular Global Load
+SimAnimateCommand	Animate
+SimAutoPointMassCommand	Point Mass (Auto)
+SimBucklingResultsCmd	Simulation Results
+SimCasePropertiesCmd	Settings
+SimClippingPlaneCreateCmd	Create Slice Plane
+SimConnectorBoltCommand	Bolt Connector
+SimConnectorRigidBodyCommand	Rigid Body Connector
+SimConnectorSpringCommand	Spring Connector
+SimContactsManagerCmd	Manage Contacts
+SimConvergencePlotCmd	Convergence Plot
+SimConvergenceSettingsCmd	Adaptive Mesh Refinement
+SimCopyStudyCommand	Copy Study
+SimCreateSimCaseCommand	New Simulation Study
+SimCreateSimCaseFromGenerativeDesignCommand	New Simulation Study From Generative Design
+SimDeleteAllProbesCmd	Delete All Probes
+SimDisplacementScaleActualCmd	Actual
+SimDisplacementScaleLargeCmd	Adjusted 2x
+SimDisplacementScaleLargestCmd	Adjusted 5x
+SimDisplacementScaleNoneCmd	Undeformed
+SimDisplacementScaleNormalCmd	Adjusted
+SimDisplacementScaleSmallCmd	Adjusted 0.5x
+SimDisplayDOFViewCommand	DOF View
+SimDisplayGroupsViewCommand	Groups View
+SimDisplayNormalViewCommand	Model View
+SimEditResultsLegendCmd	Legend Min/Max
+SimExplicitContactsManagerCommand	Manage Contacts
+SimExplicitElementDeletionCommand	Element Deletion Criteria
+SimExplicitInitialAngularBodyLoadCommand	Initial Angular Velocity
+SimExplicitResultsCmd	Simulation Results
+SimFEACSAutoContactsCmd	Automatic Contacts
+SimFEACSCenterOfMassCmd	Center of Mass
+SimFEACSDataCheckCmd	Data Check
+SimFEACSMeshSolveCmd	Generate Mesh
+SimFEACSPreSolveCheckCmd	Pre-check
+SimFEACSReactionForceCmd	Reactions
+SimFinishCompareCmd	Finish Compare
+SimGlobalExplicitContactsCommand	Global Contacts
+SimGravityActivateCommand	Toggle Gravity On
+SimGravityCommand	Edit Gravity
+SimGravityDeactivateCommand	Toggle Gravity Off
+SimHideAllProbesCmd	Hide All Probes
+SimHideMeshingIssuesCmd	Hide Meshing Issues
+SimIsolateCommand	Isolate
+SimLayout1H2VCmd	One Horizontal and Two Vertical Views
+SimLayout1H3VCmd	One Horizontal and Three Vertical Views
+SimLayout1V2HCmd	One Vertical and Two Horizontal Views
+SimLayout1V3HCmd	One Vertical and Three Horizontal Views
+SimLayout2HCmd	Two Horizontal Views
+SimLayout2VCmd	Two Vertical Views
+SimLayout2x2Cmd	Four Views
+SimLinearBodyLoadCommand	Linear Global Load
+SimLoadsCommand	Structural Loads
+SimLSSResultsCmd	Simulation Results
+SimManualContactCommand	Manual Contacts
+SimManualPointMassCommand	Point Mass (Manual)
+SimMassParticipationCommand	Mass Participation Factors
+SimMaterialEditCommand	Manage Physical Materials
+SimMaterialPropertiesCommand	Material Properties
+SimMeshRefinementByEntitiesCmd	Local Mesh Control
+SimModalResultsCmd	Simulation Results
+SimNewConstraintCmd	Structural Constraints
+SimNewConstraintExplicitQuasiStaticCmd	Structural Constraints
+SimNewPreserveBoundaryCmd	Preserve Region
+SimNewSymmetryPlaneCmd	Symmetry Plane
+SimNLSSResultsCmd	Simulation Results
+SimOptimizationSetupCommand	Shape Optimization Criteria
+SimOverrideMaterialCommand	Study Materials
+SimplifyPanel	Simplify
+SimPointProbeCreateCmd	Create Point Probe
+SimPromoteCmd	Promote
+SimReportCmd	Report
+SimResultLegendOptionsCmd	Legend Options
+SimResultsCmd	Simulation Results
+SimResultsDebugTab	DEBUG
+SimResultsTab	RESULTS
+SimResultsViewerTab	RESULTS
+SimResultsWebViewCmd	Simulation Results
+SimRigidTargetCommand	Rigid Bodies
+SimScriptsAddinsPanel	Add-ins
+SimSelectAllOccurrencesCommand	Select All Occurrences
+SimSelectBodiesBySizeCommand	Select By Size
+SimSelectByBoundaryCommand	Select By Boundary
+SimSelectByInvertCommand	Invert Selection
+SimSelectByNameCommand	Select By Name
+SimSelectSimilarOccurrencesCommand	Select Similar Occurrences
+SimSetupDebugTab	DEBUG
+SimSetupTab	SETUP
+SimShowAllProbesCmd	Show All Probes
+SimShowAttributesCommand	Load Case Attributes
+SimShowJobsDlgCmd	Job Status
+SimShowMeshingIssuesCmd	Show Meshing Issues
+SimSolveCmd	Solve
+SimSolveDetailsCmd	Solve Details
+SimSolveLogCmd	Solver Data
+SimSuppressAppearanceCommand	Display Study Material Colors
+SimSurfaceProbesCmd	Create Surface Probes
+SimSurfaceTransparencyCmd	Transparent Surfaces Toggle
+SimSyncCameraCmd	Synchronize Camera
+SimSyncRefValuesCmd	Synchronize Min/Max
+SimSyncResultTypeCmd	Synchronize Result Type
+SimThermalLoadsCmd	Thermal Loads
+SimThermalSteadyResultsCmd	Simulation Results
+SimThermalStressResultsCmd	Simulation Results
+SimThresholdsCommand	Safety Factor Thresholds
+SimToggleMeshCmd	Mesh View
+SimToggleWireframeCmd	Toggle Wireframe Visibility
+SimTopologyTargetCommand	Target Body
+SimTopOptResultsCmd	Simulation Results
+SimTransientInitialLinearBodyLoadCommand	Initial Linear Velocity
+SimTransientLoadsCommand	Transient Loads
+SimTransientLoadsExplicitDynamicCommand	Transient Loads
+SimTransientLoadsExplicitQuasiStaticCommand	Transient Loads
+SimTransientPrescribedConstraintCmd	Prescribed Translation
+SimTransientPrescribedConstraintExplicitQuasiStaticCmd	Prescribed Translation
+SimTransientPrescribedRotationCmd	Prescribed Rotation
+SimTransientPrescribedRotationExplicitQuasiStaticCmd	Prescribed Rotation
+SimUnisolateCommand	Unisolate
+SimUpdateCommand	Update Simulation Study
+SimVisibilityAllCommand	Show All Components
+SolvePanel	Solve
+SolverDataCommand	Solver Data
+StudyPanel	Study
+SurfaceProbesCommand	Surface Probes
+SwitchToSimplifyCommand	Simplify
+SynchronizePanel	Synchronize
+ThresholdsPanel	Thresholds
+ToggleMeshCommand	Mesh View
+ToggleWireframeCommand	Wireframe View
+Viewer2DPlotsPanel	2D PLOTS
+ViewerComparePanel	Compare
+ViewerCompareTab	COMPARE
+ViewerDeformationPanel	DEFORMATION
+ViewerDisplayPanel	Study
+ViewerInspectPanel	Inspect
+ViewerLayoutsPanel	Layouts
+ViewerMassParticipationPanel	MASS PARTICIPATION
+ViewerReportPanel	Report
+ViewerResultsDisplayPanel	Display
+ViewerResultsManagePanel	Manage
+ViewerSolverDataPanel	Solver Data
+ViewerSyncPanel	Synchronize
