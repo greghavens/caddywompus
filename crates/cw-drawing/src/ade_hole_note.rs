@@ -100,6 +100,7 @@ mod tests {
             features: std::collections::BTreeMap::new(),
             frame: crate::ade::identity_frame().0,
             placement: crate::ade::identity_frame().1,
+            extent_cache: Default::default(),
         };
         let views = vec![EngineViewData {
             view: ev,
@@ -169,6 +170,7 @@ mod tests {
             features,
             frame: crate::ade::identity_frame().0,
             placement: crate::ade::identity_frame().1,
+            extent_cache: Default::default(),
         };
         let views = vec![EngineViewData {
             view: ev,
