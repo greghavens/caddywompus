@@ -760,10 +760,25 @@ pub struct Occurrence {
     pub visible: bool,
 }
 
+/// `ViewingData`: the scene's orientation vectors as a producer states them; each is
+/// absent unless the producer specifies it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewingData {
+    /// The world up vector.
+    pub up: Option<Vector3>,
+    /// The world front vector.
+    pub front: Option<Vector3>,
+    /// The world north vector.
+    pub north: Option<Vector3>,
+}
+
 /// `IUniverse`: the arena of one run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Universe {
     nodes: Vec<AtfNode>,
+    /// The scene's viewing data, when the producer supplies any. The design producer
+    /// supplies none.
+    pub viewing: Option<ViewingData>,
     /// The root file.
     pub file: AtfFile,
     /// The property database: typed properties nodes refer to by id.
@@ -785,6 +800,7 @@ impl Universe {
         };
         Self {
             nodes: vec![AtfNode::new(name.clone(), data)],
+            viewing: None,
             file: AtfFile {
                 name,
                 length_unit,
