@@ -13,6 +13,7 @@ use cw_geom::{Curve2D, Curve3D, Surface};
 use cw_math::eval::CurveEvaluator;
 use cw_math::{Interval, Point3, Tolerance};
 
+use crate::convexity::EdgeConvexity;
 use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
 
 /// A topological vertex: a point in centimetres (`BRepVertex`, `geometry`).
@@ -71,6 +72,9 @@ pub struct Edge {
     /// first co-edge attached. `None` before any is attached (and in parts
     /// built by hand, where the topology takes the first in arena order).
     pub coedge: Option<CoEdgeId>,
+    /// The convexity class the edge stores; [`EdgeConvexity::Unknown`]
+    /// until one is set, when queries compute it from the faces.
+    pub convexity: EdgeConvexity,
 }
 
 impl Edge {
@@ -85,6 +89,7 @@ impl Edge {
             reversed: false,
             range: None,
             coedge: None,
+            convexity: EdgeConvexity::Unknown,
         }
     }
 
@@ -98,6 +103,7 @@ impl Edge {
             reversed: false,
             range: None,
             coedge: None,
+            convexity: EdgeConvexity::Unknown,
         }
     }
 
