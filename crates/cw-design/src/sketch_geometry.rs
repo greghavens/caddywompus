@@ -430,7 +430,8 @@ impl State {
                 g.dimensions.push((made.id(), param));
             }
             SketchOp::Curve { sketch, curve } => {
-                self.sketch_geometry_mut(*sketch)?.apply_curve_input(curve)?;
+                self.sketch_geometry_mut(*sketch)?
+                    .apply_curve_input(curve)?;
             }
             SketchOp::Edit { sketch, edit } => {
                 self.sketch_geometry_mut(*sketch)?.apply_edit(edit)?;
