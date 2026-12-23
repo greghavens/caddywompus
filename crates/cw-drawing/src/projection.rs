@@ -323,6 +323,117 @@ pub struct ProjectedCurve {
     pub origin: CurveOrigin,
 }
 
+/// The shape of a whole model edge in view coordinates: `x` and `y` as on the screen, `z`
+/// toward the viewer (model centimetres).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum EdgeCurve3 {
+    /// A straight edge.
+    Line {
+        /// The point at the low end of the parameter range.
+        start: [f64; 3],
+        /// The point at the high end.
+        end: [f64; 3],
+    },
+    /// A circular edge.
+    Arc {
+        /// Centre.
+        center: [f64; 3],
+        /// Radius.
+        radius: f64,
+        /// The point at the low end of the parameter range.
+        start: [f64; 3],
+        /// The point at the high end.
+        end: [f64; 3],
+        /// A full circle.
+        closed: bool,
+    },
+    /// Any other edge.
+    Other {
+        /// The point at the low end of the parameter range.
+        start: [f64; 3],
+        /// The point at the high end.
+        end: [f64; 3],
+    },
+}
+
+/// One model edge shown by a view, whole: what a drawing view keeps of an edge besides its
+/// visible and hidden pieces.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectedEdge {
+    /// The source: a model edge or the silhouette of a face.
+    pub origin: CurveOrigin,
+    /// Raw index of the model vertex at the low end of the parameter range (none for a
+    /// silhouette).
+    pub start_vertex: Option<u32>,
+    /// Raw index of the model vertex at the high end.
+    pub end_vertex: Option<u32>,
+    /// A tangent (smooth) edge.
+    pub tangent: bool,
+    /// At least one piece of the edge is visible.
+    pub visible: bool,
+    /// The whole edge projected (view coordinates, model centimetres).
+    pub geometry: ViewGeometry,
+    /// The whole edge in view coordinates.
+    pub curve: EdgeCurve3,
+}
+
+impl EdgeCurve3 {
+    fn of(curve: &Curve3D, t0: f64, t1: f64, frame: &ViewFrame, closed: bool) -> Option<Self> {
+        let v = |p: Point3| [frame.project(p).x, frame.project(p).y, frame.depth(p)];
+        let (s, e) = (v(curve.point_at(t0).ok()?), v(curve.point_at(t1).ok()?));
+        Some(match curve {
+            Curve3D::Line(_) | Curve3D::InfiniteLine(_) => Self::Line { start: s, end: e },
+            Curve3D::Circle(c) => Self::Arc {
+                center: v(c.center()),
+                radius: c.radius(),
+                start: s,
+                end: e,
+                closed,
+            },
+            Curve3D::Arc(a) => Self::Arc {
+                center: v(a.center()),
+                radius: a.radius(),
+                start: s,
+                end: e,
+                closed,
+            },
+            _ => Self::Other { start: s, end: e },
+        })
+    }
+
+    /// The curve placed on the sheet: `x` and `y` through the placement, `z` scaled alike.
+    #[must_use]
+    pub fn placed(&self, p: &crate::geometry2d::Placement) -> Self {
+        let m = |q: [f64; 3]| {
+            let xy = p.map(Point2::new(q[0], q[1]));
+            [xy.x, xy.y, q[2] * p.k]
+        };
+        match self {
+            Self::Line { start, end } => Self::Line {
+                start: m(*start),
+                end: m(*end),
+            },
+            Self::Arc {
+                center,
+                radius,
+                start,
+                end,
+                closed,
+            } => Self::Arc {
+                center: m(*center),
+                radius: radius * p.k,
+                start: m(*start),
+                end: m(*end),
+                closed: *closed,
+            },
+            Self::Other { start, end } => Self::Other {
+                start: m(*start),
+                end: m(*end),
+            },
+        }
+    }
+}
+
 /// The elevation (radians) of a projected view placed on a diagonal of its parent: close to,
 /// but not exactly, the true isometric angle.
 pub const DIAGONAL_VIEW_ELEVATION: f64 = 0.613_657_765_001_090_4;
@@ -1590,6 +1701,25 @@ pub fn project_bodies_with_edges(
             let any_visible = pieces.iter().any(|p| p.2);
             if !options.hidden && !any_visible {
                 continue;
+            }
+            if let (Projector::Orthographic(frame), Some(e)) = (projector, body.edge(*eid)) {
+                let geometry = project_edge_piece(curve, t0, t1, projector, full, tol);
+                if let (Some(geometry), Some(c)) =
+                    (geometry, EdgeCurve3::of(curve, t0, t1, frame, closed))
+                {
+                    edges.push(ProjectedEdge {
+                        origin: CurveOrigin::Edge {
+                            body: bi,
+                            edge: *eid,
+                        },
+                        start_vertex: Some(e.start.index()),
+                        end_vertex: Some(e.end.index()),
+                        tangent,
+                        visible: any_visible,
+                        geometry,
+                        curve: c,
+                    });
+                }
             }
             for (mut a, mut b, visible) in pieces {
                 if shorten && visible {
