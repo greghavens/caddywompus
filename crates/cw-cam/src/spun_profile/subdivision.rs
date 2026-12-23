@@ -74,6 +74,8 @@ pub struct PsVertex {
     pub segments: Vec<SegId>,
     /// Working mark.
     pub mark: i32,
+    /// Link towards the root of the vertex's component.
+    pub parent: Option<VertId>,
 }
 
 /// A face of the arrangement.
@@ -113,6 +115,10 @@ pub struct PlanarSubdivision {
     pub indexed_faces: Vec<FaceId>,
     /// Components ordered by their root's position.
     pub components: Vec<Component>,
+    /// Arc segments, kept for snapping lines onto arcs.
+    pub arcs: Vec<SegId>,
+    /// Snap new lines onto existing arcs.
+    pub snap_to_arcs: bool,
     /// Columns of a box split.
     pub split_columns: i32,
     /// Rows of a box split.
@@ -144,6 +150,8 @@ impl PlanarSubdivision {
             faces: Vec::new(),
             indexed_faces: Vec::new(),
             components: Vec::new(),
+            arcs: Vec::new(),
+            snap_to_arcs: false,
             split_columns: 2,
             split_rows: 2,
             tolerance,
@@ -188,6 +196,7 @@ impl PlanarSubdivision {
             pos: p,
             segments: Vec::new(),
             mark: 0,
+            parent: None,
         });
         let at = self
             .components
@@ -674,6 +683,159 @@ pub fn intersect_segment_arc(
     segment_contains_point(a, b, out, ms * 4.0, true).then_some(out)
 }
 
+/// True when `p` lies within `tol` (a squared distance) of the line through `a b`; for a
+/// degenerate line, when it coincides with the line's midpoint.
+#[must_use]
+pub fn line_contains_point(a: V2, b: V2, p: V2, tol: f64) -> bool {
+    if 1e-18 < d2(a, b) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let t = ((p[1] - a[1]) * dy + (p[0] - a[0]) * dx) / (dy * dy + dx * dx);
+        let ey = p[1] - (t * dy + a[1]);
+        let ex = p[0] - (t * dx + a[0]);
+        ey * ey + ex * ex < tol
+    } else {
+        let ey = (a[1] + b[1]) * 0.5 - p[1];
+        let ex = (a[0] + b[0]) * 0.5 - p[0];
+        ey * ey + ex * ex < 1e-18
+    }
+}
+
+/// True when both `c` and `d` lie within the minimum distance of the line through `a b`.
+#[must_use]
+pub fn line_contains_segment(a: V2, b: V2, c: V2, d: V2) -> bool {
+    line_contains_point(a, b, c, MIN_DIST_SQ) && line_contains_point(a, b, d, MIN_DIST_SQ)
+}
+
+/// Distance from `p` to the arc from `s` to `e` about `c`.
+#[must_use]
+pub fn dist_point_arc(p: V2, s: V2, e: V2, c: V2) -> f64 {
+    let r = d2(s, c).sqrt();
+    let v = [p[0] - c[0], p[1] - c[1]];
+    if MIN_DIST_SQ <= v[1] * v[1] + v[0] * v[0] {
+        let n = normalized2(v);
+        let q = [r * n[0] + c[0], r * n[1] + c[1]];
+        if arc_contains_point(s, e, c, q, 0.0, false) {
+            return ((q[1] - p[1]) * (q[1] - p[1]) + (q[0] - p[0]) * (q[0] - p[0])).sqrt();
+        }
+        let ds = d2(s, p).sqrt();
+        let de = d2(e, p).sqrt();
+        return if de <= ds { de } else { ds };
+    }
+    r
+}
+
+/// True when the arc from `s` to `e` about `c` has (nearly) equal end radii.
+#[must_use]
+pub fn arc_is_consistent(s: V2, e: V2, c: V2) -> bool {
+    let tol = f64::EPSILON.sqrt();
+    let rs = d2(s, c).sqrt();
+    let re = d2(e, c).sqrt();
+    !(rs - re <= -tol || tol <= rs - re)
+}
+
+/// The centre, left of the chord from `a` to `b`, of the circle of squared radius `r2`
+/// through both points; the chord's midpoint when the circle is too small.
+#[must_use]
+pub fn adjusted_center_r2(r2: f64, a: V2, b: V2) -> V2 {
+    let q = d2(a, b) * 0.25;
+    let h = (r2 - q).max(0.0).sqrt();
+    let n = normalized2([-(b[1] - a[1]), b[0] - a[0]]);
+    [
+        (a[0] + b[0]) * 0.5 + h * n[0],
+        h * n[1] + (a[1] + b[1]) * 0.5,
+    ]
+}
+
+/// The centre of an arc from `a` to `b` about (roughly) `c`, moved so both ends lie on one
+/// circle whose radius is the mean of the two end radii.
+#[must_use]
+pub fn adjusted_center(a: V2, b: V2, c: V2) -> V2 {
+    let rb = d2(b, c).sqrt();
+    let ra = d2(a, c).sqrt();
+    let r = (rb + ra) * 0.5;
+    adjusted_center_r2(r * r, a, b)
+}
+
+impl PlanarSubdivision {
+    /// The root of the component holding `v`, compressing the path on the way.
+    pub fn find_component(&mut self, v: VertId) -> VertId {
+        match self.vertices[v].parent {
+            None => v,
+            Some(p) => {
+                let root = self.find_component(p);
+                self.vertices[v].parent = Some(root);
+                root
+            }
+        }
+    }
+
+    /// The root of the component holding `v`, without changing anything.
+    #[must_use]
+    pub fn find_component_const(&self, v: VertId) -> VertId {
+        let mut v = v;
+        while let Some(p) = self.vertices[v].parent {
+            v = p;
+        }
+        v
+    }
+
+    /// Radius of an arc segment; zero for a line.
+    #[must_use]
+    pub fn radius_of(&self, s: SegId) -> f64 {
+        let seg = &self.segments[s];
+        if !seg.is_arc {
+            return 0.0;
+        }
+        d2(self.start_of(s), seg.center).sqrt()
+    }
+
+    /// True when some arc of the arc list keeps the segment `p q` within the tolerance:
+    /// both ends inside the arc's sector and every probe point near the arc.
+    #[must_use]
+    pub fn some_arc_contains_segment(&self, p: V2, q: V2) -> bool {
+        let ms = MIN_DIST_SQ;
+        let in_sector = |c: V2, s: V2, e: V2, x: V2| {
+            (line_contains_point(c, s, x, ms)
+                || 0.0 <= (x[1] - s[1]) * (s[0] - c[0]) - (s[1] - c[1]) * (x[0] - s[0]))
+                && (line_contains_point(c, e, x, ms)
+                    || ((c[0] - e[0]) * (x[1] - c[1]) - (c[1] - e[1]) * (x[0] - c[0]))
+                        .partial_cmp(&0.0)
+                        != Some(std::cmp::Ordering::Less))
+        };
+        for &a in &self.arcs {
+            let seg = &self.segments[a];
+            if !seg.is_arc {
+                continue;
+            }
+            let (c, s, e) = (seg.center, self.start_of(a), self.end_of(a));
+            if !in_sector(c, s, e, p) || !in_sector(c, s, e, q) {
+                continue;
+            }
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let t = ((c[1] - p[1]) * dy + (c[0] - p[0]) * dx) / (dy * dy + dx * dx);
+            let f = [t * dx + p[0], t * dy + p[1]];
+            let (fx, fy) = (p[0] - f[0], p[1] - f[1]);
+            let mut m = -1.0;
+            if fy * fy + fx * fx <= 0.0
+                || d2(q, f) <= 0.0
+                || 0.0 <= (f[1] - q[1]) * fy + (f[0] - q[0]) * fx
+            {
+                m = dist_point_arc(f, s, e, c);
+            }
+            let dq = dist_point_arc(q, s, e, c);
+            let dp = dist_point_arc(p, s, e, c);
+            let d = if dp <= dq { dq } else { dp };
+            if m <= d {
+                m = d;
+            }
+            if m < self.tolerance {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// The four edges of a box in the order the box tests visit them: left, right, bottom, top.
 fn box_edges(bx: &PsBox) -> [(V2, V2); 4] {
     [
@@ -846,6 +1008,7 @@ mod tests {
                     pos: [x, y],
                     segments: Vec::new(),
                     mark: 0,
+                    parent: None,
                 });
             }
             let s = ps.segments.len();
