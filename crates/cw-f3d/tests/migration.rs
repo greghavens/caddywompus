@@ -3,11 +3,11 @@
 //! `CW_TEST_F3D_DIR` holds the re-saved documents, named `<name>_saved.f3d`, and
 //! `CW_TEST_F3D_ORIGINALS_DIR` the documents they were saved from, named `<name>.f3d`. Every
 //! record found in both whose type was stored at an older version is migrated with
-//! [`migrate_part`] and compared, member by member, with the re-saved record.
+//! [`migrate_design`] and compared, member by member, with the re-saved record.
 //!
 //! Some members are set by work done after the whole document has loaded (new objects, the
 //! assembly-tracking and browser segments) or by the session that saved it (the view, the
-//! document's name); [`AFTER_LOAD`] lists them. The test fails when any
+//! document's name); [`AFTER_LOAD`], [`SESSION`] and [`MODEL`] list them. The test fails when any
 //! other member differs, and also when a listed member no longer differs, so the list only
 //! ever shrinks.
 
@@ -17,23 +17,43 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
+use cw_f3d::asset_migrate::migrate_design;
 use cw_f3d::document::F3dDocument;
 use cw_f3d::members::schema;
-use cw_f3d::migrate::migrate_part;
 
 const ORIGINALS_VAR: &str = "CW_TEST_F3D_ORIGINALS_DIR";
 
+/// Members set by the session that saved the reference documents, not by migration: the
+/// projection of the camera it saved with and the name of the document it saved as.
+const SESSION: &[(&str, usize)] = &[
+    // document settings: the projection of the view the document was saved from
+    ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 11),
+    // component: the name of the document it was saved as
+    ("EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA", 11),
+];
+
+/// Members set by migrations that need the design model (geometry, parameter evaluation),
+/// which the design crate carries out.
+const MODEL: &[(&str, usize)] = &[
+    // thread: the length parameter its migrator creates
+    ("584D9526-EF22-4F6F-9FE1-5FCF1F3CE575", 16),
+    // thread: the offset parameter its migrator creates
+    ("584D9526-EF22-4F6F-9FE1-5FCF1F3CE575", 17),
+    // feature id manager: the entity ids of the objects created
+    ("5D89B935-3F04-4CAB-81F5-E7B309E7E13F", 0),
+    // angular sketch dimension: recomputed by its migrator
+    ("6EEAFDE5-59C4-424D-8EBE-77CDBC562017", 0),
+    // parameter table: the numbering of the parameters created
+    ("B0556F58-EE09-46A7-B18F-E296F48E5B13", 3),
+];
+
 /// Members, by type id and position in the registered member set, set after the whole document
-/// has loaded.
+/// has loaded by migrations not yet carried out here: the objects they create.
 const AFTER_LOAD: &[(&str, usize)] = &[
-    // construction geometry: its assembly-tracking identifier
-    ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 0),
     // construction geometry: the custom group that now holds it
     ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 1),
     // component instances: their assembly-tracking instances
     ("21F379C8-CAFD-4985-B461-767673A4C502", 0),
-    // document settings: the projection of the view the document was saved from
-    ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 11),
     // document settings: the annotation settings object created for it
     ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 32),
     // document settings: the named lights object created for it
@@ -44,34 +64,18 @@ const AFTER_LOAD: &[(&str, usize)] = &[
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 0),
     // component: the construction custom groups created for it
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 1),
-    // sketch data: its assembly-tracking identifier
-    ("44A64366-4BD3-4B24-881A-F94C206E8F2D", 0),
     // sketches: the groups added to them
     ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 0),
     // sketches: their custom groups
     ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 4),
     // occurrence: its path moved to assembly tracking
     ("549FBB80-B890-473E-A5C0-415D3D9BF4E6", 2),
-    // thread: the length parameter its migrator creates
-    ("584D9526-EF22-4F6F-9FE1-5FCF1F3CE575", 16),
-    // thread: the offset parameter its migrator creates
-    ("584D9526-EF22-4F6F-9FE1-5FCF1F3CE575", 17),
-    // feature id manager: the entity ids of the objects created
-    ("5D89B935-3F04-4CAB-81F5-E7B309E7E13F", 0),
-    // angular sketch dimension: recomputed by its migrator
-    ("6EEAFDE5-59C4-424D-8EBE-77CDBC562017", 0),
-    // placement matrix: the rotation its migrator computes
-    ("7B6C3C2D-4096-4E6D-B225-699E8C2D9355", 15),
     // groups: the objects created and added to them
     ("834C9DEF-4C39-4587-A08D-A5BD1267B7B4", 0),
     // construction geometries: the groups added to them
     ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 0),
     // construction geometries: their custom groups
     ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 7),
-    // parameter table: the numbering of the parameters created
-    ("B0556F58-EE09-46A7-B18F-E296F48E5B13", 3),
-    // body: its assembly-tracking identifier
-    ("D3937028-C20C-4E65-B010-94AD418A5C20", 0),
     // component instance: its assembly-tracking instance
     ("D4CBC599-0FFB-4d32-BF14-A7F0AFA25013", 6),
     // design component: the annotations object created for it
@@ -80,8 +84,6 @@ const AFTER_LOAD: &[(&str, usize)] = &[
     ("E03784ED-5E19-4E14-B9F2-3B07017018CD", 15),
     // component: its assembly-tracking component
     ("EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA", 7),
-    // component: the name of the document it was saved as
-    ("EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA", 11),
 ];
 
 fn pairs() -> Vec<(PathBuf, PathBuf)> {
@@ -122,11 +124,12 @@ fn migrated_records_match_the_reference_resave() {
         let orev = osa.manifest().unwrap().format_constant;
         let srev = ssa.manifest().unwrap().format_constant;
         let (odz, sdz) = (osa.design().unwrap(), ssa.design().unwrap());
-        let stored = |id: &str| {
-            odz.types()
-                .iter()
-                .find(|t| t.id.as_bytes() == id.as_bytes())
-                .map(|t| t.version)
+        let migrated = match migrate_design(odz, orev) {
+            Ok(m) => m,
+            Err(e) => {
+                failures.push(format!("{}: {e}", original.display()));
+                continue;
+            }
         };
         for r in odz.records() {
             let Some(sr) = sdz.record_by_id(r.id()) else {
@@ -152,12 +155,9 @@ fn migrated_records_match_the_reference_resave() {
                 }
                 let id = String::from_utf8_lossy(oe.id.as_bytes()).into_owned();
                 parts += 1;
-                let m = match migrate_part(&id, oe.version, &op.values, &stored) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        failures.push(format!("{id} v{}: {e}", oe.version));
-                        continue;
-                    }
+                let Some(m) = migrated.get(&r.id()).and_then(|m| m.part(&id)) else {
+                    failures.push(format!("{id} v{}: not migrated", oe.version));
+                    continue;
                 };
                 assert!(schema(id.as_bytes()).is_some());
                 for (i, (ours, theirs)) in m.values.iter().zip(&sp.values).enumerate() {
@@ -178,6 +178,8 @@ fn migrated_records_match_the_reference_resave() {
         .collect();
     let listed: BTreeSet<(String, usize)> = AFTER_LOAD
         .iter()
+        .chain(SESSION)
+        .chain(MODEL)
         .map(|(t, i)| ((*t).to_owned(), *i))
         .collect();
     for k in differing.difference(&listed) {
