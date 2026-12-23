@@ -248,7 +248,9 @@ fn face_mesh_unoriented(topo: &Topology, face: FaceId, reversed: bool) -> Option
                 let hs: Vec<f64> = l.iter().map(|p| (*p - origin).dot(axis)).collect();
                 let (lo, hi) = hs
                     .iter()
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(*h), b.max(*h)));
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| {
+                        (a.min(*h), b.max(*h))
+                    });
                 l.len() >= 3 && hi - lo < 1e-6
             };
             if loops.len() == 2 && loops.iter().all(|l| flat(l)) {
@@ -291,8 +293,7 @@ const CLOSED_SEGMENTS: usize = 32;
 fn param_mesh(surface: &Surface, loops: &[Vec<Point3>]) -> Option<Mesh> {
     if loops.is_empty() {
         let (u, v) = (surface.u_range(), surface.v_range());
-        if !(u.start.is_finite() && u.end.is_finite() && v.start.is_finite() && v.end.is_finite())
-        {
+        if !(u.start.is_finite() && u.end.is_finite() && v.start.is_finite() && v.end.is_finite()) {
             return None;
         }
         let n = CLOSED_SEGMENTS;
