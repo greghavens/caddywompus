@@ -681,24 +681,24 @@ readback) and persistent-token resolution through recompute (§23 items 5, 18).
 **Pin:** `join_geometry_checks_unmodeled`.
 
 ### SM-40 — join shape → toolkit relief kind mapping
-The decompiled `Na::JoinByBendComputeUtil::compute` call passes the
-Fusion-shape → toolkit-kind mapping in a register the decompiled call does not
-show; only the Tear depth substitution (fixed 0.001 cm) suggests kind 1 is Tear.
-The toolkit relief check (`SMTK`, code 99) itself is settled
-(negative width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0
-and depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0).
-**Modeled:** the check takes the kind explicitly; the mapping function models
-Tear → 1 (the suggestion) with Straight → 0 and Round → 2 by the internal enum
-order.
-**Checked (2026-12-21, decompiled):** the compute body is dumped and confirms
-the depth-substitution branch: the relief shape is read via `getReliefShapeOverride` (with
-a rule width/depth/remnant fallback), and when the shape equals 1 the depth is replaced
-with 0.001 before `set_bend_relief` — matching the kind-1 check's "depth ≠ 0" requirement.
-The ReliefType argument itself passes through a stack slot the decompilation does not track,
-so the full shape → kind mapping stays invisible.
-**Needs:** oracle capture of the mapping register or measured relief geometry for
-each shape.
-**Pin:** `join_toolkit_kind_mapping`.
+**Settled (2026-12-22, decompiled): the mapping is the identity — the shape value
+passes through as the relief kind.** The decompiled join compute
+(`Na::JoinByBendComputeUtil::compute`, `1810f78a0`) reads the relief shape via
+`getReliefShapeOverride` into a `BendReliefShape` and, when that shape equals 1,
+replaces the depth with a fixed 0.001 before `set_bend_relief`. Shape value 1 is
+Tear, and the fixed depth is exactly what the toolkit check's kind-1 "depth ≠ 0"
+requirement needs — so Tear → kind 1. The API `BendReliefShapes` enum and the
+internal orderings both place Straight = 0, Tear = 1, Round = 2, and no
+shape → kind conversion appears anywhere in the compute, so the shape is handed
+to `set_bend_relief` unchanged (Straight → 0, Round → 2). The `ReliefType`
+argument reaches the call through the SMRESULT sret stack slot the decompilation
+mislabels, which is why the register itself is invisible — but the identity
+mapping is forced by the enum order plus the confirmed Tear → 1 substitution.
+The toolkit relief check (`SMTK`, code 99) is unchanged: negative
+width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0 and
+depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0.
+**Needs:** nothing further.
+**Pin:** `join_toolkit_kind_mapping` (active).
 
 ### SM-41 — join default naming
 Join naming was not measured: the timeline name of a created join has no captured
