@@ -737,7 +737,8 @@ mod tests {
     #[test]
     fn every_registered_type_has_every_version() {
         let mut gaps = Vec::new();
-        for (id, current) in REGISTERED_TYPES {
+        for t in &REGISTERED_TYPES {
+            let (id, current) = (t.id, t.version);
             match schema(id.as_bytes()) {
                 None => gaps.push(format!("{id}: no schema")),
                 Some(s) => {
