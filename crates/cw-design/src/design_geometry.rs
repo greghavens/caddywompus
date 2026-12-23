@@ -312,6 +312,53 @@ impl Design {
         })
     }
 
+    /// Adds a rectangular pattern of feature entries along one or two directions (a zero
+    /// second direction: one row): one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no features, a stale or non-feature entry, a zero first direction, or
+    /// expressions that do not evaluate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_rectangular_pattern(
+        &mut self,
+        features: &[EntryKey],
+        directions: [[f64; 3]; 2],
+        quantity_one: &str,
+        distance_one: &str,
+        quantity_two: &str,
+        distance_two: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if features.is_empty() {
+                return Err(DesignError::bad_call("a pattern needs features"));
+            }
+            if !exceeds(directions[0].iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the pattern direction has no length"));
+            }
+            let mut indexes = Vec::with_capacity(features.len());
+            for key in features {
+                let index = self.entry_index(*key)?;
+                if !matches!(
+                    self.state.entry(index).map(|e| &e.data),
+                    Some(EntryData::Feature { .. })
+                ) {
+                    return Err(DesignError::bad_call("the entry is not a feature"));
+                }
+                indexes.push(index);
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::RectangularPattern,
+                &["countU", "countV", "distanceU", "distanceV"],
+                &[quantity_one, quantity_two, distance_one, distance_two],
+                FeatureGeometry::RectangularPattern {
+                    features: indexes,
+                    directions,
+                },
+            )
+        })
+    }
+
     /// The solid bodies the live timeline builds, in build order. Each component's
     /// features build its own bodies (the features of one component never combine with
     /// another's), the components in the order their first feature appears.
