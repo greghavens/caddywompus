@@ -440,7 +440,8 @@ impl Bs3 {
     ///   when `|P'(t)|` is not above the absolute resolution.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
     pub(crate) fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
-        self.kernel_split_meeting(t, None)
+        let (lo, hi, _) = self.kernel_split_free(t, None);
+        (lo, hi)
     }
 
     /// [`Bs3::kernel_split`] for a piece that must meet `end = (point, unit tangent)` at the
@@ -455,8 +456,8 @@ impl Bs3 {
         end: Option<([f64; 3], [f64; 3])>,
     ) -> (Option<Self>, Option<Self>) {
         let degree = self.degree;
-        let (lo, hi) = self.kernel_split_free(t);
-        let Some((pos, tan)) = end else {
+        let (lo, hi, pos) = self.kernel_split_free(t, end.map(|e| e.0));
+        let (Some((_, tan)), Some(pos)) = (end, pos) else {
             return (lo, hi);
         };
         // One flag for both pieces: a removal on either side stops the tangent move on both.
@@ -629,7 +630,11 @@ impl Bs3 {
 
     /// The cut itself, before any end point is imposed.
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
-    fn kernel_split_free(self, t: f64) -> (Option<Self>, Option<Self>) {
+    fn kernel_split_free(
+        self,
+        t: f64,
+        meet: Option<[f64; 3]>,
+    ) -> (Option<Self>, Option<Self>, Option<[f64; 3]>) {
         let p = self.degree;
         let n = self.points.len();
         let (t0, t1) = (self.knots[p], self.knots[n]);
@@ -658,10 +663,10 @@ impl Bs3 {
         let at_start = start_coin && tol_t > (t - t0).abs();
         let at_end = end_coin && tol_t > (t - t1).abs();
         if t0 > t || at_start {
-            return (None, Some(self));
+            return (None, Some(self), meet);
         }
         if t > t1 || at_end {
-            return (Some(self), None);
+            return (Some(self), None, meet);
         }
         let d_above = self.evaluate_sided(t, 1, 1)[1];
         let sp = vlen(d_above);
@@ -680,7 +685,54 @@ impl Bs3 {
         } else {
             1e-10
         };
-        self.split(t, tol)
+        let meet = meet.map(|m| {
+            if sp > res {
+                self.snap_meeting_point(t, tol, m)
+            } else {
+                m
+            }
+        });
+        let (lo, hi) = self.split(t, tol);
+        (lo, hi, meet)
+    }
+
+    /// The kernel's move of a meeting point onto a knot near the cut: each distinct knot `k`
+    /// (knots closer than the machine resolution to the last taken counting as one) closer to `t`
+    /// than the current radius, starting from `radius`, whose curve point (looked at from
+    /// below) lies within the absolute resolution of `meet`, becomes the meeting point and
+    /// the new radius `|k − t|`; the walk stops past `t + radius`.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn snap_meeting_point(&self, t: f64, mut radius: f64, meet: [f64; 3]) -> [f64; 3] {
+        if !(radius > RESMCH) {
+            return meet;
+        }
+        let p = self.degree;
+        let nodes = &self.knots[p..self.points.len() + p];
+        let res = RESABS;
+        let mut out = meet;
+        let mut i = 0;
+        while i < nodes.len() {
+            let k = nodes[i];
+            if radius > (k - t).abs() {
+                let q = self.evaluate_sided(k, 1, -1)[0];
+                let d = [q[0] - meet[0], q[1] - meet[1], q[2] - meet[2]];
+                let inside = d.iter().all(|&c| !(res < c) && !(c < -res))
+                    && !(res * res < (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2]);
+                if inside {
+                    out = q;
+                    radius = (k - t).abs();
+                }
+            }
+            if k > t + radius {
+                break;
+            }
+            let mut j = i + 1;
+            while j < nodes.len() && RESMCH > (nodes[j] - k).abs() {
+                j += 1;
+            }
+            i = j;
+        }
+        out
     }
 
     /// The curve's spans, between successive distinct knots of its parameter range, in
@@ -966,6 +1018,17 @@ mod tests {
             points: q.to_vec(),
             weights: None,
         };
+        // A cut a hair above a knot meets at the knot's point (the cut itself lands on the
+        // knot through the split's own tolerance).
+        let t = 0.6 + 1e-9;
+        let at = b.evaluate_sided(t, 0, 0)[0];
+        let (ml, mh) = b
+            .clone()
+            .kernel_split_meeting(t, Some((at, [1.0, 0.0, 0.0])));
+        let knot_point = b.evaluate_sided(0.6, 1, -1)[0];
+        assert_eq!(ml.as_ref().unwrap().points.last(), Some(&knot_point));
+        assert_eq!(mh.as_ref().unwrap().points[0], knot_point);
+        assert_eq!(ml.unwrap().knots.last(), Some(&0.6));
         assert!(c.start_point_removable([0.0, 0.0, 0.0]));
         let mut bent = c.clone();
         bent.points[2] = [1.0, 1.0, 0.0];
