@@ -140,7 +140,8 @@ impl FeatureTags {
     /// `findPatternAttribDef` by id: the face's first pattern tag holding `id`.
     #[must_use]
     pub fn find_pattern_attrib_def(&self, face: usize, id: i32) -> Option<PatternAttribDef<'_>> {
-        self.pattern_attribs(face).find(|p| p.data.contains_key(&id))
+        self.pattern_attribs(face)
+            .find(|p| p.data.contains_key(&id))
     }
 
     /// `findPatternAttribDef` by type: the face's first pattern tag of `feature_type`.
@@ -212,11 +213,10 @@ impl FeatureTags {
                 feature_type: t,
                 data,
             } = a
+                && *t == feature_type
             {
-                if *t == feature_type {
-                    data.insert(id, entry);
-                    return;
-                }
+                data.insert(id, entry);
+                return;
             }
         }
         list.push(FaceAttrib::Pattern {
