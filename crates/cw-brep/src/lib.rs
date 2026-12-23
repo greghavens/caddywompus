@@ -31,7 +31,6 @@ mod prism;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
 pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
-pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};
 pub use builder::{
     BRepBodyDefinition, BRepCoEdgeDefinition, BRepCoEdgeDefinitions, BRepEdgeDefinition,
     BRepFaceDefinition, BRepFaceDefinitions, BRepLoopDefinition, BRepLoopDefinitions,
@@ -45,3 +44,4 @@ pub use conventions::{
 pub use error::{BRepError, GenericErrorCode};
 pub use face_eval::FaceEvaluator;
 pub use manager::{ImprintOutput, TemporaryBRepManager};
+pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};
