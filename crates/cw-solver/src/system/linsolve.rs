@@ -77,38 +77,7 @@ fn rows_of(a: &[f64], b: &[f64], rows: usize, cols: usize, t1: f64, t2: f64) -> 
 /// becomes the pivot and that column is eliminated from every later row leading there.
 /// Returns the pivot rows, in order of increasing leading column.
 fn echelon(mut rows: Vec<Row>, t1: f64, t2: f64) -> Vec<Row> {
-    let n = rows.len();
-    let mut k = 0;
-    while k < n {
-        let mut best = k;
-        for i in (k + 1)..n {
-            let better = match (rows[i].lead, rows[best].lead) {
-                (Some(li), Some(lb)) => {
-                    li < lb || (li == lb && rows[i].a[li].abs() > rows[best].a[lb].abs())
-                }
-                (Some(_), None) => true,
-                _ => false,
-            };
-            if better {
-                best = i;
-            }
-        }
-        rows.swap(k, best);
-        let Some(lead) = rows[k].lead else {
-            break;
-        };
-        let (head, tail) = rows.split_at_mut(k + 1);
-        let pivot = &head[k];
-        for r in tail.iter_mut().filter(|r| r.lead == Some(lead)) {
-            let f = -r.a[lead] / pivot.a[lead];
-            for (x, p) in r.a.iter_mut().zip(&pivot.a) {
-                *x += f * p;
-            }
-            r.rhs += f * pivot.rhs;
-            r.respan(t1, t2);
-        }
-        k += 1;
-    }
+    let k = echelon_keep(&mut rows, t1, t2);
     rows.truncate(k);
     rows
 }
@@ -226,6 +195,87 @@ pub fn solve_with(
         return Err(LinearFailure::NonFinite);
     }
     Ok(x)
+}
+
+/// What [`classify`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Determined {
+    /// A dependent row keeps a right-hand side above `1e-8`.
+    Inconsistent,
+    /// Fewer independent rows than columns.
+    Under,
+    /// One solution.
+    Unique(Vec<f64>),
+}
+
+/// Whether `a x = b` (row-major `rows × cols`) determines `x`: the rows are scaled and
+/// reduced as on the normal path (tolerances `t1`, `t2`); a dependent row whose
+/// right-hand side is above `1e-8` in size makes the system inconsistent, fewer
+/// independent rows than columns leave it under-determined, and a full rank is solved
+/// by back-substitution (a zero pivot gives a zero component).
+#[must_use]
+pub fn classify(a: &[f64], b: &[f64], rows: usize, cols: usize, t1: f64, t2: f64) -> Determined {
+    let mut all = rows_of(a, b, rows, cols, t1, t2);
+    let rank = echelon_keep(&mut all, t1, t2);
+    if all[rank..].iter().any(|r| r.rhs.abs() > 1e-8) {
+        return Determined::Inconsistent;
+    }
+    if rank < cols {
+        return Determined::Under;
+    }
+    let mut x = vec![0.0; cols];
+    for (i, r) in all[..rank].iter().enumerate().rev() {
+        let Some(l) = r.lead else {
+            x[i] = 0.0;
+            continue;
+        };
+        let mut s = r.rhs;
+        for j in (l + 1)..cols {
+            s -= r.a[j] * x[j];
+        }
+        x[i] = if r.a[l] == 0.0 { 0.0 } else { s / r.a[l] };
+    }
+    Determined::Unique(x)
+}
+
+/// The elimination of [`echelon`], keeping the dependent rows after the pivots; returns
+/// the rank.
+fn echelon_keep(rows: &mut Vec<Row>, t1: f64, t2: f64) -> usize {
+    let mut work = std::mem::take(rows);
+    let n = work.len();
+    let mut k = 0;
+    while k < n {
+        let mut best = k;
+        for i in (k + 1)..n {
+            let better = match (work[i].lead, work[best].lead) {
+                (Some(li), Some(lb)) => {
+                    li < lb || (li == lb && work[i].a[li].abs() > work[best].a[lb].abs())
+                }
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if better {
+                best = i;
+            }
+        }
+        work.swap(k, best);
+        let Some(lead) = work[k].lead else {
+            break;
+        };
+        let (head, tail) = work.split_at_mut(k + 1);
+        let pivot = &head[k];
+        for r in tail.iter_mut().filter(|r| r.lead == Some(lead)) {
+            let f = -r.a[lead] / pivot.a[lead];
+            for (x, p) in r.a.iter_mut().zip(&pivot.a) {
+                *x += f * p;
+            }
+            r.rhs += f * pivot.rhs;
+            r.respan(t1, t2);
+        }
+        k += 1;
+    }
+    *rows = work;
+    k
 }
 
 /// The first column without a pivot.
