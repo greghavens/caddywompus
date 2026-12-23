@@ -122,6 +122,6 @@ pub use units::{
 pub use values::{AxisMaskDefinition, AxisSelectionDefinition, OptionalDouble};
 pub use vtkio::{
     PolyData, UnstructuredGrid, read_pd, read_pd_from_file, read_ug, read_ug_from_file,
-    save_mesh_data_to_xml_format, save_results_data_to_xml_format, vtu_path_for, write_pd,
-    write_pd_to_file, write_ug, write_ug_to_file, write_vtu,
+    save_mesh_vtu, save_results_vtu, vtu_path_for, write_pd, write_pd_to_file, write_ug,
+    write_ug_to_file, write_vtu,
 };
