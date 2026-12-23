@@ -140,13 +140,14 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn triangle_area(p: [[f64; 3]; 3]) -> f64 {
+/// The area of the triangle `p`.
+pub(crate) fn triangle_area(p: [[f64; 3]; 3]) -> f64 {
     let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
     dot(c, c).sqrt() / 2.0
 }
 
 /// The closest point to `p` on the triangle `abc`.
-fn closest_on_triangle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+pub(crate) fn closest_on_triangle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     let ab = sub(b, a);
     let ac = sub(c, a);
     let ap = sub(p, a);
