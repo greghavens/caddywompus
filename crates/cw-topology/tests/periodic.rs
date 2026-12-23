@@ -52,7 +52,7 @@ fn full_cylinder_side_is_two_outer_rim_loops() {
     // each rim crosses the periodic seam once: both loops separate the face
     // and both report outer, whatever their position in the face's list
     for id in [bottom, top] {
-        assert_eq!(loops::loop_type(&topo, id), LoopType::SeparationU);
+        assert_eq!(loops::loop_type(&topo, id), LoopType::SeparationV);
         assert!(loops::loop_is_outer(&topo, id));
     }
     let problems = validity::check(&topo);
@@ -445,24 +445,30 @@ fn two_seams_on_a_torus_are_valid() {
 
 #[test]
 fn seam_on_a_v_only_periodic_surface_is_valid() {
-    // Uniform cubic in V (7 rows, the last three repeating the first three,
-    // the periodic part [knots[degree], knots[count]] = [3, 7] long), linear
-    // in U: period_u() is None, period_v() is Some(4.0). The seam is a line
-    // of the surface (constant v), carried twice in opposite directions.
-    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    // Clamped cubic in V over [0, 3] whose first and last rows coincide with
+    // parallel end tangents, which makes V periodic; linear in U:
+    // period_u() is None, period_v() is Some(3.0). The seam is a line of the
+    // surface (constant v), carried twice in opposite directions.
+    let row = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
     let mut pts = Vec::new();
     for i in 0..2 {
-        for j in 0..7 {
-            let (x, y) = base[j % 4];
+        for &(x, y) in &row {
             pts.push(p3(x, y, i as f64));
         }
     }
-    let kv: Vec<f64> = (0..11).map(f64::from).collect();
+    let kv = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
     let nurbs = NurbsSurface::create(
         1,
         3,
         2,
-        7,
+        6,
         &pts,
         &[0.0, 0.0, 1.0, 1.0],
         &kv,
@@ -472,7 +478,7 @@ fn seam_on_a_v_only_periodic_surface_is_valid() {
     )
     .unwrap();
     assert_eq!(nurbs.period_u(), None);
-    assert_eq!(nurbs.period_v(), Some(4.0));
+    assert_eq!(nurbs.period_v(), Some(3.0));
     let a = nurbs.point_at(Point2::new(0.0, 3.0)).unwrap();
     let b = nurbs.point_at(Point2::new(1.0, 3.0)).unwrap();
 
@@ -535,7 +541,7 @@ fn cone_apex_is_a_curve_less_edge_in_its_own_loop() {
     assert!(edge.geometry().is_none());
     assert!(edge.parameter_range().is_none());
     let apex_loop = topo.face_loops(cw_topology::FaceId::new(0))[1];
-    assert_eq!(loops::loop_type(&topo, apex_loop), LoopType::SeparationU);
+    assert_eq!(loops::loop_type(&topo, apex_loop), LoopType::SeparationV);
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");
 }
@@ -731,7 +737,7 @@ fn torus_bounded_by_one_tube_circle_is_rejected() {
         Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
     );
     let (topo, loops_) = face_of_closed_edges(Surface::Torus(torus), &[(tube, true)]);
-    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationV);
+    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationU);
     let problems = validity::check(&topo);
     assert!(
         problems.contains(&TopologyError::FaceLoopError {
@@ -757,7 +763,7 @@ fn sphere_cap_with_hole(north: bool) -> (Topology, Vec<cw_topology::LoopId>) {
 #[test]
 fn sphere_cap_holds_its_hole() {
     let (topo, loops_) = sphere_cap_with_hole(true);
-    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationU);
+    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationV);
     assert_eq!(loops::loop_type(&topo, loops_[1]), LoopType::Hole);
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");
@@ -782,22 +788,24 @@ fn sphere_cap_hole_beyond_its_rim_is_rejected() {
 fn separating_loops_on_a_spline_are_rejected() {
     // a spline tube, periodic in v and linear in u, bounded by its two rims
     // (the iso curves at u = 0 and u = 1)
-    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
-    let row = |z: f64| -> Vec<cw_math::Point3> {
-        (0..7)
-            .map(|j| {
-                let (x, y) = base[j % 4];
-                p3(x, y, z)
-            })
-            .collect()
-    };
+    // A clamped cubic in v over [0, 3] whose first and last rows coincide
+    // with parallel end tangents, so v is periodic.
+    let base = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let row = |z: f64| -> Vec<cw_math::Point3> { base.iter().map(|&(x, y)| p3(x, y, z)).collect() };
     let pts: Vec<_> = row(0.0).into_iter().chain(row(1.0)).collect();
-    let kv: Vec<f64> = (0..11).map(f64::from).collect();
+    let kv = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
     let nurbs = NurbsSurface::create(
         1,
         3,
         2,
-        7,
+        6,
         &pts,
         &[0.0, 0.0, 1.0, 1.0],
         &kv,
@@ -807,7 +815,7 @@ fn separating_loops_on_a_spline_are_rejected() {
     )
     .unwrap();
     let rim = |z: f64| {
-        Curve3D::Nurbs(cw_geom::NurbsCurve3::create_non_rational(&row(z), 3, &kv, true).unwrap())
+        Curve3D::Nurbs(cw_geom::NurbsCurve3::create_non_rational(&row(z), 3, &kv, false).unwrap())
     };
     let (topo, loops_) = face_of_closed_edges(
         Surface::Nurbs(nurbs),
