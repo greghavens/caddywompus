@@ -236,4 +236,34 @@ impl Kernel for TableKernel {
     fn sphere_info(&self, face: usize) -> (V3, f64) {
         self.faces[face].sphere
     }
+    fn entity_extrema(&self, edge: usize, direction: V3) -> V3 {
+        let e = &self.edges[edge];
+        let d = |p: V3| p[0] * direction[0] + p[1] * direction[1] + p[2] * direction[2];
+        if e.curve == 1 {
+            let p = e.ellipse;
+            let n = p.normal;
+            let along = d(n);
+            let inplane = [
+                direction[0] - along * n[0],
+                direction[1] - along * n[1],
+                direction[2] - along * n[2],
+            ];
+            let l = d(inplane).sqrt();
+            let r = (p.major_axis[0].powi(2) + p.major_axis[1].powi(2) + p.major_axis[2].powi(2))
+                .sqrt();
+            if l <= 1e-12 {
+                return p.centre;
+            }
+            return [
+                p.centre[0] + r * inplane[0] / l,
+                p.centre[1] + r * inplane[1] / l,
+                p.centre[2] + r * inplane[2] / l,
+            ];
+        }
+        if d(e.end) > d(e.start) {
+            e.end
+        } else {
+            e.start
+        }
+    }
 }
