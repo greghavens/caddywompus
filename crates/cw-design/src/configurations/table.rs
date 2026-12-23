@@ -598,20 +598,15 @@ impl ConfigStore {
             .find_map(|(t, table)| table.column_pos(id).map(|c| (t, c)))
     }
 
-    /// The table holding a column that targets `target`, searching the top table and
-    /// the custom theme tables.
+    /// The table holding a column that targets `target`, searching every table.
     #[must_use]
     pub fn column_for(&self, target: &Target) -> Option<(usize, usize)> {
         self.tables.iter().enumerate().find_map(|(t, table)| {
-            if matches!(table.kind, TableKind::Top | TableKind::CustomTheme) {
-                table
-                    .columns
-                    .iter()
-                    .position(|c| c.target == *target)
-                    .map(|c| (t, c))
-            } else {
-                None
-            }
+            table
+                .columns
+                .iter()
+                .position(|c| c.target == *target)
+                .map(|c| (t, c))
         })
     }
 
