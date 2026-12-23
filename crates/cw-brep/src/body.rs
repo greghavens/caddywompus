@@ -96,7 +96,7 @@ impl BRepBody {
     }
 
     /// The handle of the face in topology slot `slot`.
-    fn handle_of(&self, slot: FaceId) -> Option<FaceId> {
+    pub(crate) fn handle_of(&self, slot: FaceId) -> Option<FaceId> {
         match &self.face_slots {
             None => Some(slot),
             Some(slots) => slots

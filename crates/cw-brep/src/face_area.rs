@@ -35,14 +35,14 @@ const KRONROD_MAX_EVALUATIONS: usize = 1921;
 /// curve at `s` when the co-edge runs with its edge and at `−s` when it runs against it.
 pub(crate) struct Traversal<'a> {
     curve: &'a Curve3D,
-    lo: f64,
-    hi: f64,
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
     forward: bool,
 }
 
 impl Traversal<'_> {
     /// The point and the derivative with respect to the traversal parameter at `s`.
-    fn at(&self, s: f64) -> Result<(Point3, Vector3), EvalError> {
+    pub(crate) fn at(&self, s: f64) -> Result<(Point3, Vector3), EvalError> {
         if self.forward {
             let c = self.curve.evaluate(s, 1)?;
             Ok((c.point, c.d1))

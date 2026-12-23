@@ -17,6 +17,7 @@ pub mod bbox;
 pub mod body;
 pub mod builder;
 pub mod conventions;
+pub mod convexity;
 pub mod error;
 pub mod manager;
 
@@ -25,10 +26,12 @@ mod face_area;
 mod face_eval;
 mod file_io;
 mod kernel;
+mod mass;
 mod prism;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
 pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
+pub use mass::MassProperties;
 pub use builder::{
     BRepBodyDefinition, BRepCoEdgeDefinition, BRepCoEdgeDefinitions, BRepEdgeDefinition,
     BRepFaceDefinition, BRepFaceDefinitions, BRepLoopDefinition, BRepLoopDefinitions,
