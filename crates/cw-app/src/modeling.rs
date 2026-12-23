@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use cw_brep::BRepBody;
 use cw_design::EntryKey;
-use cw_design::geometry::{BodyOperation, ProfileLoop, SketchCurve, SketchPlane};
+use cw_design::geometry::{
+    BodyOperation, PrimitiveShape, ProfileLoop, SketchCurve, SketchPlane,
+};
 use cw_math::{Point3, Vector3};
 use eframe::egui;
 
@@ -18,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 10] = [
+pub const IDS: [&str; 14] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -29,6 +31,10 @@ pub const IDS: [&str; 10] = [
     "PatternCircular",
     "FusionFilletEdgesCommand",
     "FusionChamferCommand",
+    "PrimitiveBox",
+    "PrimitiveCylinder",
+    "PrimitiveSphere",
+    "PrimitiveTorus",
 ];
 
 /// Segments drawn for a full circle.
@@ -95,6 +101,15 @@ pub enum FeatureDialog {
     Chamfer {
         /// The Distance field.
         distance: String,
+    },
+    /// Box, Cylinder, Sphere or Torus on a plane.
+    Primitive {
+        /// The shape.
+        shape: PrimitiveShape,
+        /// The size fields, in the order of the shape's roles.
+        values: Vec<String>,
+        /// The Operation.
+        operation: BodyOperation,
     },
     /// Circular Pattern.
     CircularPattern {
@@ -395,6 +410,28 @@ impl Shell {
                 self.feature_dialog = Some(FeatureDialog::Hole {
                     diameter: start.clone(),
                     depth: start,
+                });
+            }
+            "PrimitiveBox" | "PrimitiveCylinder" | "PrimitiveSphere" | "PrimitiveTorus" => {
+                let shape = match id {
+                    "PrimitiveBox" => PrimitiveShape::Box,
+                    "PrimitiveCylinder" => PrimitiveShape::Cylinder,
+                    "PrimitiveSphere" => PrimitiveShape::Sphere,
+                    _ => PrimitiveShape::Torus,
+                };
+                let has_bodies = self
+                    .app
+                    .documents
+                    .active()
+                    .is_some_and(|d| !d.design().solid_bodies().is_empty());
+                self.feature_dialog = Some(FeatureDialog::Primitive {
+                    shape,
+                    values: vec!["0".to_owned(); shape.roles().len()],
+                    operation: if has_bodies {
+                        BodyOperation::Join
+                    } else {
+                        BodyOperation::NewBody
+                    },
                 });
             }
             "FusionFilletEdgesCommand" => {
@@ -741,12 +778,32 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
+        let placement: Option<SketchPlane> = match self.selected_sketch_plane() {
+            Some(PlaceOn::Face(plane)) => Some(plane),
+            Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
+                d.design()
+                    .construction_plane_geometry(&k)
+                    .ok()
+                    .map(|f| SketchPlane {
+                        origin: f.origin,
+                        x_axis: f.u_direction,
+                        y_axis: f.v_direction,
+                    })
+            }),
+            None => None,
+        };
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let title = crate::labels::label(match &dialog {
             FeatureDialog::Extrude { .. } => "Extrude",
             FeatureDialog::Hole { .. } => "FusionHoleCommand",
             FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
+            FeatureDialog::Primitive { shape, .. } => match shape {
+                PrimitiveShape::Box => "PrimitiveBox",
+                PrimitiveShape::Cylinder => "PrimitiveCylinder",
+                PrimitiveShape::Sphere => "PrimitiveSphere",
+                PrimitiveShape::Torus => "PrimitiveTorus",
+            },
             _ => "PatternCircular",
         });
         let (mut ok, mut cancel) = (false, false);
@@ -818,6 +875,43 @@ impl Shell {
                             ui.end_row();
                             ui.label("Quantity");
                             ui.text_edit_singleline(quantity);
+                            ui.end_row();
+                        }
+                        FeatureDialog::Primitive {
+                            shape,
+                            values,
+                            operation,
+                        } => {
+                            ui.label("Placement");
+                            ui.label(if placement.is_some() { "1 selected" } else { "Select" });
+                            ui.end_row();
+                            let labels: &[&str] = match shape {
+                                PrimitiveShape::Box => &["Length", "Width", "Height"],
+                                PrimitiveShape::Cylinder => &["Diameter", "Height"],
+                                PrimitiveShape::Sphere => &["Diameter"],
+                                PrimitiveShape::Torus => &["Diameter", "Torus Diameter"],
+                            };
+                            for (label, value) in labels.iter().zip(values.iter_mut()) {
+                                ui.label(*label);
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(value);
+                                    ui.label(&unit);
+                                });
+                                ui.end_row();
+                            }
+                            ui.label("Operation");
+                            egui::ComboBox::from_id_salt("primitive-operation")
+                                .selected_text(operation_label(*operation))
+                                .show_ui(ui, |ui| {
+                                    for op in [
+                                        BodyOperation::Join,
+                                        BodyOperation::Cut,
+                                        BodyOperation::Intersect,
+                                        BodyOperation::NewBody,
+                                    ] {
+                                        ui.selectable_value(operation, op, operation_label(op));
+                                    }
+                                });
                             ui.end_row();
                         }
                         FeatureDialog::Fillet { radius } => {
@@ -938,6 +1032,21 @@ impl Shell {
                     .add_circular_pattern(&features, origin, direction, quantity.trim(), angle)
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned()),
+            },
+            FeatureDialog::Primitive {
+                shape,
+                values,
+                operation,
+            } => match placement {
+                None => Err("Select a plane or planar face".to_owned()),
+                Some(plane) => {
+                    let texts: Vec<String> = values.iter().map(|v| with_unit(v)).collect();
+                    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+                    design
+                        .add_primitive(*shape, plane, &refs, operation.api_value())
+                        .map(|_| ())
+                        .map_err(|e| e.message().to_owned())
+                }
             },
             FeatureDialog::Fillet { radius } => blend(design, false, &with_unit(radius)),
             FeatureDialog::Chamfer { distance } => blend(design, true, &with_unit(distance)),
