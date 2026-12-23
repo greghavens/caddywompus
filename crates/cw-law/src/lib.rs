@@ -20,6 +20,7 @@ pub mod fit;
 #[allow(dead_code)] // used by the curve approximator, ported next
 mod fmax;
 mod frame;
+mod hull;
 mod interval;
 mod inverse;
 pub mod law;
