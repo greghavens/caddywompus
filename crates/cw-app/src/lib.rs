@@ -33,6 +33,7 @@ pub mod menu_commands;
 pub mod modeling;
 pub mod pref_pages;
 pub mod preferences;
+mod params_dialog;
 pub mod prefs_dialog;
 pub mod recent;
 pub mod recovery;
