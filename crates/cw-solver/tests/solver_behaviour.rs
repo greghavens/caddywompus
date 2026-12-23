@@ -1137,3 +1137,30 @@ fn an_offset_makes_two_circles_concentric_at_the_radius_difference() {
         assert!((s.radius(1).unwrap() - rb).abs() < 1e-9, "swap {swap}");
     }
 }
+
+#[test]
+fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
+    // The x axis on grounded body 0; the circle of radius 2 on body 1 at (3, 4).
+    for variable in [false, true] {
+        let mut s = anchored_pair();
+        s.set_radius(1, 2.0).unwrap();
+        s.set_radius_variable(1, variable).unwrap();
+        s.add_constraint(Constraint2D::TangentLineCircle {
+            geom: pair(0, 1),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (_, y, _) = pose(&s, 1);
+        let r = s.radius(1).unwrap();
+        assert!(
+            (y.abs() - r).abs() < 1e-9,
+            "variable {variable}: y {y}, r {r}"
+        );
+        if !variable {
+            // The fixed circle stays on its side of the line.
+            assert!((y - 2.0).abs() < 1e-9);
+        }
+    }
+}
