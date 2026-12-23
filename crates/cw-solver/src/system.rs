@@ -20,6 +20,7 @@ mod analysis;
 pub mod body_tree;
 mod compound;
 mod dimensions;
+mod do_solve;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
@@ -77,6 +78,9 @@ pub mod solve_mode {
     /// [`ConstraintStatus::Solved`]: super::ConstraintStatus::Solved
     /// [`ConstraintStatus::SolvedWithoutAnalysis`]: super::ConstraintStatus::SolvedWithoutAnalysis
     pub const WITH_ANALYSIS: u32 = 8192;
+    /// The pre-solve check leaves an unmet constraint between two grounded bodies to the
+    /// solve instead of failing at once.
+    pub const SKIP_FIXED_CHECK: u32 = 0x40_0000;
 }
 
 /// Solver errors. `NullSystem` models the null-system result of the assembly-side
@@ -1650,7 +1654,9 @@ impl ConstraintSystem {
         let before = self.poses();
         let cons = self.active_solve_list();
         self.positioned.iter_mut().for_each(|p| *p = false);
-        let result = self.newton_solve_with(&cons, None, None);
+        let result = self
+            .pre_solve_check()
+            .and_then(|()| self.newton_solve_with(&cons, None, None));
         self.finish_dimensions(result.is_ok());
         if result.is_ok() {
             for i in 0..self.bodies.len() {
