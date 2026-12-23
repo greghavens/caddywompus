@@ -322,7 +322,10 @@ pub struct Shell {
     /// The sketch whose contextual tab was last brought forward.
     pub(crate) sketch_tab_for: Option<String>,
     /// The open Hole command has sized itself to its first face.
-    pub(crate) hole_sized: bool,
+    /// The design's snap ruler.
+    pub(crate) snap: crate::snap::SnapRuler,
+    /// The main window's width in pixels.
+    pub(crate) window_width: f64,
     /// The Data Panel while open.
     pub(crate) data_panel: Option<crate::data_panel::DataPanel>,
     /// The folder the Data Panel last showed.
@@ -408,7 +411,8 @@ impl Shell {
             pending_tool: None,
             meshes: None,
             sketch_tab_for: None,
-            hole_sized: false,
+            snap: crate::snap::SnapRuler::default(),
+            window_width: 0.0,
             data_panel: None,
             data_folder: None,
         }
@@ -768,6 +772,7 @@ impl Shell {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.ctx = Some(ctx.clone());
+        self.window_width = f64::from(ctx.content_rect().width());
         self.style(&ctx);
         self.handle_close_request(&ctx);
         self.handle_keys(&ctx);
