@@ -35,6 +35,8 @@ pub(crate) mod pcurve;
 #[allow(dead_code)]
 pub(crate) mod periodic;
 #[allow(dead_code)]
+pub(crate) mod polygon;
+#[allow(dead_code)]
 pub(crate) mod span;
 #[allow(dead_code)]
 pub(crate) mod spline_curve;
