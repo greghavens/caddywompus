@@ -1225,6 +1225,21 @@ impl ConstraintSystem {
         {
             self.aux[aux[0]] = t;
         }
+        if let Constraint2D::TangentCircleEllipse {
+            ellipse,
+            bias,
+            anchor,
+            aux,
+            ..
+        } = &mut c
+        {
+            // The parameter starts at the ellipse point closest to the bias point; the
+            // tangent point's anchor is set at the first solve.
+            *anchor = None;
+            aux[0] = self.aux.len();
+            self.aux
+                .push(ellipse.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2157,6 +2172,14 @@ impl ConstraintSystem {
                     }
                 }
             }
+            // A circle tangent to an ellipse brings its parameter.
+            if let Constraint2D::TangentCircleEllipse { aux, .. } = &cons[i] {
+                for &id in aux {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
             // A point on an ellipse with a free parameter brings it.
             if let Constraint2D::PointOnEllipse {
                 param,
@@ -2839,6 +2862,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
                     | Constraint2D::TangentLineEllipse { .. }
+                    | Constraint2D::TangentCircleEllipse { .. }
                     | Constraint2D::PerpendicularLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
@@ -3332,6 +3356,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
         | Constraint2D::TangentLineEllipse { geom, .. }
+        | Constraint2D::TangentCircleEllipse { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
@@ -3636,6 +3661,32 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v));
             }
             args.push(JournalArg::Flag(*use_bias));
+        }
+        Constraint2D::TangentCircleEllipse {
+            geom,
+            ellipse,
+            bias,
+            angle,
+            tangent_point,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            if let Some((b, _)) = tangent_point {
+                args.push(JournalArg::Body(*b));
+            }
         }
         Constraint2D::PerpendicularLineEllipse {
             geom,
