@@ -513,7 +513,9 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
-        Constraint2D::MirroredPoints { geom, .. } | Constraint2D::SymmetricCircles { geom, .. } => {
+        Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricLines { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;
             }
