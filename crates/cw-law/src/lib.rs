@@ -15,6 +15,8 @@ mod domain;
 mod draft;
 mod eval;
 pub mod fit;
+#[allow(dead_code)] // used by the curve approximator, ported next
+mod fmax;
 mod frame;
 mod interval;
 mod inverse;
