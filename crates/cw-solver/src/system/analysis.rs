@@ -517,10 +517,13 @@ fn remove_freedoms(
             }
         }
         // The concentric pair pins the centres, which are the body origins.
-        Constraint2D::OffsetCircles { .. } => pin(rot, trans, (0.0, 0.0)),
+        Constraint2D::OffsetCircles { .. } | Constraint2D::OffsetCirclesVar { .. } => {
+            pin(rot, trans, (0.0, 0.0))
+        }
         // Radius relations take no body freedom.
         Constraint2D::EqualRadii { .. }
         | Constraint2D::CircleDistance { .. }
-        | Constraint2D::SignedCircleDistance { .. } => {}
+        | Constraint2D::SignedCircleDistance { .. }
+        | Constraint2D::CircleVarDistance { .. } => {}
     }
 }
