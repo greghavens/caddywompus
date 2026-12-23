@@ -198,7 +198,9 @@ impl Projection {
         let q = p - n * h;
         let (a, b, c) = (h, h * h * 0.5, h * h * h / 3.0);
         let first = (p * h - n * b) * w;
-        let second = |i: f64, j: f64, ni: f64, nj: f64| (a * i * j + b * (i * nj + ni * j) + c * ni * nj) * w;
+        let second = |i: f64, j: f64, ni: f64, nj: f64| {
+            (a * i * j + b * (i * nj + ni * j) + c * ni * nj) * w
+        };
         [
             h * w,
             first.x,
@@ -293,7 +295,11 @@ struct FaceIntegral<'a> {
 impl FaceIntegral<'_> {
     /// ∫ from `from` to `to` across the surface at a fixed outer parameter.
     fn across(&self, from: f64, to: f64, outer: f64) -> Result<(Moments, f64), EvalError> {
-        let (sign, lo, hi) = if to < from { (-1.0, to, from) } else { (1.0, from, to) };
+        let (sign, lo, hi) = if to < from {
+            (-1.0, to, from)
+        } else {
+            (1.0, from, to)
+        };
         let (mut m, err) = gauss_kronrod(lo, hi, self.tol, &mut |inner| {
             let (p, si, so) = self.param.eval(inner, outer)?;
             Ok(self.projection.column(p, si.cross(so)))
@@ -576,7 +582,11 @@ fn projection_plane(body: &BRepBody, topo: &Topology, faces: &[FaceId]) -> Proje
                 .is_some_and(|face| matches!(face.surface, Surface::Torus(_)))
         });
     let origin = if all_toroidal {
-        Point3::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y), 0.5 * (lo.z + hi.z))
+        Point3::new(
+            0.5 * (lo.x + hi.x),
+            0.5 * (lo.y + hi.y),
+            0.5 * (lo.z + hi.z),
+        )
     } else {
         lo
     };
@@ -657,8 +667,9 @@ impl BRepBody {
                 {
                     continue;
                 }
-                let (m, err) = face_moments(self, topo, f, projection, tol)
-                    .map_err(|_| BRepError::internal("the mass properties could not be computed"))?;
+                let (m, err) = face_moments(self, topo, f, projection, tol).map_err(|_| {
+                    BRepError::internal("the mass properties could not be computed")
+                })?;
                 add_into(&mut raw, &m, 1.0);
                 weighted_error += err;
             }
