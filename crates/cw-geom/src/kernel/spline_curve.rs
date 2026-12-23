@@ -198,16 +198,26 @@ pub fn pull_back_to_knot(
 /// converted curve is not.
 pub fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     let rational = c.is_rational();
-    let hw = c.homogeneous_points();
+    let pts: Vec<[f64; 3]> = c
+        .homogeneous_points()
+        .iter()
+        .map(|q| {
+            if rational {
+                let inv = 1.0 / q[3];
+                [q[0] * inv, q[1] * inv, q[2] * inv]
+            } else {
+                [q[0], q[1], q[2]]
+            }
+        })
+        .collect();
+    points_box(&pts, tol)
+}
+
+/// The box of stored control points, folded as [`control_box`] describes, grown by `tol`.
+fn points_box(pts: &[[f64; 3]], tol: f64) -> Bbox {
     let mut lo = [0.0; 3];
     let mut hi = [0.0; 3];
-    for (k, q) in hw.iter().enumerate() {
-        let p = if rational {
-            let inv = 1.0 / q[3];
-            [q[0] * inv, q[1] * inv, q[2] * inv]
-        } else {
-            [q[0], q[1], q[2]]
-        };
+    for (k, &p) in pts.iter().enumerate() {
         if k == 0 {
             lo = p;
             hi = p;
@@ -243,6 +253,12 @@ pub struct Bs3 {
 }
 
 impl Bs3 {
+    /// The kernel's box of the spline (`bs3_curve_box`): its stored control points,
+    /// unweighted, grown by `tol` (see [`control_box`]).
+    pub fn control_box(&self, tol: f64) -> Bbox {
+        points_box(&self.points, tol)
+    }
+
     /// The kernel's turning angle of the spline (`bs3_curve_angle`), from its control
     /// polygon as stored (unweighted).
     pub fn angle(&self) -> f64 {
@@ -905,9 +921,11 @@ mod tests {
             points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
             knots: vec![0.0, 0.0, 1.0, 1.0],
             degree: 1,
-            ..square
+            ..square.clone()
         };
         assert_eq!(line.angle(), 0.0);
+        let b = square.control_box(0.5);
+        assert_eq!((b.lo, b.hi), ([-0.5, -0.5, -0.5], [1.5, 2.5, 0.5]));
     }
 
     /// The kernel builds a curve's knot records from its knot array sharing a record only
