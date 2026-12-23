@@ -26,8 +26,6 @@ const ORIGINALS_VAR: &str = "CW_TEST_F3D_ORIGINALS_DIR";
 /// Members, by type id and position in the registered member set, set after the whole document
 /// has loaded.
 const AFTER_LOAD: &[(&str, usize)] = &[
-    // construction geometry: its assembly-tracking identifier
-    ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 0),
     // construction geometry: the custom group that now holds it
     ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 1),
     // component instances: their assembly-tracking instances
@@ -44,8 +42,6 @@ const AFTER_LOAD: &[(&str, usize)] = &[
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 0),
     // component: the construction custom groups created for it
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 1),
-    // sketch data: its assembly-tracking identifier
-    ("44A64366-4BD3-4B24-881A-F94C206E8F2D", 0),
     // sketches: the groups added to them
     ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 0),
     // sketches: their custom groups
@@ -68,8 +64,6 @@ const AFTER_LOAD: &[(&str, usize)] = &[
     ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 7),
     // parameter table: the numbering of the parameters created
     ("B0556F58-EE09-46A7-B18F-E296F48E5B13", 3),
-    // body: its assembly-tracking identifier
-    ("D3937028-C20C-4E65-B010-94AD418A5C20", 0),
     // component instance: its assembly-tracking instance
     ("D4CBC599-0FFB-4d32-BF14-A7F0AFA25013", 6),
     // design component: the annotations object created for it
