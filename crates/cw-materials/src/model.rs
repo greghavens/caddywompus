@@ -86,7 +86,7 @@ impl ValueType {
 pub enum Unit {
     /// `inch`.
     Inch,
-    /// `centimeter` (Fusion internal unit).
+    /// `centimeter` (the design's internal length unit).
     Centimeter,
     /// `millimeter`.
     Millimeter,
@@ -288,7 +288,8 @@ pub struct Library {
     /// panic or return the wrong asset.
     assets: Vec<Asset>,
     /// Name-to-position index; exact, case-sensitive (section 3.4). Duplicate names keep the
-    /// first position (duplicates are reported by the reader but kept — U-AL-28).
+    /// first position (duplicates are reported by the reader but kept: asset names are not
+    /// required to be unique).
     index: BTreeMap<String, usize>,
 }
 
