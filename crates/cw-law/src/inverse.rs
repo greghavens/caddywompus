@@ -91,8 +91,32 @@ fn sub_inverse(p: &mut dyn Problems, law: &Law) -> Result<Option<Law>> {
         },
         Kind::MultipleData {
             class: C::Transform,
-            ..
-        } => Err(LawError::Unported("the inverse of a TRANS")),
+            data,
+        } => {
+            // Only a TRANS of its own input point is undone: by the inverse transform.
+            let held = data
+                .first()
+                .and_then(LawData::held_law)
+                .ok_or(LawError::Crash("a TRANS without its law is undone"))?;
+            if !props::is_identity(p, held)? {
+                return Ok(None);
+            }
+            let item = data
+                .get(1)
+                .ok_or(LawError::Crash("a TRANS without its transform is undone"))?;
+            let inv = match item.transf() {
+                None => crate::transf::Transf::IDENTITY,
+                Some(t) => t.inverse(p.version()).ok_or(LawError::Hard(0x2712))?,
+            };
+            let items = crate::make::transform_items(
+                C::Transform,
+                vec![LawData::law(Some(held.clone())), LawData::transform(inv)],
+            );
+            Ok(Some(Law::new(Kind::MultipleData {
+                class: C::Transform,
+                data: items,
+            })))
+        }
         _ => Ok(None),
     }
 }
