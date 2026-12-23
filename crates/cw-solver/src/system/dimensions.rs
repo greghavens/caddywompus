@@ -100,6 +100,7 @@ impl ConstraintSystem {
             for v in self.equations.free_variables() {
                 if (!self.equations.in_equation(v) && !self.equations.drives(v))
                     || self.copy_same_kind(v)
+                    || self.settle_from_geometry(v)
                 {
                     self.equations.set_constant(v, true);
                     changed = true;
@@ -246,6 +247,159 @@ impl ConstraintSystem {
             .iter()
             .flatten()
             .any(|g| g.bodies.contains(&body))
+    }
+
+    /// The geometry rules for free variable `v`, over the active distances it drives in
+    /// turn: a distance between two grounded bodies gives `v` its measure; otherwise a
+    /// distance duplicated by another active constraint between the same two bodies gives
+    /// `v` that constraint's value — a plain equal point-point distance between the same
+    /// two points, a point-point distance whose variable counts as a constant, or (for a
+    /// signed point-line distance) a plain equal signed point-line distance from the same
+    /// point to a collinear line.
+    fn settle_from_geometry(&mut self, v: VarId) -> bool {
+        let lin = self.tol.linear_tolerance();
+        let st = self.state();
+        let ctx = st.ctx();
+        let pt = |b: usize, l: crate::constraints::Local| {
+            crate::constraints::Ctx::<f64>::pose(&ctx, b).point(l)
+        };
+        let same = |a: crate::geom::V2<f64>, b: crate::geom::V2<f64>| {
+            let d = a.minus(b);
+            d.x * d.x + d.y * d.y <= lin * lin
+        };
+        let driven: Vec<usize> = self
+            .dim_vars
+            .iter()
+            .filter(|&(_, &w)| w == v)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in driven {
+            let Some((h, c)) = self.constraints.iter().find(|(h, _)| h.id == id) else {
+                continue;
+            };
+            if !h.active {
+                continue;
+            }
+            let Some((b14, b15)) = Self::measured_pair(c) else {
+                continue;
+            };
+            if self.bodies.get(b14).is_some_and(|b| b.grounded)
+                && self.bodies.get(b15).is_some_and(|b| b.grounded)
+            {
+                if let Some(m) = self.measure(c) {
+                    self.equations.set_value(v, m);
+                    return true;
+                }
+                continue;
+            }
+            if b14 == b15 {
+                continue;
+            }
+            for (h2, c2) in &self.constraints {
+                if h2.id == id || !h2.active || self.modes.contains_key(&h2.id) {
+                    continue;
+                }
+                let Some((p, q)) = Self::measured_pair(c2) else {
+                    continue;
+                };
+                let other = if p == b14 {
+                    q
+                } else if q == b14 {
+                    p
+                } else {
+                    continue;
+                };
+                if other != b15 {
+                    continue;
+                }
+                let var2 = self.dim_vars.get(&h2.id).copied();
+                let copied = match (c, c2) {
+                    (
+                        Constraint2D::PointPointDistance {
+                            geom: g1,
+                            local1: a1,
+                            local2: a2,
+                            signed: false,
+                            ..
+                        }
+                        | Constraint2D::SignedPointLineDistance {
+                            geom: g1,
+                            point: a1,
+                            line1: a2,
+                            ..
+                        },
+                        Constraint2D::PointPointDistance {
+                            geom: g2,
+                            local1: c1,
+                            local2: c2l,
+                            signed: false,
+                            value,
+                            ..
+                        },
+                    ) => match var2 {
+                        None if matches!(c, Constraint2D::PointPointDistance { .. }) => {
+                            let (x1, x2) =
+                                (pt(g1.body_a.unwrap(), *a1), pt(g1.body_b.unwrap(), *a2));
+                            let on14 = |b: usize, l| (b == b14).then(|| pt(b, l));
+                            let (y14, y15) = match (g2.body_a, g2.body_b) {
+                                (Some(ba), Some(bb)) if ba == b14 => {
+                                    (on14(ba, *c1), Some(pt(bb, *c2l)))
+                                }
+                                (Some(ba), Some(bb)) => (on14(bb, *c2l), Some(pt(ba, *c1))),
+                                _ => (None, None),
+                            };
+                            let (x14, x15) = if g1.body_a == Some(b14) {
+                                (x1, x2)
+                            } else {
+                                (x2, x1)
+                            };
+                            (y14.is_some_and(|y| same(x14, y)) && y15.is_some_and(|y| same(x15, y)))
+                                .then_some(*value)
+                        }
+                        Some(w) if self.equations.is_constant(w) => self.equations.value(w),
+                        _ => None,
+                    },
+                    (
+                        Constraint2D::SignedPointLineDistance {
+                            geom: g1,
+                            point: a,
+                            line1: l1,
+                            line2: l2,
+                            ..
+                        },
+                        Constraint2D::SignedPointLineDistance {
+                            geom: g2,
+                            point: b,
+                            line1: m1,
+                            line2: m2,
+                            value,
+                        },
+                    ) if var2.is_none() => {
+                        let (Some(pa), Some(la), Some(pb), Some(lb)) =
+                            (g1.body_a, g1.body_b, g2.body_a, g2.body_b)
+                        else {
+                            continue;
+                        };
+                        let (x, y) = (pt(pa, *a), pt(pb, *b));
+                        let (o1, o2) = (pt(la, *l1), pt(la, *l2));
+                        let (n1, n2) = (pt(lb, *m1), pt(lb, *m2));
+                        let (u, w) = (o2.minus(o1).unit(), n2.minus(n1).unit());
+                        // Parallel: the unit directions, the second turned into the first's
+                        // half-plane, differ by at most the angular tolerance.
+                        let w = if u.dot(w) < 0.0 { w.scale(-1.0) } else { w };
+                        let parallel = u.minus(w).len() <= self.tol.angular_tolerance();
+                        let on = w.cross(o1.minus(n1)).abs() <= lin;
+                        (same(x, y) && parallel && on).then_some(*value)
+                    }
+                    _ => None,
+                };
+                if let Some(value) = copied {
+                    self.equations.set_value(v, value);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The copy rule for free variable `v`: when another variable that counts as a
