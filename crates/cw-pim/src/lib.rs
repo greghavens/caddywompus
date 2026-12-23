@@ -25,6 +25,7 @@ pub mod asm_operation_context;
 pub mod attrib_edit;
 pub mod cjson;
 pub mod configuration;
+pub mod copy_callback;
 pub mod duplicate_tags;
 pub mod enums;
 pub mod export;
