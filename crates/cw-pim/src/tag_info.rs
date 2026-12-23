@@ -421,6 +421,16 @@ impl TagInfo {
         self.match_entries(other, level, positive_only, Some(out), false);
     }
 
+    /// A diagnostic description: each entry, numbered, with its own description.
+    pub fn debug(&self) -> String {
+        let mut out = String::new();
+        for (i, t) in self.tag_data.iter().enumerate() {
+            out.push_str(&format!("\tentry [{i}]\n"));
+            out.push_str(&t.debug());
+        }
+        out
+    }
+
     /// Appends the text form: a space and the entry count, then for each entry a space
     /// and its text form.
     pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
@@ -644,6 +654,14 @@ mod tests {
         assert_eq!(v1.secondary_id, 5);
         assert_eq!(v1.operation_ids, vec![8]);
         assert_eq!(v1.approach_id, 0);
+    }
+
+    #[test]
+    fn debug_lists_every_entry() {
+        let info = TagInfo::from(vec![entry("7", &[1, -2]), entry("8", &[])]);
+        let text = info.debug();
+        assert!(text.contains("entry [1]"));
+        assert!(text.contains("operations: [ 1 -2 ]"));
     }
 
     #[test]
