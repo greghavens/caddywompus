@@ -5,19 +5,25 @@
 //!   parser does, reporting problems to a [`Problems`].
 //! * [`Law`] gives a law's input and output sizes.
 
+mod base;
+mod build;
 mod cyclide;
 pub mod data;
+mod domain;
 mod eval;
+mod interval;
+mod inverse;
 pub mod law;
 mod make;
 pub mod parse;
 pub mod problem;
+mod props;
 pub mod registry;
 mod roots;
 pub mod transf;
 
 pub use data::{DataKind, LawData};
-pub use eval::evaluate;
+pub use eval::{evaluate, evaluate_with};
 pub use law::Law;
 pub use parse::str_to_law;
 pub use problem::{LawError, PROBLEM_CODE, Problems, Result, Session};
