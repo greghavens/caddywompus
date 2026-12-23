@@ -21,6 +21,9 @@
 use cw_math::Point3;
 use cw_nurbs::NurbsCurve;
 
+use super::cvec::RESNOR;
+use super::interval::Interval;
+use super::periodic::{MapSetting, map_into_range};
 use super::spline_surface::{binomial, kernel_span, side_towards_middle};
 
 /// The kernel's tolerance for a vanishing knot difference.
@@ -186,6 +189,59 @@ pub(crate) fn turning_angle(
     sum
 }
 
+/// The kernel's pull-back of a marching step to the first knot it passes (`CUR_pull_back_to_knot`).
+/// `prev` is where the step starts and `*t` where it ends; `knots` are the spline's knots and
+/// `reversed` whether the curve runs against them. For a periodic spline, `periodic` gives its
+/// knot range and period, and the step is first moved by whole periods so that `prev` lies
+/// in the range. Returns whether `*t` is at a knot afterwards: moved back onto the first knot
+/// more than `1e-10` past `prev`, or already within `1e-10` of one.
+pub(crate) fn pull_back_to_knot(
+    reversed: bool,
+    periodic: Option<(Interval, f64)>,
+    prev: f64,
+    t: &mut f64,
+    knots: &[f64],
+) -> bool {
+    let r = RESNOR;
+    let mut prev = prev;
+    let mut shift = 0.0;
+    if let Some((range, period)) = periodic {
+        let range = if reversed { range.negated() } else { range };
+        let _ = map_into_range(
+            range.lo - prev,
+            (range.hi - r) - prev,
+            &mut shift,
+            period,
+            MapSetting::HiOpen,
+        );
+        prev += shift;
+        *t += shift;
+    }
+    let n = knots.len();
+    for i in 0..n {
+        let k = if reversed {
+            -knots[n - 1 - i]
+        } else {
+            knots[i]
+        };
+        if prev > k {
+            continue;
+        }
+        let tv = *t;
+        if k >= tv - r {
+            let at = tv + r >= k;
+            *t = tv - shift;
+            return at;
+        }
+        if k > r + prev {
+            *t = k - shift;
+            return true;
+        }
+    }
+    *t -= shift;
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +287,25 @@ mod tests {
             &NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap(),
             &ts,
         );
+    }
+
+    #[test]
+    fn steps_are_pulled_back_to_the_first_knot_they_pass() {
+        let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+        let mut t = 1.5;
+        assert!(pull_back_to_knot(false, None, 0.2, &mut t, &knots));
+        assert_eq!(t, 1.0);
+        // A step ending on a knot (within 1e-10) stays and reports it.
+        let mut t = 2.0 - 5e-11;
+        assert!(pull_back_to_knot(false, None, 1.0, &mut t, &knots));
+        assert_eq!(t, 2.0 - 5e-11);
+        // A step passing no knot is left alone.
+        let mut t = 1.8;
+        assert!(!pull_back_to_knot(false, None, 1.2, &mut t, &knots));
+        assert_eq!(t, 1.8);
+        // Reversed: the knots are negated and read backwards.
+        let mut t = -1.5;
+        assert!(pull_back_to_knot(true, None, -2.5, &mut t, &knots));
+        assert_eq!(t, -2.0);
     }
 }
