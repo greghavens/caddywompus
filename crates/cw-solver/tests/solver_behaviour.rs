@@ -1707,3 +1707,38 @@ fn mirrored_points_on_the_line_body_are_never_met() {
     .unwrap();
     assert!(s.solve().is_err());
 }
+
+fn symmetric_circles(a: usize, b: usize) -> Constraint2D {
+    Constraint2D::SymmetricCircles {
+        geom: pair(a, b),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        line_body: 0,
+    }
+}
+
+#[test]
+fn symmetric_circles_mirror_the_centres() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.0));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.0));
+    s.set_radius(1, 0.5).unwrap();
+    s.set_radius(2, 0.5).unwrap();
+    s.add_constraint(symmetric_circles(1, 2)).unwrap();
+    s.solve().unwrap();
+    let (c1, c2) = (s.body(1).unwrap(), s.body(2).unwrap());
+    assert!((c1.x - c2.x).abs() < 1e-9 && (c1.y + c2.y).abs() < 1e-9);
+}
+
+#[test]
+fn symmetric_circles_with_fixed_unequal_radii_are_not_met() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.0));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.0));
+    s.set_radius(1, 0.5).unwrap();
+    s.set_radius(2, 0.75).unwrap();
+    s.add_constraint(symmetric_circles(1, 2)).unwrap();
+    assert!(s.solve().is_err());
+}
