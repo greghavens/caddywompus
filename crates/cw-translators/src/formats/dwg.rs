@@ -22,10 +22,12 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
-    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, from_ocs, standard_table_style,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
+    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, default_variables, from_ocs,
+    standard_table_style,
 };
 use super::export2d::rgb_to_aci;
+use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
 use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES, StyleValue};
 use crate::error::{Result, TranslatorError};
 
@@ -995,6 +997,8 @@ mod ty {
     pub const TABLESTYLE: u16 = 506;
     pub const MLEADERSTYLE: u16 = 507;
     pub const DICTIONARYVAR: u16 = 508;
+    pub const DETAILVIEWSTYLE: u16 = 509;
+    pub const SECTIONVIEWSTYLE: u16 = 510;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1054,6 +1058,8 @@ struct Plan<'a> {
     scalelist_dict: u64,
     tablestyle_dict: u64,
     mleaderstyle_dict: u64,
+    detailviewstyle_dict: u64,
+    sectionviewstyle_dict: u64,
     variable_dict: u64,
     mlinestyle: u64,
     /// The materials, in [`DEFAULT_MATERIALS`] order.
@@ -1062,10 +1068,12 @@ struct Plan<'a> {
     visual_styles: Vec<u64>,
     /// The annotation scales, in [`default_scales`] order.
     scales: Vec<u64>,
-    /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
+    /// The drawing variables, in [`default_variables`] order.
     variables: Vec<u64>,
     tablestyle: u64,
     mleaderstyle: u64,
+    detailviewstyle: u64,
+    sectionviewstyle: u64,
     ltype_byblock: u64,
     ltype_bylayer: u64,
     ltype_continuous: u64,
@@ -1134,9 +1142,13 @@ impl<'a> Plan<'a> {
             .iter()
             .map(|_| take())
             .collect();
-        let variables = DEFAULT_VARIABLES.iter().map(|_| take()).collect();
+        let variables = (0..DEFAULT_VARIABLE_COUNT).map(|_| take()).collect();
         let tablestyle = take();
         let mleaderstyle = take();
+        let detailviewstyle_dict = take();
+        let sectionviewstyle_dict = take();
+        let detailviewstyle = take();
+        let sectionviewstyle = take();
         let ltype_byblock = take();
         let ltype_bylayer = take();
         let ltype_continuous = take();
@@ -1213,6 +1225,8 @@ impl<'a> Plan<'a> {
             scalelist_dict,
             tablestyle_dict,
             mleaderstyle_dict,
+            detailviewstyle_dict,
+            sectionviewstyle_dict,
             variable_dict,
             mlinestyle,
             materials,
@@ -1221,6 +1235,8 @@ impl<'a> Plan<'a> {
             variables,
             tablestyle,
             mleaderstyle,
+            detailviewstyle,
+            sectionviewstyle,
             ltype_byblock,
             ltype_bylayer,
             ltype_continuous,
@@ -1729,6 +1745,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     // Dictionaries.
     let mut named: Vec<(&str, u64)> = vec![
         ("ACAD_COLOR", p.color_dict),
+        ("ACAD_DETAILVIEWSTYLE", p.detailviewstyle_dict),
         ("ACAD_GROUP", p.group_dict),
         ("ACAD_LAYOUT", p.layout_dict),
         ("ACAD_MATERIAL", p.material_dict),
@@ -1737,6 +1754,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ("ACAD_PLOTSETTINGS", p.plotsettings_dict),
         ("ACAD_PLOTSTYLENAME", p.plotstyle_dict),
         ("ACAD_SCALELIST", p.scalelist_dict),
+        ("ACAD_SECTIONVIEWSTYLE", p.sectionviewstyle_dict),
         ("ACAD_TABLESTYLE", p.tablestyle_dict),
         ("ACAD_VISUALSTYLE", p.visualstyle_dict),
         ("AcDbVariableDictionary", p.variable_dict),
@@ -1782,7 +1800,8 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         &[(STANDARD_MLEADER_STYLE.name, p.mleaderstyle)],
         None,
     ));
-    let mut variables: Vec<(&str, u64)> = DEFAULT_VARIABLES
+    let variable_values = default_variables(p.metric());
+    let mut variables: Vec<(&str, u64)> = variable_values
         .iter()
         .map(|v| v.0)
         .zip(p.variables.iter().copied())
@@ -1834,7 +1853,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         s.d.bit(sc.unit_scale);
         out.push(rec(h, ty::SCALE, s));
     }
-    for (&(_, value), &h) in DEFAULT_VARIABLES.iter().zip(&p.variables) {
+    for (&(_, value), &h) in variable_values.iter().zip(&p.variables) {
         let mut s = object(p, ty::DICTIONARYVAR, h, p.variable_dict, &[p.variable_dict]);
         s.d.rc(0);
         s.tv(value);
@@ -1842,6 +1861,23 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     }
     out.push(table_style_object(p));
     out.push(mleader_style_object(p));
+    let view_name = section_view_style(p.metric()).name;
+    out.push(dictionary(
+        p,
+        p.detailviewstyle_dict,
+        p.nod,
+        &[(view_name, p.detailviewstyle)],
+        None,
+    ));
+    out.push(detail_view_style_object(p));
+    out.push(dictionary(
+        p,
+        p.sectionviewstyle_dict,
+        p.nod,
+        &[(view_name, p.sectionviewstyle)],
+        None,
+    ));
+    out.push(section_view_style_object(p));
 
     // Model space, paper space and their layouts.
     out.extend(block_records(
@@ -2810,6 +2846,102 @@ fn mleader_style_object(p: &Plan) -> Rec {
     rec(p.mleaderstyle, ty::MLEADERSTYLE, s)
 }
 
+/// The fields every view style starts with: its class version, description and the flag
+/// that it changed since its views were last updated; from 2018 its display name and
+/// flags.
+fn view_style_start(p: &Plan, s: &mut Streams, name: &str) {
+    s.d.bs(0);
+    s.tv(name);
+    s.d.bit(true);
+    if at_least(p.ver, CadVersion::R2018) {
+        s.tv(name);
+        s.d.bl(0);
+    }
+}
+
+/// A text of a view style: its text style, colour and height.
+fn view_text(p: &Plan, s: &mut Streams, t: ViewText) {
+    s.hd(5, p.style);
+    s.d.cmc(t.color.value());
+    s.d.bd(t.height);
+}
+
+/// A line of a view style: its linetype, weight and colour.
+fn view_line(p: &Plan, s: &mut Streams, l: ViewLine) {
+    s.hd(5, p.ltype_continuous);
+    s.d.bl(l.weight);
+    s.d.cmc(l.color.value());
+}
+
+fn section_view_style_object(p: &Plan) -> Rec {
+    let v = section_view_style(p.metric());
+    let h = p.sectionviewstyle;
+    let dict = p.sectionviewstyle_dict;
+    let mut s = object(p, ty::SECTIONVIEWSTYLE, h, dict, &[dict]);
+    view_style_start(p, &mut s, v.name);
+    s.d.bs(0);
+    s.d.bl(v.flags as i32);
+    view_text(p, &mut s, v.identifier);
+    s.hd(5, 0); // start arrow: the default
+    s.hd(5, 0); // end arrow: the default
+    s.d.cmc(v.arrow_color.value());
+    s.d.bd(v.arrow_size);
+    s.tv(v.excluded_letters);
+    s.d.bd(v.arrow_extension);
+    view_line(p, &mut s, v.plane_line);
+    view_line(p, &mut s, v.bend_line);
+    s.d.bd(v.end_line_overshoot);
+    s.d.bd(v.bend_line_length);
+    view_text(p, &mut s, v.label);
+    s.d.bl(v.label_attachment);
+    s.d.bd(v.label_offset);
+    s.d.bl(v.label_alignment);
+    s.tv(v.label_pattern);
+    s.d.cmc(v.hatch_color.value());
+    s.d.cmc(v.hatch_background.value());
+    s.tv(v.hatch_pattern);
+    s.d.bd(v.hatch_scale);
+    s.d.bl(v.hatch_transparency);
+    s.d.bit(v.switches[0]);
+    s.d.bit(v.switches[1]);
+    s.d.bl(v.identifier_position);
+    s.d.bd(v.identifier_offset);
+    s.d.bl(v.arrow_position);
+    s.d.bd(v.end_line_length);
+    s.d.bl(v.hatch_angles.len() as i32);
+    for a in v.hatch_angles {
+        s.d.bd(a);
+    }
+    rec(h, ty::SECTIONVIEWSTYLE, s)
+}
+
+fn detail_view_style_object(p: &Plan) -> Rec {
+    let v = detail_view_style(p.metric());
+    let h = p.detailviewstyle;
+    let dict = p.detailviewstyle_dict;
+    let mut s = object(p, ty::DETAILVIEWSTYLE, h, dict, &[dict]);
+    view_style_start(p, &mut s, v.name);
+    s.d.bs(0);
+    s.d.bl(v.flags as i32);
+    view_text(p, &mut s, v.identifier);
+    s.tv(v.identifier_suffix);
+    s.d.bd(v.identifier_offset);
+    s.d.rc(v.identifier_placement);
+    s.hd(5, 0); // arrow: the default
+    s.d.cmc(v.arrow_color.value());
+    s.d.bd(v.arrow_size);
+    view_line(p, &mut s, v.boundary_line);
+    view_text(p, &mut s, v.label);
+    s.d.bl(v.label_attachment);
+    s.d.bd(v.label_offset);
+    s.d.bl(v.label_alignment);
+    s.tv(v.label_pattern);
+    view_line(p, &mut s, v.connection_line);
+    view_line(p, &mut s, v.border_line);
+    s.d.rc(v.model_edge);
+    rec(h, ty::DETAILVIEWSTYLE, s)
+}
+
 fn layout_object(p: &Plan, model: bool) -> Rec {
     let metric = p.metric();
     let (h, block, name, tab) = if model {
@@ -2925,8 +3057,48 @@ struct Sections {
 }
 
 /// A section's place in the containers: page sizes (2004 style, 2007), compression,
-/// encryption value, 2007 hash code and 2007 encoding.
-struct Layout(usize, usize, bool, u32, u32, u32);
+/// encryption value and 2007 encoding.
+struct Layout(usize, usize, bool, u32, u32);
+
+/// The release 2007 hash code of a section name: an Adler-32 style sum over the name's
+/// UTF-16 bytes with its terminator, started with the character count plus one as the
+/// first sum and taking each eight-byte block's 16-bit units last to first. A zero sum
+/// becomes 1.
+fn section_hash(name: &str) -> u32 {
+    let mut bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.extend_from_slice(&[0, 0]);
+    let (mut a, mut b) = (((bytes.len() >> 1) as u32) & 0xffff, 0u32);
+    let mut add = |x: u8| {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    };
+    let (blocks, tail) = bytes.as_chunks::<8>();
+    for block in blocks {
+        for k in [6, 7, 4, 5, 2, 3, 0, 1] {
+            add(block[k]);
+        }
+    }
+    let order: &[usize] = match tail.len() {
+        4 => &[2, 3, 0, 1],
+        5 => &[2, 3, 0, 1, 4],
+        6 => &[2, 3, 0, 1, 4, 5],
+        7 => &[2, 3, 0, 1, 4, 5, 6],
+        n => &[0, 1, 2][..n],
+    };
+    for &k in order {
+        add(tail[k]);
+    }
+    match (b << 16) | a {
+        0 => 1,
+        h => h,
+    }
+}
+
+/// The 2004-style page size of a section whose size is given when it is opened: the
+/// size rounded up to a multiple of 0x80.
+fn sized_page(len: usize) -> usize {
+    (len + 0x7f) & !0x7f
+}
 
 fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
     let (objects_data, map) = objects_section(objects);
@@ -2937,72 +3109,84 @@ fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
         max_size_21: l.1,
         compressed: l.2,
         encrypted: l.3,
-        hash: l.4,
-        encoding: l.5,
+        hash: if name.is_empty() {
+            0
+        } else {
+            section_hash(name)
+        },
+        encoding: l.4,
     };
+    let app_info = app_info_section();
+    let app_history = app_info_history_section();
     Sections {
         map: vec![
-            s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 0, 4)),
+            s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 4)),
+            s(
+                "AcDb:AppInfoHistory",
+                app_history.clone(),
+                Layout(sized_page(app_history.len()), 0x300, false, 0, 1),
+            ),
             s(
                 "AcDb:AppInfo",
-                app_info_section(),
-                Layout(0x80, 0x300, false, 0, 0x3fa0_043e, 1),
+                app_info.clone(),
+                Layout(sized_page(app_info.len()), 0x300, false, 0, 1),
             ),
             s(
                 "AcDb:Preview",
                 preview_section(),
-                Layout(0x400, 0x400, false, 0, 0x40aa_0473, 1),
+                Layout(0x400, 0x400, false, 0, 1),
             ),
             s(
                 "AcDb:SummaryInfo",
                 summary_section(p),
-                Layout(0x100, 0x80, false, 0, 0x717a_060f, 1),
+                Layout(0x100, 0x80, false, 0, 1),
             ),
             s(
                 "AcDb:RevHistory",
                 rev_history_section(),
-                Layout(0x7400, 0x1000, true, 0, 0x60a2_05b3, 4),
+                Layout(0x7400, 0x1000, true, 0, 4),
             ),
             s(
                 "AcDb:AcDbObjects",
                 objects_data,
-                Layout(0x7400, 0xf800, true, 0, 0x674c_05a9, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:ObjFreeSpace",
                 free_space_section(p, objects.len()),
-                Layout(0x7400, 0xf800, true, 0, 0x77e2_061f, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:Template",
                 template_section(p),
-                Layout(0x7400, 0x400, true, 0, 0x4a14_04ce, 4),
+                Layout(0x7400, 0x400, true, 0, 4),
             ),
             s(
                 "AcDb:Handles",
                 object_map_section(&map),
-                Layout(0x7400, 0xf800, true, 0, 0x3f6e_0450, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:Classes",
                 classes_section(p, objects),
-                Layout(0x7400, 0xf800, true, 0, 0x3f54_045f, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:AuxHeader",
                 aux_header_section(p),
-                Layout(0x7400, 0x800, true, 0, 0x54f0_050a, 4),
+                Layout(0x7400, 0x800, true, 0, 4),
             ),
             s(
                 "AcDb:Header",
                 header_section(p),
-                Layout(0x7400, 0x800, true, 0, 0x32b8_03d9, 4),
+                Layout(0x7400, 0x800, true, 0, 4),
             ),
         ],
         stream: vec![
             "AcDb:SummaryInfo",
             "AcDb:Preview",
             "AcDb:AppInfo",
+            "AcDb:AppInfoHistory",
             "AcDb:RevHistory",
             "AcDb:AcDbObjects",
             "AcDb:ObjFreeSpace",
@@ -3059,6 +3243,22 @@ fn app_info_section() -> Vec<u8> {
         &mut out,
         &format!("caddywompus {}", env!("CARGO_PKG_VERSION")),
     );
+    out
+}
+
+/// The fixed block a reader looks for to find the application-information history.
+const APP_INFO_HISTORY_MARKER: [u8; 32] = [
+    0x53, 0xde, 0x38, 0x1d, 0xec, 0x43, 0x21, 0xca, 0x96, 0x19, 0xe1, 0xe2, 0x17, 0x1a, 0x2a, 0x67,
+    0x3b, 0xd9, 0x7f, 0xf7, 0x3c, 0xbb, 0xce, 0x08, 0xa0, 0x53, 0xd8, 0xed, 0xd2, 0x8d, 0xc5, 0xc7,
+];
+
+/// The application-information history: the marker block, class version 0, the list
+/// name and the same single entry as the application information, since a new drawing
+/// adds its entry to both lists.
+fn app_info_history_section() -> Vec<u8> {
+    let mut out = APP_INFO_HISTORY_MARKER.to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&app_info_section()[4..]);
     out
 }
 
@@ -3145,8 +3345,8 @@ fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
         st.d.bit(false);
         st.d.bs(if c.entity { 0x1f2 } else { 0x1f3 });
         st.d.blu(objects.iter().filter(|o| o.type_code == code).count());
-        st.d.bl(0);
-        st.d.bl(0);
+        st.d.blu(c.dwg_version as usize);
+        st.d.blu(c.maint_version as usize);
         st.d.bl(0);
         st.d.bl(0);
     }
@@ -5292,6 +5492,7 @@ mod tests {
             [
                 "AcDb:AcDbObjects",
                 "AcDb:AppInfo",
+                "AcDb:AppInfoHistory",
                 "AcDb:AuxHeader",
                 "AcDb:Classes",
                 "AcDb:Handles",
@@ -5515,6 +5716,8 @@ mod tests {
                     ty::DICTIONARYWDFLT,
                     ty::TABLESTYLE,
                     ty::MLEADERSTYLE,
+                    ty::DETAILVIEWSTYLE,
+                    ty::SECTIONVIEWSTYLE,
                 ] {
                     assert_eq!(count(t), 1, "objects of type {t:#x}");
                 }
@@ -5525,11 +5728,11 @@ mod tests {
                     "Standard and Annotative dimension styles"
                 );
                 assert_eq!(count(ty::LTYPE), 3 + db.extra_linetypes().len());
-                assert_eq!(count(ty::DICTIONARY), 12);
+                assert_eq!(count(ty::DICTIONARY), 14);
                 assert_eq!(count(ty::MATERIAL), DEFAULT_MATERIALS.len());
                 assert_eq!(count(ty::VISUALSTYLE), DEFAULT_VISUAL_STYLES.len());
                 assert_eq!(count(ty::SCALE), default_scales(db.measurement != 0).len());
-                assert_eq!(count(ty::DICTIONARYVAR), DEFAULT_VARIABLES.len());
+                assert_eq!(count(ty::DICTIONARYVAR), DEFAULT_VARIABLE_COUNT);
                 // ACAD and the annotative marks; release 2007 adds the application marking the
                 // multileader style format.
                 let apps = if v == CadVersion::R2007 { 3 } else { 2 };
@@ -5584,6 +5787,7 @@ mod tests {
                 names(&objs, v, nod),
                 [
                     "ACAD_COLOR",
+                    "ACAD_DETAILVIEWSTYLE",
                     "ACAD_GROUP",
                     "ACAD_LAYOUT",
                     "ACAD_MATERIAL",
@@ -5592,11 +5796,19 @@ mod tests {
                     "ACAD_PLOTSETTINGS",
                     "ACAD_PLOTSTYLENAME",
                     "ACAD_SCALELIST",
+                    "ACAD_SECTIONVIEWSTYLE",
                     "ACAD_TABLESTYLE",
                     "ACAD_VISUALSTYLE",
                     "AcDbVariableDictionary",
                 ]
             );
+            let view = crate::formats::view_styles::view_style_name(sample().measurement != 0);
+            let details = entry(&objs, v, nod, "ACAD_DETAILVIEWSTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, details), [view]);
+            entry(&objs, v, details, view, ty::DETAILVIEWSTYLE);
+            let sections = entry(&objs, v, nod, "ACAD_SECTIONVIEWSTYLE", ty::DICTIONARY);
+            assert_eq!(names(&objs, v, sections), [view]);
+            entry(&objs, v, sections, view, ty::SECTIONVIEWSTYLE);
             for empty in ["ACAD_COLOR", "ACAD_GROUP", "ACAD_PLOTSETTINGS"] {
                 let h = entry(&objs, v, nod, empty, ty::DICTIONARY);
                 assert!(names(&objs, v, h).is_empty(), "{empty} is empty");
@@ -5640,9 +5852,15 @@ mod tests {
             let vars = entry(&objs, v, nod, "AcDbVariableDictionary", ty::DICTIONARY);
             assert_eq!(
                 names(&objs, v, vars),
-                ["CANNOSCALE", "CMLEADERSTYLE", "CTABLESTYLE"]
+                [
+                    "CANNOSCALE",
+                    "CMLEADERSTYLE",
+                    "CTABLESTYLE",
+                    "CVIEWDETAILSTYLE",
+                    "CVIEWSECTIONSTYLE"
+                ]
             );
-            for (n, _) in DEFAULT_VARIABLES {
+            for (n, _) in default_variables(sample().measurement != 0) {
                 entry(&objs, v, vars, n, ty::DICTIONARYVAR);
             }
         }
@@ -5723,11 +5941,93 @@ mod tests {
                     var
                 })
                 .collect();
-            let want: Vec<(u8, String)> = DEFAULT_VARIABLES
+            let want: Vec<(u8, String)> = default_variables(sample().measurement != 0)
                 .iter()
                 .map(|(_, val)| (0, (*val).to_string()))
                 .collect();
             assert_eq!(vars, want);
+
+            // View styles: the shared start, then every field of each style.
+            let metric = sample().measurement != 0;
+            let style = |o: &mut Obj| {
+                assert_eq!(o.d.bs(), 0);
+                let name = o.s.tv();
+                assert!(o.d.bit(), "changed since its views were updated");
+                if at_least(v, CadVersion::R2018) {
+                    assert_eq!(o.s.tv(), name);
+                    assert_eq!(o.d.bl(), 0);
+                }
+                assert_eq!(o.d.bs(), 0);
+                name
+            };
+            let text = |o: &mut Obj, t: ViewText| {
+                let style_h = o.h.handle().1;
+                assert_eq!(objs[&style_h].ty, ty::STYLE);
+                assert_eq!(o.d.cmc(), t.color.value());
+                assert_eq!(o.d.bd(), t.height);
+            };
+            let line = |o: &mut Obj, l: ViewLine| {
+                let lt = o.h.handle().1;
+                assert_eq!(objs[&lt].ty, ty::LTYPE);
+                assert_eq!(o.d.bl() as i32, l.weight);
+                assert_eq!(o.d.cmc(), l.color.value());
+            };
+            let sv = section_view_style(metric);
+            let mut o = read_object(of(ty::SECTIONVIEWSTYLE).next().unwrap(), v);
+            assert_eq!(style(&mut o), sv.name);
+            assert_eq!(o.d.bl(), sv.flags);
+            text(&mut o, sv.identifier);
+            assert_eq!((o.h.handle().1, o.h.handle().1), (0, 0));
+            assert_eq!(o.d.cmc(), sv.arrow_color.value());
+            assert_eq!(o.d.bd(), sv.arrow_size);
+            assert_eq!(o.s.tv(), sv.excluded_letters);
+            assert_eq!(o.d.bd(), sv.arrow_extension);
+            line(&mut o, sv.plane_line);
+            line(&mut o, sv.bend_line);
+            assert_eq!(o.d.bd(), sv.end_line_overshoot);
+            assert_eq!(o.d.bd(), sv.bend_line_length);
+            text(&mut o, sv.label);
+            assert_eq!(o.d.bl() as i32, sv.label_attachment);
+            assert_eq!(o.d.bd(), sv.label_offset);
+            assert_eq!(o.d.bl() as i32, sv.label_alignment);
+            assert_eq!(o.s.tv(), sv.label_pattern);
+            assert_eq!(o.d.cmc(), sv.hatch_color.value());
+            assert_eq!(o.d.cmc(), sv.hatch_background.value());
+            assert_eq!(o.s.tv(), "ANSI31");
+            assert_eq!(o.d.bd(), 1.0);
+            assert_eq!(o.d.bl(), 0);
+            assert!(!o.d.bit() && !o.d.bit());
+            assert_eq!(o.d.bl() as i32, sv.identifier_position);
+            assert_eq!(o.d.bd(), sv.identifier_offset);
+            assert_eq!(o.d.bl() as i32, sv.arrow_position);
+            assert_eq!(o.d.bd(), sv.end_line_length);
+            assert_eq!(o.d.bl(), 6);
+            for a in sv.hatch_angles {
+                assert_eq!(o.d.bd(), a);
+            }
+            o.done();
+
+            let dv = detail_view_style(metric);
+            let mut o = read_object(of(ty::DETAILVIEWSTYLE).next().unwrap(), v);
+            assert_eq!(style(&mut o), dv.name);
+            assert_eq!(o.d.bl(), 3);
+            text(&mut o, dv.identifier);
+            assert_eq!(o.s.tv(), "");
+            assert_eq!(o.d.bd(), dv.identifier_offset);
+            assert_eq!(o.d.rc(), dv.identifier_placement);
+            assert_eq!(o.h.handle().1, 0);
+            assert_eq!(o.d.cmc(), dv.arrow_color.value());
+            assert_eq!(o.d.bd(), dv.arrow_size);
+            line(&mut o, dv.boundary_line);
+            text(&mut o, dv.label);
+            assert_eq!(o.d.bl() as i32, dv.label_attachment);
+            assert_eq!(o.d.bd(), dv.label_offset);
+            assert_eq!(o.d.bl() as i32, dv.label_alignment);
+            assert_eq!(o.s.tv(), dv.label_pattern);
+            line(&mut o, dv.connection_line);
+            line(&mut o, dv.border_line);
+            assert_eq!(o.d.rc(), 0);
+            o.done();
 
             // Multileader style: the format version in the object (2010 and later) or as
             // extended data of the marking application (2007), and its leading fields.
@@ -5806,8 +6106,34 @@ mod tests {
                 read_r2004(&file)
             };
             assert!(section(&sections, "AcDb:AppInfo").starts_with(&app));
+            let history = section(&sections, "AcDb:AppInfoHistory");
+            assert_eq!(&history[..32], &APP_INFO_HISTORY_MARKER);
+            assert_eq!(&history[32..36], &[0, 0, 0, 0], "class version 0");
+            assert!(history[36..].starts_with(&app[4..]), "the same entry");
             assert!(section(&sections, "AcDb:RevHistory").starts_with(&rev));
         }
+    }
+
+    #[test]
+    fn section_hashes_follow_the_names() {
+        for (name, hash) in [
+            ("AcDb:Header", 0x32b8_03d9),
+            ("AcDb:AuxHeader", 0x54f0_050a),
+            ("AcDb:Classes", 0x3f54_045f),
+            ("AcDb:Handles", 0x3f6e_0450),
+            ("AcDb:Template", 0x4a14_04ce),
+            ("AcDb:ObjFreeSpace", 0x77e2_061f),
+            ("AcDb:AcDbObjects", 0x674c_05a9),
+            ("AcDb:RevHistory", 0x60a2_05b3),
+            ("AcDb:SummaryInfo", 0x717a_060f),
+            ("AcDb:Preview", 0x40aa_0473),
+            ("AcDb:AppInfo", 0x3fa0_043e),
+            ("AcDb:AppInfoHistory", 0x96de_0737),
+        ] {
+            assert_eq!(section_hash(name), hash, "{name}");
+        }
+        assert_eq!(sized_page(96), 0x80);
+        assert_eq!(sized_page(0x81), 0x100);
     }
 
     #[test]

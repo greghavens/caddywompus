@@ -383,7 +383,8 @@ pub fn from_ocs(p: Point3, normal: Vector3) -> Point3 {
 // writers.
 
 /// A class a drawing declares: its DXF name, C++ class name, application name, proxy
-/// capability flags and whether its objects are entities.
+/// capability flags, whether its objects are entities, and the release and maintenance
+/// number in which its record last changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CadClass {
     /// The DXF record name.
@@ -396,35 +397,65 @@ pub struct CadClass {
     pub proxy_flags: i16,
     /// Whether the class makes entities.
     pub entity: bool,
+    /// The binary release code in which the class's record last changed.
+    pub dwg_version: u32,
+    /// The maintenance number of that release.
+    pub maint_version: u32,
 }
 
-const fn object_class(dxf: &'static str, cpp: &'static str, proxy_flags: i16) -> CadClass {
+const fn object_class(
+    dxf: &'static str,
+    cpp: &'static str,
+    proxy_flags: i16,
+    (dwg_version, maint_version): (u32, u32),
+) -> CadClass {
     CadClass {
         dxf,
         cpp,
         app: "ObjectDBX Classes",
         proxy_flags,
         entity: false,
+        dwg_version,
+        maint_version,
     }
 }
 
 /// The classes the writers declare, in the order the DWG writer numbers them from 500.
-pub const DRAWING_CLASSES: [CadClass; 9] = [
-    object_class("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", 0),
-    object_class("ACDBPLACEHOLDER", "AcDbPlaceHolder", 0),
-    object_class("LAYOUT", "AcDbLayout", 0),
-    object_class("MATERIAL", "AcDbMaterial", 1153),
-    object_class("VISUALSTYLE", "AcDbVisualStyle", 4095),
-    object_class("SCALE", "AcDbScale", 1153),
-    object_class("TABLESTYLE", "AcDbTableStyle", 4095),
+pub const DRAWING_CLASSES: [CadClass; 11] = [
+    object_class(
+        "ACDBDICTIONARYWDFLT",
+        "AcDbDictionaryWithDefault",
+        0,
+        (22, 42),
+    ),
+    object_class("ACDBPLACEHOLDER", "AcDbPlaceHolder", 0, (22, 42)),
+    object_class("LAYOUT", "AcDbLayout", 0, (22, 42)),
+    object_class("MATERIAL", "AcDbMaterial", 1153, (23, 14)),
+    object_class("VISUALSTYLE", "AcDbVisualStyle", 4095, (26, 0)),
+    object_class("SCALE", "AcDbScale", 1153, (27, 1)),
+    object_class("TABLESTYLE", "AcDbTableStyle", 4095, (25, 20)),
     CadClass {
         dxf: "MLEADERSTYLE",
         cpp: "AcDbMLeaderStyle",
         app: "ACDB_MLEADERSTYLE_CLASS",
         proxy_flags: 4095,
         entity: false,
+        dwg_version: 33,
+        maint_version: 421,
     },
-    object_class("DICTIONARYVAR", "AcDbDictionaryVar", 0),
+    object_class("DICTIONARYVAR", "AcDbDictionaryVar", 0, (20, 0)),
+    object_class(
+        "ACDBDETAILVIEWSTYLE",
+        "AcDbDetailViewStyle",
+        1025,
+        (33, 421),
+    ),
+    object_class(
+        "ACDBSECTIONVIEWSTYLE",
+        "AcDbSectionViewStyle",
+        1025,
+        (27, 50),
+    ),
 ];
 
 // ---------------------------------------------------------------------------------------
@@ -706,13 +737,23 @@ pub fn default_scales(metric: bool) -> &'static [ScaleDef] {
     }
 }
 
-/// The drawing variables kept in the variables dictionary: the current annotation scale,
-/// multileader style and table style.
-pub const DEFAULT_VARIABLES: &[(&str, &str)] = &[
-    ("CANNOSCALE", "1:1"),
-    ("CMLEADERSTYLE", "Standard"),
-    ("CTABLESTYLE", "Standard"),
-];
+/// The number of drawing variables a new drawing keeps.
+pub const DEFAULT_VARIABLE_COUNT: usize = 5;
+
+/// The drawing variables kept in the variables dictionary of a drawing with the given
+/// measurement: the current annotation scale, multileader style, table style, detail view
+/// style and section view style.
+#[must_use]
+pub fn default_variables(metric: bool) -> [(&'static str, &'static str); DEFAULT_VARIABLE_COUNT] {
+    let view = super::view_styles::view_style_name(metric);
+    [
+        ("CANNOSCALE", "1:1"),
+        ("CMLEADERSTYLE", "Standard"),
+        ("CTABLESTYLE", "Standard"),
+        ("CVIEWDETAILSTYLE", view),
+        ("CVIEWSECTIONSTYLE", view),
+    ]
+}
 
 /// The values of a multileader style.
 #[derive(Clone, Copy, Debug, PartialEq)]

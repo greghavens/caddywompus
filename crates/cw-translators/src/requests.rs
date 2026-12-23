@@ -294,6 +294,10 @@ pub mod message_ids {
     pub const EXPORT_OBJ: &str = "CollectComponentsForExportObjError";
     /// 3MF export failed.
     pub const EXPORT_3MF: &str = "CollectComponentsForExport3MFError";
+    /// USD export failed.
+    pub const EXPORT_USD: &str = "CollectComponentsForExportUsdError";
+    /// The USD target's name or folder is not acceptable.
+    pub const EXPORT_USD_NAME: &str = "NonAlnumStringForExportUsdError";
     /// Nothing to write in a mesh export.
     pub const EXPORT_MESH_EMPTY: &str = "ExportMeshEmpty";
     /// STEP import failed.
@@ -479,6 +483,54 @@ pub fn export_sat(
         prefs.multithread,
         fail,
         &[crate::formats::sat::INVALID_SAT_VERSION_MESSAGE],
+    )
+}
+
+/// Exports a design to USD (the suffix picks USDZ, USDA, USDC or plain USD). The target's
+/// file name must hold none of `< > : " / \\ | ? *` and its folder must exist; bodies
+/// go out as meshes with their topology, materials and views, without the design camera.
+/// `high_quality_textures` is the session's texture toggle (1024 rather than 256 pixels).
+///
+/// # Errors
+/// An unacceptable target name or folder (`NonAlnumStringForExportUsdError`), an unknown
+/// suffix, or a failed translation (`CollectComponentsForExportUsdError`).
+pub fn export_usd(
+    design: &LocalDesign,
+    path: &Path,
+    high_quality_textures: bool,
+    prefs: &Preferences,
+) -> Result<()> {
+    if !crate::formats::usd::is_valid_path_name(path) {
+        return Err(
+            TranslatorError::invalid("the file name or its folder cannot be written to")
+                .with_message_id(message_ids::EXPORT_USD_NAME),
+        );
+    }
+    let po = NeutronProducerOptions {
+        mark_all_mesh_body_for_export: true,
+        include_topology_data: true,
+        output_brep_body_as_mesh: true,
+        output_materialx_extension_data: true,
+        export_method_for_materials_of_meshes: 1,
+        output_view_data: true,
+        export_neutron_camera: false,
+        export_sketches_enabled: prefs.export_sketches_enabled,
+        ..NeutronProducerOptions::default()
+    };
+    let co = crate::options::UsdConsumerOptions {
+        face_style_with_higher_priority: true,
+        high_quality_texture_baking: high_quality_textures,
+        ..crate::options::UsdConsumerOptions::default()
+    };
+    let mut consumer = crate::formats::usd::UsdConsumer::new(path, co)?;
+    let mut producer = NeutronProducer::new(design, po, producer_tessellation());
+    run(
+        &mut producer,
+        &mut consumer,
+        export_processor_options(),
+        prefs.multithread,
+        message_ids::EXPORT_USD,
+        &[],
     )
 }
 
@@ -1572,6 +1624,31 @@ mod tests {
         assert!(o.want_pmi && o.want_wireframe_sketch && !o.insert_import && !o.is_anycad_import);
         let o = brep_consumer_options(BrepFormat::Sat, ImportMode::Import, &prefs);
         assert!(o.insert_import && !o.want_wireframe_sketch && !o.want_pmi);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usd_export_checks_the_target_and_writes_a_package() {
+        let dir = scratch("usd");
+        let d = design();
+        let prefs = Preferences::default();
+        let usdz = dir.join("assy model.usdz");
+        export_usd(&d, &usdz, false, &prefs).unwrap();
+        let bytes = std::fs::read(&usdz).unwrap();
+        let zip = cw_zip::ZipArchive::new(&bytes).unwrap();
+        assert!(
+            zip.entries()
+                .iter()
+                .filter_map(cw_zip::Entry::name)
+                .any(|n| n.ends_with(".usdc") || n.ends_with(".usda"))
+        );
+        for bad in ["a:b.usdz", "a?.usdz", "a*.usdz", "a|b.usdz", "a\"b.usdz"] {
+            let e = export_usd(&d, &dir.join(bad), false, &prefs).unwrap_err();
+            assert_eq!(e.message_id, Some(message_ids::EXPORT_USD_NAME), "{bad}");
+        }
+        let e = export_usd(&d, &dir.join("missing").join("a.usdz"), false, &prefs).unwrap_err();
+        assert_eq!(e.message_id, Some(message_ids::EXPORT_USD_NAME));
+        assert!(export_usd(&d, &dir.join("a.obj"), false, &prefs).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

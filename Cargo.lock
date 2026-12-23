@@ -2290,7 +2290,9 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "cw-brep",
+ "cw-design",
  "cw-drawing",
+ "cw-features",
  "cw-geom",
  "cw-math",
  "cw-mesh",
@@ -2298,6 +2300,7 @@ dependencies = [
  "cw-sab",
  "cw-sheetmetal",
  "cw-topology",
+ "cw-units",
  "cw-zip",
  "flate2",
  "serde_json",
