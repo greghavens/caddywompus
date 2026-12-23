@@ -151,6 +151,22 @@ pub trait Kernel {
     fn entity_extrema(&self, edge: usize, direction: V3) -> V3;
     /// Whether a position lies on a face.
     fn check_position_on_face(&self, point: V3, face: usize) -> bool;
+    /// The vertices of a face, in the kernel's order.
+    fn face_vertices(&self, face: usize) -> Vec<usize>;
+    /// The vertices of an edge: start then end, one for a closed edge.
+    fn edge_vertices(&self, edge: usize) -> Vec<usize>;
+    /// The position of a vertex.
+    fn vertex_position(&self, vertex: usize) -> V3;
+    /// The faces that meet at a vertex.
+    fn vertex_faces(&self, vertex: usize) -> Vec<usize>;
+    /// The distance from a point to the nearest point of an edge.
+    fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
+}
+
+/// The angle between two vectors, in `[0, π]`.
+#[must_use]
+pub fn angle_to(a: V3, b: V3) -> f64 {
+    dot(normalize(a), normalize(b)).clamp(-1.0, 1.0).acos()
 }
 
 /// `a · b`.
