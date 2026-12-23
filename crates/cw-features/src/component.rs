@@ -1973,10 +1973,14 @@ impl Component {
     #[must_use]
     pub fn allows_direct_edits(&self) -> bool {
         !self.parametric
-            || self.base_feature_states.iter().enumerate().any(|(index, state)| {
-                state.as_ref().is_some_and(BaseFeatureState::is_editing)
-                    && self.features.get(index).is_some_and(Option::is_some)
-            })
+            || self
+                .base_feature_states
+                .iter()
+                .enumerate()
+                .any(|(index, state)| {
+                    state.as_ref().is_some_and(BaseFeatureState::is_editing)
+                        && self.features.get(index).is_some_and(Option::is_some)
+                })
     }
 
     /// Mutably borrows the stored base feature state of a live base feature.
