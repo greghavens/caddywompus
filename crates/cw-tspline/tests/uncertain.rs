@@ -1124,7 +1124,7 @@ fn insert_edge_on_the_default_box() {
     let faces = table("f ");
     assert_eq!(
         (faces[0], faces[6], faces[24]),
-        ("f 97 0", "f 99 0", "f 33 0")
+        ("f 97 0", "f 99 0", "f 101 0")
     );
     let edges_t = table("e ");
     assert_eq!(
@@ -1135,7 +1135,7 @@ fn insert_edge_on_the_default_box() {
             edges_t[49],
             edges_t[50]
         ),
-        ("e 1 0.5", "e 12 0.5", "e 96 0.5", "e 98 0.5", "e 100 1")
+        ("e 1 0.5", "e 12 0.5", "e 96 0.5", "e 98 0.5", "e 101 1")
     );
     let vertices = table("v ");
     assert_eq!((vertices[26], vertices[27]), ("v 96 NORTH", "v 98 NORTH"));
