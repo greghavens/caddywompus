@@ -30,5 +30,5 @@ pub use data::{DataKind, LawData};
 pub use eval::{evaluate, evaluate_with};
 pub use law::Law;
 pub use parse::str_to_law;
-pub use problem::{LawError, PROBLEM_CODE, Problems, Result, Session};
+pub use problem::{LATEST_VERSION, LawError, PROBLEM_CODE, Problems, Result, Session};
 pub use registry::{CLASSES, Category, Class, ClassInfo};
