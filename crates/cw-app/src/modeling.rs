@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 15] = [
+pub const IDS: [&str; 16] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -36,6 +36,7 @@ pub const IDS: [&str; 15] = [
     "PrimitiveSphere",
     "PrimitiveTorus",
     "PatternRectangular",
+    "FusionCombineCommand",
 ];
 
 /// Segments drawn for a full circle.
@@ -111,6 +112,13 @@ pub enum FeatureDialog {
         values: Vec<String>,
         /// The Operation.
         operation: BodyOperation,
+    },
+    /// Combine: the first selected body is the target, the others the tools.
+    Combine {
+        /// Join, Cut or Intersect.
+        operation: BodyOperation,
+        /// Keep Tools.
+        keep_tools: bool,
     },
     /// Rectangular Pattern.
     RectangularPattern {
@@ -452,6 +460,12 @@ impl Shell {
                     distance: "0".to_owned(),
                 });
             }
+            "FusionCombineCommand" => {
+                self.feature_dialog = Some(FeatureDialog::Combine {
+                    operation: BodyOperation::Join,
+                    keep_tools: false,
+                });
+            }
             "PatternRectangular" => {
                 self.feature_dialog = Some(FeatureDialog::RectangularPattern {
                     quantity: ["2".to_owned(), "1".to_owned()],
@@ -694,6 +708,24 @@ impl Shell {
         self.selected_lines().into_iter().next()
     }
 
+    /// The bodies of the selected faces, edges and vertices, in selection order, each
+    /// once.
+    pub(crate) fn selected_bodies(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        if let Some(doc) = self.app.documents.active() {
+            for s in doc.selection.iter() {
+                let mut parts = s.entity.id().split(':');
+                if matches!(parts.next(), Some("face" | "edge" | "vertex"))
+                    && let Some(b) = parts.next().and_then(|b| b.parse::<usize>().ok())
+                    && !out.contains(&b)
+                {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
     /// The selected construction axes and straight body edges, in selection order:
     /// (a point on the line, its direction).
     fn selected_lines(&self) -> Vec<([f64; 3], [f64; 3])> {
@@ -806,6 +838,7 @@ impl Shell {
         let features = self.selected_features();
         let axis = self.selected_axis();
         let lines = self.selected_lines();
+        let picked_bodies = self.selected_bodies();
         let edges: Vec<String> = self
             .app
             .documents
@@ -839,6 +872,7 @@ impl Shell {
             FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
+            FeatureDialog::Combine { .. } => "FusionCombineCommand",
             FeatureDialog::Primitive { shape, .. } => match shape {
                 PrimitiveShape::Box => "PrimitiveBox",
                 PrimitiveShape::Cylinder => "PrimitiveCylinder",
@@ -902,6 +936,33 @@ impl Shell {
                                 ui.text_edit_singleline(diameter);
                                 ui.label(&unit);
                             });
+                            ui.end_row();
+                        }
+                        FeatureDialog::Combine {
+                            operation,
+                            keep_tools,
+                        } => {
+                            ui.label("Target Body");
+                            ui.label(selection_text(picked_bodies.len().min(1)));
+                            ui.end_row();
+                            ui.label("Tool Bodies");
+                            ui.label(selection_text(picked_bodies.len().saturating_sub(1)));
+                            ui.end_row();
+                            ui.label("Operation");
+                            egui::ComboBox::from_id_salt("combine-operation")
+                                .selected_text(operation_label(*operation))
+                                .show_ui(ui, |ui| {
+                                    for op in [
+                                        BodyOperation::Join,
+                                        BodyOperation::Cut,
+                                        BodyOperation::Intersect,
+                                    ] {
+                                        ui.selectable_value(operation, op, operation_label(op));
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Keep Tools");
+                            ui.checkbox(keep_tools, "");
                             ui.end_row();
                         }
                         FeatureDialog::RectangularPattern { quantity, distance } => {
@@ -1086,6 +1147,16 @@ impl Shell {
                     })
                 }
             }
+            FeatureDialog::Combine {
+                operation,
+                keep_tools,
+            } => match picked_bodies.split_first() {
+                Some((target, tools)) if !tools.is_empty() => design
+                    .add_combine(*target, tools, operation.api_value(), *keep_tools)
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
+                _ => Err("Select a target body and tool bodies".to_owned()),
+            },
             FeatureDialog::RectangularPattern { quantity, distance } => match lines.first() {
                 None => Err("Select a direction".to_owned()),
                 Some((_, one)) => {
