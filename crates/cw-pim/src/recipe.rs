@@ -501,6 +501,30 @@ impl Recipe {
         }
         out
     }
+
+    /// Appends a compact description: the tag list (when not empty) with each naming
+    /// information numbered, the second list (when not empty) likewise, then the data.
+    pub fn debug_output(&self, out: &mut String) {
+        if let Some(s) = &self.storage {
+            if !s.tags.is_empty() {
+                let _ = writeln!(out, "tags ({}):", s.tags.len());
+                for (i, info) in s.tags.iter().enumerate() {
+                    let _ = write!(out, "[{i}] ");
+                    info.debug_output(out);
+                }
+            }
+            if !s.lwd_tags.is_empty() {
+                let _ = writeln!(out, "second-list tags ({}): {{", s.lwd_tags.len());
+                for (i, info) in s.lwd_tags.iter().enumerate() {
+                    let _ = write!(out, "**{i}");
+                    info.debug_output(out);
+                }
+            }
+        }
+        if let Some(d) = &self.data {
+            out.push_str(&d.debug());
+        }
+    }
 }
 
 /// The operation ids of a recipe's main and second tag lists; `false` without a recipe.
@@ -1107,5 +1131,18 @@ mod tests {
         let tags = r.get_tags().unwrap();
         assert_eq!((tags[0][0].secondary_id, tags[0][0].approach_id), (0, 42));
         assert_eq!(r.get_lwd_tags().unwrap()[0][0].secondary_id, 9);
+    }
+
+    #[test]
+    fn the_compact_description_numbers_both_lists() {
+        let mut out = String::new();
+        face_recipe().debug_output(&mut out);
+        assert!(
+            out.starts_with("tags (2):\n[0] primary=7 secondary=0 approach=0 ops=[1,2,]\n[1] ")
+        );
+        assert!(out.contains("second-list tags (1): {\n**0primary=9 "));
+        let mut empty = String::new();
+        Recipe::new().debug_output(&mut empty);
+        assert!(empty.is_empty());
     }
 }
