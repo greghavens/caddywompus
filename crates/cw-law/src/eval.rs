@@ -14,6 +14,7 @@
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Result, truncate};
 use crate::registry::Class;
+use crate::transf::{Transf, unit};
 
 /// The angular tolerance the kernel's evaluators use (its default).
 pub(crate) const RESNOR: f64 = 1e-10;
@@ -525,8 +526,8 @@ fn multiple(
             if std::rc::Rc::ptr_eq(&a.0, &b.0) {
                 return Ok(vec![0.0, 0.0, 0.0]);
             }
-            let u = three(evaluate(a, x, side)?)?;
-            let v = three(evaluate(b, x, side)?)?;
+            let u = m_v(a, x, side)?;
+            let v = m_v(b, x, side)?;
             Ok(vec![
                 u[1] * v[2] - v[1] * u[2],
                 v[0] * u[2] - u[0] * v[2],
@@ -574,7 +575,7 @@ fn multiple(
             }
             evaluate(chosen, x, side)
         }
-        C::Scaletrans => Err(LawError::Unported("evaluating a transform law")),
+        C::Postrans | C::Scaletrans | C::Vectrans => transform_law(class, subs, x, side),
         C::Step => step(subs, count, x, side),
         C::Term => {
             let values = evaluate(nth(subs, 0)?, x, side)?;
@@ -699,3 +700,82 @@ pub(crate) const START: Domain = Domain {
     high: 0.0,
     kind: 1,
 };
+
+/// A law's value as a position (the kernel's `evaluateM_P`): a scalar law that is zero at
+/// 0.896543 is the origin, any other scalar law an error.
+pub(crate) fn m_p(law: &Law, x: &[f64], side: Option<i32>) -> Result<[f64; 3]> {
+    if law.return_dim()? == 1 && first(law, &[0.896543], None)? == 0.0 {
+        return Ok([0.0; 3]);
+    }
+    if law.return_dim()? != 3 {
+        return Err(hard(0x17703));
+    }
+    three(evaluate(law, x, side)?)
+}
+
+/// A law's value as a vector (the kernel's `evaluateM_V`): a scalar law is the zero vector.
+pub(crate) fn m_v(law: &Law, x: &[f64], side: Option<i32>) -> Result<[f64; 3]> {
+    if law.return_dim()? == 1 {
+        return Ok([0.0; 3]);
+    }
+    if law.return_dim()? != 3 {
+        return Err(hard(0x17705));
+    }
+    three(evaluate(law, x, side)?)
+}
+
+/// A law's value as a transform (the kernel's `evaluateM_T`): a scalar law is the identity; a
+/// law of 13 values gives three axes, an origin and a scale.
+pub(crate) fn m_t(law: &Law, x: &[f64], side: Option<i32>) -> Result<Transf> {
+    let n = law.return_dim()?;
+    if n == 1 {
+        return Ok(Transf::IDENTITY);
+    }
+    if n != 13 {
+        return Err(hard(0x17709));
+    }
+    let v = evaluate(law, x, side)?;
+    let a = unit([v[0], v[1], v[2]]);
+    let b = unit([v[3], v[4], v[5]]);
+    let c = unit([v[6], v[7], v[8]]);
+    let origin = [v[9], v[10], v[11]];
+    let det = ((b[0] * a[2] - a[0] * b[2]) * c[1] + (a[1] * b[2] - b[1] * a[2]) * c[0])
+        + (a[0] * b[1] - b[0] * a[1]) * c[2];
+    let scale = Transf::scale(v[12]);
+    let frame = if 0.0 > det {
+        let o = [origin[0] - 0.0, origin[1] - 0.0, origin[2] - 0.0];
+        Transf::coordinate([0.0; 3], a, b)
+            .then(&Transf::reflect(c))
+            .then(&Transf::translate(o))
+    } else {
+        Transf::coordinate(origin, a, b)
+    };
+    Ok(scale.then(&frame))
+}
+
+fn transform_law(
+    class: Class,
+    subs: Option<&[Option<Law>]>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    let (what, by) = (nth(subs, 0)?, nth(subs, 1)?);
+    match class {
+        Class::Postrans => {
+            let p = m_p(what, x, side)?;
+            Ok(m_t(by, x, side)?.position(p).to_vec())
+        }
+        Class::Vectrans => {
+            let v = m_v(what, x, side)?;
+            Ok(m_t(by, x, side)?.vector(v).to_vec())
+        }
+        _ => {
+            let t = m_t(by, x, side)?;
+            match what.return_dim()? {
+                1 => Ok(vec![t.scale * first(what, x, side)?]),
+                3 => Ok(m_v(what, x, side)?.iter().map(|c| c * t.scale).collect()),
+                _ => Err(hard(0x17742)),
+            }
+        }
+    }
+}
