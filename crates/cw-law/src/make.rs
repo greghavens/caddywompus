@@ -5,6 +5,7 @@
 //! into a hard error or input the kernel does not survive. Most size checks are skipped once a
 //! carrying-on caller has met a problem ([`Problems::checks_skipped`]).
 
+use crate::build;
 use crate::data::LawData;
 use crate::eval;
 use crate::interval::{Bound, Interval};
@@ -155,7 +156,15 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
             if sub.is_none() {
                 toxic(p)?;
             }
-            return unported("the laws a NORM or SIZE builds for itself");
+            let helper = sub.as_ref().map(|f| {
+                let dot = two(Class::Dot, Some(f.clone()), Some(f.clone()));
+                if class == C::Norm {
+                    build::times(f.clone(), build::power(dot, build::konst(-0.5)))
+                } else {
+                    build::un(Class::Sqrt, dot)
+                }
+            });
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         C::Surfnorm => {
             if sub.is_none() {
@@ -167,13 +176,25 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
                 }
                 crd(p, sub.as_ref(), 3)?;
             }
-            return unported("the laws a SURFNORM builds for itself");
+            let helper = match &sub {
+                Some(f) => Some(two(
+                    Class::Cross,
+                    Some(crate::deriv::derivative(p, f, 0)?),
+                    Some(crate::deriv::derivative(p, f, 1)?),
+                )),
+                None => None,
+            };
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         C::Frenet => {
             if !p.checks_skipped() {
                 crd(p, sub.as_ref(), 3)?;
             }
-            return unported("the laws a FRENET builds for itself");
+            let helper = match &sub {
+                Some(f) => Some(frenet_helper(p, f)?),
+                None => None,
+            };
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         _ => {
             if !p.checks_skipped() {
@@ -182,6 +203,51 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
         }
     }
     Ok(Some(Law::new(Kind::Unary { class, sub })))
+}
+
+/// The kernel's two-law constructor of a list class (`DOT`, `CROSS`): the list is `[a, b]`,
+/// or no list at all when `a` is missing.
+fn two(class: Class, a: Option<Law>, b: Option<Law>) -> Law {
+    let subs = a.map(|a| vec![Some(a), b]);
+    Law::new(Kind::Multiple { class, subs })
+}
+
+/// A NORM of `f`, carrying its helper.
+fn norm_of(f: Law) -> Law {
+    let dot = two(Class::Dot, Some(f.clone()), Some(f.clone()));
+    let helper = build::times(f.clone(), build::power(dot, build::konst(-0.5)));
+    Law::with_helper(
+        Kind::Unary {
+            class: Class::Norm,
+            sub: Some(f),
+        },
+        Some(helper),
+    )
+}
+
+/// The law a FRENET of `f` builds: the curve's own law form when `f` is a curve law whose curve
+/// has one (else `f` simplified), differentiated, normalised, simplified, differentiated again
+/// and normalised.
+fn frenet_helper(p: &mut dyn Problems, f: &Law) -> Result<Law> {
+    let form = if f.isa(Class::Curve.id())? {
+        match f.kind() {
+            Kind::UnaryData {
+                data: Some(data), ..
+            } => data.law_form()?,
+            _ => return Err(LawError::Crash("a curve law without its curve is used")),
+        }
+    } else {
+        None
+    };
+    let s = match form {
+        Some(s) => s,
+        None => crate::simplify::simplify(p, f, 1)?,
+    };
+    let a = crate::deriv::derivative(p, &s, 0)?;
+    let t = norm_of(a);
+    let t = crate::simplify::simplify(p, &t, 1)?;
+    let b = crate::deriv::derivative(p, &t, 0)?;
+    Ok(norm_of(b))
 }
 
 /// A named constant.
