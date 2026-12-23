@@ -164,3 +164,38 @@ fn minrot_differentiates_numerically() {
     let v = evaluate(&d, &[0.5], None).expect("evaluates");
     assert!(close(&v, &[0.0, 0.0, 0.0]), "{v:?}");
 }
+
+const TWO_LINES: &str = "MULTI_CUR(DOMAIN(VEC(X,0,0),0,1),DOMAIN(VEC(1,X,0),0,1),0)";
+
+#[test]
+fn multi_cur_joins_curves_end_to_end() {
+    assert!(close(&at(TWO_LINES, &[0.5]), &[0.5, 0.0, 0.0]));
+    assert!(close(&at(TWO_LINES, &[1.5]), &[1.0, 0.5, 0.0]));
+    // At the join, either side gives the shared point.
+    let l = law(TWO_LINES);
+    for side in [-1, 1] {
+        let v = evaluate(&l, &[1.0], Some(side)).expect("evaluates");
+        assert!(close(&v, &[1.0, 0.0, 0.0]), "{side}: {v:?}");
+    }
+    // The last argument moves where the joined parameter starts.
+    let v = at(
+        "MULTI_CUR(DOMAIN(VEC(X,0,0),0,1),DOMAIN(VEC(1,X,0),0,1),10)",
+        &[11.5],
+    );
+    assert!(close(&v, &[1.0, 0.5, 0.0]), "{v:?}");
+}
+
+#[test]
+fn multi_cur_differentiates_segment_by_segment() {
+    let d = law(TWO_LINES)
+        .derivative(&mut { Session::STOP }, 0)
+        .expect("differentiates");
+    assert!(close(
+        &evaluate(&d, &[0.5], None).expect("evaluates"),
+        &[1.0, 0.0, 0.0]
+    ));
+    assert!(close(
+        &evaluate(&d, &[1.5], None).expect("evaluates"),
+        &[0.0, 1.0, 0.0]
+    ));
+}
