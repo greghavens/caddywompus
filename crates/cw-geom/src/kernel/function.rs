@@ -72,6 +72,29 @@ pub(crate) trait RootFunction {
         true
     }
 
+    /// The function's period, or null when it is not periodic (the kernel's base answer).
+    fn period(&mut self) -> f64 {
+        NULL_VALUE
+    }
+
+    /// Whether the roots at `a` and `b` must not be merged, with the kernel's merge code
+    /// (0 for the base, which merges everything).
+    fn unmergeable(&mut self, _a: usize, _b: usize) -> Option<u32> {
+        None
+    }
+
+    /// A copy of `r` one period on (the kernel's base periodic copy of a root).
+    fn periodic_copy(&mut self, r: &Root) -> Root {
+        let p = self.period();
+        let mut c = self.new_root(r.at.periodic_copy(p), None);
+        if let Some(coi) = &r.coi_region {
+            c.coi_region = Some(coi.periodic_copy(p));
+        }
+        c.entry = r.entry;
+        c.leave = r.leave;
+        c
+    }
+
     /// Merges the root at `i` in the finder's list with the one after it, whose leaving
     /// side was not classified; returns the index the merge walk continues from.
     fn merge_roots(&mut self, i: usize) -> usize {
@@ -290,7 +313,7 @@ pub(crate) fn monotonic_estimate(a: &Fval, b: &Fval) -> f64 {
 }
 
 /// The root finder's state.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Finder {
     /// Every root found, in the order the kernel links them.
     pub roots: Vec<Root>,
@@ -306,6 +329,29 @@ pub(crate) struct Finder {
     pub abort: i32,
     /// How many searches were started.
     pub calls: i32,
+    /// The step a crawl starts from where the function gives no better one; null until set.
+    pub step_hint: f64,
+    /// Cleared while a crawl runs and set again after it; set by a new function and by a strip.
+    pub fresh: bool,
+    /// Whether a crawl keeps its last sample that is not a root as the next split sample.
+    pub keep_split: bool,
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            first_new: None,
+            pending: None,
+            split: None,
+            existence_only: false,
+            abort: 0,
+            calls: 0,
+            step_hint: NULL_VALUE,
+            fresh: true,
+            keep_split: false,
+        }
+    }
 }
 
 /// Adds the root `f.new_root(at, coi_end)` at the end of the list. The pending sample, if
@@ -1256,6 +1302,400 @@ fn find_roots_internal<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval
     }
 }
 
+/// The SSE `minsd`: `a` when it is below `b`, otherwise `b` (so `b` when either is NaN).
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+/// The SSE `maxsd`: `a` when it is above `b`, otherwise `b` (so `b` when either is NaN).
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// The kernel's crawl step from a sample with value `f`, derivatives `d1` and `d2`, towards
+/// the band `[-eps, eps]`: the quadratic's nearest crossing of the band, or the linear one
+/// where the second derivative is too small, or the given fallback steps. `hint` is doubled
+/// when it is used. The step is at most `1.1 ×` the half span and at least the angular
+/// resolution.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn crawl_step(f: f64, d1: f64, d2: f64, eps: f64, hint: &mut f64, half: f64) -> f64 {
+    let r = RESNOR;
+    let step;
+    if d2 != NULL_VALUE && d2.abs() > r {
+        let p = f + eps;
+        let m = f - eps;
+        let dsq = d1 * d1;
+        let p2 = p + p;
+        let m2 = m + m;
+        let disc_p = dsq - p2 * d2;
+        let disc_m = dsq - m2 * d2;
+        if 0.0 > disc_p {
+            if 0.0 > disc_m {
+                step = half;
+            } else {
+                let s = disc_m.sqrt();
+                if d1 > 0.0 {
+                    step = -m2 / (s + d1);
+                } else {
+                    let mut st = (s - d1) / d2;
+                    if d1.abs() > (r * d2).abs() {
+                        let alt = -p / d1;
+                        if st.abs() > alt.abs() {
+                            st = alt;
+                        }
+                    }
+                    step = st;
+                }
+            }
+        } else if 0.0 > disc_m {
+            let s = disc_p.sqrt();
+            if 0.0 > d1 {
+                step = p2 / (s - d1);
+            } else {
+                let mut st = -(s + d1) / d2;
+                if d1.abs() > (r * d2).abs() {
+                    let alt = (eps - f) / d1;
+                    if st.abs() > alt.abs() {
+                        st = alt;
+                    }
+                }
+                step = st;
+            }
+        } else if d1 > 0.0 {
+            let s = disc_m.sqrt() + d1;
+            step = if s.abs() > (m2 * r).abs() {
+                -m2 / s
+            } else {
+                0.0
+            };
+        } else {
+            let s = d1 - disc_p.sqrt();
+            step = if s.abs() > (r * p2).abs() {
+                -p2 / s
+            } else {
+                0.0
+            };
+        }
+    } else if d1 != NULL_VALUE && d1.abs() > r {
+        let target = if d1 > 0.0 { eps } else { -eps };
+        step = (target - f) / d1;
+    } else if d2 == NULL_VALUE && *hint != NULL_VALUE {
+        step = *hint;
+        *hint = step + step;
+    } else {
+        step = half;
+    }
+    maxsd(r, minsd(half, step * 1.1))
+}
+
+/// How a crawl ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Crawl {
+    /// It reached a root or the far sample.
+    Reached,
+    /// It stopped at a sample whose value is within twice the tolerance of zero.
+    Near,
+    /// The function could not be evaluated; the sample is where it gave up.
+    Failed,
+    /// It ran out of steps or could not close in.
+    Exhausted,
+}
+
+/// The kernel's crawl from sample `a` towards `b`, stepping until the function reaches its
+/// zero band. Returns how it ended and the last sample.
+#[allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_lines)]
+pub(crate) fn crawl<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> (Crawl, Fval) {
+    if f.fvals_equal(a, b) {
+        return (Crawl::Reached, *b);
+    }
+    let eps = f.epsilon();
+    let mut hint = f.state().step_hint;
+    let mut half = (b.t - a.t) * 0.5;
+    f.prepare_interval(a, b);
+    let fresh = f.state().fresh;
+    f.state().fresh = false;
+    let mut out = *a;
+    let mut step = crawl_step(a.f[0], a.f[1], a.f[2], eps, &mut hint, half);
+    let mut from = a.t;
+    let mut t = a.t;
+    let twice = eps + eps;
+    let mut back_step = NULL_VALUE;
+    let mut shrinks = 0;
+    let mut iter = 0;
+    let finish = |f: &mut F, code: Crawl, out: Fval| {
+        if fresh {
+            f.state().fresh = true;
+        }
+        (code, out)
+    };
+    // What to do with a sample once one is in hand.
+    enum Next {
+        Sample,
+        GiveUp,
+    }
+    loop {
+        t += step;
+        let mut at_end = false;
+        if step * 0.01 > b.t - t {
+            if step <= half - RESNOR {
+                at_end = true;
+            } else {
+                if back_step == NULL_VALUE {
+                    back_step = crawl_step(b.f[0], -b.f[1], b.f[2], eps, &mut hint, half);
+                }
+                let s = step + ((b.t - back_step) - t);
+                if s <= RESNOR {
+                    at_end = true;
+                } else {
+                    t = b.t - back_step;
+                }
+            }
+        }
+        let next = if at_end {
+            t = b.t;
+            out = *b;
+            Next::Sample
+        } else {
+            let v = f.fval(t, 0x55);
+            let mut got = v;
+            let mut next = None;
+            match f.state().abort {
+                0 => {}
+                2 => {
+                    let mut k = 0;
+                    loop {
+                        step *= 0.5;
+                        f.state().abort = 0;
+                        t -= step;
+                        got = f.fval(t, 0x55);
+                        let ab = f.state().abort;
+                        if ab == 0 {
+                            break;
+                        }
+                        if ab == 1 {
+                            next = Some(Next::GiveUp);
+                            break;
+                        }
+                        k += 1;
+                        if k >= 4 {
+                            next = Some(Next::GiveUp);
+                            break;
+                        }
+                    }
+                }
+                _ => next = Some(Next::GiveUp),
+            }
+            match (next, got) {
+                (Some(n), _) => n,
+                (None, Some(v)) => {
+                    out = v;
+                    Next::Sample
+                }
+                (None, None) => Next::GiveUp,
+            }
+        };
+        if let Next::GiveUp = next {
+            let o = f.fval(from, 0x55).unwrap_or(*a);
+            let code = if iter >= 1000 {
+                Crawl::Exhausted
+            } else {
+                Crawl::Failed
+            };
+            return finish(f, code, o);
+        }
+        if f.zero(&out) {
+            if at_end {
+                let code = if iter >= 1000 {
+                    Crawl::Exhausted
+                } else {
+                    Crawl::Reached
+                };
+                return finish(f, code, out);
+            }
+            from = t;
+            step = crawl_step(out.f[0], out.f[1], out.f[2], eps, &mut hint, half);
+        } else {
+            if f.state().keep_split {
+                f.state().split = Some(out);
+            }
+            let size = out.f[0].abs();
+            if !(size > twice) {
+                let code = if iter >= 1000 {
+                    Crawl::Exhausted
+                } else {
+                    Crawl::Near
+                };
+                return finish(f, code, out);
+            }
+            let mut gone = t - from;
+            step = (cube_root(eps / size) - 1.0) * gone;
+            shrinks += 1;
+            if shrinks > 10 {
+                gone += step;
+                if RESNOR > gone {
+                    let o = f.fval(from, 0x55).unwrap_or(*a);
+                    return finish(f, Crawl::Exhausted, o);
+                }
+            }
+            half *= 0.5;
+        }
+        iter += 1;
+        if iter >= 1000 {
+            return finish(f, Crawl::Exhausted, out);
+        }
+    }
+}
+
+/// The kernel's ordering of the roots: bubble passes over the list, swapping neighbours that
+/// are out of order, until a pass swaps nothing.
+pub(crate) fn order<F: RootFunction + ?Sized>(f: &mut F) {
+    if f.state().roots.is_empty() {
+        return;
+    }
+    loop {
+        let mut swapped = false;
+        let mut i = 0;
+        while i + 1 < f.state().roots.len() {
+            let (a, b) = {
+                let r = &f.state().roots;
+                (r[i].clone(), r[i + 1].clone())
+            };
+            if !f.in_order(&a, &b) {
+                swapped = true;
+                f.state().roots.swap(i, i + 1);
+            }
+            i += 1;
+        }
+        if !swapped {
+            break;
+        }
+    }
+}
+
+/// The kernel's last pass over the roots: orders them, then merges each root with the
+/// following ones that the function crawls to without leaving its zero band; for a periodic
+/// function, also merges the last root with the first one, a period on.
+pub(crate) fn post_process<F: RootFunction + ?Sized>(f: &mut F) {
+    if f.state().roots.is_empty() {
+        return;
+    }
+    order(f);
+    // The far end reached so far from the current root, and whether the last step merged.
+    let mut reach: Option<Fval> = None;
+    let mut merged = false;
+    let mut cur = 0;
+    let mut next = 0;
+    while cur < f.state().roots.len() {
+        if !merged {
+            reach = None;
+            next = cur + 1;
+        }
+        loop {
+            if next >= f.state().roots.len() {
+                break;
+            }
+            merged = false;
+            if let Some(code) = f.unmergeable(cur, next) {
+                if code & !2 != 0 {
+                    break;
+                }
+                next += 1;
+                continue;
+            }
+            let from = *reach.get_or_insert_with(|| {
+                let r = &f.state().roots[cur];
+                r.coi_region.unwrap_or(r.at)
+            });
+            let to = f.state().roots[next].at;
+            if from.t < to.t {
+                let (code, out) = crawl(f, &from, &to);
+                match code {
+                    Crawl::Reached => {}
+                    Crawl::Near => {
+                        f.state().roots[cur].classify_leave(&out);
+                        break;
+                    }
+                    Crawl::Failed => {
+                        f.state().abort = 0;
+                        break;
+                    }
+                    Crawl::Exhausted => break,
+                }
+            }
+            let end = {
+                let r = &f.state().roots[next];
+                r.coi_region.unwrap_or(r.at)
+            };
+            if end.t > from.t {
+                reach = Some(end);
+            }
+            if next != cur + 1 {
+                let r = f.state().roots.remove(next);
+                f.state().roots.insert(cur + 1, r);
+            }
+            cur = f.merge_roots(cur);
+            next = cur + 1;
+            merged = true;
+        }
+        if !(merged && next >= f.state().roots.len()) {
+            merged = false;
+        }
+        cur += 1;
+    }
+    if f.period() == NULL_VALUE || f.state().roots.len() < 2 {
+        return;
+    }
+    let head = f.state().roots[0].clone();
+    let pc = f.periodic_copy(&head);
+    let last = f.state().roots.len() - 1;
+    let from = reach.unwrap_or_else(|| {
+        let r = &f.state().roots[last];
+        r.coi_region.unwrap_or(r.at)
+    });
+    f.state().roots.push(pc.clone());
+    if f.state().roots[last].at.t < pc.at.t {
+        if f.unmergeable(last, last + 1).is_some() {
+            f.state().roots.pop();
+            return;
+        }
+        let (code, out) = crawl(f, &from, &pc.at);
+        match code {
+            Crawl::Reached => {}
+            Crawl::Near => {
+                f.state().roots.pop();
+                f.state().roots[last].classify_leave(&out);
+                return;
+            }
+            Crawl::Failed => {
+                f.state().roots.pop();
+                f.state().abort = 0;
+                return;
+            }
+            Crawl::Exhausted => {
+                f.state().roots.pop();
+                return;
+            }
+        }
+    }
+    let res = f.merge_roots(last);
+    if res != last {
+        let kept = f.state().roots[res].clone();
+        let h = &mut f.state().roots[0];
+        if h.entry == RootType::Unknown {
+            h.entry = kept.entry;
+        }
+        if h.leave == RootType::Unknown {
+            h.leave = kept.leave;
+        }
+    }
+    f.state().roots.remove(0);
+}
+
+/// The kernel's cube root (the C library's `cbrt`).
+fn cube_root(x: f64) -> f64 {
+    x.cbrt()
+}
+
 /// Fills the unclassified sides of `into` from `from`.
 fn fill_types(into: &mut Root, from: &Root) {
     if into.entry == RootType::Unknown {
@@ -1817,5 +2257,108 @@ mod tests {
         assert_eq!(l.state.roots.len(), 1);
         assert_eq!(l.state.roots[0].t(), 0.25);
         assert_eq!(l.state.calls, 1);
+    }
+
+    #[test]
+    fn a_crawl_runs_through_the_zero_band() {
+        // A function that stays within the tolerance band is crawled to the far sample.
+        let mut l = Line {
+            a: 0.25,
+            state: Finder::default(),
+        };
+        let a = Fval::new(0.0, 0.0, 1e-11, 0.0, 0);
+        let b = Fval::new(1.0, 1e-11, 1e-11, 0.0, 0);
+        struct Flat(Finder);
+        impl RootFunction for Flat {
+            fn state(&mut self) -> &mut Finder {
+                &mut self.0
+            }
+            fn epsilon(&self) -> f64 {
+                1e-10
+            }
+            fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+                Some(Fval::new(t, 1e-11 * t, 1e-11, 0.0, 0))
+            }
+            fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+                a.t == b.t
+            }
+        }
+        let mut flat = Flat(Finder::default());
+        assert_eq!(crawl(&mut flat, &a, &b), (Crawl::Reached, b));
+        assert!(flat.0.fresh);
+        // Equal samples are reached at once.
+        let s = l.fval(1.0, 0).unwrap();
+        assert_eq!(crawl(&mut l, &s, &s), (Crawl::Reached, s));
+    }
+
+    #[test]
+    fn crawl_steps_follow_the_band() {
+        let mut hint = NULL_VALUE;
+        // Linear: (eps - f) / d1, times 1.1.
+        assert_eq!(
+            crawl_step(-0.25, 1.0, 0.0, 1e-10, &mut hint, 0.5),
+            (1e-10 + 0.25) * 1.1
+        );
+        // Capped at the half span, floored at the angular resolution.
+        assert_eq!(crawl_step(-5.0, 1.0, 0.0, 1e-10, &mut hint, 0.5), 0.5);
+        assert_eq!(crawl_step(1.0, 1.0, 0.0, 1e-10, &mut hint, 0.5), RESNOR);
+        // No derivatives: the hint is used and doubled.
+        let mut hint = 0.01;
+        assert_eq!(
+            crawl_step(1.0, NULL_VALUE, NULL_VALUE, 1e-10, &mut hint, 0.5),
+            0.01 * 1.1
+        );
+        assert_eq!(hint, 0.02);
+    }
+
+    #[test]
+    fn roots_are_ordered_by_parameter() {
+        let mut l = Line {
+            a: 0.0,
+            state: Finder::default(),
+        };
+        for t in [0.5, 0.1, 0.3, 0.1] {
+            let v = l.fval(t, 0).unwrap();
+            l.state.roots.push(Root::new(v, None));
+        }
+        order(&mut l);
+        let ts: Vec<f64> = l.state.roots.iter().map(Root::t).collect();
+        assert_eq!(ts, [0.1, 0.1, 0.3, 0.5]);
+    }
+
+    #[test]
+    fn post_processing_merges_roots_joined_by_the_zero_band() {
+        struct Band(Finder, f64);
+        impl RootFunction for Band {
+            fn state(&mut self) -> &mut Finder {
+                &mut self.0
+            }
+            fn epsilon(&self) -> f64 {
+                1e-10
+            }
+            fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+                Some(Fval::new(t, self.1 * t, self.1, 0.0, 0))
+            }
+            fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+                a.t == b.t
+            }
+        }
+        // Within the band all the way: the two roots become one.
+        let mut flat = Band(Finder::default(), 1e-11);
+        for t in [0.6, 0.2] {
+            let v = flat.fval(t, 0).unwrap();
+            flat.0.roots.push(Root::new(v, None));
+        }
+        post_process(&mut flat);
+        assert_eq!(flat.0.roots.len(), 1);
+        // Leaving the band between them: both stay, in order.
+        let mut steep = Band(Finder::default(), 1.0);
+        for t in [0.6, 0.2] {
+            let v = steep.fval(t, 0).unwrap();
+            steep.0.roots.push(Root::new(v, None));
+        }
+        post_process(&mut steep);
+        let ts: Vec<f64> = steep.0.roots.iter().map(Root::t).collect();
+        assert_eq!(ts, [0.2, 0.6]);
     }
 }

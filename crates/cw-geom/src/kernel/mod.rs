@@ -7,6 +7,8 @@ pub(crate) mod bbox;
 #[allow(dead_code)]
 pub(crate) mod bounded;
 #[allow(dead_code)]
+pub(crate) mod chord;
+#[allow(dead_code)]
 pub(crate) mod cubic;
 #[allow(dead_code)]
 pub(crate) mod curve;
@@ -15,6 +17,8 @@ pub(crate) mod curve_function;
 #[allow(dead_code)]
 pub(crate) mod cvec;
 #[allow(dead_code)]
+pub(crate) mod discontinuity;
+#[allow(dead_code)]
 pub(crate) mod function;
 #[allow(dead_code)]
 pub(crate) mod fval;
@@ -22,6 +26,8 @@ pub(crate) mod fval;
 pub(crate) mod hull;
 #[allow(dead_code)]
 pub(crate) mod interval;
+#[allow(dead_code)]
+pub(crate) mod para_span;
 #[allow(dead_code)]
 pub(crate) mod periodic;
 #[allow(dead_code)]

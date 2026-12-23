@@ -21,6 +21,11 @@
 use cw_math::Point3;
 use cw_nurbs::NurbsCurve;
 
+use super::bbox::Bbox;
+use super::curve_function::{minsd, vlen};
+use super::cvec::{RESABS, RESMCH, RESNOR, normalise};
+use super::interval::Interval;
+use super::periodic::{MapSetting, map_into_range};
 use super::spline_surface::{binomial, kernel_span, side_towards_middle};
 
 /// The kernel's tolerance for a vanishing knot difference.
@@ -44,103 +49,7 @@ pub(crate) fn evaluate_sided(
     if c.is_periodic() {
         return None;
     }
-    let p = c.degree();
-    let n = c.control_point_count();
-    let kn = c.knots();
-    let range = c.parameter_range();
-    let side = if side == 0 {
-        side_towards_middle(t, range.start, range.end)
-    } else {
-        side
-    };
-    let i = kernel_span(kn, p, n, t, side);
-    let hw = c.homogeneous_points();
-    let rational = c.is_rational();
-    let (t0, t1) = (kn[i], kn[i + 1]);
-    let backwards = t1 - t < t - t0;
-    // K[k] for k in 1−p ..= p, stored at k + p.
-    let kk = |k: isize| -> f64 {
-        let idx = if backwards {
-            i as isize + 1 - k
-        } else {
-            i as isize + k
-        };
-        kn[idx as usize]
-    };
-    let mut pts: Vec<[f64; 4]> = (0..=p)
-        .map(|j| {
-            let q = if backwards { hw[i - j] } else { hw[i - p + j] };
-            if rational {
-                // Stored unweighted, weighted as `w·x`.
-                let w = q[3];
-                let inv = 1.0 / w;
-                [w * (q[0] * inv), w * (q[1] * inv), w * (q[2] * inv), w]
-            } else {
-                q
-            }
-        })
-        .collect();
-    for r in (1..=p).rev() {
-        for j in 0..r {
-            let a = kk(j as isize + 1 - r as isize);
-            let b = kk(j as isize + 1);
-            let den = b - a;
-            let al = if den.abs() <= KNOT_DIFFERENCE_TOLERANCE {
-                1.0
-            } else {
-                (t - a) / den
-            };
-            let be = 1.0 - al;
-            for c in 0..4 {
-                pts[j][c] = al * pts[j + 1][c] + be * pts[j][c];
-            }
-        }
-    }
-    let m = order.min(p);
-    for q in 1..=m {
-        for k in (q..=m).rev() {
-            let dk = kk(k as isize - q as isize + 1) - t;
-            let f = if dk.abs() <= KNOT_DIFFERENCE_TOLERANCE {
-                0.0
-            } else {
-                (p - q + 1) as f64 / dk
-            };
-            for c in 0..4 {
-                pts[k][c] = (pts[k][c] - pts[k - 1][c]) * f;
-            }
-        }
-    }
-    if rational {
-        let inv_w = 1.0 / pts[0][3];
-        for x in pts[0].iter_mut().take(3) {
-            *x *= inv_w;
-        }
-        for k in 1..=m {
-            let mut acc = pts[k];
-            for ii in 1..=k {
-                let f = binomial(k, ii) * pts[ii][3];
-                let sv = pts[k - ii];
-                for c in 0..3 {
-                    acc[c] -= f * sv[c];
-                }
-            }
-            for x in acc.iter_mut().take(3) {
-                *x *= inv_w;
-            }
-            pts[k] = acc;
-        }
-    }
-    Some(
-        (0..=order)
-            .map(|a| {
-                if a > m {
-                    [0.0; 3]
-                } else {
-                    [pts[a][0], pts[a][1], pts[a][2]]
-                }
-            })
-            .collect(),
-    )
+    Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
@@ -186,6 +95,705 @@ pub(crate) fn turning_angle(
     sum
 }
 
+/// The kernel's pull-back of a marching step to the first knot it passes (`CUR_pull_back_to_knot`).
+/// `prev` is where the step starts and `*t` where it ends; `knots` are the spline's knots and
+/// `reversed` whether the curve runs against them. For a periodic spline, `periodic` gives its
+/// knot range and period, and the step is first moved by whole periods so that `prev` lies
+/// in the range. Returns whether `*t` is at a knot afterwards: moved back onto the first knot
+/// more than `1e-10` past `prev`, or already within `1e-10` of one.
+pub(crate) fn pull_back_to_knot(
+    reversed: bool,
+    periodic: Option<(Interval, f64)>,
+    prev: f64,
+    t: &mut f64,
+    knots: &[f64],
+) -> bool {
+    let r = RESNOR;
+    let mut prev = prev;
+    let mut shift = 0.0;
+    if let Some((range, period)) = periodic {
+        let range = if reversed { range.negated() } else { range };
+        let _ = map_into_range(
+            range.lo - prev,
+            (range.hi - r) - prev,
+            &mut shift,
+            period,
+            MapSetting::HiOpen,
+        );
+        prev += shift;
+        *t += shift;
+    }
+    let n = knots.len();
+    for i in 0..n {
+        let k = if reversed {
+            -knots[n - 1 - i]
+        } else {
+            knots[i]
+        };
+        if prev > k {
+            continue;
+        }
+        let tv = *t;
+        if k >= tv - r {
+            let at = tv + r >= k;
+            *t = tv - shift;
+            return at;
+        }
+        if k > r + prev {
+            *t = k - shift;
+            return true;
+        }
+    }
+    *t -= shift;
+    false
+}
+
+/// The kernel's box of a spline curve: the box of its control points as the kernel stores
+/// them, unweighted (`Pw·(1/w)`, as the evaluator reads them), grown by `tol` on every side.
+///
+/// The control points are folded in order: the first one is the box, and each later one
+/// moves a side only when it is strictly beyond it (`lo = lo < p ? lo : p`,
+/// `hi = hi > p ? hi : p`). The weights play no part: the kernel only looks at them, and
+/// splits the curve where one is not positive, for curves it stores weighted, which a
+/// converted curve is not.
+pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
+    let rational = c.is_rational();
+    let hw = c.homogeneous_points();
+    let mut lo = [0.0; 3];
+    let mut hi = [0.0; 3];
+    for (k, q) in hw.iter().enumerate() {
+        let p = if rational {
+            let inv = 1.0 / q[3];
+            [q[0] * inv, q[1] * inv, q[2] * inv]
+        } else {
+            [q[0], q[1], q[2]]
+        };
+        if k == 0 {
+            lo = p;
+            hi = p;
+            continue;
+        }
+        for i in 0..3 {
+            lo[i] = if lo[i] < p[i] { lo[i] } else { p[i] };
+            hi[i] = if hi[i] > p[i] { hi[i] } else { p[i] };
+        }
+    }
+    Bbox::from_points(
+        [lo[0] - tol, lo[1] - tol, lo[2] - tol],
+        [hi[0] + tol, hi[1] + tol, hi[2] + tol],
+    )
+}
+
+/// A spline curve as the kernel holds it: unweighted control points with their weights
+/// beside them (none for a polynomial curve), its knots and its degree.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Bs3 {
+    pub degree: usize,
+    pub knots: Vec<f64>,
+    pub points: Vec<[f64; 3]>,
+    pub weights: Option<Vec<f64>>,
+}
+
+impl Bs3 {
+    /// The kernel's copy of a curve: each control point taken back from its weighted form as
+    /// `Pw·(1/w)`.
+    pub(crate) fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
+        let rational = c.is_rational();
+        let hw = c.homogeneous_points();
+        let points = hw
+            .iter()
+            .map(|q| {
+                if rational {
+                    let inv = 1.0 / q[3];
+                    [q[0] * inv, q[1] * inv, q[2] * inv]
+                } else {
+                    [q[0], q[1], q[2]]
+                }
+            })
+            .collect();
+        Self {
+            degree: c.degree(),
+            knots: c.knots().to_vec(),
+            points,
+            weights: rational.then(|| hw.iter().map(|q| q[3]).collect()),
+        }
+    }
+
+    /// The point and derivatives up to `order` at `t`, as [`evaluate_sided`] works them out.
+    pub(crate) fn evaluate_sided(&self, t: f64, order: usize, side: i8) -> Vec<[f64; 3]> {
+        let p = self.degree;
+        let n = self.points.len();
+        let kn = &self.knots[..];
+        let side = if side == 0 {
+            side_towards_middle(t, kn[p], kn[n])
+        } else {
+            side
+        };
+        let i = kernel_span(kn, p, n, t, side);
+        let rational = self.weights.is_some();
+        let (t0, t1) = (kn[i], kn[i + 1]);
+        let backwards = t1 - t < t - t0;
+        // K[k] for k in 1−p ..= p, stored at k + p.
+        let kk = |k: isize| -> f64 {
+            let idx = if backwards {
+                i as isize + 1 - k
+            } else {
+                i as isize + k
+            };
+            kn[idx as usize]
+        };
+        let mut pts: Vec<[f64; 4]> = (0..=p)
+            .map(|j| {
+                let idx = if backwards { i - j } else { i - p + j };
+                let x = self.points[idx];
+                match &self.weights {
+                    // Stored unweighted, weighted as `w·x`.
+                    Some(ws) => {
+                        let w = ws[idx];
+                        [w * x[0], w * x[1], w * x[2], w]
+                    }
+                    None => [x[0], x[1], x[2], 1.0],
+                }
+            })
+            .collect();
+        for r in (1..=p).rev() {
+            for j in 0..r {
+                let a = kk(j as isize + 1 - r as isize);
+                let b = kk(j as isize + 1);
+                let den = b - a;
+                let al = if den.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                    1.0
+                } else {
+                    (t - a) / den
+                };
+                let be = 1.0 - al;
+                for c in 0..4 {
+                    pts[j][c] = al * pts[j + 1][c] + be * pts[j][c];
+                }
+            }
+        }
+        let m = order.min(p);
+        for q in 1..=m {
+            for k in (q..=m).rev() {
+                let dk = kk(k as isize - q as isize + 1) - t;
+                let f = if dk.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                    0.0
+                } else {
+                    (p - q + 1) as f64 / dk
+                };
+                for c in 0..4 {
+                    pts[k][c] = (pts[k][c] - pts[k - 1][c]) * f;
+                }
+            }
+        }
+        if rational {
+            let inv_w = 1.0 / pts[0][3];
+            for x in pts[0].iter_mut().take(3) {
+                *x *= inv_w;
+            }
+            for k in 1..=m {
+                let mut acc = pts[k];
+                for ii in 1..=k {
+                    let f = binomial(k, ii) * pts[ii][3];
+                    let sv = pts[k - ii];
+                    for c in 0..3 {
+                        acc[c] -= f * sv[c];
+                    }
+                }
+                for x in acc.iter_mut().take(3) {
+                    *x *= inv_w;
+                }
+                pts[k] = acc;
+            }
+        }
+        (0..=order)
+            .map(|a| {
+                if a > m {
+                    [0.0; 3]
+                } else {
+                    [pts[a][0], pts[a][1], pts[a][2]]
+                }
+            })
+            .collect()
+    }
+
+    /// Inserts the knot `t` until it has multiplicity `mult` (at most one more than the
+    /// degree), as the kernel's knot insertion does. Returns how many times it was inserted
+    /// and the knot it went in as.
+    ///
+    /// - Nothing is inserted within `tol` of the first or last knot.
+    /// - `t` moves onto a knot within `tol` of it: the one below when it is no further than
+    ///   the one above, otherwise the one above. That knot's multiplicity `s` counts towards
+    ///   `mult`.
+    /// - Insertion `j = 1 … min(mult − s, p − s)` blends, for `i = 0 … p − j − s`,
+    ///   `α = (t − U[k−p+j+i]) / (U[k+1+i] − U[k−p+j+i])` and `R[i] = α·R[i+1] + (1 − α)·R[i]`
+    ///   (`k` the last knot not above `t`, `R` the points from `P[k−p]` on). For a rational
+    ///   curve the weight goes first, `w = (1 − α)·w[i] + α·w[i+1]`, and the point uses
+    ///   `α' = (α·w[i+1]) / w`.
+    /// - Reaching multiplicity `p + 1` duplicates the point the curve passes through at `t`.
+    #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)] // The kernel's NaN outcome; parallel arrays.
+    pub(crate) fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> (usize, f64) {
+        let n = self.knots.len();
+        let (first, last) = (self.knots[0], self.knots[n - 1]);
+        if tol > t - first || tol > last - t {
+            return (0, t);
+        }
+        let p = self.degree;
+        let mut k = 0;
+        while k + 1 < n && self.knots[k + 1] <= t {
+            k += 1;
+        }
+        let mut t = t;
+        let below = t - self.knots[k];
+        let mut s = 0;
+        if tol > below && !(self.knots[k + 1] - t < below) {
+            t = self.knots[k];
+            s = self.knots[..=k]
+                .iter()
+                .rev()
+                .take_while(|&&u| u == t)
+                .count();
+        } else if tol > self.knots[k + 1] - t {
+            t = self.knots[k + 1];
+            s = self.knots[k + 1..].iter().take_while(|&&u| u == t).count();
+            k += s;
+        }
+        if mult <= s {
+            return (0, t);
+        }
+        let count = mult - s;
+        let blend = count.min(p.saturating_sub(s));
+        let u = self.knots.clone();
+        let np = self.points.len();
+        let mut q: Vec<[f64; 3]> = Vec::with_capacity(np + count);
+        let mut qw: Vec<f64> = Vec::with_capacity(np + count);
+        let w = self.weights.clone();
+        let wt = |i: usize| w.as_ref().map_or(1.0, |w| w[i]);
+        for i in 0..=k - p {
+            q.push(self.points[i]);
+            qw.push(wt(i));
+        }
+        let mut r: Vec<[f64; 3]> = (0..=p - s).map(|i| self.points[k - p + i]).collect();
+        let mut rw: Vec<f64> = (0..=p - s).map(|i| wt(k - p + i)).collect();
+        // Points worked out by the blends, by their final index.
+        let mut fixed: Vec<Option<([f64; 3], f64)>> = vec![None; np + count];
+        for j in 1..=blend {
+            let l = k - p + j;
+            for i in 0..=p - j - s {
+                let lo = u[l + i];
+                let mut a = (t - lo) / (u[i + k + 1] - lo);
+                if w.is_some() {
+                    let nw = (1.0 - a) * rw[i] + a * rw[i + 1];
+                    a = (a * rw[i + 1]) / nw;
+                    rw[i] = nw;
+                }
+                let b = 1.0 - a;
+                for c in 0..3 {
+                    r[i][c] = a * r[i + 1][c] + b * r[i][c];
+                }
+            }
+            fixed[l] = Some((r[0], rw[0]));
+            fixed[k + blend - j - s] = Some((r[p - j - s], rw[p - j - s]));
+        }
+        let l = k - p + blend;
+        for i in l + 1..k - s {
+            fixed[i] = Some((r[i - l], rw[i - l]));
+        }
+        for f in fixed.iter().take(k + blend - s).skip(k - p + 1) {
+            let (pt, wv) = f.expect("every point between the kept ones is blended");
+            q.push(pt);
+            qw.push(wv);
+        }
+        for i in k - s..np {
+            q.push(self.points[i]);
+            qw.push(wt(i));
+        }
+        let mut knots = u[..=k].to_vec();
+        knots.extend(std::iter::repeat_n(t, blend));
+        knots.extend_from_slice(&u[k + 1..]);
+        if count > blend {
+            // Multiplicity p + 1: the curve point at `t` is doubled.
+            let at = k - s;
+            q.insert(at + 1, q[at]);
+            qw.insert(at + 1, qw[at]);
+            knots.insert(k + 1, t);
+        }
+        self.points = q;
+        if self.weights.is_some() {
+            self.weights = Some(qw);
+        }
+        self.knots = knots;
+        (count, t)
+    }
+
+    /// The kernel's split of the curve at `t` as its spans ask for it (no point to meet
+    /// there, and the curve's ends not to be kept clear of): the piece below and the piece
+    /// above.
+    ///
+    /// - `t` before the first knot, or after the last, leaves the whole curve on one side.
+    /// - So does `t` closer than `tol_t` to an end whose point the curve point at `t` lies
+    ///   on (within the absolute resolution), where `tol_t` is a tenth of the range, or
+    ///   `2·resabs/|P'(t)|` when that is smaller and `|P'(t)|` exceeds the angular resolution.
+    /// - Otherwise the curve is cut by [`Bs3::split`] with the knot tolerance
+    ///   `resabs/|P'(t)|` (`P'` looked at from above) — cut to the smaller of half the
+    ///   distances to the ends when it exceeds `0.001`, and never below `1e-10`; `1e-10`
+    ///   when `|P'(t)|` is not above the absolute resolution.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
+        let (lo, hi, _) = self.kernel_split_free(t, None);
+        (lo, hi)
+    }
+
+    /// [`Bs3::kernel_split`] for a piece that must meet `end = (point, unit tangent)` at the
+    /// cut, as the span code asks for a single-span piece: each piece's control point at the
+    /// cut becomes `point`, and, above degree 1, the control point next to it moves onto the
+    /// tangent line at its old distance `d` from the replaced end — `point − d·T` below the
+    /// cut, `d·T + point` above it.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn kernel_split_meeting(
+        self,
+        t: f64,
+        end: Option<([f64; 3], [f64; 3])>,
+    ) -> (Option<Self>, Option<Self>) {
+        let degree = self.degree;
+        let (lo, hi, pos) = self.kernel_split_free(t, end.map(|e| e.0));
+        let (Some((_, tan)), Some(pos)) = (end, pos) else {
+            return (lo, hi);
+        };
+        // One flag for both pieces: a removal on either side stops the tangent move on both.
+        let mut tangent = degree > 1;
+        let lo = lo.map(|mut c| {
+            let n = c.points.len();
+            let old = c.points[n - 1];
+            c.points[n - 1] = pos;
+            while c.points.len() > c.degree + 1 && c.end_point_removable(pos) {
+                let m = c.points.len();
+                c.points.remove(m - 2);
+                if let Some(w) = c.weights.as_mut() {
+                    w.remove(m - 2);
+                }
+                c.knots.remove(m - 1);
+                tangent = false;
+            }
+            let n = c.points.len();
+            if tangent && n > 1 {
+                let q = c.points[n - 2];
+                let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
+                c.points[n - 2] = [
+                    pos[0] - tan[0] * d,
+                    pos[1] - tan[1] * d,
+                    pos[2] - tan[2] * d,
+                ];
+            }
+            c
+        });
+        let hi = hi.map(|mut c| {
+            let old = c.points[0];
+            c.points[0] = pos;
+            while c.points.len() > c.degree + 1 && c.start_point_removable(pos) {
+                c.points.remove(1);
+                if let Some(w) = c.weights.as_mut() {
+                    w.remove(1);
+                }
+                c.knots.remove(c.degree + 1);
+                tangent = false;
+            }
+            if tangent && c.points.len() > 1 {
+                let q = c.points[1];
+                let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
+                c.points[1] = [
+                    d * tan[0] + pos[0],
+                    d * tan[1] + pos[1],
+                    d * tan[2] + pos[2],
+                ];
+            }
+            c
+        });
+        (lo, hi)
+    }
+
+    /// Whether the kernel drops the control point before the end of a piece whose end has
+    /// been set to `pos`, with the last interior knot: that point lies within
+    /// `resabs/degree` of `pos`, the last interior knot within `0.001` of the end knot, and
+    /// the deviation the removal causes, as the kernel accumulates it over the `degree`
+    /// control points before, below the absolute resolution.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn end_point_removable(&self, pos: [f64; 3]) -> bool {
+        let p = self.degree;
+        let nc = self.points.len();
+        let u = &self.knots;
+        let tol = RESABS / p as f64;
+        let q = self.points[nc - 2];
+        let d = [pos[0] - q[0], pos[1] - q[1], pos[2] - q[2]];
+        for c in d {
+            if !(tol >= c) || !(c >= -tol) {
+                return false;
+            }
+        }
+        if !(tol * tol >= (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2]) {
+            return false;
+        }
+        let end = u[nc + p - 1];
+        if end - u[nc - 1] > 0.001 {
+            return false;
+        }
+        // The kernel's removal test on node `k`, the last whose knot is not the end knot.
+        let k = nc - 1 - p;
+        let a = u[k + 1 + p];
+        let span = u[k + p] - a;
+        let mut prev = self.points[k - 1];
+        let dir = {
+            let n = self.points[k + 1];
+            normalise([n[0] - prev[0], n[1] - prev[1], n[2] - prev[2]])
+        };
+        let mut worst = 0.0_f64;
+        let mut acc = 0.0;
+        for i in 1..=p {
+            let cur = self.points[k + i];
+            let w = [prev[0] - cur[0], prev[1] - cur[1], prev[2] - cur[2]];
+            let dot = (w[1] * dir[1] + w[0] * dir[0]) + w[2] * dir[2];
+            let r = [
+                w[0] - dot * dir[0],
+                w[1] - dot * dir[1],
+                w[2] - dot * dir[2],
+            ];
+            let l = vlen(r);
+            worst = if l > worst { l } else { worst };
+            let dt = u[k + i - 1] - a;
+            acc += if RESMCH > dt.abs() {
+                worst
+            } else {
+                worst * span / dt
+            };
+            prev = cur;
+        }
+        RESABS > acc.abs()
+    }
+
+    /// The kernel's test for dropping the control point after the start of a piece whose
+    /// start has been set to `pos`, with the first interior knot — the counterpart of
+    /// [`Bs3::end_point_removable`], whose accumulation runs from the far side inwards.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn start_point_removable(&self, pos: [f64; 3]) -> bool {
+        let p = self.degree;
+        let u = &self.knots;
+        let tol = RESABS / p as f64;
+        let q = self.points[1];
+        let d = [pos[0] - q[0], pos[1] - q[1], pos[2] - q[2]];
+        for c in d {
+            if !(tol >= c) || !(c >= -tol) {
+                return false;
+            }
+        }
+        if !(tol * tol >= (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]) {
+            return false;
+        }
+        if u[p + 1] - u[p] > 0.001 {
+            return false;
+        }
+        let a = u[p];
+        let span = u[p + 1] - a;
+        // The points from the far side in: P[p + 1], P[p], …, P[2], then P[0].
+        let seq: Vec<[f64; 3]> = (0..p)
+            .map(|i| self.points[p + 1 - i])
+            .chain(std::iter::once(self.points[0]))
+            .collect();
+        let dir = normalise([
+            seq[1][0] - seq[0][0],
+            seq[1][1] - seq[0][1],
+            seq[1][2] - seq[0][2],
+        ]);
+        let mut prev = seq[0];
+        let mut worst = 0.0_f64;
+        let mut acc = 0.0;
+        for i in 1..=p {
+            let cur = seq[i];
+            let w = [prev[0] - cur[0], prev[1] - cur[1], prev[2] - cur[2]];
+            let dot = (w[1] * dir[1] + w[0] * dir[0]) + w[2] * dir[2];
+            let r = [
+                w[0] - dot * dir[0],
+                w[1] - dot * dir[1],
+                w[2] - dot * dir[2],
+            ];
+            let l = vlen(r);
+            worst = if l > worst { l } else { worst };
+            let dt = u[2 + 2 * p - i] - a;
+            acc += if RESMCH > dt.abs() {
+                worst
+            } else {
+                worst * span / dt
+            };
+            prev = cur;
+        }
+        RESABS > acc.abs()
+    }
+
+    /// The cut itself, before any end point is imposed.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn kernel_split_free(
+        self,
+        t: f64,
+        meet: Option<[f64; 3]>,
+    ) -> (Option<Self>, Option<Self>, Option<[f64; 3]>) {
+        let p = self.degree;
+        let n = self.points.len();
+        let (t0, t1) = (self.knots[p], self.knots[n]);
+        let p0 = self.evaluate_sided(t0, 0, 0)[0];
+        let p1 = self.evaluate_sided(t1, 0, 0)[0];
+        let at = self.evaluate_sided(t, 1, 0);
+        let (pt, dt) = (at[0], at[1]);
+        let res = RESABS;
+        let near = |q: [f64; 3]| {
+            let d = [pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]];
+            for c in d {
+                if !(c <= res) || !(-res <= c) {
+                    return false;
+                }
+            }
+            let sum = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+            res * res >= sum
+        };
+        let start_coin = near(p0);
+        let end_coin = near(p1);
+        let mut tol_t = (t1 - t0) / 10.0;
+        let sp = vlen(dt);
+        if sp > RESNOR {
+            tol_t = minsd(tol_t, (res + res) / sp);
+        }
+        let at_start = start_coin && tol_t > (t - t0).abs();
+        let at_end = end_coin && tol_t > (t - t1).abs();
+        if t0 > t || at_start {
+            return (None, Some(self), meet);
+        }
+        if t > t1 || at_end {
+            return (Some(self), None, meet);
+        }
+        let d_above = self.evaluate_sided(t, 1, 1)[1];
+        let sp = vlen(d_above);
+        let tol = if sp > res {
+            let mut q = res / sp;
+            if q > 0.001 {
+                let mut best = q;
+                for c in [(t - t0) * 0.5, (t1 - t) * 0.5] {
+                    if c < best {
+                        best = c;
+                    }
+                }
+                q = best;
+            }
+            if 1e-10 > q { 1e-10 } else { q }
+        } else {
+            1e-10
+        };
+        let meet = meet.map(|m| {
+            if sp > res {
+                self.snap_meeting_point(t, tol, m)
+            } else {
+                m
+            }
+        });
+        let (lo, hi) = self.split(t, tol);
+        (lo, hi, meet)
+    }
+
+    /// The kernel's move of a meeting point onto a knot near the cut: each distinct knot `k`
+    /// (knots closer than the machine resolution to the last taken counting as one) closer to `t`
+    /// than the current radius, starting from `radius`, whose curve point (looked at from
+    /// below) lies within the absolute resolution of `meet`, becomes the meeting point and
+    /// the new radius `|k − t|`; the walk stops past `t + radius`.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn snap_meeting_point(&self, t: f64, mut radius: f64, meet: [f64; 3]) -> [f64; 3] {
+        if !(radius > RESMCH) {
+            return meet;
+        }
+        let p = self.degree;
+        let nodes = &self.knots[p..self.points.len() + p];
+        let res = RESABS;
+        let mut out = meet;
+        let mut i = 0;
+        while i < nodes.len() {
+            let k = nodes[i];
+            if radius > (k - t).abs() {
+                let q = self.evaluate_sided(k, 1, -1)[0];
+                let d = [q[0] - meet[0], q[1] - meet[1], q[2] - meet[2]];
+                let inside = d.iter().all(|&c| !(res < c) && !(c < -res))
+                    && !(res * res < (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2]);
+                if inside {
+                    out = q;
+                    radius = (k - t).abs();
+                }
+            }
+            if k > t + radius {
+                break;
+            }
+            let mut j = i + 1;
+            while j < nodes.len() && RESMCH > (nodes[j] - k).abs() {
+                j += 1;
+            }
+            i = j;
+        }
+        out
+    }
+
+    /// The curve's spans, between successive distinct knots of its parameter range, in
+    /// order.
+    pub(crate) fn spans(&self) -> Vec<Interval> {
+        let p = self.degree;
+        let range = &self.knots[p..self.knots.len() - p];
+        let mut out = Vec::new();
+        let mut lo = range[0];
+        for &u in &range[1..] {
+            if u != lo {
+                out.push(Interval::new(lo, u));
+                lo = u;
+            }
+        }
+        out
+    }
+
+    /// Splits the curve at `t` as the kernel does, into the piece below and the piece above.
+    ///
+    /// - `t` no further than `tol` past the first knot: no piece below, the curve above.
+    /// - `t` no further than `tol` short of the last knot: the curve below, nothing above.
+    /// - Otherwise `t` is inserted until it has multiplicity `p + 1` (moving onto a knot
+    ///   within `tol`) and the curve is cut there; if it already had that multiplicity
+    ///   there is no piece below and nothing above.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn split(mut self, t: f64, tol: f64) -> (Option<Self>, Option<Self>) {
+        let first = self.knots[0];
+        let last = self.knots[self.knots.len() - 1];
+        if !(first + tol < t) {
+            return (None, Some(self));
+        }
+        if !(t < last - tol) {
+            return (Some(self), None);
+        }
+        let p = self.degree;
+        let (count, at) = self.insert_knot(t, p + 1, tol);
+        if count == 0 {
+            return (None, None);
+        }
+        let a = self
+            .knots
+            .iter()
+            .position(|&u| u == at)
+            .expect("the knot just inserted");
+        let below = Self {
+            degree: p,
+            knots: self.knots[..=a + p].to_vec(),
+            points: self.points[..a].to_vec(),
+            weights: self.weights.as_ref().map(|w| w[..a].to_vec()),
+        };
+        let above = Self {
+            degree: p,
+            knots: self.knots[a..].to_vec(),
+            points: self.points[a..].to_vec(),
+            weights: self.weights.as_ref().map(|w| w[a..].to_vec()),
+        };
+        (Some(below), Some(above))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +826,25 @@ mod tests {
         }
     }
 
+    /// The kernel builds a curve's knot records from its knot array sharing a record only
+    /// between neighbours of exactly equal value (no tolerance, and never for NaN), and
+    /// counts spans by record: knots one ulp apart bound a span of their own.
+    #[test]
+    fn spans_follow_exact_knot_equality() {
+        let a = 0.6_f64;
+        let b = f64::from_bits(a.to_bits() + 1);
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, a, b, 1.7, 1.7, 1.7, 1.7];
+        let mut pts = net();
+        pts.push(Point3::new(6.0, 0.5, 0.1));
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let spans = Bs3::from_nurbs(&c).spans();
+        let ends: Vec<(f64, f64)> = spans.iter().map(|s| (s.lo, s.hi)).collect();
+        assert_eq!(ends, vec![(0.0, 0.25), (0.25, a), (a, b), (b, 1.7)]);
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        assert_eq!(Bs3::from_nurbs(&c).spans().len(), 3);
+    }
+
     #[test]
     fn agrees_with_the_general_evaluator() {
         let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
@@ -231,5 +858,182 @@ mod tests {
             &NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap(),
             &ts,
         );
+    }
+
+    #[test]
+    fn steps_are_pulled_back_to_the_first_knot_they_pass() {
+        let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+        let mut t = 1.5;
+        assert!(pull_back_to_knot(false, None, 0.2, &mut t, &knots));
+        assert_eq!(t, 1.0);
+        // A step ending on a knot (within 1e-10) stays and reports it.
+        let mut t = 2.0 - 5e-11;
+        assert!(pull_back_to_knot(false, None, 1.0, &mut t, &knots));
+        assert_eq!(t, 2.0 - 5e-11);
+        // A step passing no knot is left alone.
+        let mut t = 1.8;
+        assert!(!pull_back_to_knot(false, None, 1.2, &mut t, &knots));
+        assert_eq!(t, 1.8);
+        // Reversed: the knots are negated and read backwards.
+        let mut t = -1.5;
+        assert!(pull_back_to_knot(true, None, -2.5, &mut t, &knots));
+        assert_eq!(t, -2.0);
+    }
+
+    #[test]
+    fn control_box_holds_the_control_points_grown_by_the_tolerance() {
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+        let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
+        let b = control_box(&c, 0.5);
+        assert_eq!(b.lo, [-0.5, -1.5, -1.2]);
+        assert_eq!(b.hi, [5.5, 2.5, 1.5]);
+        let w = [1.0, 2.0, 0.5, 1.0, 1.0, 1.0];
+        let r = NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap();
+        let rb = control_box(&r, 0.0);
+        assert!((rb.hi[1] - 2.0).abs() < 1e-15 && (rb.lo[1] + 1.0).abs() < 1e-15);
+        let neg = [1.0, -2.0, 0.5, 1.0, 1.0, 1.0];
+        let n = NurbsCurve::create_rational(&net(), 3, &k, &neg, false).unwrap();
+        assert!((control_box(&n, 0.0).hi[1] - 2.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn knot_insertion_keeps_the_curve() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let w = [1.0, 1.3, 0.7, 1.9, 1.1, 1.0];
+        for c in [
+            NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap(),
+            NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap(),
+        ] {
+            for (t, mult, want) in [
+                (0.4, 1, 1),
+                (0.4, 3, 3),
+                (0.4, 4, 4),
+                (0.6, 4, 3),
+                (0.6 + 1e-12, 2, 1),
+            ] {
+                let mut b = Bs3::from_nurbs(&c);
+                assert_eq!(b.insert_knot(t, mult, 1e-10).0, want);
+                let hw: Vec<Point3> = b
+                    .points
+                    .iter()
+                    .map(|p| Point3::new(p[0], p[1], p[2]))
+                    .collect();
+                let d = match &b.weights {
+                    Some(ws) => NurbsCurve::create_rational(&hw, 3, &b.knots, ws, false),
+                    None => NurbsCurve::create_non_rational(&hw, 3, &b.knots, false),
+                };
+                let Ok(d) = d else {
+                    // Multiplicity p + 1 leaves a doubled point the general constructor
+                    // accepts only as two curves; check the count alone.
+                    assert_eq!(b.points.len(), 6 + want);
+                    continue;
+                };
+                for s in [0.1, 0.3, 0.5, 0.9, 1.6] {
+                    let (a, e) = (
+                        evaluate(&c, s, 0).unwrap()[0],
+                        evaluate(&d, s, 0).unwrap()[0],
+                    );
+                    let gap = (0..3).map(|i| (a[i] - e[i]).abs()).fold(0.0, f64::max);
+                    assert!(gap < 1e-12, "t {t} mult {mult} at {s}: {gap}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_cuts_at_the_knot() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
+        let b = Bs3::from_nurbs(&c);
+        let (lo, hi) = b.clone().split(0.4, 1e-10);
+        let (lo, hi) = (lo.unwrap(), hi.unwrap());
+        assert_eq!(lo.knots.last(), Some(&0.4));
+        assert_eq!(hi.knots[0], 0.4);
+        assert_eq!(lo.points.last(), hi.points.first());
+        let at = evaluate(&c, 0.4, 0).unwrap()[0];
+        let gap = (0..3)
+            .map(|i| (at[i] - hi.points[0][i]).abs())
+            .fold(0.0, f64::max);
+        assert!(gap < 1e-12);
+        assert_eq!(b.spans().len(), 3);
+        assert_eq!(
+            lo.spans(),
+            vec![Interval::new(0.0, 0.25), Interval::new(0.25, 0.4)]
+        );
+        let (kl, kh) = b.clone().kernel_split(0.4);
+        assert_eq!(kl.unwrap().knots.last(), Some(&0.4));
+        assert_eq!(kh.unwrap().knots[0], 0.4);
+        assert!(b.clone().kernel_split(1.7 - 1e-9).1.is_none());
+        let pos = [1.0, 2.0, 3.0];
+        let tan = [0.0, 0.6, 0.8];
+        let (ml, mh) = b.clone().kernel_split_meeting(0.4, Some((pos, tan)));
+        let (fl, fh) = b.clone().kernel_split(0.4);
+        let (ml, mh, fl, fh) = (ml.unwrap(), mh.unwrap(), fl.unwrap(), fh.unwrap());
+        let n = ml.points.len();
+        assert_eq!(ml.points[n - 1], pos);
+        assert_eq!(mh.points[0], pos);
+        let d = vlen([
+            fl.points[n - 2][0] - fl.points[n - 1][0],
+            fl.points[n - 2][1] - fl.points[n - 1][1],
+            fl.points[n - 2][2] - fl.points[n - 1][2],
+        ]);
+        assert_eq!(
+            ml.points[n - 2],
+            [1.0 - 0.0 * d, 2.0 - 0.6 * d, 3.0 - 0.8 * d]
+        );
+        assert_eq!(ml.points[..n - 2], fl.points[..n - 2]);
+        assert_eq!(mh.points[2..], fh.points[2..]);
+        // A piece whose control point before the end already sits on the meeting point, with
+        // its last interior knot close to the end, loses that point and knot.
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0005, 1.0005, 1.0005, 1.0005];
+        let q = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = Bs3 {
+            degree: 3,
+            knots: k.to_vec(),
+            points: q.to_vec(),
+            weights: None,
+        };
+        assert!(c.end_point_removable([3.0, 0.0, 0.0]));
+        assert!(!c.end_point_removable([3.0, 1e-6, 0.0]));
+        let mut bent = c.clone();
+        bent.points[2] = [2.0, 1.0, 0.0];
+        assert!(!bent.end_point_removable([3.0, 0.0, 0.0]));
+        let k = [0.0, 0.0, 0.0, 0.0, 0.0005, 1.0, 1.0, 1.0, 1.0];
+        let q = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = Bs3 {
+            degree: 3,
+            knots: k.to_vec(),
+            points: q.to_vec(),
+            weights: None,
+        };
+        // A cut a hair above a knot meets at the knot's point (the cut itself lands on the
+        // knot through the split's own tolerance).
+        let t = 0.6 + 1e-9;
+        let at = b.evaluate_sided(t, 0, 0)[0];
+        let (ml, mh) = b
+            .clone()
+            .kernel_split_meeting(t, Some((at, [1.0, 0.0, 0.0])));
+        let knot_point = b.evaluate_sided(0.6, 1, -1)[0];
+        assert_eq!(ml.as_ref().unwrap().points.last(), Some(&knot_point));
+        assert_eq!(mh.as_ref().unwrap().points[0], knot_point);
+        assert_eq!(ml.unwrap().knots.last(), Some(&0.6));
+        assert!(c.start_point_removable([0.0, 0.0, 0.0]));
+        let mut bent = c.clone();
+        bent.points[2] = [1.0, 1.0, 0.0];
+        assert!(!bent.start_point_removable([0.0, 0.0, 0.0]));
+        assert!(b.clone().split(1e-11, 1e-10).0.is_none());
+        assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
 }
