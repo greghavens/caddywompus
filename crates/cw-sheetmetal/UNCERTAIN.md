@@ -375,16 +375,18 @@ The verified throw-site fragment is `" call setTwoSidesDirection() first"` (lead
 the message prefix is unsettled). The TwoSides-mode null rejection (code 3) has no verified
 input-side message; the modeled text is the verified definition-side literal
 `"distanceTwo must not be null"`.
-**Modeled:** the fragment verbatim for the wrong-mode error; the definition-side literal for
-the null rejection.
-**Checked (2026-12-21, decompiled):** all three literals are confirmed in the dumped string
-table — the wrong-mode fragment `" call setTwoSidesDirection() first"`, the
-definition-side `"distanceOne must not be null"` and `"distanceTwo must not be
-null"` — plus the internal-validation pair `"InternalValidationError :
-distanceTwoValue"` and its call-site literal. No dumped body maps the
-input-side throw site, so the message prefix stays unsettled.
-**Needs:** oracle capture of both messages from `ContourFlangeInput::distanceTwo_raw`.
-**Pin:** `contour_distance_two_messages`.
+**Settled (2026-12-22, decompiled + binary): both messages verified verbatim.** The
+input-side setter (`ContourFlangeInput::vfunction67`, the `distanceTwo(value)` body) has
+two code-3 throws. The wrong-mode throw (`mode != TwoSides`, line 0xc8) points at
+`&DAT_180af01a0`; reading the bytes there from the installed PE (VA = fileoff + 180000000
++ 0xe00 in this region, cross-checked against two anchor strings) gives the full message
+`"distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first"`
+(em dash U+2014). The dumped fragment is the contiguous tail of the same string; the
+string-dump tool split on the non-ASCII em dash, which is why only the tail appeared in the
+table. The null throw (line 0xcb) carries the inline literal `"distanceTwo must not be
+null"` — the input body's own string, not borrowed from the definition side.
+**Needs:** nothing further.
+**Pin:** `contour_distance_two_messages` (active regression test, no longer ignored).
 
 ### SM-23 — edge-definition geometry, body and context checks
 The §6.9 requirement checks (linear edge, outside of a sheet-metal body, `... exceeds edge
