@@ -24,6 +24,7 @@ pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
 mod solve;
+mod solver_context;
 mod spline_fit;
 pub mod spun_profile;
 #[cfg(test)]
