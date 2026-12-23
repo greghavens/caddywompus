@@ -17,6 +17,7 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+pub mod body_tree;
 mod compound;
 mod dimensions;
 mod least_motion;
