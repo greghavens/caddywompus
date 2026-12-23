@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod geo;
+pub(crate) mod math;
 pub(crate) mod mem;
 
 /// Development tap: runs one stage on raw working blocks (comparison tooling only).
