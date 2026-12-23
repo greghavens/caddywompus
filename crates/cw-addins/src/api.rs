@@ -15,7 +15,6 @@
 //! (`waitForFinish`) or at the next idle turn, and the result is true either way. `stop` on
 //! a program that is not running is true; otherwise it is the host's stop result.
 
-use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -27,8 +26,7 @@ use crate::error::{AddinError, AddinResult, api};
 use crate::manager::{ScriptManager, ScriptRecord};
 use crate::paths::EntryPath;
 
-/// The manager shared by every API object.
-pub type SharedManager = Rc<RefCell<ScriptManager>>;
+pub use crate::manager::SharedManager;
 
 /// `cw.core.Scripts`.
 #[derive(Clone, Debug)]
@@ -231,19 +229,22 @@ impl Script {
     /// still runs.
     pub fn run(&self, wait_for_finish: bool) -> AddinResult<bool> {
         api(|| {
-            let mut manager = self.manager.borrow_mut();
-            if manager.record(&self.entry).is_none() {
-                return Err(missing(&self.entry));
+            {
+                let mut manager = self.manager.borrow_mut();
+                if manager.record(&self.entry).is_none() {
+                    return Err(missing(&self.entry));
+                }
+                if manager.is_running(&self.entry) {
+                    return Ok(true);
+                }
+                manager.set_context(RunStopContext::api_run());
+                if !wait_for_finish {
+                    manager.queue_run(self.entry.clone());
+                    return Ok(true);
+                }
             }
-            if manager.is_running(&self.entry) {
-                return Ok(true);
-            }
-            manager.set_context(RunStopContext::api_run());
-            if wait_for_finish {
-                manager.run_script(&self.entry);
-            } else {
-                manager.queue_run(self.entry.clone());
-            }
+            // The program runs without the manager held, so its own code can use the API.
+            ScriptManager::run_shared(&self.manager, &self.entry);
             Ok(true)
         })
     }
@@ -251,12 +252,14 @@ impl Script {
     /// `stop()`: true when not running, otherwise the host's stop result.
     pub fn stop(&self) -> AddinResult<bool> {
         api(|| {
-            let mut manager = self.manager.borrow_mut();
-            if !manager.is_running(&self.entry) {
-                return Ok(true);
+            {
+                let mut manager = self.manager.borrow_mut();
+                if !manager.is_running(&self.entry) {
+                    return Ok(true);
+                }
+                manager.set_context(RunStopContext::api_stop());
             }
-            manager.set_context(RunStopContext::api_stop());
-            Ok(manager.stop_script(&self.entry))
+            Ok(ScriptManager::stop_shared(&self.manager, &self.entry))
         })
     }
 
@@ -267,7 +270,7 @@ impl Script {
 
     /// `isVisible = value`.
     pub fn set_is_visible(&self, value: bool) -> AddinResult<()> {
-        api(|| self.manager.borrow_mut().set_visible(&self.entry, value))
+        api(|| ScriptManager::set_visible_shared(&self.manager, &self.entry, value))
     }
 
     /// `edit()`.
@@ -518,7 +521,7 @@ mod tests {
 
     fn shared(fixture: Fixture) -> (tempfile::TempDir, Scripts) {
         let Fixture { dir, manager, .. } = fixture;
-        (dir, Scripts::new(Rc::new(RefCell::new(manager))))
+        (dir, Scripts::new(Rc::new(std::cell::RefCell::new(manager))))
     }
 
     #[test]

@@ -50,7 +50,8 @@ use crate::enums::{ENTRY_EXTENSIONS, HostType, LocationType, ScriptKind};
 use crate::error::{AddinError, AddinResult, ErrorCode};
 use crate::events::{CustomEvents, Event, EventHub};
 use crate::hosts::{
-    Console, HostEnvironment, InterpretedHost, ModuleLoader, NativeHost, ProgramSpec, ScriptHost,
+    Console, HostEnvironment, InterpretedHost, ModuleLoader, NativeHost, ProgramSpec, RunOutcome,
+    ScriptHost,
 };
 use crate::json::{JsonValue, to_formatted};
 use crate::manifest::{Manifest, ReaderSettings, manifest_path_for, probe_manifest_file};
@@ -158,6 +159,18 @@ pub struct ApplicationEventArgs {
     pub event_name: String,
 }
 
+/// The manager shared by the API objects and the application.
+pub type SharedManager = Rc<std::cell::RefCell<ScriptManager>>;
+
+/// A run between its two halves.
+struct PendingRun {
+    host: Box<dyn ScriptHost>,
+    context: RunStopContext,
+    debug: bool,
+    /// For a freshly made host, the editable flag it starts with.
+    fresh: Option<bool>,
+}
+
 /// Makes a host for one program.
 pub type HostFactory = Rc<dyn Fn(HostEnvironment) -> Box<dyn ScriptHost>>;
 
@@ -190,7 +203,7 @@ pub struct ScriptManager {
     loaders: HashMap<HostType, Rc<dyn ModuleLoader>>,
     context: RunStopContext,
     hub: EventHub,
-    custom_events: CustomEvents,
+    custom_events: Rc<CustomEvents>,
     console: Console,
     tasks: VecDeque<IdleTask>,
     last_run: VecDeque<EntryPath>,
@@ -240,7 +253,7 @@ impl ScriptManager {
             factories: HashMap::new(),
             loaders,
             context: RunStopContext::new(),
-            custom_events: CustomEvents::new(hub.clone()),
+            custom_events: Rc::new(CustomEvents::new(hub.clone())),
             startup_completed: hub.create_event("startupCompleted"),
             hub,
             console: Console::new(),
@@ -315,6 +328,12 @@ impl ScriptManager {
     #[must_use]
     pub fn custom_events(&self) -> &CustomEvents {
         &self.custom_events
+    }
+
+    /// The custom-event table, shared: deliveries can run without holding the manager.
+    #[must_use]
+    pub fn custom_events_shared(&self) -> Rc<CustomEvents> {
+        Rc::clone(&self.custom_events)
     }
 
     /// The console.
@@ -639,51 +658,97 @@ impl ScriptManager {
 
     /// The run worker for a known program; false when the program is unknown.
     pub fn run_script(&mut self, entry: &EntryPath) -> bool {
-        let Some(record) = self.records.get(entry).cloned() else {
+        let Some(mut pending) = self.begin_run(entry) else {
             return false;
         };
+        let outcome = pending.host.run(&pending.context, pending.debug);
+        self.end_run(entry, pending, outcome)
+    }
+
+    /// The first half of a run: the host the program runs in (the running one, whose
+    /// handlers are released, or a fresh one from the factory). `None` when the program
+    /// is unknown, never runs, or has no host.
+    fn begin_run(&mut self, entry: &EntryPath) -> Option<PendingRun> {
+        let record = self.records.get(entry).cloned()?;
         if record.name() == NEVER_RUN_NAME {
-            return false;
+            return None;
         }
         let debug = self.debug_mode;
-        if let Some(mut host) = self.running.remove(entry) {
+        let context = self.context.clone();
+        if let Some(host) = self.running.remove(entry) {
             self.hub.release_all_handlers(entry.as_str());
-            let outcome = host.run(&self.context, debug);
-            if outcome.success && !outcome.ended {
-                self.running.insert(entry.clone(), host);
-            } else {
-                self.running_editable.remove(entry);
-            }
-            return outcome.success;
+            return Some(PendingRun {
+                host,
+                context,
+                debug,
+                fresh: None,
+            });
         }
-        let Some(factory) = self.factories.get(&record.host_type).cloned() else {
-            return false;
-        };
-        let Some(environment) = self.environment(&record) else {
-            return false;
-        };
-        let mut host = factory(environment);
+        let factory = self.factories.get(&record.host_type).cloned()?;
+        let environment = self.environment(&record)?;
+        let host = factory(environment);
         if record.kind() == ScriptKind::AddIn {
             self.console
                 .write(format!("starting add-in {}", record.name()));
         }
-        let outcome = host.run(&self.context, debug);
-        if outcome.success && !outcome.ended {
-            self.running.insert(entry.clone(), host);
-            self.running_editable
-                .insert(entry.clone(), record.manifest.edit_enabled);
+        Some(PendingRun {
+            host,
+            context,
+            debug,
+            fresh: Some(record.manifest.edit_enabled),
+        })
+    }
+
+    /// The second half of a run: the host enters the running table when the program
+    /// keeps running.
+    fn end_run(&mut self, entry: &EntryPath, pending: PendingRun, outcome: RunOutcome) -> bool {
+        let PendingRun { host, fresh, .. } = pending;
+        match fresh {
+            None => {
+                if outcome.success && !outcome.ended {
+                    self.running.insert(entry.clone(), host);
+                } else {
+                    self.running_editable.remove(entry);
+                }
+            }
+            Some(edit_enabled) => {
+                if outcome.success && !outcome.ended {
+                    self.running.insert(entry.clone(), host);
+                    self.running_editable.insert(entry.clone(), edit_enabled);
+                }
+                self.remember_run(entry);
+            }
         }
-        self.remember_run(entry);
         outcome.success
+    }
+
+    /// [`ScriptManager::run_script`] on a shared manager, without holding the manager
+    /// while the program runs: the program's own code can then reach every API object
+    /// that uses the manager (the scripts collection, custom events, ...).
+    pub fn run_shared(manager: &SharedManager, entry: &EntryPath) -> bool {
+        let Some(mut pending) = manager.borrow_mut().begin_run(entry) else {
+            return false;
+        };
+        let outcome = pending.host.run(&pending.context, pending.debug);
+        manager.borrow_mut().end_run(entry, pending, outcome)
     }
 
     /// Stops a program. A program in the running table gets its host's `stop`, leaves the
     /// table, and loses every handler it registered; the result is the host's. Any other
     /// program only loses its handlers, and the result is true.
     pub fn stop_script(&mut self, entry: &EntryPath) -> bool {
-        let Some(mut host) = self.running.remove(entry) else {
-            self.hub.release_all_handlers(entry.as_str());
+        let Some((mut host, context)) = self.begin_stop(entry) else {
             return true;
+        };
+        let result = host.stop(&context);
+        self.end_stop(entry);
+        result
+    }
+
+    fn begin_stop(&mut self, entry: &EntryPath) -> Option<(Box<dyn ScriptHost>, RunStopContext)> {
+        let Some(host) = self.running.remove(entry) else {
+            self.hub.release_all_handlers(entry.as_str());
+            return None;
         };
         self.running_editable.remove(entry);
         self.stopping.insert(entry.clone());
@@ -695,9 +760,22 @@ impl ScriptManager {
             self.console
                 .write(format!("stopping add-in {}", entry.name()));
         }
-        let result = host.stop(&self.context);
+        Some((host, self.context.clone()))
+    }
+
+    fn end_stop(&mut self, entry: &EntryPath) {
         self.stopping.remove(entry);
         self.hub.release_all_handlers(entry.as_str());
+    }
+
+    /// [`ScriptManager::stop_script`] on a shared manager, without holding the manager
+    /// while the program's `stop` runs.
+    pub fn stop_shared(manager: &SharedManager, entry: &EntryPath) -> bool {
+        let Some((mut host, context)) = manager.borrow_mut().begin_stop(entry) else {
+            return true;
+        };
+        let result = host.stop(&context);
+        manager.borrow_mut().end_stop(entry);
         result
     }
 
@@ -781,18 +859,65 @@ impl ScriptManager {
 
     /// Stops every running program whose code called `cw.terminate()`.
     pub fn stop_terminated(&mut self) {
-        let requested: Vec<EntryPath> = self
-            .running
+        for entry in self.terminate_requests() {
+            self.stop_script(&entry);
+        }
+    }
+
+    /// [`ScriptManager::process_idle`] on a shared manager: no program code runs while the
+    /// manager is held.
+    pub fn process_idle_shared(manager: &SharedManager) -> usize {
+        let tasks: Vec<IdleTask> = manager.borrow_mut().tasks.drain(..).collect();
+        let mut ran = 0;
+        for task in tasks {
+            match task {
+                IdleTask::Run(entry) => {
+                    let running = manager.borrow().is_running(&entry);
+                    if !running {
+                        Self::run_shared(manager, &entry);
+                    }
+                    ran += 1;
+                }
+            }
+        }
+        let events = Rc::clone(&manager.borrow().custom_events);
+        ran += events.process_idle();
+        Self::stop_terminated_shared(manager);
+        ran
+    }
+
+    fn terminate_requests(&self) -> Vec<EntryPath> {
+        self.running
             .iter()
             .filter(|(_, host)| {
                 host.runtime()
                     .is_some_and(|runtime| runtime.take_terminate_request())
             })
             .map(|(entry, _)| entry.clone())
-            .collect();
+            .collect()
+    }
+
+    /// [`ScriptManager::stop_terminated`] on a shared manager.
+    pub fn stop_terminated_shared(manager: &SharedManager) {
+        let requested = manager.borrow().terminate_requests();
         for entry in requested {
-            self.stop_script(&entry);
+            Self::stop_shared(manager, &entry);
         }
+    }
+
+    /// [`ScriptManager::fire_closing_down`] on a shared manager.
+    pub fn fire_closing_down_shared(manager: &SharedManager) -> bool {
+        let (running, context) = {
+            let mut this = manager.borrow_mut();
+            this.context = RunStopContext::closing();
+            this.running_editable.clear();
+            (std::mem::take(&mut this.running), this.context.clone())
+        };
+        let mut all = true;
+        for (_entry, mut host) in running {
+            all &= host.stop(&context);
+        }
+        all
     }
 
     /// The runtime state of a running program.
@@ -831,21 +956,52 @@ impl ScriptManager {
     /// rewrites the list; showing clears the mark and rewrites the list (run-on-startup is
     /// not restored and nothing runs).
     pub fn set_visible(&mut self, entry: &EntryPath, value: bool) -> AddinResult<()> {
-        let record = self.known_mut(entry)?;
-        if record.is_removed != value {
-            return Ok(());
-        }
-        record.is_removed = !value;
-        if !value {
-            if record.kind() == ScriptKind::AddIn {
-                record.run_on_startup = false;
-            }
-            if self.is_running(entry) {
+        match self.begin_set_visible(entry, value)? {
+            None => return Ok(()),
+            Some(true) => {
                 self.context = RunStopContext::api_stop();
                 self.stop_script(entry);
             }
+            Some(false) => {}
         }
         self.save_state();
+        Ok(())
+    }
+
+    /// The flag changes of `isVisible = value`: `None` when nothing changes, otherwise
+    /// whether the running program must stop.
+    fn begin_set_visible(&mut self, entry: &EntryPath, value: bool) -> AddinResult<Option<bool>> {
+        let record = self.known_mut(entry)?;
+        if record.is_removed != value {
+            return Ok(None);
+        }
+        record.is_removed = !value;
+        if value {
+            return Ok(Some(false));
+        }
+        if record.kind() == ScriptKind::AddIn {
+            record.run_on_startup = false;
+        }
+        Ok(Some(self.is_running(entry)))
+    }
+
+    /// [`ScriptManager::set_visible`] on a shared manager: the program's `stop` runs
+    /// without the manager held.
+    pub fn set_visible_shared(
+        manager: &SharedManager,
+        entry: &EntryPath,
+        value: bool,
+    ) -> AddinResult<()> {
+        let change = manager.borrow_mut().begin_set_visible(entry, value)?;
+        match change {
+            None => return Ok(()),
+            Some(true) => {
+                manager.borrow_mut().context = RunStopContext::api_stop();
+                Self::stop_shared(manager, entry);
+            }
+            Some(false) => {}
+        }
+        manager.borrow().save_state();
         Ok(())
     }
 
