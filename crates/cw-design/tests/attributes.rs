@@ -34,7 +34,7 @@ fn attributes_upsert_search_and_survive_a_save() {
     assert_eq!(d.attributes(&root).unwrap().len(), 3);
     assert_eq!(
         d.attribute_group_names(&root).unwrap(),
-        ["alpha", "aaaa", "re:alpha"]
+        ["aaaa", "alpha", "re:alpha"]
     );
     assert_eq!(d.attribute_by_name(&root, "alpha", "k").unwrap(), Some(a));
     assert!(d.attributes_by_group(&root, "").unwrap().is_empty());
