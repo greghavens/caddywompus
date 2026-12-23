@@ -1763,3 +1763,67 @@ fn symmetric_directions_end_mirror_images() {
     let (a1, a2) = (s.body(1).unwrap().angle, s.body(2).unwrap().angle);
     assert!((a1 + a2).abs() < 1e-9, "{a1} {a2}");
 }
+
+fn symmetric_lines(a: usize, b: usize) -> Constraint2D {
+    // Each body's local x axis, about the world x axis of grounded body 0.
+    Constraint2D::SymmetricLines {
+        geom: pair(a, b),
+        line1a: Local::pt(0.0, 0.0),
+        line1b: Local::pt(1.0, 0.0),
+        line2a: Local::pt(0.0, 0.0),
+        line2b: Local::pt(1.0, 0.0),
+        axis1: Local::pt(0.0, 0.0),
+        axis2: Local::pt(1.0, 0.0),
+        axis_body: 0,
+    }
+}
+
+/// A body's local x axis in world terms: its origin and direction angle.
+fn x_axis(s: &ConstraintSystem, i: usize) -> ((f64, f64), f64) {
+    let b = s.body(i).unwrap();
+    ((b.x, b.y), b.angle)
+}
+
+#[test]
+fn symmetric_lines_on_two_bodies_end_mirror_images() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.4));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, -0.2));
+    s.add_constraint(symmetric_lines(1, 2)).unwrap();
+    s.solve().unwrap();
+    let ((x1, y1), a1) = x_axis(&s, 1);
+    let ((x2, y2), a2) = x_axis(&s, 2);
+    // The second line holds the mirror image of the first line's origin, at the
+    // mirrored angle (modulo a half turn).
+    let (mx, my) = (x1, -y1);
+    let off = (mx - x2) * a2.sin() - (my - y2) * a2.cos();
+    assert!(off.abs() < 1e-9, "{off}");
+    let turn = (a1 + a2).rem_euclid(std::f64::consts::PI);
+    assert!(turn.min(std::f64::consts::PI - turn) < 1e-9, "{a1} {a2}");
+}
+
+#[test]
+fn symmetric_crossing_lines_on_one_body_put_their_bisector_on_the_axis() {
+    // Lines at ±0.5 rad through (1, 0) of body 1, which starts turned and moved.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.5, 1.0, 0.3));
+    let (c, sn) = (0.5f64.cos(), 0.5f64.sin());
+    s.add_constraint(Constraint2D::SymmetricLines {
+        geom: pair(1, 1),
+        line1a: Local::pt(1.0, 0.0),
+        line1b: Local::pt(1.0 + c, sn),
+        line2a: Local::pt(1.0, 0.0),
+        line2b: Local::pt(1.0 + c, -sn),
+        axis1: Local::pt(0.0, 0.0),
+        axis2: Local::pt(1.0, 0.0),
+        axis_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let b = s.body(1).unwrap();
+    // The crossing (1, 0) and the bisector direction (1, 0) land on the x axis.
+    assert!((b.y + b.angle.sin()).abs() < 1e-9, "{} {}", b.y, b.angle);
+    assert!(b.angle.sin().abs() < 1e-9, "{}", b.angle);
+}
