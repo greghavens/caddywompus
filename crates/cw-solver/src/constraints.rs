@@ -524,14 +524,16 @@ pub enum Constraint2D {
     /// Point `point` on body A on ellipse `ellipse` (in body B's frame), at the curve
     /// parameter held by auxiliary variable `param`. Two equation rows, the point minus the
     /// ellipse point at the parameter; the met row is their distance, met at or below the
-    /// linear tolerance. With `at_vertex` the point is the ellipse's major vertex (the
-    /// point at parameter zero): it is solved as a coincidence with that vertex.
+    /// linear tolerance. The parameter starts at the ellipse point closest to the point.
+    /// With `fixed` the parameter is never moved and has no column; with the radii fixed
+    /// as well the constraint is solved as a coincidence with the ellipse point at the
+    /// parameter, held on the ellipse's body.
     PointOnEllipse {
         geom: BodyPair,
         point: Local,
         ellipse: crate::geom::Ellipse,
         param: usize,
-        at_vertex: bool,
+        fixed: bool,
     },
     /// Point `point` on body A on polyline `polyline` (in body B's frame), at the
     /// parameter held by auxiliary variable `param` (starting at the parameter of the
