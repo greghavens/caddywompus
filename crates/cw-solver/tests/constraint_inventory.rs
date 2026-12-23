@@ -56,6 +56,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointOnCurve { .. } => "PointOnCurve",
         Constraint2D::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
         Constraint2D::TangentLineEllipse { .. } => "TangentLineEllipse",
+        Constraint2D::TangentCircleEllipse { .. } => "TangentCircleEllipse",
         Constraint2D::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
         Constraint2D::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
     }
@@ -423,6 +424,23 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "TangentCircleEllipse",
+            Constraint2D::TangentCircleEllipse {
+                geom: geom(),
+                ellipse: cw_solver::geom::Ellipse::new(
+                    cw_solver::geom::V2::new(0.0, 0.0),
+                    cw_solver::geom::V2::new(1.0, 0.0),
+                    3.0,
+                    2.0,
+                ),
+                bias: Local::pt(0.0, 0.0),
+                angle: 0.0,
+                tangent_point: None,
+                anchor: None,
+                aux: [0],
+            },
+        ),
+        (
             "TangentLineEllipse",
             Constraint2D::TangentLineEllipse {
                 geom: geom(),
@@ -568,10 +586,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 41);
+    assert_eq!(names.len(), 42);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 41);
+    assert_eq!(names.len(), 42);
 }
 
 #[test]
