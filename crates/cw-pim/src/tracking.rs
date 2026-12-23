@@ -554,7 +554,7 @@ impl<E: Copy> VertexTrackable<E> {
 }
 
 /// Makes the recipes of bodies.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BodyTrackerV1;
 
 impl BodyTrackerV1 {
@@ -1610,7 +1610,7 @@ fn is_seam<K: TrackingKernel>(kernel: &K, edge: K::Entity) -> bool {
 }
 
 /// Makes the recipes of faces.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FaceTrackerV1;
 
 impl FaceTrackerV1 {
@@ -1669,7 +1669,7 @@ impl FaceTrackerV1 {
 }
 
 /// Makes the recipes of edges.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EdgeTrackerV1;
 
 impl EdgeTrackerV1 {
@@ -1721,6 +1721,33 @@ impl EdgeTrackerV1 {
         }
         let data = build.edges[&edge].clone();
         Some(build.into_recipe(RecipeData::Edge(data)))
+    }
+}
+
+/// The tracker that reads a recipe of one kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ITracker {
+    /// Faces and bounded faces.
+    Face(FaceTrackerV1),
+    /// Edges.
+    Edge(EdgeTrackerV1),
+    /// Vertices.
+    Vertex(VertexTrackerV1),
+    /// Bodies.
+    Body(BodyTrackerV1),
+}
+
+impl Recipe {
+    /// The tracker for this recipe's data, chosen by the data's kind name; none without
+    /// data.
+    pub fn make_tracker(&self) -> Option<ITracker> {
+        match self.data()?.name() {
+            "face_recipe_data" | "bounded_face_recipe_data" => Some(ITracker::Face(FaceTrackerV1)),
+            "edge_recipe_data" => Some(ITracker::Edge(EdgeTrackerV1)),
+            "vertex_recipe_data" => Some(ITracker::Vertex(VertexTrackerV1)),
+            "body_recipe_data" => Some(ITracker::Body(BodyTrackerV1)),
+            _ => None,
+        }
     }
 }
 
@@ -1791,7 +1818,7 @@ pub fn match_edge_face_groups<K: TrackingKernel>(
 }
 
 /// Makes the recipes of vertices.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VertexTrackerV1;
 
 impl VertexTrackerV1 {
@@ -2573,5 +2600,36 @@ pub(crate) mod tests {
         );
         assert!(groups.is_empty());
         assert_eq!(EdgeFaceGroup::from_code(0), EdgeFaceGroup::EdgeFaces);
+    }
+
+    #[test]
+    fn each_recipe_kind_gets_its_tracker() {
+        let with = |d: RecipeData| Recipe::with(names(&["f"]), Vec::new(), Some(d));
+        let face = FaceRecipeData::new(0, -1);
+        assert_eq!(
+            with(RecipeData::Face(face.clone())).make_tracker(),
+            Some(ITracker::Face(FaceTrackerV1))
+        );
+        let bounded = BoundedFaceRecipeData {
+            face,
+            adjacent_edges: Vec::new(),
+        };
+        assert_eq!(
+            with(RecipeData::BoundedFace(bounded)).make_tracker(),
+            Some(ITracker::Face(FaceTrackerV1))
+        );
+        assert_eq!(
+            with(RecipeData::Edge(edge_data(0, vec![], vec![]))).make_tracker(),
+            Some(ITracker::Edge(EdgeTrackerV1))
+        );
+        assert_eq!(
+            with(RecipeData::Vertex(vertex_data(0, vec![], vec![]))).make_tracker(),
+            Some(ITracker::Vertex(VertexTrackerV1))
+        );
+        assert_eq!(
+            with(RecipeData::Body(BodyRecipeData::new(0, -1))).make_tracker(),
+            Some(ITracker::Body(BodyTrackerV1))
+        );
+        assert_eq!(Recipe::new().make_tracker(), None);
     }
 }
