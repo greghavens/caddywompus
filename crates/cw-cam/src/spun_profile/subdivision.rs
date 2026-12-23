@@ -526,6 +526,277 @@ pub fn intersect_segment_segment(
     Some((far, overlap))
 }
 
+/// The unit vector along `v`, or zero when it is shorter than 1e-9.
+#[must_use]
+pub fn normalized2(v: V2) -> V2 {
+    let l = (v[1] * v[1] + v[0] * v[0]).sqrt();
+    if -1e-9 < l && l < 1e-9 {
+        return [0.0, 0.0];
+    }
+    [(1.0 / l) * v[0], (1.0 / l) * v[1]]
+}
+
+/// True when `p` lies on the arc from `s` to `e` about `c`: within `tol` (a squared distance)
+/// of an end, or on the arc's side of its chord; with `strict` also within the tolerance of
+/// the circle.
+#[must_use]
+pub fn arc_contains_point(s: V2, e: V2, c: V2, p: V2, tol: f64, strict: bool) -> bool {
+    if d2(s, p) <= tol {
+        return true;
+    }
+    if tol < d2(e, p) {
+        if strict {
+            let rs = d2(s, c).sqrt();
+            let st = tol.sqrt();
+            let dp = (p[1] - c[1]) * (p[1] - c[1]) + (p[0] - c[0]) * (p[0] - c[0]);
+            if (rs + st) * (rs + st) < dp || dp < (rs - st) * (rs - st) {
+                return false;
+            }
+        }
+        return 0.0 <= (s[0] - e[0]) * (p[1] - s[1]) - (s[1] - e[1]) * (p[0] - s[0]);
+    }
+    true
+}
+
+/// Intersection of the segment `p1 p2` with the arc from `s` to `e` about `c`.
+///
+/// With `snap_to_segment` the candidate points snap to the segment's ends, otherwise to the
+/// arc's. With `prefer_far`, when both candidates qualify and the nearer one is within the
+/// minimum distance of the reference end, the farther one is taken.
+#[must_use]
+pub fn intersect_segment_arc(
+    p1: V2,
+    p2: V2,
+    s: V2,
+    e: V2,
+    c: V2,
+    snap_to_segment: bool,
+    prefer_far: bool,
+) -> Option<V2> {
+    let ms = MIN_DIST_SQ;
+    let t1 = (p2[0] - p1[0]) * (e[0] - s[0]) + (p2[1] - p1[1]) * (e[1] - s[1]);
+    let (mut a, mut b) = (p2, p1);
+    if (p1[0] - p2[0]) * (e[0] - s[0]) + (p1[1] - p2[1]) * (e[1] - s[1]) < t1 {
+        a = p1;
+        b = p2;
+    }
+    let u = normalized2([b[0] - a[0], b[1] - a[1]]);
+    let proj = (c[1] - a[1]) * u[1] + (c[0] - a[0]) * u[0];
+    let fx = u[0] * proj + a[0];
+    let fy = u[1] * proj + a[1];
+    let r = d2(s, c).sqrt();
+    let h2 = (fy - c[1]) * (fy - c[1]) + (fx - c[0]) * (fx - c[0]);
+    if (r + MIN_DIST) * (r + MIN_DIST) < h2 {
+        return None;
+    }
+    let k = r * r - h2;
+    let m = if 0.0 <= k { k.sqrt() } else { 0.0 };
+    let mut c1 = [fx + u[0] * m, fy + u[1] * m];
+    let mut c2 = [fx - u[0] * m, fy - u[1] * m];
+    if !snap_to_segment && m == 0.0 {
+        let n = normalized2([c1[0] - c[0], c1[1] - c[1]]);
+        c1 = [r * n[0] + c[0], r * n[1] + c[1]];
+        c2 = c1;
+    }
+    let reference = if snap_to_segment { s } else { p1 };
+    let (mut x, mut y) = (c1, c2);
+    if d2(reference, c2) <= d2(reference, c1) {
+        x = c2;
+        y = c1;
+    }
+    let (lo, hi) = if snap_to_segment { (a, b) } else { (s, e) };
+    for q in [&mut x, &mut y] {
+        if ms <= d2(*q, hi) {
+            if d2(*q, lo) < ms {
+                *q = lo;
+            }
+        } else {
+            *q = hi;
+        }
+    }
+    let seg_tol = if snap_to_segment { 0.0 } else { ms };
+    let arc_tol = if snap_to_segment { ms } else { 0.0 };
+    let ok_x = segment_contains_point(a, b, x, seg_tol, false)
+        && arc_contains_point(s, e, c, x, arc_tol, false);
+    let ok_y = segment_contains_point(a, b, y, seg_tol, false)
+        && arc_contains_point(s, e, c, y, arc_tol, false);
+    if ok_x {
+        if !ok_y || !prefer_far || ms <= d2(x, reference) {
+            return Some(x);
+        }
+        return Some(y);
+    }
+    if ok_y {
+        return Some(y);
+    }
+    if snap_to_segment {
+        let q = if segment_contains_point(p1, p2, s, ms, true) {
+            s
+        } else if segment_contains_point(p1, p2, e, ms, true) {
+            e
+        } else {
+            return None;
+        };
+        let (dx, dy) = (p2[0] - p1[0], p2[1] - p1[1]);
+        let t = ((q[0] - p1[0]) * dx + (q[1] - p1[1]) * dy) / (dy * dy + dx * dx);
+        let mut out = [t * dx + p1[0], t * dy + p1[1]];
+        if ms <= d2(out, a) {
+            if d2(out, b) < ms {
+                out = b;
+            }
+        } else {
+            out = a;
+        }
+        if !segment_contains_point(p1, p2, out, 0.0, false) {
+            return None;
+        }
+        return arc_contains_point(s, e, c, out, ms * 4.0, true).then_some(out);
+    }
+    let q = if arc_contains_point(s, e, c, p1, ms, true) {
+        p1
+    } else if arc_contains_point(s, e, c, p2, ms, true) {
+        p2
+    } else {
+        return None;
+    };
+    let n = normalized2([q[0] - c[0], q[1] - c[1]]);
+    let mut out = [r * n[0] + c[0], r * n[1] + c[1]];
+    if ms <= d2(out, s) {
+        if d2(out, e) < ms {
+            out = e;
+        }
+    } else {
+        out = s;
+    }
+    if !arc_contains_point(s, e, c, out, 0.0, false) {
+        return None;
+    }
+    segment_contains_point(a, b, out, ms * 4.0, true).then_some(out)
+}
+
+/// The four edges of a box in the order the box tests visit them: left, right, bottom, top.
+fn box_edges(bx: &PsBox) -> [(V2, V2); 4] {
+    [
+        ([bx.xmin, bx.ymin], [bx.xmin, bx.ymax]),
+        ([bx.xmax, bx.ymin], [bx.xmax, bx.ymax]),
+        ([bx.xmin, bx.ymin], [bx.xmax, bx.ymin]),
+        ([bx.xmin, bx.ymax], [bx.xmax, bx.ymax]),
+    ]
+}
+
+/// True when the straight segment `a b` touches the box.
+#[must_use]
+pub fn line_touches_box(bx: &PsBox, a: V2, b: V2) -> bool {
+    let inside = |p: V2| {
+        !(p[0] < bx.xmin - MIN_DIST
+            || MIN_DIST + bx.xmax <= p[0]
+            || p[1] < bx.ymin - MIN_DIST
+            || MIN_DIST + bx.ymax <= p[1])
+    };
+    if inside(a) || inside(b) {
+        return true;
+    }
+    let edges = box_edges(bx);
+    if edges
+        .iter()
+        .any(|&(q1, q2)| intersect_segment_segment(a, b, q1, q2, false).is_some())
+    {
+        return true;
+    }
+    edges.iter().any(|&(q1, q2)| {
+        let d1 = super::dist_point_segment(q1, a, b);
+        let d2 = super::dist_point_segment(q2, a, b);
+        let m = if d1 <= d2 { d2 } else { d1 };
+        m < MIN_DIST
+    })
+}
+
+/// True when the arc from `s` to `e` about `c` crosses an edge of the box.
+#[must_use]
+pub fn arc_crosses_box(bx: &PsBox, s: V2, e: V2, c: V2) -> bool {
+    box_edges(bx)
+        .iter()
+        .any(|&(q1, q2)| intersect_segment_arc(q1, q2, s, e, c, true, false).is_some())
+}
+
+impl PlanarSubdivision {
+    /// True when segment `s` touches box `b`.
+    #[must_use]
+    pub fn segment_touches_box(&self, b: BoxId, s: SegId) -> bool {
+        let bx = &self.boxes[b];
+        let (a, e) = (self.start_of(s), self.end_of(s));
+        let seg = &self.segments[s];
+        if !seg.is_arc {
+            return line_touches_box(bx, a, e);
+        }
+        bx.contains(a) || bx.contains(e) || arc_crosses_box(bx, a, e, seg.center)
+    }
+
+    /// Split box `b` into a grid of child boxes when it holds more than 32 segments and is
+    /// at least a thousandth of the root's width, recursively.
+    pub fn split_box(&mut self, b: BoxId) {
+        let (xmin, xmax, ymin, ymax) = {
+            let bx = &self.boxes[b];
+            (bx.xmin, bx.xmax, bx.ymin, bx.ymax)
+        };
+        let root = &self.boxes[Self::ROOT];
+        let width = xmax - xmin;
+        if !(self.boxes[b].segments.len() > 32 && (root.xmax - root.xmin) * 0.001 <= width) {
+            return;
+        }
+        let parent_segments = self.boxes[b].segments.clone();
+        for &s in &parent_segments {
+            self.segments[s].boxes.retain(|&x| x != b);
+        }
+        let (nx, ny) = (self.split_columns, self.split_rows);
+        let height = ymax - ymin;
+        let mut x0 = xmin;
+        for i in 0..nx {
+            let x1 = if i < nx - 1 {
+                f64::from(i + 1) * (width / f64::from(nx)) + xmin
+            } else {
+                xmax
+            };
+            let mut y0 = ymin;
+            let mut column = Vec::new();
+            for j in 0..ny {
+                let y1 = if j < ny - 1 {
+                    f64::from(j + 1) * (height / f64::from(ny)) + ymin
+                } else {
+                    ymax
+                };
+                let child = self.boxes.len();
+                self.boxes.push(PsBox {
+                    xmin: x0,
+                    xmax: x1,
+                    ymin: y0,
+                    ymax: y1,
+                    parent: Some(b),
+                    row: j,
+                    column: i,
+                    segments: Vec::new(),
+                    children: Vec::new(),
+                });
+                column.push(child);
+                for &s in &parent_segments {
+                    if self.segment_touches_box(child, s) {
+                        self.insert_into_box(child, s);
+                        let boxes = &mut self.segments[s].boxes;
+                        if let Err(at) = boxes.binary_search(&child) {
+                            boxes.insert(at, child);
+                        }
+                    }
+                }
+                self.split_box(child);
+                y0 = y1;
+            }
+            self.boxes[b].children.push(column);
+            x0 = x1;
+        }
+        self.boxes[b].segments.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +835,55 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_crowded_box_splits_into_grids_recursively() {
+        let mut ps = PlanarSubdivision::new([0.0, 0.0], [4.0, 4.0], 0.001, true);
+        for k in 0..33 {
+            let y = 0.05 + f64::from(k) * 0.05;
+            let a = ps.vertices.len();
+            for x in [0.5, 3.5] {
+                ps.vertices.push(PsVertex {
+                    pos: [x, y],
+                    segments: Vec::new(),
+                    mark: 0,
+                });
+            }
+            let s = ps.segments.len();
+            ps.segments.push(PsSegment {
+                center: [0.0, 0.0],
+                start: a,
+                end: a + 1,
+                is_arc: false,
+                boxes: vec![0],
+            });
+            ps.insert_into_box(0, s);
+        }
+        ps.split_box(0);
+        // Both lower boxes still hold all 33 segments, so each splits again before the next
+        // column is made.
+        assert_eq!(ps.boxes[0].children, vec![vec![1, 6], vec![7, 12]]);
+        assert_eq!(ps.boxes[1].children, vec![vec![2, 3], vec![4, 5]]);
+        assert!(ps.boxes[0].segments.is_empty() && ps.boxes[6].segments.is_empty());
+        assert_eq!(ps.segments[0].boxes, vec![2, 4, 8, 10]);
+        assert_eq!(ps.locate_box([3.0, 3.0], None), Some(12));
+        assert_eq!(ps.locate_box([0.5, 0.5], Some(12)), Some(2));
+    }
+
+    #[test]
+    fn a_segment_through_a_circle_meets_its_arc() {
+        // Upper half circle of radius 1 about the origin, run counter-clockwise from (1, 0)
+        // to (-1, 0); the vertical segment x = 0 meets it at (0, 1).
+        let p = intersect_segment_arc(
+            [0.0, -2.0],
+            [0.0, 2.0],
+            [1.0, 0.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+            true,
+            false,
+        );
+        assert_eq!(p, Some([0.0, 1.0]));
+    }
     #[test]
     fn a_component_root_position_is_unique_and_snaps_to_the_axis() {
         let mut ps = PlanarSubdivision::new([-1.0, -1.0], [3.0, 3.0], 0.001, true);
