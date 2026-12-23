@@ -649,22 +649,58 @@ impl DimensionRecipe {
     ) -> Option<usize> {
         let mut it = cs.into_iter();
         let first = it.next()?;
-        let g = self.add_dimension(views, first, None)?;
+        let mut g = self.add_dimension(views, first, None)?;
         for c in it {
             if let Some(o) = self.add_dimension(views, c, Some(g))
                 && o != g
+                && self.merge(g, o)
+                && o < g
             {
-                self.merge(g, o);
+                g -= 1;
             }
         }
         Some(g)
     }
 
-    /// Move every member of group `from` into group `into`. The emptied group stays in the
-    /// recipe, and the moved dimensions still name it as theirs, as the engine leaves them.
-    pub fn merge(&mut self, into: usize, from: usize) {
-        let moved = std::mem::take(&mut self.groups[from].members);
+    /// Move every member of group `from` into group `into` and remove `from` from the
+    /// recipe; later groups move down one place. Two groups that both hold a locked
+    /// dimension are not merged. Returns whether the groups were merged.
+    pub fn merge(&mut self, into: usize, from: usize) -> bool {
+        if into == from || from >= self.groups.len() || into >= self.groups.len() {
+            return false;
+        }
+        let locked = |g: &NonFungibleConstraint| {
+            g.members
+                .iter()
+                .any(|&m| self.constraints[m].zone & ZONE_LOCKED != 0)
+        };
+        if locked(&self.groups[into]) && locked(&self.groups[from]) {
+            return false;
+        }
+        let moved = self.remove_group(from);
+        let into = if into > from { into - 1 } else { into };
+        for &m in &moved {
+            self.constraints[m].group = Some(into);
+        }
         self.groups[into].members.extend(moved);
+        true
+    }
+
+    /// Take group `g` out of the recipe, returning its members (which then name no group);
+    /// later groups move down one place.
+    pub fn remove_group(&mut self, g: usize) -> Vec<usize> {
+        let members = self.groups.remove(g).members;
+        for &m in &members {
+            self.constraints[m].group = None;
+        }
+        for c in &mut self.constraints {
+            if let Some(o) = c.group
+                && o > g
+            {
+                c.group = Some(o - 1);
+            }
+        }
+        members
     }
 
     /// Whether `a` ranks below `b`: by zone, then priority, then kind, then a dimension on a
