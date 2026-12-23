@@ -710,3 +710,89 @@ fn collinear(o1: V2<f64>, d1: V2<f64>, o2: V2<f64>, d2: V2<f64>, lin: f64, ang: 
     let f = foot.minus(o1);
     f.dot(f) <= lin * lin
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(value: f64) -> Constraint2D {
+        Constraint2D::LineLineDistance {
+            geom: pair(0, 1),
+            a1: Local::pt(0.0, 0.0),
+            a2: Local::pt(1.0, 0.0),
+            b1: Local::pt(0.0, 0.0),
+            b2: Local::pt(1.0, 0.0),
+            value,
+        }
+    }
+
+    fn system() -> ConstraintSystem {
+        let mut s = ConstraintSystem::new();
+        let mut g = RigidBody::new(0, 0.0, 0.0, 0.0);
+        g.set_grounded(true);
+        s.add_body(g);
+        s.add_body(RigidBody::new(1, 0.5, 2.0, 0.1));
+        s.add_body(RigidBody::new(2, 3.0, 0.0, 0.0));
+        s
+    }
+
+    fn kinds(s: &ConstraintSystem, id: usize) -> Vec<&'static str> {
+        s.prepared[&id]
+            .pieces
+            .iter()
+            .map(|(_, p)| p.kind_name())
+            .collect()
+    }
+
+    #[test]
+    fn a_line_line_distance_is_a_parallel_and_a_point_line_stick() {
+        let mut s = system();
+        let h = s.add_constraint(lines(3.0)).unwrap();
+        s.prepare();
+        assert_eq!(
+            kinds(&s, h.id),
+            ["Parallel", "CoincidentPoints", "Parallel", "PointOnLine"]
+        );
+        assert!(matches!(
+            s.prepared[&h.id].shape,
+            Shape::LineStick {
+                at: 1,
+                line_body: 1,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_zero_line_line_distance_is_collinear() {
+        let mut s = system();
+        let h = s.add_constraint(lines(0.0)).unwrap();
+        s.prepare();
+        assert_eq!(kinds(&s, h.id), ["Parallel", "PointOnLine"]);
+    }
+
+    #[test]
+    fn zero_distances_joining_both_lines_leave_only_the_parallel() {
+        let mut s = system();
+        // The point of body 2 lies on line a (body 0) and on line b (body 1) by zero
+        // point-line distances; the line-line distance created at zero then only keeps
+        // the lines parallel.
+        for lb in [0, 1] {
+            s.add_constraint(Constraint2D::PointLineDistance {
+                geom: pair(2, lb),
+                point: Local::pt(0.0, 0.0),
+                point_body: 2,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: lb,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: lb,
+                value: 0.0,
+            })
+            .unwrap();
+        }
+        s.bodies[1] = RigidBody::new(1, 0.0, 0.0, 0.0);
+        let h = s.add_constraint(lines(0.0)).unwrap();
+        s.prepare();
+        assert_eq!(kinds(&s, h.id), ["Parallel"]);
+    }
+}
