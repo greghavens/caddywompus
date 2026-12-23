@@ -355,16 +355,7 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 let fresh = make::min_rotation(p, list(subs)?.to_vec())?;
                 build::dlaw(p, fresh, 0, 1)?
             }
-            C::MultipleCurve => {
-                let s = list(subs)?;
-                let n = s.len();
-                let mut out = Vec::with_capacity(n);
-                for l in &s[..n.saturating_sub(1)] {
-                    out.push(d(p, l, which)?);
-                }
-                out.push(need(s.last().ok_or(NO_LAW)?)?.clone());
-                build::multi(C::PermanentDomain, out)
-            }
+            C::MultipleCurve => crate::multicur::derivative_of(p, list(subs)?, which)?,
             C::Piecewise => {
                 let s = list(subs)?;
                 let n = s.len();
