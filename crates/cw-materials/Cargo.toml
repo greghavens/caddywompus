@@ -23,6 +23,10 @@ libz-sys = { version = "1.1.33", default-features = false, features = ["static",
 # The default SPD writer deflate (greedy, 128 probes, `78 01` header): miniz_oxide's
 # core compressor with the same flags reproduces library.spdc byte for byte.
 miniz_oxide = "0.9.1"
+# Fresh GUIDs of new favourites files and entries.
+uuid = { version = "1.29.3", features = ["v4"] }
+# The local time stamped into package metadata.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [lints]
 workspace = true

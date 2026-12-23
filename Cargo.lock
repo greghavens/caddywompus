@@ -2158,12 +2158,14 @@ version = "0.1.0"
 name = "cw-materials"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "cw-math",
  "cw-units",
  "cw-zip",
  "flate2",
  "libz-sys",
  "miniz_oxide 0.9.1",
+ "uuid",
 ]
 
 [[package]]

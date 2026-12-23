@@ -3,7 +3,9 @@
 //! `cargo run -p cw-materials --example build_native -- <content folder> <info folder>
 //! <packages folder> <output .matlib> [<replacement table>]`
 //!
-//! `<content folder>` holds one folder per store, each with `data` and `localization/`.
+//! `<content folder>` holds one folder per store, each with `data` and `localization/`: the
+//! four shared stores of `slib/content` and the default per-user store `private` (from
+//! `user/default/content/private`), which a new user's private store starts from.
 //! `<info folder>` holds, per store, `<store>/master.json` and `<store>/detail.json`: the
 //! two info index tables exported as JSON arrays of row objects, for example with
 //! `sqlite3 -json infostore.db 'select * from infomaster'` (and `infodetail order by id`).
@@ -20,11 +22,12 @@ use cw_materials::physical::json::{self, Json};
 use cw_materials::store::Store;
 use std::path::Path;
 
-const STORES: [&str; 4] = [
+const STORES: [&str; 5] = [
     "advancedphysical",
     "advancedappearance",
     "physical",
     "appearance",
+    "private",
 ];
 
 fn rows(path: &Path) -> Result<Vec<Json>, Box<dyn std::error::Error>> {

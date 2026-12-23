@@ -48,11 +48,13 @@ pub mod names {
     pub const ADDITIVE: &str = "caddywompus Additive Material Library";
     /// The nonlinear material library.
     pub const NONLINEAR: &str = "caddywompus Nonlinear Material Library";
+    /// The per-user private visual library.
+    pub const PRIVATE_VISUAL: &str = "Private Visual Library";
 }
 
 /// The stores and packages behind the native libraries: (source name, library id, display
 /// name, hidden).
-pub const NATIVE_SOURCES: [(&str, &str, &str, bool); 6] = [
+pub const NATIVE_SOURCES: [(&str, &str, &str, bool); 7] = [
     ("advancedphysical", ids::MATERIAL, names::MATERIAL, false),
     (
         "advancedappearance",
@@ -69,6 +71,7 @@ pub const NATIVE_SOURCES: [(&str, &str, &str, bool); 6] = [
         names::NONLINEAR,
         false,
     ),
+    ("private", ids::PRIVATE_VISUAL, names::PRIVATE_VISUAL, false),
 ];
 
 /// One asset ready for conversion: its schema, stored header and properties.
