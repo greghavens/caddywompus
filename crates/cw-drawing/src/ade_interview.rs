@@ -444,7 +444,10 @@ mod tests {
         let mut p = d.create_projected_view_input(v).unwrap();
         p.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 250.0)));
         d.add_projected_view(s, &p).unwrap();
-        let mut engine = DimensionEngine::new(&engine_view(&d, v).unwrap().unwrap());
+        let mut engine = DimensionEngine::new(
+            &engine_view(&d, v).unwrap().unwrap(),
+            &crate::ade_engine::DimensionRunSettings::defaults(true),
+        );
         engine.initialize();
         engine
     }
