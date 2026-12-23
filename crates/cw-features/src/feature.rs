@@ -38,7 +38,7 @@ impl FeatureId {
 }
 
 /// Every feature class the foundation models (§3, §23.3, m-z §8/§13/§15). `class_type` is
-/// the settled `cw::features::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
+/// the settled `cw::fusion::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
 /// no exceptions or aliases).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeatureClass {
@@ -169,64 +169,64 @@ impl FeatureClass {
     /// The number of classes (the size of the per-class counter array).
     pub const COUNT: usize = 53;
 
-    /// The `classType()` string: exactly `cw::features::` followed by the class name
+    /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
     #[must_use]
     pub const fn class_type(self) -> &'static str {
         match self {
-            Self::Extrude => "cw::features::ExtrudeFeature",
-            Self::Hole => "cw::features::HoleFeature",
-            Self::Fillet => "cw::features::FilletFeature",
-            Self::Chamfer => "cw::features::ChamferFeature",
-            Self::CircularPattern => "cw::features::CircularPatternFeature",
-            Self::Combine => "cw::features::CombineFeature",
-            Self::Draft => "cw::features::DraftFeature",
-            Self::Emboss => "cw::features::EmbossFeature",
-            Self::Extend => "cw::features::ExtendFeature",
-            Self::Loft => "cw::features::LoftFeature",
-            Self::BoundaryFill => "cw::features::BoundaryFillFeature",
-            Self::BaseFeature => "cw::features::BaseFeature",
-            Self::Form => "cw::features::FormFeature",
-            Self::CopyPasteBodies => "cw::features::CopyPasteBody",
-            Self::CutPasteBodies => "cw::features::CutPasteBody",
-            Self::DeleteFace => "cw::features::DeleteFaceFeature",
-            Self::Box => "cw::features::BoxFeature",
-            Self::Cylinder => "cw::features::CylinderFeature",
-            Self::Coil => "cw::features::CoilFeature",
-            Self::Thread => "cw::features::ThreadFeature",
-            Self::Revolve => "cw::features::RevolveFeature",
-            Self::Custom => "cw::features::CustomFeature",
-            Self::Derive => "cw::features::DeriveFeature",
-            Self::Sweep => "cw::features::SweepFeature",
-            Self::Pipe => "cw::features::PipeFeature",
-            Self::SplitBody => "cw::features::SplitBodyFeature",
-            Self::SplitFace => "cw::features::SplitFaceFeature",
-            Self::Mirror => "cw::features::MirrorFeature",
-            Self::PathPattern => "cw::features::PathPatternFeature",
-            Self::RectangularPattern => "cw::features::RectangularPatternFeature",
-            Self::Move => "cw::features::MoveFeature",
-            Self::Offset => "cw::features::OffsetFeature",
-            Self::Patch => "cw::features::PatchFeature",
-            Self::Stitch => "cw::features::StitchFeature",
-            Self::SurfaceDeleteFace => "cw::features::SurfaceDeleteFaceFeature",
-            Self::Thicken => "cw::features::ThickenFeature",
-            Self::Trim => "cw::features::TrimFeature",
-            Self::Unstitch => "cw::features::UnstitchFeature",
-            Self::Untrim => "cw::features::UntrimFeature",
-            Self::Web => "cw::features::WebFeature",
-            Self::VolumetricModel => "cw::features::VolumetricModelFeature",
-            Self::VolumetricCustom => "cw::features::VolumetricCustomFeature",
-            Self::VolumetricModelToMesh => "cw::features::VolumetricModelToMeshFeature",
-            Self::OffsetFaces => "cw::features::OffsetFacesFeature",
-            Self::ReplaceFace => "cw::features::ReplaceFaceFeature",
-            Self::ReverseNormal => "cw::features::ReverseNormalFeature",
-            Self::Remove => "cw::features::RemoveFeature",
-            Self::Sphere => "cw::features::SphereFeature",
-            Self::Torus => "cw::features::TorusFeature",
-            Self::RuledSurface => "cw::features::RuledSurfaceFeature",
-            Self::Scale => "cw::features::ScaleFeature",
-            Self::Rib => "cw::features::RibFeature",
-            Self::Shell => "cw::features::ShellFeature",
+            Self::Extrude => "cw::fusion::ExtrudeFeature",
+            Self::Hole => "cw::fusion::HoleFeature",
+            Self::Fillet => "cw::fusion::FilletFeature",
+            Self::Chamfer => "cw::fusion::ChamferFeature",
+            Self::CircularPattern => "cw::fusion::CircularPatternFeature",
+            Self::Combine => "cw::fusion::CombineFeature",
+            Self::Draft => "cw::fusion::DraftFeature",
+            Self::Emboss => "cw::fusion::EmbossFeature",
+            Self::Extend => "cw::fusion::ExtendFeature",
+            Self::Loft => "cw::fusion::LoftFeature",
+            Self::BoundaryFill => "cw::fusion::BoundaryFillFeature",
+            Self::BaseFeature => "cw::fusion::BaseFeature",
+            Self::Form => "cw::fusion::FormFeature",
+            Self::CopyPasteBodies => "cw::fusion::CopyPasteBody",
+            Self::CutPasteBodies => "cw::fusion::CutPasteBody",
+            Self::DeleteFace => "cw::fusion::DeleteFaceFeature",
+            Self::Box => "cw::fusion::BoxFeature",
+            Self::Cylinder => "cw::fusion::CylinderFeature",
+            Self::Coil => "cw::fusion::CoilFeature",
+            Self::Thread => "cw::fusion::ThreadFeature",
+            Self::Revolve => "cw::fusion::RevolveFeature",
+            Self::Custom => "cw::fusion::CustomFeature",
+            Self::Derive => "cw::fusion::DeriveFeature",
+            Self::Sweep => "cw::fusion::SweepFeature",
+            Self::Pipe => "cw::fusion::PipeFeature",
+            Self::SplitBody => "cw::fusion::SplitBodyFeature",
+            Self::SplitFace => "cw::fusion::SplitFaceFeature",
+            Self::Mirror => "cw::fusion::MirrorFeature",
+            Self::PathPattern => "cw::fusion::PathPatternFeature",
+            Self::RectangularPattern => "cw::fusion::RectangularPatternFeature",
+            Self::Move => "cw::fusion::MoveFeature",
+            Self::Offset => "cw::fusion::OffsetFeature",
+            Self::Patch => "cw::fusion::PatchFeature",
+            Self::Stitch => "cw::fusion::StitchFeature",
+            Self::SurfaceDeleteFace => "cw::fusion::SurfaceDeleteFaceFeature",
+            Self::Thicken => "cw::fusion::ThickenFeature",
+            Self::Trim => "cw::fusion::TrimFeature",
+            Self::Unstitch => "cw::fusion::UnstitchFeature",
+            Self::Untrim => "cw::fusion::UntrimFeature",
+            Self::Web => "cw::fusion::WebFeature",
+            Self::VolumetricModel => "cw::fusion::VolumetricModelFeature",
+            Self::VolumetricCustom => "cw::fusion::VolumetricCustomFeature",
+            Self::VolumetricModelToMesh => "cw::fusion::VolumetricModelToMeshFeature",
+            Self::OffsetFaces => "cw::fusion::OffsetFacesFeature",
+            Self::ReplaceFace => "cw::fusion::ReplaceFaceFeature",
+            Self::ReverseNormal => "cw::fusion::ReverseNormalFeature",
+            Self::Remove => "cw::fusion::RemoveFeature",
+            Self::Sphere => "cw::fusion::SphereFeature",
+            Self::Torus => "cw::fusion::TorusFeature",
+            Self::RuledSurface => "cw::fusion::RuledSurfaceFeature",
+            Self::Scale => "cw::fusion::ScaleFeature",
+            Self::Rib => "cw::fusion::RibFeature",
+            Self::Shell => "cw::fusion::ShellFeature",
         }
     }
 
@@ -587,7 +587,7 @@ impl Feature {
         &self.extent_bindings
     }
 
-    /// The feature class; `class_type` gives the settled `cw::features::<Class>` string.
+    /// The feature class; `class_type` gives the settled `cw::fusion::<Class>` string.
     #[must_use]
     pub const fn class(&self) -> FeatureClass {
         self.class
@@ -847,30 +847,30 @@ mod tests {
     fn class_type_strings_are_always_cw_features_class() {
         assert_eq!(
             FeatureClass::Extrude.class_type(),
-            "cw::features::ExtrudeFeature"
+            "cw::fusion::ExtrudeFeature"
         );
-        assert_eq!(FeatureClass::Hole.class_type(), "cw::features::HoleFeature");
-        assert_eq!(FeatureClass::Box.class_type(), "cw::features::BoxFeature");
+        assert_eq!(FeatureClass::Hole.class_type(), "cw::fusion::HoleFeature");
+        assert_eq!(FeatureClass::Box.class_type(), "cw::fusion::BoxFeature");
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
-            "cw::features::CopyPasteBody"
+            "cw::fusion::CopyPasteBody"
         );
         assert_eq!(
             FeatureClass::BaseFeature.class_type(),
-            "cw::features::BaseFeature"
+            "cw::fusion::BaseFeature"
         );
         assert_eq!(
             FeatureClass::RuledSurface.class_type(),
-            "cw::features::RuledSurfaceFeature"
+            "cw::fusion::RuledSurfaceFeature"
         );
         assert_eq!(
             FeatureClass::Scale.class_type(),
-            "cw::features::ScaleFeature"
+            "cw::fusion::ScaleFeature"
         );
-        assert_eq!(FeatureClass::Rib.class_type(), "cw::features::RibFeature");
+        assert_eq!(FeatureClass::Rib.class_type(), "cw::fusion::RibFeature");
         assert_eq!(
             FeatureClass::Shell.class_type(),
-            "cw::features::ShellFeature"
+            "cw::fusion::ShellFeature"
         );
     }
 
