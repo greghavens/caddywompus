@@ -2239,6 +2239,7 @@ dependencies = [
 name = "cw-simulation"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "cw-expr",
  "cw-math",
  "cw-units",

@@ -7,6 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 # Expression language and units engine behind SimUnitsManager (evaluateExpression and friends).
+# Local wall-clock time for the solve-details timestamp label.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 cw-expr = { path = "../cw-expr" }
 # Vector and matrix math for the Krypton mouldability engine.
 cw-math = { path = "../cw-math" }
