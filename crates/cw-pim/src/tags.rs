@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::tag_info::TagInfo;
+
 use cw_math::Point3;
 
 /// Type name of the feature-face tag definition.
@@ -2013,7 +2015,7 @@ pub struct GenericTagAttribDef {
     /// The shared string; `None` until set or generated.
     pub shared_string: Option<Vec<u8>>,
     /// The naming entries.
-    pub tag_info: Vec<TagData>,
+    pub tag_info: TagInfo,
 }
 
 impl Default for GenericTagAttribDef {
@@ -2022,7 +2024,7 @@ impl Default for GenericTagAttribDef {
             version: GENERIC_TAG_ATTRIB_DEF_VERSION,
             base_tag_id: -1,
             shared_string: None,
-            tag_info: Vec::new(),
+            tag_info: TagInfo::new(),
         }
     }
 }
@@ -2066,7 +2068,7 @@ impl GenericTagAttribDef {
         let base_tag_id = reader.read_int()?;
         let shared_string = Some(reader.read_str()?);
         let count = usize::try_from(reader.read_int()?).map_err(|_| TagError::NegativeCount)?;
-        let mut tag_info = Vec::new();
+        let mut tag_info = TagInfo::new();
         for _ in 0..count {
             tag_info.push(TagData::restore(reader, outer_version)?);
         }
@@ -2850,7 +2852,7 @@ mod tests {
         });
         let generic = GenericTagAttribDef {
             shared_string: Some(GENERIC_TAG_SHARED_STRING.as_bytes().to_vec()),
-            tag_info: vec![TagData::new(b"4", 0, vec![313], 0)],
+            tag_info: vec![TagData::new(b"4", 0, vec![313], 0)].into(),
             ..Default::default()
         };
         let mut user = UserDefinedData::default();
