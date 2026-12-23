@@ -6,7 +6,8 @@
 //! index, so the curves made before keep theirs.
 
 use cw_math::Point3;
-use cw_sketch::{PointArg, SketchEntity, SplinePointArg};
+use cw_sketch::creators::SplinePointArg;
+use cw_sketch::{PointArg, SketchEntity};
 use serde::{Deserialize, Serialize};
 
 use crate::design::Design;
