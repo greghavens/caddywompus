@@ -190,6 +190,10 @@ fn value_json(out: &mut String, v: &StoreValue) -> Result<()> {
             key(out, "vector");
             numbers(out, c)?;
         }
+        StoreValue::PackageTexture(l) => {
+            key(out, "package_texture");
+            strings(out, l);
+        }
         StoreValue::Multi(l) => {
             key(out, "multi");
             out.push('[');
@@ -418,6 +422,7 @@ fn read_value(j: &Json) -> Result<StoreValue> {
         },
         "color" => StoreValue::Color(floats(v)?),
         "vector" => StoreValue::Vector(floats(v)?),
+        "package_texture" => StoreValue::PackageTexture(texts(v)?),
         "multi" => StoreValue::Multi(arr(v)?.iter().map(read_value).collect::<Result<_>>()?),
         other => return Err(err(&format!("unknown value kind {other}"))),
     })
@@ -622,6 +627,7 @@ impl NativeCatalog {
                 StoreValue::Text(s) => fix(s),
                 StoreValue::TextList(l) => l.iter_mut().for_each(fix),
                 StoreValue::Multi(l) => l.iter_mut().for_each(|x| value(x, fix)),
+                StoreValue::PackageTexture(l) => l.iter_mut().for_each(fix),
                 _ => {}
             }
         }
