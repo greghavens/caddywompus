@@ -63,6 +63,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::TangentEllipseCurve { .. } => "TangentEllipseCurve",
         Constraint2D::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
         Constraint2D::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
+        Constraint2D::TangentLineCurve { .. } => "TangentLineCurve",
     }
 }
 
@@ -428,6 +429,19 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "TangentLineCurve",
+            Constraint2D::TangentLineCurve {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+                curve: Box::new(Segment),
+                param: 0,
+                bias: Local::pt(0.0, 0.0),
+                fixed: None,
+                value: 0.0,
+            },
+        ),
+        (
             "TangentCurves",
             Constraint2D::TangentCurves {
                 geom: geom(),
@@ -647,10 +661,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), 47);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), 47);
 }
 
 #[test]
