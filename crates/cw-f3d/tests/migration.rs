@@ -50,30 +50,22 @@ const MODEL: &[(&str, usize)] = &[
 /// Members, by type id and position in the registered member set, set after the whole document
 /// has loaded by migrations not yet carried out here: the objects they create.
 const AFTER_LOAD: &[(&str, usize)] = &[
-    // construction geometry: the custom group that now holds it
-    ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 1),
     // component instances: their assembly-tracking instances
     ("21F379C8-CAFD-4985-B461-767673A4C502", 0),
     // document settings: the annotation settings object created for it
     ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 32),
     // document settings: the named lights object created for it
     ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 34),
-    // sketch: the custom group that now holds it
-    ("37AD519C-AFB3-4CE2-9E6D-E3269FC6CDB9", 4),
     // component: the sketch custom groups created for it
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 0),
     // component: the construction custom groups created for it
     ("42054630-20A0-40E1-B969-CFE9E742F5C9", 1),
-    // sketches: the groups added to them
-    ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 0),
     // sketches: their custom groups
     ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 4),
     // occurrence: its path moved to assembly tracking
     ("549FBB80-B890-473E-A5C0-415D3D9BF4E6", 2),
     // groups: the objects created and added to them
     ("834C9DEF-4C39-4587-A08D-A5BD1267B7B4", 0),
-    // construction geometries: the groups added to them
-    ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 0),
     // construction geometries: their custom groups
     ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 7),
     // component instance: its assembly-tracking instance
