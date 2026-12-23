@@ -9,6 +9,8 @@ pub(crate) mod cvec;
 #[allow(dead_code)]
 pub(crate) mod fval;
 #[allow(dead_code)]
+pub(crate) mod interval;
+#[allow(dead_code)]
 pub(crate) mod periodic;
 #[allow(dead_code)]
 pub(crate) mod spline_curve;
