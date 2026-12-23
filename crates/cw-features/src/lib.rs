@@ -142,7 +142,8 @@ pub use custom_feature::{
     CustomFeatureEvent, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatureInput,
     CustomFeatureParameter, CustomFeatureParameters, CustomFeatureState, CustomFeatures,
     CustomNamedValues, CustomParameterSpec, add_custom, claim_ui_thread, compute_custom_timeline,
-    compute_status_to_health, dispatch_custom_compute, is_ui_thread,
+    compute_status_to_health, dispatch_custom_compute, is_ui_thread, register_command_definition,
+    set_add_in_folder, unregister_command_definition,
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
