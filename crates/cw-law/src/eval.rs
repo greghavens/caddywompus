@@ -90,6 +90,18 @@ pub(crate) fn eval_p(
             let i = usize::try_from(*index).map_err(|_| PAST_INPUTS)?;
             Ok(vec![input(x, i)?])
         }
+        Kind::Unary {
+            class: class @ (Class::Frenet | Class::Norm | Class::Size | Class::Surfnorm),
+            ..
+        } => match law.helper() {
+            Some(h) => eval_p(p, h, x, side),
+            // FRENET and NORM leave the result untouched when they built nothing; SIZE and
+            // SURFNORM call through the missing law.
+            None if matches!(class, Class::Frenet | Class::Norm) => {
+                Err(LawError::Crash("a result that was never written is read"))
+            }
+            None => Err(LawError::Crash("a missing law is evaluated")),
+        },
         Kind::Unary { class, sub } => unary(p, *class, sub, x, side),
         Kind::Binary { class, left, right } => binary(p, law, *class, left, right, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
@@ -113,11 +125,6 @@ fn unary(
             return Ok(vec![-first(p, s, x, side)?]);
         }
         return Ok(eval_p(p, s, x, side)?.into_iter().map(|v| -v).collect());
-    }
-    if matches!(class, C::Frenet | C::Norm | C::Size | C::Surfnorm) {
-        return Err(LawError::Unported(
-            "the laws a FRENET, NORM, SIZE or SURFNORM builds",
-        ));
     }
     let v = sub_first(p, sub, x, side)?;
     let small = |a: f64, t: f64| a.abs() <= t && a.abs() != t;
