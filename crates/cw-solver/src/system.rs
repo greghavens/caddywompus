@@ -24,7 +24,7 @@ pub(crate) mod linsolve;
 
 use std::collections::HashMap;
 
-use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local, Pose};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DimVar, DistanceMode, Local, Pose};
 use crate::real::{Dual, Real};
 use crate::rigid::{Axis, DofMode, RigidBody};
 use crate::tol::Tolerances;
@@ -474,14 +474,17 @@ pub struct ConstraintSystem {
     /// The at-most and at-least distances: their mode and the value they bound, taken
     /// when the mode was set.
     modes: HashMap<usize, (DistanceMode, f64)>,
-    /// The equation system of the dimension variables.
+    /// The host's equation system of the dimension variables.
     equations: crate::equations::EquationSystem,
+    /// The system's own equation system: the variables it creates for offsets.
+    own_equations: crate::equations::EquationSystem,
     /// The dimension variable driving each distance, by handle id.
-    dim_vars: std::collections::BTreeMap<usize, crate::equations::VarId>,
-    /// The current solve carries the free dimension variables and the equations.
-    dims_in_solve: bool,
+    dim_vars: std::collections::BTreeMap<usize, crate::constraints::DimVar>,
+    /// The current solve carries the free variables (and the equations) of the host's
+    /// equation system, and of the system's own.
+    dims_in_solve: dimensions::PerSystem<bool>,
     /// The variables' values and constant flags from before the current solve.
-    dims_saved: Option<dimensions::Saved>,
+    dims_saved: Option<dimensions::PerSystem<dimensions::Saved>>,
     /// The reference distances of the current solve (see [`dimensions`]), by handle id.
     dim_reference: std::collections::BTreeSet<usize>,
 }
@@ -541,8 +544,11 @@ impl ConstraintSystem {
             equations: crate::equations::EquationSystem::new(
                 Tolerances::default().linear_tolerance(),
             ),
+            own_equations: crate::equations::EquationSystem::new(
+                Tolerances::default().linear_tolerance(),
+            ),
             dim_vars: std::collections::BTreeMap::new(),
-            dims_in_solve: false,
+            dims_in_solve: dimensions::PerSystem::default(),
             dims_saved: None,
             dim_reference: std::collections::BTreeSet::new(),
         }
@@ -1012,7 +1018,36 @@ impl ConstraintSystem {
     /// Operands are validated at insertion — a missing geometry-pair operand or an
     /// out-of-range body index would otherwise panic residual evaluation later. The error
     /// variant is `InvalidHandle`.
+    ///
+    /// An offset of two circles gets a new variable of the system's own equation system
+    /// holding its value (see [`Self::add_partnered_offset`] for one sharing a partner's).
     pub fn add_constraint(&mut self, c: Constraint2D) -> Result<ConstraintHandle, SolverError> {
+        self.insert_constraint(c, None)
+    }
+
+    /// Adds offset `c` (an [`Constraint2D::OffsetCircles`]) sharing the dimension
+    /// variable of constraint `partner`, so the offsets keep one distance.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for another constraint, invalid operands, or a
+    /// partner no dimension variable drives.
+    pub fn add_partnered_offset(
+        &mut self,
+        c: Constraint2D,
+        partner: usize,
+    ) -> Result<ConstraintHandle, SolverError> {
+        if !matches!(c, Constraint2D::OffsetCircles { .. }) || !self.dim_vars.contains_key(&partner)
+        {
+            return Err(SolverError::InvalidHandle);
+        }
+        self.insert_constraint(c, Some(partner))
+    }
+
+    fn insert_constraint(
+        &mut self,
+        c: Constraint2D,
+        partner: Option<usize>,
+    ) -> Result<ConstraintHandle, SolverError> {
         let n = self.bodies.len();
         // Every body the constraint evaluates against must exist.
         if !c.bodies().iter().all(|&i| i < n) {
@@ -1066,6 +1101,9 @@ impl ConstraintSystem {
             && value.abs() < self.tol.linear_tolerance()
         {
             self.zero_lines.insert(id);
+        }
+        if let Constraint2D::OffsetCircles { value, .. } = &c {
+            self.attach_offset_variable(id, *value, partner)?;
         }
         self.constraints.push((h.clone(), c));
         Ok(h)
@@ -1204,10 +1242,15 @@ impl ConstraintSystem {
         Ok(())
     }
 
-    /// The target value of a value-carrying constraint (distance or angle).
+    /// The target value of a value-carrying constraint (distance or angle): the value of
+    /// its dimension variable when one drives it.
     #[must_use]
     pub fn value(&self, id: usize) -> Option<f64> {
-        self.constraint(id)?.value()
+        let stored = self.constraint(id)?.value();
+        match self.dim_vars.get(&id) {
+            Some(&v) => Some(self.dim_value(v)),
+            None => stored,
+        }
     }
 
     /// Flips the sign convention of a value constraint.
@@ -1638,9 +1681,14 @@ impl ConstraintSystem {
                 .map(|i| self.radius_variable.get(i).copied().unwrap_or(false))
                 .collect(),
             aux: self.aux.clone(),
-            dims: (0..self.equations.variable_count())
-                .map(|v| self.equations.value(v).unwrap_or(0.0))
-                .collect(),
+            dims: dimensions::PerSystem {
+                host: (0..self.equations.variable_count())
+                    .map(|v| self.equations.value(v).unwrap_or(0.0))
+                    .collect(),
+                own: (0..self.own_equations.variable_count())
+                    .map(|v| self.own_equations.value(v).unwrap_or(0.0))
+                    .collect(),
+            },
             least_motion: self.least_motion_active,
             lin: self.tol.linear_tolerance(),
             ang: self.tol.angular_tolerance(),
@@ -1694,7 +1742,7 @@ impl ConstraintSystem {
                     self.sync_linked_radii();
                 }
                 Unknown::Aux(id) => self.aux[id] = st.aux[id],
-                Unknown::Dim(v) => self.equations.set_value(v, st.dims[v]),
+                Unknown::Dim(v) => self.set_dim_value(v, st.dims.read(v)),
                 Unknown::P1(_) | Unknown::Angle(_) => {}
             }
         }
@@ -1958,11 +2006,18 @@ impl ConstraintSystem {
                 }
             }
         }
-        if self.dims_in_solve {
+        if self.dims_in_solve.host {
             for v in self.equations.free_variables() {
-                unknowns.push(Unknown::Dim(v));
+                unknowns.push(Unknown::Dim(DimVar::Host(v)));
             }
             rows.push(RowItem::Equations);
+        }
+        // The system's own equation system names no variable in an equation: its free
+        // variables join as unknowns only.
+        if self.dims_in_solve.own {
+            for v in self.own_equations.free_variables() {
+                unknowns.push(Unknown::Dim(DimVar::Own(v)));
+            }
         }
         Layout { unknowns, rows }
     }
@@ -3078,7 +3133,9 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::MirroredPoints { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
-        | Constraint2D::SignedPointLineVarDistance { geom, .. } => *geom = g,
+        | Constraint2D::SignedPointLineVarDistance { geom, .. }
+        | Constraint2D::CircleVarDistance { geom, .. }
+        | Constraint2D::OffsetCirclesVar { geom, .. } => *geom = g,
     }
 }
 
@@ -3194,9 +3251,16 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         Constraint2D::EqualRadii { geom } => push_geom(*geom),
         Constraint2D::PointPointVarDistance { geom, var, .. }
         | Constraint2D::PointLineVarDistance { geom, var, .. }
-        | Constraint2D::SignedPointLineVarDistance { geom, var, .. } => {
+        | Constraint2D::SignedPointLineVarDistance { geom, var, .. }
+        | Constraint2D::CircleVarDistance { geom, var, .. }
+        | Constraint2D::OffsetCirclesVar { geom, var, .. } => {
             push_geom(*geom);
-            args.push(JournalArg::Number(*var as f64));
+            let (own, v) = match *var {
+                DimVar::Host(v) => (0.0, v),
+                DimVar::Own(v) => (1.0, v),
+            };
+            args.push(JournalArg::Number(own));
+            args.push(JournalArg::Number(v as f64));
         }
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
         Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
@@ -3377,8 +3441,8 @@ enum Unknown {
     Radius(usize),
     /// An auxiliary variable, by id.
     Aux(usize),
-    /// A free dimension variable of the equation system, by variable id.
-    Dim(usize),
+    /// A free dimension variable.
+    Dim(DimVar),
 }
 
 impl Unknown {
@@ -3439,8 +3503,8 @@ struct State {
     /// Whether each body's radius is a solve variable.
     variable: Vec<bool>,
     aux: Vec<f64>,
-    /// The equation system's variable values.
-    dims: Vec<f64>,
+    /// The dimension variables' values.
+    dims: dimensions::PerSystem<Vec<f64>>,
     least_motion: bool,
     lin: f64,
     ang: f64,
@@ -3456,7 +3520,7 @@ impl State {
             Unknown::Angle(b) => (-self.poses[b][1]).atan2(self.poses[b][0]),
             Unknown::Radius(r) => self.radii[r],
             Unknown::Aux(id) => self.aux[id],
-            Unknown::Dim(v) => self.dims[v],
+            Unknown::Dim(v) => self.dims.read(v),
         }
     }
 
@@ -3479,7 +3543,7 @@ impl State {
                 }
             }
             Unknown::Aux(id) => self.aux[id] = v,
-            Unknown::Dim(id) => self.dims[id] = v,
+            Unknown::Dim(id) => self.dims.write(id, v),
         }
     }
 
@@ -3535,12 +3599,9 @@ impl<R: Real> Ctx<R> for EvalCtx<'_> {
         R::dual(self.st.aux[id], if seeded { 1.0 } else { 0.0 })
     }
 
-    fn dim(&self, id: usize, slope: f64) -> R {
+    fn dim(&self, id: DimVar, slope: f64) -> R {
         let seeded = self.seed == Some(Unknown::Dim(id));
-        R::dual(
-            self.st.dims.get(id).copied().unwrap_or(0.0),
-            if seeded { slope } else { 0.0 },
-        )
+        R::dual(self.st.dims.read(id), if seeded { slope } else { 0.0 })
     }
 
     fn radius_variable(&self, body: usize) -> bool {
@@ -3612,7 +3673,11 @@ impl SystemProblem<'_> {
     /// The equations' sketch rows at the dimension-variable values of `st`.
     fn equation_rows(&self, st: &State) -> Vec<(f64, Vec<f64>)> {
         let mut e = self.eqs.borrow_mut();
-        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        let x: Vec<f64> = e
+            .free_variables()
+            .iter()
+            .map(|&v| st.dims.host[v])
+            .collect();
         e.load_free(&x);
         e.sketch_rows()
     }
@@ -3620,7 +3685,11 @@ impl SystemProblem<'_> {
     /// The equations' residual sum at the dimension-variable values of `st`.
     fn equation_residual(&self, st: &State) -> f64 {
         let mut e = self.eqs.borrow_mut();
-        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        let x: Vec<f64> = e
+            .free_variables()
+            .iter()
+            .map(|&v| st.dims.host[v])
+            .collect();
         e.load_free(&x);
         e.residual_sum()
     }
@@ -3711,7 +3780,7 @@ impl SystemProblem<'_> {
                     }
                     RowItem::Equations => {
                         for (r, (_, g)) in eq_rows.iter().enumerate() {
-                            if let Unknown::Dim(v) = u {
+                            if let Unknown::Dim(DimVar::Host(v)) = u {
                                 jac[(off + r) * n + j] = g[v];
                             }
                         }
