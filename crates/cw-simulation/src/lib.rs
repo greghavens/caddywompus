@@ -58,6 +58,8 @@ pub mod simpkg;
 pub mod solve;
 pub mod solvefolder;
 pub mod study;
+#[cfg(test)]
+mod testdir;
 pub mod tetmesh;
 pub mod units;
 pub mod values;
