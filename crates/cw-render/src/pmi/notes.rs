@@ -163,7 +163,11 @@ const POINT_TOLERANCE: f64 = 1e-10;
 fn plane_offset(pl: &PlaneFrame, p: Point3) -> Option<(f64, f64)> {
     let d = p - pl.origin;
     let n = pl.normal.length();
-    let distance = if n > 0.0 { d.dot(pl.normal) / n } else { f64::NAN };
+    let distance = if n > 0.0 {
+        d.dot(pl.normal) / n
+    } else {
+        f64::NAN
+    };
     if !(distance.abs() <= POINT_TOLERANCE) {
         return None;
     }
@@ -936,9 +940,11 @@ pub fn leader_candidate_planes(
     };
     let principal = || PRINCIPAL.iter().map(|(t, _)| (*t, None));
     let raw: Vec<CandidatePlane> = match kind {
-        LeaderGeometryKind::PlanarFace => std::iter::once((T::NormalToFace, Some(geometry.clone())))
-            .chain(principal())
-            .collect(),
+        LeaderGeometryKind::PlanarFace => {
+            std::iter::once((T::NormalToFace, Some(geometry.clone())))
+                .chain(principal())
+                .collect()
+        }
         LeaderGeometryKind::CylinderOrConeFace => std::iter::once((T::AxisCylinderAndCone, None))
             .chain(principal())
             .collect(),
@@ -1031,7 +1037,9 @@ impl LeaderNoteData {
             first,
             EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)
         ) {
-            return Err(ApiError::internal("the geometry is not a face, edge or vertex"));
+            return Err(ApiError::internal(
+                "the geometry is not a face, edge or vertex",
+            ));
         }
         let target = host.default_target_point(&first);
         self.target = Some(target);
