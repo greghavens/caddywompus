@@ -1273,6 +1273,105 @@ pub fn make_facet_grid(
     }
 }
 
+/// The face settings a spline face's grid is made from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplineFaceSettings {
+    /// The surface tolerance.
+    pub surface_tolerance: f64,
+    /// The normal tolerance in degrees; 0 or below when unset (30 is used).
+    pub normal_tolerance: f64,
+    /// The most grid lines in either direction.
+    pub max_grid_lines: f64,
+    /// The refinement's maximum edge length.
+    pub max_edge_length: f64,
+    /// The refinement's minimum edge length.
+    pub min_edge_length: f64,
+}
+
+/// A spline face's grid: the lines in each direction and the parameter scalings the
+/// triangulation applies, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplineFaceGrid {
+    /// U lines, in the face's (possibly reversed) parameter direction.
+    pub u: Vec<f64>,
+    /// V lines, in the face's (possibly reversed) parameter direction.
+    pub v: Vec<f64>,
+    /// The scaling that evens out the u and v model lengths, when they differ.
+    pub length_scale: Option<(f64, f64)>,
+    /// The scaling that evens out the grid cells; `None` for no scaling.
+    pub cell_scale: Option<(f64, f64)>,
+}
+
+const RESABS: f64 = 1e-6;
+
+/// The grid of a spline face over its parameter box `ru × rv`. A direction whose face
+/// parameters run backwards (`reversed_u`, `reversed_v`) gets its lines reversed and
+/// negated. `None` when the surface yields no lines.
+#[must_use]
+pub fn spline_face_grid(
+    surface: &NurbsSurface,
+    ru: (f64, f64),
+    rv: (f64, f64),
+    reversed_u: bool,
+    reversed_v: bool,
+    s: &SplineFaceSettings,
+) -> Option<SplineFaceGrid> {
+    let normal = if s.normal_tolerance <= 0.0 {
+        30.0
+    } else {
+        s.normal_tolerance
+    };
+    let min_edge = if RESABS * 10.0 <= s.min_edge_length {
+        s.min_edge_length
+    } else {
+        RESABS * 10.0
+    };
+    let o = GridOptions {
+        surface_tolerance: s.surface_tolerance,
+        normal_tolerance: if normal < 1.0 { 1.0 } else { normal },
+        min_edge_length: min_edge,
+        max_edge_length: s.max_edge_length,
+        max_lines: s.max_grid_lines as i32,
+        min_spacing: 1e-10,
+    };
+    let g = make_facet_grid(surface, ru, rv, &o);
+    if g.u.is_empty() || g.v.is_empty() {
+        return None;
+    }
+    let flip = |l: Vec<f64>| l.into_iter().rev().map(|t| -t).collect::<Vec<_>>();
+    let v = if reversed_v { flip(g.v) } else { g.v };
+    let u = if reversed_u { flip(g.u) } else { g.u };
+    let (su, sv) = (g.scale_u, g.scale_v);
+    let length_scale = (RESABS <= (su - sv).abs() && RESABS <= su.abs() && RESABS <= sv.abs())
+        .then(|| (1.0 / su, 1.0 / sv));
+    let spacing = |lo: f64, hi: f64, n: usize| {
+        let n = n.saturating_sub(1);
+        if n == 0 || hi == lo {
+            1.0
+        } else {
+            (hi - lo) / n as f64
+        }
+    };
+    let span = |l: &[f64]| {
+        let (a, b) = (l[0], l[l.len() - 1]);
+        if b < a { (b, a) } else { (a, b) }
+    };
+    let r = if RESABS <= su.abs() && RESABS <= sv.abs() {
+        let (vl, vh) = span(&v);
+        let (ul, uh) = span(&u);
+        spacing(vl, vh, v.len()) * sv / (spacing(ul, uh, u.len()) * su)
+    } else {
+        0.0
+    };
+    let cell_scale = (RESABS <= r.abs()).then(|| (1.0 / (r * su), 1.0 / sv));
+    Some(SplineFaceGrid {
+        u,
+        v,
+        length_scale,
+        cell_scale,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1363,6 +1462,33 @@ mod tests {
             singular: [false; 4],
         };
         assert_eq!(initial_counts(&p, &opts(), 511, 511), (9, 1));
+    }
+
+    #[test]
+    fn flat_face_scales_to_even_cells_and_reverses_on_request() {
+        let s = sheet(
+            1,
+            &[
+                [0.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [3.0, 0.0, 0.0],
+                [3.0, 2.0, 0.0],
+            ],
+            2,
+            2,
+        );
+        let set = SplineFaceSettings {
+            surface_tolerance: 0.01,
+            normal_tolerance: 0.0,
+            max_grid_lines: 512.0,
+            max_edge_length: 0.0,
+            min_edge_length: 0.0,
+        };
+        let g = spline_face_grid(&s, (0.0, 1.0), (0.0, 1.0), true, false, &set).expect("grid");
+        assert_eq!(g.u, vec![-1.0, -0.0]);
+        assert_eq!(g.v, vec![0.0, 1.0]);
+        assert_eq!(g.length_scale, Some((1.0 / 3.0, 0.5)));
+        assert_eq!(g.cell_scale, Some((1.0 / ((2.0 / 3.0) * 3.0), 0.5)));
     }
 
     #[test]
