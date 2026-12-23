@@ -61,7 +61,7 @@ pub struct PsSegment {
     pub end: VertId,
     /// Arc rather than line.
     pub is_arc: bool,
-    /// Leaf boxes listing this segment, in creation order.
+    /// Leaf boxes listing this segment, ordered by [`box_less`].
     pub boxes: Vec<BoxId>,
     /// Face on the segment's left.
     pub left_face: Option<FaceId>,
@@ -69,6 +69,8 @@ pub struct PsSegment {
     pub right_face: Option<FaceId>,
     /// Caller tag the segment was added with; searches can be limited to one tag.
     pub base: Option<usize>,
+    /// Caller index paired with the tag.
+    pub base_index: i32,
     /// Caller flag the segment was added with.
     pub flag: bool,
 }
@@ -80,7 +82,7 @@ pub struct PsVertex {
     pub pos: V2,
     /// Segments meeting at the vertex.
     pub segments: Vec<SegId>,
-    /// Working mark.
+    /// Rank of the vertex as a component root.
     pub mark: i32,
     /// Link towards the root of the vertex's component.
     pub parent: Option<VertId>,
@@ -91,8 +93,11 @@ pub struct PsVertex {
 pub struct PsFace {
     /// Index in the indexed face list, or -1 when faces are not indexed.
     pub index: i32,
-    /// A segment on the face's boundary.
-    pub representative: SegId,
+    /// A segment on the face's boundary; `None` for the unbounded root face while empty.
+    pub representative: Option<SegId>,
+    /// One segment of each component lying loose inside the face, ordered by
+    /// [`left_of_segment`].
+    pub isolated: Vec<SegId>,
 }
 
 /// One connected component, keyed by its representative vertex.
@@ -135,13 +140,15 @@ pub struct PlanarSubdivision {
     pub tolerance: f64,
     /// Do not index faces.
     pub unindexed_faces: bool,
+    /// The unbounded face around everything.
+    pub root_face: FaceId,
 }
 
 impl PlanarSubdivision {
-    /// A subdivision covering `[begin, end)` with a single root box.
+    /// A subdivision covering `[begin, end)` with a single root box and the root face.
     #[must_use]
     pub fn new(begin: V2, end: V2, tolerance: f64, unindexed_faces: bool) -> Self {
-        PlanarSubdivision {
+        let mut ps = PlanarSubdivision {
             boxes: vec![PsBox {
                 xmin: begin[0],
                 xmax: end[0],
@@ -164,7 +171,10 @@ impl PlanarSubdivision {
             split_rows: 2,
             tolerance,
             unindexed_faces,
-        }
+            root_face: 0,
+        };
+        ps.root_face = ps.make_new_face(None);
+        ps
     }
 
     /// The root box.
@@ -227,11 +237,12 @@ impl PlanarSubdivision {
     }
 
     /// A new face bounded by `representative`.
-    pub fn make_new_face(&mut self, representative: SegId) -> FaceId {
+    pub fn make_new_face(&mut self, representative: Option<SegId>) -> FaceId {
         let f = self.faces.len();
         self.faces.push(PsFace {
             index: -1,
             representative,
+            isolated: Vec::new(),
         });
         if !self.unindexed_faces {
             self.faces[f].index = self.indexed_faces.len() as i32;
@@ -1593,7 +1604,9 @@ impl PlanarSubdivision {
         }
         let parent_segments = self.boxes[b].segments.clone();
         for &s in &parent_segments {
-            self.segments[s].boxes.retain(|&x| x != b);
+            let mut sb = std::mem::take(&mut self.segments[s].boxes);
+            sorted_erase(&mut sb, b, |x, y| box_less(&self.boxes[x], &self.boxes[y]));
+            self.segments[s].boxes = sb;
         }
         let (nx, ny) = (self.split_columns, self.split_rows);
         let height = ymax - ymin;
@@ -1628,10 +1641,11 @@ impl PlanarSubdivision {
                 for &s in &parent_segments {
                     if self.segment_touches_box(child, s) {
                         self.insert_into_box(child, s);
-                        let boxes = &mut self.segments[s].boxes;
-                        if let Err(at) = boxes.binary_search(&child) {
-                            boxes.insert(at, child);
-                        }
+                        let mut sb = std::mem::take(&mut self.segments[s].boxes);
+                        sorted_insert(&mut sb, child, |x, y| {
+                            box_less(&self.boxes[x], &self.boxes[y])
+                        });
+                        self.segments[s].boxes = sb;
                     }
                 }
                 self.split_box(child);
@@ -2301,6 +2315,238 @@ impl PlanarSubdivision {
     }
 }
 
+impl PlanarSubdivision {
+    /// The face that `curve`, leaving vertex `v` towards `p`, runs into; `None` when it runs
+    /// along a segment at `v`.
+    #[must_use]
+    pub fn decide_face_from_vertex(&self, curve: &InputCurve, v: VertId, p: V2) -> Option<FaceId> {
+        let mut local = *curve;
+        if curve.is_arc {
+            local.end = p;
+            if !arc_is_consistent(local.start, local.end, local.center) {
+                local.center = adjusted_center(local.start, local.end, local.center);
+            }
+        }
+        let vp = self.vertices[v].pos;
+        let probe = SegView {
+            id: None,
+            start: v,
+            end: PROBE_VERTEX,
+            sp: vp,
+            ep: p,
+            is_arc: curve.is_arc,
+            center: if curve.is_arc { local.center } else { [0.0, 0.0] },
+        };
+        let list = &self.vertices[v].segments;
+        let mut at = list.partition_point(|&x| !self.angular_less(&probe, &self.view(x), v));
+        if at == list.len() {
+            at = 0;
+        }
+        let test = |x: SegId| self.runs_along(x, &local, false, self.segments[x].end == v, vp);
+        let next = list[at];
+        if test(next) {
+            return None;
+        }
+        let prev = list[if at == 0 { list.len() - 1 } else { at - 1 }];
+        if test(prev) {
+            return None;
+        }
+        let n = &self.segments[next];
+        if n.start == v { n.right_face } else { n.left_face }
+    }
+}
+
+fn sorted_insert<T: Copy>(list: &mut Vec<T>, x: T, less: impl Fn(T, T) -> bool) -> bool {
+    let at = list.partition_point(|&y| less(y, x));
+    if let Some(&y) = list.get(at)
+        && !less(x, y)
+    {
+        return false;
+    }
+    list.insert(at, x);
+    true
+}
+
+fn sorted_erase<T: Copy>(list: &mut Vec<T>, x: T, less: impl Fn(T, T) -> bool) {
+    let lo = list.partition_point(|&y| less(y, x));
+    let hi = lo + list[lo..].partition_point(|&y| !less(x, y));
+    list.drain(lo..hi);
+}
+
+impl PlanarSubdivision {
+    /// Drop the component whose root sits where `v` does.
+    pub fn erase_component(&mut self, v: VertId) {
+        let p = self.vertices[v].pos;
+        let verts = &self.vertices;
+        let lo = self
+            .components
+            .partition_point(|c| left_of(verts[c.root].pos, p));
+        let hi = lo
+            + self.components[lo..].partition_point(|c| !left_of(p, verts[c.root].pos));
+        self.components.drain(lo..hi);
+    }
+
+    /// Join the components of `a` and `b` by rank; returns the root of the joined one.
+    pub fn make_union_of_components(&mut self, a: VertId, b: VertId) -> VertId {
+        let ra = match self.vertices[a].parent {
+            Some(p) => {
+                let r = self.find_component(p);
+                self.vertices[a].parent = Some(r);
+                r
+            }
+            None => a,
+        };
+        let rb = match self.vertices[b].parent {
+            Some(p) => {
+                let r = self.find_component(p);
+                self.vertices[b].parent = Some(r);
+                r
+            }
+            None => b,
+        };
+        if ra == rb {
+            return ra;
+        }
+        let (ka, kb) = (self.vertices[ra].mark, self.vertices[rb].mark);
+        if ka < kb {
+            self.vertices[ra].parent = Some(rb);
+            self.erase_component(ra);
+            rb
+        } else if kb < ka {
+            self.vertices[rb].parent = Some(ra);
+            self.erase_component(rb);
+            ra
+        } else {
+            self.vertices[ra].parent = Some(rb);
+            self.erase_component(ra);
+            self.vertices[rb].mark += 1;
+            rb
+        }
+    }
+
+    /// Insert `s` into a list ordered by [`left_of_segment`]; false when an equal one is there.
+    pub fn insert_segment_sorted(&self, list: &mut Vec<SegId>, s: SegId) -> bool {
+        sorted_insert(list, s, |x, y| self.segment_less(x, y))
+    }
+
+    /// Remove from a list ordered by [`left_of_segment`] every entry equal to `s`.
+    pub fn erase_segment_sorted(&self, list: &mut Vec<SegId>, s: SegId) {
+        sorted_erase(list, s, |x, y| self.segment_less(x, y));
+    }
+
+    /// Remove `s` (and any segment equal to it in the angular order) from vertex `v`.
+    pub fn erase_at_vertex(&mut self, v: VertId, s: SegId) {
+        let mut list = std::mem::take(&mut self.vertices[v].segments);
+        sorted_erase(&mut list, s, |x, y| {
+            self.angular_less(&self.view(x), &self.view(y), v)
+        });
+        self.vertices[v].segments = list;
+    }
+
+    /// True when stored segment `s` touches box `b` (an arc also when an end lies inside).
+    #[must_use]
+    pub fn segment_meets_box(&self, b: BoxId, s: SegId) -> bool {
+        let (sp, ep) = (self.start_of(s), self.end_of(s));
+        let bx = &self.boxes[b];
+        if !self.segments[s].is_arc {
+            return line_touches_box(bx, sp, ep);
+        }
+        bx.contains(sp) || bx.contains(ep) || arc_crosses_box(bx, sp, ep, self.segments[s].center)
+    }
+
+    /// Store a new segment from `a` to `b` (an arc about `center` when given) carrying the
+    /// tag, flag and faces of `like`.
+    fn push_piece(&mut self, a: VertId, b: VertId, center: Option<V2>, like: SegId) -> SegId {
+        let l = &self.segments[like];
+        let seg = PsSegment {
+            center: center.unwrap_or([0.0, 0.0]),
+            start: a,
+            end: b,
+            is_arc: center.is_some(),
+            boxes: Vec::new(),
+            left_face: l.left_face,
+            right_face: l.right_face,
+            base: l.base,
+            base_index: l.base_index,
+            flag: l.flag,
+        };
+        self.segments.push(seg);
+        self.segments.len() - 1
+    }
+
+    /// Split segment `s` at `p` into two; returns the vertex at `p` (an existing end when `p`
+    /// is one).
+    pub fn split_segment(&mut self, s: SegId, p: V2) -> VertId {
+        let (v1, v2) = (self.segments[s].start, self.segments[s].end);
+        let (p1, p2) = (self.vertices[v1].pos, self.vertices[v2].pos);
+        if p == p1 {
+            return v1;
+        }
+        if p == p2 {
+            return v2;
+        }
+        let vn = self
+            .make_new_component(p)
+            .expect("a split point is not the root of another component");
+        let is_arc = self.segments[s].is_arc;
+        let (s1, s2) = if is_arc {
+            let c = self.segments[s].center;
+            let c1 = InputCurve::arc(p1, p, c, true).center;
+            let c2 = InputCurve::arc(p, p2, c, true).center;
+            let s1 = self.push_piece(v1, vn, Some(c1), s);
+            let s2 = self.push_piece(vn, v2, Some(c2), s);
+            let mut arcs = std::mem::take(&mut self.arcs);
+            self.insert_segment_sorted(&mut arcs, s1);
+            self.insert_segment_sorted(&mut arcs, s2);
+            self.arcs = arcs;
+            (s1, s2)
+        } else {
+            (self.push_piece(v1, vn, None, s), self.push_piece(vn, v2, None, s))
+        };
+        for f in [self.segments[s].left_face, self.segments[s].right_face]
+            .into_iter()
+            .flatten()
+        {
+            if self.faces[f].representative == Some(s) {
+                self.faces[f].representative = Some(s1);
+            }
+            if let Some(i) = self.faces[f].isolated.iter().position(|&x| x == s) {
+                let mut iso = std::mem::take(&mut self.faces[f].isolated);
+                iso.remove(i);
+                self.insert_segment_sorted(&mut iso, s1);
+                self.faces[f].isolated = iso;
+            }
+        }
+        if is_arc {
+            let mut arcs = std::mem::take(&mut self.arcs);
+            self.erase_segment_sorted(&mut arcs, s);
+            self.arcs = arcs;
+        }
+        self.erase_at_vertex(v1, s);
+        self.erase_at_vertex(v2, s);
+        self.insert_at_vertex(v1, s1);
+        self.insert_at_vertex(vn, s1);
+        self.insert_at_vertex(vn, s2);
+        self.insert_at_vertex(v2, s2);
+        let boxes = self.segments[s].boxes.clone();
+        for b in boxes {
+            let mut list = std::mem::take(&mut self.boxes[b].segments);
+            self.erase_segment_sorted(&mut list, s);
+            self.boxes[b].segments = list;
+            for t in [s1, s2] {
+                if self.segment_meets_box(b, t) {
+                    let mut tb = std::mem::take(&mut self.segments[t].boxes);
+                    sorted_insert(&mut tb, b, |x, y| box_less(&self.boxes[x], &self.boxes[y]));
+                    self.segments[t].boxes = tb;
+                    self.insert_into_box(b, t);
+                }
+            }
+        }
+        self.make_union_of_components(vn, v1);
+        vn
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2363,6 +2609,7 @@ mod tests {
                 left_face: None,
                 right_face: None,
                 base: None,
+                base_index: 0,
                 flag: false,
             });
             ps.insert_into_box(0, s);
