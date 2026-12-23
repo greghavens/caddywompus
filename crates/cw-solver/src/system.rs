@@ -1176,6 +1176,20 @@ impl ConstraintSystem {
                 .unwrap_or_else(|| curve.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
             self.aux.push(t);
         }
+        if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &mut c {
+            // The parameter and the normal's factor; the re-snap before each solve sets
+            // both.
+            for slot in aux.iter_mut() {
+                *slot = self.aux.len();
+                self.aux.push(0.0);
+            }
+        }
+        if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &c
+            && let Some(t) = self.perpendicular_ellipse_param(&c)
+        {
+            // At creation only the parameter is placed.
+            self.aux[aux[0]] = t;
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2097,6 +2111,15 @@ impl ConstraintSystem {
             {
                 unknowns.push(Unknown::Aux(*param));
             }
+            // A line perpendicular to an ellipse brings the parameter and the normal's
+            // factor.
+            if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &cons[i] {
+                for &id in aux {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
             // A point on an ellipse off its vertex brings its curve parameter.
             if let Constraint2D::PointOnEllipse {
                 param,
@@ -2777,6 +2800,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnPolyline { .. }
                     | Constraint2D::PointOnBSpline { .. }
                     | Constraint2D::PointOnCurve { .. }
+                    | Constraint2D::PerpendicularLineEllipse { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
@@ -3267,6 +3291,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
+        | Constraint2D::PerpendicularLineEllipse { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3321,6 +3346,13 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
         Constraint2D::SymmetricCircles { line_body, .. }
         | Constraint2D::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
         Constraint2D::SymmetricLines { axis_body, .. } => *axis_body = f(*axis_body),
+        Constraint2D::TangentLineCircle {
+            tangent_point: Some((b, _)),
+            ..
+        }
+        | Constraint2D::PerpendicularLineEllipse {
+            mate: Some((b, _)), ..
+        } => *b = f(*b),
         _ => {}
     }
 }
@@ -3538,6 +3570,29 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(bias.y));
             args.push(JournalArg::Flag(fixed.is_some()));
             args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::PerpendicularLineEllipse {
+            geom,
+            ellipse,
+            mate,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            if let Some((b, _)) = mate {
+                args.push(JournalArg::Body(*b));
+            }
         }
         Constraint2D::PointOnCurve {
             geom, bias, fixed, ..
