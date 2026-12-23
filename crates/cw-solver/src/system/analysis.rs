@@ -530,6 +530,7 @@ fn remove_freedoms(
         }
         Constraint2D::MirroredPoints { geom, .. }
         | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricEllipses { geom, .. }
         | Constraint2D::SymmetricLines { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;
