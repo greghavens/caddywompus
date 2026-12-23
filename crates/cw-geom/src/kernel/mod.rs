@@ -36,3 +36,5 @@ pub(crate) mod span;
 pub(crate) mod spline_curve;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
+#[allow(dead_code)]
+pub(crate) mod surface;
