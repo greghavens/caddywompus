@@ -5,6 +5,7 @@
 //!   parser does, reporting problems to a [`Problems`].
 //! * [`Law`] gives a law's input and output sizes.
 
+mod cyclide;
 pub mod data;
 mod eval;
 pub mod law;
@@ -12,6 +13,7 @@ mod make;
 pub mod parse;
 pub mod problem;
 pub mod registry;
+mod roots;
 pub mod transf;
 
 pub use data::{DataKind, LawData};
