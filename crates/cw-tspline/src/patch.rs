@@ -2939,3 +2939,77 @@ impl PatchMesh {
         }
     }
 }
+
+/// The record of a non-tensor control point: its spoke count, its knot
+/// vectors where it has four spokes, and the sub-patch its blend is
+/// evaluated on, with the knot interval across each sub-patch half-edge.
+#[derive(Clone, Debug)]
+pub(crate) struct NonTensorRecord {
+    pub spokes: i32,
+    pub kv: Option<KnotVectors>,
+    pub patch: Option<PatchMesh>,
+    pub intervals: std::collections::BTreeMap<i32, f64>,
+}
+
+/// Builds the record of a non-tensor control point from its local patch
+/// `q`. `None` where the patch has no seated home spoke or no weight at
+/// the home node.
+pub(crate) fn non_tensor_record(q: &PatchMesh) -> Option<NonTensorRecord> {
+    let home = q.home;
+    let h = usize::try_from(home).ok().and_then(|n| q.nodes.get(n))?;
+    if q.slot < 0 || h.value == 0.0 {
+        return None;
+    }
+    let (spans, marks) = q.home_spans(h.half_edge, q.slot);
+    let spokes = (spans.len() / 2) as i32;
+    let kv = if spokes == 4 {
+        KnotVectors::from_spokes(&spans.iter().map(|s| s.1).collect::<Vec<_>>(), &marks)
+    } else {
+        None
+    };
+    let mut record = NonTensorRecord {
+        spokes,
+        kv,
+        patch: None,
+        intervals: std::collections::BTreeMap::new(),
+    };
+    let special = q.special_nodes();
+    if special.is_empty() {
+        return Some(record);
+    }
+    let mut faces = q.faces_round(&special);
+    q.fill_home_ring(&mut faces);
+    let mut sub = q.sub_patch(&faces);
+    for &f in &faces {
+        let newf = sub.faces[&f];
+        for h in q.face_half_edges(f) {
+            let pair = h >> 1;
+            let newp = sub.pairs[&pair];
+            let nh = if sub.mesh.edges[newp as usize].face[0] == newf {
+                2 * newp
+            } else {
+                2 * newp + 1
+            };
+            if q.node_of(h) == home {
+                let r = sub.nodes[&home];
+                sub.mesh.home = r;
+                sub.mesh.nodes[r as usize].value = 1.0;
+            }
+            let t = if q.edges[pair as usize].face[0] == f {
+                2 * pair + 1
+            } else {
+                2 * pair
+            };
+            let value = if q.face_of(t) == NONE {
+                q.pair_knot(pair, false)
+            } else {
+                q.pair_length(q.next(t) >> 1)
+            };
+            record.intervals.insert(PatchMesh::twin(nh), value);
+        }
+    }
+    sub.mesh.fix_home_spans(&sub.pairs, &spans, &marks);
+    sub.mesh.remap_creases(&sub.pairs);
+    record.patch = Some(sub.mesh);
+    Some(record)
+}
