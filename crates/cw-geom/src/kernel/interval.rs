@@ -60,6 +60,19 @@ impl Interval {
         }
     }
 
+    /// The interval reflected through zero: `[-hi, -lo]`, a lower bound becoming an upper.
+    pub(crate) fn negated(&self) -> Self {
+        Self {
+            lo: -self.hi,
+            hi: -self.lo,
+            bounds: match self.bounds {
+                Bounds::Below => Bounds::Above,
+                Bounds::Above => Bounds::Below,
+                b => b,
+            },
+        }
+    }
+
     /// Whether the interval is bounded and has `lo > hi`.
     pub(crate) fn empty(&self) -> bool {
         self.bounds == Bounds::Both && self.hi <= self.lo && self.lo != self.hi
