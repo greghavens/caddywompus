@@ -56,6 +56,8 @@ pub(super) struct Prepared {
     pub value: f64,
     /// The sense at the last build.
     pub sense: bool,
+    /// The kind of the constraint built (a compound may stand in for another kind).
+    pub kind: &'static str,
     /// The pieces with their attach order; empty for a constraint solved as itself.
     pub pieces: Vec<(u64, Constraint2D)>,
     pub shape: Shape,
@@ -174,11 +176,13 @@ impl ConstraintSystem {
             .map(|(h, c)| (h.id, c.clone(), h.sense))
             .collect();
         for (id, c, sense) in items {
+            let c = self.effective(&c);
             let value = c.value().unwrap_or(0.0);
+            let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
             let rebuild = match self.prepared.get(&id) {
                 None => (UNBUILT - value).abs() >= lin,
-                Some(p) => (p.value - value).abs() >= lin || p.sense != sense,
+                Some(p) => (p.value - value).abs() >= lin || p.sense != sense || p.kind != kind,
             };
             if rebuild {
                 self.helpers.retain(|h| h.owner != id);
@@ -188,6 +192,7 @@ impl ConstraintSystem {
                     Prepared {
                         value,
                         sense,
+                        kind,
                         pieces,
                         shape,
                     },
@@ -195,6 +200,37 @@ impl ConstraintSystem {
             }
             self.reproject(id, &c);
         }
+    }
+
+    /// The constraint a compound is built as. A tangency of two circles with fixed radii
+    /// (or with every radius treated as fixed by
+    /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED)) is a distance
+    /// between the centres, `r1 + r2` for an external tangency and `|r1 − r2|` for an
+    /// internal one, taken again from the current radii at every preparation; with a
+    /// variable radius it is solved as itself.
+    fn effective(&self, c: &Constraint2D) -> Constraint2D {
+        if let Constraint2D::TangentCircles { geom, internal } = c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+        {
+            let fixed = self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
+                || !(self.is_radius_variable(a) || self.is_radius_variable(b));
+            if fixed {
+                let (r1, r2) = (
+                    self.radius(a).unwrap_or(0.0),
+                    self.radius(b).unwrap_or(0.0),
+                );
+                let origin = Local::pt(0.0, 0.0);
+                return Constraint2D::PointPointDistance {
+                    geom: *geom,
+                    local1: origin,
+                    local2: origin,
+                    value: if *internal { (r1 - r2).abs() } else { r1 + r2 },
+                    signed: false,
+                    dir: Local::pt(1.0, 0.0),
+                };
+            }
+        }
+        c.clone()
     }
 
     /// Builds the pieces of constraint `id`.
