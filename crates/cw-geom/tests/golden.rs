@@ -1079,3 +1079,43 @@ fn eccentric_arc_length_search_does_not_invert() {
         assert!((got - back).abs() <= 1e-9, "{got} vs {back}");
     }
 }
+
+/// A rational curve keeps its control points weighted, so reading them back divides by the
+/// weight again: the fourth point, given as `x = 3` with weight 1.9, reads back one unit in the
+/// last place below 3. The reference reports exactly these values, before and after the curve
+/// has been evaluated; knots and weights come back as given.
+#[test]
+fn rational_curve_reads_back_weighted_control_points() {
+    use cw_geom::NurbsCurve3;
+    let pc = [
+        (0.0, 0.0, 0.0),
+        (1.0, 2.0, 0.5),
+        (2.5, -1.0, 1.0),
+        (3.0, 0.3, -0.7),
+        (4.2, 1.1, 0.2),
+        (5.0, -0.4, 0.9),
+    ]
+    .map(|(x, y, z)| cw_math::Point3::new(x, y, z));
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+    let weights = [1.0, 1.3, 0.7, 1.9, 1.1, 1.0];
+    let c = NurbsCurve3::create_rational(&pc, 3, &knots, &weights, false).unwrap();
+    let got: Vec<[u64; 3]> = c
+        .control_points()
+        .iter()
+        .map(|q| [q.x, q.y, q.z].map(f64::to_bits))
+        .collect();
+    let want: Vec<[u64; 3]> = [
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.5],
+        [2.5, -1.0, 1.0],
+        [2.9999999999999996, 0.3, -0.7],
+        [4.2, 1.1, 0.2],
+        [5.0, -0.4, 0.9],
+    ]
+    .iter()
+    .map(|p| p.map(f64::to_bits))
+    .collect();
+    assert_eq!(got, want);
+    assert_eq!(c.weights().unwrap(), weights.to_vec());
+    assert_eq!(c.knots(), &knots[..]);
+}
