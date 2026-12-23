@@ -14,6 +14,7 @@ pub mod problem;
 pub mod registry;
 
 pub use data::{DataKind, LawData};
+pub use eval::evaluate;
 pub use law::Law;
 pub use parse::str_to_law;
 pub use problem::{LawError, PROBLEM_CODE, Problems, Result, Session};
