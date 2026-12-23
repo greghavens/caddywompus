@@ -12,6 +12,7 @@
 use super::cvec::{is_zero, len_sq, normalise};
 use super::interval::Interval;
 use super::surface::map_into_interval;
+use std::cmp::Ordering::{Equal, Less};
 
 /// The absolute resolution, the tolerance a polygon is built to.
 const RESABS: f64 = 1e-6;
@@ -674,12 +675,7 @@ fn uv_vec(a: [f64; 2], b: [f64; 2]) -> [f64; 3] {
 /// The total turn of the direction from a root point inside the ring to each point in turn,
 /// the ring made continuous meanwhile. False when the ring has under two points, no root
 /// point is found, or the turn passes 3π.
-pub fn winding_angle(
-    frame: &PsFrame,
-    state: &PsState,
-    ring: &mut [PsLoc],
-    w: &mut f64,
-) -> bool {
+pub fn winding_angle(frame: &PsFrame, state: &PsState, ring: &mut [PsLoc], w: &mut f64) -> bool {
     *w = 0.0;
     let n = ring.len();
     if n < 2 {
@@ -998,10 +994,11 @@ fn par_dir(d: [f64; 2]) -> [f64; 2] {
 
 /// Whether two finite ranges come within `tol` of overlapping (strictly).
 fn intervals_clash(a: &Interval, b: &Interval, tol: f64) -> bool {
+    let below = |x: f64, y: f64| matches!(x.partial_cmp(&y), Some(Less | Equal));
     if a.lo < b.lo {
-        !(tol + a.hi <= b.lo)
+        !below(tol + a.hi, b.lo)
     } else {
-        !(tol + b.hi <= a.lo)
+        !below(tol + b.hi, a.lo)
     }
 }
 
@@ -1047,10 +1044,8 @@ fn int_segment_segment(
 fn same_within_resnor(a: [f64; 2], b: [f64; 2]) -> bool {
     let du = a[0] - b[0];
     let dv = a[1] - b[1];
-    du <= RESNOR
-        && -RESNOR <= du
-        && dv <= RESNOR
-        && -RESNOR <= dv
+    (-RESNOR..=RESNOR).contains(&du)
+        && (-RESNOR..=RESNOR).contains(&dv)
         && dv * dv + du * du <= RESNOR * RESNOR
 }
 
