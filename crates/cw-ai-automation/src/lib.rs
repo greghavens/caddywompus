@@ -31,6 +31,9 @@ pub mod read;
 pub mod recognition;
 pub mod recognition_geometry;
 pub mod recognition_graph;
+pub mod recognition_templates;
+#[cfg(test)]
+mod recognition_testkit;
 pub mod registry;
 pub mod screenshot;
 pub mod selection_sets;
