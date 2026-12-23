@@ -1249,6 +1249,94 @@ pub fn run_move_chamfers_to_yellow(recipe: &mut DimensionRecipe) {
         }
     }
 }
+
+/// The feature data of a hole note's first curve.
+fn note_feature<'a>(
+    views: &'a [EngineViewData],
+    note: &crate::ade_constraint::HoleAndThreadNote,
+) -> Option<&'a crate::ade::FeatureData> {
+    let c = *note.curves.first()?;
+    let f = views[note.view].view.curves[c].feature?;
+    views[note.view].view.features.get(&f.id())
+}
+
+/// The similar-hole step: on each view, the groups holding hole notes are sorted by the
+/// largest radius among each note's circles (within 1e-6), and among one radius the groups
+/// whose first notes' features are alike become one group.
+pub fn run_similar_holes(views: &[EngineViewData], recipe: &mut DimensionRecipe) {
+    let mut ids = GroupIds::new(recipe);
+    for view in 0..views.len() {
+        let mut by_radius: Vec<(f64, Vec<usize>)> = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for &m in &recipe.groups[g].members {
+                let ConstraintKind::HoleNote(n) = &recipe.constraints[m].kind else {
+                    continue;
+                };
+                if n.view != view {
+                    continue;
+                }
+                let mut r = 0.0_f64;
+                for &c in &n.curves {
+                    if let CurveShape::CircArc { radius, .. } = views[view].view.curves[c].shape
+                        && 1e-6 < (r - radius).abs()
+                        && r < radius
+                    {
+                        r = radius;
+                    }
+                }
+                let at = by_radius
+                    .iter()
+                    .position(|(k, _)| (k - r).abs() <= 1e-6 || r < *k);
+                let slot = match at {
+                    Some(i) if (by_radius[i].0 - r).abs() <= 1e-6 => i,
+                    Some(i) => {
+                        by_radius.insert(i, (r, Vec::new()));
+                        i
+                    }
+                    None => {
+                        by_radius.push((r, Vec::new()));
+                        by_radius.len() - 1
+                    }
+                };
+                let id = ids.id(g);
+                let set = &mut by_radius[slot].1;
+                if let Err(i) = set.binary_search(&id) {
+                    set.insert(i, id);
+                }
+            }
+        }
+        for (_, set) in &by_radius {
+            let first_note = |recipe: &DimensionRecipe, id: usize| {
+                let g = ids.index(id)?;
+                let m = *recipe.groups[g].members.first()?;
+                match &recipe.constraints[m].kind {
+                    ConstraintKind::HoleNote(n) => note_feature(views, n),
+                    _ => None,
+                }
+            };
+            let mut clusters: Vec<Vec<usize>> = Vec::new();
+            for &id in set {
+                let mine = first_note(recipe, id);
+                let found =
+                    clusters
+                        .iter_mut()
+                        .find(|cl| match (first_note(recipe, cl[0]), mine) {
+                            (Some(a), Some(b)) => a.is_similar(b),
+                            _ => false,
+                        });
+                match found {
+                    Some(cl) => cl.push(id),
+                    None => clusters.push(vec![id]),
+                }
+            }
+            for cl in &clusters {
+                for &x in &cl[1..] {
+                    ids.merge(recipe, cl[0], x);
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1296,6 +1384,7 @@ pub(crate) mod tests {
             curves,
             points,
             direction: Vector3::new(0.0, 0.0, -1.0),
+            features: std::collections::BTreeMap::new(),
         };
         let dims: Vec<DimensionPoint> = crate::ade::dimension_points(&ev);
         EngineViewData {
