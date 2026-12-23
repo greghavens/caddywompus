@@ -90,13 +90,24 @@ pub struct ViewCurve {
     pub feature: Option<CurveFeature>,
 }
 
-/// A feature a view edge can belong to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A feature a view edge can belong to, with the feature's identity (edges of one feature
+/// share it; features are ordered by it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CurveFeature {
     /// A hole.
-    Hole,
+    Hole(u32),
     /// A thread.
-    Thread,
+    Thread(u32),
+}
+
+impl CurveFeature {
+    /// The feature's identity.
+    #[must_use]
+    pub fn id(self) -> u32 {
+        match self {
+            CurveFeature::Hole(i) | CurveFeature::Thread(i) => i,
+        }
+    }
 }
 
 /// The kind of a view geometry, as the engine numbers it.
