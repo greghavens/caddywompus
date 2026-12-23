@@ -58,9 +58,14 @@ pub fn surface(
     } else {
         weights
     };
-    let none = NurbsSurfaceProperties::NONE;
+    // A rational surface states it in both directions.
+    let props = if w.is_empty() {
+        NurbsSurfaceProperties::NONE
+    } else {
+        NurbsSurfaceProperties::RATIONAL
+    };
     NurbsSurface::create(
-        degree_u, degree_v, count_u, count_v, points, knots_u, knots_v, w, none, none,
+        degree_u, degree_v, count_u, count_v, points, knots_u, knots_v, w, props, props,
     )
     .map_err(fail)
 }
