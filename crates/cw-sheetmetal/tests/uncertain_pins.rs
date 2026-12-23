@@ -920,12 +920,13 @@ fn rip_default_naming() {
     assert_eq!(second.name(), "Rip2");
 }
 
-/// SM-33: the raw `setBetweenPoints` has no null check for point two — it
-/// dereferences the pointer directly (no "Invalid pointTwoEntity argument"
-/// string exists in the binary). The modeled rejection carries the verified
-/// second type literal.
+/// SM-33 settled: the raw `setBetweenPoints` has no null check for point two —
+/// it dereferences the pointer directly (no "Invalid pointTwoEntity argument"
+/// string exists), so a null crashes the raw host; the scripted binding's
+/// entity unwrap throws "could not get Object Argument." first. The modeled
+/// rejection carries the verified second type literal — what the raw type check
+/// would throw for a pointer that is neither vertex nor edge.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rip_null_point_two_rejection() {
     use cw_sheetmetal::rip::{RipFeatureInput, RipPointEntity};
     use cw_topology::VertexId;
