@@ -570,6 +570,7 @@ fn curve_less_edge_with_two_vertices_is_rejected() {
             reversed: false,
             range: None,
             coedge: None,
+            convexity: cw_topology::convexity::EdgeConvexity::Unknown,
         }],
         ..TopologyParts::default()
     });
