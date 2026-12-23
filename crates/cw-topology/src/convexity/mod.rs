@@ -2,11 +2,14 @@
 //! concave, tangent, knife), from the sign of the triple product of the
 //! edge tangent and the faces' normals, split into stretches of one class.
 
+pub mod analyzer;
 mod cvty;
+mod discontinuities;
 pub mod function;
 mod point;
 mod triple;
 
+pub use analyzer::{CvtySegment, calc_cvty_segments};
 pub use cvty::{Cvty, EdgeConvexity};
 pub use point::{CURVATURE_TOL, PointCvty, USE_DEFAULT};
 pub use triple::{FunctionValue, NULL, TripleProduct};
