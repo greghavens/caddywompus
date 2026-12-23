@@ -50,6 +50,10 @@ pub(crate) struct Walker {
     pub value: f64,
     /// Whether the cached neighbourhood is current.
     pub normalized: bool,
+    /// The faces round the walker (see [`Walker::normalize`]).
+    pub faces: [i32; 4],
+    /// The links round the walker (see [`Walker::normalize`]).
+    pub sides: [i32; 4],
 }
 
 /// The link structure a walker moves on.
@@ -162,6 +166,8 @@ impl Walker {
             more: true,
             value: 0.0,
             normalized: false,
+            faces: [-1; 4],
+            sides: [-1; 4],
         }
     }
 
@@ -334,6 +340,215 @@ impl Walker {
         self.turn = 0;
     }
 
+    /// Fills the neighbourhood of the walker: `sides[k]` is the link at the
+    /// `k`-th position round from the heading (`-1` where that position is
+    /// virtual or unknown) and `faces[k]` the face beside it. Kept until
+    /// the walker moves.
+    pub(crate) fn normalize(&mut self, links: &Links<'_>) {
+        if self.normalized {
+            return;
+        }
+        self.normalized = true;
+        self.faces = [-1; 4];
+        self.sides = [-1; 4];
+        if !self.valid {
+            return;
+        }
+        let at_vertex = self.param == AT_VERTEX;
+        if at_vertex && links.vertex_record(links.vertex(self.link)).1 == VertexDirection::Invalid {
+            return;
+        }
+        let cw = |x: i32| links.next(links.opp(x));
+        let ccw = |x: i32| links.opp(links.prev(x));
+        let fl = |x: i32| links.turn_flags(x);
+        let f = |x: i32| links.face(x);
+        let l = self.link;
+        let (mode, more) = (self.mode, self.more);
+        let (fa, si) = (&mut self.faces, &mut self.sides);
+        match self.turn {
+            3 => {
+                si[3] = l;
+                fa[2] = f(l);
+                fa[3] = f(links.opp(l));
+                match fl(l) {
+                    0 => {
+                        let l2 = ccw(l);
+                        si[2] = l2;
+                        fa[1] = f(l2);
+                        if fl(l2) == 0 {
+                            let l3 = ccw(l2);
+                            si[1] = l3;
+                            fa[0] = f(l3);
+                            if mode == 2 && fl(l3) == 0 && more {
+                                si[0] = ccw(l3);
+                            }
+                        } else {
+                            if mode == 2 && fl(l2) == 1 && more {
+                                si[0] = ccw(l2);
+                            }
+                            fa[0] = f(l2);
+                        }
+                    }
+                    1 => {
+                        fa[1] = f(l);
+                        let l2 = ccw(l);
+                        si[1] = l2;
+                        fa[0] = f(l2);
+                        if mode == 2 && fl(l2) == 0 && more {
+                            si[0] = ccw(l2);
+                        }
+                    }
+                    _ => {
+                        fa[0] = f(l);
+                        fa[1] = f(l);
+                        if mode == 2 && more {
+                            si[0] = ccw(l);
+                        }
+                    }
+                }
+            }
+            2 => {
+                si[2] = l;
+                let c = cw(l);
+                fa[1] = f(l);
+                fa[2] = f(c);
+                if fl(l) == 0 {
+                    si[1] = ccw(l);
+                    fa[0] = f(ccw(l));
+                } else {
+                    fa[0] = fa[1];
+                }
+                if fl(c) == 0 {
+                    si[3] = c;
+                    fa[3] = f(links.opp(c));
+                } else {
+                    fa[3] = fa[2];
+                }
+            }
+            1 if at_vertex => {
+                si[1] = l;
+                fa[0] = f(l);
+                let l2 = cw(l);
+                fa[1] = f(l2);
+                let close = |x: i32, fa: &mut [i32; 4], si: &mut [i32; 4]| {
+                    si[3] = x;
+                    fa[2] = f(x);
+                    fa[3] = f(links.opp(x));
+                    if mode == 1 && fl(cw(x)) == 0 && more {
+                        si[0] = cw(x);
+                    }
+                };
+                match fl(l2) {
+                    0 => {
+                        si[2] = l2;
+                        let l3 = cw(l2);
+                        if fl(l3) != 0 {
+                            fa[2] = f(l3);
+                            fa[3] = f(l3);
+                            if mode == 1 && fl(l3) == 1 && more {
+                                si[0] = l3;
+                            }
+                        } else {
+                            close(l3, fa, si);
+                        }
+                    }
+                    1 => close(l2, fa, si),
+                    _ => {
+                        fa[2] = f(l2);
+                        fa[3] = f(l2);
+                        if mode == 1 && more {
+                            si[0] = l2;
+                        }
+                    }
+                }
+            }
+            1 => {
+                si[1] = l;
+                si[3] = links.opp(l);
+                fa[0] = f(l);
+                fa[3] = f(l);
+                fa[1] = f(links.opp(l));
+                fa[2] = f(links.opp(l));
+            }
+            0 if !at_vertex => {
+                fa[2] = f(l);
+                fa[3] = f(l);
+                fa[0] = f(links.opp(l));
+                fa[1] = f(links.opp(l));
+                si[0] = l;
+                si[2] = links.opp(l);
+            }
+            0 if mode == 0 => {
+                si[0] = l;
+                fa[3] = f(l);
+                let mut c = cw(l);
+                fa[0] = f(c);
+                let mut a = fl(l);
+                let mut b = fl(c);
+                let mut aa = ccw(l);
+                if a == 0 {
+                    si[3] = aa;
+                    fa[2] = f(aa);
+                    a = fl(aa) + 1;
+                    aa = ccw(aa);
+                } else {
+                    fa[2] = fa[3];
+                }
+                if b == 0 {
+                    si[1] = c;
+                    c = cw(c);
+                    fa[1] = f(c);
+                    b = fl(c) + 1;
+                } else {
+                    fa[1] = fa[0];
+                }
+                if a == 1 && b == 1 && aa == c {
+                    si[2] = aa;
+                }
+            }
+            0 if mode == 1 => {
+                let (mut link, mut sub) = (l, 0);
+                for (fs, ss) in [(3, 0), (2, 3), (1, 2), (0, 1)] {
+                    fa[fs] = f(link);
+                    si[ss] = if sub == 0 { link } else { -1 };
+                    if sub < fl(link) {
+                        sub += 1;
+                    } else {
+                        link = ccw(link);
+                        sub = 0;
+                    }
+                }
+            }
+            0 => {
+                let (mut link, mut sub) = (l, 0);
+                for k in 0..4 {
+                    fa[k] = if sub == 0 {
+                        f(links.opp(link))
+                    } else {
+                        f(link)
+                    };
+                    si[k] = if sub == 0 { link } else { -1 };
+                    if sub > 0 {
+                        sub -= 1;
+                    } else {
+                        link = cw(link);
+                        sub = fl(link);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The edge of the link `k` positions round, `-1` for none.
+    pub(crate) fn side_edge(&mut self, links: &Links<'_>, k: usize) -> i32 {
+        self.normalize(links);
+        match self.sides[k] {
+            -1 => -1,
+            link => links.edge(link),
+        }
+    }
+
     fn finish_virtual(
         &mut self,
         links: &Links<'_>,
@@ -399,6 +614,31 @@ mod tests {
         assert_eq!(ids.len(), 4);
     }
 
+    /// At an interior vertex the neighbourhood holds the four links round
+    /// the heading, the one straight on in slot 2.
+    #[test]
+    fn interior_neighbourhood() {
+        let s = plane(3);
+        let links = Links::new(&s);
+        let v = (0..s.vertices.len() as i32)
+            .find(|&v| {
+                let (first, _) = links.vertex_record(v);
+                let mut l = first;
+                let mut ok = true;
+                for _ in 0..4 {
+                    ok &= links.face(l) != -1 && links.turn_flags(l) == 0;
+                    l = links.opp(links.prev(l));
+                }
+                ok && l == first
+            })
+            .expect("an interior vertex");
+        let mut w = Walker::at_vertex(&links, v, 0, 0);
+        w.normalize(&links);
+        assert!(w.sides.iter().all(|&l| l != -1));
+        let straight = links.opp(links.prev(links.opp(links.prev(w.link))));
+        assert_eq!(w.sides[2], straight);
+        assert!(w.faces.iter().all(|&f| f != -1));
+    }
     /// At a border vertex one direction heads into the outside.
     #[test]
     fn border_vertex_heading_outwards() {
