@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 31] = [
+pub const IDS: [&str; 34] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -52,6 +52,9 @@ pub const IDS: [&str; 31] = [
     "SketchDimension",
     "MirrorCommand",
     "FusionSplitBodyCommand",
+    "CircularSketchPatternCommand",
+    "RectangularSketchPatternCommand",
+    "MirrorSketchCommand",
 ];
 
 /// Segments drawn for a full circle.
@@ -281,6 +284,24 @@ pub enum FeatureDialog {
         /// The value as typed.
         value: String,
     },
+    /// A circular pattern of sketch curves about a point of the sketch.
+    SketchCircularPattern {
+        /// The centre's X and Y, as typed.
+        center: [String; 2],
+        /// The Quantity field.
+        quantity: String,
+        /// The Angle field.
+        angle: String,
+    },
+    /// A rectangular pattern of sketch curves along the sketch's X and Y.
+    SketchRectangularPattern {
+        /// The Quantity fields.
+        quantity: [String; 2],
+        /// The Distance fields.
+        distance: [String; 2],
+    },
+    /// A mirror of sketch curves across a selected sketch line.
+    SketchMirror,
     /// Mirror of features across a plane.
     Mirror,
     /// Split Body: the first selected body by the selected plane or planar face.
@@ -639,6 +660,20 @@ impl Shell {
                 });
             }
             "MirrorCommand" => self.feature_dialog = Some(FeatureDialog::Mirror),
+            "CircularSketchPatternCommand" => {
+                self.feature_dialog = Some(FeatureDialog::SketchCircularPattern {
+                    center: ["0".to_owned(), "0".to_owned()],
+                    quantity: "3".to_owned(),
+                    angle: "360 deg".to_owned(),
+                });
+            }
+            "RectangularSketchPatternCommand" => {
+                self.feature_dialog = Some(FeatureDialog::SketchRectangularPattern {
+                    quantity: ["2".to_owned(), "1".to_owned()],
+                    distance: ["0".to_owned(), "0".to_owned()],
+                });
+            }
+            "MirrorSketchCommand" => self.feature_dialog = Some(FeatureDialog::SketchMirror),
             "FusionSplitBodyCommand" => self.feature_dialog = Some(FeatureDialog::SplitBody),
             "PatternRectangular" => {
                 self.feature_dialog = Some(FeatureDialog::RectangularPattern {
@@ -1203,7 +1238,8 @@ impl Shell {
             }),
             None => None,
         };
-        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let length_unit = crate::grid_dialogs::active_unit(self).unit();
+        let unit = length_unit.to_string();
         let title = crate::labels::label(match &dialog {
             FeatureDialog::Extrude { .. } => "Extrude",
             FeatureDialog::Hole { .. } => "FusionHoleCommand",
@@ -1211,6 +1247,9 @@ impl Shell {
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
             FeatureDialog::Mirror => "MirrorCommand",
+            FeatureDialog::SketchCircularPattern { .. } => "CircularSketchPatternCommand",
+            FeatureDialog::SketchRectangularPattern { .. } => "RectangularSketchPatternCommand",
+            FeatureDialog::SketchMirror => "MirrorSketchCommand",
             FeatureDialog::SplitBody => "FusionSplitBodyCommand",
             FeatureDialog::Combine { .. } => "FusionCombineCommand",
             FeatureDialog::SketchDimension { .. } => "SketchDimension",
@@ -1315,6 +1354,55 @@ impl Shell {
                             ui.end_row();
                             ui.label("Keep Tools");
                             ui.checkbox(keep_tools, "");
+                            ui.end_row();
+                        }
+                        FeatureDialog::SketchCircularPattern {
+                            center,
+                            quantity,
+                            angle,
+                        } => {
+                            ui.label("Objects");
+                            ui.label(selection_text(curves.len()));
+                            ui.end_row();
+                            ui.label("Center Point");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(&mut center[0]).desired_width(60.0));
+                                ui.add(egui::TextEdit::singleline(&mut center[1]).desired_width(60.0));
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                            ui.label("Quantity");
+                            ui.text_edit_singleline(quantity);
+                            ui.end_row();
+                            ui.label("Angle");
+                            ui.text_edit_singleline(angle);
+                            ui.end_row();
+                        }
+                        FeatureDialog::SketchRectangularPattern { quantity, distance } => {
+                            ui.label("Objects");
+                            ui.label(selection_text(curves.len()));
+                            ui.end_row();
+                            for k in 0..2 {
+                                ui.label(format!("Direction {}", k + 1));
+                                ui.label(if k == 0 { "X" } else { "Y" });
+                                ui.end_row();
+                                ui.label("Quantity");
+                                ui.text_edit_singleline(&mut quantity[k]);
+                                ui.end_row();
+                                ui.label("Distance");
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut distance[k]);
+                                    ui.label(&unit);
+                                });
+                                ui.end_row();
+                            }
+                        }
+                        FeatureDialog::SketchMirror => {
+                            ui.label("Objects");
+                            ui.label(selection_text(curves.len().saturating_sub(1)));
+                            ui.end_row();
+                            ui.label("Mirror Line");
+                            ui.label(selection_text(usize::from(!curves.is_empty())));
                             ui.end_row();
                         }
                         FeatureDialog::SplitBody => {
@@ -1557,6 +1645,97 @@ impl Shell {
                     .map_err(|e| e.message().to_owned()),
                 _ => Err("Select a target body and tool bodies".to_owned()),
             },
+            FeatureDialog::SketchCircularPattern {
+                center,
+                quantity,
+                angle,
+            } => {
+                let unit_cm = |v: f64| length_unit.to_internal(v);
+                let parse = |t: &str| t.trim().parse::<f64>().ok();
+                match (
+                    sketch_key,
+                    parse(&center[0]),
+                    parse(&center[1]),
+                    parse(quantity).map(f64::round),
+                    angle_degrees(angle),
+                ) {
+                    (Some(key), Some(cx), Some(cy), Some(n), Some(a)) if n >= 2.0 => {
+                        let c = [unit_cm(cx), unit_cm(cy)];
+                        let full = (a.abs() - 360.0).abs() < 1e-9;
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let n = n as usize;
+                        #[allow(clippy::cast_precision_loss)]
+                        let step = (a / if full { n as f64 } else { (n - 1) as f64 }).to_radians();
+                        let mut copies = Vec::new();
+                        for k in 1..n {
+                            #[allow(clippy::cast_precision_loss)]
+                            let t = step * k as f64;
+                            let turn = |p: [f64; 2]| {
+                                let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+                                [
+                                    c[0] + dx * t.cos() - dy * t.sin(),
+                                    c[1] + dx * t.sin() + dy * t.cos(),
+                                ]
+                            };
+                            copies.extend(curve_shapes.iter().map(|(_, s)| map_curve(s, &turn)));
+                        }
+                        add_curves(design, key, &copies)
+                    }
+                    _ => Err("Select curves and enter a centre, a quantity of 2 or more and an angle".to_owned()),
+                }
+            }
+            FeatureDialog::SketchRectangularPattern { quantity, distance } => {
+                let unit_cm = |v: f64| length_unit.to_internal(v);
+                let parse = |t: &str| t.trim().parse::<f64>().ok();
+                match (
+                    sketch_key,
+                    parse(&quantity[0]).map(f64::round),
+                    parse(&quantity[1]).map(f64::round),
+                    parse(&distance[0]),
+                    parse(&distance[1]),
+                ) {
+                    (Some(key), Some(nu), Some(nv), Some(du), Some(dv)) if nu >= 1.0 && nv >= 1.0 => {
+                        let step = |d: f64, n: f64| if n > 1.5 { unit_cm(d) / (n - 1.0) } else { 0.0 };
+                        let (su, sv) = (step(du, nu), step(dv, nv));
+                        let mut copies = Vec::new();
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        for i in 0..nu as usize {
+                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                            for j in 0..nv as usize {
+                                if i == 0 && j == 0 {
+                                    continue;
+                                }
+                                #[allow(clippy::cast_precision_loss)]
+                                let (ox, oy) = (su * i as f64, sv * j as f64);
+                                let shift = |p: [f64; 2]| [p[0] + ox, p[1] + oy];
+                                copies.extend(curve_shapes.iter().map(|(_, s)| map_curve(s, &shift)));
+                            }
+                        }
+                        add_curves(design, key, &copies)
+                    }
+                    _ => Err("Select curves and enter quantities and distances".to_owned()),
+                }
+            }
+            FeatureDialog::SketchMirror => match (sketch_key, curve_shapes.split_last()) {
+                (Some(key), Some(((_, SketchCurve::Line { start, end }), rest))) if !rest.is_empty() => {
+                    let (a, b) = (*start, *end);
+                    let d = [b[0] - a[0], b[1] - a[1]];
+                    let l2 = d[0] * d[0] + d[1] * d[1];
+                    if l2 <= 1e-24 {
+                        Err("The mirror line has no length".to_owned())
+                    } else {
+                        let flip = |p: [f64; 2]| {
+                            let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2;
+                            let f = [a[0] + d[0] * t, a[1] + d[1] * t];
+                            [2.0 * f[0] - p[0], 2.0 * f[1] - p[1]]
+                        };
+                        let copies: Vec<SketchCurve> =
+                            rest.iter().map(|(_, s)| map_curve(s, &flip)).collect();
+                        add_curves(design, key, &copies)
+                    }
+                }
+                _ => Err("Select the curves, then the mirror line last".to_owned()),
+            },
             FeatureDialog::SplitBody => match (split_body.first(), split_plane) {
                 (Some(b), Some(plane)) => design
                     .add_split_body(*b, plane.origin, plane.normal())
@@ -1626,6 +1805,44 @@ impl Shell {
             }
         }
     }
+}
+
+/// A sketch curve with its points moved by `f` (a circle keeps its radius; `f` must keep
+/// distances).
+fn map_curve(c: &SketchCurve, f: &dyn Fn([f64; 2]) -> [f64; 2]) -> SketchCurve {
+    match c {
+        SketchCurve::Line { start, end } => SketchCurve::Line {
+            start: f(*start),
+            end: f(*end),
+        },
+        SketchCurve::Circle { center, radius } => SketchCurve::Circle {
+            center: f(*center),
+            radius: *radius,
+        },
+        SketchCurve::Polyline(p) => SketchCurve::Polyline(p.iter().map(|q| f(*q)).collect()),
+    }
+}
+
+/// Adds sketch curves as one undo step.
+fn add_curves(
+    design: &mut cw_design::Design,
+    key: EntryKey,
+    curves: &[SketchCurve],
+) -> Result<(), String> {
+    let curves: Vec<SketchCurve> = curves
+        .iter()
+        .filter(|c| !matches!(c, SketchCurve::Polyline(_)))
+        .cloned()
+        .collect();
+    design
+        .add_sketch_curves(key, &curves)
+        .map(|_| ())
+        .map_err(|e| e.message().to_owned())
+}
+
+/// An angle as typed in degrees (a bare number, or with `deg`).
+fn angle_degrees(t: &str) -> Option<f64> {
+    t.trim().trim_end_matches("deg").trim().parse().ok()
 }
 
 /// A value with at most three decimals and no trailing zeros.
