@@ -94,10 +94,7 @@ pub static SCHEMAS: &[TypeSchema] = &[
     TypeSchema {
         id: VECTOR_3D,
         base: None,
-        versions: &[v(
-            0,
-            &[m("x", E::F64), m("y", E::F64), m("z", E::F64)],
-        )],
+        versions: &[v(0, &[m("x", E::F64), m("y", E::F64), m("z", E::F64)])],
     },
     TypeSchema {
         id: PROGENITOR_AUX_DATA,
