@@ -1233,6 +1233,22 @@ pub fn run_chamfer_dim_priority(views: &[EngineViewData], recipe: &mut Dimension
         }
     }
 }
+
+/// The move-chamfers-to-yellow step's footprint bit, in the footprint's second word.
+pub const MOVE_CHAMFER_FOOTPRINT: u64 = 0x10_0000_0000_0000;
+
+/// The move-chamfers-to-yellow step: every dimension the chamfer step made goes yellow.
+pub fn run_move_chamfers_to_yellow(recipe: &mut DimensionRecipe) {
+    for g in 0..recipe.groups.len() {
+        for k in 0..recipe.groups[g].members.len() {
+            let c = &mut recipe.constraints[recipe.groups[g].members[k]];
+            if c.has_footprint_of(&[CHAMFER_FOOTPRINT, 0, 0, 0]) {
+                c.set_zone(ZONE_YELLOW);
+                c.set_footprint(&[0, MOVE_CHAMFER_FOOTPRINT, 0, 0]);
+            }
+        }
+    }
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1678,5 +1694,16 @@ pub(crate) mod tests {
         assert_eq!(r.constraints[far].zone, ZONE_GREEN);
         assert_eq!(r.groups.len(), 1);
         assert_eq!(r.constraints[near].group, r.constraints[far].group);
+    }
+
+    #[test]
+    fn chamfer_dimensions_go_yellow() {
+        let views = vec![lines_view(&[flat((0.0, 0.0), (10.0, 0.0))])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let chamfer = along_x(&views, &mut r, 0, 1);
+        r.constraints[chamfer].footprint[0] = CHAMFER_FOOTPRINT;
+        run_move_chamfers_to_yellow(&mut r);
+        assert_eq!(r.constraints[chamfer].zone, ZONE_GREEN | ZONE_YELLOW);
+        assert_eq!(r.constraints[chamfer].footprint[1], MOVE_CHAMFER_FOOTPRINT);
     }
 }
