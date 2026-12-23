@@ -31,6 +31,7 @@ pub mod feature_extrude_finder;
 pub mod feature_fillet;
 pub mod feature_hole;
 pub mod feature_hole_finder;
+pub mod feature_revolve;
 pub mod filter_options;
 pub mod fr_feature;
 pub mod fr_feature_manager;
