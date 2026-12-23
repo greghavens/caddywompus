@@ -365,7 +365,7 @@ pub(crate) fn torus_misoriented_loops(topo: &Topology, face: &Face) -> Vec<LoopI
         let Ok(uv) = face.surface.parameter_at_point(q) else {
             return false;
         };
-        uv_loops.iter().all(|l| l.side_of(uv) == Some(true))
+        crate::loops::point_in_face(&uv_loops, uv) == Some(true)
     };
     let mut wrong = Vec::new();
     for &l in &face.loops {
