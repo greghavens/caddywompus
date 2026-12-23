@@ -315,7 +315,8 @@ impl Bs3 {
     }
 
     /// Inserts the knot `t` until it has multiplicity `mult` (at most one more than the
-    /// degree), as the kernel's knot insertion does. Returns how many times it was inserted.
+    /// degree), as the kernel's knot insertion does. Returns how many times it was inserted
+    /// and the knot it went in as.
     ///
     /// - Nothing is inserted within `tol` of the first or last knot.
     /// - `t` moves onto a knot within `tol` of it: the one below when it is no further than
@@ -328,11 +329,11 @@ impl Bs3 {
     ///   `α' = (α·w[i+1]) / w`.
     /// - Reaching multiplicity `p + 1` duplicates the point the curve passes through at `t`.
     #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)] // The kernel's NaN outcome; parallel arrays.
-    pub(crate) fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> usize {
+    pub(crate) fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> (usize, f64) {
         let n = self.knots.len();
         let (first, last) = (self.knots[0], self.knots[n - 1]);
         if tol > t - first || tol > last - t {
-            return 0;
+            return (0, t);
         }
         let p = self.degree;
         let mut k = 0;
@@ -355,7 +356,7 @@ impl Bs3 {
             k += s;
         }
         if mult <= s {
-            return 0;
+            return (0, t);
         }
         let count = mult - s;
         let blend = count.min(p.saturating_sub(s));
@@ -419,7 +420,49 @@ impl Bs3 {
             self.weights = Some(qw);
         }
         self.knots = knots;
-        count
+        (count, t)
+    }
+
+    /// Splits the curve at `t` as the kernel does, into the piece below and the piece above.
+    ///
+    /// - `t` no further than `tol` past the first knot: no piece below, the curve above.
+    /// - `t` no further than `tol` short of the last knot: the curve below, nothing above.
+    /// - Otherwise `t` is inserted until it has multiplicity `p + 1` (moving onto a knot
+    ///   within `tol`) and the curve is cut there; if it already had that multiplicity
+    ///   there is no piece below and nothing above.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn split(mut self, t: f64, tol: f64) -> (Option<Self>, Option<Self>) {
+        let first = self.knots[0];
+        let last = self.knots[self.knots.len() - 1];
+        if !(first + tol < t) {
+            return (None, Some(self));
+        }
+        if !(t < last - tol) {
+            return (Some(self), None);
+        }
+        let p = self.degree;
+        let (count, at) = self.insert_knot(t, p + 1, tol);
+        if count == 0 {
+            return (None, None);
+        }
+        let a = self
+            .knots
+            .iter()
+            .position(|&u| u == at)
+            .expect("the knot just inserted");
+        let below = Self {
+            degree: p,
+            knots: self.knots[..=a + p].to_vec(),
+            points: self.points[..a].to_vec(),
+            weights: self.weights.as_ref().map(|w| w[..a].to_vec()),
+        };
+        let above = Self {
+            degree: p,
+            knots: self.knots[a..].to_vec(),
+            points: self.points[a..].to_vec(),
+            weights: self.weights.as_ref().map(|w| w[a..].to_vec()),
+        };
+        (Some(below), Some(above))
     }
 }
 
@@ -522,7 +565,7 @@ mod tests {
                 (0.6 + 1e-12, 2, 1),
             ] {
                 let mut b = Bs3::from_nurbs(&c);
-                assert_eq!(b.insert_knot(t, mult, 1e-10), want);
+                assert_eq!(b.insert_knot(t, mult, 1e-10).0, want);
                 let hw: Vec<Point3> = b
                     .points
                     .iter()
@@ -548,5 +591,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn splitting_cuts_at_the_knot() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
+        let b = Bs3::from_nurbs(&c);
+        let (lo, hi) = b.clone().split(0.4, 1e-10);
+        let (lo, hi) = (lo.unwrap(), hi.unwrap());
+        assert_eq!(lo.knots.last(), Some(&0.4));
+        assert_eq!(hi.knots[0], 0.4);
+        assert_eq!(lo.points.last(), hi.points.first());
+        let at = evaluate(&c, 0.4, 0).unwrap()[0];
+        let gap = (0..3)
+            .map(|i| (at[i] - hi.points[0][i]).abs())
+            .fold(0.0, f64::max);
+        assert!(gap < 1e-12);
+        assert!(b.clone().split(1e-11, 1e-10).0.is_none());
+        assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
 }
