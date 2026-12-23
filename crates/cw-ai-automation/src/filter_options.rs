@@ -237,15 +237,52 @@ pub const AUTO_PAGE_THRESHOLD: usize = 500;
 /// The page size of an automatically paged list.
 pub const AUTO_PAGE_LIMIT: usize = 100;
 
-/// Filters, sorts and pages `items`. `registry` names the properties the query can
-/// filter and sort on, and `value` reads an item's value for one of them.
+/// How one query's list is paged.
+#[derive(Debug, Clone, Copy)]
+pub struct ListRules<'a> {
+    /// The properties the query can filter and sort on.
+    pub registry: &'a [Property],
+    /// A list longer than this, asked for without `limit` or `offset`, is paged
+    /// automatically.
+    pub auto_page_threshold: usize,
+    /// Keys beyond the shared ones that also count as filters.
+    pub filter_keys: &'a [&'a str],
+}
+
+/// The feature query's rules: paged on `timelineIndex`, automatically past 500.
+pub const FEATURE_RULES: ListRules<'static> = ListRules {
+    registry: &[Property::TimelineIndex],
+    auto_page_threshold: AUTO_PAGE_THRESHOLD,
+    filter_keys: &[],
+};
+/// The face list's rules: filtered and sorted on `area`, never paged automatically.
+pub const FACE_RULES: ListRules<'static> = ListRules {
+    registry: &[Property::Area],
+    auto_page_threshold: usize::MAX,
+    filter_keys: &["minArea", "maxArea"],
+};
+/// The edge list's rules: filtered and sorted on `length`, never paged automatically.
+pub const EDGE_RULES: ListRules<'static> = ListRules {
+    registry: &[Property::Length],
+    auto_page_threshold: usize::MAX,
+    filter_keys: &["minLength", "maxLength"],
+};
+/// The body list's rules: filtered and sorted on `volume`, never paged automatically.
+pub const BODY_RULES: ListRules<'static> = ListRules {
+    registry: &[Property::Volume],
+    auto_page_threshold: usize::MAX,
+    filter_keys: &["minVolume", "maxVolume"],
+};
+
+/// Filters, sorts and pages `items` by `rules`; `value` reads an item's value for a
+/// property in the rules' registry.
 ///
 /// # Errors
 /// The list controls fail [`FilterOptions::from_args`].
 pub fn filter_and_paginate<T>(
     mut items: Vec<T>,
     args: &Value,
-    registry: &[Property],
+    rules: ListRules<'_>,
     value: impl Fn(Property, &T) -> f64,
 ) -> Result<Page<T>, String> {
     let has = |key: &str| args.get(key).is_some();
@@ -258,8 +295,11 @@ pub fn filter_and_paginate<T>(
         "maxValue",
     ]
     .iter()
+    .chain(rules.filter_keys)
     .any(|key| has(key));
-    if items.len() <= AUTO_PAGE_THRESHOLD && !has_pagination && !has_filters {
+    let registry = rules.registry;
+    let threshold = rules.auto_page_threshold;
+    if items.len() <= threshold && !has_pagination && !has_filters {
         let total = items.len();
         return Ok(Page {
             items,
@@ -286,7 +326,7 @@ pub fn filter_and_paginate<T>(
     let total = items.len();
     let (offset, limit, auto_paginated) = if has_pagination {
         (options.offset as usize, options.limit as usize, false)
-    } else if total <= AUTO_PAGE_THRESHOLD {
+    } else if total <= threshold {
         (0, total, false)
     } else {
         (0, AUTO_PAGE_LIMIT, true)
@@ -310,8 +350,6 @@ pub fn filter_and_paginate<T>(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    const REGISTRY: [Property; 1] = [Property::TimelineIndex];
 
     fn index_of(_: Property, item: &i64) -> f64 {
         *item as f64
@@ -349,7 +387,7 @@ mod tests {
         let page = filter_and_paginate(
             (0..500).collect::<Vec<i64>>(),
             &json!({}),
-            &REGISTRY,
+            FEATURE_RULES,
             index_of,
         )
         .unwrap();
@@ -357,7 +395,7 @@ mod tests {
         let page = filter_and_paginate(
             (0..501).collect::<Vec<i64>>(),
             &json!({}),
-            &REGISTRY,
+            FEATURE_RULES,
             index_of,
         )
         .unwrap();
@@ -370,7 +408,7 @@ mod tests {
         let page = filter_and_paginate(
             (0..10).collect::<Vec<i64>>(),
             &json!({"sortBy": "timelineIndex", "sortOrder": "descending"}),
-            &REGISTRY,
+            FEATURE_RULES,
             index_of,
         )
         .unwrap();
@@ -386,7 +424,7 @@ mod tests {
         let page = filter_and_paginate(
             vec![3_i64, 1, 2],
             &json!({"sortBy": "area", "filterProperty": "area", "minValue": 10}),
-            &REGISTRY,
+            FEATURE_RULES,
             index_of,
         )
         .unwrap();
@@ -394,7 +432,7 @@ mod tests {
         let page = filter_and_paginate(
             vec![3_i64, 1, 2],
             &json!({"filterProperty": "timelineIndex", "minValue": 2, "limit": 1, "offset": 1}),
-            &REGISTRY,
+            FEATURE_RULES,
             index_of,
         )
         .unwrap();

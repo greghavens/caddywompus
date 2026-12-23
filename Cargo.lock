@@ -1979,12 +1979,14 @@ dependencies = [
 name = "cw-ai-automation"
 version = "0.1.0"
 dependencies = [
+ "cw-brep",
  "cw-design",
  "cw-electronics",
  "cw-expr",
  "cw-features",
  "cw-geom",
  "cw-math",
+ "cw-topology",
  "cw-units",
  "regex",
  "serde",

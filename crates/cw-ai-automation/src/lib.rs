@@ -17,6 +17,7 @@
 pub mod apidoc;
 pub mod automated_modeling;
 pub mod blends;
+pub mod brep_geometry;
 pub mod compute;
 pub mod create;
 pub mod delete;
