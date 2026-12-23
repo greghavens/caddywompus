@@ -1214,6 +1214,9 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
             | Surface::EllipticalCone(_) => {
                 face_area::cone_area(self.topo, self.slot, self.surface, self.reversed)?
             }
+            Surface::Nurbs(_) => {
+                face_area::spline_area(self.topo, self.slot, self.surface, self.reversed)?
+            }
             _ => match &self.region {
                 None => self.whole_area()?,
                 Some(region) => self.trimmed_area(region)?,
