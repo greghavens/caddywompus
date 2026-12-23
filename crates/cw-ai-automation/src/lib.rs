@@ -34,6 +34,7 @@ pub mod read;
 pub mod recognition;
 pub mod recognition_geometry;
 pub mod recognition_graph;
+pub mod recognition_loader;
 pub mod recognition_patterns;
 pub mod recognition_templates;
 #[cfg(test)]
