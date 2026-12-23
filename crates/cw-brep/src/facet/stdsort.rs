@@ -228,3 +228,221 @@ fn sort_heap<T: Copy>(v: &mut [T], first: usize, mut last: usize, less: &impl Fn
         pop_heap_hole_by_index(v, first, 0, last - first, val, less);
     }
 }
+
+/// Insertion-sorts `v[a..b]` the way the stable sort's small-range pass does.
+fn insertion<T: Copy>(v: &mut [T], a: usize, b: usize, less: &impl Fn(&T, &T) -> bool) {
+    if a == b {
+        return;
+    }
+    for i in a + 1..b {
+        let e = v[i];
+        if less(&e, &v[a]) {
+            v.copy_within(a..i, a + 1);
+            v[a] = e;
+        } else {
+            let mut j = i;
+            while less(&e, &v[j - 1]) {
+                v[j] = v[j - 1];
+                j -= 1;
+            }
+            v[j] = e;
+        }
+    }
+}
+
+/// Merges neighbouring sorted runs of `chunk` from `src` into `dst`, the left run winning
+/// ties; a run left without a partner is copied as it is.
+fn chunked_merge<T: Copy>(src: &[T], dst: &mut [T], chunk: usize, less: &impl Fn(&T, &T) -> bool) {
+    let mut count = src.len();
+    let mut s = 0;
+    let mut d = 0;
+    while chunk < count {
+        let mid = s + chunk;
+        count -= chunk;
+        let c2 = chunk.min(count);
+        count -= c2;
+        let end = mid + c2;
+        let (mut l, mut r) = (s, mid);
+        loop {
+            if !less(&src[r], &src[l]) {
+                dst[d] = src[l];
+                d += 1;
+                l += 1;
+                if l == mid {
+                    let n = end - r;
+                    dst[d..d + n].copy_from_slice(&src[r..end]);
+                    d += n;
+                    break;
+                }
+            } else {
+                dst[d] = src[r];
+                d += 1;
+                r += 1;
+                if r == end {
+                    let n = mid - l;
+                    dst[d..d + n].copy_from_slice(&src[l..mid]);
+                    d += n;
+                    break;
+                }
+            }
+        }
+        s = end;
+    }
+    let n = src.len() - s;
+    dst[d..d + n].copy_from_slice(&src[s..]);
+}
+
+/// Sorts `v` with the buffer `buf` (at least as long as `v`): runs of 32 by insertion,
+/// then merges back and forth between the two.
+fn buffered_merge_sort<T: Copy>(v: &mut [T], buf: &mut [T], less: &impl Fn(&T, &T) -> bool) {
+    let n = v.len();
+    let mut a = 0;
+    while INSERTION_MAX < n - a {
+        insertion(v, a, a + INSERTION_MAX, less);
+        a += INSERTION_MAX;
+    }
+    insertion(v, a, n, less);
+    if n <= INSERTION_MAX {
+        return;
+    }
+    let buf = &mut buf[..n];
+    chunked_merge(v, buf, INSERTION_MAX, less);
+    chunked_merge(buf, v, INSERTION_MAX * 2, less);
+    let mut chunk = INSERTION_MAX * 4;
+    if n <= chunk {
+        return;
+    }
+    loop {
+        chunked_merge(v, buf, chunk, less);
+        chunked_merge(buf, v, chunk * 2, less);
+        chunk *= 4;
+        if n <= chunk {
+            break;
+        }
+    }
+}
+
+/// Merges the sorted `v[..mid]` and `v[mid..]` using `buf`.
+fn inplace_merge<T: Copy>(
+    v: &mut [T],
+    mid: usize,
+    buf: &mut Vec<T>,
+    less: &impl Fn(&T, &T) -> bool,
+) {
+    let (mut first, mut last) = (0, v.len());
+    if mid == last || first == mid {
+        return;
+    }
+    let mut count1 = mid;
+    let mut count2 = last - mid;
+    while !less(&v[mid], &v[first]) {
+        first += 1;
+        count1 -= 1;
+        if first == mid {
+            return;
+        }
+    }
+    loop {
+        let l = last - 1;
+        if mid == l {
+            let e = v[mid];
+            v.copy_within(first..mid, first + 1);
+            v[first] = e;
+            return;
+        }
+        if less(&v[l], &v[mid - 1]) {
+            break;
+        }
+        last = l;
+        count2 -= 1;
+    }
+    if count1 == 1 {
+        let e = v[first];
+        v.copy_within(mid..last, first);
+        v[first + (last - mid)] = e;
+        return;
+    }
+    if count2 < count1 {
+        buf.clear();
+        buf.extend_from_slice(&v[mid..last]);
+        v[last - 1] = v[mid - 1];
+        let mut b = buf.len() - 1;
+        let mut l = mid - 2;
+        let mut cur = last - 1;
+        loop {
+            loop {
+                let filled = cur;
+                cur = filled - 1;
+                if !less(&buf[b], &v[l]) {
+                    break;
+                }
+                v[cur] = v[l];
+                if l == first {
+                    let at = cur - 1;
+                    v[at] = buf[b];
+                    v[at - b..at].copy_from_slice(&buf[..b]);
+                    return;
+                }
+                l -= 1;
+            }
+            v[cur] = buf[b];
+            b -= 1;
+            if b == 0 {
+                break;
+            }
+        }
+        let at = cur - 1;
+        v[at] = v[l];
+        v.copy_within(first..l, at - (l - first));
+        v[first] = buf[0];
+    } else {
+        buf.clear();
+        buf.extend_from_slice(&v[first..mid]);
+        v[first] = v[mid];
+        let blast = buf.len() - 1;
+        let (mut out, mut r, mut b) = (first, mid + 1, 0);
+        loop {
+            loop {
+                let next = out + 1;
+                if !less(&v[r], &buf[b]) {
+                    v[next] = buf[b];
+                    out = next;
+                    b += 1;
+                    break;
+                }
+                v[next] = v[r];
+                out = next;
+                r += 1;
+                if r == last {
+                    let n = buf.len() - b;
+                    v[out + 1..out + 1 + n].copy_from_slice(&buf[b..]);
+                    return;
+                }
+            }
+            if b == blast {
+                break;
+            }
+        }
+        let n = last - r;
+        v.copy_within(r..last, out + 1);
+        v[out + 1 + n] = buf[blast];
+    }
+}
+
+/// The standard library's stable sort as the faceter's crossing sort runs it: up to 32
+/// elements by insertion, otherwise both halves merge-sorted through a buffer of half the
+/// length (rounded up), then merged. That buffer always covers either half, so the
+/// divide-and-conquer fallbacks for a short buffer are never taken.
+pub fn stable_sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
+    let n = v.len();
+    if n <= INSERTION_MAX {
+        insertion(v, 0, n, &less);
+        return;
+    }
+    let half = n >> 1;
+    let mid = n - half;
+    let mut buf: Vec<T> = v[..mid].to_vec();
+    buffered_merge_sort(&mut v[..mid], &mut buf, &less);
+    buffered_merge_sort(&mut v[mid..], &mut buf, &less);
+    inplace_merge(v, mid, &mut buf, &less);
+}
