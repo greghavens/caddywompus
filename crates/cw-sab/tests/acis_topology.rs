@@ -184,7 +184,7 @@ fn a_loop_pinched_at_a_vertex_builds() {
 }
 
 #[test]
-fn faces_meeting_only_at_a_vertex_get_a_vertex_each() {
+fn faces_meeting_only_at_a_vertex_share_it() {
     let v = vec![
         p(0.0, 0.0),
         p(1.0, 0.0),
@@ -201,11 +201,11 @@ fn faces_meeting_only_at_a_vertex_get_a_vertex_each() {
         ],
     );
     let b = to_topology(&x).expect("builds");
-    assert_eq!(b.topology.parts().vertices.len(), 6);
+    assert_eq!(b.topology.parts().vertices.len(), 5);
 }
 
 #[test]
-fn an_edge_three_faces_use_is_split() {
+fn an_edge_three_faces_use_stays_one_edge() {
     let v = vec![
         p(0.0, 0.0),
         p(1.0, 0.0),
@@ -227,7 +227,7 @@ fn an_edge_three_faces_use_is_split() {
         Plane::create(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, -1.0, 0.0)).unwrap(),
     );
     let b = to_topology(&x).expect("builds");
-    assert_eq!(b.topology.parts().edges.len(), 8);
+    assert_eq!(b.topology.parts().edges.len(), 7);
 }
 
 #[test]
@@ -340,7 +340,9 @@ fn a_reversed_cone_with_its_tip_builds() {
                         Plane::create(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
                             .unwrap(),
                     ),
-                    same_sense: true,
+                    // The material lies above the cap: the face runs against the plane's
+                    // +z normal.
+                    same_sense: false,
                     loops: vec![run(&[(1, false)])],
                 },
             ],
