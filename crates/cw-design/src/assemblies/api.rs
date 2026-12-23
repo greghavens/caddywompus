@@ -1740,7 +1740,9 @@ impl Design {
         api(|| {
             let component = self.component_index(input.component)?;
             if self.state.design_type == crate::types::DesignType::Direct {
-                return Err(bad("AsBuiltJointInput is only supported in parametric designs"));
+                return Err(bad(
+                    "AsBuiltJointInput is only supported in parametric designs",
+                ));
             }
             let p1 = self.path_indices(&input.occurrence_one)?;
             let p2 = self.path_indices(&input.occurrence_two)?;
