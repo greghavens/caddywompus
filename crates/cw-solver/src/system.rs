@@ -482,6 +482,8 @@ pub struct ConstraintSystem {
     dims_in_solve: bool,
     /// The variables' values and constant flags from before the current solve.
     dims_saved: Option<dimensions::Saved>,
+    /// The reference distances of the current solve (see [`dimensions`]), by handle id.
+    dim_reference: std::collections::BTreeSet<usize>,
 }
 
 impl Default for ConstraintSystem {
@@ -542,6 +544,7 @@ impl ConstraintSystem {
             dim_vars: std::collections::BTreeMap::new(),
             dims_in_solve: false,
             dims_saved: None,
+            dim_reference: std::collections::BTreeSet::new(),
         }
     }
 
