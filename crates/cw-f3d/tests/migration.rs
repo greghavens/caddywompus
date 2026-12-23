@@ -24,7 +24,7 @@ use cw_f3d::creation::{AnnotationDefaults, Creation, Options, create_after_load}
 use cw_f3d::design::Design;
 use cw_f3d::document::F3dDocument;
 use cw_f3d::members::{Value, schema};
-use cw_f3d::prefix::{Place, Reference};
+use cw_f3d::prefix::{IndexKey, Place, Reference};
 
 const ORIGINALS_VAR: &str = "CW_TEST_F3D_ORIGINALS_DIR";
 
@@ -219,24 +219,12 @@ fn component_objects(c: &Creation, sdz: &Design<'_>, srev: u32) -> BTreeMap<u64,
         .collect()
 }
 
-/// `v` with each same-segment reference to an object of `ids` made one to the id it maps to.
-fn renumbered(v: &Value, ids: &BTreeMap<u64, u64>) -> Value {
-    let r = |v: &Value| renumbered(v, ids);
-    let reference = |x: &Reference| match x {
-        Reference::Object {
-            id,
-            type_id,
-            place: Place::SameSegment,
-        } if ids.contains_key(id) => Reference::Object {
-            id: ids[id],
-            type_id: type_id.clone(),
-            place: Place::SameSegment,
-        },
-        other => other.clone(),
-    };
+/// `v` with each reference in it replaced by `f` of it.
+fn with_references(v: &Value, f: &dyn Fn(&Reference) -> Reference) -> Value {
+    let r = |v: &Value| with_references(v, f);
     match v {
-        Value::Strong(x) => Value::Strong(reference(x)),
-        Value::Passive(x) => Value::Passive(reference(x)),
+        Value::Strong(x) => Value::Strong(f(x)),
+        Value::Passive(x) => Value::Passive(f(x)),
         Value::Object(o) => {
             let mut o = o.clone();
             for (_, m) in &mut o.members {
@@ -268,6 +256,52 @@ fn renumbered(v: &Value, ids: &BTreeMap<u64, u64>) -> Value {
         Value::Entity(n, x) => Value::Entity(*n, Box::new(r(x))),
         other => other.clone(),
     }
+}
+
+/// `v` with each same-segment reference to an object of `ids` made one to the id it maps to.
+fn renumbered(v: &Value, ids: &BTreeMap<u64, u64>) -> Value {
+    with_references(v, &|x| match x {
+        Reference::Object {
+            id,
+            type_id,
+            place: Place::SameSegment,
+        } if ids.contains_key(id) => Reference::Object {
+            id: ids[id],
+            type_id: type_id.clone(),
+            place: Place::SameSegment,
+        },
+        other => other.clone(),
+    })
+}
+
+/// `v` with each reference that the re-save's cross-reference table resolves written as an
+/// older stream writes it, with the target segment and asset inline: the original stream's form.
+fn inlined(v: &Value, sdz: &Design<'_>) -> Value {
+    with_references(v, &|x| match x {
+        Reference::Object {
+            id,
+            type_id,
+            place:
+                Place::Indexed {
+                    key: IndexKey::Trailer(k),
+                    external: None,
+                },
+        } => match sdz.meta().cross_references.iter().find(|c| c.key == *k) {
+            Some(c) => Reference::Object {
+                id: *id,
+                type_id: type_id.clone(),
+                place: Place::Indexed {
+                    key: IndexKey::Inline {
+                        segment: c.segment_id,
+                        asset: c.asset_id.clone(),
+                    },
+                    external: None,
+                },
+            },
+            None => x.clone(),
+        },
+        other => other.clone(),
+    })
 }
 
 /// The change data's type, whose objects 2707 numbers in an order that varies between its runs.
@@ -580,6 +614,14 @@ fn migrated_records_match_the_reference_resave() {
                 for (i, (ours, theirs)) in m.values.iter().zip(&sp.values).enumerate() {
                     let e = stats.entry((id.clone(), i)).or_default();
                     let ours = renumbered(ours, &ids);
+                    // an original stream older than the re-save writes cross-segment references
+                    // inline
+                    let theirs =
+                        &if odz.meta().header.revision < cw_f3d::meta::CROSS_REFERENCE_REVISION {
+                            inlined(theirs, sdz)
+                        } else {
+                            theirs.clone()
+                        };
                     if ours == *theirs || ours == without(theirs, &reserved) {
                         e.0 += 1;
                     } else {

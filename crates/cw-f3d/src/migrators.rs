@@ -385,6 +385,10 @@ pub static FUNCTIONS: &[(&str, Migration)] = &[
     ),
     (crate::member_sets::BASE_OCCURRENCE_PATH, occurrence_path),
     ("5988EB6C-011B-4012-B500-089A713F57BF", body_uuid_output),
+    (
+        "61E7AE7D-E41F-40C6-BDDE-673C774F8024",
+        entity_change_detector,
+    ),
     ("65ACF720-54DD-436B-AA59-871779759BA4", snapshot),
     ("9FF71F46-205F-484B-A2B5-A245D0D8FE33", curve_3d),
     ("D26351F0-5940-4D23-AA20-2C35475A6D9E", captured_body),
@@ -437,15 +441,47 @@ fn change_type_ids(mask: u32) -> Vec<Value> {
 /// it keeps their ids ([`change_type_ids`]).
 fn snapshot(m: &mut Members<'_>) -> Result<()> {
     if m.from == 0 {
-        let mask = match m.stored(Field::Slot(0))? {
-            // the mask is read as the unsigned number it holds
-            #[allow(clippy::cast_sign_loss)]
-            Value::I32(x) => *x as u32,
-            v => return Err(m.invalid(format!("Slot(0) is {v:?}, not a mask"))),
-        };
+        let mask = change_mask(m, m.stored(Field::Slot(0))?)?;
         m.set(Field::Slot(2), Value::Seq(change_type_ids(mask)))?;
     }
     Ok(())
+}
+
+/// The stored mask of the kinds of change, as an unsigned number.
+fn change_mask(m: &Members<'_>, v: &Value) -> Result<u32> {
+    match v {
+        // the mask is read as the unsigned number it holds
+        #[allow(clippy::cast_sign_loss)]
+        Value::I32(x) => Ok(*x as u32),
+        v => Err(m.invalid(format!("{v:?} is not a mask of kinds of change"))),
+    }
+}
+
+/// An entity change detector stored at version 0 kept, for each pair of tracked entities, the
+/// kinds of change as a mask; from version 1 it keeps their ids ([`change_type_ids`]), each
+/// entry in its stored order with its flag.
+fn entity_change_detector(m: &mut Members<'_>) -> Result<()> {
+    if m.from != 0 {
+        return Ok(());
+    }
+    let Value::Seq(stored) = m.stored(Field::Slot(1))? else {
+        return Err(m.invalid("Slot(1) is not a list".to_owned()));
+    };
+    let mut entries = Vec::with_capacity(stored.len());
+    for e in stored {
+        let Value::Pair(entities, change) = e else {
+            return Err(m.invalid(format!("{e:?} is not a tracked entry")));
+        };
+        let Value::Pair(mask, flag) = &**change else {
+            return Err(m.invalid(format!("{change:?} is not a mask and flag")));
+        };
+        let ids = Value::Seq(change_type_ids(change_mask(m, mask)?));
+        entries.push(Value::Pair(
+            entities.clone(),
+            Box::new(Value::Pair(Box::new(ids), flag.clone())),
+        ));
+    }
+    m.set(Field::Slot(2), Value::Seq(entries))
 }
 
 /// A joint occurrence stored before version 3 keeps only the first of its stored states.
