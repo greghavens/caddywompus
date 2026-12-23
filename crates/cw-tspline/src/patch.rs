@@ -47,10 +47,11 @@ fn boxed(links: &Links<'_>, w: i32, faces: &BTreeSet<i32>) -> (usize, bool) {
             count += 1;
         }
         let edge = links.edge(link);
-        if let Some(Some((first, _))) = links.surface().edges.get(edge as usize).copied() {
-            if faces.contains(&links.face(first)) && faces.contains(&links.face(links.opp(first))) {
-                both = true;
-            }
+        if let Some(Some((first, _))) = links.surface().edges.get(edge as usize).copied()
+            && faces.contains(&links.face(first))
+            && faces.contains(&links.face(links.opp(first)))
+        {
+            both = true;
         }
     }
     (count, both)
@@ -1147,7 +1148,7 @@ pub(crate) fn add_faces(
             let m = min_grips_along(groups, edge);
             let first = first_link(links, edge);
             let mut k = 0;
-            if links.face(first) != f && m - 1 >= 0 {
+            if links.face(first) != f && m > 0 {
                 k = m - 1;
                 while k >= 0 && !strips.contains_key(&(edge, k)) {
                     k -= 1;
