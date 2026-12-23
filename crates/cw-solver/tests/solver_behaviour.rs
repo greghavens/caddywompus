@@ -2351,6 +2351,7 @@ fn a_line_through_a_point_on_an_ellipse_turns_onto_the_normal() {
             mate: Some((2, Local::pt(0.0, 0.0))),
             angle: 0.0,
             aux: [0, 0],
+            linked: false,
         })
         .unwrap();
     s.solve().unwrap();
@@ -2416,4 +2417,82 @@ fn a_line_perpendicular_to_a_host_curve_turns_onto_the_normal() {
         pose(&s, 1)
     );
     assert!((dir.0 * py - dir.1 * px).abs() < 1e-7, "{:?}", pose(&s, 1));
+}
+
+fn oval() -> cw_solver::geom::Ellipse {
+    use cw_solver::geom::V2;
+    cw_solver::geom::Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 3.0, 2.0)
+}
+
+fn tangent_line_ellipse() -> Constraint2D {
+    Constraint2D::TangentLineEllipse {
+        geom: pair(1, 0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        ellipse: oval(),
+        use_bias: false,
+        bias: Local::pt(0.0, 0.0),
+        angle: 0.0,
+        aux: [0, 0],
+        linked: false,
+    }
+}
+
+/// The distance from the line of body 1 (its x axis) to the ellipse point where the
+/// tangent runs along it.
+fn line_off_ellipse(s: &ConstraintSystem) -> f64 {
+    use cw_solver::geom::V2;
+    let (x, y, a) = pose(s, 1);
+    let d = V2::new(a.cos(), a.sin());
+    let t = oval().closest_param_to_line(V2::new(x, y), d);
+    let e = oval().point(t);
+    e.minus(V2::new(x, y)).cross(d).abs()
+}
+
+#[test]
+fn a_line_tangent_to_an_ellipse_touches_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 2.5, 0.1));
+    let h = s.add_constraint(tangent_line_ellipse()).unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_tangency_through_a_point_on_the_ellipse_shares_its_parameter() {
+    // A point on the ellipse and on the line links the tangency: its foot rows drop and
+    // the point's parameter is the tangency's.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 2.5, 0.1));
+    s.add_body(RigidBody::new(2, 0.5, 2.2, 0.0));
+    s.add_constraint(Constraint2D::PointLineDistance {
+        geom: pair(2, 1),
+        point: Local::pt(0.0, 0.0),
+        point_body: 2,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 1,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 1,
+        value: 0.0,
+    })
+    .unwrap();
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(2, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: oval(),
+        param: 0,
+        at_vertex: false,
+    })
+    .unwrap();
+    let h = s.add_constraint(tangent_line_ellipse()).unwrap();
+    s.solve().unwrap();
+    assert!(matches!(
+        s.constraint(h.id),
+        Some(Constraint2D::TangentLineEllipse { linked: true, .. })
+    ));
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
 }
