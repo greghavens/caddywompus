@@ -5375,246 +5375,450 @@ fn rectangular_create_input_null_order() {
 // Item 3d — move (M-Z §4.2): CF-120..CF-130
 // ---------------------------------------------------------------------------
 
-/// CF-120: the §23.3 table has no key for the move family; the model reads
-/// `FeatureMove` (Revolve/PathPattern/RectangularPattern precedent) and the
-/// provisional display string `Move`.
+/// A move takes its default name from `FeatureMove`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_default_name_key() {
-    use cw_features::FeatureClass;
+    use cw_features::{FeatureClass, MoveEntity, MoveFeatures, add_move};
     assert_eq!(FeatureClass::Move.default_name_key(), "FeatureMove");
     assert_eq!(FeatureClass::Move.default_name(), "Move");
+    let mut comp = Component::new();
+    let input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
+    assert_eq!(comp.name(id).unwrap(), "Move1");
 }
 
-/// CF-121: §24.6 is silent on the move roles; the model allocates
-/// `XDistance`/`YDistance`/`ZDistance` (XYZ-style types), `Distance`
-/// (TranslateAlongEntity) and reuses `Rotate Angle` for Rotate. FreeMove and
-/// PointToPoint carry no parameter.
+/// Each move type creates its own parameters, in order and with units.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_roles_provisional() {
     use cw_features::{
-        Component, MoveEntity, MoveFeatureInput, MoveFeatures, MoveLinearEntity, ValueInput,
-        add_move,
+        MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity, MovePointEntity, add_move,
     };
-    use cw_topology::BodyId;
-
+    let body = vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))];
     let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let roles = |comp: &Component, id| -> Vec<(String, &'static str)> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| {
+                let p = comp.param(*p).unwrap();
+                (p.role().to_owned(), p.units())
+            })
+            .collect()
+    };
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
     input.define_as_translate_xyz(
         ValueInput::Real(1.0),
         ValueInput::Real(2.0),
         ValueInput::Real(3.0),
-        false,
+        true,
     );
-    add_move(&mut comp, &input).unwrap();
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.x_distance().unwrap().role(), "XDistance");
-    assert_eq!(feature.y_distance().unwrap().role(), "YDistance");
-    assert_eq!(feature.z_distance().unwrap().role(), "ZDistance");
-    // The order is X, Y, Z within the XYZ-style types (also unconfirmed).
-    let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let xyz = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, xyz),
+        vec![
+            ("TranslateX".to_owned(), "cm"),
+            ("TranslateY".to_owned(), "cm"),
+            ("TranslateZ".to_owned(), "cm"),
+        ]
+    );
+    let feature = move_view(&comp, xyz);
+    let ctx = *comp.document_units();
+    let value = |p: &cw_features::ModelParameter| p.value(&ctx).unwrap();
+    assert_eq!(value(feature.x_distance().unwrap()), 1.0);
+    assert_eq!(value(feature.z_distance().unwrap()), 3.0);
+
+    let point = comp.add_sketch_point(Point3::new(0.0, 0.0, 0.0));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    input
+        .define_as_point_to_position(
+            MovePointEntity::SketchPoint(point),
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        )
+        .unwrap();
+    let position = add_move(&mut comp, &input).unwrap();
+    let names: Vec<String> = roles(&comp, position).into_iter().map(|r| r.0).collect();
+    assert_eq!(names, ["PositionX", "PositionY", "PositionZ"]);
+
+    let axis = cw_features::sweep::ConstructionAxisId::new(0);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
     input.define_as_translate_along_entity(
-        MoveLinearEntity::BRepEdge(cw_topology::EdgeId::new(0)),
-        ValueInput::Real(5.0),
+        MoveLinearEntity::ConstructionAxis(axis),
+        ValueInput::Real(2.0),
     );
-    add_move(&mut comp, &input).unwrap();
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.distance().unwrap().role(), "Distance");
-    let _ = MoveFeatureInput::new();
+    let along = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, along),
+        vec![("TranslateDistance".to_owned(), "cm")]
+    );
+
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    input.define_as_rotate(
+        MoveLinearEntity::ConstructionAxis(axis),
+        ValueInput::Real(0.5),
+    );
+    let rotate = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, rotate),
+        vec![("RotateAngle".to_owned(), "rad")]
+    );
+
+    let free = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    let free = add_move(&mut comp, &free).unwrap();
+    assert!(roles(&comp, free).is_empty());
+    let mut input = MoveFeatures::new(&comp).create_input2(body).unwrap();
+    input.define_as_point_to_point(
+        MovePointEntity::SketchPoint(point),
+        MovePointEntity::SketchPoint(point),
+    );
+    let p2p = add_move(&mut comp, &input).unwrap();
+    assert!(roles(&comp, p2p).is_empty());
 }
 
-/// CF-122: no matrix type exists in the workspace; the model stores row-major
-/// 3×4 affine rows and checks orthogonality (unit columns, pairwise
-/// orthogonality, det = +1) at 1e-9.
+/// The matrix check: a rotation plus translation within 1e-12 passes; a
+/// mirror, a scale or a skew fails, with code 2 at the setters and code 3 at
+/// the retired `createInput`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_transform_layout() {
-    use cw_features::MoveTransform;
-    let t = MoveTransform::from_rows([
-        [0.0, -1.0, 0.0, 5.0],
-        [1.0, 0.0, 0.0, 6.0],
-        [0.0, 0.0, 1.0, 7.0],
+    use cw_features::{
+        FeatureErrorCode, MoveEntity, MoveFeatureInput, MoveFeatures, MoveTransform,
+    };
+    let rotation = MoveTransform::from_rows([
+        [0.0, -1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0, 3.0],
     ]);
-    assert_eq!(t.rows()[0], [0.0, -1.0, 0.0, 5.0]);
-    assert!(t.is_orthogonal());
+    assert!(rotation.is_orthogonal());
     assert!(MoveTransform::identity().is_orthogonal());
-    // A mirror (det −1) and a scale both fail.
-    let mirrored = MoveTransform::from_rows([
+    let scaled = |k: f64| {
+        MoveTransform::from_rows([[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0]])
+    };
+    assert!(!scaled(1.0 + 1e-9).is_orthogonal());
+    assert!(scaled(1.0 + 1e-13).is_orthogonal());
+    let mirror = MoveTransform::from_rows([
         [-1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ]);
-    assert!(!mirrored.is_orthogonal());
+    assert!(!mirror.is_orthogonal());
+    let skew = MoveTransform::from_rows([
+        [1.0, 1e-9, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
+    assert!(!skew.is_orthogonal());
+    let mut input = MoveFeatureInput::new();
+    let err = input.define_as_free_move(mirror).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let comp = Component::new();
+    let err = MoveFeatures::new(&comp)
+        .create_input_raw(
+            Some(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))]),
+            Some(mirror),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-123: §4.2 settles that `add` returns null in a non-parametric design;
-/// the model returns the feature view on both design kinds.
+/// A direct design creates the move feature (without a timeline node); a
+/// faces-only move creates none and fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_add_null_direct() {
-    use cw_features::{
-        Component, MoveEntity, MoveFeatureInput, MoveFeatures, MoveTransform, add_move,
-    };
-    use cw_topology::BodyId;
-
+    use cw_features::{FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform, add_move};
     let mut comp = Component::new_direct();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0))
+        .unwrap();
     let id = add_move(&mut comp, &input).unwrap();
-    // The model hands back a view; the API discards it (null).
     assert!(comp.feature(id).is_some());
-    let _ = MoveFeatureInput::new();
+    assert_eq!(comp.feature(id).unwrap().timeline_object(), None);
+    let mut faces = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepFace(cw_topology::FaceId::new(0))])
+        .unwrap();
+    faces
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    let err = add_move(&mut comp, &faces).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-124: the request's initial moveMethodType is FreeMove (5); the model
-/// fails `add` with code 3 when no `defineAs*` call has run.
+/// With no `defineAs*` call the move is an identity FreeMove without
+/// parameters.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_initial_method_type() {
-    use cw_features::{Component, FeatureError, MoveEntity, MoveFeatures, add_move};
-    use cw_topology::BodyId;
-
-    let mut comp = Component::new();
-    let input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    let err = add_move(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
-    );
-}
-
-/// CF-125: the retired `createInput` null order is not settled; the model
-/// follows the argument order: entities, then transform.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_create_input_null_order() {
-    use cw_features::{FeatureError, MoveEntity, MoveFeatures, MoveTransform};
-    use cw_topology::BodyId;
-
-    let bodies = Some(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    let err = MoveFeatures::create_input_raw(None, Some(MoveTransform::identity())).unwrap_err();
-    assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
-    let err = MoveFeatures::create_input_raw(bodies, None).unwrap_err();
-    assert!(matches!(err, FeatureError::NullArgument("transform")));
-}
-
-/// CF-126: the non-parametric docs allow a mix of bodies and features in the
-/// retired `createInput`; the static path has no design kind, so the model
-/// uses the parametric (bodies-only) rule.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_create_input_entity_set() {
-    use cw_features::{FeatureError, MoveEntity, MoveFeatures, MoveTransform};
-    use cw_topology::{BodyId, FaceId};
-
-    let faces = Some(vec![MoveEntity::BRepFace(FaceId::new(0))]);
-    let err = MoveFeatures::create_input_raw(faces, Some(MoveTransform::identity())).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    let bodies = Some(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    assert!(MoveFeatures::create_input_raw(bodies, Some(MoveTransform::identity())).is_ok());
-}
-
-/// CF-127: §4.2 does not settle whether `redefineAs*` re-allocates the role
-/// parameters; the model keeps the parameters allocated at `add`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_redefine_no_reallocation() {
     use cw_features::{
-        Component, FeatureId, MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity,
-        MoveTransform, ValueInput, add_move,
+        MoveEntity, MoveFeature, MoveFeatureDefinition, MoveFeatures, MoveTransform, add_move,
     };
-    use cw_topology::{BodyId, EdgeId};
-
     let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        move_view(&comp, id).definition(),
+        Some(MoveFeatureDefinition::FreeMove {
+            transform: MoveTransform::identity()
+        })
+    );
+    assert!(comp.feature(id).unwrap().parameters().is_empty());
+}
+
+/// The retired `createInput` checks entities, transform, the matrix, then the
+/// entity list.
+#[test]
+fn move_create_input_null_order() {
+    use cw_features::{FeatureError, FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform};
+    let comp = Component::new();
+    let features = MoveFeatures::new(&comp);
+    let bodies = vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))];
+    let mirror = MoveTransform::from_rows([
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
+    let err = features
+        .create_input_raw(None, Some(MoveTransform::identity()))
+        .unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
+    let err = features.create_input_raw(Some(bodies), None).unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("transform")));
+    let err = features
+        .create_input_raw(Some(vec![]), Some(mirror))
+        .unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("transform")));
+    let err = features
+        .create_input_raw(Some(vec![]), Some(MoveTransform::identity()))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
+    ));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// Faces, bodies and mixed lists are all accepted by both factories.
+#[test]
+fn move_create_input_entity_set() {
+    use cw_features::{MoveEntity, MoveFeatures, MoveTransform};
+    let comp = Component::new();
+    let features = MoveFeatures::new(&comp);
+    let face = MoveEntity::BRepFace(cw_topology::FaceId::new(0));
+    let body = MoveEntity::BRepBody(cw_topology::BodyId::new(0));
+    for list in [vec![face], vec![body], vec![body, face]] {
+        features
+            .create_input_raw(Some(list.clone()), Some(MoveTransform::identity()))
+            .unwrap();
+        features.create_input2(list).unwrap();
+    }
+}
+
+/// A redefinition to another type deletes the old parameters and creates the
+/// new type's; the same type updates them in place.
+#[test]
+fn move_redefine_no_reallocation() {
+    use cw_features::{MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity, add_move};
+    let mut comp = Component::new();
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
     input.define_as_translate_xyz(
         ValueInput::Real(1.0),
         ValueInput::Real(2.0),
         ValueInput::Real(3.0),
-        false,
+        true,
     );
-    let id: FeatureId = add_move(&mut comp, &input).unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
+    let old: Vec<_> = comp.feature(id).unwrap().parameters().to_vec();
     comp.roll_to(id).unwrap();
-    assert_eq!(
-        MoveFeature::redefine_as_rotate(
-            &mut comp,
-            id,
-            MoveLinearEntity::BRepEdge(EdgeId::new(0)),
-            ValueInput::Real(0.25),
-        ),
-        Ok(true)
-    );
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    // The XYZ parameters remain, the rotate role is absent.
-    assert!(feature.x_distance().is_some());
-    assert!(feature.angle().is_none());
-    let _ = MoveTransform::identity();
+    MoveFeature::redefine_as_translate_xyz(
+        &mut comp,
+        id,
+        ValueInput::Real(4.0),
+        ValueInput::Real(5.0),
+        ValueInput::Real(6.0),
+        true,
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters(), old.as_slice());
+    let ctx = *comp.document_units();
+    assert_eq!(comp.param(old[0]).unwrap().value(&ctx).unwrap(), 4.0);
+    MoveFeature::redefine_as_rotate(
+        &mut comp,
+        id,
+        MoveLinearEntity::ConstructionAxis(cw_features::sweep::ConstructionAxisId::new(0)),
+        ValueInput::Real(0.25),
+    )
+    .unwrap();
+    let view = move_view(&comp, id);
+    assert!(view.x_distance().is_none() && view.y_distance().is_none());
+    assert!(view.z_distance().is_none());
+    let params = comp.feature(id).unwrap().parameters();
+    assert_eq!(params.len(), 1);
+    let angle = comp.param(params[0]).unwrap();
+    assert_eq!((angle.role(), angle.units()), ("RotateAngle", "rad"));
+    assert_eq!(angle.value(&ctx).unwrap(), 0.25);
+    assert!(old.iter().all(|p| comp.param(*p).is_none()));
 }
 
-/// CF-128: the headers do not list the accepted point classes for
-/// point-to-point; §22.1 settles only that BRepEdge and BRepFace failed in
-/// both slots. The model follows the point-to-position set
-/// (SketchPoint, ConstructionPoint, BRepVertex).
+/// Point-to-point takes points, vertices, sketch-line midpoints and arc
+/// centres; point-to-position takes points only.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_point_to_point_point_set() {
-    use cw_features::{MoveFeatureInput, MovePointEntity};
-    use cw_topology::VertexId;
-
-    let mut input = MoveFeatureInput::new();
-    // BRepVertex is constructible externally; the sketch/construction point
-    // variants carry the same shape (in-crate ids).
-    assert!(input.define_as_point_to_point(
-        MovePointEntity::BRepVertex(VertexId::new(0)),
-        MovePointEntity::BRepVertex(VertexId::new(1)),
-    ));
-}
-
-/// CF-129: the direct-design helper's face-sort and tweak-faces request
-/// path is compute layer; the model skips it (the feature record and its
-/// parameters are the same on both design kinds).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_direct_tweak_faces_unmodelled() {
-    use cw_features::{Component, MoveEntity, MoveFeatures, MoveTransform, ValueInput, add_move};
-    use cw_topology::FaceId;
-
-    let mut comp = Component::new_direct();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepFace(FaceId::new(0))]);
-    input.define_as_translate_xyz(
-        ValueInput::Real(1.0),
-        ValueInput::Real(0.0),
-        ValueInput::Real(0.0),
-        false,
-    );
-    // Faces succeed on both design kinds in the model (the tweak is skipped).
-    add_move(&mut comp, &input).unwrap();
-    let _ = MoveTransform::identity();
-}
-
-/// CF-130: §4.2 settles the empty-collection failure for `add` (code 3) but
-/// not for `createInput2`; the model accepts an empty list there (the same
-/// kind passes vacuously) and fails at `add`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_create_input2_empty() {
-    use cw_features::{Component, FeatureError, MoveEntity, MoveFeatures, MoveTransform, add_move};
-
-    let empty: Vec<MoveEntity> = Vec::new();
-    let input = MoveFeatures::create_input2_raw(Some(empty)).unwrap();
-    assert!(input.input_entities().is_empty());
+    use cw_features::{MoveEntity, MoveFeatures, MovePointEntity, add_move};
+    use cw_topology::BodyId;
     let mut comp = Component::new();
-    let mut input = input;
-    input.define_as_free_move(MoveTransform::identity());
-    let err = add_move(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+    let body = BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    let vertices = comp.body_geometry(body).unwrap().vertices();
+    let line = comp.add_sketch_curve(cw_geom::Curve3D::Line(
+        cw_geom::Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)).unwrap(),
+    ));
+    let circle = comp.add_sketch_curve(cw_geom::Curve3D::Circle(
+        cw_geom::Circle3D::create_by_center(
+            Point3::new(5.0, 5.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            1.0,
+        )
+        .unwrap(),
+    ));
+    let target = comp.add_sketch_point(Point3::new(3.0, 1.0, 0.0));
+    let shift = |comp: &mut Component, from: MovePointEntity, to: MovePointEntity| {
+        let before = comp.body_geometry(body).unwrap().bounding_box().min;
+        let mut input = MoveFeatures::new(comp)
+            .create_input2(vec![MoveEntity::BRepBody(body)])
+            .unwrap();
+        input.define_as_point_to_point(from, to);
+        add_move(comp, &input).unwrap();
+        let after = comp.body_geometry(body).unwrap().bounding_box().min;
+        (after.x - before.x, after.y - before.y, after.z - before.z)
+    };
+    let (dx, dy, dz) = shift(
+        &mut comp,
+        MovePointEntity::BRepVertex(vertices[0]),
+        MovePointEntity::BRepVertex(vertices[0]),
     );
+    assert!(dx.abs() < 1e-9 && dy.abs() < 1e-9 && dz.abs() < 1e-9);
+    let (dx, dy, _) = shift(
+        &mut comp,
+        MovePointEntity::SketchLine(line),
+        MovePointEntity::SketchPoint(target),
+    );
+    assert!((dx - 2.0).abs() < 1e-9 && (dy - 1.0).abs() < 1e-9);
+    let (dx, dy, _) = shift(
+        &mut comp,
+        MovePointEntity::SketchArc(circle),
+        MovePointEntity::SketchPoint(target),
+    );
+    assert!((dx + 2.0).abs() < 1e-9 && (dy + 4.0).abs() < 1e-9);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(body)])
+        .unwrap();
+    let err = input
+        .define_as_point_to_position(
+            MovePointEntity::SketchLine(line),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+}
+
+/// Faces are dropped by the move: alone they create no feature; next to a
+/// body only the body moves. Where faces can be edited directly they need a
+/// FreeMove matrix for the face tweak.
+#[test]
+fn move_direct_tweak_faces_unmodelled() {
+    use cw_features::{
+        FeatureErrorCode, MoveEntity, MoveFeature, MoveFeatures, MoveTransform, add_move,
+    };
+    use cw_topology::{BodyId, FaceId};
+    let face = MoveEntity::BRepFace(FaceId::new(0));
+    let body = MoveEntity::BRepBody(BodyId::new(0));
+    let xyz = |input: &mut cw_features::MoveFeatureInput| {
+        input.define_as_translate_xyz(
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        );
+    };
+    let mut comp = Component::new();
+    let mut input = MoveFeatures::new(&comp).create_input2(vec![face]).unwrap();
+    xyz(&mut input);
+    let err = add_move(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(MoveFeatures::new(&comp).count(), 0);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![body, face])
+        .unwrap();
+    xyz(&mut input);
+    let id = add_move(&mut comp, &input).unwrap();
+    assert_eq!(move_view(&comp, id).input_entities(), Some(&[body][..]));
+
+    let mut direct = Component::new_direct();
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![face])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    let err = add_move(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![face])
+        .unwrap();
+    xyz(&mut input);
+    let err = add_move(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![body, face])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    add_move(&mut direct, &input).unwrap();
+}
+
+/// An empty list fails `createInput2` and the input setter with code 3.
+#[test]
+fn move_create_input2_empty() {
+    use cw_features::{FeatureError, MoveEntity, MoveFeatures};
+    let comp = Component::new();
+    let err = MoveFeatures::new(&comp)
+        .create_input2_raw(Some(vec![]))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
+    ));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let err = input.set_input_entities(vec![]).unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
+    ));
 }
 
 /// CF-131: Offset is not in the §23.3 name-key table; the model follows the
@@ -8213,10 +8417,12 @@ fn mirror_move_path_pattern_have_no_compute() {
         MirrorPlane::BRepFace(face),
     );
     let mirror_id = add_mirror(&mut comp, &mirror).unwrap();
-    let move_input = MoveFeatures::create_input(
-        vec![MoveEntity::BRepBody(BodyId::new(0))],
-        MoveTransform::identity(),
-    );
+    let move_input = MoveFeatures::new(&comp)
+        .create_input_raw(
+            Some(vec![MoveEntity::BRepBody(BodyId::new(0))]),
+            Some(MoveTransform::identity()),
+        )
+        .unwrap();
     let move_id = add_move(&mut comp, &move_input).unwrap();
     let path_pattern = PathPatternFeatures::create_input(
         &comp,
@@ -8952,4 +9158,11 @@ fn on_ui_thread<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> 
         Ok(value) => value,
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// The readback view of a move feature.
+fn move_view(comp: &Component, id: cw_features::FeatureId) -> cw_features::MoveFeature<'_> {
+    cw_features::MoveFeatures::new(comp)
+        .item_by_name(comp.name(id).unwrap())
+        .unwrap()
 }
