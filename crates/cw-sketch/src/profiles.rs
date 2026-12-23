@@ -1866,6 +1866,16 @@ fn monomial_integral(
 
 // ────────────────────────────── intersections ──────────────────────────────
 
+impl CurveGeometry {
+    /// The curve as a kernel `Curve3D` in sketch space: a fitted spline becomes its fitted
+    /// curve, a conic its NURBS; `None` for a definition the kernel refuses (or a conic that
+    /// could not be built).
+    #[must_use]
+    pub fn to_curve3d(&self) -> Option<Curve3D> {
+        curve_to_curve3d(self)
+    }
+}
+
 /// Map a sketch curve to its `Curve3D` form: a fitted spline becomes the fitted curve through
 /// its fit points; `None` for a definition the kernel refuses.
 fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
