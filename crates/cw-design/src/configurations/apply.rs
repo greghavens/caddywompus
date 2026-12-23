@@ -153,6 +153,9 @@ pub enum ConfigOp {
         /// Whether its columns are deleted too.
         delete_columns: bool,
     },
+    /// Marks a top-table column as customized (a custom configuration may set its
+    /// value) or not.
+    SetCustomized(String, bool),
 }
 
 impl State {
@@ -495,6 +498,13 @@ impl State {
                     && let Ok(i) = self.config_table_index(&theme)
                 {
                     self.configs.tables.remove(i);
+                }
+            }
+            ConfigOp::SetCustomized(id, on) => {
+                if *on {
+                    self.configs.customized.insert(id.clone());
+                } else {
+                    self.configs.customized.remove(id);
                 }
             }
             ConfigOp::SetTitle(id, title) => {
