@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::match_context::MatchContext;
+use crate::match_context::{MatchContext, RichMatchResult};
 use crate::recipe::Recipe;
 use crate::recipe_data::{
     BodyRecipeData, BoundedFaceRecipeData, EdgeRecipeData, FaceRecipeData, RecipeData, UvOrderData,
@@ -48,6 +48,12 @@ pub trait TrackingKernel: UvKernel {
     fn vertex_edges(&self, vertex: Self::Entity) -> Vec<Self::Entity>;
     /// The faces around a vertex, fan by fan, each fan in order around the vertex.
     fn vertex_face_fans(&self, vertex: Self::Entity) -> Vec<Vec<Self::Entity>>;
+    /// The faces of a body, in the kernel's order.
+    fn body_faces(&self, body: Self::Entity) -> Vec<Self::Entity>;
+    /// What an entity is: 1 body, 2 face, 3 edge, 4 vertex, 0 anything else.
+    fn entity_kind(&self, entity: Self::Entity) -> i32;
+    /// The body an entity belongs to.
+    fn entity_body(&self, entity: Self::Entity) -> Option<Self::Entity>;
 }
 
 /// The own naming information of an entity: that of the first naming tag on it.
@@ -645,6 +651,276 @@ impl BodyTrackerV1 {
     }
 }
 
+/// The host's lookup of naming tags: given naming information, the entities in a
+/// history whose naming tags it may match. Matching asks it for candidates instead of
+/// visiting every face of every body.
+pub trait TagManagerCallback<E> {
+    /// The entities in history `hs` whose naming tags may match `info`.
+    fn find_entities(&self, hs: Option<u64>, info: &TagInfo) -> Vec<E>;
+    /// Further entities in history `hs` that may match `info`, beyond `found`.
+    fn find_more_entities(&self, hs: Option<u64>, info: &TagInfo, found: &[E]) -> Vec<E>;
+}
+
+/// Adds `e` to `set` unless it is there already.
+fn push_unique<E: PartialEq>(set: &mut Vec<E>, e: E) {
+    if !set.contains(&e) {
+        set.push(e);
+    }
+}
+
+/// Keeps the entities the host lookup returned that are of `kind`, sit in one of the
+/// context's bodies, and are not in `main` yet; they go into `out`.
+fn filter_candidates<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    found: Vec<K::Entity>,
+    kind: i32,
+    main: &[K::Entity],
+    out: &mut Vec<K::Entity>,
+) {
+    for e in found {
+        let (body, k) = match ctx.find_entity_info(e) {
+            Some(i) => i,
+            None => {
+                let k = kernel.entity_kind(e);
+                let body = kernel.entity_body(e).unwrap_or(e);
+                ctx.cache_entity_info(e, (body, k));
+                (body, k)
+            }
+        };
+        if k == kind && ctx.get_body_set().contains(&body) && !main.contains(&e) {
+            push_unique(out, e);
+        }
+    }
+}
+
+/// The histories the host lookup is asked about: each body's history, or the context's
+/// own history when no body has one.
+fn lookup_histories<E: Ord + Copy>(ctx: &MatchContext<E>) -> Vec<Option<u64>> {
+    if ctx.get_bodies_hs().is_empty() {
+        vec![ctx.get_hs()]
+    } else {
+        ctx.get_bodies_hs().iter().map(|&h| Some(h)).collect()
+    }
+}
+
+/// The candidates for `info` of `kind` the host lookup gives.
+fn collect_candidates<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: &dyn TagManagerCallback<K::Entity>,
+    info: &TagInfo,
+    kind: i32,
+) -> Vec<K::Entity> {
+    let mut found = Vec::new();
+    for hs in lookup_histories(ctx) {
+        found.extend(callback.find_entities(hs, info));
+    }
+    let mut main = Vec::new();
+    filter_candidates(kernel, ctx, found, kind, &[], &mut main);
+    main
+}
+
+/// Further candidates for `info` of `kind` beyond `main`.
+fn collect_more_candidates<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: &dyn TagManagerCallback<K::Entity>,
+    info: &TagInfo,
+    kind: i32,
+    main: &[K::Entity],
+) -> Vec<K::Entity> {
+    let mut found = Vec::new();
+    for hs in lookup_histories(ctx) {
+        found.extend(callback.find_more_entities(hs, info, main));
+    }
+    let mut more = Vec::new();
+    filter_candidates(kernel, ctx, found, kind, main, &mut more);
+    more
+}
+
+/// How `info` matches the own naming information of `entity`: -1 for no match or no
+/// information, 0 when every entry of both matches, 1 for a partial match.
+pub fn match_score<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    info: &TagInfo,
+    entity: K::Entity,
+    level: u32,
+    positive_only: bool,
+) -> i32 {
+    let own = match ctx.find_entity_generic_tag_info(entity) {
+        Some(i) => i.clone(),
+        None => match kernel.attributes(entity).and_then(entity_tag_info) {
+            Some(i) => {
+                ctx.cache_entity_generic_tag_info(entity, i.clone());
+                i.clone()
+            }
+            None => return -1,
+        },
+    };
+    let stop = info.get_number_of_tag_data() != own.get_number_of_tag_data();
+    let n = info.match_tag_info(&own, level, positive_only, stop) as usize;
+    if n == 0 {
+        return -1;
+    }
+    if n == info.get_number_of_tag_data() {
+        return i32::from(n != own.get_number_of_tag_data());
+    }
+    1
+}
+
+/// Narrows `out` by negative operation ids (local modifiers): results whose own
+/// information carries every negative id of `info` are kept, preferring exact and
+/// level-5 results; with none of those, the results sharing the smallest of the other
+/// negative ids are kept.
+fn filter_by_negative_ids<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &MatchContext<K::Entity>,
+    negative: &[i32],
+    out: &mut Vec<RichMatchResult<K::Entity>>,
+) {
+    if ctx.ignore_local_modifer() || negative.is_empty() || out.len() <= 1 {
+        return;
+    }
+    let mut keep = Vec::new();
+    let mut by_id: BTreeMap<i32, Vec<RichMatchResult<K::Entity>>> = BTreeMap::new();
+    for r in out.iter() {
+        let mut theirs = Vec::new();
+        if let Some(i) = kernel.attributes(r.entity).and_then(entity_tag_info) {
+            i.get_negative_operation_ids(&mut theirs);
+        }
+        if theirs.len() == negative.len() && negative.iter().all(|n| theirs.contains(n)) {
+            keep.push(*r);
+        } else {
+            for &id in negative[1..].iter().rev() {
+                if theirs.contains(&id) {
+                    by_id.entry(id).or_default().push(*r);
+                }
+            }
+        }
+    }
+    if by_id.is_empty() && keep.is_empty() {
+        return;
+    }
+    out.clear();
+    let mut strong = false;
+    for r in keep {
+        if r.confidence & 3 != 0 {
+            if !strong {
+                out.clear();
+                strong = true;
+            }
+            out.push(r);
+        } else if strong {
+            out.push(r);
+        }
+    }
+    if !strong {
+        if let Some(first) = by_id.into_values().next() {
+            out.extend(first);
+        }
+    }
+}
+
+/// The faces of the context that face data `data` of a recipe with tag list `tags`
+/// matches: exact matches with confidence 1, partial ones with 4, and level-5 matches
+/// with 2, narrowed by negative operation ids. The results are recorded in the context
+/// for the face's naming information and reused when asked again.
+pub fn match_face_data<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    tags: &[TagInfo],
+    data: &FaceRecipeData,
+) -> Vec<RichMatchResult<K::Entity>> {
+    let index = data.base.tag_index;
+    if index < 0 {
+        return Vec::new();
+    }
+    let Some(info) = tags.get(index as usize) else {
+        return Vec::new();
+    };
+    if let Some(cached) = ctx.find_tag_info_result_map(info) {
+        return cached.to_vec();
+    }
+    let mut negative = Vec::new();
+    info.get_negative_operation_ids(&mut negative);
+    let main = match callback {
+        None => {
+            let mut faces = Vec::new();
+            for b in ctx.get_bodies().to_vec() {
+                for f in kernel.body_faces(b) {
+                    push_unique(&mut faces, f);
+                }
+            }
+            faces
+        }
+        Some(cb) => collect_candidates(kernel, ctx, cb, info, 2),
+    };
+    let result = |entity, confidence| RichMatchResult { entity, confidence };
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    for &f in &main {
+        let Some(own) = kernel.attributes(f).and_then(entity_tag_info) else {
+            continue;
+        };
+        if callback.is_some() && own.get_number_of_tag_data() != info.get_number_of_tag_data() {
+            partial.push(result(f, 4));
+        }
+        match match_score(kernel, ctx, info, f, 7, true) {
+            0 => exact.push(result(f, 1)),
+            s if s > 0 => partial.push(result(f, 4)),
+            _ => {}
+        }
+    }
+    let mut more = Vec::new();
+    if exact.is_empty() {
+        if let Some(cb) = callback {
+            more = collect_more_candidates(kernel, ctx, cb, info, 2, &main);
+        }
+        for &f in &more {
+            if kernel.attributes(f).and_then(entity_tag_info).is_none() {
+                continue;
+            }
+            match match_score(kernel, ctx, info, f, 7, true) {
+                0 => exact.push(result(f, 1)),
+                s if s > 0 => partial.push(result(f, 4)),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if exact.is_empty() {
+        out = partial;
+        for &f in main.iter().chain(more.iter()) {
+            if let Some(own) = kernel.attributes(f).and_then(entity_tag_info) {
+                if info.match_tag_info(own, 5, true, false) > 0 {
+                    out.push(result(f, 2));
+                }
+            }
+        }
+        filter_by_negative_ids(kernel, ctx, &negative, &mut out);
+    } else if !negative.is_empty() {
+        out = exact;
+        filter_by_negative_ids(kernel, ctx, &negative, &mut out);
+    } else {
+        if exact.len() > 1 {
+            for r in &exact {
+                if match_score(kernel, ctx, info, r.entity, 7, false) == 0 {
+                    out.push(*r);
+                }
+            }
+        }
+        if out.is_empty() {
+            out.extend(exact.iter().map(|r| result(r.entity, 1)));
+        }
+    }
+    if !info.is_empty() {
+        ctx.record_tag_info_result_map(info, &out);
+    }
+    out
+}
 /// Makes the recipes of faces.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceTrackerV1;
@@ -740,6 +1016,9 @@ pub(crate) mod tests {
         pub params: BTreeMap<(u32, u32), (f64, f64)>,
         pub vertex_edges: BTreeMap<u32, Vec<u32>>,
         pub fans: BTreeMap<u32, Vec<Vec<u32>>>,
+        pub body_faces: BTreeMap<u32, Vec<u32>>,
+        pub kinds: BTreeMap<u32, i32>,
+        pub bodies: BTreeMap<u32, u32>,
     }
 
     impl UvKernel for Model {
@@ -785,6 +1064,15 @@ pub(crate) mod tests {
         }
         fn vertex_face_fans(&self, v: u32) -> Vec<Vec<u32>> {
             self.fans.get(&v).cloned().unwrap_or_default()
+        }
+        fn body_faces(&self, b: u32) -> Vec<u32> {
+            self.body_faces.get(&b).cloned().unwrap_or_default()
+        }
+        fn entity_kind(&self, e: u32) -> i32 {
+            self.kinds.get(&e).copied().unwrap_or(0)
+        }
+        fn entity_body(&self, e: u32) -> Option<u32> {
+            self.bodies.get(&e).copied()
         }
     }
 
@@ -974,6 +1262,103 @@ pub(crate) mod tests {
         let mut out = UvOrderData::default();
         computer.compute_uv_data_for_vertex(&m, 30, 11, &mut out, false);
         assert_eq!(out.u, 1);
+    }
+
+    /// Body 1 with faces 10, 11 and 12.
+    fn faces_model(entries: &[(u32, &[(&str, i32)])]) -> Model {
+        let mut m = Model::default();
+        for &(f, e) in entries {
+            m.attrs.insert(f, body_with(e));
+            m.kinds.insert(f, 2);
+            m.bodies.insert(f, 1);
+            m.body_faces.entry(1).or_default().push(f);
+        }
+        m
+    }
+
+    fn face_info(entries: &[(&str, i32)]) -> Vec<TagInfo> {
+        vec![body_with(entries).naming().unwrap().tag_info.clone()]
+    }
+
+    #[test]
+    fn face_matching_prefers_exact_matches() {
+        let m = faces_model(&[
+            (10, &[("a", 1)]),
+            (11, &[("a", 1), ("b", 2)]),
+            (12, &[("z", 9)]),
+        ]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = face_info(&[("a", 1)]);
+        let out = match_face_data(&m, &mut ctx, None, &tags, &FaceRecipeData::new(0, -1));
+        assert_eq!(
+            out,
+            vec![RichMatchResult {
+                entity: 10,
+                confidence: 1
+            }]
+        );
+        // Asked again, the recorded results come back.
+        assert_eq!(ctx.find_tag_info_result_map(&tags[0]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn without_an_exact_match_partial_and_level_five_matches_come_back() {
+        let m = faces_model(&[(11, &[("a", 1), ("b", 2)]), (12, &[("z", 9)])]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = face_info(&[("a", 1), ("c", 3)]);
+        let out = match_face_data(&m, &mut ctx, None, &tags, &FaceRecipeData::new(0, -1));
+        assert_eq!(
+            out[0],
+            RichMatchResult {
+                entity: 11,
+                confidence: 4
+            }
+        );
+        assert!(out.iter().all(|r| r.entity == 11));
+    }
+
+    #[test]
+    fn negative_operation_ids_narrow_several_results() {
+        let m = faces_model(&[(10, &[("a", 1), ("m", -5)]), (11, &[("a", 1), ("n", -6)])]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = face_info(&[("a", 1), ("m", -5), ("c", 3)]);
+        let out = match_face_data(&m, &mut ctx, None, &tags, &FaceRecipeData::new(0, -1));
+        assert!(out.iter().all(|r| r.entity == 10), "{out:?}");
+        let mut fresh = MatchContext::new(None, vec![1], 5, |_| None);
+        fresh.set_ignore_local_modifer(true);
+        let all = match_face_data(&m, &mut fresh, None, &tags, &FaceRecipeData::new(0, -1));
+        assert!(all.iter().any(|r| r.entity == 11));
+    }
+
+    struct Lookup(Vec<u32>);
+
+    impl TagManagerCallback<u32> for Lookup {
+        fn find_entities(&self, _hs: Option<u64>, _info: &TagInfo) -> Vec<u32> {
+            self.0.clone()
+        }
+        fn find_more_entities(&self, _hs: Option<u64>, _i: &TagInfo, _f: &[u32]) -> Vec<u32> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_host_lookup_gives_the_candidates_of_the_right_kind_and_bodies() {
+        let mut m = faces_model(&[(10, &[("a", 1)]), (11, &[("a", 1)])]);
+        m.bodies.insert(11, 2);
+        m.attrs.insert(20, body_with(&[("a", 1)]));
+        m.kinds.insert(20, 3);
+        m.bodies.insert(20, 1);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = face_info(&[("a", 1)]);
+        let cb = Lookup(vec![20, 11, 10]);
+        let out = match_face_data(&m, &mut ctx, Some(&cb), &tags, &FaceRecipeData::new(0, -1));
+        assert_eq!(
+            out,
+            vec![RichMatchResult {
+                entity: 10,
+                confidence: 1
+            }]
+        );
     }
 
     fn body_with(entries: &[(&str, i32)]) -> AttributeSet {
