@@ -20,6 +20,7 @@
 
 #![warn(missing_docs)]
 
+pub mod asm_interface;
 pub mod cjson;
 pub mod configuration;
 pub mod enums;
