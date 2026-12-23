@@ -49,10 +49,10 @@ use crate::document::Simulations;
 use crate::enums::{
     AngularGlobalDirectionModes, BaselineAccuracyResultTypes, BoltConnectorSubTypes,
     BoltPreloadTypes, ConnectorTypes, ConstraintTypes, ContactTypes, ElementOrderTypes,
-    ElementSizeDeterminationTypes, ForceUnits, LoadTypes, LocalMeshControlTypes,
-    LocalMeshSizeTypes, PointMassPositionTypes, PointMassTypes, PrecheckStates,
-    RefinementControlTypes, RigidConnectorTypes, SafetyFactorTypes, SimulationUnitSystems,
-    StudyMeshStates, StudyResultStates, StudyTypes, VectorDefinitionTypes,
+    ElementSizeDeterminationTypes, LoadTypes, LocalMeshControlTypes, LocalMeshSizeTypes,
+    PointMassPositionTypes, PointMassTypes, PrecheckStates, RefinementControlTypes,
+    RigidConnectorTypes, SafetyFactorTypes, SimulationUnitSystems, StudyMeshStates,
+    StudyResultStates, StudyTypes, VectorDefinitionTypes,
 };
 use crate::error::{ErrorCode, SimError};
 use crate::loadcase::{LoadCase, LoadCases};
@@ -139,13 +139,6 @@ impl Writer {
         self.boolean(v.is_some());
         if let Some(x) = v {
             self.u64(x);
-        }
-    }
-
-    fn opt_i32(&mut self, v: Option<i32>) {
-        self.boolean(v.is_some());
-        if let Some(x) = v {
-            self.i32(x);
         }
     }
 
@@ -277,14 +270,6 @@ impl<'a> Reader<'a> {
     fn opt_u64(&mut self) -> Result<Option<u64>, SimError> {
         if self.boolean()? {
             Ok(Some(self.u64()?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn opt_i32(&mut self) -> Result<Option<i32>, SimError> {
-        if self.boolean()? {
-            Ok(Some(self.i32()?))
         } else {
             Ok(None)
         }
@@ -422,7 +407,9 @@ pub fn save(sims: &Simulations) -> Vec<u8> {
 
     // The document's default units (§14).
     w.i32(sims.units.system.api_value());
-    w.opt_i32(sims.units.active_force_unit.map(|f| f.api_value()));
+    for unit in &sims.units.custom {
+        w.str(unit);
+    }
 
     w.into_inner()
 }
@@ -816,17 +803,13 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
     sims.active_model = r.opt_u32()?;
     sims.active_study = r.opt_u64()?;
 
-    // The units: the fields are set directly so a custom system with a stored
-    // force unit survives verbatim.
+    // The units: the system and the stored custom set, set directly so they
+    // survive verbatim.
     sims.units.system = SimulationUnitSystems::from_api(r.i32()?)
         .ok_or_else(|| corrupt("the stream holds an invalid SimulationUnitSystems value"))?;
-    sims.units.active_force_unit = match r.opt_i32()? {
-        None => None,
-        Some(v) => Some(
-            ForceUnits::from_api(v)
-                .ok_or_else(|| corrupt("the stream holds an invalid ForceUnits value"))?,
-        ),
-    };
+    for unit in &mut sims.units.custom {
+        *unit = r.str()?;
+    }
 
     Ok(sims)
 }
@@ -1669,9 +1652,10 @@ mod tests {
             SimulationUnitSystems::ImperialUnitSystem
         );
         assert_eq!(
-            loaded.units.active_force_unit,
-            Some(ForceUnits::PoundForceUnit)
+            loaded.units.active_force_unit(),
+            Some(crate::enums::ForceUnits::PoundForceUnit)
         );
+        assert_eq!(loaded.units.custom, sims.units.custom);
         assert!(loaded.last_error.get().is_none());
     }
 
