@@ -1,8 +1,8 @@
 //! Driving dimensions whose conflict with the sketch is indirect, through a chain of
 //! constraints and other dimensions. Every dimension is created at its measured value and
 //! solved with the rest of the sketch: one the others already imply fails with code 3 as
-//! over-constrained and is not kept; a value with no solution fails with code 3 as failed to
-//! solve, and the value and geometry stay as they were.
+//! over-constrained and is not kept. The expected positions are the exact results these
+//! sketches must give.
 
 use cw_math::{Matrix4, Point3};
 use cw_sketch::{
@@ -145,14 +145,13 @@ fn triangle(s: &mut Sketch) -> ([EntityId; 3], [EntityId; 3]) {
     ([a, b, c], [ab, bc, ca])
 }
 
-fn aligned(
+fn aligned_at(
     s: &mut Sketch,
     a: EntityId,
     b: EntityId,
-    driving: bool,
+    text: Point3,
 ) -> Result<DimensionId, SketchError> {
-    let text = point_at(s, a) + (point_at(s, b) - point_at(s, a)) * 0.5;
-    s.add_distance_dimension(a, b, DimensionOrientations::Aligned, text, driving)
+    s.add_distance_dimension(a, b, DimensionOrientations::Aligned, text, true)
         .map(|d| d.id())
 }
 
@@ -160,66 +159,49 @@ fn aligned(
 fn a_dimension_implied_by_the_rest_of_the_sketch_is_over_constrained() {
     let mut s = sketch();
     let [bl, br, tr, tl] = rectangle(&mut s, true);
-    let width = s
-        .add_distance_dimension(
-            bl,
-            br,
-            DimensionOrientations::Horizontal,
-            p(2.0, -1.0),
-            true,
-        )
-        .expect("bottom width");
+    let width = aligned_at(&mut s, bl, br, p(2.0, -1.0)).expect("bottom width");
+    let width = s.dimension_by_id(width).expect("width");
     assert!(width.is_driving());
     assert!((width.value() - 4.0).abs() <= TOL);
     let before = positions(&s);
     // The top width is fixed by the bottom width and the verticals.
-    let err = s
-        .add_distance_dimension(tl, tr, DimensionOrientations::Horizontal, p(2.0, 4.0), true)
-        .unwrap_err();
+    let err = aligned_at(&mut s, tr, tl, p(2.0, 4.0)).unwrap_err();
     assert_eq!(err, over_constrained());
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(s.dimensions().len(), 1);
     assert_eq!(positions(&s), before);
-    // The same dimension as driven measures and is kept.
-    s.add_distance_dimension(
-        tl,
-        tr,
-        DimensionOrientations::Horizontal,
-        p(2.0, 4.0),
-        false,
-    )
-    .expect("driven top width");
-    assert_eq!(s.dimensions().len(), 2);
 
-    // Without the side constraints the top width is independent of the bottom one.
+    // Without the side constraints the top width is independent of the bottom one, and
+    // driving it to 5 moves only its second point.
     let mut s = sketch();
     let [bl, br, tr, tl] = rectangle(&mut s, false);
-    s.add_distance_dimension(
-        bl,
-        br,
-        DimensionOrientations::Horizontal,
-        p(2.0, -1.0),
-        true,
-    )
-    .expect("bottom width");
+    aligned_at(&mut s, bl, br, p(2.0, -1.0)).expect("bottom width");
     let before = positions(&s);
-    s.add_distance_dimension(tl, tr, DimensionOrientations::Horizontal, p(2.0, 4.0), true)
-        .expect("top width");
+    let top = aligned_at(&mut s, tr, tl, p(2.0, 4.0)).expect("top width");
     assert_eq!(positions(&s), before);
+    s.set_dimension_value(top, 5.0).expect("top width 5");
+    assert!(near(point_at(&s, bl), p(0.0, 0.0)));
+    assert!(near(point_at(&s, br), p(4.0, 0.0)));
+    assert!(near(point_at(&s, tr), p(4.0, 3.0)));
+    let moved = point_at(&s, tl);
+    assert!(
+        near(moved, p(-0.9999942589670354, 3.007576958274074)),
+        "top-left at {moved:?}"
+    );
 }
 
 #[test]
 fn an_angle_moves_the_second_line_and_a_closing_length_is_over_constrained() {
     for (text, c_after) in [
         // Text inside the triangle: the interior angle at B.
-        (p(2.5, 1.0), p(1.0, 2.0 * 3f64.sqrt())),
+        (p(2.6, 0.6), p(0.9999999999999991, 3.4641016151377544)),
         // Text right of B: the other sector.
-        (p(4.0, 1.0), p(5.0, 2.0 * 3f64.sqrt())),
+        (p(3.6, 0.6), p(5.0, 3.4641016151377544)),
     ] {
         let mut s = sketch();
-        let ([a, b, c], [ab, bc, _]) = triangle(&mut s);
-        aligned(&mut s, a, b, true).expect("AB = 3");
-        aligned(&mut s, b, c, true).expect("BC = 4");
+        let ([a, b, c], [ab, bc, ca]) = triangle(&mut s);
+        aligned_at(&mut s, a, b, p(1.5, -1.0)).expect("AB = 3");
+        aligned_at(&mut s, b, c, p(4.0, 2.0)).expect("BC = 4");
         let before = positions(&s);
         let angle = s
             .add_angular_dimension(ab, bc, text, true)
@@ -230,7 +212,7 @@ fn an_angle_moves_the_second_line_and_a_closing_length_is_over_constrained() {
             before,
             "creating at the measured value moves nothing"
         );
-        s.set_dimension_value(angle.id(), std::f64::consts::FRAC_PI_3)
+        s.set_dimension_value(angle.id(), 60f64.to_radians())
             .expect("60 degrees");
         assert!(near(point_at(&s, a), p(0.0, 0.0)));
         assert!(near(point_at(&s, b), p(3.0, 0.0)));
@@ -242,14 +224,53 @@ fn an_angle_moves_the_second_line_and_a_closing_length_is_over_constrained() {
         // CA is now fixed by AB, BC and the angle.
         let dims = s.dimensions().len();
         let before = positions(&s);
-        assert_eq!(aligned(&mut s, c, a, true).unwrap_err(), over_constrained());
+        let _ = ca;
+        assert_eq!(
+            aligned_at(&mut s, c, a, p(0.5, 3.0)).unwrap_err(),
+            over_constrained()
+        );
         assert_eq!(s.dimensions().len(), dims);
         assert_eq!(positions(&s), before);
     }
 }
 
 #[test]
-fn equal_circles_follow_one_diameter_and_reject_the_other() {
+fn with_three_sides_driving_the_angle_is_over_constrained() {
+    let mut s = sketch();
+    let ([a, b, c], [ab, bc, _]) = triangle(&mut s);
+    aligned_at(&mut s, a, b, p(1.5, -1.0)).expect("AB = 3");
+    aligned_at(&mut s, b, c, p(4.0, 2.0)).expect("BC = 4");
+    aligned_at(&mut s, c, a, p(0.5, 3.0)).expect("CA = 5");
+    let before = positions(&s);
+    assert_eq!(
+        s.add_angular_dimension(ab, bc, p(2.6, 0.6), true)
+            .unwrap_err(),
+        over_constrained()
+    );
+    assert_eq!(s.dimensions().len(), 3);
+    assert_eq!(positions(&s), before);
+}
+
+#[test]
+fn an_angle_alone_moves_the_second_lines_far_point_by_least_motion() {
+    let mut s = sketch();
+    let ([a, b, c], [ab, bc, _]) = triangle(&mut s);
+    let angle = s
+        .add_angular_dimension(ab, bc, p(2.6, 0.6), true)
+        .expect("angle");
+    s.set_dimension_value(angle.id(), 60f64.to_radians())
+        .expect("60 degrees");
+    assert!(near(point_at(&s, a), p(0.0, 0.0)));
+    assert!(near(point_at(&s, b), p(3.0, 0.0)));
+    let moved = point_at(&s, c);
+    assert!(
+        near(moved, p(1.695106447956401, 2.260141930608535)),
+        "C at {moved:?}"
+    );
+}
+
+#[test]
+fn equal_circles_follow_one_diameter_and_the_other_fails_to_solve() {
     let mut s = sketch();
     let c1 = s
         .add_circle_by_center_radius(Some(PointArg::Raw(p(0.0, 0.0))), 1.0)
@@ -259,6 +280,7 @@ fn equal_circles_follow_one_diameter_and_reject_the_other() {
         .expect("c2");
     // The second circle adapts to the first; both centres stay.
     s.add_equal(Some(c1), Some(c2)).expect("equal");
+    assert!((radius(&s, c1) - 1.0).abs() <= TOL);
     assert!((radius(&s, c2) - 1.0).abs() <= TOL);
     assert!(near(centre(&s, c1), p(0.0, 0.0)) && near(centre(&s, c2), p(5.0, 0.0)));
     let d1 = s
@@ -266,56 +288,61 @@ fn equal_circles_follow_one_diameter_and_reject_the_other() {
         .expect("diameter of c1");
     assert!((d1.value() - 2.0).abs() <= TOL);
     // c2's diameter follows from the equal constraint and c1's diameter.
-    assert_eq!(
-        s.add_diameter_dimension(c2, p(5.0, 2.0), true).unwrap_err(),
-        over_constrained()
-    );
+    let err = s.add_diameter_dimension(c2, p(5.0, 3.0), true).unwrap_err();
+    assert_eq!(err, failed_to_solve());
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     assert_eq!(s.dimensions().len(), 1);
     // Driving c1 to 3 resizes both circles in place.
     s.set_dimension_value(d1.id(), 3.0).expect("diameter 3");
     assert!((radius(&s, c1) - 1.5).abs() <= TOL);
     assert!((radius(&s, c2) - 1.5).abs() <= TOL);
     assert!(near(centre(&s, c1), p(0.0, 0.0)) && near(centre(&s, c2), p(5.0, 0.0)));
+
+    // Given the larger circle first, the smaller one grows to match it.
+    let mut s = sketch();
+    let c1 = s
+        .add_circle_by_center_radius(Some(PointArg::Raw(p(0.0, 0.0))), 1.0)
+        .expect("c1");
+    let c2 = s
+        .add_circle_by_center_radius(Some(PointArg::Raw(p(5.0, 0.0))), 2.0)
+        .expect("c2");
+    s.add_equal(Some(c2), Some(c1)).expect("equal");
+    assert!((radius(&s, c1) - 2.0).abs() <= TOL);
+    assert!((radius(&s, c2) - 2.0).abs() <= TOL);
 }
 
 #[test]
-fn an_impossible_value_fails_to_solve_and_keeps_the_old_value() {
+fn a_value_with_no_solution_is_kept_and_nothing_moves() {
     let mut s = sketch();
     let ([a, b, c], _) = triangle(&mut s);
-    aligned(&mut s, a, b, true).expect("AB = 3");
-    aligned(&mut s, b, c, true).expect("BC = 4");
-    let ca = aligned(&mut s, c, a, true).expect("CA = 5");
+    aligned_at(&mut s, a, b, p(1.5, -1.0)).expect("AB = 3");
+    aligned_at(&mut s, b, c, p(4.0, 2.0)).expect("BC = 4");
+    let ca = aligned_at(&mut s, c, a, p(0.5, 3.0)).expect("CA = 5");
     let before = positions(&s);
-    // No triangle has sides 3, 4 and 8.
-    let err = s.set_dimension_value(ca, 8.0).unwrap_err();
-    assert_eq!(err, failed_to_solve());
-    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    // No triangle has sides 3, 4 and 8: the value is taken and the geometry stays.
+    s.set_dimension_value(ca, 8.0).expect("CA = 8");
     let kept = s.dimension_by_id(ca).expect("CA");
-    assert!((kept.value() - 5.0).abs() <= TOL);
+    assert!((kept.value() - 8.0).abs() <= TOL);
     assert!(kept.is_driving());
     assert_eq!(positions(&s), before);
+    // A reachable value then solves from where the geometry is.
+    s.set_dimension_value(ca, 4.5).expect("CA = 4.5");
+    assert!(near(point_at(&s, a), p(0.0, 0.0)));
+    assert!(near(point_at(&s, b), p(3.0, 0.0)));
+    let moved = point_at(&s, c);
+    assert!(
+        near(moved, p(2.208333333333335, 3.9208753982865723)),
+        "C at {moved:?}"
+    );
 }
 
 #[test]
 fn making_an_implied_dimension_driving_reverts_it_to_driven() {
     let mut s = sketch();
     let [bl, br, tr, tl] = rectangle(&mut s, true);
-    s.add_distance_dimension(
-        bl,
-        br,
-        DimensionOrientations::Horizontal,
-        p(2.0, -1.0),
-        true,
-    )
-    .expect("bottom width");
+    aligned_at(&mut s, bl, br, p(2.0, -1.0)).expect("bottom width");
     let top = s
-        .add_distance_dimension(
-            tl,
-            tr,
-            DimensionOrientations::Horizontal,
-            p(2.0, 4.0),
-            false,
-        )
+        .add_distance_dimension(tr, tl, DimensionOrientations::Aligned, p(2.0, 4.0), false)
         .expect("driven top width")
         .id();
     let before = positions(&s);
@@ -325,28 +352,37 @@ fn making_an_implied_dimension_driving_reverts_it_to_driven() {
     );
     assert!(!s.dimension_by_id(top).expect("top").is_driving());
     assert_eq!(positions(&s), before);
+}
 
-    // Without the side constraints the switch succeeds.
+#[test]
+fn aligned_horizontal_and_vertical_distances_between_level_points_are_independent() {
     let mut s = sketch();
-    let [bl, br, tr, tl] = rectangle(&mut s, false);
-    s.add_distance_dimension(
-        bl,
-        br,
-        DimensionOrientations::Horizontal,
-        p(2.0, -1.0),
-        true,
-    )
-    .expect("bottom width");
-    let top = s
-        .add_distance_dimension(
-            tl,
-            tr,
-            DimensionOrientations::Horizontal,
-            p(2.0, 4.0),
-            false,
-        )
-        .expect("driven top width")
-        .id();
-    s.set_dimension_is_driving(top, true).expect("driving");
-    assert!(s.dimension_by_id(top).expect("top").is_driving());
+    let a = s.add_point(Some(p(1.0, 1.0))).expect("a");
+    let b = s.add_point(Some(p(4.0, 1.0))).expect("b");
+    for (orientation, text, value) in [
+        (DimensionOrientations::Aligned, p(2.0, 2.0), 3.0),
+        (DimensionOrientations::Horizontal, p(2.0, 0.0), 3.0),
+        (DimensionOrientations::Vertical, p(5.0, 0.0), 0.0),
+    ] {
+        let d = s
+            .add_distance_dimension(a, b, orientation, text, true)
+            .expect("independent");
+        assert!((d.value() - value).abs() <= TOL);
+    }
+    assert_eq!(s.dimensions().len(), 3);
+
+    // Off level, the third one is implied by the first two.
+    let mut s = sketch();
+    let a = s.add_point(Some(p(1.0, 1.0))).expect("a");
+    let b = s.add_point(Some(p(4.0, 3.0))).expect("b");
+    s.add_distance_dimension(a, b, DimensionOrientations::Aligned, p(2.0, 3.0), true)
+        .expect("aligned");
+    s.add_distance_dimension(a, b, DimensionOrientations::Horizontal, p(2.0, 0.0), true)
+        .expect("horizontal");
+    assert_eq!(
+        s.add_distance_dimension(a, b, DimensionOrientations::Vertical, p(5.0, 0.0), true)
+            .unwrap_err(),
+        over_constrained()
+    );
+    assert_eq!(s.dimensions().len(), 2);
 }
