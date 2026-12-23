@@ -15,10 +15,11 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
     STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, default_scales,
-    standard_table_style,
+    default_variables, standard_table_style,
 };
+use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
 use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES};
 
 /// A real as the writer prints it: at most 16 decimal places, trailing zeros dropped but
@@ -113,6 +114,10 @@ struct Fixed {
     material_dict: u64,
     mleaderstyle_dict: u64,
     mlinestyle_dict: u64,
+    detailviewstyle_dict: u64,
+    sectionviewstyle_dict: u64,
+    detailviewstyle: u64,
+    sectionviewstyle: u64,
     plotsettings_dict: u64,
     scalelist_dict: u64,
     tablestyle_dict: u64,
@@ -127,7 +132,7 @@ struct Fixed {
     visual_styles: Vec<u64>,
     /// The annotation scales, in [`default_scales`] order.
     scales: Vec<u64>,
-    /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
+    /// The drawing variables, in [`default_variables`] order.
     variables: Vec<u64>,
 }
 
@@ -192,13 +197,17 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         mlinestyle: h.take(),
         tablestyle: h.take(),
         mleaderstyle: h.take(),
+        detailviewstyle_dict: h.take(),
+        sectionviewstyle_dict: h.take(),
+        detailviewstyle: h.take(),
+        sectionviewstyle: h.take(),
         materials: DEFAULT_MATERIALS.iter().map(|_| h.take()).collect(),
         visual_styles: DEFAULT_VISUAL_STYLES.iter().map(|_| h.take()).collect(),
         scales: default_scales(db.measurement != 0)
             .iter()
             .map(|_| h.take())
             .collect(),
-        variables: DEFAULT_VARIABLES.iter().map(|_| h.take()).collect(),
+        variables: (0..DEFAULT_VARIABLE_COUNT).map(|_| h.take()).collect(),
     };
     let extra_lt: Vec<(String, u64)> = db
         .extra_linetypes()
@@ -934,7 +943,7 @@ fn classes(o: &mut Out, metric: bool) {
             "MATERIAL" => DEFAULT_MATERIALS.len(),
             "VISUALSTYLE" => DEFAULT_VISUAL_STYLES.len(),
             "SCALE" => default_scales(metric).len(),
-            "DICTIONARYVAR" => DEFAULT_VARIABLES.len(),
+            "DICTIONARYVAR" => DEFAULT_VARIABLE_COUNT,
             _ => 1,
         };
         o.pair(0, "CLASS");
@@ -1192,6 +1201,7 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
     o.pair(2, "OBJECTS");
     let mut named = vec![
         ("ACAD_COLOR", f.color_dict),
+        ("ACAD_DETAILVIEWSTYLE", f.detailviewstyle_dict),
         ("ACAD_GROUP", f.group_dict),
         ("ACAD_LAYOUT", f.layout_dict),
         ("ACAD_MATERIAL", f.material_dict),
@@ -1200,6 +1210,7 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
         ("ACAD_PLOTSETTINGS", f.plotsettings_dict),
         ("ACAD_PLOTSTYLENAME", f.plotstyle_dict),
         ("ACAD_SCALELIST", f.scalelist_dict),
+        ("ACAD_SECTIONVIEWSTYLE", f.sectionviewstyle_dict),
         ("ACAD_TABLESTYLE", f.tablestyle_dict),
         ("ACAD_VISUALSTYLE", f.visualstyle_dict),
         ("AcDbVariableDictionary", f.variable_dict),
@@ -1255,7 +1266,8 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
         .collect();
     styles.sort_by_key(|(n, _)| *n);
     dictionary(o, f.visualstyle_dict, f.root_dict, &styles);
-    let mut variables: Vec<(&str, u64)> = DEFAULT_VARIABLES
+    let variable_values = default_variables(db.measurement != 0);
+    let mut variables: Vec<(&str, u64)> = variable_values
         .iter()
         .map(|v| v.0)
         .zip(f.variables.iter().copied())
@@ -1328,7 +1340,7 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
         o.real(141, sc.drawing_units);
         o.pair(290, i32::from(sc.unit_scale));
     }
-    for (&(_, value), &h) in DEFAULT_VARIABLES.iter().zip(&f.variables) {
+    for (&(_, value), &h) in variable_values.iter().zip(&f.variables) {
         owned_start(
             o,
             "DICTIONARYVAR",
@@ -1341,7 +1353,137 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
     }
     table_style(o, f, db.measurement != 0);
     mleader_style(o, f, version);
+    let metric = db.measurement != 0;
+    let view_name = section_view_style(metric).name;
+    dictionary(
+        o,
+        f.detailviewstyle_dict,
+        f.root_dict,
+        &[(view_name, f.detailviewstyle)],
+    );
+    detail_view_style_object(o, f, metric, version);
+    dictionary(
+        o,
+        f.sectionviewstyle_dict,
+        f.root_dict,
+        &[(view_name, f.sectionviewstyle)],
+    );
+    section_view_style_object(o, f, metric, version);
     o.pair(0, "ENDSEC");
+}
+
+/// The fields every view style starts with, after its shared subclass marker: its class
+/// version, description and the flag that it changed since its views were last updated;
+/// from 2018 its display name and flags.
+fn view_style_start(o: &mut Out, name: &str, version: CadVersion) {
+    o.pair(70, 0);
+    o.pair(3, name);
+    o.pair(290, 1);
+    if version == CadVersion::R2018 {
+        o.pair(300, name);
+        o.pair(90, 0);
+    }
+}
+
+/// A text of a view style: text style "Standard", its colour and height.
+fn view_text(o: &mut Out, f: &Fixed, t: ViewText) {
+    o.handle(340, f.style_standard);
+    o.pair(62, t.color.index());
+    o.real(40, t.height);
+}
+
+/// A line of a view style: linetype "Continuous", its weight and colour.
+fn view_line(o: &mut Out, f: &Fixed, l: ViewLine) {
+    o.handle(340, f.lt_continuous);
+    o.pair(90, l.weight);
+    o.pair(62, l.color.index());
+}
+
+fn section_view_style_object(o: &mut Out, f: &Fixed, metric: bool, version: CadVersion) {
+    let v = section_view_style(metric);
+    owned_start(
+        o,
+        "ACDBSECTIONVIEWSTYLE",
+        f.sectionviewstyle,
+        f.sectionviewstyle_dict,
+        "AcDbModelDocViewStyle",
+    );
+    view_style_start(o, v.name, version);
+    o.pair(100, "AcDbSectionViewStyle");
+    o.pair(70, 0);
+    o.pair(71, 0);
+    o.pair(90, v.flags);
+    o.pair(71, 1);
+    view_text(o, f, v.identifier);
+    o.handle(340, 0);
+    o.handle(340, 0);
+    o.pair(62, v.arrow_color.index());
+    o.real(40, v.arrow_size);
+    o.pair(300, v.excluded_letters);
+    o.real(40, v.arrow_extension);
+    o.pair(90, v.identifier_position);
+    o.real(40, v.identifier_offset);
+    o.pair(90, v.arrow_position);
+    o.pair(71, 2);
+    view_line(o, f, v.plane_line);
+    view_line(o, f, v.bend_line);
+    o.real(40, v.end_line_overshoot);
+    o.real(40, v.end_line_length);
+    o.real(40, v.bend_line_length);
+    o.pair(71, 3);
+    view_text(o, f, v.label);
+    o.pair(90, v.label_attachment);
+    o.real(40, v.label_offset);
+    o.pair(90, v.label_alignment);
+    o.pair(300, v.label_pattern);
+    o.pair(71, 4);
+    o.pair(62, v.hatch_color.index());
+    o.pair(62, v.hatch_background.index());
+    o.pair(300, v.hatch_pattern);
+    o.real(40, v.hatch_scale);
+    o.pair(90, v.hatch_transparency);
+    o.pair(290, i32::from(v.switches[0]));
+    o.pair(290, i32::from(v.switches[1]));
+    o.pair(90, v.hatch_angles.len());
+    for a in v.hatch_angles {
+        o.real(40, a);
+    }
+}
+
+fn detail_view_style_object(o: &mut Out, f: &Fixed, metric: bool, version: CadVersion) {
+    let v = detail_view_style(metric);
+    owned_start(
+        o,
+        "ACDBDETAILVIEWSTYLE",
+        f.detailviewstyle,
+        f.detailviewstyle_dict,
+        "AcDbModelDocViewStyle",
+    );
+    view_style_start(o, v.name, version);
+    o.pair(100, "AcDbDetailViewStyle");
+    o.pair(70, 0);
+    o.pair(71, 0);
+    o.pair(90, v.flags);
+    o.pair(71, 1);
+    view_text(o, f, v.identifier);
+    o.handle(340, 0);
+    o.pair(62, v.arrow_color.index());
+    o.real(40, v.arrow_size);
+    o.pair(300, v.identifier_suffix);
+    o.real(40, v.identifier_offset);
+    o.pair(280, v.identifier_placement);
+    o.pair(71, 2);
+    view_line(o, f, v.boundary_line);
+    o.pair(71, 3);
+    view_text(o, f, v.label);
+    o.pair(90, v.label_attachment);
+    o.real(40, v.label_offset);
+    o.pair(90, v.label_alignment);
+    o.pair(300, v.label_pattern);
+    o.pair(71, 4);
+    view_line(o, f, v.connection_line);
+    view_line(o, f, v.border_line);
+    o.pair(280, v.model_edge);
 }
 
 /// One group of a DXF file: the group code and its value text (trimmed).
@@ -2305,6 +2447,7 @@ pub(crate) mod tests {
                 keys,
                 [
                     "ACAD_COLOR",
+                    "ACAD_DETAILVIEWSTYLE",
                     "ACAD_GROUP",
                     "ACAD_LAYOUT",
                     "ACAD_MATERIAL",
@@ -2313,13 +2456,23 @@ pub(crate) mod tests {
                     "ACAD_PLOTSETTINGS",
                     "ACAD_PLOTSTYLENAME",
                     "ACAD_SCALELIST",
+                    "ACAD_SECTIONVIEWSTYLE",
                     "ACAD_TABLESTYLE",
                     "ACAD_VISUALSTYLE",
                     "AcDbVariableDictionary",
                 ]
             );
-            let want: [(&str, &str, &[&str], &str); 12] = [
+            let view = [crate::formats::view_styles::view_style_name(
+                sample().measurement != 0,
+            )];
+            let want: [(&str, &str, &[&str], &str); 14] = [
                 ("ACAD_COLOR", "DICTIONARY", &[], ""),
+                (
+                    "ACAD_DETAILVIEWSTYLE",
+                    "DICTIONARY",
+                    &view,
+                    "ACDBDETAILVIEWSTYLE",
+                ),
                 ("ACAD_GROUP", "DICTIONARY", &[], ""),
                 ("ACAD_LAYOUT", "DICTIONARY", &["Model", "Layout1"], "LAYOUT"),
                 (
@@ -2351,6 +2504,12 @@ pub(crate) mod tests {
                     ],
                     "SCALE",
                 ),
+                (
+                    "ACAD_SECTIONVIEWSTYLE",
+                    "DICTIONARY",
+                    &view,
+                    "ACDBSECTIONVIEWSTYLE",
+                ),
                 ("ACAD_TABLESTYLE", "DICTIONARY", &["Standard"], "TABLESTYLE"),
                 (
                     "ACAD_VISUALSTYLE",
@@ -2361,7 +2520,13 @@ pub(crate) mod tests {
                 (
                     "AcDbVariableDictionary",
                     "DICTIONARY",
-                    &["CANNOSCALE", "CMLEADERSTYLE", "CTABLESTYLE"],
+                    &[
+                        "CANNOSCALE",
+                        "CMLEADERSTYLE",
+                        "CTABLESTYLE",
+                        "CVIEWDETAILSTYLE",
+                        "CVIEWSECTIONSTYLE",
+                    ],
                     "DICTIONARYVAR",
                 ),
             ];
@@ -2442,8 +2607,69 @@ pub(crate) mod tests {
                 .iter()
                 .map(|g| text(g, 1).unwrap())
                 .collect();
-            let want: Vec<&str> = DEFAULT_VARIABLES.iter().map(|v| v.1).collect();
+            let want: Vec<&str> = default_variables(sample().measurement != 0)
+                .iter()
+                .map(|v| v.1)
+                .collect();
             assert_eq!(vars, want);
+            let metric = sample().measurement != 0;
+            let sv = section_view_style(metric);
+            let g = of("ACDBSECTIONVIEWSTYLE")[0];
+            assert_eq!(text(g, 3), Some(sv.name));
+            assert_eq!(int(g, 290), Some(1));
+            let own = g
+                .iter()
+                .position(|p| p.value == "AcDbSectionViewStyle")
+                .unwrap();
+            assert_eq!(text(&g[..own], 300).is_some(), v == CadVersion::R2018);
+            let markers: Vec<&str> = g
+                .iter()
+                .filter(|p| p.code == 100)
+                .map(|p| p.value.as_str())
+                .collect();
+            assert_eq!(markers, ["AcDbModelDocViewStyle", "AcDbSectionViewStyle"]);
+            let sub = g
+                .iter()
+                .position(|p| p.value == "AcDbSectionViewStyle")
+                .unwrap();
+            let body = &g[sub + 1..];
+            let codes: Vec<i32> = body.iter().map(|p| p.code).collect();
+            assert_eq!(&codes[..5], [70, 71, 90, 71, 340]);
+            assert_eq!(int(body, 90), Some(i64::from(sv.flags)));
+            let strings: Vec<&str> = body
+                .iter()
+                .filter(|p| p.code == 300)
+                .map(|p| p.value.as_str())
+                .collect();
+            assert_eq!(strings, [sv.excluded_letters, sv.label_pattern, "ANSI31"]);
+            let colors: Vec<&str> = body
+                .iter()
+                .filter(|p| p.code == 62)
+                .map(|p| p.value.as_str())
+                .collect();
+            assert_eq!(colors, ["256", "256", "256", "256", "256", "256", "257"]);
+            assert_eq!(body.iter().filter(|p| p.code == 40).count(), 10 + 6);
+            let dv = detail_view_style(metric);
+            let g = of("ACDBDETAILVIEWSTYLE")[0];
+            assert_eq!(text(g, 3), Some(dv.name));
+            let sub = g
+                .iter()
+                .position(|p| p.value == "AcDbDetailViewStyle")
+                .unwrap();
+            let body = &g[sub + 1..];
+            assert_eq!(
+                body.iter().filter(|p| p.code == 340).count(),
+                6,
+                "two texts, the arrow and three lines"
+            );
+            assert_eq!(int(body, 280), Some(i64::from(dv.identifier_placement)));
+            assert_eq!(
+                body.iter()
+                    .filter(|p| p.code == 300)
+                    .map(|p| p.value.as_str())
+                    .next_back(),
+                Some(dv.label_pattern)
+            );
             let ml = of("MLEADERSTYLE")[0];
             assert_eq!(int(ml, 179), Some(2));
             assert_eq!(num(ml, 45), Some(STANDARD_MLEADER_STYLE.text_height));
