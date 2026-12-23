@@ -7576,183 +7576,160 @@ fn form_finish_edit_outside_edit_mode() {
     );
 }
 
-/// CF-177: §22.2's `iconFolder` get/set row documents no behaviour and
-/// §24.7 lists no failure site for the setter, while `create` requires a
-/// non-empty folder on a new registration (finding B). The model stores
-/// `Option<String>` and treats a null setter value as clearing the folder.
+/// The icon folder must be a non-empty path that exists (a relative path
+/// resolves against the add-in's folder); a failed set keeps the old value.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_definition_icon_folder_setter_null_unsettled() {
+fn custom_definition_icon_folder_must_exist() {
     use cw_features::CustomFeatureDefinition;
 
-    let def = CustomFeatureDefinition::create("acme.CF177", "Gear", "/icons").unwrap();
-    assert_eq!(def.icon_folder().as_deref(), Some("/icons"));
+    let first = std::env::temp_dir();
+    let def =
+        CustomFeatureDefinition::create("acme.CF177", "Gear", first.to_str().unwrap()).unwrap();
+    assert_eq!(def.icon_folder(), first.to_string_lossy());
 
-    // The modelled null semantics: a null setter value clears the folder.
-    assert!(def.set_icon_folder(None));
-    assert_eq!(def.icon_folder(), None);
+    for bad in [None, Some(""), Some("/no/such/icon/folder")] {
+        let err = def.set_icon_folder(bad).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(def.icon_folder(), first.to_string_lossy());
+    }
 
-    // An empty setter value stores as given (create's empty check does not
-    // apply to the setter — it is a separate, undocumented site).
-    assert!(def.set_icon_folder(Some("")));
-    assert_eq!(def.icon_folder().as_deref(), Some(""));
+    let second = std::env::current_dir().unwrap();
+    assert_eq!(def.set_icon_folder(second.to_str()), Ok(true));
+    assert_eq!(def.icon_folder(), second.to_string_lossy());
 }
 
-/// CF-178: §22.2 documents `editCommandId` only as the add-in command id run
-/// when the user edits the feature — no default, no setter failure mode, and
-/// the original's signature returns a string. The model reports the unset
-/// state as the empty string.
+/// An edit command id must name a registered command definition; null clears
+/// it.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_definition_edit_command_id_unsettled() {
-    use cw_features::CustomFeatureDefinition;
+fn custom_definition_edit_command_id_must_be_registered() {
+    use cw_features::{CustomFeatureDefinition, register_command_definition};
 
-    let def = CustomFeatureDefinition::create("acme.CF178", "Gear", "/icons").unwrap();
-
-    // The unset state reads back as the empty string (the original's
-    // `-> string` signature).
+    let def = CustomFeatureDefinition::create("acme.CF178", "Gear", ".").unwrap();
     assert_eq!(def.edit_command_id(), "");
 
-    // The setter accepts a value and a null (storing the unset state).
-    assert!(def.set_edit_command_id(Some("acme.GearEdit")));
-    assert_eq!(def.edit_command_id(), "acme.GearEdit");
-    assert!(def.set_edit_command_id(None));
+    for bad in ["acme.CF178Edit", ""] {
+        let err = def.set_edit_command_id(Some(bad)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(def.edit_command_id(), "");
+    }
+
+    register_command_definition("acme.CF178Edit");
+    assert_eq!(def.set_edit_command_id(Some("acme.CF178Edit")), Ok(true));
+    assert_eq!(def.edit_command_id(), "acme.CF178Edit");
+    assert_eq!(def.set_edit_command_id(None), Ok(true));
     assert_eq!(def.edit_command_id(), "");
 }
 
-/// CF-179: §22.4/§22.5 document both-null and both-non-null start/end pairs;
-/// a start-only or end-only pair is not described (§24.7 lists only the
-/// order site). The model rejects a mixed pair with code 3.
+/// A start-only or end-only pair uses the given feature as both ends, on the
+/// input and on the feature; the feature setter needs the roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_set_start_and_end_mixed_null_unsettled() {
+fn custom_set_start_and_end_one_ended_pair() {
     use cw_features::{CustomFeature, CustomFeatureDefinition, CustomFeatures, add_custom};
 
+    let def = CustomFeatureDefinition::create("acme.CF179", "Gear", ".").unwrap();
+    let mut input = CustomFeatures::create_input(def);
     let mut comp = Component::new();
     let a = comp.add_feature(FeatureClass::Extrude);
-    let def = CustomFeatureDefinition::create("acme.CF179", "Gear", "/icons").unwrap();
-    let input = CustomFeatures::create_input(def);
+    assert!(input.set_start_and_end_features(Some(a), None).unwrap());
     let id = add_custom(&mut comp, Some(&input)).unwrap();
+    assert_eq!(CustomFeatures::new(&comp).item(0).unwrap().features(), vec![a]);
+    assert!(input.set_start_and_end_features(None, Some(a)).unwrap());
 
-    // The modelled behaviour: a start-only or end-only pair fails code 3 on
-    // both the feature setter and (at add) the input setter.
     let err = CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    let err = CustomFeature::set_start_and_end_features(&mut comp, id, None, Some(a)).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(id).unwrap();
+    for (start, end) in [(Some(a), None), (None, Some(a))] {
+        assert!(CustomFeature::set_start_and_end_features(&mut comp, id, start, end).unwrap());
+        assert_eq!(CustomFeatures::new(&comp).item(0).unwrap().features(), vec![a]);
+    }
 }
 
-/// CF-180: §22.2 names each new instance `defaultName` plus a running number.
-/// The model keys the counter by definition id — each definition counts its
-/// own instances, a rename mid-series continues the counter, and two
-/// definitions sharing a default name get independent counters.
+/// Every custom feature shares one running number: it starts at 1, keeps
+/// counting across definitions and renames, and the name is used as built.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_instance_name_counter_scope() {
+fn custom_instance_name_counter_is_shared() {
     use cw_features::{CustomFeatureDefinition, CustomFeatures, add_custom};
 
     let mut comp = Component::new();
-    let gear = CustomFeatureDefinition::create("acme.CF180a", "Gear", "/icons").unwrap();
+    let gear = CustomFeatureDefinition::create("acme.CF180a", "Gear", ".").unwrap();
     let input = CustomFeatures::create_input(gear.clone());
     let id1 = add_custom(&mut comp, Some(&input)).unwrap();
     let id2 = add_custom(&mut comp, Some(&input)).unwrap();
-    // The counter runs per definition: Gear1, Gear2.
     assert_eq!(comp.feature(id1).unwrap().name(), "Gear1");
     assert_eq!(comp.feature(id2).unwrap().name(), "Gear2");
 
-    // A rename mid-series continues the counter (not reset): Cog3.
     gear.set_default_name(Some("Cog")).unwrap();
     let id3 = add_custom(&mut comp, Some(&input)).unwrap();
     assert_eq!(comp.feature(id3).unwrap().name(), "Cog3");
+    assert_eq!(comp.feature(id1).unwrap().name(), "Gear1");
 
-    // Two definitions sharing a default name get independent counters: the
-    // second definition's series restarts at 1 (its first-instance base is
-    // "Gear1", deduped against the first series by unique_name — so the name
-    // still starts with "Gear1", not a continued number like "Gear4").
-    let gear3 = CustomFeatureDefinition::create("acme.CF180c", "Gear", "/icons").unwrap();
-    let input3 = CustomFeatures::create_input(gear3);
-    let b1 = add_custom(&mut comp, Some(&input3)).unwrap();
-    assert!(comp.feature(b1).unwrap().name().starts_with("Gear1"));
+    let other_gear = CustomFeatureDefinition::create("acme.CF180b", "Gear", ".").unwrap();
+    let id4 = add_custom(&mut comp, Some(&CustomFeatures::create_input(other_gear))).unwrap();
+    assert_eq!(comp.feature(id4).unwrap().name(), "Gear4");
+
+    let bolt = CustomFeatureDefinition::create("acme.CF180c", "Bolt", ".").unwrap();
+    let id5 = add_custom(&mut comp, Some(&CustomFeatures::create_input(bolt))).unwrap();
+    assert_eq!(comp.feature(id5).unwrap().name(), "Bolt5");
 }
 
-/// CF-181: §22.6 `add(id, entity)` with the id unique among the feature's
-/// dependencies (§22.4); the header documents the assert-on-failure shape and
-/// §24.7 lists no duplicate site. The model rejects the duplicate with code 3
-/// — the input side rejects duplicates and the non-null return cannot signal
-/// false.
+/// A dependency added with an id in use replaces that dependency's entity;
+/// the collection walks ascending id order; the add needs the roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_dependency_add_duplicate_id() {
+fn custom_dependency_add_replaces_a_used_id() {
     use cw_features::{
-        Component, CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies,
+        CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies,
         CustomFeatures, add_custom,
     };
 
     let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF181", "Gear", "/icons").unwrap();
+    let def = CustomFeatureDefinition::create("acme.CF181", "Gear", ".").unwrap();
+    let id = add_custom(&mut comp, Some(&CustomFeatures::create_input(def))).unwrap();
+    let sketch = |n| Some(CustomDependencyEntity::Sketch(n));
+
+    let err = CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(1)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(id).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(1)).unwrap();
+    let dep = CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(2)).unwrap();
+    assert_eq!(dep.entity(), sketch(2));
+    let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+    assert_eq!(deps.count(), 1);
+    assert_eq!(deps.item(0).unwrap().entity(), sketch(2));
+
+    CustomFeatureDependencies::add(&mut comp, id, Some("dep2"), sketch(3)).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("b"), sketch(4)).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("a"), sketch(5)).unwrap();
+    let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+    assert_eq!(deps.count(), 4);
+    assert_eq!(deps.item(0).unwrap().id(), Some("a"));
+    assert_eq!(deps.item(1).unwrap().id(), Some("b"));
+}
+
+/// Which custom members need the roll-back: the dependency add, deleteAll
+/// and the regrouping do; the entity setter, deleteMe and the visibility
+/// setter do not.
+#[test]
+fn custom_member_gates() {
+    use cw_features::{
+        CustomDependencyEntity, CustomFeature, CustomFeatureDefinition,
+        CustomFeatureDependencies, CustomFeatureDependency, CustomFeatureParameter,
+        CustomFeatures, ValueInput, add_custom,
+    };
+
+    let mut comp = Component::new();
+    let a = comp.add_feature(FeatureClass::Extrude);
+    let def = CustomFeatureDefinition::create("acme.CF182", "Gear", ".").unwrap();
     let mut input = CustomFeatures::create_input(def);
     input
         .add_dependency(Some("dep1"), Some(CustomDependencyEntity::Sketch(1)))
         .unwrap();
+    input
+        .add_custom_parameter(Some("p1"), Some("Length"), Some(ValueInput::Real(5.0)), Some("cm"), true)
+        .unwrap();
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    // The modelled behaviour: a duplicate id fails code 3.
-    let err = CustomFeatureDependencies::add(
-        &mut comp,
-        id,
-        Some("dep1"),
-        Some(CustomDependencyEntity::Sketch(2)),
-    )
-    .unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-    // A distinct id is accepted.
-    assert!(
-        CustomFeatureDependencies::add(
-            &mut comp,
-            id,
-            Some("dep2"),
-            Some(CustomDependencyEntity::Sketch(2))
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        CustomFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .dependencies()
-            .count(),
-        2
-    );
-}
-
-/// CF-182: §24.7 lists request-failure (status text) sites for the custom
-/// row's members. The status values are compute-layer scope and not modelled:
-/// the state-layer mutators report success — they fail only at the listed
-/// null sites — and the recompute effect is the `recompute_pending` flag.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn custom_surface_request_failures_unmodelled() {
-    use cw_features::{
-        Component, CustomDependencyEntity, CustomFeature, CustomFeatureDefinition,
-        CustomFeatureDependencies, CustomFeatureDependency, CustomFeatures, add_custom,
-    };
-
-    let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF182", "Gear", "/icons").unwrap();
-    let input = CustomFeatures::create_input(def);
-    let id = add_custom(&mut comp, Some(&input)).unwrap();
-    CustomFeatureDependencies::add(
-        &mut comp,
-        id,
-        Some("dep1"),
-        Some(CustomDependencyEntity::Sketch(1)),
-    )
-    .unwrap();
-
-    // The modelled behaviour: the dependency mutators report success (the
-    // recompute effect is the flag, not a failure). Finding 12 moved the
-    // mutators to stable-id resolution; the id is unchanged.
     assert!(
         CustomFeatureDependency::set_entity(
             &mut comp,
@@ -7762,65 +7739,59 @@ fn custom_surface_request_failures_unmodelled() {
         )
         .unwrap()
     );
-    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
     assert!(comp.feature(id).unwrap().recompute_pending());
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+    assert!(CustomFeatureParameter::set_is_visible(&mut comp, id, 0, true));
+    assert!(CustomFeatureParameter::set_is_visible(&mut comp, id, 0, false));
 
-    // The ungated regrouping member reports success too.
-    let a = comp.add_feature(FeatureClass::Extrude);
+    for err in [
+        CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap_err(),
+        CustomFeatureDependencies::delete_all(&mut comp, id).unwrap_err(),
+    ] {
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+    comp.roll_to(id).unwrap();
     assert!(CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap());
+    assert_eq!(CustomFeatureDependencies::delete_all(&mut comp, id), Ok(true));
 }
 
-/// CF-183: §22.7 derives CustomFeatureParameter from ModelParameter with
-/// every ModelParameter member; §22.4 states the add creates a ModelParameter
-/// the custom feature owns. The owned allocation is deferred: the view carries
-/// the members §22.7 adds — id, isVisible (default true) — and the recorded
-/// label, value and units read through the stored spec.
+/// Each custom parameter is a model parameter the custom feature owns: its
+/// role is the label, its name the next `d` name, and it stays listed while
+/// it is hidden from the dialog.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_parameter_model_parameter_inheritance_deferred() {
-    use cw_features::{
-        Component, CustomFeatureDefinition, CustomFeatureParameter, CustomFeatures, ValueInput,
-        add_custom,
-    };
+fn custom_parameter_is_an_owned_model_parameter() {
+    use cw_features::{CustomFeatureDefinition, CustomFeatures, ValueInput, add_custom};
 
     let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF183", "Gear", "/icons").unwrap();
+    let def = CustomFeatureDefinition::create("acme.CF183", "Gear", ".").unwrap();
     let mut input = CustomFeatures::create_input(def);
     input
-        .add_custom_parameter(
-            Some("p1"),
-            Some("Length"),
-            Some(ValueInput::Real(5.0)),
-            Some("cm"),
-            false,
-        )
+        .add_custom_parameter(Some("p1"), Some("Length"), Some(ValueInput::Real(5.0)), Some("cm"), false)
         .unwrap();
+    let err = input
+        .add_custom_parameter(
+            Some("p2"),
+            Some("Width"),
+            Some(ValueInput::Expression(String::new())),
+            Some("cm"),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    // The modelled behaviour: the view carries the §22.7 added members; the
-    // visibility flag is the stored spec's flag (isVisible=false recorded on
-    // the input reads back false).
-    let param = CustomFeatures::new(&comp)
-        .item(0)
-        .unwrap()
-        .parameters()
-        .item(0)
-        .unwrap();
+    let feature = CustomFeatures::new(&comp).item(0).unwrap();
+    let param = feature.parameters().item(0).unwrap();
     assert_eq!(param.id(), Some("p1"));
     assert!(!param.is_visible());
-    // The setter round-trips.
-    assert!(CustomFeatureParameter::set_is_visible(
-        &mut comp, id, 0, true
-    ));
-    assert!(
-        CustomFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .parameters()
-            .item(0)
-            .unwrap()
-            .is_visible()
-    );
+    let pid = param.model_parameter().unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters(), &[pid]);
+    let model = comp.param(pid).unwrap();
+    assert_eq!(model.role(), "Length");
+    assert_eq!(model.name(), "d1");
+    assert_eq!(model.units(), "cm");
+    assert_eq!(model.expression(), "5.00 cm");
 }
 
 /// CF-184: the provisional default-name key (`FeatureTrim` / "Trim", Revolve
