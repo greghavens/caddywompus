@@ -688,9 +688,10 @@ pub fn build_elliptical_cylinder_or_cone(
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
         let apex = topo.add_vertex(point_two);
-        let stand_in = Curve3D::Line(Line3D::create_proper(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, apex, apex)
+        topo.add_degenerate_edge(apex)
             .or_internal("the vertex was just added")?
     } else {
         let ellipse_top = Ellipse3D::create_proper(point_two, normal_top, major_dir, big2, small2)?;
