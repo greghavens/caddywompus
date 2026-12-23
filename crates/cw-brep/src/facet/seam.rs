@@ -2508,7 +2508,7 @@ pub fn fit_single_loop(wf: &mut WorkingFace<'_>, loops: &[UseId]) {
 /// The box's ends along one direction as the pole pass reads them: the low end (1 when
 /// the box is empty or inverted) and the high end (0 then).
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-fn pole_box_ends(b: &UvBox, along_u: bool) -> (f64, f64) {
+pub fn pole_box_ends(b: &UvBox, along_u: bool) -> (f64, f64) {
     let (lo, hi) = if along_u { (b.u0, b.u1) } else { (b.v0, b.v1) };
     let lo = if !b.empty && lo <= hi { lo } else { 1.0 };
     let hi = if !b.empty && !(hi < lo) { hi } else { 0.0 };
@@ -3011,4 +3011,161 @@ pub fn split_loops_both(
         }
         build_seams(wf, &mut xb, sb, Some((&mut xa, sa)));
     }
+}
+
+/// The seam wrap of a difference: brought back by one seam length when beyond half.
+fn wrap_diff(s: &SeamSet, d: f64) -> f64 {
+    if s.half < d {
+        return d - s.length;
+    }
+    if d < -s.half { d + s.length } else { d }
+}
+
+/// On a surface closed both ways whose two singular points coincide: moves every loop
+/// use at that point to the box corner it belongs to, so the point becomes the box's
+/// corners. A loop that is only the point itself is placed by the orientation of the
+/// rest of the boundary.
+pub fn pole_pair(wf: &mut WorkingFace<'_>, loops: &[UseId]) -> bool {
+    use super::closure::{closure, same_point, singular_positions};
+    let sp = singular_positions(wf.surface);
+    if sp.len() != 2 || !same_point(sp[0], sp[1], RESABS) {
+        return false;
+    }
+    let p = sp[0];
+    let cl = closure(wf.surface);
+    let mut u_mode = true;
+    let (mut sv_lo, mut sv_hi, mut a, mut b) = (false, false, false, false);
+    if cl.periodic_u && !cl.periodic_v {
+        u_mode = false;
+        let (v_lo, v_hi) = pole_box_ends(&wf.uv_box, false);
+        sv_lo = wf.singular_v(v_lo);
+        sv_hi = wf.singular_v(v_hi);
+        if !sv_lo || !sv_hi {
+            return false;
+        }
+    } else if cl.periodic_v && !cl.periodic_u {
+        (a, b) = wf.singular_u_ends();
+        if !a || !b {
+            return false;
+        }
+    }
+    let (u0, u1) = pole_box_ends(&wf.uv_box, true);
+    let (v0, v1) = pole_box_ends(&wf.uv_box, false);
+    let du = (u1 - u0).abs();
+    let dv = (v1 - v0).abs();
+    let mut count = 0;
+    let (mut first, mut second, mut walked) = (None, None, None);
+    for &start in loops {
+        let l = start;
+        let lm = wf.mesh.get(l).mate;
+        if wf.mesh.get(l).next == l
+            && wf.mesh.get(lm).has(AT_VERTEX)
+            && same_point(p, wf.mesh.get(l).position, RESABS)
+        {
+            count += 1;
+            wf.mesh.set_flag(l, SINGULAR, true);
+            wf.mesh.set_flag(lm, SINGULAR, true);
+            if count == 1 {
+                first = Some(l);
+            } else if count == 2 {
+                second = Some(l);
+            }
+            continue;
+        }
+        let mut w = l;
+        loop {
+            let wm = wf.mesh.get(w).mate;
+            if wf.mesh.get(wm).has(AT_VERTEX) && same_point(p, wf.mesh.get(w).position, RESABS) {
+                let o = wf.mesh.get(wf.mesh.get(wm).next).mate;
+                let Point2 { mut x, mut y } = wf.mesh.get(o).uv;
+                if u_mode {
+                    x = if du * 0.5 < (u1 - x).abs() { u0 } else { u1 };
+                } else {
+                    y = if dv * 0.5 < (v1 - y).abs() { v0 } else { v1 };
+                }
+                wf.mesh.get_mut(w).set_uv(Point2::new(x, y));
+                wf.mesh.set_flag(w, SINGULAR, true);
+                wf.mesh.set_flag(wm, SINGULAR, true);
+                if walked.is_none() {
+                    walked = Some(w);
+                }
+            }
+            w = wf.mesh.get(w).next;
+            if w == l {
+                break;
+            }
+        }
+    }
+    if count == 0 {
+        return true;
+    }
+    if 2 < count {
+        return false;
+    }
+    let Some(fa) = first else {
+        return false;
+    };
+    if count == 2 {
+        let Some(fb) = second else {
+            return false;
+        };
+        let (pa, pb) = if u_mode {
+            (Point2::new(u1, v0), Point2::new(u0, v1))
+        } else {
+            (Point2::new(u1, v1), Point2::new(u0, v0))
+        };
+        wf.mesh.get_mut(fa).set_uv(pa);
+        wf.mesh.get_mut(fb).set_uv(pb);
+        return true;
+    }
+    let pa = match walked {
+        None => {
+            let s = if u_mode {
+                SeamSet::new(wf, true, a, b)
+            } else {
+                SeamSet::new(wf, false, sv_lo, sv_hi)
+            };
+            let shift = |c: f64| if c < 0.0 { c * -2.0 } else { 0.0 };
+            let sh = if u_mode { shift(u0) } else { shift(v0) };
+            let mut sum = 0.0;
+            for &start in loops {
+                let mut w = start;
+                loop {
+                    let n = wf.mesh.get(w).next;
+                    let (wu, nu) = (wf.mesh.get(w).uv, wf.mesh.get(n).uv);
+                    sum += if u_mode {
+                        (nu.x + wu.x + sh) * wrap_diff(&s, nu.y - wu.y)
+                    } else {
+                        (nu.y + wu.y + sh) * wrap_diff(&s, wu.x - nu.x)
+                    };
+                    w = n;
+                    if w == start {
+                        break;
+                    }
+                }
+            }
+            match (u_mode, sum < 0.0) {
+                (true, true) => Point2::new(u1, v0),
+                (true, false) => Point2::new(u0, v1),
+                (false, true) => Point2::new(u1, v1),
+                (false, false) => Point2::new(u0, v0),
+            }
+        }
+        Some(f) => {
+            let fuv = wf.mesh.get(f).uv;
+            if u_mode {
+                if (u1 - fuv.x).abs() <= du * 0.5 {
+                    Point2::new(u0, v1)
+                } else {
+                    Point2::new(u1, v0)
+                }
+            } else if (v1 - fuv.y).abs() <= dv * 0.5 {
+                Point2::new(u0, v0)
+            } else {
+                Point2::new(u1, v1)
+            }
+        }
+    };
+    wf.mesh.get_mut(fa).set_uv(pa);
+    true
 }
