@@ -115,15 +115,14 @@ impl EntityAttributes {
         (f64::from(self.opacity), self.opacity_override)
     }
 
-    /// `setOpacity(opacity, isOverride)`: no range check; narrowed to a 32-bit float
-    /// (`UNCERTAIN.md` U-CG-2).
+    /// `setOpacity(opacity, isOverride)`: no range check; narrowed to a 32-bit float.
     pub fn set_opacity(&mut self, opacity: f64, is_override: bool) -> bool {
         self.opacity = opacity as f32;
         self.opacity_override = is_override;
         true
     }
 
-    /// `color`: `None` means the default display colour (`UNCERTAIN.md` U-CG-3).
+    /// `color`: `None` means the default display colour.
     #[must_use]
     pub const fn color(&self) -> Option<&ColorEffect> {
         self.color.as_ref()
@@ -157,7 +156,7 @@ impl Mesh {
         &self.vertex_index_list
     }
 
-    /// `vertexIndexList` (set): indices are not range-checked (`UNCERTAIN.md` U-CG-5).
+    /// `vertexIndexList` (set): indices are not range-checked.
     ///
     /// # Errors
     /// Code 3 for a missing or empty list.
@@ -213,7 +212,7 @@ impl Mesh {
 
     /// The triangles as vertex indices: index triples, or consecutive coordinate triples
     /// when the index list is empty. Triangles with an index outside the coordinates and a
-    /// trailing partial triple are dropped (`UNCERTAIN.md` U-CG-5).
+    /// trailing partial triple are dropped.
     #[must_use]
     pub fn triangles(&self) -> Vec<[usize; 3]> {
         let n = self.coordinates.coordinate_count();
@@ -350,8 +349,7 @@ impl Lines {
     /// The drawn polylines as vertex indices. Segment mode: consecutive pairs (a trailing
     /// single point is dropped). Strip mode: each strip length consumes that many points
     /// from the front of the sequence; no lengths means one polyline. A length beyond the
-    /// remaining points takes what remains; points left after the last length are not drawn
-    /// (`UNCERTAIN.md` U-CG-5).
+    /// remaining points takes what remains; points left after the last length are not drawn.
     #[must_use]
     pub fn polylines(&self) -> Vec<Vec<usize>> {
         let seq = self.sequence();
@@ -493,7 +491,7 @@ pub struct Text {
 }
 
 impl Text {
-    /// `formattedText`, with any inline formatting codes verbatim (`UNCERTAIN.md` U-CG-4).
+    /// `formattedText`, with any inline formatting codes verbatim.
     #[must_use]
     pub fn formatted_text(&self) -> &str {
         &self.formatted_text
