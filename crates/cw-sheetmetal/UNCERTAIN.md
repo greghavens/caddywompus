@@ -289,21 +289,21 @@ literal is absent from every string table.
 **Pin:** `corner_undefined_message` (active; asserts both verified literals).
 
 ### SM-18 — `*Value` setter on an inactive override
-Whether setting `bendRadiusValue` / `widthValue` / `depthValue` / `remnantValue` /
-`sizeValue` / `radiusValue` on an **inactive** input override also turns the override on is
-unsettled.
-**Modeled:** the setter only stores; activation still requires `setOverride` (the getter
-reads null until then).
-**Checked (2026-12-21, decompiled):** the TypeScript bridge delegates unconditionally — the
-setter calls the C++ object's vtable slot 0x1c8 and the getter calls
-slot 0x1d0, with no `isOverridden` gating at the bridge; the gating C++ bodies are not dumped.
-The XLayer string table carries `"bendRadiusValue can only be set on temporary (input)
-overrides"` and `"Invalid bendRadiusValue argument"`, confirming the
-input-only settability the model assumes; the reads-null-while-inactive behaviour is not
-answered by any dumped body.
-**Needs:** oracle: set an `*Value` on an inactive input override, read `isOverridden` and the
-value accessor.
-**Pin:** `value_setter_does_not_activate`.
+**Settled (2026-12-22, decompiled):** the behaviour splits by override type. The
+`bendRadiusValue` setter (`BendRadiusOverride::vfunction58`) requires the input context,
+stores the value, then writes the overridden flag (`field_0x40 = 1`), and
+`isOverridden_raw` (`vfunction26`) returns exactly that flag in the input context — so
+setting `bendRadiusValue` **turns the override on** and the value accessor reads it back;
+the modeled "stores without activating" is refuted. The null-argument rejection
+(`"Invalid bendRadiusValue argument"`, `0x9b`) is unrepresentable (the signature carries a
+value, not an option).
+The shape-gated overrides are the other way: `widthValue` / `depthValue` / `remnantValue`
+(`BendReliefOverride::vfunction60`), `sizeValue` (`TwoBendCornerOverride::vfunction62`) and
+`radiusValue` (`ThreeBendCornerOverride::vfunction60`) store the value but do **not** write
+the flag, so they remain "stores without activating" as modelled. The bend-radius setter is
+the only activating case — it has no shape to gate on.
+**Needs:** nothing further.
+**Pin:** `value_setter_activates` (active; the bend-radius activating case).
 
 ### SM-19 — never-activated override placeholders and the ineffective placement set
 The shape/placement values a never-activated override reads before its first `setOverride`
