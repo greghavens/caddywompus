@@ -727,7 +727,7 @@ fn fitted_fillet_piece(
     };
     let at = {
         let u = if cut_start { t0 } else { t1 };
-        let d = full.eval_mapped(full.map_parameter(u), 0)[0];
+        let d = full.eval_at(u, 0)[0];
         Point3::new(d[0], d[1], d[2])
     };
     let kept: Vec<usize> = (0..fit_points.len())
@@ -1693,7 +1693,7 @@ mod tests {
                 // The kept part is the original curve, not a refit.
                 for k in 0..=8 {
                     let u = f64::from(k) / 8.0;
-                    let d = piece.eval_mapped(piece.map_parameter(u), 0)[0];
+                    let d = piece.eval_at(u, 0)[0];
                     let q = Point3::new(d[0], d[1], d[2]);
                     let back = original.point(original.nearest_param(q));
                     assert!(back.distance_to(q) <= 1e-9, "{q:?} left the original curve");
