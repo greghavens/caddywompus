@@ -1141,12 +1141,15 @@ impl LeaderNoteData {
             .ok_or_else(|| ApiError::bad_call("the plane type has no referenced face"))
     }
 
-    /// `setAnnotationPlane(planeType, face)` with a raw integer.
+    /// `setAnnotationPlane(planeType, face)` with a raw integer: a plane normal to a custom
+    /// face needs a planar face; any other type must be one of the geometry's candidate
+    /// planes, and for the normal-to-face type the face must be that candidate's face.
     ///
     /// # Errors
-    /// Code 3 without geometry, for the unknown type, a value outside the enumeration, a
-    /// type the geometry does not support, a missing or non-planar custom face, or a missing
-    /// or non-adjacent face for the normal-to-face type.
+    /// Code 3 without geometry, for the unknown type or a value outside the enumeration, a
+    /// missing or non-planar custom face, a missing face for the normal-to-face type, or a
+    /// type (or face) that is not a candidate; code 2 when the geometry has no candidate
+    /// plane.
     pub fn set_annotation_plane(
         &mut self,
         host: &dyn PmiGeometryHost,
@@ -1159,32 +1162,40 @@ impl LeaderNoteData {
             .cloned()
             .ok_or_else(|| ApiError::bad_call("no geometry is set"))?;
         let kind = LeaderLineNotePlaneType::from_value(kind)
-            .filter(|k| *k != LeaderLineNotePlaneType::Unknown)
             .ok_or_else(|| ApiError::bad_call("invalid plane type"))?;
-        let face = match kind {
-            LeaderLineNotePlaneType::NormalToCustomFace => {
-                let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
-                if !host.is_planar_face(f) {
-                    return Err(ApiError::bad_call("the face must be planar"));
-                }
-                Some(f.clone())
-            }
-            LeaderLineNotePlaneType::NormalToFace => {
-                let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
-                if !host.adjacent_planar_faces(&g).contains(f) {
-                    return Err(ApiError::bad_call(
-                        "the face must be an adjacent planar face",
-                    ));
-                }
-                Some(f.clone())
-            }
-            _ => None,
-        };
-        if !self.supported_annotation_plane_types(host)?.contains(&kind) {
-            return Err(ApiError::bad_call(
-                "the plane type is not supported for this geometry",
-            ));
+        if kind == LeaderLineNotePlaneType::Unknown {
+            return Err(ApiError::bad_call("the unknown plane type cannot be set"));
         }
+        let candidates = host
+            .leader_geometry(&g)
+            .and_then(|k| leader_candidate_planes(host, k, &g))
+            .ok_or_else(|| ApiError::internal("the geometry has no annotation plane"))?;
+        let face = if kind == LeaderLineNotePlaneType::NormalToCustomFace {
+            let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
+            if !host.is_planar_face(f) {
+                return Err(ApiError::bad_call("the face must be planar"));
+            }
+            Some(f.clone())
+        } else {
+            let mut found = None;
+            for (t, cf) in &candidates {
+                if *t != kind {
+                    continue;
+                }
+                if kind != LeaderLineNotePlaneType::NormalToFace {
+                    found = Some(cf.clone());
+                    break;
+                }
+                let f = face.ok_or_else(|| ApiError::bad_call("a face is required"))?;
+                if cf.as_ref() == Some(f) {
+                    found = Some(cf.clone());
+                    break;
+                }
+            }
+            found.ok_or_else(|| {
+                ApiError::bad_call("the plane type is not supported for this geometry")
+            })?
+        };
         let target = self
             .target
             .ok_or_else(|| ApiError::bad_call("the target point is not set"))?;
