@@ -198,3 +198,23 @@ fn principal_moments_of_a_turned_box() {
         assert!(axis.dot(want).abs() > 1.0 - 1e-9, "axis {k}: {axis:?}");
     }
 }
+
+/// Surface areas: the box's six faces, the cylinder's side and caps, the sphere and the
+/// torus.
+#[test]
+fn surface_areas() {
+    let manager = TemporaryBRepManager::get();
+    let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 3.0, 4.0)
+        .expect("box");
+    close(manager.create_box(&obb).expect("box").area().expect("area"), 52.0, "box");
+    let cylinder = manager
+        .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
+        .expect("cylinder");
+    close(cylinder.area().expect("area"), 6.0 * PI, "cylinder");
+    let sphere = manager.create_sphere(Point3::ORIGIN, 2.0).expect("sphere");
+    close(sphere.area().expect("area"), 16.0 * PI, "sphere");
+    let torus = manager
+        .create_torus(Point3::ORIGIN, Vector3::Z, 5.0, 1.0)
+        .expect("torus");
+    close(torus.area().expect("area"), 20.0 * PI * PI, "torus");
+}
