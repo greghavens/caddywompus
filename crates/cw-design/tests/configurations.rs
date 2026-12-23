@@ -296,6 +296,8 @@ fn custom_theme_tables_group_and_return_columns() {
     // Rows 1 and 3 share a = 1 mm; row 2 has 2 mm: two theme rows.
     let theme = d.add_custom_theme_table(std::slice::from_ref(&ca)).unwrap();
     assert_eq!(d.config_table_name(&theme).unwrap(), "Theme Table 1");
+    // A theme table's own name counts as taken.
+    assert_eq!(code(d.set_custom_theme_table_name(&theme, "Theme Table 1")), 3);
     assert_eq!(d.config_table_kind(&theme).unwrap(), TableKind::CustomTheme);
     let names: Vec<String> = d
         .config_rows(&theme)
