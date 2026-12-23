@@ -215,10 +215,7 @@ impl ConstraintSystem {
             let fixed = self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
                 || !(self.is_radius_variable(a) || self.is_radius_variable(b));
             if fixed {
-                let (r1, r2) = (
-                    self.radius(a).unwrap_or(0.0),
-                    self.radius(b).unwrap_or(0.0),
-                );
+                let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
                 let origin = Local::pt(0.0, 0.0);
                 return Constraint2D::PointPointDistance {
                     geom: *geom,
@@ -940,5 +937,35 @@ mod tests {
         let h = s.add_constraint(lines(0.0)).unwrap();
         s.prepare();
         assert_eq!(kinds(&s, h.id), ["Parallel"]);
+    }
+
+    #[test]
+    fn a_fixed_radius_circle_tangency_is_a_centre_distance() {
+        let mut s = system();
+        s.set_radius(1, 1.0).unwrap();
+        s.set_radius(2, 2.0).unwrap();
+        let tangent = |internal| Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(1),
+                body_b: Some(2),
+            },
+            internal,
+        };
+        let ext = s.add_constraint(tangent(false)).unwrap();
+        let int = s.add_constraint(tangent(true)).unwrap();
+        s.prepare();
+        // External: a stick of r1 + r2 between the centres.
+        assert_eq!(kinds(&s, ext.id), ["CoincidentPoints", "CoincidentPoints"]);
+        assert!(matches!(s.prepared[&ext.id].shape, Shape::Stick { value } if value == 3.0));
+        assert!(matches!(s.prepared[&int.id].shape, Shape::Stick { value } if value == 1.0));
+        // Equal radii make the internal tangency a centre coincidence; a variable radius
+        // solves the tangency as itself.
+        s.set_radius(2, 1.0).unwrap();
+        s.set_radius_variable(1, true).unwrap();
+        s.prepare();
+        assert!(s.prepared[&ext.id].pieces.is_empty());
+        s.set_radius_variable(1, false).unwrap();
+        s.prepare();
+        assert_eq!(kinds(&s, int.id), ["CoincidentPoints"]);
     }
 }
