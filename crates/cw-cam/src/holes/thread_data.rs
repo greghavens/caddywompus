@@ -129,6 +129,27 @@ impl ThreadData {
         (self.minor_diameter_high + self.minor_diameter_low) * 0.5
     }
 
+    /// `operator==`: the same designation and class, every diameter and the pitch within
+    /// 1e-6 (strictly), and the optional value present in both and within 1e-6, or in neither.
+    #[must_use]
+    pub fn equals(&self, o: &Self) -> bool {
+        let near = |a: f64, b: f64| {
+            let d = a - b;
+            -1e-6 < d && d < 1e-6
+        };
+        self.designation == o.designation
+            && self.thread_class == o.thread_class
+            && near(self.minor_diameter_low, o.minor_diameter_low)
+            && near(self.minor_diameter_high, o.minor_diameter_high)
+            && near(self.major_diameter, o.major_diameter)
+            && near(self.pitch, o.pitch)
+            && match (self.extra, o.extra) {
+                (Some(a), Some(b)) => near(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// `matches`: whether a hole of `diameter` can carry this thread, with `tolerance`.
     #[must_use]
     pub fn matches(&self, diameter: f64, tolerance: f64) -> bool {
@@ -304,6 +325,33 @@ impl ThreadDataLibrary {
     pub fn thread_data(&self, category: &str, designation: &str, thread_class: &str) -> Option<&ThreadData> {
         self.sets.get(category)?.thread_data(designation, thread_class)
     }
+
+    /// `CadUtil::findRecommendedThread`: for a hole of `diameter` mm, every category is
+    /// offered to the design thread tables, which pick the internal straight thread whose
+    /// minor diameter is closest; the category whose pick is closest wins (the first on
+    /// equal distances) and its thread is looked up here.
+    #[must_use]
+    pub fn find_recommended_thread(&self, diameter: f64) -> Option<&ThreadData> {
+        let cm = diameter / 10.0;
+        let query = cw_features::thread::ThreadDataQuery::create(false);
+        let mut best = f64::MAX;
+        let mut pick: Option<(String, String, String)> = None;
+        for category in self.all_category_names() {
+            let Ok((_, designation, class)) = query.recommend_thread_by_minor_diameter(cm, true, &category) else {
+                continue;
+            };
+            let Some(minor) = query.minor_diameter_of(&category, &designation, &class, true) else {
+                continue;
+            };
+            let d = (minor - cm).abs();
+            if d < best {
+                best = d;
+                pick = Some((category, designation, class));
+            }
+        }
+        let (category, designation, class) = pick?;
+        self.thread_data(&category, &designation, &class)
+    }
 }
 
 /// The folder the shared library is read from, and the library once read.
@@ -371,5 +419,37 @@ mod tests {
         assert_eq!(lib.category_of_designation("1/4-20"), "Unified");
         let found: Vec<_> = lib.all_matching(5.0, 0.1).iter().map(|t| t.designation.clone()).collect();
         assert_eq!(found, vec!["M6x1".to_string(), "1/4-20".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod recommend_tests {
+    use super::*;
+
+    #[test]
+    fn recommended_thread_is_the_closest_minor_diameter_tap() {
+        let dir = std::env::temp_dir().join(format!("cw-threads-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("iso.csv"),
+            "Units,mm\nCategory,ISO Metric profile\nh\nM10x1.5,6H,8.376,8.676,10,1.5\nM8x1.25,6H,6.647,6.912,8,1.25\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("other.csv"), "Units,mm\nCategory,Not a design family\nh\nX1,1,8.5,8.5,9,1\n").unwrap();
+        let lib = ThreadDataLibrary::load_folder(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        // The design tables pick M10x1.5 6H (minor 8.526 mm) for 8.5 mm; the category the
+        // design tables do not know is passed over.
+        let t = lib.find_recommended_thread(8.5).unwrap();
+        assert_eq!((t.designation.as_str(), t.thread_class.as_str()), ("M10x1.5", "6H"));
+        let a = lib.thread_data("ISO Metric profile", "M10x1.5", "6H").unwrap().clone();
+        let mut b = a.clone();
+        b.pitch += 5e-7;
+        assert!(a.equals(&b));
+        b.pitch += 1e-6;
+        assert!(!a.equals(&b));
+        b = a.clone();
+        b.extra = Some(1.0);
+        assert!(!a.equals(&b));
     }
 }
