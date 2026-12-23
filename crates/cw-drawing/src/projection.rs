@@ -375,6 +375,10 @@ pub struct ProjectedEdge {
     pub geometry: ViewGeometry,
     /// The whole edge in view coordinates.
     pub curve: EdgeCurve3,
+    /// Its handle in the view, given when the view is regenerated: dimensions attach to the
+    /// whole edge through it when no drawn piece ends where they measure.
+    #[serde(default)]
+    pub handle: u64,
 }
 
 impl EdgeCurve3 {
@@ -1718,6 +1722,7 @@ pub fn project_bodies_with_edges(
                         visible: any_visible,
                         geometry,
                         curve: c,
+                        handle: 0,
                     });
                 }
             }
@@ -1814,6 +1819,7 @@ pub fn project_bodies_with_edges(
                             visible: pieces.iter().any(|p| p.2),
                             geometry,
                             curve,
+                            handle: 0,
                         });
                     }
                 }
