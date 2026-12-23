@@ -18,7 +18,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 8] = [
+pub const IDS: [&str; 10] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -27,6 +27,8 @@ pub const IDS: [&str; 8] = [
     "Extrude",
     "FusionHoleCommand",
     "PatternCircular",
+    "FusionFilletEdgesCommand",
+    "FusionChamferCommand",
 ];
 
 /// Segments drawn for a full circle.
@@ -84,6 +86,16 @@ pub enum FeatureDialog {
         /// The Depth field.
         depth: String,
     },
+    /// Fillet: a constant-radius edge set.
+    Fillet {
+        /// The Radius field.
+        radius: String,
+    },
+    /// Chamfer: an equal-distance edge set.
+    Chamfer {
+        /// The Distance field.
+        distance: String,
+    },
     /// Circular Pattern.
     CircularPattern {
         /// The Quantity field.
@@ -106,6 +118,59 @@ fn profile_id(sketch: EntryKey, index: usize) -> String {
 /// The selection id of a body face.
 fn face_id(body: usize, face: usize) -> String {
     format!("face:{body}:{face}")
+}
+
+/// The selection id of a body edge.
+fn edge_id(body: usize, edge: usize) -> String {
+    format!("edge:{body}:{edge}")
+}
+
+/// Screen distance (px) within which an edge is picked.
+const EDGE_PICK_PIXELS: f64 = 5.0;
+
+/// The body edge under a screen point.
+#[must_use]
+pub fn pick_edge(
+    meshes: &BodyMeshes,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    px: [f64; 2],
+) -> Option<Selection> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, polyline) in meshes.edges.iter().enumerate() {
+        let pts: Vec<[f64; 2]> = polyline
+            .iter()
+            .filter_map(|p| viewport::project(camera, rect, *p))
+            .collect();
+        for w in pts.windows(2) {
+            let d = segment_distance(px, w[0], w[1]);
+            if d <= EDGE_PICK_PIXELS && best.is_none_or(|(_, b)| d < b) {
+                best = Some((i, d));
+            }
+        }
+    }
+    let (i, _) = best?;
+    let category = if meshes.edges[i].len() == 2 {
+        "LinearEdges"
+    } else {
+        "CircularEdges"
+    };
+    Some(Selection::new(
+        EntityRef::new(category, edge_id(meshes.edge_bodies[i], meshes.edge_ids[i])),
+        None,
+    ))
+}
+
+fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (x, y) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    (x * x + y * y).sqrt()
 }
 
 fn p3(a: [f64; 3]) -> Point3 {
@@ -300,6 +365,16 @@ impl Shell {
                 self.feature_dialog = Some(FeatureDialog::Hole {
                     diameter: start.clone(),
                     depth: start,
+                });
+            }
+            "FusionFilletEdgesCommand" => {
+                self.feature_dialog = Some(FeatureDialog::Fillet {
+                    radius: "0".to_owned(),
+                });
+            }
+            "FusionChamferCommand" => {
+                self.feature_dialog = Some(FeatureDialog::Chamfer {
+                    distance: "0".to_owned(),
                 });
             }
             _ => {
@@ -624,10 +699,24 @@ impl Shell {
         }
         let features = self.selected_features();
         let axis = self.selected_axis();
+        let edges: Vec<String> = self
+            .app
+            .documents
+            .active()
+            .map(|d| {
+                d.selection
+                    .iter()
+                    .filter(|s| s.entity.categories().iter().any(|c| c == "Edges"))
+                    .map(|s| s.entity.id().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let title = crate::labels::label(match &dialog {
             FeatureDialog::Extrude { .. } => "Extrude",
             FeatureDialog::Hole { .. } => "FusionHoleCommand",
+            FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
+            FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             _ => "PatternCircular",
         });
         let (mut ok, mut cancel) = (false, false);
@@ -701,6 +790,28 @@ impl Shell {
                             ui.text_edit_singleline(quantity);
                             ui.end_row();
                         }
+                        FeatureDialog::Fillet { radius } => {
+                            ui.label("Edges");
+                            ui.label(selection_text(edges.len()));
+                            ui.end_row();
+                            ui.label("Radius");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(radius);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                        }
+                        FeatureDialog::Chamfer { distance } => {
+                            ui.label("Edges");
+                            ui.label(selection_text(edges.len()));
+                            ui.end_row();
+                            ui.label("Distance");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(distance);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                        }
                         FeatureDialog::CreateSketch => {}
                     });
                 ui.separator();
@@ -731,6 +842,28 @@ impl Shell {
             return;
         };
         let design = doc.design_mut();
+        let blend = |design: &mut cw_design::Design, chamfer: bool, size: &str| {
+            if edges.is_empty() {
+                return Err("Select edges".to_owned());
+            }
+            let bodies = design.solid_bodies();
+            let inputs: Vec<cw_design::geometry::BlendEdge> = edges
+                .iter()
+                .filter_map(|id| {
+                    let mut parts = id.strip_prefix("edge:")?.split(':');
+                    let b: usize = parts.next()?.parse().ok()?;
+                    let e: usize = parts.next()?.parse().ok()?;
+                    crate::bodies::blend_edge(bodies.get(b)?, e)
+                })
+                .collect();
+            if inputs.is_empty() {
+                return Err("Select straight edges between flat faces".to_owned());
+            }
+            design
+                .add_edge_blend(chamfer, inputs, edges.clone(), size)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned())
+        };
         let result: Result<(), String> = match &dialog {
             FeatureDialog::Extrude {
                 distance,
@@ -776,6 +909,8 @@ impl Shell {
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned()),
             },
+            FeatureDialog::Fillet { radius } => blend(design, false, &with_unit(radius)),
+            FeatureDialog::Chamfer { distance } => blend(design, true, &with_unit(distance)),
             FeatureDialog::CreateSketch => Ok(()),
         };
         match result {
@@ -918,10 +1053,18 @@ pub fn paint_bodies(
         mesh.add_triangle(base, base + 1, base + 2);
     }
     painter.add(egui::Shape::mesh(mesh));
-    for polyline in &meshes.edges {
+    for (i, polyline) in meshes.edges.iter().enumerate() {
         let pts: Option<Vec<egui::Pos2>> = polyline.iter().map(|p| to_screen(*p)).collect();
         if let Some(pts) = pts {
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, edge)));
+            let id = edge_id(meshes.edge_bodies[i], meshes.edge_ids[i]);
+            let stroke = if selected.contains(&id) {
+                egui::Stroke::new(2.0, highlight::SELECTED_EDGE)
+            } else if hovered == Some(id.as_str()) {
+                egui::Stroke::new(2.0, highlight::HOVER_EDGE)
+            } else {
+                egui::Stroke::new(1.0, edge)
+            };
+            painter.add(egui::Shape::line(pts, stroke));
         }
     }
 }
