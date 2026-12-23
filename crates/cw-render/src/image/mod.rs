@@ -68,12 +68,26 @@ pub trait ImageGeometryHost {
     fn is_parametric(&self) -> bool;
 }
 
-/// The default name of an image feature: the image file's stem (`UNCERTAIN.md`
-/// U-RND-IMG-NAME).
+/// The name an image feature takes from its file: the file name after the last `/` or `\`,
+/// cut at its last `.` (so `a.b.png` gives `a.b` and `.png` gives the empty name).
 #[must_use]
-pub fn default_feature_name(image: &EmbeddedImage) -> String {
-    std::path::Path::new(&image.filename)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+pub fn image_base_name(image: &EmbeddedImage) -> String {
+    let name = image.filename.rsplit(['/', '\\']).next().unwrap_or_default();
+    match name.rfind('.') {
+        Some(i) => name[..i].to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+/// A name made unique among `taken`: `base` itself when free, else `base 1`, `base 2`, …
+/// (compared exactly).
+#[must_use]
+pub fn unique_name<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let mut candidate = base.to_owned();
+    let mut n = 0_u32;
+    while taken.clone().any(|t| t == candidate) {
+        n += 1;
+        candidate = format!("{base} {n}");
+    }
+    candidate
 }
