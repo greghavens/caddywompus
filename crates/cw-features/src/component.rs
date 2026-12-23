@@ -72,10 +72,7 @@ use crate::thread::ThreadState;
 use crate::trim::TrimState;
 use crate::unstitch::UnstitchState;
 use crate::untrim::UntrimState;
-use crate::volumetric::{
-    VOLUMETRIC_TO_MESH_ROLES, VolumetricCustomState, VolumetricModelState,
-    VolumetricModelToMeshState,
-};
+use crate::volumetric::{VolumetricCustomState, VolumetricModelState, VolumetricModelToMeshState};
 use crate::web::WebState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -201,6 +198,20 @@ pub struct Component {
     /// The geometry of construction axes the geometry layer registered: a
     /// pattern direction along an axis reads it.
     axis_geometries: HashMap<crate::sweep::ConstructionAxisId, cw_geom::InfiniteLine3D>,
+    /// The registered sketch curve geometry, in model space.
+    sketch_curve_geometries: HashMap<crate::loft::SketchCurveId, cw_geom::Curve3D>,
+    /// The registered sketch point positions, in model space.
+    sketch_point_positions: HashMap<crate::loft::SketchPointId, cw_math::Point3>,
+    /// The sketch points at the two ends of an open sketch curve.
+    sketch_curve_ends: HashMap<
+        crate::loft::SketchCurveId,
+        (crate::loft::SketchPointId, crate::loft::SketchPointId),
+    >,
+    /// The coincident-constraint groups of sketch points: each point maps to
+    /// the point that names its group.
+    coincident_groups: HashMap<crate::loft::SketchPointId, crate::loft::SketchPointId>,
+    /// The registered construction point positions.
+    construction_point_positions: HashMap<crate::loft::ConstructionPointId, cw_math::Point3>,
     /// The plane normals of sketches the sketch layer registered: a hole on a sketch
     /// point drills against its sketch's normal.
     sketch_normals: HashMap<crate::hole::SketchRef, cw_math::Vector3>,
@@ -227,6 +238,9 @@ pub struct Component {
     /// strings registered in `UNCERTAIN.md`. Wide (u64) and checked on allocation
     /// (finding 14): an exhausted counter reports instead of wrapping.
     class_counters: [u64; FeatureClass::COUNT],
+    /// The running numbers of the default names a class picks by its input
+    /// (a Remove of a body or of an occurrence), one per name.
+    label_counters: HashMap<&'static str, u64>,
     /// The names in use, for the unique-name helper on `add` and rename.
     taken_names: HashSet<String>,
     /// The classes of deleted features: a stale handle still knows what it pointed at.
@@ -384,7 +398,6 @@ pub struct Component {
     /// number (`Gear1`, `Gear2`, ... for a default name of `Gear`). Keyed by
     /// definition id, so a renamed definition keeps its series. Wide (u64) and
     /// checked on increment (finding 14).
-    custom_name_counters: HashMap<String, u64>,
     /// The stored trim state (M-Z §17.1), indexed by [`FeatureId`]; `None`
     /// for features that are not trims or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
@@ -449,6 +462,11 @@ impl Component {
             body_geometries: HashMap::new(),
             plane_geometries: HashMap::new(),
             axis_geometries: HashMap::new(),
+            sketch_curve_geometries: HashMap::new(),
+            sketch_point_positions: HashMap::new(),
+            sketch_curve_ends: HashMap::new(),
+            coincident_groups: HashMap::new(),
+            construction_point_positions: HashMap::new(),
             sketch_normals: HashMap::new(),
             sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
@@ -457,6 +475,7 @@ impl Component {
             extents: Vec::new(),
             params: ParameterRegistry::new(id),
             class_counters: [0; FeatureClass::COUNT],
+            label_counters: HashMap::new(),
             taken_names: HashSet::new(),
             deleted_classes: HashMap::new(),
             parametric: true,
@@ -498,7 +517,6 @@ impl Component {
             base_feature_states: Vec::new(),
             form_states: Vec::new(),
             custom_states: Vec::new(),
-            custom_name_counters: HashMap::new(),
             thread_states: Vec::new(),
             trim_states: Vec::new(),
             unstitch_states: Vec::new(),
@@ -578,19 +596,43 @@ impl Component {
         self.add_feature_impl(class, roles, false, None)
     }
 
-    /// Adds a feature whose default-name base is `name_base` instead of the
-    /// class's default-name key: the base carries its own running number
-    /// (§22.2: custom-feature instances are named `defaultName` plus a running
-    /// number, the number being the definition's own). The name is uniqueified
-    /// against the names in use as usual.
-    pub(crate) fn add_feature_with_name_base(
+    /// Adds a feature named `label` plus the class's running number instead of
+    /// the class's default-name key (§22.2: a custom-feature instance takes
+    /// its definition's default name; the number is the one counter every
+    /// custom feature shares, and the name is used as built, never made
+    /// unique).
+    pub(crate) fn add_feature_with_label(
         &mut self,
         class: FeatureClass,
         roles: &[&'static str],
         with_timeline: bool,
-        name_base: &str,
+        label: &str,
     ) -> FeatureId {
-        self.add_feature_impl(class, roles, with_timeline, Some(name_base))
+        self.add_feature_impl(class, roles, with_timeline, Some(label))
+    }
+
+    /// Adds a feature named `label` plus that name's own running number: a
+    /// class whose default name depends on its input keeps one counter per
+    /// name (a Remove names `RemoveBody1` and `RemoveInstance1`).
+    pub(crate) fn add_feature_with_counted_label(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+        with_timeline: bool,
+        label: &'static str,
+    ) -> FeatureId {
+        let next = counter_next(self.label_counters.get(label).copied().unwrap_or(0), label);
+        self.label_counters.insert(label, next);
+        let id = self.add_feature_impl(class, roles, with_timeline, Some(label));
+        self.set_created_name(id, &format!("{label}{next}"));
+        id
+    }
+
+    /// Whether the topology layer has registered any body here: once it has,
+    /// a body handle it never registered names nothing.
+    #[must_use]
+    pub(crate) fn knows_bodies(&self) -> bool {
+        !self.bodies.is_empty()
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
@@ -600,26 +642,23 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
         with_timeline: bool,
-        name_base: Option<&str>,
+        label: Option<&str>,
     ) -> FeatureId {
-        // The default name: display value + the per-class running number (finding 14:
-        // the counter is checked, so exhaustion reports before it is written). A name
-        // base carries its own running number instead (§22.2 custom-feature
-        // instances); the class counter is not used.
-        let base = match name_base {
-            Some(name_base) => name_base.to_owned(),
-            None => {
-                let class_slot = class.index();
-                self.class_counters[class_slot] =
-                    counter_next(self.class_counters[class_slot], class.default_name());
-                format!(
-                    "{}{}",
-                    class.default_name(),
-                    self.class_counters[class_slot]
-                )
-            }
+        // The default name: the label + the per-class running number (finding 14:
+        // the counter is checked, so exhaustion reports before it is written). The
+        // class's display value is the label unless one is given (§22.2 custom-feature
+        // instances), and a given label's name is used as built.
+        let class_slot = class.index();
+        self.class_counters[class_slot] =
+            counter_next(self.class_counters[class_slot], class.default_name());
+        let counter = self.class_counters[class_slot];
+        let name = match label {
+            Some(label) => format!("{label}{counter}"),
+            None => crate::feature::unique_name(
+                &format!("{}{counter}", class.default_name()),
+                &self.taken_names,
+            ),
         };
-        let name = crate::feature::unique_name(&base, &self.taken_names);
         self.taken_names.insert(name.clone());
 
         let id = FeatureId(self.id, arena_index(self.features.len()));
@@ -1971,6 +2010,21 @@ impl Component {
             .and_then(Option::as_ref)
     }
 
+    /// Whether entities may be edited directly: the design is not parametric,
+    /// or a live base feature is between `startEdit` and `finishEdit`.
+    #[must_use]
+    pub fn allows_direct_edits(&self) -> bool {
+        !self.parametric
+            || self
+                .base_feature_states
+                .iter()
+                .enumerate()
+                .any(|(index, state)| {
+                    state.as_ref().is_some_and(BaseFeatureState::is_editing)
+                        && self.features.get(index).is_some_and(Option::is_some)
+                })
+    }
+
     /// Mutably borrows the stored base feature state of a live base feature.
     /// Foreign handles resolve to nothing here (finding 2).
     pub fn base_feature_state_mut(&mut self, id: FeatureId) -> Option<&mut BaseFeatureState> {
@@ -2069,20 +2123,6 @@ impl Component {
             self.custom_states.resize(idx + 1, None);
         }
         self.custom_states[idx] = Some(state);
-    }
-
-    /// The per-definition running number for a custom-feature instance name
-    /// (A-L §22.2): each definition counts its own instances; the number is
-    /// checked on increment (finding 14: exhaustion reports before it is
-    /// written). The `add_custom` path pairs it with the definition's current
-    /// default name to build the instance name base.
-    pub(crate) fn counter_next_custom_name(&mut self, definition_id: &str) -> u64 {
-        let entry = self
-            .custom_name_counters
-            .entry(definition_id.to_owned())
-            .or_insert(0);
-        *entry = counter_next(*entry, "custom-feature name");
-        *entry
     }
 
     /// The stored thread state of a live thread feature (§14.3), when it has one.
@@ -2724,6 +2764,156 @@ impl Component {
         self.axis_geometries.insert(axis, geometry);
     }
 
+    /// Adds a sketch curve with its model-space geometry and returns its id.
+    pub fn add_sketch_curve(&mut self, geometry: cw_geom::Curve3D) -> crate::loft::SketchCurveId {
+        let index = self
+            .sketch_curve_geometries
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::SketchCurveId(self.id, index);
+        self.sketch_curve_geometries.insert(id, geometry);
+        id
+    }
+
+    /// Adds a sketch point at a model-space position and returns its id.
+    pub fn add_sketch_point(&mut self, position: cw_math::Point3) -> crate::loft::SketchPointId {
+        let index = self
+            .sketch_point_positions
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::SketchPointId(self.id, index);
+        self.sketch_point_positions.insert(id, position);
+        id
+    }
+
+    /// Adds a construction point at a position and returns its id.
+    pub fn add_construction_point(
+        &mut self,
+        position: cw_math::Point3,
+    ) -> crate::loft::ConstructionPointId {
+        let index = self
+            .construction_point_positions
+            .keys()
+            .map(|k| k.1 + 1)
+            .max()
+            .unwrap_or(0);
+        let id = crate::loft::ConstructionPointId(self.id, index);
+        self.construction_point_positions.insert(id, position);
+        id
+    }
+
+    /// Registers the model-space geometry of a sketch curve.
+    pub fn register_sketch_curve_geometry(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        geometry: cw_geom::Curve3D,
+    ) {
+        self.sketch_curve_geometries.insert(curve, geometry);
+    }
+
+    /// The registered geometry of a sketch curve.
+    #[must_use]
+    pub fn sketch_curve_geometry(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<&cw_geom::Curve3D> {
+        self.sketch_curve_geometries.get(&curve)
+    }
+
+    /// Records the sketch points at the start and end of an open sketch curve.
+    pub fn set_sketch_curve_ends(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        start: crate::loft::SketchPointId,
+        end: crate::loft::SketchPointId,
+    ) {
+        self.sketch_curve_ends.insert(curve, (start, end));
+    }
+
+    /// The sketch points at the start and end of a sketch curve, when
+    /// recorded.
+    #[must_use]
+    pub fn sketch_curve_ends(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<(crate::loft::SketchPointId, crate::loft::SketchPointId)> {
+        self.sketch_curve_ends.get(&curve).copied()
+    }
+
+    /// Adds a coincident constraint between two sketch points: their groups
+    /// merge.
+    pub fn add_coincident_constraint(
+        &mut self,
+        a: crate::loft::SketchPointId,
+        b: crate::loft::SketchPointId,
+    ) {
+        let (ga, gb) = (self.coincident_root(a), self.coincident_root(b));
+        if ga != gb {
+            self.coincident_groups.insert(gb, ga);
+        }
+    }
+
+    fn coincident_root(&self, mut point: crate::loft::SketchPointId) -> crate::loft::SketchPointId {
+        while let Some(next) = self.coincident_groups.get(&point) {
+            if *next == point {
+                break;
+            }
+            point = *next;
+        }
+        point
+    }
+
+    /// Whether two sketch points meet: the same point, or points of one
+    /// coincident-constraint group.
+    #[must_use]
+    pub fn sketch_points_meet(
+        &self,
+        a: crate::loft::SketchPointId,
+        b: crate::loft::SketchPointId,
+    ) -> bool {
+        self.coincident_root(a) == self.coincident_root(b)
+    }
+
+    /// Registers the model-space position of a sketch point.
+    pub fn register_sketch_point_position(
+        &mut self,
+        point: crate::loft::SketchPointId,
+        position: cw_math::Point3,
+    ) {
+        self.sketch_point_positions.insert(point, position);
+    }
+
+    /// The registered position of a sketch point.
+    #[must_use]
+    pub fn sketch_point_position(
+        &self,
+        point: crate::loft::SketchPointId,
+    ) -> Option<cw_math::Point3> {
+        self.sketch_point_positions.get(&point).copied()
+    }
+
+    /// Registers the position of a construction point.
+    pub fn register_construction_point_position(
+        &mut self,
+        point: crate::loft::ConstructionPointId,
+        position: cw_math::Point3,
+    ) {
+        self.construction_point_positions.insert(point, position);
+    }
+
+    /// The registered position of a construction point.
+    #[must_use]
+    pub fn construction_point_position(
+        &self,
+        point: crate::loft::ConstructionPointId,
+    ) -> Option<cw_math::Point3> {
+        self.construction_point_positions.get(&point).copied()
+    }
+
     /// The geometry of a registered construction axis.
     #[must_use]
     pub fn axis_geometry(
@@ -2775,6 +2965,45 @@ impl Component {
     #[must_use]
     pub fn edge_owner(&self, edge: cw_topology::EdgeId) -> Option<(BodyId, &cw_brep::BRepBody)> {
         self.unique_owner(|body| body.edge(edge).is_some())
+    }
+
+    /// The one resolved body whose geometry holds a loop with this id.
+    #[must_use]
+    pub fn loop_owner(&self, id: cw_topology::LoopId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.topology().loop_(id).is_some())
+    }
+
+    /// The one resolved body whose geometry holds a vertex with this id.
+    #[must_use]
+    pub fn vertex_owner(
+        &self,
+        vertex: cw_topology::VertexId,
+    ) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.topology().vertex(vertex).is_some())
+    }
+
+    /// Replaces the geometry of a registered body (a feature's result).
+    pub(crate) fn replace_body_geometry(&mut self, body: BodyId, geometry: cw_brep::BRepBody) {
+        self.body_geometries.insert(body, geometry);
+    }
+
+    /// Stores a feature's compute result with its health and message.
+    pub(crate) fn store_computed(
+        &mut self,
+        id: FeatureId,
+        result: Computed,
+        health: crate::feature::FeatureHealthState,
+        message: String,
+    ) {
+        if let Some(f) = self.feature_mut(id) {
+            f.compute_health = health;
+            f.error_or_warning_message = message;
+        }
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result);
     }
 
     fn unique_owner(
@@ -3220,6 +3449,28 @@ impl Component {
             f.name = new;
         }
         Ok(true)
+    }
+
+    /// Gives a feature a creation-time name without an undo entry: a taken
+    /// name becomes the unique name.
+    pub(crate) fn set_created_name(&mut self, id: FeatureId, name: &str) {
+        let Some(old) = self.feature(id).map(|f| f.name().to_owned()) else {
+            return;
+        };
+        self.taken_names.remove(&old);
+        let mut new = name.to_owned();
+        if self.taken_names.contains(&new) {
+            new = crate::feature::unique_name(&new, &self.taken_names);
+        }
+        self.taken_names.insert(new.clone());
+        if let Some(f) = self.feature_mut(id) {
+            f.name = new;
+        }
+    }
+
+    /// The raw timeline marker.
+    pub(crate) const fn marker_raw(&self) -> Option<usize> {
+        self.marker
     }
 
     /// `Feature.name` getter (§3.1): the parametric name, or the direct feature's own
@@ -4002,18 +4253,15 @@ impl Component {
         self.params.remove(id);
     }
 
-    /// Edits the expression of a parameter this component owns (finding 10): the new
-    /// expression is validated against the registry scope — names resolve to live
-    /// parameters, dimensions match the role's unit, no self reference, no cycle — and
-    /// every parameter that depends on it is re-evaluated (the dependency change
-    /// propagates). Editing needs no roll-back (§1.6), except the volumetric exception:
-    /// the two to-mesh role parameters (`paramElementSize`, `paramSmallMeshThreshold`)
-    /// are rollTo-gated (§1.6 exception — the gate runs before the expression
-    /// validation). On failure the previous expression is restored and nothing changes.
+    /// Edits the expression of a parameter this component owns: the new
+    /// expression is validated against the registry scope (names resolve to
+    /// live parameters, dimensions match the role's unit, no self reference,
+    /// no cycle) and every parameter that depends on it is re-evaluated.
+    /// Editing needs no roll-back. On failure the previous expression is
+    /// restored and nothing changes. A rectangular pattern re-reads its counts.
     ///
     /// # Errors
-    /// Code 3 when a gated to-mesh parameter cannot be edited (§1.6); otherwise as
-    /// [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
+    /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
     /// for a foreign or unknown handle; [`FeatureError::Expression`] (code 6) for an
     /// expression that does not resolve, does not type-check, cycles, or breaks a
     /// dependent.
@@ -4023,25 +4271,17 @@ impl Component {
         expression: &str,
         context: &UnitContext,
     ) -> Result<(), FeatureError> {
-        // The §1.6 volumetric exception: editing one of the two to-mesh role
-        // parameters requires roll-back. The gate runs before the expression
-        // validation; a foreign or unknown ParamId has no owning feature, so it
-        // skips the gate and the registry rejects it with code 2.
+        self.params.set_expression(id, expression, context)?;
         let owner = self
             .features
             .iter()
             .flatten()
             .find(|f| f.parameters().contains(&id))
-            .map(|f| f.id());
-        if let Some(owner) = owner
-            && self
-                .params
-                .get(id)
-                .is_some_and(|p| VOLUMETRIC_TO_MESH_ROLES.contains(&p.role()))
-        {
-            self.rollback_state(owner).check()?;
+            .map(|f| (f.id(), f.class()));
+        if let Some((owner, FeatureClass::RectangularPattern)) = owner {
+            crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
         }
-        self.params.set_expression(id, expression, context)
+        Ok(())
     }
 
     /// The undo labels of executed requests, in order (§3.1: the rename request's label is
@@ -4127,57 +4367,6 @@ mod tests {
         // A foreign parameter handle is refused.
         let foreign = ParamId(ComponentId(9999), d1.index());
         assert!(c.set_parameter_expression(foreign, "1", &ctx).is_err());
-    }
-
-    #[test]
-    fn the_to_mesh_role_parameter_edits_are_rollback_gated() {
-        // The §1.6 volumetric exception (finding 4): the two to-mesh role
-        // parameters are rollTo-gated even for a parameter-expression edit;
-        // every other role stays ungated.
-        use cw_units::UnitSystem;
-        let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
-        let mut c = Component::new();
-        // A to-mesh feature with the two role parameters (finding 4: the
-        // model must be registered in the component's asset table).
-        let model = 2_000_001u64;
-        crate::volumetric::record_volumetric_model(&mut c, model);
-        let id = crate::volumetric::add_volumetric_model_to_mesh(
-            &mut c,
-            &crate::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-        )
-        .unwrap();
-        let pid = c
-            .feature(id)
-            .unwrap()
-            .parameters()
-            .iter()
-            .copied()
-            .find(|p| c.param(*p).unwrap().role() == "paramElementSize")
-            .unwrap();
-
-        // Not rolled back: the gate fails with code 3 before the validation.
-        let err = c.set_parameter_expression(pid, "1.5", &ctx).unwrap_err();
-        assert!(matches!(err, FeatureError::NotRolledBack));
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-
-        // Rolled to the feature: the edit proceeds and stores.
-        c.roll_to(id).unwrap();
-        c.set_parameter_expression(pid, "1.5", &ctx).unwrap();
-        assert_eq!(c.param(pid).unwrap().expression(), "1.5");
-
-        // An ungated role edits without roll-back (the §1.6 general rule).
-        let plain = c.add_feature(FeatureClass::Extrude);
-        let d1 = c.feature(plain).unwrap().parameters()[0];
-        c.set_parameter_expression(d1, "3", &ctx).unwrap();
-
-        // A foreign ParamId has no owning feature: the gate skips and the
-        // registry rejects it with code 2.
-        let foreign = ParamId(ComponentId(9999), d1.index());
-        let err = c.set_parameter_expression(foreign, "1", &ctx).unwrap_err();
-        assert_eq!(
-            err.code(),
-            crate::error::FeatureErrorCode::InternalValidationError
-        );
     }
 
     #[test]

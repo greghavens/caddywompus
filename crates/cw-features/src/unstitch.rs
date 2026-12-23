@@ -2,35 +2,16 @@
 //!
 //! `UnstitchFeatures` / `UnstitchFeature` (M-Z §17.2). There is **no input
 //! object**: the collection's `add(faces, isChainSelection = true)` creates the
-//! feature directly (the no-input-object shape, §4). The settled contracts:
+//! feature directly.
 //!
 //! - `faces` may hold BRep faces, BRep bodies, or both — the mixed
-//!   [`UnstitchEntity`] collection. A face may be split off a solid or a
-//!   surface (patch) body, and the faces need not share a body.
-//! - With `isChainSelection` true, every face that shares an **edge** with a
-//!   selected face is pulled in as well (plain adjacency, not tangency — it
-//!   differs from the chain options of the other features, which follow tangent
-//!   faces). The expansion is a kernel property, so the model stores the faces
-//!   as given and leaves the expansion to the compute layer (UNCERTAIN CF-188).
-//! - Feature-side (§17.2): `setInputFaces(faces, isChainSelection = true) ->
-//!   bool` is declared `const` in the header but changes the feature; it is the
-//!   one roll-back-gated member (§21.1d). `inputFaces` needs
-//!   rollTo per the header, but §21.1d lists only `setInputFaces` — per the
-//!   §21.1d preamble a member that is not listed runs no roll-back check at the
-//!   API layer, so the `inputFaces` read is **ungated**. `isChainSelection` is
-//!   read-only.
-//! - The family allocates **no** role parameters (§21.2: the persisted
-//!   unstitch feature carries the `bUseChain` data field, no role
-//!   fields; §24.6 is silent), so there are no ModelParameters and no initial
-//!   roles.
-//! - The creation helper (§21.2a)
-//!   raises `InternalValidationError` (code 2) on a null feature or component —
-//!   internal sanity checks that cannot occur at this layer, so the model runs
-//!   no user-facing check at `add` (§17.2 documents none). A parametric design
-//!   creates a parametric request, a direct design a direct one (§21.2).
-//! - The default-name key is provisional (`FeatureUnstitch` / display name
-//!   "Unstitch", Revolve precedent — UNCERTAIN CF-194); the instantiated timeline
-//!   names carry the per-class running number ("Unstitch1", ...).
+//!   [`UnstitchEntity`] collection; a null collection is refused (code 3).
+//! - A body becomes a whole-body entry; a face is used as given, or with
+//!   `isChainSelection` expands to every face of its body. The entries are
+//!   grouped per body and de-duplicated, and the expanded set is stored.
+//! - `setInputFaces` and the `inputFaces` read need the roll-back.
+//! - The family allocates no role parameters.
+//! - The default name is `UnStitch` plus the running number.
 //! - Direct features carry no state (§6.3): their state readbacks return null.
 
 use cw_topology::{BodyId, FaceId};
@@ -53,35 +34,76 @@ pub enum UnstitchEntity {
     Body(BodyId),
 }
 
+/// The stored entries of a selection: a body stays a whole-body entry, a face
+/// stays as given or, with chain selection, becomes every face of its body.
+/// The entries are grouped per body in first-appearance order and
+/// de-duplicated. A face whose body is not registered keeps its own group.
+fn expand_selection(
+    comp: &Component,
+    entities: &[UnstitchEntity],
+    is_chain_selection: bool,
+) -> Vec<UnstitchEntity> {
+    let mut groups: Vec<(Option<BodyId>, Vec<UnstitchEntity>)> = Vec::new();
+    let mut push = |body: Option<BodyId>, entry: UnstitchEntity| {
+        let at = match groups
+            .iter()
+            .position(|(b, _)| *b == body && body.is_some())
+        {
+            Some(at) => at,
+            None => {
+                groups.push((body, Vec::new()));
+                groups.len() - 1
+            }
+        };
+        if !groups[at].1.contains(&entry) {
+            groups[at].1.push(entry);
+        }
+    };
+    for entity in entities {
+        match *entity {
+            UnstitchEntity::Body(body) => push(Some(body), UnstitchEntity::Body(body)),
+            UnstitchEntity::Face(face) => match comp.face_owner(face) {
+                Some((body, geometry)) if is_chain_selection => {
+                    let count = geometry.topology().parts().faces.len();
+                    for index in 0..count {
+                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                        push(Some(body), UnstitchEntity::Face(FaceId::new(index)));
+                    }
+                }
+                Some((body, _)) => push(Some(body), UnstitchEntity::Face(face)),
+                None => push(None, UnstitchEntity::Face(face)),
+            },
+        }
+    }
+    groups
+        .into_iter()
+        .flat_map(|(_, entries)| entries)
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // UnstitchState (the §6.3 state pattern)
 // ---------------------------------------------------------------------------
 
 /// The stored state of a parametric unstitch feature (M-Z §17.2). Direct
-/// features carry no state (§6.3): their state readbacks return null. The
-/// family allocates no role parameters (§21.2), so the state carries no
-/// parameter ids (the boundary-fill state shape).
+/// features carry no state (§6.3). The family allocates no role parameters.
 #[derive(Clone, Debug)]
 pub struct UnstitchState {
-    /// The input faces as given (§17.2). The chain expansion (plain edge
-    /// adjacency with `isChainSelection`) is a kernel property, so the
-    /// expanded faces are the compute layer's — the model stores the given
-    /// faces and leaves the expansion unmodelled.
+    /// The expanded input entries (§17.2).
     faces: Vec<UnstitchEntity>,
-    /// `isChainSelection` (§17.2): read-only; the persisted `bUseChain` field
-    /// (§21.2).
+    /// `isChainSelection` (§17.2): the flag as given.
     is_chain_selection: bool,
 }
 
 impl UnstitchState {
-    pub(crate) fn new(faces: &[UnstitchEntity], is_chain_selection: bool) -> Self {
+    pub(crate) fn new(faces: Vec<UnstitchEntity>, is_chain_selection: bool) -> Self {
         Self {
-            faces: faces.to_vec(),
+            faces,
             is_chain_selection,
         }
     }
 
-    /// `inputFaces` (§17.2): the stored faces as given.
+    /// `inputFaces` (§17.2): the stored expanded entries.
     #[must_use]
     pub fn faces(&self) -> &[UnstitchEntity] {
         &self.faces
@@ -92,23 +114,13 @@ impl UnstitchState {
     pub const fn is_chain_selection(&self) -> bool {
         self.is_chain_selection
     }
-
-    /// The gated `setInputFaces` path (§17.2): replaces the stored faces and
-    /// flag.
-    pub(crate) fn set_input_faces(&mut self, faces: &[UnstitchEntity], is_chain_selection: bool) {
-        self.faces = faces.to_vec();
-        self.is_chain_selection = is_chain_selection;
-    }
 }
 
 // ---------------------------------------------------------------------------
 // UnstitchFeature (§17.2)
 // ---------------------------------------------------------------------------
 
-/// `UnstitchFeature` (§17.2): the feature-side handle. `setInputFaces` is the
-/// one roll-back-gated member (§21.1d); `inputFaces` and
-/// `isChainSelection` run no gate (§21.1d lists only `setInputFaces` — the
-/// header's "needs rollTo" on `inputFaces` is a data validity note).
+/// `UnstitchFeature` (§17.2): the feature-side handle.
 #[derive(Clone, Copy, Debug)]
 pub struct UnstitchFeature<'a> {
     comp: &'a Component,
@@ -130,12 +142,14 @@ impl<'a> UnstitchFeature<'a> {
         self.comp.unstitch_state(self.feature)
     }
 
-    /// `inputFaces()` (§17.2): the stored faces as given. Ungated (§21.1d
-    /// lists only `setInputFaces`). Direct features carry no state (§6.3), so
-    /// the readback is null.
-    #[must_use]
-    pub fn input_faces(&self) -> Option<&'a [UnstitchEntity]> {
-        self.state().map(UnstitchState::faces)
+    /// `inputFaces()` (§17.2): the stored expanded entries. A direct feature
+    /// has none.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to or is suppressed.
+    pub fn input_faces(&self) -> Result<Option<&'a [UnstitchEntity]>, FeatureError> {
+        self.comp.rollback_state(self.feature).check()?;
+        Ok(self.state().map(UnstitchState::faces))
     }
 
     /// `isChainSelection()` (§17.2): read-only. Direct features carry no state
@@ -145,11 +159,13 @@ impl<'a> UnstitchFeature<'a> {
         self.state().map(UnstitchState::is_chain_selection)
     }
 
-    /// `setInputFaces(faces, isChainSelection = true)` (§17.2) [RB]: declared
-    /// `const` in the header but changes the feature.
-    /// The roll-back gate runs first; the stored faces and flag are replaced.
-    /// The chain expansion of the new faces is the compute layer's (the model
-    /// stores the faces as given).
+    /// `setInputFaces(faces, isChainSelection = true)` (§17.2) [RB]: the
+    /// roll-back gate runs first; the stored entries are replaced by the
+    /// expanded selection.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to or is suppressed, or for
+    /// a body an active Remove has removed.
     pub fn set_input_faces(
         comp: &mut Component,
         feature: FeatureId,
@@ -158,8 +174,9 @@ impl<'a> UnstitchFeature<'a> {
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
         comp.check_body_inputs(&entity_bodies(faces))?;
+        let expanded = expand_selection(comp, faces, is_chain_selection);
         if let Some(state) = comp.unstitch_state_mut(feature) {
-            state.set_input_faces(faces, is_chain_selection);
+            *state = UnstitchState::new(expanded, is_chain_selection);
         }
         Ok(true)
     }
@@ -219,12 +236,26 @@ impl<'a> UnstitchFeatures<'a> {
     }
 
     /// §17.2 `add(faces, isChainSelection = true)`: creates the feature
-    /// directly (no input object). The signature takes `&mut Component`.
+    /// directly (no input object).
     pub fn add(
         comp: &mut Component,
         faces: Vec<UnstitchEntity>,
         is_chain_selection: bool,
     ) -> Result<FeatureId, FeatureError> {
+        add_unstitch(comp, faces, is_chain_selection)
+    }
+
+    /// §17.2 `add` from the raw API: a null collection fails with code 3.
+    pub fn add_raw(
+        comp: &mut Component,
+        faces: Option<Vec<UnstitchEntity>>,
+        is_chain_selection: bool,
+    ) -> Result<FeatureId, FeatureError> {
+        let Some(faces) = faces else {
+            let err = FeatureError::NullArgument("faces");
+            record_feature_error(&err);
+            return Err(err);
+        };
         add_unstitch(comp, faces, is_chain_selection)
     }
 }
@@ -234,9 +265,7 @@ impl<'a> UnstitchFeatures<'a> {
 // ---------------------------------------------------------------------------
 
 /// §17.2 `add(faces, isChainSelection = true)`: the failed calls are recorded
-/// into the last-error sink (§24) before they are returned. §17.2 documents no
-/// user-facing check at `add` (the creation helper raises only
-/// internal code-2 sanity checks), so the faces go straight into the state.
+/// into the last-error sink (§24) before they are returned.
 pub fn add_unstitch(
     comp: &mut Component,
     faces: Vec<UnstitchEntity>,
@@ -251,11 +280,8 @@ pub fn add_unstitch(
     }
 }
 
-/// The feature creation (§17.2): no argument checks. The family allocates
-/// **no** role parameters (§21.2: the persisted unstitch feature has
-/// no role fields), and the state is stored on parametric designs only (the
-/// §6.3 state pattern): a direct feature has no timeline object, so its state
-/// readbacks return null.
+/// The feature creation (§17.2): the state, holding the expanded selection,
+/// is stored on parametric designs only (§6.3).
 fn create_unstitch(
     comp: &mut Component,
     faces: &[UnstitchEntity],
@@ -265,7 +291,10 @@ fn create_unstitch(
     comp.check_body_inputs(&entity_bodies(faces))?;
     let id = comp.add_feature(FeatureClass::Unstitch);
     if comp.is_parametric_component() {
-        let state = UnstitchState::new(faces, is_chain_selection);
+        let state = UnstitchState::new(
+            expand_selection(comp, faces, is_chain_selection),
+            is_chain_selection,
+        );
         comp.set_unstitch_state(id, state);
     }
     Ok(id)
@@ -296,22 +325,23 @@ mod tests {
         UnstitchEntity::Face(FaceId::new(i))
     }
 
-    /// §17.2: `add` stores the faces as given and the chain flag; the feature
-    /// is created and the collection counts it.
+    /// §17.2: `add` stores the entries (faces of unregistered bodies as given)
+    /// and the chain flag; the feature is created and the collection counts it.
     #[test]
-    fn add_stores_faces_as_given() {
+    fn add_stores_the_entries() {
         let mut comp = Component::new();
         let faces = vec![face(1), face(2), UnstitchEntity::Body(BodyId::new(7))];
         let id = add_unstitch(&mut comp, faces.clone(), true).unwrap();
+        comp.roll_to(id).unwrap();
         let features = UnstitchFeatures::new(&comp);
         assert_eq!(features.count(), 1);
         let feature = features.item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.input_faces().unwrap(), &faces[..]);
+        assert_eq!(feature.input_faces().unwrap(), Some(&faces[..]));
         assert_eq!(feature.is_chain_selection(), Some(true));
-        assert_eq!(comp.feature(id).unwrap().name(), "Unstitch1");
-        assert!(features.item_by_name("Unstitch1").is_some());
-        assert!(features.item_by_name("Unstitch2").is_none());
+        assert_eq!(comp.feature(id).unwrap().name(), "UnStitch1");
+        assert!(features.item_by_name("UnStitch1").is_some());
+        assert!(features.item_by_name("UnStitch2").is_none());
     }
 
     /// §6.3: a direct feature carries no state — the state readbacks return
@@ -323,7 +353,7 @@ mod tests {
         assert!(comp.unstitch_state(id).is_none());
         assert_eq!(UnstitchFeatures::new(&comp).count(), 1);
         let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.input_faces().is_none());
+        assert!(feature.input_faces().is_err());
         assert_eq!(feature.is_chain_selection(), None);
     }
 
@@ -337,27 +367,30 @@ mod tests {
         let err = UnstitchFeature::set_input_faces(&mut comp, id, &[face(2)], false).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // The faces are untouched.
-        let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.input_faces().unwrap(), &[face(1)][..]);
+        assert_eq!(comp.unstitch_state(id).unwrap().faces(), &[face(1)][..]);
         comp.roll_to(id).unwrap();
         assert!(
             UnstitchFeature::set_input_faces(&mut comp, id, &[face(2), face(3)], false).unwrap()
         );
         let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.input_faces().unwrap(), &[face(2), face(3)][..]);
+        assert_eq!(
+            feature.input_faces().unwrap(),
+            Some(&[face(2), face(3)][..])
+        );
         assert_eq!(feature.is_chain_selection(), Some(false));
     }
 
-    /// §17.2/§21.1d: the `inputFaces` read is ungated (§21.1d lists only
-    /// `setInputFaces`) — it succeeds without the roll-back.
+    /// The `inputFaces` read needs the roll-back.
     #[test]
-    fn input_faces_read_is_ungated() {
+    fn input_faces_read_is_gated() {
         let mut comp = Component::new();
         let id = add_unstitch(&mut comp, vec![face(1)], true).unwrap();
-        // No rollback: the read still succeeds (ungated).
         let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        assert_eq!(feature.input_faces().unwrap(), &[face(1)][..]);
+        let err = feature.input_faces().unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(id).unwrap();
+        let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.input_faces().unwrap(), Some(&[face(1)][..]));
     }
 
     /// §17.2: an empty face list is accepted (no documented rule either way —
@@ -366,8 +399,7 @@ mod tests {
     fn add_empty_faces_accepted() {
         let mut comp = Component::new();
         let id = add_unstitch(&mut comp, vec![], true).unwrap();
-        let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.input_faces().unwrap().is_empty());
+        assert!(comp.unstitch_state(id).unwrap().faces().is_empty());
         assert_eq!(comp.unstitch_state(id).unwrap().faces().len(), 0);
     }
 

@@ -142,12 +142,15 @@ pub use custom_feature::{
     CustomFeatureEvent, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatureInput,
     CustomFeatureParameter, CustomFeatureParameters, CustomFeatureState, CustomFeatures,
     CustomNamedValues, CustomParameterSpec, add_custom, claim_ui_thread, compute_custom_timeline,
-    compute_status_to_health, dispatch_custom_compute, is_ui_thread,
+    compute_status_to_health, dispatch_custom_compute, is_ui_thread, register_command_definition,
+    set_add_in_folder, unregister_command_definition,
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
-    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState, LineageId,
-    LinkStatus, add_derive, bind_design_lineage, design_lineage, record_source_version,
+    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState,
+    DocumentReference, LineageId, LinkStatus, add_derive, bind_design_lineage,
+    derive_would_close_cycle, design_lineage, record_source_version, register_source_design,
+    register_source_entity, set_source_design_available,
 };
 pub use direct_edit::{
     MergeFacesFeatureInput, MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatureInput,
@@ -155,6 +158,7 @@ pub use direct_edit::{
     ReplaceFaceFeature, ReplaceFaceFeatureInput, ReplaceFaceFeatures, ReplaceFaceState,
     ReplaceFaceTarget, ReverseNormalFeature, ReverseNormalFeatures, ReverseNormalState,
     add_merge_faces, add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
+    add_reverse_normal_raw,
 };
 pub use draft::{
     DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,

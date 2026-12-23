@@ -829,7 +829,10 @@ const PATH_PATTERN_ROLES: &[&str] = &["countU", "PathPatternDelta"];
 /// A path-pattern quantity: a real as given, an expression as a unitless
 /// value that may name parameters, rounded half away from zero into the 32-bit
 /// range. A failed or dimensioned expression fails with code 3.
-fn evaluate_quantity(comp: &Component, quantity: &ValueInput) -> Result<i64, FeatureError> {
+pub(crate) fn evaluate_quantity(
+    comp: &Component,
+    quantity: &ValueInput,
+) -> Result<i64, FeatureError> {
     let value = match quantity {
         ValueInput::Real(v) => *v,
         ValueInput::Expression(text) => {
@@ -849,7 +852,10 @@ fn evaluate_quantity(comp: &Component, quantity: &ValueInput) -> Result<i64, Fea
 
 /// A path-pattern distance in cm: a real as given, an expression in the
 /// document's default length unit. A failed expression fails with code 3.
-fn evaluate_distance(comp: &Component, distance: &ValueInput) -> Result<f64, FeatureError> {
+pub(crate) fn evaluate_distance(
+    comp: &Component,
+    distance: &ValueInput,
+) -> Result<f64, FeatureError> {
     match distance {
         ValueInput::Real(v) => Ok(*v),
         ValueInput::Expression(text) => comp

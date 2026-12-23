@@ -225,6 +225,7 @@ pub fn role_units(role: &str) -> &'static str {
         | "TipAngle"
         | "CSAngle"
         | "Rotate Angle"
+        | "RotateAngle"
         | "Rotation Angle"
         | "Start TakeOff Angle"
         | "End TakeOff Angle"

@@ -56,7 +56,7 @@
 //! (CF-138), the boundary closedness rules (CF-139), the `setContinuity` undo
 //! commit (CF-140) and an `add` without a boundary curve (CF-141).
 
-use cw_topology::EdgeId;
+use cw_topology::{EdgeId, VertexId};
 
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
@@ -65,6 +65,7 @@ use crate::extrude::{FeatureOperations, ProfileId};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::fillet::SurfaceContinuityTypes;
 use crate::loft::{ConstructionPointId, Path, PathEntity, SketchCurveId, SketchPointId};
+use crate::topology_query::{free_edge_chain, is_free_edge};
 
 // ---------------------------------------------------------------------------
 // The boundary-curve source kinds (§5.2)
@@ -674,39 +675,38 @@ impl<'a> PatchFeatures<'a> {
         Some(PatchFeature::new(self.comp, id))
     }
 
-    /// §5.2 `createInput(boundaryCurve, operation)`: the two arguments fill
-    /// the input. The operation runs through the input setter,
-    /// so values outside {3, 4} fail with code 3 here — the rejection happens
-    /// at `createInput`, and the caller sees the setter's code 3
-    /// and text (§1.2).
+    /// `createInput(boundaryCurve, operation)` for a boundary that is present.
     ///
     /// # Errors
-    /// Code 3 for an operation outside {3, 4}.
+    /// As [`Self::create_input_raw`].
     pub fn create_input(
+        &self,
         boundary_curve: PatchBoundaryCurve,
         operation: FeatureOperations,
     ) -> Result<PatchFeatureInput, FeatureError> {
-        let mut input = PatchFeatureInput::new();
-        input.boundary_curve = Some(boundary_curve);
-        input.set_operation(operation)?;
-        Ok(input)
+        self.create_input_raw(Some(boundary_curve), operation.api_value())
     }
 
-    /// §5.2 `createInput` from the raw API: a null boundary curve fails with
-    /// code 3 first (§24.7 general rule: null object arguments fail), then the
-    /// operation rule (the setter's {3, 4} filter).
+    /// `createInput(boundaryCurve, operation)`: a profile or path is kept as
+    /// given; a sketch curve, an edge or a collection becomes a path. A
+    /// single free edge gathers the free edges joined end to end with it (a
+    /// closed edge stays alone); a collection must meet end to end.
     ///
     /// # Errors
-    /// Code 3 for a null boundary curve or an operation outside {3, 4}.
+    /// Code 3 for a null or empty boundary, a registered edge that is not a
+    /// free edge, a gap in a collection, or an operation other than NewBody
+    /// or NewComponent.
     pub fn create_input_raw(
+        &self,
         boundary_curve: Option<PatchBoundaryCurve>,
         operation: i32,
     ) -> Result<PatchFeatureInput, FeatureError> {
         let Some(boundary_curve) = boundary_curve else {
             return Err(FeatureError::NullArgument("boundaryCurve"));
         };
+        let boundary = boundary_path(self.comp, boundary_curve)?;
         let mut input = PatchFeatureInput::new();
-        input.boundary_curve = Some(boundary_curve);
+        input.boundary_curve = Some(boundary);
         input.set_operation_raw(operation)?;
         Ok(input)
     }
@@ -715,6 +715,115 @@ impl<'a> PatchFeatures<'a> {
     pub fn add(comp: &mut Component, input: &PatchFeatureInput) -> Result<FeatureId, FeatureError> {
         add_patch(comp, input)
     }
+}
+
+/// The registered topology an edge belongs to, with the edge's two vertices.
+fn edge_ends(
+    comp: &Component,
+    edge: EdgeId,
+) -> Option<(&cw_topology::Topology, VertexId, VertexId)> {
+    let (_, body) = comp.edge_owner(edge)?;
+    let topo = body.topology();
+    let e = topo.edge(edge)?;
+    Some((topo, e.start, e.end))
+}
+
+/// The stored form of a boundary: profiles and paths as given, the rest as
+/// a path.
+fn boundary_path(
+    comp: &Component,
+    boundary: PatchBoundaryCurve,
+) -> Result<PatchBoundaryCurve, FeatureError> {
+    Ok(match boundary {
+        PatchBoundaryCurve::Profile(_) | PatchBoundaryCurve::Path(_) => boundary,
+        PatchBoundaryCurve::SketchCurve(curve) => {
+            PatchBoundaryCurve::Path(Path::from_entities(vec![PathEntity::SketchCurve(curve)]))
+        }
+        PatchBoundaryCurve::BRepEdge(edge) => {
+            let chain = match edge_ends(comp, edge) {
+                Some((topo, _, _)) => {
+                    if !is_free_edge(topo, edge) {
+                        return Err(FeatureError::InvalidArgument("boundaryCurve"));
+                    }
+                    free_edge_chain(topo, edge)
+                }
+                None => vec![edge],
+            };
+            PatchBoundaryCurve::Path(Path::from_entities(
+                chain.into_iter().map(PathEntity::BRepEdge).collect(),
+            ))
+        }
+        PatchBoundaryCurve::Collection(entities) => {
+            if entities.is_empty() {
+                return Err(FeatureError::InvalidArgument("boundaryCurve"));
+            }
+            check_collection_joined(comp, &entities)?;
+            PatchBoundaryCurve::Path(Path::from_entities(entities))
+        }
+    })
+}
+
+/// Registered edges of a collection must be free edges joined end to end.
+fn check_collection_joined(comp: &Component, entities: &[PathEntity]) -> Result<(), FeatureError> {
+    let mut previous: Option<(VertexId, VertexId)> = None;
+    for entity in entities {
+        let PathEntity::BRepEdge(edge) = entity else {
+            previous = None;
+            continue;
+        };
+        let Some((topo, a, b)) = edge_ends(comp, *edge) else {
+            previous = None;
+            continue;
+        };
+        if !is_free_edge(topo, *edge) {
+            return Err(FeatureError::InvalidArgument("boundaryCurve"));
+        }
+        if let Some((pa, pb)) = previous
+            && ![pa, pb].contains(&a)
+            && ![pa, pb].contains(&b)
+        {
+            return Err(FeatureError::InvalidArgument("boundaryCurve"));
+        }
+        previous = Some((a, b));
+    }
+    Ok(())
+}
+
+/// The BRep edges of a stored boundary, in boundary order.
+fn boundary_edges(boundary: Option<&PatchBoundaryCurve>) -> Vec<EdgeId> {
+    match boundary {
+        Some(PatchBoundaryCurve::Path(path)) => path
+            .entities()
+            .iter()
+            .filter_map(|e| match e {
+                PathEntity::BRepEdge(edge) => Some(*edge),
+                PathEntity::SketchCurve(_) => None,
+            })
+            .collect(),
+        Some(PatchBoundaryCurve::BRepEdge(edge)) => vec![*edge],
+        Some(PatchBoundaryCurve::Collection(entities)) => entities
+            .iter()
+            .filter_map(|e| match e {
+                PathEntity::BRepEdge(edge) => Some(*edge),
+                PathEntity::SketchCurve(_) => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether every boundary edge is registered and the edges do not close into
+/// a loop.
+fn boundary_is_open(comp: &Component, edges: &[EdgeId]) -> bool {
+    let mut uses: std::collections::HashMap<VertexId, usize> = std::collections::HashMap::new();
+    for edge in edges {
+        let Some((_, a, b)) = edge_ends(comp, *edge) else {
+            return false;
+        };
+        *uses.entry(a).or_default() += 1;
+        *uses.entry(b).or_default() += 1;
+    }
+    !edges.is_empty() && uses.values().any(|n| n % 2 == 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -749,25 +858,95 @@ fn create_patch(
     comp: &mut Component,
     input: &PatchFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The operation needs no check: the input guarantees it (the setter
-    // filters to {3, 4} and the constructor default is 3). §3.5: a creation
-    // occurrence an active Remove has removed is absent (code 3).
+    if input.operation != FeatureOperations::NewBodyFeatureOperation.api_value()
+        && input.operation != FeatureOperations::NewComponentFeatureOperation.api_value()
+    {
+        return Err(FeatureError::InvalidArgument("operation"));
+    }
+    if input.boundary_curve.is_none() {
+        return Err(FeatureError::InternalValidation(
+            "the patch has no boundary curve",
+        ));
+    }
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
+    let edges = boundary_edges(input.boundary_curve.as_ref());
+    let open = boundary_is_open(comp, &edges);
+    // A direct design builds the patch body in the request: an open loop
+    // cannot be covered.
+    if open && !comp.is_parametric_component() {
+        return Err(FeatureError::RequestFailed(
+            "the boundary does not close, so the patch cannot be built",
+        ));
+    }
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Patch, &[])
     } else {
         comp.add_feature_without_timeline(FeatureClass::Patch, &[])
     };
-
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null. No role parameters are allocated on either design kind
-    // (§5.2 has no ModelParameter property; CF-136).
     if comp.is_parametric_component() {
-        comp.set_patch_state(id, PatchState::new(input));
+        let mut state = PatchState::new(input);
+        let (values, weights, flipped) = edge_continuity(comp, input, &edges);
+        state.continuity_values = values;
+        state.continuity_weights = weights;
+        state.continuity_flipped = flipped;
+        comp.set_patch_state(id, state);
+        if open {
+            comp.store_computed(
+                id,
+                crate::compute::Computed {
+                    volume: 0.0,
+                    radii: Vec::new(),
+                    start_faces: Vec::new(),
+                    end_faces: Vec::new(),
+                    side_faces: Vec::new(),
+                    face_areas: Vec::new(),
+                    topology: None,
+                },
+                crate::feature::FeatureHealthState::ErrorFeatureHealthState,
+                "The boundary does not close, so no patch body was built.".to_owned(),
+            );
+        }
     }
-
     Ok(id)
+}
+
+/// The continuity stored per boundary BRep edge: the group values when the
+/// edges are grouped; otherwise entry i of each array, or past the end the
+/// single continuity value, the default-weight marker −1 and no flip. An
+/// edge without exactly two coedges keeps no flip.
+fn edge_continuity(
+    comp: &Component,
+    input: &PatchFeatureInput,
+    edges: &[EdgeId],
+) -> (Vec<i32>, Vec<f64>, Vec<bool>) {
+    let mut values = Vec::with_capacity(edges.len());
+    let mut weights = Vec::with_capacity(edges.len());
+    let mut flipped = Vec::with_capacity(edges.len());
+    for (i, edge) in edges.iter().enumerate() {
+        let (value, weight, flip) = if input.is_group_edges {
+            (
+                input.group_continuity.api_value(),
+                input.group_weight,
+                input.group_is_continuity_direction_flipped,
+            )
+        } else {
+            (
+                input
+                    .continuity_values
+                    .get(i)
+                    .copied()
+                    .unwrap_or(input.continuity.api_value()),
+                input.continuity_weights.get(i).copied().unwrap_or(-1.0),
+                input.continuity_flipped.get(i).copied().unwrap_or(false),
+            )
+        };
+        let two_sided =
+            edge_ends(comp, *edge).is_none_or(|(topo, _, _)| topo.edge_coedges(*edge).len() == 2);
+        values.push(value);
+        weights.push(weight);
+        flipped.push(flip && two_sided);
+    }
+    (values, weights, flipped)
 }
 
 // ---------------------------------------------------------------------------
@@ -809,9 +988,36 @@ impl<'a> PatchFeature<'a> {
     /// original returns an ObjectCollection of sketch curves or BRep edges
     /// (§5.2 read rule); the model returns the stored source form (capture
     /// item, `UNCERTAIN.md`).
-    #[must_use]
-    pub fn boundary_curve(&self) -> Option<&'a PatchBoundaryCurve> {
-        self.state().and_then(PatchState::boundary_curve)
+    /// `boundaryCurve`: the boundary rebuilt as a collection, the closed
+    /// regions first and then the edges and sketch curves of each boundary.
+    /// `None` on a direct design.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to.
+    pub fn boundary_curve(&self) -> Result<Option<Vec<PatchBoundaryCurve>>, FeatureError> {
+        let Some(state) = self.state() else {
+            return Ok(None);
+        };
+        self.comp.rollback_state(self.feature).check()?;
+        let mut items = Vec::new();
+        match state.boundary_curve() {
+            Some(PatchBoundaryCurve::Profile(p)) => items.push(PatchBoundaryCurve::Profile(*p)),
+            Some(PatchBoundaryCurve::Path(path)) => {
+                items.extend(path.entities().iter().map(|e| match e {
+                    PathEntity::BRepEdge(edge) => PatchBoundaryCurve::BRepEdge(*edge),
+                    PathEntity::SketchCurve(c) => PatchBoundaryCurve::SketchCurve(*c),
+                }));
+            }
+            Some(PatchBoundaryCurve::Collection(entities)) => {
+                items.extend(entities.iter().map(|e| match e {
+                    PathEntity::BRepEdge(edge) => PatchBoundaryCurve::BRepEdge(*edge),
+                    PathEntity::SketchCurve(c) => PatchBoundaryCurve::SketchCurve(*c),
+                }));
+            }
+            Some(other) => items.push(other.clone()),
+            None => {}
+        }
+        Ok(Some(items))
     }
 
     /// `operation` (get, §5.2): read-only; the raw stored integer (always in
@@ -865,21 +1071,24 @@ impl<'a> PatchFeature<'a> {
     /// (the BRep boundary edge order) is a kernel property this layer cannot
     /// produce (capture item, `UNCERTAIN.md`). The getter runs no roll-back
     /// check (§21.1d does not list it, whatever the §5.2 header says).
-    #[must_use]
-    pub fn continuity_values(&self) -> Option<&'a [i32]> {
-        self.state().map(PatchState::continuity_values)
-    }
-
-    /// `getContinuity` weight readback (§5.2); null for a direct feature.
-    #[must_use]
-    pub fn continuity_weights(&self) -> Option<&'a [f64]> {
-        self.state().map(PatchState::continuity_weights)
-    }
-
-    /// `getContinuity` flip-flag readback (§5.2); null for a direct feature.
-    #[must_use]
-    pub fn continuity_flipped(&self) -> Option<&'a [bool]> {
-        self.state().map(PatchState::continuity_flipped)
+    /// `getContinuity`: one entry per boundary BRep edge (a defaulted weight
+    /// reads −1). `None` on a direct design.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to.
+    #[allow(clippy::type_complexity)]
+    pub fn get_continuity(
+        &self,
+    ) -> Result<Option<(&'a [i32], &'a [f64], &'a [bool])>, FeatureError> {
+        let Some(state) = self.state() else {
+            return Ok(None);
+        };
+        self.comp.rollback_state(self.feature).check()?;
+        Ok(Some((
+            state.continuity_values(),
+            state.continuity_weights(),
+            state.continuity_flipped(),
+        )))
     }
 
     // -----------------------------------------------------------------------
@@ -902,6 +1111,10 @@ impl<'a> PatchFeature<'a> {
         curve: Option<PatchBoundaryCurve>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        let curve = match curve {
+            Some(c) => Some(boundary_path(comp, c)?),
+            None => None,
+        };
         if let Some(s) = comp.patch_state_mut(feature) {
             s.set_boundary_curve(curve);
         }
@@ -1142,21 +1355,23 @@ mod tests {
         // §5.2: createInput rejects any operation
         // outside {3, 4} with the setter's code 3.
         for value in [0, 1, 2, 5, -1] {
-            let err = PatchFeatures::create_input_raw(Some(curve()), value).unwrap_err();
+            let err = PatchFeatures::new(&Component::new())
+                .create_input_raw(Some(curve()), value)
+                .unwrap_err();
             assert!(matches!(err, FeatureError::InvalidArgument("operation")));
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         }
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         assert_eq!(input.operation(), 3);
         assert_eq!(
             input.operation_typed(),
             Some(FeatureOperations::NewBodyFeatureOperation)
         );
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewComponentFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewComponentFeatureOperation)
+            .unwrap();
         assert_eq!(
             input.operation_typed(),
             Some(FeatureOperations::NewComponentFeatureOperation)
@@ -1167,7 +1382,9 @@ mod tests {
     fn create_input_null_boundary_first() {
         // §24.7 general rule: a null boundary curve fails with code 3, before
         // the operation rule (argument order).
-        let err = PatchFeatures::create_input_raw(None, 0).unwrap_err();
+        let err = PatchFeatures::new(&Component::new())
+            .create_input_raw(None, 0)
+            .unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("boundaryCurve")));
     }
 
@@ -1185,12 +1402,22 @@ mod tests {
             closed_path(),
         ];
         for form in forms {
-            let input = PatchFeatures::create_input(
-                form.clone(),
-                FeatureOperations::NewBodyFeatureOperation,
-            )
-            .unwrap();
-            assert_eq!(input.boundary_curve(), Some(&form));
+            let input = PatchFeatures::new(&Component::new())
+                .create_input(form.clone(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+            let stored = match form {
+                PatchBoundaryCurve::SketchCurve(c) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(vec![PathEntity::SketchCurve(c)]))
+                }
+                PatchBoundaryCurve::BRepEdge(e) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(vec![PathEntity::BRepEdge(e)]))
+                }
+                PatchBoundaryCurve::Collection(v) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(v))
+                }
+                other => other,
+            };
+            assert_eq!(input.boundary_curve(), Some(&stored));
         }
     }
 
@@ -1303,13 +1530,14 @@ mod tests {
         // §5.2 + §6.3: the parametric feature stores its state; the readbacks
         // report it.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.boundary_curve(), Some(&curve()));
+        assert_eq!(feature.boundary_curve().unwrap(), Some(vec![curve()]));
         assert_eq!(feature.operation(), Some(3));
         assert_eq!(
             feature.continuity(),
@@ -1325,15 +1553,15 @@ mod tests {
         // CF-136: §5.2 names no ModelParameter property and §24.6 has no patch
         // row — the family allocates no role parameters on either design kind.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         assert!(comp.feature(id).unwrap().parameters().is_empty());
         let mut comp = Component::new_direct();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         assert!(comp.feature(id).unwrap().parameters().is_empty());
     }
@@ -1343,16 +1571,16 @@ mod tests {
         // §6.3 state pattern: a direct feature has no state (the readbacks are
         // null), and the gated setters fail (no timeline object, §1.6).
         let mut comp = Component::new_direct();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let feature = PatchFeature::new(&comp, id);
-        assert!(feature.boundary_curve().is_none());
+        assert!(feature.boundary_curve().unwrap().is_none());
         assert!(feature.operation().is_none());
         assert!(feature.is_group_edges().is_none());
         assert!(feature.group_weight().is_none());
-        assert!(feature.continuity_values().is_none());
+        assert!(feature.get_continuity().unwrap().is_none());
         let err = PatchFeature::set_is_group_edges(&mut comp, id, false).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
@@ -1362,9 +1590,9 @@ mod tests {
         // §1.6/§21.1d: the marker is at the end — every gated member fails
         // with code 3; after the roll they store.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let err = PatchFeature::set_boundary_curve(
             &mut comp,
@@ -1431,8 +1659,8 @@ mod tests {
         .unwrap();
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
         assert_eq!(
-            feature.boundary_curve(),
-            Some(&PatchBoundaryCurve::SketchCurve(sketch_curve()))
+            feature.boundary_curve().unwrap(),
+            Some(vec![PatchBoundaryCurve::SketchCurve(sketch_curve())])
         );
         assert_eq!(feature.group_weight(), Some(0.25));
         assert_eq!(
@@ -1453,9 +1681,9 @@ mod tests {
         // gate's code 3 before the input-setter checks even run; after the
         // roll the input-setter checks apply.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let err = PatchFeature::set_continuity(&mut comp, id, None, None, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1482,9 +1710,10 @@ mod tests {
             .unwrap()
         );
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.continuity_values(), Some(&[1, 2][..]));
-        assert_eq!(feature.continuity_weights(), Some(&[0.5, 0.5][..]));
-        assert_eq!(feature.continuity_flipped(), Some(&[false, true][..]));
+        assert_eq!(
+            feature.get_continuity().unwrap(),
+            Some((&[1, 2][..], &[0.5, 0.5][..], &[false, true][..]))
+        );
     }
 
     #[test]
@@ -1493,9 +1722,9 @@ mod tests {
         // the feature readback reports it even though the input set
         // isGroupEdges true at create time.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         comp.roll_to(id).unwrap();
         assert_eq!(PatchFeature::new(&comp, id).is_group_edges(), Some(true));
@@ -1515,9 +1744,9 @@ mod tests {
     fn feature_group_weight_value_check_after_gate() {
         // §1.6 ordering: gate first, then the input setter's value check.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         comp.roll_to(id).unwrap();
         let err = PatchFeature::set_group_weight(&mut comp, id, 0.0).unwrap_err();
@@ -1536,9 +1765,9 @@ mod tests {
     fn interior_rails_state_gated() {
         // §5.2: interiorRailsAndPoints stores and reads back state-gated.
         let mut comp = Component::new();
-        let mut input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let mut input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         input.set_interior_rails_and_points(Some(vec![PatchInteriorEntity::SketchPoint(
             SketchPointId(ComponentId::NULL, 0),
         )]));
@@ -1565,15 +1794,16 @@ mod tests {
         // The display name is "SurfacePatch" with the per-class running
         // number appended.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         add_patch(&mut comp, &input).unwrap();
-        let input2 = PatchFeatures::create_input(
-            closed_path(),
-            FeatureOperations::NewComponentFeatureOperation,
-        )
-        .unwrap();
+        let input2 = PatchFeatures::new(&Component::new())
+            .create_input(
+                closed_path(),
+                FeatureOperations::NewComponentFeatureOperation,
+            )
+            .unwrap();
         add_patch(&mut comp, &input2).unwrap();
         let collection = PatchFeatures::new(&comp);
         assert_eq!(collection.count(), 2);
@@ -1597,9 +1827,9 @@ mod tests {
             Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
         )
         .unwrap();
-        let mut input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let mut input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         input.set_creation_occurrence(Some(occurrence));
         let err = add_patch(&mut comp, &input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);

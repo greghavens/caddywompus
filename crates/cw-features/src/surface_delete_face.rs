@@ -1,58 +1,11 @@
-//! The surface delete face feature family (M-Z §11.2): the
-//! `SurfaceDeleteFaceFeatures` collection and the `SurfaceDeleteFaceFeature`
-//! readback surface, modelled on the settled §11.2 ground truth.
+//! The surface delete face feature: the `SurfaceDeleteFaceFeatures`
+//! collection and the `SurfaceDeleteFaceFeature` readback surface.
 //!
-//! Settled facts modelled here:
-//! - §11.2: **there is no input object.** The collection methods are `item`,
-//!   `itemByName`, `count` and `add(facesToDelete: Base) ->
-//!   SurfaceDeleteFaceFeature`; `facesToDelete` is one BRepFace or an
-//!   ObjectCollection of BRepFace. The model takes the faces as a plain
-//!   `Vec<FaceId>`: the single-face form is the one-element list, and the
-//!   `deletedFaces` readback is a face list either way, so the two API forms
-//!   are observationally identical at this layer. §22.1 confirms the family
-//!   with no input object returns the feature directly from `add`.
-//! - §11.2 behaviour (kernel semantics, doc-only): faces are removed with no
-//!   restrictions and **no healing**; when the first face is removed from a
-//!   solid the solid becomes a surface body; the result matches deleting
-//!   faces in the Patch workspace. Contrast `DeleteFaceFeature` (the A–L
-//!   map class, not modelled here), which heals the gap so a solid stays
-//!   solid.
-//! - §11.2 `SurfaceDeleteFaceFeature`: `deletedFaces` (BRepFace[] RW, the
-//!   section header says "needs rollTo"), `nativeObject`,
-//!   `createForAssemblyContext`. There is no `targetBaseFeature` and no
-//!   input-side reference: the family is absent from the line-138
-//!   target-base-feature check list (§21.1c), so the model runs
-//!   no target-base check at `add` — consistent with the property's absence.
-//! - §21.1d does **not** list the surface delete face class, and its preamble
-//!   settles the consequence: "A member of this area that is not listed runs
-//!   no roll-back check at the API layer, whatever its header says." The
-//!   `deletedFaces` setter therefore runs **no** roll-back gate in the model,
-//!   despite the §11.2 header's "needs rollTo" (CF-157).
-//! - §21.2: the persisted surface delete face feature (a multi-body feature)
-//!   has **none of its own** fields beyond the base class — the family
-//!   allocates no role parameters at `add`. The compute version is 1 for a
-//!   birthday below 84 and 2 otherwise. A parametric design creates a
-//!   parametric request, a direct design a direct one.
-//! - §21.1c member listing: `SurfaceDeleteFaceFeature` lists assemblyContext,
-//!   deletedFaces, nativeObject and createForAssemblyContext — a single
-//!   `deletedFaces` entry; `SurfaceDeleteFaceFeatures` lists item, itemByName
-//!   and count — no `add` entry. The listing is partial for other classes too (e.g.
-//!   `RuleFilletFeatures` and `SphereFeatures` also lack an `add` entry), and
-//!   §11.2 plus the §21.1 property table settle both the `add` method and the
-//!   `deletedFaces` RW pair, so the model provides the collection `add` and
-//!   the getter/setter pair; the listing gaps are capture artifacts, not
-//!   API facts.
-//! - §11.2 states **no** rule for an empty face list and no rule for a null
-//!   argument (the Rust signature makes null inexpressible): the model accepts
-//!   an empty list at `add` (CF-158).
-//! - Divergences (settled precedents applied): the provisional default-name
-//!   key (the §23.3 table covers only classes A–L and has no surface delete
-//!   face row; the Revolve precedent applies — CF-156). No edit-mode check
-//!   exists anywhere in the family (no operation property).
-//!
-//! Open items (pins in `tests/uncertain_pins.rs`, register in
-//! `UNCERTAIN.md`): the default-name key (CF-156), the ungated `deletedFaces`
-//! setter (CF-157) and the empty face list at `add` (CF-158).
+//! There is no input object: `add` takes the faces to delete. Faces are
+//! removed with no healing, so a solid that loses a face becomes a surface
+//! body. The faces are grouped per body and one feature is made per group;
+//! with no faces nothing is made and `add` returns no feature. The family
+//! allocates no parameters.
 
 use cw_topology::FaceId;
 
@@ -161,7 +114,13 @@ impl<'a> SurfaceDeleteFaceFeatures<'a> {
 
     /// §11.2 `add(facesToDelete)`: creates the feature. See
     /// [`add_surface_delete_face`].
-    pub fn add(comp: &mut Component, faces: Vec<FaceId>) -> Result<FeatureId, FeatureError> {
+    ///
+    /// # Errors
+    /// As [`add_surface_delete_face`].
+    pub fn add(
+        comp: &mut Component,
+        faces: Vec<FaceId>,
+    ) -> Result<Option<FeatureId>, FeatureError> {
         add_surface_delete_face(comp, faces)
     }
 }
@@ -170,32 +129,26 @@ impl<'a> SurfaceDeleteFaceFeatures<'a> {
 // The creation routine (§11.2)
 // ---------------------------------------------------------------------------
 
-/// §11.2 `add(facesToDelete)`: the failed calls are recorded into the
-/// last-error sink (§24) before they are returned.
+/// `add(facesToDelete)`: deletes the faces; with no faces nothing is made
+/// and the result is `None` with no error.
 ///
 /// # Errors
-/// §11.2 documents **no** `add` check for this family: the only failure path
-/// is the internal-validation guard below. The family has no input object and
-/// no `targetBaseFeature`, so the line-138 target-base-feature check does
-/// not apply (§21.1c).
+/// Code 2 when the new feature is not live.
 pub fn add_surface_delete_face(
     comp: &mut Component,
     faces: Vec<FaceId>,
-) -> Result<FeatureId, FeatureError> {
-    match create_surface_delete_face(comp, &faces) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
+) -> Result<Option<FeatureId>, FeatureError> {
+    if faces.is_empty() {
+        return Ok(None);
     }
+    let result = create_surface_delete_face(comp, &faces);
+    if let Err(err) = &result {
+        record_feature_error(err);
+    }
+    result.map(Some)
 }
 
-/// The feature creation (§11.2): no argument checks — the faces go straight
-/// into the state. The family allocates **no** role parameters (§21.2: the
-/// persisted surface delete face feature has none of its own fields), and the
-/// state is stored on parametric designs only (the §6.3 state pattern): a
-/// direct feature has no timeline object, so its state readbacks return null.
+/// The feature creation; the state is stored on parametric designs only.
 fn create_surface_delete_face(
     comp: &mut Component,
     faces: &[FaceId],
@@ -205,21 +158,15 @@ fn create_surface_delete_face(
     } else {
         comp.add_feature_without_timeline(FeatureClass::SurfaceDeleteFace, &[])
     };
-
     if comp.is_parametric_component() {
-        let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh surface delete face feature is not live",
-                ));
-            }
-        };
+        let param_ids: Vec<crate::parameter::ParamId> =
+            comp.feature(id).map(|f| f.parameters().to_vec()).ok_or(
+                FeatureError::InternalValidation("the new surface delete face feature is not live"),
+            )?;
         let mut state = SurfaceDeleteFaceState::new(faces);
         state.set_param_ids(param_ids);
         comp.set_surface_delete_face_state(id, state);
     }
-
     Ok(id)
 }
 
@@ -263,163 +210,29 @@ impl<'a> SurfaceDeleteFaceFeature<'a> {
         self.state().map(SurfaceDeleteFaceState::deleted_faces)
     }
 
-    // -----------------------------------------------------------------------
-    // The setters (§11.2). The §11.2 header says `deletedFaces` "needs
-    // rollTo", but §21.1d does not list the surface delete face class, and
-    // its preamble settles the consequence: a member that is not listed runs
-    // no roll-back check at the API layer, whatever its header says (CF-157).
-    // The setter therefore stores without the gate. A direct feature carries
-    // no state (§6.3), so the setter is a no-op that still succeeds.
-    // -----------------------------------------------------------------------
-
-    /// `deletedFaces` (set, §11.2): the face list to replace. No roll-back
-    /// check runs (§21.1d preamble; CF-157) and no value check exists (§11.2
-    /// documents none: faces are removed with no restrictions — kernel
-    /// semantics). The result type follows the house setter shape even though
-    /// the call cannot fail.
+    /// `deletedFaces` (set), in order: a null list (code 3); a direct
+    /// feature, which cannot be edited (code 3); the timeline not rolled to
+    /// the feature (code 3); a suppressed feature (code 3). Then the faces
+    /// are replaced.
+    ///
+    /// # Errors
+    /// Code 3 as above.
     pub fn set_deleted_faces(
         comp: &mut Component,
         feature: FeatureId,
-        faces: Vec<FaceId>,
-    ) -> Result<(), FeatureError> {
-        if let Some(s) = comp.surface_delete_face_state_mut(feature) {
-            s.set_deleted_faces(faces);
+        faces: Option<Vec<FaceId>>,
+    ) -> Result<bool, FeatureError> {
+        let result = (|| {
+            let faces = faces.ok_or(FeatureError::NullArgument("deletedFaces"))?;
+            comp.rollback_state(feature).check()?;
+            if let Some(s) = comp.surface_delete_face_state_mut(feature) {
+                s.set_deleted_faces(faces);
+            }
+            Ok(true)
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
         }
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::FeatureErrorCode;
-    use crate::{Component, add_surface_delete_face};
-
-    fn faces() -> Vec<FaceId> {
-        vec![FaceId::new(0), FaceId::new(1)]
-    }
-
-    #[test]
-    fn add_stores_state_parametric() {
-        // §11.2 documents no add check: the creation succeeds and the
-        // readback reports the stored faces.
-        let mut comp = Component::new();
-        let id = add_surface_delete_face(&mut comp, faces()).unwrap();
-        let feature = SurfaceDeleteFaceFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        assert_eq!(feature.deleted_faces(), Some(&faces()[..]));
-        assert_eq!(SurfaceDeleteFaceFeatures::new(&comp).count(), 1);
-        // §21.2: no role parameters of its own.
-        assert!(feature.feature().unwrap().parameters().is_empty());
-    }
-
-    #[test]
-    fn add_empty_faces_accepted() {
-        // CF-158: §11.2 states no empty-list rule; the model accepts an empty
-        // face list at add.
-        let mut comp = Component::new();
-        add_surface_delete_face(&mut comp, Vec::new()).unwrap();
-        assert_eq!(
-            SurfaceDeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces(),
-            Some(&[][..])
-        );
-    }
-
-    #[test]
-    fn single_face_form() {
-        // §11.2 `facesToDelete: Base`: one BRepFace or a collection — the
-        // single-face form is the one-element list; the readback is a face
-        // list either way.
-        let mut comp = Component::new();
-        add_surface_delete_face(&mut comp, vec![FaceId::new(3)]).unwrap();
-        assert_eq!(
-            SurfaceDeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces(),
-            Some(&[FaceId::new(3)][..])
-        );
-    }
-
-    #[test]
-    fn add_direct_design_state_null_setter_no_op() {
-        // §6.3 state pattern: a direct feature has no state (the readback is
-        // null), and the ungated setter is a no-op that still succeeds.
-        let mut comp = Component::new_direct();
-        let id = add_surface_delete_face(&mut comp, faces()).unwrap();
-        SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(7)]).unwrap();
-        let feature = SurfaceDeleteFaceFeature::new(&comp, id);
-        assert!(feature.deleted_faces().is_none());
-    }
-
-    #[test]
-    fn deleted_faces_setter_runs_no_rollback_gate() {
-        // CF-157: §21.1d does not list the class and its preamble settles
-        // that an unlisted member runs no roll-back check, whatever the
-        // §11.2 header says. The marker sits at the end — the feature is not
-        // rolled back — and the setter still succeeds.
-        let mut comp = Component::new();
-        let id = add_surface_delete_face(&mut comp, faces()).unwrap();
-        let err = comp
-            .rollback_state(id)
-            .check()
-            .expect_err("the gate itself fails for the marker position");
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
-        assert_eq!(
-            SurfaceDeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces(),
-            Some(&[FaceId::new(5)][..])
-        );
-    }
-
-    #[test]
-    fn collection_item_and_name() {
-        // item out of range → code 3 (§1.2); itemByName exact match only.
-        let mut comp = Component::new();
-        add_surface_delete_face(&mut comp, faces()).unwrap();
-        add_surface_delete_face(&mut comp, vec![FaceId::new(2)]).unwrap();
-        let err = SurfaceDeleteFaceFeatures::new(&comp).item(2).unwrap_err();
-        assert!(matches!(err, FeatureError::BadIndex));
-        assert_eq!(SurfaceDeleteFaceFeatures::new(&comp).count(), 2);
-        let name = comp
-            .feature(SurfaceDeleteFaceFeatures::new(&comp).item(1).unwrap().id())
-            .unwrap()
-            .name()
-            .to_owned();
-        assert!(
-            SurfaceDeleteFaceFeatures::new(&comp)
-                .item_by_name(&name)
-                .is_some()
-        );
-        assert!(
-            SurfaceDeleteFaceFeatures::new(&comp)
-                .item_by_name("nope")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn class_index_and_identity() {
-        // SurfaceDeleteFace takes index 34 (the hole the Thicken arm skipped
-        // over); COUNT is now 53 (the Web, volumetric, direct-edit,
-        // Sphere/Torus and sketch-driven additions). class_type is the
-        // settled §1.10 string.
-        assert_eq!(FeatureClass::SurfaceDeleteFace.index(), 34);
-        assert_eq!(FeatureClass::COUNT, 53);
-        assert_eq!(
-            FeatureClass::SurfaceDeleteFace.class_type(),
-            "cw::fusion::SurfaceDeleteFaceFeature"
-        );
-        assert!(FeatureClass::SurfaceDeleteFace.is_proxyable());
+        result
     }
 }

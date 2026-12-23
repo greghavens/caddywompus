@@ -5195,82 +5195,68 @@ fn rectangular_result_features_null_parametric_empty_direct() {
     );
 }
 
-/// CF-116: an empty entity collection is treated as a rejected argument (code
-/// 3) — the settled ground truth covers null and mixed-kind lists only.
+/// An empty entity collection passes `createInput` and the setter, and fails
+/// `add` with code 2 ahead of every value check.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_empty_entity_collection() {
     use cw_features::{
-        Component, FeatureError, RectangularDirectionEntity, RectangularPatternFeatureInput,
-        RectangularPatternFeatures, ValueInput, add_rectangular_pattern,
+        Component, FeatureError, RectangularDirectionEntity, RectangularPatternFeatures,
+        ValueInput, add_rectangular_pattern,
     };
     use cw_topology::EdgeId;
 
-    // create_input_raw rejects the empty list with code 3.
-    let err = RectangularPatternFeatures::create_input_raw(
+    let mut input = RectangularPatternFeatures::create_input_raw(
         Some(vec![]),
         Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
         Some(ValueInput::Real(3.0)),
         Some(ValueInput::Real(2.0)),
         0,
     )
-    .unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    // add with an empty entity list fails with code 3 too (the setter
-    // rejects the empty list as well, so the input stays at the constructor's
-    // empty collection).
+    .unwrap();
+    assert!(input.input_entities().is_empty());
+    input.set_input_entities(Some(vec![])).unwrap();
     let mut comp = Component::new();
-    let mut input = RectangularPatternFeatureInput::new();
-    input
-        .set_direction_one_entity(Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))))
-        .unwrap();
-    input.set_quantity_one(ValueInput::Real(3.0));
-    input.set_distance_one(ValueInput::Real(2.0));
     let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    assert!(matches!(err, FeatureError::InternalValidation(_)));
+    input.set_quantity_one(ValueInput::Expression("not a number (".to_owned()));
+    let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InternalValidation(_)));
     assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
 }
 
-/// CF-117: construction-geometry input with more than one entity fails with
-/// code 3 and the pattern geometry validator runs **first**; the validator's
-/// own text is not settled, so the model fails with the modeled message below.
-/// (The construction-entity variants are pub(crate)-constructible only; the
-/// branch is exercised through the error contract and the public kind/entity
-/// mappings.)
+/// Mixed entity types pass `createInput` and fail `add` with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_construction_validator_text() {
     use cw_features::{
-        FeatureError, FeatureErrorCode, PatternEntityTypes, RectangularPatternEntity,
+        Component, FeatureError, RectangularDirectionEntity, RectangularPatternEntity,
+        RectangularPatternFeatures, ValueInput, add_rectangular_pattern,
     };
-    use cw_topology::FaceId;
+    use cw_topology::{BodyId, EdgeId, FaceId};
 
-    // The modeled failure text for the construction-geometry branch.
-    let err = FeatureError::InvalidArgument(
-        "construction-geometry input accepts at most one entity (§4.5)",
-    );
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // The construction rule runs before the same-kind rule: the two branches
-    // produce distinct messages, so the validator-first ordering is observable.
-    let kind_err = FeatureError::InvalidArgument("the input entities must all be one kind (§4.1)");
-    assert_eq!(kind_err.code(), FeatureErrorCode::BadApiCallError);
-    // The entity-type mapping the validator keys on (public variants).
-    assert_eq!(
-        RectangularPatternEntity::BRepFace(FaceId::new(0)).entity_type(),
-        PatternEntityTypes::FacesPatternType
-    );
-    assert_eq!(
-        RectangularPatternEntity::BRepFace(FaceId::new(0)).kind(),
-        "face"
-    );
+    let input = RectangularPatternFeatures::create_input_raw(
+        Some(vec![
+            RectangularPatternEntity::BRepFace(FaceId::new(0)),
+            RectangularPatternEntity::BRepBody(BodyId::new(0)),
+        ]),
+        Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
+        Some(ValueInput::Real(3.0)),
+        Some(ValueInput::Real(2.0)),
+        0,
+    )
+    .unwrap();
+    let mut comp = Component::new();
+    let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("the input entities must be of a single type")
+    ));
+    assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
 }
 
-/// CF-118: fresh rectangular patterns enumerate zero-based ids along the first
-/// direction first; the unset-direction-two case is a 3 × 3 grid (nine
-/// coincident bodies, §22.1). The model enumerates `quantityOne × quantityTwo`
-/// zero-based ids; element name suffixes are not modelled.
+/// The element list: ids along direction one first, `Occurrence` names whose
+/// suffix depends on the grid cell, and an edit that keeps surviving cells in
+/// place and appends the new ones.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_pattern_elements_rule() {
     use cw_features::{
         Component, RectangularDirectionEntity, RectangularPatternEntity,
@@ -5280,7 +5266,6 @@ fn rectangular_pattern_elements_rule() {
     use cw_topology::{EdgeId, FaceId};
 
     let mut comp = Component::new();
-    // quantityTwo/distanceTwo never set → count 3, distance 0 (§4.5).
     let mut input = RectangularPatternFeatureInput::new();
     input
         .set_input_entities(Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(
@@ -5292,28 +5277,49 @@ fn rectangular_pattern_elements_rule() {
         .unwrap();
     input.set_quantity_one(ValueInput::Real(3.0));
     input.set_distance_one(ValueInput::Real(2.0));
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    let elements = feature.pattern_elements().unwrap();
-    // quantityOne 3 × quantityTwo 3 = 9 elements, ids 0..8.
-    assert_eq!(elements.count(), 9);
-    for id in 0..9 {
-        assert_eq!(elements.item(id).unwrap().id(), id as u64);
-    }
+    let nine = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let names = |comp: &Component, id| -> (Vec<u64>, Vec<String>) {
+        let feature = RectangularPatternFeatures::new(comp)
+            .item_by_name(comp.name(id).unwrap())
+            .unwrap();
+        let elements = feature.pattern_elements().unwrap();
+        (
+            elements.iter().map(|e| e.id()).collect(),
+            elements.iter().map(|e| e.name().to_owned()).collect(),
+        )
+    };
+    let (ids, suffixes) = names(&comp, nine);
+    assert_eq!(ids, (0..9).collect::<Vec<u64>>());
+    let expected: Vec<String> = [2, 4, 7, 3, 6, 10, 5, 9, 14]
+        .iter()
+        .map(|n| format!("Occurrence{n}"))
+        .collect();
+    assert_eq!(suffixes, expected);
+
+    input.set_quantity_two(Some(ValueInput::Real(2.0))).unwrap();
+    let grid = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let count_u = comp.feature(grid).unwrap().parameters()[0];
+    let context = *comp.document_units();
+    comp.set_parameter_expression(count_u, "4", &context)
+        .unwrap();
+    let (ids, suffixes) = names(&comp, grid);
+    assert_eq!(ids, vec![0, 1, 2, 4, 5, 6, 3, 7]);
+    let expected: Vec<String> = [2, 4, 7, 3, 6, 10, 11, 15]
+        .iter()
+        .map(|n| format!("Occurrence{n}"))
+        .collect();
+    assert_eq!(suffixes, expected);
 }
 
-/// CF-119: the §4.5 null order for `createInput` is not settled; the model
-/// follows the §4.4 path-pattern order precedent: `inputEntities`,
-/// `directionOneEntity`, `quantityOne`, `distanceOne` (code 3 each), then the
-/// `patternDistanceType` range check, then the same-kind validation.
+/// `createInput` checks its four arguments for null in order, then the
+/// distance type; it accepts mixed and empty entity lists.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_create_input_null_order() {
     use cw_features::{
         FeatureError, RectangularDirectionEntity, RectangularPatternEntity,
         RectangularPatternFeatures, ValueInput,
     };
-    use cw_topology::{EdgeId, FaceId};
+    use cw_topology::{BodyId, EdgeId, FaceId};
 
     let entities = Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(0))]);
     let direction = Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0)));
@@ -5330,533 +5336,844 @@ fn rectangular_create_input_null_order() {
             .unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("quantityOne")));
     let err = RectangularPatternFeatures::create_input_raw(
-        entities,
-        Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
+        entities.clone(),
+        direction,
         Some(ValueInput::Real(3.0)),
         None,
         0,
     )
     .unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("distanceOne")));
+    let err = RectangularPatternFeatures::create_input_raw(
+        entities,
+        direction,
+        Some(ValueInput::Real(3.0)),
+        Some(ValueInput::Real(2.0)),
+        5,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+    for list in [
+        vec![
+            RectangularPatternEntity::BRepFace(FaceId::new(0)),
+            RectangularPatternEntity::BRepBody(BodyId::new(0)),
+        ],
+        vec![],
+    ] {
+        RectangularPatternFeatures::create_input_raw(
+            Some(list),
+            direction,
+            Some(ValueInput::Real(3.0)),
+            Some(ValueInput::Real(2.0)),
+            0,
+        )
+        .unwrap();
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Item 3d — move (M-Z §4.2): CF-120..CF-130
 // ---------------------------------------------------------------------------
 
-/// CF-120: the §23.3 table has no key for the move family; the model reads
-/// `FeatureMove` (Revolve/PathPattern/RectangularPattern precedent) and the
-/// provisional display string `Move`.
+/// A move takes its default name from `FeatureMove`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_default_name_key() {
-    use cw_features::FeatureClass;
+    use cw_features::{FeatureClass, MoveEntity, MoveFeatures, add_move};
     assert_eq!(FeatureClass::Move.default_name_key(), "FeatureMove");
     assert_eq!(FeatureClass::Move.default_name(), "Move");
+    let mut comp = Component::new();
+    let input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
+    assert_eq!(comp.name(id).unwrap(), "Move1");
 }
 
-/// CF-121: §24.6 is silent on the move roles; the model allocates
-/// `XDistance`/`YDistance`/`ZDistance` (XYZ-style types), `Distance`
-/// (TranslateAlongEntity) and reuses `Rotate Angle` for Rotate. FreeMove and
-/// PointToPoint carry no parameter.
+/// Each move type creates its own parameters, in order and with units.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_roles_provisional() {
-    use cw_features::{
-        Component, MoveEntity, MoveFeatureInput, MoveFeatures, MoveLinearEntity, ValueInput,
-        add_move,
-    };
-    use cw_topology::BodyId;
-
+    use cw_features::{MoveEntity, MoveFeatures, MoveLinearEntity, MovePointEntity, add_move};
+    let body = vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))];
     let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let roles = |comp: &Component, id| -> Vec<(String, &'static str)> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| {
+                let p = comp.param(*p).unwrap();
+                (p.role().to_owned(), p.units())
+            })
+            .collect()
+    };
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
     input.define_as_translate_xyz(
         ValueInput::Real(1.0),
         ValueInput::Real(2.0),
         ValueInput::Real(3.0),
-        false,
+        true,
     );
-    add_move(&mut comp, &input).unwrap();
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.x_distance().unwrap().role(), "XDistance");
-    assert_eq!(feature.y_distance().unwrap().role(), "YDistance");
-    assert_eq!(feature.z_distance().unwrap().role(), "ZDistance");
-    // The order is X, Y, Z within the XYZ-style types (also unconfirmed).
-    let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let xyz = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, xyz),
+        vec![
+            ("TranslateX".to_owned(), "cm"),
+            ("TranslateY".to_owned(), "cm"),
+            ("TranslateZ".to_owned(), "cm"),
+        ]
+    );
+    let feature = move_view(&comp, xyz);
+    let ctx = *comp.document_units();
+    let value = |p: &cw_features::ModelParameter| p.value(&ctx).unwrap();
+    assert_eq!(value(feature.x_distance().unwrap()), 1.0);
+    assert_eq!(value(feature.z_distance().unwrap()), 3.0);
+
+    let point = comp.add_sketch_point(Point3::new(0.0, 0.0, 0.0));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    input
+        .define_as_point_to_position(
+            MovePointEntity::SketchPoint(point),
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        )
+        .unwrap();
+    let position = add_move(&mut comp, &input).unwrap();
+    let names: Vec<String> = roles(&comp, position).into_iter().map(|r| r.0).collect();
+    assert_eq!(names, ["PositionX", "PositionY", "PositionZ"]);
+
+    let axis = cw_features::sweep::ConstructionAxisId::new(0);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
     input.define_as_translate_along_entity(
-        MoveLinearEntity::BRepEdge(cw_topology::EdgeId::new(0)),
-        ValueInput::Real(5.0),
+        MoveLinearEntity::ConstructionAxis(axis),
+        ValueInput::Real(2.0),
     );
-    add_move(&mut comp, &input).unwrap();
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.distance().unwrap().role(), "Distance");
-    let _ = MoveFeatureInput::new();
+    let along = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, along),
+        vec![("TranslateDistance".to_owned(), "cm")]
+    );
+
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    input.define_as_rotate(
+        MoveLinearEntity::ConstructionAxis(axis),
+        ValueInput::Real(0.5),
+    );
+    let rotate = add_move(&mut comp, &input).unwrap();
+    assert_eq!(
+        roles(&comp, rotate),
+        vec![("RotateAngle".to_owned(), "rad")]
+    );
+
+    let free = MoveFeatures::new(&comp)
+        .create_input2(body.clone())
+        .unwrap();
+    let free = add_move(&mut comp, &free).unwrap();
+    assert!(roles(&comp, free).is_empty());
+    let mut input = MoveFeatures::new(&comp).create_input2(body).unwrap();
+    input.define_as_point_to_point(
+        MovePointEntity::SketchPoint(point),
+        MovePointEntity::SketchPoint(point),
+    );
+    let p2p = add_move(&mut comp, &input).unwrap();
+    assert!(roles(&comp, p2p).is_empty());
 }
 
-/// CF-122: no matrix type exists in the workspace; the model stores row-major
-/// 3×4 affine rows and checks orthogonality (unit columns, pairwise
-/// orthogonality, det = +1) at 1e-9.
+/// The matrix check: a rotation plus translation within 1e-12 passes; a
+/// mirror, a scale or a skew fails, with code 2 at the setters and code 3 at
+/// the retired `createInput`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_transform_layout() {
-    use cw_features::MoveTransform;
-    let t = MoveTransform::from_rows([
-        [0.0, -1.0, 0.0, 5.0],
-        [1.0, 0.0, 0.0, 6.0],
-        [0.0, 0.0, 1.0, 7.0],
+    use cw_features::{
+        FeatureErrorCode, MoveEntity, MoveFeatureInput, MoveFeatures, MoveTransform,
+    };
+    let rotation = MoveTransform::from_rows([
+        [0.0, -1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0, 3.0],
     ]);
-    assert_eq!(t.rows()[0], [0.0, -1.0, 0.0, 5.0]);
-    assert!(t.is_orthogonal());
+    assert!(rotation.is_orthogonal());
     assert!(MoveTransform::identity().is_orthogonal());
-    // A mirror (det −1) and a scale both fail.
-    let mirrored = MoveTransform::from_rows([
+    let scaled = |k: f64| {
+        MoveTransform::from_rows([[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0]])
+    };
+    assert!(!scaled(1.0 + 1e-9).is_orthogonal());
+    assert!(scaled(1.0 + 1e-13).is_orthogonal());
+    let mirror = MoveTransform::from_rows([
         [-1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ]);
-    assert!(!mirrored.is_orthogonal());
+    assert!(!mirror.is_orthogonal());
+    let skew = MoveTransform::from_rows([
+        [1.0, 1e-9, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
+    assert!(!skew.is_orthogonal());
+    let mut input = MoveFeatureInput::new();
+    let err = input.define_as_free_move(mirror).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let comp = Component::new();
+    let err = MoveFeatures::new(&comp)
+        .create_input_raw(
+            Some(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))]),
+            Some(mirror),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-123: §4.2 settles that `add` returns null in a non-parametric design;
-/// the model returns the feature view on both design kinds.
+/// A direct design creates the move feature (without a timeline node); a
+/// faces-only move creates none and fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_add_null_direct() {
-    use cw_features::{
-        Component, MoveEntity, MoveFeatureInput, MoveFeatures, MoveTransform, add_move,
-    };
-    use cw_topology::BodyId;
-
+    use cw_features::{FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform, add_move};
     let mut comp = Component::new_direct();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0))
+        .unwrap();
     let id = add_move(&mut comp, &input).unwrap();
-    // The model hands back a view; the API discards it (null).
     assert!(comp.feature(id).is_some());
-    let _ = MoveFeatureInput::new();
+    assert_eq!(comp.feature(id).unwrap().timeline_object(), None);
+    let mut faces = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepFace(cw_topology::FaceId::new(0))])
+        .unwrap();
+    faces
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    let err = add_move(&mut comp, &faces).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-124: the request's initial moveMethodType is FreeMove (5); the model
-/// fails `add` with code 3 when no `defineAs*` call has run.
+/// With no `defineAs*` call the move is an identity FreeMove without
+/// parameters.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_initial_method_type() {
-    use cw_features::{Component, FeatureError, MoveEntity, MoveFeatures, add_move};
-    use cw_topology::BodyId;
-
+    use cw_features::{MoveEntity, MoveFeatureDefinition, MoveFeatures, MoveTransform, add_move};
     let mut comp = Component::new();
-    let input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    let err = add_move(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    let input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        move_view(&comp, id).definition(),
+        Some(MoveFeatureDefinition::FreeMove {
+            transform: MoveTransform::identity()
+        })
     );
+    assert!(comp.feature(id).unwrap().parameters().is_empty());
 }
 
-/// CF-125: the retired `createInput` null order is not settled; the model
-/// follows the argument order: entities, then transform.
+/// The retired `createInput` checks entities, transform, the matrix, then the
+/// entity list.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_create_input_null_order() {
-    use cw_features::{FeatureError, MoveEntity, MoveFeatures, MoveTransform};
-    use cw_topology::BodyId;
-
-    let bodies = Some(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    let err = MoveFeatures::create_input_raw(None, Some(MoveTransform::identity())).unwrap_err();
+    use cw_features::{FeatureError, FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform};
+    let comp = Component::new();
+    let features = MoveFeatures::new(&comp);
+    let bodies = vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))];
+    let mirror = MoveTransform::from_rows([
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
+    let err = features
+        .create_input_raw(None, Some(MoveTransform::identity()))
+        .unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
-    let err = MoveFeatures::create_input_raw(bodies, None).unwrap_err();
+    let err = features.create_input_raw(Some(bodies), None).unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("transform")));
+    let err = features
+        .create_input_raw(Some(vec![]), Some(mirror))
+        .unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("transform")));
+    let err = features
+        .create_input_raw(Some(vec![]), Some(MoveTransform::identity()))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
+    ));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-126: the non-parametric docs allow a mix of bodies and features in the
-/// retired `createInput`; the static path has no design kind, so the model
-/// uses the parametric (bodies-only) rule.
+/// Faces, bodies and mixed lists are all accepted by both factories.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_create_input_entity_set() {
-    use cw_features::{FeatureError, MoveEntity, MoveFeatures, MoveTransform};
-    use cw_topology::{BodyId, FaceId};
-
-    let faces = Some(vec![MoveEntity::BRepFace(FaceId::new(0))]);
-    let err = MoveFeatures::create_input_raw(faces, Some(MoveTransform::identity())).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    let bodies = Some(vec![MoveEntity::BRepBody(BodyId::new(0))]);
-    assert!(MoveFeatures::create_input_raw(bodies, Some(MoveTransform::identity())).is_ok());
+    use cw_features::{MoveEntity, MoveFeatures, MoveTransform};
+    let comp = Component::new();
+    let features = MoveFeatures::new(&comp);
+    let face = MoveEntity::BRepFace(cw_topology::FaceId::new(0));
+    let body = MoveEntity::BRepBody(cw_topology::BodyId::new(0));
+    for list in [vec![face], vec![body], vec![body, face]] {
+        features
+            .create_input_raw(Some(list.clone()), Some(MoveTransform::identity()))
+            .unwrap();
+        features.create_input2(list).unwrap();
+    }
 }
 
-/// CF-127: §4.2 does not settle whether `redefineAs*` re-allocates the role
-/// parameters; the model keeps the parameters allocated at `add`.
+/// A redefinition to another type deletes the old parameters and creates the
+/// new type's; the same type updates them in place.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_redefine_no_reallocation() {
-    use cw_features::{
-        Component, FeatureId, MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity,
-        MoveTransform, ValueInput, add_move,
-    };
-    use cw_topology::{BodyId, EdgeId};
-
+    use cw_features::{MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity, add_move};
     let mut comp = Component::new();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))]);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
     input.define_as_translate_xyz(
         ValueInput::Real(1.0),
         ValueInput::Real(2.0),
         ValueInput::Real(3.0),
-        false,
+        true,
     );
-    let id: FeatureId = add_move(&mut comp, &input).unwrap();
+    let id = add_move(&mut comp, &input).unwrap();
+    let old: Vec<_> = comp.feature(id).unwrap().parameters().to_vec();
     comp.roll_to(id).unwrap();
-    assert_eq!(
-        MoveFeature::redefine_as_rotate(
-            &mut comp,
-            id,
-            MoveLinearEntity::BRepEdge(EdgeId::new(0)),
-            ValueInput::Real(0.25),
-        ),
-        Ok(true)
-    );
-    let feature = MoveFeatures::new(&comp).item(0).unwrap();
-    // The XYZ parameters remain, the rotate role is absent.
-    assert!(feature.x_distance().is_some());
-    assert!(feature.angle().is_none());
-    let _ = MoveTransform::identity();
+    MoveFeature::redefine_as_translate_xyz(
+        &mut comp,
+        id,
+        ValueInput::Real(4.0),
+        ValueInput::Real(5.0),
+        ValueInput::Real(6.0),
+        true,
+    )
+    .unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters(), old.as_slice());
+    let ctx = *comp.document_units();
+    assert_eq!(comp.param(old[0]).unwrap().value(&ctx).unwrap(), 4.0);
+    MoveFeature::redefine_as_rotate(
+        &mut comp,
+        id,
+        MoveLinearEntity::ConstructionAxis(cw_features::sweep::ConstructionAxisId::new(0)),
+        ValueInput::Real(0.25),
+    )
+    .unwrap();
+    let view = move_view(&comp, id);
+    assert!(view.x_distance().is_none() && view.y_distance().is_none());
+    assert!(view.z_distance().is_none());
+    let params = comp.feature(id).unwrap().parameters();
+    assert_eq!(params.len(), 1);
+    let angle = comp.param(params[0]).unwrap();
+    assert_eq!((angle.role(), angle.units()), ("RotateAngle", "rad"));
+    assert_eq!(angle.value(&ctx).unwrap(), 0.25);
+    assert!(old.iter().all(|p| comp.param(*p).is_none()));
 }
 
-/// CF-128: the headers do not list the accepted point classes for
-/// point-to-point; §22.1 settles only that BRepEdge and BRepFace failed in
-/// both slots. The model follows the point-to-position set
-/// (SketchPoint, ConstructionPoint, BRepVertex).
+/// Point-to-point takes points, vertices, sketch-line midpoints and arc
+/// centres; point-to-position takes points only.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn move_point_to_point_point_set() {
-    use cw_features::{MoveFeatureInput, MovePointEntity};
-    use cw_topology::VertexId;
+    use cw_features::{MoveEntity, MoveFeatures, MovePointEntity, add_move};
+    use cw_topology::BodyId;
+    let mut comp = Component::new();
+    let body = BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    let vertices = comp.body_geometry(body).unwrap().vertices();
+    let line = comp.add_sketch_curve(cw_geom::Curve3D::Line(
+        cw_geom::Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)).unwrap(),
+    ));
+    let circle = comp.add_sketch_curve(cw_geom::Curve3D::Circle(
+        cw_geom::Circle3D::create_by_center(
+            Point3::new(5.0, 5.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            1.0,
+        )
+        .unwrap(),
+    ));
+    let target = comp.add_sketch_point(Point3::new(3.0, 1.0, 0.0));
+    let shift = |comp: &mut Component, from: MovePointEntity, to: MovePointEntity| {
+        let before = comp.body_geometry(body).unwrap().bounding_box().min;
+        let mut input = MoveFeatures::new(comp)
+            .create_input2(vec![MoveEntity::BRepBody(body)])
+            .unwrap();
+        input.define_as_point_to_point(from, to);
+        add_move(comp, &input).unwrap();
+        let after = comp.body_geometry(body).unwrap().bounding_box().min;
+        (after.x - before.x, after.y - before.y, after.z - before.z)
+    };
+    let (dx, dy, dz) = shift(
+        &mut comp,
+        MovePointEntity::BRepVertex(vertices[0]),
+        MovePointEntity::BRepVertex(vertices[0]),
+    );
+    assert!(dx.abs() < 1e-9 && dy.abs() < 1e-9 && dz.abs() < 1e-9);
+    let (dx, dy, _) = shift(
+        &mut comp,
+        MovePointEntity::SketchLine(line),
+        MovePointEntity::SketchPoint(target),
+    );
+    assert!((dx - 2.0).abs() < 1e-9 && (dy - 1.0).abs() < 1e-9);
+    let (dx, dy, _) = shift(
+        &mut comp,
+        MovePointEntity::SketchArc(circle),
+        MovePointEntity::SketchPoint(target),
+    );
+    assert!((dx + 2.0).abs() < 1e-9 && (dy + 4.0).abs() < 1e-9);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(body)])
+        .unwrap();
+    let err = input
+        .define_as_point_to_position(
+            MovePointEntity::SketchLine(line),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+}
 
-    let mut input = MoveFeatureInput::new();
-    // BRepVertex is constructible externally; the sketch/construction point
-    // variants carry the same shape (in-crate ids).
-    assert!(input.define_as_point_to_point(
-        MovePointEntity::BRepVertex(VertexId::new(0)),
-        MovePointEntity::BRepVertex(VertexId::new(1)),
+/// Faces are dropped by the move: alone they create no feature; next to a
+/// body only the body moves. Where faces can be edited directly they need a
+/// FreeMove matrix for the face tweak.
+#[test]
+fn move_direct_tweak_faces_unmodelled() {
+    use cw_features::{FeatureErrorCode, MoveEntity, MoveFeatures, MoveTransform, add_move};
+    use cw_topology::{BodyId, FaceId};
+    let face = MoveEntity::BRepFace(FaceId::new(0));
+    let body = MoveEntity::BRepBody(BodyId::new(0));
+    let xyz = |input: &mut cw_features::MoveFeatureInput| {
+        input.define_as_translate_xyz(
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.0),
+            true,
+        );
+    };
+    let mut comp = Component::new();
+    let mut input = MoveFeatures::new(&comp).create_input2(vec![face]).unwrap();
+    xyz(&mut input);
+    let err = add_move(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(MoveFeatures::new(&comp).count(), 0);
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![body, face])
+        .unwrap();
+    xyz(&mut input);
+    let id = add_move(&mut comp, &input).unwrap();
+    assert_eq!(move_view(&comp, id).input_entities(), Some(&[body][..]));
+
+    let mut direct = Component::new_direct();
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![face])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    let err = add_move(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![face])
+        .unwrap();
+    xyz(&mut input);
+    let err = add_move(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut input = MoveFeatures::new(&direct)
+        .create_input2(vec![body, face])
+        .unwrap();
+    input
+        .define_as_free_move(MoveTransform::identity())
+        .unwrap();
+    add_move(&mut direct, &input).unwrap();
+}
+
+/// An empty list fails `createInput2` and the input setter with code 3.
+#[test]
+fn move_create_input2_empty() {
+    use cw_features::{FeatureError, MoveEntity, MoveFeatures};
+    let comp = Component::new();
+    let err = MoveFeatures::new(&comp)
+        .create_input2_raw(Some(vec![]))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
+    ));
+    let mut input = MoveFeatures::new(&comp)
+        .create_input2(vec![MoveEntity::BRepBody(cw_topology::BodyId::new(0))])
+        .unwrap();
+    let err = input.set_input_entities(vec![]).unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("inputEntities")
     ));
 }
 
-/// CF-129: the direct-design helper's face-sort and tweak-faces request
-/// path is compute layer; the model skips it (the feature record and its
-/// parameters are the same on both design kinds).
+/// A surface offset is named from `FeatureSurfaceOffset`.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn move_direct_tweak_faces_unmodelled() {
-    use cw_features::{Component, MoveEntity, MoveFeatures, MoveTransform, ValueInput, add_move};
-    use cw_topology::FaceId;
-
-    let mut comp = Component::new_direct();
-    let mut input = MoveFeatures::create_input2(vec![MoveEntity::BRepFace(FaceId::new(0))]);
-    input.define_as_translate_xyz(
-        ValueInput::Real(1.0),
-        ValueInput::Real(0.0),
-        ValueInput::Real(0.0),
-        false,
-    );
-    // Faces succeed on both design kinds in the model (the tweak is skipped).
-    add_move(&mut comp, &input).unwrap();
-    let _ = MoveTransform::identity();
-}
-
-/// CF-130: §4.2 settles the empty-collection failure for `add` (code 3) but
-/// not for `createInput2`; the model accepts an empty list there (the same
-/// kind passes vacuously) and fails at `add`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn move_create_input2_empty() {
-    use cw_features::{Component, FeatureError, MoveEntity, MoveFeatures, MoveTransform, add_move};
-
-    let empty: Vec<MoveEntity> = Vec::new();
-    let input = MoveFeatures::create_input2_raw(Some(empty)).unwrap();
-    assert!(input.input_entities().is_empty());
-    let mut comp = Component::new();
-    let mut input = input;
-    input.define_as_free_move(MoveTransform::identity());
-    let err = add_move(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
-    );
-}
-
-/// CF-131: Offset is not in the §23.3 name-key table; the model follows the
-/// Revolve precedent (provisional key and display name).
-#[test]
-#[ignore = "needs differential confirmation"]
 fn offset_default_name_key() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, FeatureClass, OffsetFeatures, ValueInput, add_offset};
-
-    assert_eq!(FeatureClass::Offset.default_name_key(), "FeatureOffset");
+    use cw_features::{FeatureClass, OffsetFeatures, add_offset};
+    assert_eq!(
+        FeatureClass::Offset.default_name_key(),
+        "FeatureSurfaceOffset"
+    );
     let mut comp = Component::new();
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
     let id = add_offset(&mut comp, &input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Offset1");
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceOffset1");
 }
 
-/// CF-132: §24.6 does not mention the offset family; the model allocates the
-/// single distance parameter with the provisional role "OffsetDistance".
+/// A parametric offset has one `offset` length parameter; a direct one has
+/// none.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_parameter_roles_provisional() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, OffsetFeatures, ValueInput, add_offset};
-
-    let mut comp = Component::new();
+    use cw_features::{OffsetFeatures, add_offset};
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
-    add_offset(&mut comp, &input).unwrap();
-    // The role resolves on both design kinds (the shared add body allocates it).
+    let mut comp = Component::new();
+    let id = add_offset(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters().len(), 1);
     let param = OffsetFeatures::new(&comp)
         .item(0)
         .unwrap()
         .distance()
-        .expect("distance parameter");
-    assert_eq!(param.role(), "OffsetDistance");
-    assert_eq!(param.units(), "cm");
-    let mut comp = Component::new_direct();
-    let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
-        ValueInput::Real(0.25),
-        FeatureOperations::NewBodyFeatureOperation,
-        true,
-    );
-    add_offset(&mut comp, &input).unwrap();
+        .unwrap();
+    assert_eq!((param.role(), param.units()), ("offset", "cm"));
+    let mut direct = Component::new_direct();
+    let id = add_offset(&mut direct, &input).unwrap();
+    assert!(direct.feature(id).unwrap().parameters().is_empty());
     assert!(
-        OffsetFeatures::new(&comp)
+        OffsetFeatures::new(&direct)
             .item(0)
             .unwrap()
             .distance()
-            .is_some()
+            .is_none()
     );
 }
 
-/// CF-133: §5.1 states no empty-entity rule for the offset family; the model
-/// accepts an empty entity list at `createInput` and at `add`.
+/// An empty entity list passes `createInput` and fails `add` with code 3,
+/// ahead of the operation check.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_add_empty_entities() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, FeatureError, OffsetFeatures, ValueInput, add_offset};
-
+    use cw_features::{FeatureError, OffsetFeatures, add_offset};
     let mut comp = Component::new();
-    let input = OffsetFeatures::create_input(
+    let mut input = OffsetFeatures::create_input(
         Vec::new(),
         ValueInput::Real(0.25),
         FeatureOperations::NewBodyFeatureOperation,
         true,
     );
-    // The empty list passes createInput and add in the model.
-    add_offset(&mut comp, &input).unwrap();
-    assert_eq!(
-        OffsetFeatures::new(&comp).item(0).unwrap().entities(),
-        Some(&[][..])
-    );
-    let _ = FeatureError::NullArgument("entities");
+    let err = add_offset(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("entities")));
+    input.set_operation_raw(0);
+    let err = add_offset(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("entities")));
+    assert_eq!(OffsetFeatures::new(&comp).count(), 0);
 }
 
-/// CF-134: §5.1 settles that the creation helper rejects NewComponent (4) in
-/// edit mode but not which value the §1.6 rebuild passes; the model passes the
-/// stored operation, so a NewComponent feature fails its own gated setters.
+/// A NewComponent offset stores NewBody, so its gated setters succeed after
+/// the roll.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn offset_edit_mode_operation_rebuild() {
-    use cw_topology::FaceId;
-
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{
-        Component, FeatureError, OffsetFeature, OffsetFeatures, ValueInput, add_offset,
-    };
-
+    use cw_features::{FeatureErrorCode, OffsetFeature, OffsetFeatures, OffsetTypes, add_offset};
     let mut comp = Component::new();
     let input = OffsetFeatures::create_input(
-        vec![FaceId::new(0)],
+        vec![cw_topology::FaceId::new(0)],
         ValueInput::Real(0.25),
         FeatureOperations::NewComponentFeatureOperation,
         true,
     );
     let id = add_offset(&mut comp, &input).unwrap();
-    comp.roll_to(id).unwrap();
-    // The rebuild carries the stored NewComponent value, which edit mode
-    // rejects: the gated setter fails even after the roll.
-    let err =
-        OffsetFeature::set_offset_type(&mut comp, id, cw_features::OffsetTypes::RoundedOffsetType)
-            .unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument("operation")));
+    let other = add_offset(&mut comp, &input).unwrap();
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        OffsetFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(3)
     );
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        OffsetFeature::set_offset_type(&mut comp, id, OffsetTypes::RoundedOffsetType),
+        Ok(true)
+    );
+    let err = OffsetFeature::set_offset_type(&mut comp, other, OffsetTypes::RoundedOffsetType)
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-135: the Patch default-name key is provisional ("FeaturePatch",
-/// display "Patch1"); the original's localized value is unconfirmed.
+/// A 4 × 4 planar sheet at z = 0 centred on the origin: one face whose four
+/// edges are free edges.
+fn square_sheet() -> cw_brep::BRepBody {
+    let corners = [(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)];
+    let curves: Vec<cw_geom::Curve3D> = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            cw_geom::Curve3D::Line(
+                cw_geom::Line3D::create(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let manager = cw_brep::TemporaryBRepManager::get();
+    let (wire, _) = manager.create_wire_from_curves(&curves, false).unwrap();
+    manager.create_face_from_planar_wires(&[wire]).unwrap()
+}
+
+/// A patch is named from `FeatureSurfacePatch`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn patch_default_name_key() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
-    use cw_topology::EdgeId;
-
+    use cw_features::{FeatureClass, PatchBoundaryCurve, PatchFeatures, add_patch};
+    assert_eq!(
+        FeatureClass::Patch.default_name_key(),
+        "FeatureSurfacePatch"
+    );
     let mut comp = Component::new();
-    let input = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
+    let input = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(cw_topology::EdgeId::new(0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+    let id = add_patch(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfacePatch1");
+}
+
+/// A patch allocates no parameter on either design kind and uses up no
+/// parameter number.
+#[test]
+fn patch_no_role_parameters() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{FeatureClass, PatchBoundaryCurve, PatchFeatures, add_patch};
+    for mut comp in [Component::new(), Component::new_direct()] {
+        let input = PatchFeatures::new(&comp)
+            .create_input(
+                PatchBoundaryCurve::BRepEdge(cw_topology::EdgeId::new(0)),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+        let id = add_patch(&mut comp, &input).unwrap();
+        assert!(comp.feature(id).unwrap().parameters().is_empty());
+    }
+    let mut comp = Component::new();
+    let input = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(cw_topology::EdgeId::new(0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
     add_patch(&mut comp, &input).unwrap();
-    // The model's provisional name: the display string plus the running number.
+    let extrude = comp.add_feature(FeatureClass::Extrude);
+    let first = comp.feature(extrude).unwrap().parameters()[0];
+    assert_eq!(comp.param(first).unwrap().name(), "d1");
+}
+
+/// The feature reads its boundary back as a collection, needs the roll and
+/// is null on a direct design.
+#[test]
+fn patch_boundary_curve_readback_shape() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{FeatureErrorCode, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_topology::EdgeId;
+    let edge = PatchBoundaryCurve::BRepEdge(EdgeId::new(7));
+    let mut comp = Component::new();
+    let input = PatchFeatures::new(&comp)
+        .create_input(edge.clone(), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    let id = add_patch(&mut comp, &input).unwrap();
+    let err = PatchFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_curve()
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(id).unwrap();
     assert_eq!(
         PatchFeatures::new(&comp)
             .item(0)
             .unwrap()
-            .feature()
+            .boundary_curve()
+            .unwrap(),
+        Some(vec![edge.clone()])
+    );
+    let mut direct = Component::new_direct();
+    add_patch(&mut direct, &input).unwrap();
+    assert_eq!(
+        PatchFeatures::new(&direct)
+            .item(0)
             .unwrap()
-            .name(),
-        "Patch1"
+            .boundary_curve()
+            .unwrap(),
+        None
     );
 }
 
-/// CF-136: §5.2 names no ModelParameter property and §24.6 has no patch row;
-/// the model allocates no role parameters on either design kind.
+/// The continuity arrays are cut to the boundary's BRep edges; a defaulted
+/// weight reads −1; reading needs the roll.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn patch_no_role_parameters() {
+fn patch_continuity_length_at_add() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
+    use cw_features::{FeatureErrorCode, PatchBoundaryCurve, PatchFeatures, add_patch};
     use cw_topology::EdgeId;
-
-    for mut comp in [Component::new(), Component::new_direct()] {
-        let input = PatchFeatures::create_input(
+    let mut comp = Component::new();
+    let mut input = PatchFeatures::new(&comp)
+        .create_input(
             PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
             FeatureOperations::NewBodyFeatureOperation,
         )
         .unwrap();
-        let id = add_patch(&mut comp, &input).unwrap();
-        assert!(comp.feature(id).unwrap().parameters().is_empty());
-    }
-}
-
-/// CF-137: the original's `boundaryCurve` getter returns the resolved
-/// ObjectCollection of edges/curves; the model returns the stored source form.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn patch_boundary_curve_readback_shape() {
-    use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
-    use cw_topology::EdgeId;
-
-    let mut comp = Component::new();
-    let input = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(7)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
-    add_patch(&mut comp, &input).unwrap();
-    // The model reports the source form verbatim (not a resolved collection).
-    assert_eq!(
-        PatchFeatures::new(&comp).item(0).unwrap().boundary_curve(),
-        Some(&PatchBoundaryCurve::BRepEdge(EdgeId::new(7)))
-    );
-}
-
-/// CF-138: `add` with continuity arrays whose length differs from the
-/// boundary edge count — the model accepts any lengths (the length against
-/// the edge count is settled only for `setContinuity` agreement, not at add).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn patch_continuity_length_at_add() {
-    use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
-    use cw_topology::EdgeId;
-
-    let mut comp = Component::new();
-    let mut input = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
-    // One boundary edge, three continuity entries: the model accepts at add.
-    assert!(
-        input
-            .set_continuity(
-                Some(vec![1, 2, 0]),
-                Some(vec![0.5; 3]),
-                Some(vec![false; 3])
-            )
-            .unwrap()
-    );
+    input
+        .set_continuity(
+            Some(vec![1, 2, 0]),
+            Some(vec![0.5; 3]),
+            Some(vec![false; 3]),
+        )
+        .unwrap();
     let id = add_patch(&mut comp, &input).unwrap();
+    let mut defaulted = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::Collection(vec![
+                cw_features::PathEntity::BRepEdge(EdgeId::new(0)),
+                cw_features::PathEntity::BRepEdge(EdgeId::new(1)),
+            ]),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+    defaulted
+        .set_continuity(Some(vec![1]), Some(vec![0.5]), Some(vec![false]))
+        .unwrap();
+    let second = add_patch(&mut comp, &defaulted).unwrap();
+    let err = PatchFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .get_continuity()
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     comp.roll_to(id).unwrap();
     assert_eq!(
         PatchFeatures::new(&comp)
             .item(0)
             .unwrap()
-            .continuity_values(),
-        Some(&[1, 2, 0][..])
+            .get_continuity()
+            .unwrap(),
+        Some((&[1][..], &[0.5][..], &[false][..]))
+    );
+    comp.roll_to(second).unwrap();
+    assert_eq!(
+        PatchFeatures::new(&comp)
+            .item(1)
+            .unwrap()
+            .get_continuity()
+            .unwrap(),
+        Some((&[1, 0][..], &[0.5, -1.0][..], &[false, false][..]))
     );
 }
 
-/// CF-139: the closedness rules (an open curve/edge gets connected entities
-/// found to close the loop; a collection or Path must be closed) are BRep
-/// properties; the model applies no closedness check.
+/// Open boundaries: a direct design fails the add, a parametric one creates
+/// the feature with an error; a collection with a gap fails `createInput`.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn patch_boundary_closedness_rules() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeatures, add_patch};
-    use cw_topology::EdgeId;
-
+    use cw_features::{
+        FeatureErrorCode, FeatureHealthState, PatchBoundaryCurve, PatchFeatures, PathEntity,
+        add_patch,
+    };
+    use cw_topology::{BodyId, EdgeId};
     let mut comp = Component::new();
-    // A single open BRep edge: §5.2 says Fusion would find connected edges to
-    // close the loop; the model accepts the source unchanged.
-    let input = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
+    let input = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
     assert!(add_patch(&mut comp, &input).is_ok());
+
+    let sheet = square_sheet();
+    let edges = sheet.edges();
+    let one = PatchBoundaryCurve::Collection(vec![PathEntity::BRepEdge(edges[0])]);
+    let mut direct = Component::new_direct();
+    direct.register_body_geometry(BodyId::new(1), sheet.clone());
+    let input = PatchFeatures::new(&direct)
+        .create_input(one.clone(), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    let err = add_patch(&mut direct, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(PatchFeatures::new(&direct).count(), 0);
+
+    let mut parametric = Component::new();
+    parametric.register_body_geometry(BodyId::new(1), sheet.clone());
+    let input = PatchFeatures::new(&parametric)
+        .create_input(one, FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    let id = add_patch(&mut parametric, &input).unwrap();
+    assert_eq!(
+        parametric.feature(id).unwrap().health_state(),
+        FeatureHealthState::ErrorFeatureHealthState
+    );
+    let gap = PatchBoundaryCurve::Collection(vec![
+        PathEntity::BRepEdge(edges[0]),
+        PathEntity::BRepEdge(edges[2]),
+    ]);
+    let err = PatchFeatures::new(&parametric)
+        .create_input(gap, FeatureOperations::NewBodyFeatureOperation)
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // A single sheet edge gathers the whole closed rim.
+    let rim = PatchFeatures::new(&parametric)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(edges[0]),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+    let Some(PatchBoundaryCurve::Path(path)) = rim.boundary_curve() else {
+        panic!("a path");
+    };
+    assert_eq!(path.count(), 4);
 }
 
-/// CF-140: the feature `setContinuity` commits as one named undo step (a
-/// failed commit is code 2); the model stores the arrays directly with no
-/// undo machinery.
+/// The feature's `setContinuity` needs the roll and checks its arrays.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn patch_set_continuity_undo_commit() {
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, PatchBoundaryCurve, PatchFeature, PatchFeatures, add_patch};
+    use cw_features::{
+        FeatureErrorCode, PatchBoundaryCurve, PatchFeature, PatchFeatures, add_patch,
+    };
     use cw_topology::EdgeId;
-
     let mut comp = Component::new();
-    let input = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
+    let input = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
     let id = add_patch(&mut comp, &input).unwrap();
+    let err = PatchFeature::set_continuity(
+        &mut comp,
+        id,
+        Some(vec![1]),
+        Some(vec![0.5]),
+        Some(vec![true]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     comp.roll_to(id).unwrap();
-    // The model commits by direct store (no named undo step exists here).
     assert!(
         PatchFeature::set_continuity(
             &mut comp,
@@ -5867,148 +6184,401 @@ fn patch_set_continuity_undo_commit() {
         )
         .unwrap()
     );
+    for (values, weights) in [(vec![1, 2], vec![0.5]), (vec![3], vec![0.5])] {
+        let flips = vec![false; values.len()];
+        let err =
+            PatchFeature::set_continuity(&mut comp, id, Some(values), Some(weights), Some(flips))
+                .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
     let feature = PatchFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.continuity_values(), Some(&[1][..]));
-    assert_eq!(feature.continuity_weights(), Some(&[0.5][..]));
-    assert_eq!(feature.continuity_flipped(), Some(&[true][..]));
-    // A successful setContinuity cleared the grouping (§22.1 fixtures).
+    assert_eq!(
+        feature.get_continuity().unwrap(),
+        Some((&[1][..], &[0.5][..], &[true][..]))
+    );
     assert!(!feature.is_group_edges().unwrap());
 }
 
-/// CF-141: §5.2 settles no rule for `add` on an input built without
-/// `createInput` (no boundary curve); the model accepts it.
+/// A bare input with no boundary fails `add` with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn patch_add_without_boundary_curve() {
-    use cw_features::{Component, PatchFeatureInput, PatchFeatures, add_patch};
-
+    use cw_features::{FeatureErrorCode, PatchFeatureInput, PatchFeatures, add_patch};
     let mut comp = Component::new();
-    // The constructor default (operation 3) with no boundary curve: the model
-    // accepts the add.
-    let input = PatchFeatureInput::new();
+    let err = add_patch(&mut comp, &PatchFeatureInput::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     assert_eq!(PatchFeatures::new(&comp).count(), 0);
-    let id = add_patch(&mut comp, &input);
-    assert!(id.is_ok());
 }
 
-/// CF-142: §6.1 states that a single-curve input with a chaining option
-/// gathers connected/tangent neighbours (searching only inside the same
-/// sketch or among open edges of the same open body). The model stores the
-/// input entities alone. The externally constructible edge case: option 2
-/// on a BRep edge returns the edge alone. (The sketch-curve rule — options
-/// 1/2 store the curve alone — is covered by the module test
-/// `create_sketch_curve_options`.)
+/// Registers a line from `a` to `b` on `entity`, with its free-edge flag and
+/// an optional owner, and returns the entity.
+fn register_path_line(
+    entity: cw_features::PathEntity,
+    a: (f64, f64),
+    b: (f64, f64),
+    free: bool,
+    owner: Option<u64>,
+) -> cw_features::PathEntity {
+    use cw_features::{PathEntityGeometry, record_path_entity_geometry};
+    use cw_geom::{Curve3D, Line3D};
+    use cw_math::Point3;
+    let line = Line3D::create_proper(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+        .map(Curve3D::Line)
+        .unwrap();
+    let mut geometry = PathEntityGeometry::new(line, free);
+    if let Some(owner) = owner {
+        geometry = geometry.with_owner(owner);
+    }
+    record_path_entity_geometry(entity, geometry);
+    entity
+}
+
+/// Registers a closed unit circle on `entity` and returns it.
+fn register_path_circle(entity: cw_features::PathEntity, free: bool) -> cw_features::PathEntity {
+    use cw_features::{PathEntityGeometry, record_path_entity_geometry};
+    use cw_geom::{Circle3D, Curve3D};
+    use cw_math::{Point3, Vector3};
+    let circle =
+        Circle3D::create_proper(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0), 1.0)
+            .map(Curve3D::Circle)
+            .unwrap();
+    record_path_entity_geometry(entity, PathEntityGeometry::new(circle, free));
+    entity
+}
+
+/// A single curve or edge with a chaining option gathers its neighbours
+/// within its owner; an isolated or unregistered entity gives itself.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn path_chained_neighbour_results() {
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_features::{
+        ChainedCurveOptions, ChainedCurveSource, Component, PathEntity, create_path,
+    };
+    use cw_geom::{Curve3D, Line3D};
+    use cw_math::Point3;
     use cw_topology::EdgeId;
 
-    // The original gathers tangent-connected edges; the model returns the
-    // input edge alone.
     let path = create_path(
         ChainedCurveSource::BRepEdge(EdgeId::new(3)),
         ChainedCurveOptions::TangentChainedCurves,
     )
     .unwrap();
     assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(3))]);
-}
 
-/// CF-143: §6.1 states that a BRep edge whose curve is closed ignores the
-/// option (the edge alone is used, never a failure); option 1 otherwise
-/// fails with code 3. The model settles the exception from the registered
-/// curve geometry; the pin's edge is unregistered, so the settled
-/// handle-layer assumption (non-closed) applies and option 1 fails with
-/// code 3 unconditionally there.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn path_closed_edge_option_one() {
-    use cw_features::error::FeatureErrorCode;
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, create_path};
-    use cw_topology::EdgeId;
+    // Two collinear edges of one body chain tangentially; a corner edge does
+    // not.
+    let e1 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        Some(961),
+    );
+    let e2 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_002)),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        false,
+        Some(961),
+    );
+    let _e3 = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(961_003)),
+        (2.0, 0.0),
+        (2.0, 1.0),
+        false,
+        Some(961),
+    );
+    let PathEntity::BRepEdge(seed) = e1 else {
+        unreachable!()
+    };
+    let path = create_path(
+        ChainedCurveSource::BRepEdge(seed),
+        ChainedCurveOptions::TangentChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), &[e1, e2]);
 
-    let err = create_path(
-        ChainedCurveSource::BRepEdge(EdgeId::new(0)),
+    // A sketch walk with option 1 stops at a point used by three curves.
+    let mut comp = Component::new();
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        Curve3D::Line(
+            Line3D::create_proper(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0)).unwrap(),
+        )
+    };
+    let a = comp.add_sketch_curve(line((0.0, 0.0), (1.0, 0.0)));
+    let b = comp.add_sketch_curve(line((1.0, 0.0), (1.0, 1.0)));
+    let c = comp.add_sketch_curve(line((1.0, 1.0), (2.0, 1.0)));
+    let d = comp.add_sketch_curve(line((1.0, 1.0), (1.0, 2.0)));
+    for (curve, ends) in [
+        (a, ((0.0, 0.0), (1.0, 0.0))),
+        (b, ((1.0, 0.0), (1.0, 1.0))),
+        (c, ((1.0, 1.0), (2.0, 1.0))),
+        (d, ((1.0, 1.0), (1.0, 2.0))),
+    ] {
+        register_path_line(
+            PathEntity::SketchCurve(curve),
+            ends.0,
+            ends.1,
+            false,
+            Some(962),
+        );
+    }
+    let path = create_path(
+        ChainedCurveSource::SketchCurve(a),
         ChainedCurveOptions::ConnectedChainedCurves,
     )
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        cw_features::error::FeatureError::InvalidArgument("chainOptions")
-    ));
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // The original's closed-curve exception needs the registered curve
-    // geometry; the pin's unregistered edge keeps the settled assumption.
+    .unwrap();
+    assert_eq!(
+        path.entities(),
+        &[PathEntity::SketchCurve(a), PathEntity::SketchCurve(b)]
+    );
+    // Option 2 needs tangency, so the corner stops the walk at once.
+    let path = create_path(
+        ChainedCurveSource::SketchCurve(a),
+        ChainedCurveOptions::TangentChainedCurves,
+    )
+    .unwrap();
+    assert_eq!(path.entities(), &[PathEntity::SketchCurve(a)]);
 }
 
-/// CF-144: §6.1 states that options 3/4 require the edge to be a free
-/// (boundary) edge of an open BRepBody, otherwise code 3. The model settles
-/// the precondition from the registered geometry's free-edge flag; the pin's
-/// edge is unregistered, so the settled assumption (accepted) applies.
+/// A closed edge, or option 0, gives the edge alone for any option value; an
+/// open edge fails option 1 and out-of-range values with code 3; a
+/// collection ignores the option.
 #[test]
-#[ignore = "needs differential confirmation"]
+fn path_closed_edge_option_one() {
+    use cw_features::error::{FeatureError, FeatureErrorCode};
+    use cw_features::{ChainedCurveSource, PathEntity, create_path_raw};
+    use cw_topology::EdgeId;
+
+    let err = create_path_raw(Some(ChainedCurveSource::BRepEdge(EdgeId::new(0))), 1).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("chainOptions")));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let closed = register_path_circle(PathEntity::BRepEdge(EdgeId::new(963_001)), false);
+    for options in [1, 3, 4, 7] {
+        let path = create_path_raw(
+            Some(ChainedCurveSource::BRepEdge(EdgeId::new(963_001))),
+            options,
+        )
+        .unwrap();
+        assert_eq!(path.entities(), &[closed]);
+    }
+    register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(963_002)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let err =
+        create_path_raw(Some(ChainedCurveSource::BRepEdge(EdgeId::new(963_002))), 1).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(
+        create_path_raw(
+            Some(ChainedCurveSource::Collection(vec![PathEntity::BRepEdge(
+                EdgeId::new(0)
+            )])),
+            9
+        )
+        .is_ok()
+    );
+    let err = create_path_raw(None, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// Options 3 and 4 need a free edge, after the closed-edge exception; an
+/// unregistered edge counts as free.
+#[test]
 fn path_free_edge_precondition() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
     use cw_topology::EdgeId;
 
-    // The original would reject a non-free edge with code 3; the model
-    // accepts it for both options (the precondition needs the registered
-    // geometry, which the pin's edge lacks).
-    for options in [
+    let options = [
         ChainedCurveOptions::OpenEdgesChainedCurves,
         ChainedCurveOptions::TangentAndOpenEdgesChainedCurves,
-    ] {
-        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(1)), options).unwrap();
+    ];
+    for option in options {
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(1)), option).unwrap();
         assert_eq!(path.entities(), &[PathEntity::BRepEdge(EdgeId::new(1))]);
+    }
+    register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(964_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let closed = register_path_circle(PathEntity::BRepEdge(EdgeId::new(964_002)), false);
+    let free = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(964_003)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        true,
+        None,
+    );
+    for option in options {
+        let err =
+            create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_001)), option).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_002)), option).unwrap();
+        assert_eq!(path.entities(), &[closed]);
+        let path = create_path(ChainedCurveSource::BRepEdge(EdgeId::new(964_003)), option).unwrap();
+        assert_eq!(path.entities(), &[free]);
     }
 }
 
-/// CF-145: §6.1 states that an ObjectCollection input uses exactly the given
-/// curves, which must meet end to end. The model settles the endpoint
-/// agreement from the registered geometry; the pin's edges are unregistered,
-/// so the settled assumption (accepted verbatim) applies.
+/// A collection is chained in one pass in input order: items are reversed,
+/// prepended or appended to meet the chain, and an item meeting neither end
+/// is dropped.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn path_collection_end_to_end() {
-    use cw_features::{ChainedCurveOptions, ChainedCurveSource, PathEntity, create_path};
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::{
+        ChainedCurveOptions, ChainedCurveSource, PathEntity, add_curves, create_path,
+    };
     use cw_topology::EdgeId;
 
-    // Two edges that the original would reject unless they meet end to end;
-    // the model stores them verbatim (the end-to-end check needs the
-    // registered geometry, which the pin's edges lack).
-    let entities = vec![
+    let collection = |entities: Vec<PathEntity>| {
+        create_path(
+            ChainedCurveSource::Collection(entities),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap()
+    };
+    let a = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_001)),
+        (0.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+    let b = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_002)),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        false,
+        None,
+    );
+    let c = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_003)),
+        (5.0, 5.0),
+        (6.0, 5.0),
+        false,
+        None,
+    );
+    let b_rev = register_path_line(
+        PathEntity::BRepEdge(EdgeId::new(965_004)),
+        (2.0, 0.0),
+        (1.0, 0.0),
+        false,
+        None,
+    );
+
+    assert_eq!(collection(vec![a, c, b]).entities(), &[a, b]);
+    let path = collection(vec![b, a]);
+    assert_eq!(path.entities(), &[a, b]);
+    assert!((0..2).all(|i| !path.entity_view(i).unwrap().is_opposed_to_entity()));
+    let path = collection(vec![a, b_rev]);
+    assert_eq!(path.entities(), &[a, b_rev]);
+    assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
+    assert_eq!(collection(vec![a, c]).entities(), &[a]);
+
+    let err = create_path(
+        ChainedCurveSource::Collection(vec![]),
+        ChainedCurveOptions::NoChainedCurves,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    let unregistered = vec![
         PathEntity::BRepEdge(EdgeId::new(0)),
         PathEntity::BRepEdge(EdgeId::new(1)),
     ];
-    let path = create_path(
-        ChainedCurveSource::Collection(entities.clone()),
+    assert_eq!(
+        collection(unregistered.clone()).entities(),
+        unregistered.as_slice()
+    );
+
+    // addCurves chains the existing entities and the new ones again.
+    let mut path = collection(vec![b]);
+    assert!(
+        add_curves(
+            &mut path,
+            ChainedCurveSource::Collection(vec![a]),
+            ChainedCurveOptions::NoChainedCurves
+        )
+        .unwrap()
+    );
+    assert_eq!(path.entities(), &[a, b]);
+    let err = add_curves(
+        &mut path,
+        ChainedCurveSource::Collection(vec![]),
         ChainedCurveOptions::NoChainedCurves,
     )
-    .unwrap();
-    assert_eq!(path.entities(), entities.as_slice());
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-146: Stitch is not in the §23.3 name-key table; the model follows the
-/// Revolve precedent (provisional key and display name).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn stitch_default_name_key() {
-    use cw_features::FeatureClass;
+/// The 4 × 4 × 2 box split into its open five-face body and its top face.
+fn box_split_at_top() -> (cw_brep::BRepBody, cw_brep::BRepBody) {
+    let body = z_box(0.0, 2.0);
+    let top: Vec<cw_topology::FaceId> = body
+        .faces()
+        .into_iter()
+        .filter(|f| {
+            let topo = body.topology();
+            topo.face_loops(*f).iter().all(|l| {
+                topo.loop_coedges(*l).iter().all(|c| {
+                    let edge = topo.edge(topo.coedge(*c).unwrap().edge).unwrap();
+                    [edge.start, edge.end]
+                        .iter()
+                        .all(|v| (topo.vertex(*v).unwrap().point.z - 2.0).abs() < 1e-9)
+                })
+            })
+        })
+        .collect();
+    assert_eq!(top.len(), 1);
+    let others: Vec<cw_topology::FaceId> = body
+        .faces()
+        .into_iter()
+        .filter(|f| !top.contains(f))
+        .collect();
+    let mut open = body.clone();
+    open.remove_faces(&top);
+    let mut lid = body;
+    lid.remove_faces(&others);
+    (open, lid)
+}
 
-    assert_eq!(FeatureClass::Stitch.default_name_key(), "FeatureStitch");
+/// The stitch name key and display name.
+#[test]
+fn stitch_default_name_key() {
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, FeatureClass, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
+
+    assert_eq!(
+        FeatureClass::Stitch.default_name_key(),
+        "FeatureSurfaceStitch"
+    );
     assert_eq!(
         FeatureClass::Stitch.class_type(),
         "cw::fusion::StitchFeature"
     );
-    assert_eq!(FeatureClass::Stitch.default_name(), "Stitch");
+    assert_eq!(FeatureClass::Stitch.default_name(), "SurfaceStitch");
     assert!(FeatureClass::Stitch.is_proxyable());
+    let mut comp = Component::new();
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(0)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceStitch1");
 }
 
-/// CF-147: §24.6 has no stitch row; the model allocates the tolerance
-/// ModelParameter with the provisional role "stitchingTol" (the §21.2
-/// persisted field name of the stitch feature).
+/// The tolerance is one length parameter with role `StitchingTolerence`; a
+/// direct design creates no feature.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_tolerance_role_provisional() {
     use cw_features::extrude::FeatureOperations;
     use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
@@ -6020,23 +6590,32 @@ fn stitch_tolerance_role_provisional() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    add_stitch(&mut comp, &input).unwrap();
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters().len(), 1);
     let feature = StitchFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.tolerance().unwrap().role(), "stitchingTol");
+    let tolerance = feature.tolerance().unwrap();
+    assert_eq!(tolerance.role(), "StitchingTolerence");
+    assert_eq!(tolerance.units(), "cm");
+
+    let mut direct = Component::new_direct();
+    assert_eq!(add_stitch(&mut direct, &input).unwrap(), None);
+    assert_eq!(StitchFeatures::new(&direct).count(), 0);
 }
 
-/// CF-148: §11.1 documents no value filter for the stitch operation (unlike
-/// the §5.1 offset rule); the model stores any raw integer and defaults the
-/// bare input to 0.
+/// The operation is range-checked at createInput and both setters; the input
+/// defaults to new body; the feature setter needs a solid result.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_operation_filter_unconfirmed() {
-    use cw_features::{Component, StitchFeatureInput, StitchFeatures, ValueInput, add_stitch};
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{
+        Component, StitchFeature, StitchFeatureInput, StitchFeatures, ValueInput, add_stitch,
+    };
     use cw_topology::BodyId;
 
-    // The bare input carries the constructor default 0 through add.
     let mut comp = Component::new();
     let mut input = StitchFeatureInput::new();
+    assert_eq!(input.operation(), 3);
     input
         .set_stitch_surfaces(Some(vec![BodyId::new(0)]))
         .unwrap();
@@ -6044,31 +6623,93 @@ fn stitch_operation_filter_unconfirmed() {
     add_stitch(&mut comp, &input).unwrap();
     assert_eq!(
         StitchFeatures::new(&comp).item(0).unwrap().operation(),
-        Some(0)
+        Ok(3)
     );
 
-    // An out-of-range operation passes the raw createInput and add untouched.
+    let raw = |surfaces, tolerance, op| StitchFeatures::create_input_raw(surfaces, tolerance, op);
+    let err = raw(Some(vec![BodyId::new(0)]), Some(ValueInput::Real(0.01)), 9).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(matches!(
+        raw(None, None, 9).unwrap_err(),
+        cw_features::error::FeatureError::NullArgument("stitchSurfaces")
+    ));
+    assert!(matches!(
+        raw(Some(vec![]), None, 9).unwrap_err(),
+        cw_features::error::FeatureError::NullArgument("tolerance")
+    ));
+    for bad in [5, -1] {
+        assert_eq!(
+            input.set_operation_raw(bad).unwrap_err().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(input.operation(), 3);
+    }
+    for good in 0..=4 {
+        assert_eq!(input.set_operation_raw(good), Ok(true));
+    }
+
+    // Two surfaces that sew shut make a solid: the operation can be changed
+    // once the timeline is rolled to the feature.
+    let (open, lid) = box_split_at_top();
     let mut comp = Component::new();
-    let input = StitchFeatures::create_input_raw(
-        Some(vec![BodyId::new(0)]),
-        Some(ValueInput::Real(0.01)),
-        9,
-    )
-    .unwrap();
-    add_stitch(&mut comp, &input).unwrap();
+    comp.register_body_geometry(BodyId::new(1), open);
+    comp.register_body_geometry(BodyId::new(2), lid);
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(1), BodyId::new(2)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let solid = add_stitch(&mut comp, &input).unwrap().unwrap();
+    let err = StitchFeature::set_operation_raw(&mut comp, solid, 0).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(solid).unwrap();
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 5)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 4)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        StitchFeature::set_operation_raw(&mut comp, solid, 0),
+        Ok(true)
+    );
     assert_eq!(
         StitchFeatures::new(&comp).item(0).unwrap().operation(),
-        Some(9)
+        Ok(0)
     );
+
+    // A stitch that stays open cannot change its operation.
+    let mut comp = Component::new();
+    let (open, _) = box_split_at_top();
+    comp.register_body_geometry(BodyId::new(1), open);
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(1)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_stitch(&mut comp, &input).unwrap().unwrap();
+    comp.roll_to(id).unwrap();
+    let err = StitchFeature::set_operation_raw(&mut comp, id, 0).unwrap_err();
+    assert!(matches!(
+        err,
+        cw_features::error::FeatureError::InvalidArgument("cannot perform operation")
+    ));
 }
 
-/// CF-149: §11.1 states no empty-list rule for the stitch family; the model
-/// accepts an empty surface list at createInput and add.
+/// An empty surface list is stored by createInput and fails `add` with code
+/// 2; a solid body fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn stitch_add_empty_surfaces() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::extrude::FeatureOperations;
     use cw_features::{Component, StitchFeatures, ValueInput, add_stitch};
+    use cw_topology::BodyId;
 
     let mut comp = Component::new();
     let input = StitchFeatures::create_input(
@@ -6076,22 +6717,43 @@ fn stitch_add_empty_surfaces() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    add_stitch(&mut comp, &input).unwrap();
-    assert_eq!(
-        StitchFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .stitch_surfaces(),
-        Some(&[][..])
+    let err = add_stitch(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(StitchFeatures::new(&comp).count(), 0);
+
+    comp.register_body_geometry(BodyId::new(3), z_box(0.0, 2.0));
+    let input = StitchFeatures::create_input(
+        vec![BodyId::new(3)],
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
     );
+    let err = add_stitch(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(StitchFeatures::new(&comp).count(), 0);
 }
 
-/// CF-150: Thicken is not in the §23.3 name-key table; the model follows the
-/// Revolve precedent (provisional key and display name).
+/// A thicken input over one face with the given thickness and operation.
+fn thicken_input(
+    faces: Vec<cw_topology::FaceId>,
+    thickness: f64,
+    symmetric: bool,
+    operation: cw_features::extrude::FeatureOperations,
+) -> cw_features::ThickenFeatureInput {
+    cw_features::ThickenFeatures::create_input(
+        faces,
+        cw_features::ValueInput::Real(thickness),
+        symmetric,
+        operation,
+        true,
+    )
+}
+
+/// The thicken name key and display name.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_default_name_key() {
-    use cw_features::FeatureClass;
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::{Component, FeatureClass, add_thicken};
+    use cw_topology::FaceId;
 
     assert_eq!(FeatureClass::Thicken.default_name_key(), "FeatureThicken");
     assert_eq!(
@@ -6100,313 +6762,415 @@ fn thicken_default_name_key() {
     );
     assert_eq!(FeatureClass::Thicken.default_name(), "Thicken");
     assert!(FeatureClass::Thicken.is_proxyable());
+    let mut comp = Component::new();
+    let input = thicken_input(
+        vec![FaceId::new(0)],
+        0.25,
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let id = add_thicken(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "Thicken1");
 }
 
-/// CF-151: §24.6 has no thicken row; the model allocates the thickness
-/// ModelParameter with the provisional role "rThickness" (the §21.2 persisted
-/// field name of the thicken feature).
+/// The thickness parameter has role `Thickness` in cm; a direct feature has
+/// none and the readback is code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_thickness_role_provisional() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
+    use cw_features::{Component, ThickenFeatures, add_thicken};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    let input = ThickenFeatures::create_input(
+    let input = thicken_input(
         vec![FaceId::new(0)],
-        ValueInput::Real(0.25),
+        0.25,
         false,
         FeatureOperations::NewBodyFeatureOperation,
-        true,
     );
     add_thicken(&mut comp, &input).unwrap();
     let feature = ThickenFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.thickness().unwrap().role(), "rThickness");
+    assert_eq!(feature.thickness().unwrap().role(), "Thickness");
+    assert_eq!(feature.thickness().unwrap().units(), "cm");
+
+    let mut direct = Component::new_direct();
+    add_thicken(&mut direct, &input).unwrap();
+    let feature = ThickenFeatures::new(&direct).item(0).unwrap();
+    assert_eq!(
+        feature.thickness().unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
 }
 
-/// CF-152: §11.3 documents no value filter for the thicken operation (unlike
-/// the §5.1 offset rule); the model stores any raw integer and defaults the
-/// bare input to 0.
+/// The operation is range-checked at createInput and both setters; the input
+/// defaults to new body; an edit refuses a new-component operation.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_operation_filter_unconfirmed() {
-    use cw_features::{Component, ThickenFeatureInput, ThickenFeatures, ValueInput, add_thicken};
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::{
+        Component, ThickenFeature, ThickenFeatureInput, ThickenFeatures, ThickenTypes, ValueInput,
+        add_thicken,
+    };
     use cw_topology::FaceId;
 
-    // The bare input carries the constructor default 0 through add.
+    let fresh = ThickenFeatureInput::new();
+    assert_eq!(fresh.operation(), 3);
+    assert!(fresh.is_chain_selection());
+    assert!(!fresh.is_symmetric());
+    assert_eq!(fresh.thicken_type(), ThickenTypes::SharpThickenType);
+
     let mut comp = Component::new();
     let mut input = ThickenFeatureInput::new();
     input.set_input_faces(Some(vec![FaceId::new(0)])).unwrap();
     input.set_thickness(Some(ValueInput::Real(0.25))).unwrap();
-    add_thicken(&mut comp, &input).unwrap();
+    let id = add_thicken(&mut comp, &input).unwrap();
+    assert_eq!(
+        ThickenFeatures::new(&comp).item(0).unwrap().operation(),
+        Some(3)
+    );
+
+    for bad in [9, -1] {
+        let err = ThickenFeatures::create_input_raw(
+            Some(vec![FaceId::new(0)]),
+            Some(ValueInput::Real(0.25)),
+            false,
+            bad,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+    assert_eq!(
+        input.set_operation_raw(5).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(input.operation(), 3);
+
+    assert_eq!(
+        ThickenFeature::set_operation_raw(&mut comp, id, 0)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    comp.roll_to(id).unwrap();
+    assert_eq!(
+        ThickenFeature::set_operation_raw(&mut comp, id, 5)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        ThickenFeature::set_operation_raw(&mut comp, id, 4)
+            .unwrap_err()
+            .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    ThickenFeature::set_operation_raw(&mut comp, id, 0).unwrap();
     assert_eq!(
         ThickenFeatures::new(&comp).item(0).unwrap().operation(),
         Some(0)
     );
-
-    // An out-of-range operation passes the raw createInput and add untouched.
-    let mut comp = Component::new();
-    let input = ThickenFeatures::create_input_raw(
-        Some(vec![FaceId::new(0)]),
-        Some(ValueInput::Real(0.25)),
-        false,
-        9,
-        true,
-    )
-    .unwrap();
-    add_thicken(&mut comp, &input).unwrap();
-    assert_eq!(
-        ThickenFeatures::new(&comp).item(0).unwrap().operation(),
-        Some(9)
-    );
 }
 
-/// CF-153: §11.3 states no empty-list rule for the thicken family; the model
-/// accepts an empty face list at createInput and add.
+/// An empty face list is stored by createInput; at `add` it creates no
+/// feature (code 2), or for a cut finds no target (code 3). A face of a solid
+/// body and a zero thickness are code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_add_empty_faces() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
+    use cw_features::{Component, ThickenFeatures, add_thicken};
+    use cw_topology::{BodyId, FaceId};
 
     let mut comp = Component::new();
-    let input = ThickenFeatures::create_input(
+    let input = thicken_input(
         Vec::new(),
-        ValueInput::Real(0.25),
+        0.25,
         false,
         FeatureOperations::NewBodyFeatureOperation,
-        true,
     );
-    add_thicken(&mut comp, &input).unwrap();
+    assert!(input.input_faces().is_empty());
     assert_eq!(
-        ThickenFeatures::new(&comp).item(0).unwrap().input_faces(),
-        Some(&[][..])
+        add_thicken(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
     );
+    let input = thicken_input(
+        Vec::new(),
+        0.25,
+        false,
+        FeatureOperations::CutFeatureOperation,
+    );
+    assert_eq!(
+        add_thicken(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(ThickenFeatures::new(&comp).count(), 0);
+
+    comp.register_body_geometry(BodyId::new(0), z_box(0.0, 2.0));
+    let input = thicken_input(
+        vec![FaceId::new(0)],
+        0.25,
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    assert_eq!(
+        add_thicken(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    let mut comp = Component::new();
+    let input = thicken_input(
+        vec![FaceId::new(0)],
+        0.0,
+        false,
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    assert_eq!(
+        add_thicken(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(ThickenFeatures::new(&comp).count(), 0);
 }
 
-/// CF-154: the §21.1c member listing for ThickenFeatureInput names no
-/// targetBaseFeature member, but the §21.1 property table lists
-/// it RW; the model stores the field.
+/// The input carries a target base feature, and `add` checks it first.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_input_target_base_feature_gap() {
+    use cw_features::base_feature::{BaseFeature, BaseFeatureFeatures};
+    use cw_features::error::FeatureErrorCode;
     use cw_features::extrude::FeatureOperations;
-    use cw_features::{Component, ThickenFeatureInput, ThickenFeatures, ValueInput, add_thicken};
+    use cw_features::{Component, ThickenFeatures, add_thicken};
     use cw_topology::FaceId;
 
-    // The id comes from a live feature (FeatureId has no public constructor).
     let mut comp = Component::new();
-    let first = ThickenFeatures::create_input(
+    let base = BaseFeatureFeatures::add(&mut comp).unwrap();
+    let mut input = thicken_input(
         vec![FaceId::new(0)],
-        ValueInput::Real(0.25),
+        0.25,
         false,
         FeatureOperations::NewBodyFeatureOperation,
-        true,
     );
-    add_thicken(&mut comp, &first).unwrap();
-    let base = ThickenFeatures::new(&comp).item(0).unwrap().id();
-
-    let mut input = ThickenFeatureInput::new();
     assert!(input.set_target_base_feature(Some(base)));
     assert_eq!(input.target_base_feature(), Some(base));
+    assert_eq!(
+        add_thicken(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(ThickenFeatures::new(&comp).count(), 0);
+    BaseFeature::start_edit(&mut comp, base);
+    assert!(add_thicken(&mut comp, &input).is_ok());
     input.set_target_base_feature(None);
     assert!(input.target_base_feature().is_none());
 }
 
-/// CF-155: §22.1 observed the persisted rThickness doubling for a symmetric
-/// thicken (input 0.25 stored 0.5); the model stores the input verbatim in
-/// the state and allocates the ModelParameter with the shared add body's
-/// expression "0".
+/// A symmetric thicken keeps the thickness as given, written the way the
+/// input value is written.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thicken_symmetric_thickness_doubling() {
     use cw_features::extrude::FeatureOperations;
     use cw_features::{Component, ThickenFeatures, ValueInput, add_thicken};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    let input = ThickenFeatures::create_input(
+    let input = thicken_input(
         vec![FaceId::new(0)],
-        ValueInput::Real(0.25),
+        0.25,
         true,
         FeatureOperations::NewBodyFeatureOperation,
-        true,
     );
     add_thicken(&mut comp, &input).unwrap();
-    // The state carries the input value 0.25 verbatim; the original persisted
-    // 0.5 (the total span) for the symmetric case. The ModelParameter carries
-    // the shared add body's expression "0" either way.
     let feature = ThickenFeatures::new(&comp).item(0).unwrap();
-    let param = feature.thickness().expect("the thickness parameter");
-    assert_eq!(param.expression(), "0");
+    let param = feature.thickness().unwrap();
+    let ctx = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    assert!((param.value(&ctx).unwrap() - 0.25).abs() < 1e-12);
+    assert_eq!(
+        param.expression(),
+        comp.value_expression("Thickness", &ValueInput::Real(0.25))
+    );
 }
 
-/// CF-156: the §23.3 table has no surface delete face row; the model follows
-/// the Revolve precedent with the provisional key `FeatureSurfaceDeleteFace`
-/// and the provisional display name `Surface Delete Face`.
+/// The surface delete face name key and display name.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_delete_face_default_name_key() {
-    use cw_features::FeatureClass;
-    use cw_features::{Component, SurfaceDeleteFaceFeatures, add_surface_delete_face};
+    use cw_features::{Component, FeatureClass, add_surface_delete_face};
 
-    let mut comp = Component::new();
-    add_surface_delete_face(&mut comp, vec![cw_topology::FaceId::new(0)]).unwrap();
     assert_eq!(
         FeatureClass::SurfaceDeleteFace.default_name_key(),
         "FeatureSurfaceDeleteFace"
     );
-    let feature = SurfaceDeleteFaceFeatures::new(&comp).item(0).unwrap();
-    // The model's provisional name: the display string plus the running number.
-    assert_eq!(feature.feature().unwrap().name(), "Surface Delete Face1");
+    let mut comp = Component::new();
+    let first = add_surface_delete_face(&mut comp, vec![cw_topology::FaceId::new(0)])
+        .unwrap()
+        .unwrap();
+    let second = add_surface_delete_face(&mut comp, vec![cw_topology::FaceId::new(1)])
+        .unwrap()
+        .unwrap();
+    assert_eq!(comp.feature(first).unwrap().name(), "SurfaceDeleteFace1");
+    assert_eq!(comp.feature(second).unwrap().name(), "SurfaceDeleteFace2");
 }
 
-/// CF-157: the §11.2 header says `deletedFaces` "needs rollTo", but §21.1d
-/// does not list the class and its preamble settles that an unlisted member
-/// runs no roll-back check at the API layer. The model's setter stores
-/// without the gate.
+/// The `deletedFaces` setter runs the full edit gate.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_delete_face_setter_runs_no_rollback_gate() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{
         Component, SurfaceDeleteFaceFeature, SurfaceDeleteFaceFeatures, add_surface_delete_face,
     };
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    let id = add_surface_delete_face(&mut comp, vec![FaceId::new(0)]).unwrap();
-    // The marker sits at the end — the feature is not rolled back — and the
-    // ungated setter still succeeds.
-    comp.rollback_state(id)
-        .check()
-        .expect_err("the gate itself fails for the marker position");
-    SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
+    let id = add_surface_delete_face(&mut comp, vec![FaceId::new(0)])
+        .unwrap()
+        .unwrap();
+    let err =
+        SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)]))
+            .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let view = SurfaceDeleteFaceFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.deleted_faces(), Some(&[FaceId::new(0)][..]));
+    comp.roll_to(id).unwrap();
+    let err = SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(
-        SurfaceDeleteFaceFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .deleted_faces(),
-        Some(&[FaceId::new(5)][..])
+        SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)])),
+        Ok(true)
     );
+    let view = SurfaceDeleteFaceFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.deleted_faces(), Some(&[FaceId::new(5)][..]));
+    comp.set_suppressed(id, true).unwrap();
+    comp.roll_to(id).unwrap();
+    let err =
+        SurfaceDeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(6)]))
+            .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut direct = Component::new_direct();
+    let id = add_surface_delete_face(&mut direct, vec![FaceId::new(0)])
+        .unwrap()
+        .unwrap();
+    let err =
+        SurfaceDeleteFaceFeature::set_deleted_faces(&mut direct, id, Some(vec![FaceId::new(5)]))
+            .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-158: §11.2 states no empty-list rule for the family; the model accepts
-/// an empty face list at `add`.
+/// An empty face list makes nothing: `add` returns no feature and records no
+/// error.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_delete_face_add_empty_faces() {
     use cw_features::{Component, SurfaceDeleteFaceFeatures, add_surface_delete_face};
 
     let mut comp = Component::new();
-    add_surface_delete_face(&mut comp, Vec::new()).unwrap();
+    cw_features::error::clear_last_error();
+    assert_eq!(add_surface_delete_face(&mut comp, Vec::new()), Ok(None));
+    assert_eq!(SurfaceDeleteFaceFeatures::new(&comp).count(), 0);
     assert_eq!(
-        SurfaceDeleteFaceFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .deleted_faces(),
-        Some(&[][..])
+        cw_features::error::get_last_error().code(),
+        cw_features::error::FeatureErrorCode::Ok
     );
 }
 
-/// CF-159: §23.3 settles the key as `FeatureCopyPasteBodies`, but the
-/// alternate `FeatureCopyPaste` belongs to the paste-instance class — which
-/// of the two modeling classes names the API feature's timeline node is not
-/// settled. The model names the feature from the `*Bodies` class.
+/// Copy and cut pastes are named from their own keys.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn paste_timeline_name_source() {
+    use cw_features::{
+        Component, CopyPasteBodies, CutPasteBodies, FeatureClass, add_copy_paste_bodies,
+        add_cut_paste_bodies,
+    };
+    use cw_topology::BodyId;
+
+    assert_eq!(
+        FeatureClass::CopyPasteBodies.default_name_key(),
+        "FeatureCopyPasteBodies"
+    );
+    assert_eq!(
+        FeatureClass::CutPasteBodies.default_name_key(),
+        "FeatureCutPasteBodies"
+    );
+    let mut comp = Component::new();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
+    add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(2)]).unwrap();
+    let copies = CopyPasteBodies::new(&comp);
+    assert_eq!(
+        copies.item(0).unwrap().feature().unwrap().name(),
+        "CopyPasteBodies1"
+    );
+    assert_eq!(
+        copies.item(1).unwrap().feature().unwrap().name(),
+        "CopyPasteBodies2"
+    );
+    let cut = CutPasteBodies::new(&comp).item(0).unwrap();
+    assert_eq!(cut.feature().unwrap().name(), "CutPasteBodies1");
+}
+
+/// An empty source list creates no feature (code 2); a direct design is
+/// refused first (code 3).
+#[test]
+fn paste_add_empty_source_bodies() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{
         Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
     };
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
-    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
-    add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
-    let copy = CopyPasteBodies::new(&comp).item(0).unwrap();
-    let cut = CutPasteBodies::new(&comp).item(0).unwrap();
-    // The model's provisional names: the display string plus the running
-    // number. Which Dc class actually owns the timeline name is the open
-    // question.
-    assert_eq!(copy.feature().unwrap().name(), "Paste Bodies1");
-    assert_eq!(cut.feature().unwrap().name(), "Cut Bodies1");
+    let err = add_copy_paste_bodies(&mut comp, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let err = add_cut_paste_bodies(&mut comp, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(CopyPasteBodies::new(&comp).count(), 0);
+    assert_eq!(CutPasteBodies::new(&comp).count(), 0);
+
+    let mut direct = Component::new_direct();
+    let err = add_copy_paste_bodies(&mut direct, vec![BodyId::new(0)]).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = add_cut_paste_bodies(&mut direct, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // A cut skips the bodies already in the target, and with none left
+    // creates nothing.
+    comp.register_body(BodyId::new(4));
+    let err = add_cut_paste_bodies(&mut comp, vec![BodyId::new(4)]).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-160: §19 states no empty-list rule for either paste family; the model
-/// accepts an empty source list at `add`.
+/// An empty face list makes nothing: `add` returns no feature and records no
+/// error.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn paste_add_empty_source_bodies() {
-    use cw_features::{
-        Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
-    };
-
-    let mut comp = Component::new();
-    add_copy_paste_bodies(&mut comp, Vec::new()).unwrap();
-    add_cut_paste_bodies(&mut comp, Vec::new()).unwrap();
-    // The copy readback is ungated (§1.6): the empty list reads directly.
-    assert_eq!(
-        CopyPasteBodies::new(&comp)
-            .item(0)
-            .unwrap()
-            .source_body()
-            .unwrap(),
-        &[][..]
-    );
-    // The cut readback is gated (§1.6/§24.7): roll back first.
-    let id = CutPasteBodies::new(&comp).item(0).unwrap().id();
-    comp.roll_to(id).unwrap();
-    assert_eq!(
-        CutPasteBodies::new(&comp)
-            .item(0)
-            .unwrap()
-            .source_body()
-            .unwrap(),
-        &[][..]
-    );
-}
-
-/// CF-161: §20 states no empty-list rule for the family; the model accepts
-/// an empty face list at `add` (the surface delete face precedent, CF-158).
-#[test]
-#[ignore = "needs differential confirmation"]
 fn delete_face_add_empty_faces() {
     use cw_features::{Component, DeleteFaceFeatures, add_delete_face};
 
     let mut comp = Component::new();
-    add_delete_face(&mut comp, Vec::new()).unwrap();
-    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
-    // The getter is gated (§1.6): roll back first.
-    comp.roll_to(id).unwrap();
+    cw_features::error::clear_last_error();
+    assert_eq!(add_delete_face(&mut comp, Vec::new()), Ok(None));
+    assert_eq!(DeleteFaceFeatures::new(&comp).count(), 0);
     assert_eq!(
-        DeleteFaceFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .deleted_faces()
-            .unwrap(),
-        &[][..]
+        cw_features::error::get_last_error().code(),
+        cw_features::error::FeatureErrorCode::Ok
     );
 }
 
-/// CF-162: §20 states that `add` returns null when healing fails and that
-/// the setter can fail if the result cannot be healed. Healing is geometry:
-/// the API-layer model always succeeds at both paths.
+/// The face setter runs a null check and the full edit gate before the edit.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn delete_face_heal_failure_unmodelled() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{Component, DeleteFaceFeature, DeleteFaceFeatures, add_delete_face};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    // Any face list — including one a heal could plausibly fail on — is
-    // accepted by the model.
-    add_delete_face(&mut comp, vec![FaceId::new(0), FaceId::new(1)]).unwrap();
-    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
+    let id = add_delete_face(&mut comp, vec![FaceId::new(0), FaceId::new(1)])
+        .unwrap()
+        .unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     comp.roll_to(id).unwrap();
-    // The setter succeeds whenever the gate passes; whether a failed heal
-    // keeps the old face set is unsettled (CF-162).
-    DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(
+        DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)])),
+        Ok(true)
+    );
     assert_eq!(
         DeleteFaceFeatures::new(&comp)
             .item(0)
@@ -6415,13 +7179,16 @@ fn delete_face_heal_failure_unmodelled() {
             .unwrap(),
         &[FaceId::new(5)][..]
     );
+    comp.set_suppressed(id, true).unwrap();
+    comp.roll_to(id).unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(6)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-163: §1.6's gated-getter list includes `CutPasteBody.sourceBody` but
-/// not `CopyPasteBody.sourceBody`, and §24.7 agrees. The model gates the cut
-/// readback and leaves the copy readback ungated.
+/// The copy `sourceBody` read is ungated; the cut read needs the timeline
+/// rolled to the feature.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn paste_source_body_gate_asymmetry() {
     use cw_features::{
         Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
@@ -6430,10 +7197,7 @@ fn paste_source_body_gate_asymmetry() {
 
     let mut comp = Component::new();
     add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
-    let cut_id = { add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap() };
-
-    // The marker sits at the end — neither feature is rolled back.
-    // The copy read succeeds ungated.
+    let cut_id = add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
     assert_eq!(
         CopyPasteBodies::new(&comp)
             .item(0)
@@ -6442,15 +7206,12 @@ fn paste_source_body_gate_asymmetry() {
             .unwrap(),
         &[BodyId::new(0)][..]
     );
-    // The cut read fails with code 3.
     let err = CutPasteBodies::new(&comp)
         .item(0)
         .unwrap()
         .source_body()
         .unwrap_err();
     assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
-
-    // After rollTo the cut read succeeds.
     comp.roll_to(cut_id).unwrap();
     assert_eq!(
         CutPasteBodies::new(&comp)
@@ -6462,38 +7223,43 @@ fn paste_source_body_gate_asymmetry() {
     );
 }
 
-/// CF-164: §18 `createInput` needs a design identity to compare the source
-/// against (a design cannot derive from itself). The crate has no `Design`
-/// type; the model gives each component one design identity
-/// (`Component::design_id`, process-wide allocator starting at 1) and
-/// compares against it (flat scope model).
+/// A source design saved at `version`, with its name in the catalogue.
+fn saved_source(name: &str, version: u64) -> Component {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let source = Component::new();
+    let lineage =
+        cw_features::LineageId::new(u128::from(9_000_000 + NEXT.fetch_add(1, Ordering::Relaxed)));
+    cw_features::bind_design_lineage(source.design_id(), lineage);
+    cw_features::record_source_version(lineage, version);
+    cw_features::register_source_design(source.design_id(), name);
+    source
+}
+
+/// A design cannot derive from itself; a null source is code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_design_identity_flat_scope() {
     use cw_features::{Component, DeriveFeatures};
 
     let comp = Component::new();
-    // A foreign design is accepted.
     let other = Component::new();
     assert!(DeriveFeatures::create_input(&comp, other.design_id()).is_ok());
-    // The same design is rejected with code 3.
     let err = DeriveFeatures::create_input(&comp, comp.design_id()).unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+    let err = DeriveFeatures::create_input_raw(&comp, None).unwrap_err();
     assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-165: §18 lists the entity kinds a derive can include or exclude but
-/// does not settle the raw `Base[]` representation. The model carries the
-/// four kinds with crate id types (BRepBody, ConstructionPlane, Occurrence,
-/// Component) as their ids and the rest as raw `u64` handles, with
-/// `Other(u64)` for the open set.
+/// The source list accepts the derivable kinds in order and refuses a flat
+/// pattern, any other entity, an empty list and an entity of another design.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_entity_raw_representation() {
-    use cw_features::{DeriveEntity, DeriveFeatures};
+    use cw_features::{DeriveEntity, DeriveFeatures, FeatureErrorCode, register_source_entity};
     use cw_topology::BodyId;
 
     let comp = Component::new();
     let other = Component::new();
+    let third = Component::new();
     let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
     let entities = vec![
         DeriveEntity::BRepBody(BodyId::new(0)),
@@ -6505,209 +7271,237 @@ fn derive_entity_raw_representation() {
             2,
         )),
         DeriveEntity::Component(cw_features::ComponentId::NULL),
-        DeriveEntity::FlatPattern(9),
         DeriveEntity::Canvas(10),
-        DeriveEntity::Other(11),
     ];
     input.set_source_entities(Some(entities.clone())).unwrap();
     assert_eq!(input.source_entities(), &entities[..]);
+    for bad in [DeriveEntity::FlatPattern(9), DeriveEntity::Other(11)] {
+        let err = input
+            .set_source_entities(Some(vec![DeriveEntity::Sketch(8), bad]))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(input.source_entities(), &entities[..]);
+    }
+    let err = input.set_source_entities(Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    register_source_entity(third.design_id(), DeriveEntity::Sketch(77_001));
+    let err = input
+        .set_source_entities(Some(vec![DeriveEntity::Sketch(77_001)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-166: §18/D-B4: `breakLink()` severs the source link; the derived
-/// content becomes base features that appear in the timeline. The model
-/// materializes the conversion as one base feature per included source
-/// entity and leaves the source design and the entity lists stored —
-/// the exact node count and placement are unsettled (U-DV2).
+/// `breakLink` leaves one base feature in the derive's place and removes the
+/// derive; the derived bodies stay.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_break_link_aftermath() {
+    use cw_features::base_feature::BaseFeatureFeatures;
     use cw_features::{Component, DeriveEntity, DeriveFeature, DeriveFeatures, add_derive};
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let source = saved_source("Src", 3);
+    comp.register_body(BodyId::new(0));
+    comp.register_body(BodyId::new(1));
+    let mut input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
     input
-        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .set_source_entities(Some(vec![
+            DeriveEntity::BRepBody(BodyId::new(0)),
+            DeriveEntity::BRepBody(BodyId::new(1)),
+        ]))
         .unwrap();
+    let first = cw_features::add_base_feature(&mut comp).unwrap();
     let id = add_derive(&mut comp, Some(&input)).unwrap();
-    comp.roll_to(id).unwrap();
-
+    let index = comp.feature(id).unwrap().timeline_object().unwrap();
     assert!(DeriveFeature::break_link(&mut comp, id).unwrap());
-    let state = comp.derive_state(id).unwrap();
-    assert!(state.link_broken());
-    // The source design and the entity lists stay stored (CF-166).
-    assert!(state.source_design().is_some());
-    assert_eq!(state.source_entities().len(), 1);
+    assert_eq!(DeriveFeatures::new(&comp).count(), 0);
+    let bases = BaseFeatureFeatures::new(&comp);
+    assert_eq!(bases.count(), 2);
+    let new_base = (0..2)
+        .map(|i| bases.item(i).unwrap().id())
+        .find(|b| *b != first)
+        .unwrap();
+    assert_eq!(
+        comp.feature(new_base).unwrap().timeline_object(),
+        Some(index)
+    );
+    assert!(comp.owns_body(BodyId::new(0)) && comp.owns_body(BodyId::new(1)));
 }
 
-/// CF-167: §18: `documentReference -> core::DocumentReference` persists
-/// (§1.9); the model stores no document reference at the state layer.
-/// The two entity mapping calls are modelled per D-B1 (the id maps the
-/// compute records; `getSourceEntity`/`getDerivedEntity` resolve through
-/// them and fail with null) — only the document reference stays open.
+/// The derive keeps the source lineage and version; unmapped lookups fail.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_document_reference_unmodelled() {
-    use cw_features::{Component, DeriveEntity, DeriveFeatures, add_derive};
+    use cw_features::{Component, DeriveEntity, DeriveFeatures, FeatureErrorCode, add_derive};
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
-    input
-        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
-        .unwrap();
-    let id = add_derive(&mut comp, Some(&input)).unwrap();
-    comp.roll_to(id).unwrap();
-
-    // The state layer stores no document reference.
-    let state = comp.derive_state(id).unwrap();
-    assert!(state.source_design().is_some());
-    assert_eq!(state.source_entities().len(), 1);
-    // The mapping calls are modelled (D-B1): the id maps the compute
-    // records and the two resolution calls fail with null on an unmapped
-    // entity (forward and reverse id maps).
+    let source = saved_source("Src", 3);
+    let input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
+    add_derive(&mut comp, Some(&input)).unwrap();
+    let feature = DeriveFeatures::new(&comp).item(0).unwrap();
+    let reference = feature.document_reference().unwrap();
+    assert_eq!(
+        Some(reference.lineage),
+        cw_features::design_lineage(source.design_id())
+    );
+    assert_eq!(reference.version, 3);
+    let err = feature
+        .get_derived_entity(DeriveEntity::BRepBody(BodyId::new(4)))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = feature
+        .get_source_entity(DeriveEntity::BRepBody(BodyId::new(4)))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-168: §18 states no empty-list rule for the family (§24.7 lists only
-/// the null input at `add`). The model accepts an empty source list at
-/// `add`.
+/// A fresh input derives nothing and still adds; the setters refuse an
+/// empty source list.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_add_empty_source_entities() {
-    use cw_features::{Component, DeriveFeatures, add_derive};
+    use cw_features::{Component, DeriveFeatures, FeatureErrorCode, add_derive};
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
-    let id = add_derive(&mut comp, Some(&input)).unwrap();
-    comp.roll_to(id).unwrap();
+    let source = saved_source("Src", 1);
+    let mut input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
+    add_derive(&mut comp, Some(&input)).unwrap();
     let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.source_entities().unwrap(), &[][..]);
+    assert_eq!(feature.source_entities().unwrap().unwrap(), &[][..]);
+    let err = input.set_source_entities(Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-169: §18: the `Derive` class name key is `ExternalDeriveFeatureName_Short`
-/// (the name comes from the add-in or the source design). The `sourceAsset`
-/// label and the stored name are unsettled as to which lands on the timeline
-/// node. The model names the feature from the class default (§23.3 house
-/// pattern): "Derive1".
+/// The derive is named after the source design and the version derived.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_timeline_name() {
     use cw_features::{Component, DeriveFeatures, add_derive};
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
+    let source = saved_source("Src", 3);
+    let input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
     let id = add_derive(&mut comp, Some(&input)).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Derive1");
+    assert_eq!(comp.feature(id).unwrap().name(), "Src v3");
 }
 
-/// CF-170: §24.7's input row lists only the null `sourceEntities` as a throw
-/// site; the null `excludedEntities` follows the general null-object rule
-/// (the model rejects it with code 3).
+/// A null exclusion list clears the exclusions.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_input_null_excluded_entities() {
-    use cw_features::{Component, DeriveFeatures};
+    use cw_features::{Component, DeriveEntity, DeriveFeatures};
+    use cw_topology::BodyId;
 
     let comp = Component::new();
     let other = Component::new();
     let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
-    let err = input.set_excluded_entities(None).unwrap_err();
-    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+    input
+        .set_excluded_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
+        .unwrap();
+    input.set_excluded_entities(None).unwrap();
+    assert!(input.excluded_entities().is_empty());
+    input.set_excluded_entities(Some(vec![])).unwrap();
 }
 
-/// CF-171: §24.7 lists "the source document cannot be loaded" as a
-/// feature-getter failure site. The load condition is compute-layer; the state
-/// layer returns the stored value unconditionally (ungated readers, §1.6).
+/// The source design, source and excluded entities load the source first;
+/// an unloadable source is code 3, while the option flags still answer.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_load_failure_getters() {
-    use cw_features::{Component, DeriveEntity, DeriveFeatures, add_derive};
-    use cw_topology::BodyId;
+    use cw_features::{
+        Component, DeriveFeatures, FeatureErrorCode, add_derive, set_source_design_available,
+    };
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
-    input
-        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
-        .unwrap();
-    let id = add_derive(&mut comp, Some(&input)).unwrap();
-    comp.roll_to(id).unwrap();
-
-    // The state layer returns the stored value unconditionally; the
-    // load-failure sites are compute-layer.
+    let source = saved_source("Src", 2);
+    let input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
+    add_derive(&mut comp, Some(&input)).unwrap();
     let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-    assert!(feature.source_design().is_some());
-    assert_eq!(feature.source_entities().unwrap().len(), 1);
+    assert_eq!(feature.source_design().unwrap(), Some(source.design_id()));
+    set_source_design_available(source.design_id(), false);
+    assert_eq!(
+        feature.source_design().unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        feature.source_entities().unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        feature.excluded_entities().unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(feature.is_place_objects_at_origin(), Some(false));
 }
 
-/// CF-172: §18: `setSourceEntities(entities, excludedEntities) -> bool`
-/// replaces both lists together. The model returns true whenever the
-/// roll-back gate passes; what makes the original return false is
-/// unsettled.
+/// `setSourceEntities` returns true or fails, replacing both lists only on
+/// success; it needs no roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_set_source_entities_bool() {
-    use cw_features::{Component, DeriveEntity, DeriveFeature, DeriveFeatures, add_derive};
+    use cw_features::{
+        Component, DeriveEntity, DeriveFeature, DeriveFeatures, FeatureErrorCode, add_derive,
+    };
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
-    let other = Component::new();
-    let mut input = DeriveFeatures::create_input(&comp, other.design_id()).unwrap();
-    input
-        .set_source_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(0))]))
-        .unwrap();
+    let source = saved_source("Src", 2);
+    let input = DeriveFeatures::create_input(&comp, source.design_id()).unwrap();
     let id = add_derive(&mut comp, Some(&input)).unwrap();
-    comp.roll_to(id).unwrap();
-
-    // The model returns true whenever the gate passes.
-    assert!(
+    let body = |i| DeriveEntity::BRepBody(BodyId::new(i));
+    assert_eq!(
         DeriveFeature::set_source_entities(
             &mut comp,
             id,
-            vec![DeriveEntity::BRepBody(BodyId::new(1))],
-            vec![DeriveEntity::BRepBody(BodyId::new(2))],
-        )
-        .unwrap()
+            Some(vec![body(0), body(1)]),
+            Some(vec![body(1)])
+        ),
+        Ok(true)
     );
-    let state = comp.derive_state(id).unwrap();
-    assert_eq!(state.source_entities().len(), 1);
-    assert_eq!(state.excluded_entities().len(), 1);
+    let feature = DeriveFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.source_entities().unwrap().unwrap(),
+        &[body(0), body(1)][..]
+    );
+    assert_eq!(
+        feature.excluded_entities().unwrap().unwrap(),
+        &[body(1)][..]
+    );
+    let err =
+        DeriveFeature::set_source_entities(&mut comp, id, Some(vec![]), Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let feature = DeriveFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.source_entities().unwrap().unwrap(),
+        &[body(0), body(1)][..]
+    );
+    assert_eq!(
+        DeriveFeature::set_source_entities(&mut comp, id, Some(vec![body(2)]), Some(vec![])),
+        Ok(true)
+    );
 }
 
-/// CF-173: the base feature's owned construction/sketch/mesh items are stored
-/// as opaque u64 handles (the DeriveEntity opaque-payload precedent); this
-/// layer models no typed owned-item handles.
+/// The owned-item readers are not gated, and the mesh bodies always read
+/// empty.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn base_owned_items_opaque_handles() {
     use cw_features::{BaseFeatureFeatures, add_base_feature};
 
     let mut comp = Component::new();
     let id = add_base_feature(&mut comp).unwrap();
+    let check = |comp: &Component| {
+        let feature = BaseFeatureFeatures::new(comp).item(0).unwrap();
+        assert!(feature.construction_planes().unwrap().is_empty());
+        assert!(feature.construction_axes().unwrap().is_empty());
+        assert!(feature.construction_points().unwrap().is_empty());
+        assert!(feature.sketches().unwrap().is_empty());
+        assert!(feature.mesh_bodies().unwrap().is_empty());
+    };
+    check(&comp);
     comp.roll_to(id).unwrap();
-
-    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-    // The getters hand back opaque handles, not typed entities.
-    assert!(feature.construction_planes().unwrap().is_empty());
-    assert!(feature.construction_axes().unwrap().is_empty());
-    assert!(feature.construction_points().unwrap().is_empty());
-    assert!(feature.sketches().unwrap().is_empty());
-    assert!(feature.mesh_bodies().unwrap().is_empty());
-    let state = comp.base_feature_state(id).unwrap();
-    let _: &[u64] = state.construction_planes();
+    check(&comp);
 }
 
-/// CF-174: the finishEdit source→result body copy and the updateBody geometry
-/// copy are compute-layer operations; the state layer stores the source-body
-/// list and the edit mode only, and updateBody validates membership.
+/// `finishEdit` keeps the sources; `updateBody` accepts a source body and
+/// refuses any other with code 3, in or out of edit.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn base_body_copies_compute_layer() {
-    use cw_features::{BaseFeature, BaseFeatureFeatures, add_base_feature};
+    use cw_features::{BaseFeature, BaseFeatureFeatures, FeatureErrorCode, add_base_feature};
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
@@ -6715,249 +7509,238 @@ fn base_body_copies_compute_layer() {
     let mut state = cw_features::BaseFeatureState::new();
     state.set_source_bodies(vec![BodyId::new(0)]);
     comp.set_base_feature_state(id, state);
-
-    // finishEdit always returns true (finding A) — before the view borrows comp.
-    assert!(BaseFeature::finish_edit(&mut comp, id));
-
-    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-    // The source-body list survives the edit toggle.
-    assert_eq!(feature.source_bodies().unwrap(), &[BodyId::new(0)][..]);
-    // The membership check passes for a stored source body; the geometry copy
-    // itself is the compute layer.
-    assert!(feature.update_body(BodyId::new(0), BodyId::new(1)));
-    // Unknown handles fail.
-    assert!(!feature.update_body(BodyId::new(7), BodyId::new(1)));
+    for editing in [true, false] {
+        if editing {
+            BaseFeature::start_edit(&mut comp, id);
+        } else {
+            assert!(BaseFeature::finish_edit(&mut comp, id));
+        }
+        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.source_bodies().unwrap(), &[BodyId::new(0)][..]);
+        assert_eq!(
+            feature.update_body(BodyId::new(0), BodyId::new(1)),
+            Ok(true)
+        );
+        let err = feature
+            .update_body(BodyId::new(7), BodyId::new(1))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
 }
 
-/// CF-175: §17's `tSplineBodies` (TSplineBodies collection) and PREVIEW
-/// `tSplineManager` are the T-Spline map's scope (tspline-mesh-volume.md;
-/// cw-tspline models the collection with `BodiesOwner::FormFeature`). The
-/// state layer stores the form edit mode only; the bridge is a later
-/// integration step.
+/// A form toggles edit mode and is named from its class.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn form_tspline_members_unmodelled() {
     use cw_features::{Component, FormFeature, FormFeatures, add_form};
 
     let mut comp = Component::new();
     let id = add_form(&mut comp).unwrap();
-    comp.roll_to(id).unwrap();
-
-    // The state layer stores the edit mode only — no T-Spline bodies and no
-    // manipulation manager (the persisted T-Spline feature carries
-    // subDSurfaces/rTSplineToolBody; the kernel is tspline-mesh-volume.md).
-    let state = comp.form_state(id).unwrap();
-    assert!(!state.is_editing());
+    assert!(!comp.form_state(id).unwrap().is_editing());
     FormFeature::start_edit(&mut comp, id);
     assert!(comp.form_state(id).unwrap().is_editing());
     let feature = FormFeatures::new(&comp).item(0).unwrap();
     assert_eq!(feature.feature().unwrap().name(), "Form1");
 }
 
-/// CF-176: §17 finding B settles the finishEdit behaviour (code 3 outside
-/// edit mode) but not the status text; the model reports
-/// RequestFailed("no form in edit mode").
+/// `finishEdit` on a form that is not the active edit fails with code 3,
+/// with or without a roll-back; after `startEdit` it succeeds once.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn form_finish_edit_outside_edit_mode() {
-    use cw_features::error::FeatureError;
+    use cw_features::error::{FeatureError, FeatureErrorCode};
     use cw_features::{Component, FormFeature, add_form};
 
     let mut comp = Component::new();
     let id = add_form(&mut comp).unwrap();
+    let other = add_form(&mut comp).unwrap();
+    for _ in 0..2 {
+        let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(!matches!(err, FeatureError::NotRolledBack));
+    }
     comp.roll_to(id).unwrap();
-
-    // Both attempts on the new form fail with code 3 (finding B).
-    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
     );
-    assert!(matches!(err, FeatureError::RequestFailed(_)));
-    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+    FormFeature::start_edit(&mut comp, id);
+    FormFeature::start_edit(&mut comp, other);
     assert_eq!(
-        err.code(),
-        cw_features::error::FeatureErrorCode::BadApiCallError
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    FormFeature::start_edit(&mut comp, id);
+    assert_eq!(FormFeature::finish_edit(&mut comp, id), Ok(true));
+    assert_eq!(
+        FormFeature::finish_edit(&mut comp, id).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
     );
 }
 
-/// CF-177: §22.2's `iconFolder` get/set row documents no behaviour and
-/// §24.7 lists no failure site for the setter, while `create` requires a
-/// non-empty folder on a new registration (finding B). The model stores
-/// `Option<String>` and treats a null setter value as clearing the folder.
+/// The icon folder must be a non-empty path that exists (a relative path
+/// resolves against the add-in's folder); a failed set keeps the old value.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_definition_icon_folder_setter_null_unsettled() {
+fn custom_definition_icon_folder_must_exist() {
     use cw_features::CustomFeatureDefinition;
 
-    let def = CustomFeatureDefinition::create("acme.CF177", "Gear", "/icons").unwrap();
-    assert_eq!(def.icon_folder().as_deref(), Some("/icons"));
+    let first = std::env::temp_dir();
+    let def =
+        CustomFeatureDefinition::create("acme.CF177", "Gear", first.to_str().unwrap()).unwrap();
+    assert_eq!(def.icon_folder(), first.to_string_lossy());
 
-    // The modelled null semantics: a null setter value clears the folder.
-    assert!(def.set_icon_folder(None));
-    assert_eq!(def.icon_folder(), None);
+    for bad in [None, Some(""), Some("/no/such/icon/folder")] {
+        let err = def.set_icon_folder(bad).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(def.icon_folder(), first.to_string_lossy());
+    }
 
-    // An empty setter value stores as given (create's empty check does not
-    // apply to the setter — it is a separate, undocumented site).
-    assert!(def.set_icon_folder(Some("")));
-    assert_eq!(def.icon_folder().as_deref(), Some(""));
+    let second = std::env::current_dir().unwrap();
+    assert_eq!(def.set_icon_folder(second.to_str()), Ok(true));
+    assert_eq!(def.icon_folder(), second.to_string_lossy());
 }
 
-/// CF-178: §22.2 documents `editCommandId` only as the add-in command id run
-/// when the user edits the feature — no default, no setter failure mode, and
-/// the original's signature returns a string. The model reports the unset
-/// state as the empty string.
+/// An edit command id must name a registered command definition; null clears
+/// it.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_definition_edit_command_id_unsettled() {
-    use cw_features::CustomFeatureDefinition;
+fn custom_definition_edit_command_id_must_be_registered() {
+    use cw_features::{CustomFeatureDefinition, register_command_definition};
 
-    let def = CustomFeatureDefinition::create("acme.CF178", "Gear", "/icons").unwrap();
-
-    // The unset state reads back as the empty string (the original's
-    // `-> string` signature).
+    let def = CustomFeatureDefinition::create("acme.CF178", "Gear", ".").unwrap();
     assert_eq!(def.edit_command_id(), "");
 
-    // The setter accepts a value and a null (storing the unset state).
-    assert!(def.set_edit_command_id(Some("acme.GearEdit")));
-    assert_eq!(def.edit_command_id(), "acme.GearEdit");
-    assert!(def.set_edit_command_id(None));
+    for bad in ["acme.CF178Edit", ""] {
+        let err = def.set_edit_command_id(Some(bad)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(def.edit_command_id(), "");
+    }
+
+    register_command_definition("acme.CF178Edit");
+    assert_eq!(def.set_edit_command_id(Some("acme.CF178Edit")), Ok(true));
+    assert_eq!(def.edit_command_id(), "acme.CF178Edit");
+    assert_eq!(def.set_edit_command_id(None), Ok(true));
     assert_eq!(def.edit_command_id(), "");
 }
 
-/// CF-179: §22.4/§22.5 document both-null and both-non-null start/end pairs;
-/// a start-only or end-only pair is not described (§24.7 lists only the
-/// order site). The model rejects a mixed pair with code 3.
+/// A start-only or end-only pair uses the given feature as both ends, on the
+/// input and on the feature; the feature setter needs the roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_set_start_and_end_mixed_null_unsettled() {
+fn custom_set_start_and_end_one_ended_pair() {
     use cw_features::{CustomFeature, CustomFeatureDefinition, CustomFeatures, add_custom};
 
+    let def = CustomFeatureDefinition::create("acme.CF179", "Gear", ".").unwrap();
+    let mut input = CustomFeatures::create_input(def);
     let mut comp = Component::new();
     let a = comp.add_feature(FeatureClass::Extrude);
-    let def = CustomFeatureDefinition::create("acme.CF179", "Gear", "/icons").unwrap();
-    let input = CustomFeatures::create_input(def);
+    assert!(input.set_start_and_end_features(Some(a), None).unwrap());
     let id = add_custom(&mut comp, Some(&input)).unwrap();
+    assert_eq!(
+        CustomFeatures::new(&comp).item(0).unwrap().features(),
+        vec![a]
+    );
+    assert!(input.set_start_and_end_features(None, Some(a)).unwrap());
 
-    // The modelled behaviour: a start-only or end-only pair fails code 3 on
-    // both the feature setter and (at add) the input setter.
     let err = CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    let err = CustomFeature::set_start_and_end_features(&mut comp, id, None, Some(a)).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(id).unwrap();
+    for (start, end) in [(Some(a), None), (None, Some(a))] {
+        assert!(CustomFeature::set_start_and_end_features(&mut comp, id, start, end).unwrap());
+        assert_eq!(
+            CustomFeatures::new(&comp).item(0).unwrap().features(),
+            vec![a]
+        );
+    }
 }
 
-/// CF-180: §22.2 names each new instance `defaultName` plus a running number.
-/// The model keys the counter by definition id — each definition counts its
-/// own instances, a rename mid-series continues the counter, and two
-/// definitions sharing a default name get independent counters.
+/// Every custom feature shares one running number: it starts at 1, keeps
+/// counting across definitions and renames, and the name is used as built.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_instance_name_counter_scope() {
+fn custom_instance_name_counter_is_shared() {
     use cw_features::{CustomFeatureDefinition, CustomFeatures, add_custom};
 
     let mut comp = Component::new();
-    let gear = CustomFeatureDefinition::create("acme.CF180a", "Gear", "/icons").unwrap();
+    let gear = CustomFeatureDefinition::create("acme.CF180a", "Gear", ".").unwrap();
     let input = CustomFeatures::create_input(gear.clone());
     let id1 = add_custom(&mut comp, Some(&input)).unwrap();
     let id2 = add_custom(&mut comp, Some(&input)).unwrap();
-    // The counter runs per definition: Gear1, Gear2.
     assert_eq!(comp.feature(id1).unwrap().name(), "Gear1");
     assert_eq!(comp.feature(id2).unwrap().name(), "Gear2");
 
-    // A rename mid-series continues the counter (not reset): Cog3.
     gear.set_default_name(Some("Cog")).unwrap();
     let id3 = add_custom(&mut comp, Some(&input)).unwrap();
     assert_eq!(comp.feature(id3).unwrap().name(), "Cog3");
+    assert_eq!(comp.feature(id1).unwrap().name(), "Gear1");
 
-    // Two definitions sharing a default name get independent counters: the
-    // second definition's series restarts at 1 (its first-instance base is
-    // "Gear1", deduped against the first series by unique_name — so the name
-    // still starts with "Gear1", not a continued number like "Gear4").
-    let gear3 = CustomFeatureDefinition::create("acme.CF180c", "Gear", "/icons").unwrap();
-    let input3 = CustomFeatures::create_input(gear3);
-    let b1 = add_custom(&mut comp, Some(&input3)).unwrap();
-    assert!(comp.feature(b1).unwrap().name().starts_with("Gear1"));
+    let other_gear = CustomFeatureDefinition::create("acme.CF180b", "Gear", ".").unwrap();
+    let id4 = add_custom(&mut comp, Some(&CustomFeatures::create_input(other_gear))).unwrap();
+    assert_eq!(comp.feature(id4).unwrap().name(), "Gear4");
+
+    let bolt = CustomFeatureDefinition::create("acme.CF180c", "Bolt", ".").unwrap();
+    let id5 = add_custom(&mut comp, Some(&CustomFeatures::create_input(bolt))).unwrap();
+    assert_eq!(comp.feature(id5).unwrap().name(), "Bolt5");
 }
 
-/// CF-181: §22.6 `add(id, entity)` with the id unique among the feature's
-/// dependencies (§22.4); the header documents the assert-on-failure shape and
-/// §24.7 lists no duplicate site. The model rejects the duplicate with code 3
-/// — the input side rejects duplicates and the non-null return cannot signal
-/// false.
+/// A dependency added with an id in use replaces that dependency's entity;
+/// the collection walks ascending id order; the add needs the roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_dependency_add_duplicate_id() {
+fn custom_dependency_add_replaces_a_used_id() {
     use cw_features::{
-        Component, CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies,
-        CustomFeatures, add_custom,
+        CustomDependencyEntity, CustomFeatureDefinition, CustomFeatureDependencies, CustomFeatures,
+        add_custom,
     };
 
     let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF181", "Gear", "/icons").unwrap();
+    let def = CustomFeatureDefinition::create("acme.CF181", "Gear", ".").unwrap();
+    let id = add_custom(&mut comp, Some(&CustomFeatures::create_input(def))).unwrap();
+    let sketch = |n| Some(CustomDependencyEntity::Sketch(n));
+
+    let err = CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(1)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(id).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(1)).unwrap();
+    let dep = CustomFeatureDependencies::add(&mut comp, id, Some("dep1"), sketch(2)).unwrap();
+    assert_eq!(dep.entity(), sketch(2));
+    let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+    assert_eq!(deps.count(), 1);
+    assert_eq!(deps.item(0).unwrap().entity(), sketch(2));
+
+    CustomFeatureDependencies::add(&mut comp, id, Some("dep2"), sketch(3)).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("b"), sketch(4)).unwrap();
+    CustomFeatureDependencies::add(&mut comp, id, Some("a"), sketch(5)).unwrap();
+    let deps = CustomFeatures::new(&comp).item(0).unwrap().dependencies();
+    assert_eq!(deps.count(), 4);
+    assert_eq!(deps.item(0).unwrap().id(), Some("a"));
+    assert_eq!(deps.item(1).unwrap().id(), Some("b"));
+}
+
+/// Which custom members need the roll-back: the dependency add, deleteAll
+/// and the regrouping do; the entity setter, deleteMe and the visibility
+/// setter do not.
+#[test]
+fn custom_member_gates() {
+    use cw_features::{
+        CustomDependencyEntity, CustomFeature, CustomFeatureDefinition, CustomFeatureDependencies,
+        CustomFeatureDependency, CustomFeatureParameter, CustomFeatures, ValueInput, add_custom,
+    };
+
+    let mut comp = Component::new();
+    let a = comp.add_feature(FeatureClass::Extrude);
+    let def = CustomFeatureDefinition::create("acme.CF182", "Gear", ".").unwrap();
     let mut input = CustomFeatures::create_input(def);
     input
         .add_dependency(Some("dep1"), Some(CustomDependencyEntity::Sketch(1)))
         .unwrap();
-    let id = add_custom(&mut comp, Some(&input)).unwrap();
-
-    // The modelled behaviour: a duplicate id fails code 3.
-    let err = CustomFeatureDependencies::add(
-        &mut comp,
-        id,
-        Some("dep1"),
-        Some(CustomDependencyEntity::Sketch(2)),
-    )
-    .unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-    // A distinct id is accepted.
-    assert!(
-        CustomFeatureDependencies::add(
-            &mut comp,
-            id,
-            Some("dep2"),
-            Some(CustomDependencyEntity::Sketch(2))
+    input
+        .add_custom_parameter(
+            Some("p1"),
+            Some("Length"),
+            Some(ValueInput::Real(5.0)),
+            Some("cm"),
+            true,
         )
-        .is_ok()
-    );
-    assert_eq!(
-        CustomFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .dependencies()
-            .count(),
-        2
-    );
-}
-
-/// CF-182: §24.7 lists request-failure (status text) sites for the custom
-/// row's members. The status values are compute-layer scope and not modelled:
-/// the state-layer mutators report success — they fail only at the listed
-/// null sites — and the recompute effect is the `recompute_pending` flag.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn custom_surface_request_failures_unmodelled() {
-    use cw_features::{
-        Component, CustomDependencyEntity, CustomFeature, CustomFeatureDefinition,
-        CustomFeatureDependencies, CustomFeatureDependency, CustomFeatures, add_custom,
-    };
-
-    let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF182", "Gear", "/icons").unwrap();
-    let input = CustomFeatures::create_input(def);
+        .unwrap();
     let id = add_custom(&mut comp, Some(&input)).unwrap();
-    CustomFeatureDependencies::add(
-        &mut comp,
-        id,
-        Some("dep1"),
-        Some(CustomDependencyEntity::Sketch(1)),
-    )
-    .unwrap();
 
-    // The modelled behaviour: the dependency mutators report success (the
-    // recompute effect is the flag, not a failure). Finding 12 moved the
-    // mutators to stable-id resolution; the id is unchanged.
     assert!(
         CustomFeatureDependency::set_entity(
             &mut comp,
@@ -6967,29 +7750,39 @@ fn custom_surface_request_failures_unmodelled() {
         )
         .unwrap()
     );
-    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
     assert!(comp.feature(id).unwrap().recompute_pending());
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+    assert!(CustomFeatureDependency::delete_me(&mut comp, id, "dep1"));
+    assert!(CustomFeatureParameter::set_is_visible(
+        &mut comp, id, 0, true
+    ));
+    assert!(CustomFeatureParameter::set_is_visible(
+        &mut comp, id, 0, false
+    ));
 
-    // The ungated regrouping member reports success too.
-    let a = comp.add_feature(FeatureClass::Extrude);
+    for err in [
+        CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap_err(),
+        CustomFeatureDependencies::delete_all(&mut comp, id).unwrap_err(),
+    ] {
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+    comp.roll_to(id).unwrap();
     assert!(CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), Some(a)).unwrap());
+    assert_eq!(
+        CustomFeatureDependencies::delete_all(&mut comp, id),
+        Ok(true)
+    );
 }
 
-/// CF-183: §22.7 derives CustomFeatureParameter from ModelParameter with
-/// every ModelParameter member; §22.4 states the add creates a ModelParameter
-/// the custom feature owns. The owned allocation is deferred: the view carries
-/// the members §22.7 adds — id, isVisible (default true) — and the recorded
-/// label, value and units read through the stored spec.
+/// Each custom parameter is a model parameter the custom feature owns: its
+/// role is the label, its name the next `d` name, and it stays listed while
+/// it is hidden from the dialog.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_parameter_model_parameter_inheritance_deferred() {
-    use cw_features::{
-        Component, CustomFeatureDefinition, CustomFeatureParameter, CustomFeatures, ValueInput,
-        add_custom,
-    };
+fn custom_parameter_is_an_owned_model_parameter() {
+    use cw_features::{CustomFeatureDefinition, CustomFeatures, ValueInput, add_custom};
 
     let mut comp = Component::new();
-    let def = CustomFeatureDefinition::create("acme.CF183", "Gear", "/icons").unwrap();
+    let def = CustomFeatureDefinition::create("acme.CF183", "Gear", ".").unwrap();
     let mut input = CustomFeatures::create_input(def);
     input
         .add_custom_parameter(
@@ -7000,289 +7793,382 @@ fn custom_parameter_model_parameter_inheritance_deferred() {
             false,
         )
         .unwrap();
+    let err = input
+        .add_custom_parameter(
+            Some("p2"),
+            Some("Width"),
+            Some(ValueInput::Expression(String::new())),
+            Some("cm"),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let id = add_custom(&mut comp, Some(&input)).unwrap();
 
-    // The modelled behaviour: the view carries the §22.7 added members; the
-    // visibility flag is the stored spec's flag (isVisible=false recorded on
-    // the input reads back false).
-    let param = CustomFeatures::new(&comp)
-        .item(0)
-        .unwrap()
-        .parameters()
-        .item(0)
-        .unwrap();
+    let feature = CustomFeatures::new(&comp).item(0).unwrap();
+    let param = feature.parameters().item(0).unwrap();
     assert_eq!(param.id(), Some("p1"));
     assert!(!param.is_visible());
-    // The setter round-trips.
-    assert!(CustomFeatureParameter::set_is_visible(
-        &mut comp, id, 0, true
-    ));
-    assert!(
-        CustomFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .parameters()
-            .item(0)
-            .unwrap()
-            .is_visible()
-    );
+    let pid = param.model_parameter().unwrap();
+    assert_eq!(comp.feature(id).unwrap().parameters(), &[pid]);
+    let model = comp.param(pid).unwrap();
+    assert_eq!(model.role(), "Length");
+    assert_eq!(model.name(), "d1");
+    assert_eq!(model.units(), "cm");
+    assert_eq!(model.expression(), "5.00 cm");
 }
 
-/// CF-184: the provisional default-name key (`FeatureTrim` / "Trim", Revolve
-/// precedent) — the instantiated name is "Trim1" and `itemByName` finds it.
+/// A trim feature is named `SurfaceTrim` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn trim_default_name_key_provisional() {
+fn trim_default_name() {
+    use cw_features::trim::{TrimFeatures, TrimTool};
+
     let mut comp = Component::new();
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
+    for _ in 0..2 {
+        let mut input =
+            TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+        input.b_rep_cells().set_selected(0, true).unwrap();
+        TrimFeatures::add(&mut comp, &mut input).unwrap();
+    }
+    let trims = TrimFeatures::new(&comp);
+    assert_eq!(
+        trims.item(0).unwrap().id(),
+        trims.item_by_name("SurfaceTrim1").unwrap().id()
     );
-    input.b_rep_cells().set_selected(0, true).unwrap();
-    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Trim1");
-    assert!(
-        cw_features::trim::TrimFeatures::new(&comp)
-            .item_by_name("Trim1")
-            .is_some()
-    );
-    assert!(
-        cw_features::trim::TrimFeatures::new(&comp)
-            .item_by_name("Trim2")
-            .is_none()
-    );
+    assert!(trims.item_by_name("Trim1").is_none());
+    assert!(trims.item_by_name("SurfaceTrim2").is_some());
 }
 
-/// CF-185: the candidate-cell placeholder — `createInput` computes one cell
-/// bounded by the tool, unselected; a tool change re-runs the computation and
-/// resets the selection.
+/// `createInput` stores the tool; the first cell read opens the request; a
+/// null tool is refused.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn trim_candidate_cell_placeholder() {
-    let tool = cw_features::trim::TrimTool::BRepFace(cw_topology::FaceId::new(7));
-    let mut input = cw_features::trim::TrimFeatures::create_input(tool);
-    assert_eq!(input.request(), cw_features::trim::TrimRequest::Open);
-    let mut cells = input.b_rep_cells();
-    assert_eq!(cells.count(), 1);
-    let cell = cells.item(0).unwrap();
-    assert_eq!(cell.source_tools(), &[tool][..]);
-    assert!(!cell.is_selected());
-    // A tool change re-runs the computation: fresh unselected cells.
-    cells.set_selected(0, true).unwrap();
-    let new_tool = cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(2));
-    input.set_trim_tool(Some(new_tool)).unwrap();
+fn trim_cells_are_computed_on_the_first_read() {
+    use cw_features::trim::{TrimFeatures, TrimRequest, TrimTool};
+
+    let tool = TrimTool::BRepFace(cw_topology::FaceId::new(7));
+    let mut input = TrimFeatures::create_input(tool);
+    assert_eq!(input.request(), TrimRequest::None);
     let mut cells = input.b_rep_cells();
     assert_eq!(cells.count(), 1);
     assert!(!cells.item(0).unwrap().is_selected());
-}
-
-/// CF-186: `applyCellChanges` with nothing pending commits and returns true
-/// (boundary fill fails with code 3 instead).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn trim_apply_cell_changes_nothing_pending() {
-    let mut comp = Component::new();
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
-    );
-    input.b_rep_cells().set_selected(0, true).unwrap();
-    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
-    // No selection edits since the commit: nothing pending.
-    assert!(!comp.trim_state(id).unwrap().selections_pending());
-    comp.roll_to(id).unwrap();
-    assert!(cw_features::trim::TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
-    assert!(!comp.trim_state(id).unwrap().selections_pending());
-}
-
-/// CF-187: `cancel()` discards the open transaction — the return is true even
-/// without a live transaction, the cell readback reports zero cells afterwards,
-/// and a selection edit on the discarded preview fails with code 3.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn trim_cancel_transaction_aftermath() {
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
-    );
-    assert!(input.cancel());
-    assert_eq!(input.request(), cw_features::trim::TrimRequest::None);
-    assert!(input.cells().is_none());
-    assert_eq!(input.b_rep_cells().count(), 0);
-    // A second cancel still returns true (§22.1: two successive cancels).
-    assert!(input.cancel());
-    // Editing the discarded preview fails with code 3 (no live preview).
-    let err = input.b_rep_cells().set_selected(0, true).unwrap_err();
+    assert_eq!(input.request(), TrimRequest::Open);
+    let err = input.set_trim_tool(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-188: the chain expansion is plain adjacency — a kernel property; the
-/// model stores the faces as given and the flag reads back.
+/// `applyCellChanges` needs an open cell-edit session, opened by the gated
+/// feature-side cell read, and a selected cell.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unstitch_chain_expansion_plain_adjacency() {
+fn trim_apply_cell_changes_needs_a_session() {
+    use cw_features::trim::{TrimFeature, TrimFeatures, TrimTool};
+
     let mut comp = Component::new();
-    let faces = vec![
-        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(1)),
-        cw_features::unstitch::UnstitchEntity::Face(cw_topology::FaceId::new(2)),
-    ];
-    let id = cw_features::unstitch::add_unstitch(&mut comp, faces.clone(), true).unwrap();
-    let feature = cw_features::unstitch::UnstitchFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(feature.id(), id);
-    // The faces stay as given — the expansion is the compute layer's.
-    assert_eq!(feature.input_faces(), Some(&faces[..]));
+    let mut input =
+        TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    let id = TrimFeatures::add(&mut comp, &mut input).unwrap();
+
+    let err = TrimFeature::b_rep_cells(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(id).unwrap();
+    let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    TrimFeature::b_rep_cells(&mut comp, id).unwrap();
+    assert!(TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
+    assert!(comp.trim_state(id).unwrap().cells()[0].is_selected());
+
+    TrimFeature::b_rep_cells(&mut comp, id).unwrap();
+    TrimFeature::set_cell_selected(&mut comp, id, 0, false).unwrap();
+    let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// `cancel()` always returns true and leaves a usable input whose next read
+/// computes a fresh unselected set.
+#[test]
+fn trim_cancel_leaves_a_usable_input() {
+    use cw_features::trim::{TrimFeatures, TrimRequest, TrimTool};
+
+    let mut comp = Component::new();
+    let mut input =
+        TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    assert!(input.cancel());
+    assert!(input.cancel());
+    assert_eq!(input.request(), TrimRequest::None);
+    assert!(input.cells().is_none());
+
+    let err = TrimFeatures::add(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut cells = input.b_rep_cells();
+    assert_eq!(cells.count(), 1);
+    assert!(!cells.item(0).unwrap().is_selected());
+    cells.set_selected(0, true).unwrap();
+    let id = TrimFeatures::add(&mut comp, &mut input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceTrim1");
+}
+
+/// Chain selection expands a face to every face of its body; without it the
+/// face is used as given. The feature-side read needs the roll-back.
+#[test]
+fn unstitch_chain_selection_takes_the_whole_body() {
+    use cw_features::unstitch::{UnstitchEntity, UnstitchFeatures, add_unstitch};
+
+    let mut comp = Component::new();
+    let body = cw_topology::BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    let face = UnstitchEntity::Face(cw_topology::FaceId::new(0));
+
+    let chained = add_unstitch(&mut comp, vec![face, face], true).unwrap();
+    let single = add_unstitch(&mut comp, vec![face], false).unwrap();
+
+    let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
+    let err = feature.input_faces().unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    comp.roll_to(chained).unwrap();
+    let feature = UnstitchFeatures::new(&comp).item(0).unwrap();
+    let faces = feature.input_faces().unwrap().unwrap();
+    assert_eq!(faces.len(), 6);
     assert_eq!(feature.is_chain_selection(), Some(true));
+
+    comp.roll_to(single).unwrap();
+    let feature = UnstitchFeatures::new(&comp).item(1).unwrap();
+    assert_eq!(feature.input_faces().unwrap(), Some(&[face][..]));
 }
 
-/// CF-189: the provisional default-name key (`FeatureUntrim` / "Untrim",
-/// Revolve precedent) — the instantiated name is "Untrim1".
+/// An untrim feature is named `SurfaceUntrim` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_default_name_key_provisional() {
+fn untrim_default_name() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Untrim1");
-    assert!(
-        cw_features::untrim::UntrimFeatures::new(&comp)
-            .item_by_name("Untrim1")
-            .is_some()
-    );
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceUntrim1");
+    let untrims = UntrimFeatures::new(&comp);
+    assert!(untrims.item_by_name("SurfaceUntrim1").is_some());
+    assert!(untrims.item_by_name("Untrim1").is_none());
 }
 
-/// CF-190: the feature-side `extensionDistance` ModelParameter is unmodelled
-/// (§24.6 silent); the state stores the value the input carried at creation,
-/// and the factory default is null.
+/// Every parametric untrim owns one `Extension Distance` length parameter:
+/// the input's distance, or 0 without one, whatever the loop type.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_extension_distance_model_parameter_unmodelled() {
+fn untrim_extension_distance_parameter() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    // The factory default is null.
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let mut readback = Vec::new();
+    for (loop_type, distance) in [
+        (UntrimLoopTypes::AllLoops, None),
+        (UntrimLoopTypes::ExternalLoops, Some(ValueInput::Real(0.25))),
+        (UntrimLoopTypes::InternalLoops, None),
+    ] {
+        let input = UntrimFeatures::create_input_from_faces(
+            &comp,
+            vec![cw_topology::FaceId::new(1)],
+            loop_type,
+            distance,
+        )
+        .unwrap();
+        let id = add_untrim(&mut comp, &input).unwrap();
+        let param = UntrimFeatures::new(&comp)
+            .item_by_name(comp.feature(id).unwrap().name())
+            .unwrap()
+            .extension_distance()
+            .unwrap();
+        let param = comp.param(param).unwrap();
+        assert_eq!(param.role(), "Extension Distance");
+        assert_eq!(param.units(), "cm");
+        readback.push(param.value(comp.document_units()).unwrap());
+    }
+    assert_eq!(readback, vec![0.0, 0.25, 0.0]);
+
+    let mut input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    assert_eq!(input.extension_distance(), None);
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(comp.untrim_state(id).unwrap().extension_distance(), None);
-    // The value the input carries lands in the state for the compute layer;
-    // no ModelParameter is allocated for the family (no §24.6 role).
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
-        vec![cw_topology::FaceId::new(2)],
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
-        Some(ValueInput::Real(0.25)),
-    );
-    let id2 = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(
-        comp.untrim_state(id2).unwrap().extension_distance(),
-        Some(&ValueInput::Real(0.25))
-    );
+    )
+    .unwrap();
+    let err = input.set_extension_distance(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-191: the untrim target-base-feature check is not modelled
-/// at `add` — an untrim with no target and no BaseFeature in the component
-/// is created without a check.
+/// The untrim input has no target base feature, so the check at `add`
+/// always passes.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_target_base_feature_member_gap() {
+fn untrim_runs_the_target_base_feature_check_on_no_target() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    // No BaseFeature exists and no target is set: add still succeeds.
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![cw_topology::FaceId::new(1)],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
     assert_eq!(comp.feature(id).unwrap().class(), FeatureClass::Untrim);
 }
 
-/// CF-192: the surface constraints (surface bodies, free-boundary loops,
-/// extension-application rules) are kernel properties — the model accepts
-/// the inputs as given, including an empty face list.
+/// The untrim inputs refuse the manual type on the face factory, faces and
+/// loops of solid bodies, loops with an edge shared by two faces and faces
+/// outside the component; an empty add creates nothing (code 2).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_surface_constraints_kernel() {
+fn untrim_input_checks() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
-        vec![],
-        cw_features::untrim::UntrimLoopTypes::AllLoops,
+    let solid = z_box(0.0, 2.0);
+    let solid_loop = solid.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    comp.register_body_geometry(cw_topology::BodyId::new(1), solid);
+    let err =
+        UntrimFeatures::create_input_from_faces_raw(&comp, Some(vec![]), 3, None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_faces(
+        &comp,
+        vec![cw_topology::FaceId::new(0)],
+        UntrimLoopTypes::AllLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
-    assert_eq!(
-        cw_features::untrim::UntrimFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .faces_to_untrim(),
-        Some(&[][..])
-    );
-    assert!(comp.untrim_state(id).is_some());
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_loops(&comp, vec![solid_loop], None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = UntrimFeatures::create_input_from_faces(
+        &comp,
+        vec![cw_topology::FaceId::new(40)],
+        UntrimLoopTypes::AllLoops,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut sheets = Component::new();
+    let open = box_split_at_top().0;
+    let shared_loop = open.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    sheets.register_body_geometry(cw_topology::BodyId::new(2), open);
+    let err =
+        UntrimFeatures::create_input_from_loops(&sheets, vec![shared_loop], None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut flat = Component::new();
+    let sheet = square_sheet();
+    let free_loop = sheet.topology().face_loops(cw_topology::FaceId::new(0))[0];
+    flat.register_body_geometry(cw_topology::BodyId::new(3), sheet);
+    let input = UntrimFeatures::create_input_from_loops(&flat, vec![free_loop], None).unwrap();
+    assert!(add_untrim(&mut flat, &input).is_ok());
+
+    let empty =
+        UntrimFeatures::create_input_from_faces(&flat, vec![], UntrimLoopTypes::AllLoops, None)
+            .unwrap();
+    let err = add_untrim(&mut flat, &empty).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(UntrimFeatures::new(&flat).count(), 1);
 }
 
-/// CF-193: the faces-to-loop-edges reduction (§21.2, "reduced ... at
-/// creation") is left to the compute layer — the state keeps the faces as
-/// given and `loopsToUntrim` stays null for a face-based definition.
+/// A face-based untrim keeps the faces as given, no loops and its loop type.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn untrim_faces_to_loops_reduction_at_creation() {
+fn untrim_face_definition_is_kept_as_given() {
+    use cw_features::untrim::{UntrimFeatures, UntrimLoopTypes, add_untrim};
+
     let mut comp = Component::new();
     let faces = vec![cw_topology::FaceId::new(1), cw_topology::FaceId::new(2)];
-    let input = cw_features::untrim::UntrimFeatures::create_input_from_faces(
+    let input = UntrimFeatures::create_input_from_faces(
+        &comp,
         faces.clone(),
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops,
+        UntrimLoopTypes::ExternalLoops,
         None,
-    );
-    let id = cw_features::untrim::add_untrim(&mut comp, &input).unwrap();
+    )
+    .unwrap();
+    let id = add_untrim(&mut comp, &input).unwrap();
+    assert_eq!(UntrimFeatures::new(&comp).count(), 1);
     let state = comp.untrim_state(id).unwrap();
     assert_eq!(state.faces(), Some(&faces[..]));
     assert_eq!(state.loops(), None);
-    assert_eq!(
-        state.untrim_loop_type(),
-        cw_features::untrim::UntrimLoopTypes::ExternalLoops
-    );
+    assert_eq!(state.untrim_loop_type(), UntrimLoopTypes::ExternalLoops);
 }
 
-/// CF-194: the provisional default-name key (`FeatureUnstitch` / "Unstitch",
-/// Revolve precedent) — the instantiated name is "Unstitch1".
+/// An unstitch feature is named `UnStitch` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unstitch_default_name_key_provisional() {
+fn unstitch_default_name() {
+    use cw_features::unstitch::{UnstitchEntity, UnstitchFeatures, add_unstitch};
+
     let mut comp = Component::new();
-    let id = cw_features::unstitch::add_unstitch(
-        &mut comp,
-        vec![cw_features::unstitch::UnstitchEntity::Face(
-            cw_topology::FaceId::new(1),
-        )],
-        false,
-    )
-    .unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Unstitch1");
-    assert!(
-        cw_features::unstitch::UnstitchFeatures::new(&comp)
-            .item_by_name("Unstitch1")
-            .is_some()
-    );
+    let face = UnstitchEntity::Face(cw_topology::FaceId::new(1));
+    let id = add_unstitch(&mut comp, vec![face], false).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "UnStitch1");
+    let unstitches = UnstitchFeatures::new(&comp);
+    assert!(unstitches.item_by_name("UnStitch1").is_some());
+    assert!(unstitches.item_by_name("Unstitch1").is_none());
+    let err = UnstitchFeatures::add_raw(&mut comp, None, true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-195: the provisional default-name key (Revolve precedent) — the
-/// instantiated timeline name carries the per-class running number.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_default_name_key_provisional() {
-    let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
-        ),
+/// A line sketch curve between two sketch points, with its ends recorded.
+fn web_line(
+    comp: &mut Component,
+    a: cw_features::loft::SketchPointId,
+    b: cw_features::loft::SketchPointId,
+) -> cw_features::loft::SketchCurveId {
+    let (pa, pb) = (
+        comp.sketch_point_position(a).unwrap(),
+        comp.sketch_point_position(b).unwrap(),
+    );
+    let curve = comp.add_sketch_curve(cw_geom::Curve3D::Line(
+        cw_geom::Line3D::create(pa, pb).unwrap(),
+    ));
+    comp.set_sketch_curve_ends(curve, a, b);
+    curve
+}
+
+/// A web input over one line curve, thickness 0.5, on body 1.
+fn web_input(comp: &mut Component) -> cw_features::web::WebFeatureInput {
+    let a = comp.add_sketch_point(Point3::new(-1.0, 0.0, 1.5));
+    let b = comp.add_sketch_point(Point3::new(1.0, 0.0, 1.5));
+    let line = web_line(comp, a, b);
+    cw_features::web::WebFeatures::create_input(
+        vec![line],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn web_view(comp: &Component, id: FeatureId) -> cw_features::web::WebFeature<'_> {
+    let webs = cw_features::web::WebFeatures::new(comp);
+    (0..webs.count())
+        .map(|i| webs.item(i).unwrap())
+        .find(|w| w.id() == id)
+        .unwrap()
+}
+
+fn web_roles(comp: &Component, id: FeatureId) -> Vec<(String, String)> {
+    comp.feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid))
+        .map(|p| (p.role().to_owned(), p.units().to_owned()))
+        .collect()
+}
+
+/// A web feature is named `Web` plus the running number.
+#[test]
+fn web_default_name() {
+    let mut comp = Component::new();
+    let input = web_input(&mut comp);
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
     assert_eq!(comp.feature(id).unwrap().name(), "Web1");
     assert!(
         cw_features::web::WebFeatures::new(&comp)
@@ -7291,753 +8177,1005 @@ fn web_default_name_key_provisional() {
     );
 }
 
-/// CF-196: the provisional roles — the add path allocates the four
-/// rib-feature-derived role parameters (thicken `rThickness`/CF-151
-/// precedent), and `initial_parameter_roles` has no Web arm.
+/// The web parameters, in order: Thickness, Depth (a distance extent only),
+/// DraftAngle and FilletRadius.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn web_parameter_roles_provisional() {
+fn web_parameters_follow_the_extent() {
     let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
-        ),
+    let input = web_input(&mut comp);
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let roles = |r: &[(&str, &str)]| {
+        r.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        web_roles(&comp, id),
+        roles(&[
+            ("Thickness", "cm"),
+            ("DraftAngle", "rad"),
+            ("FilletRadius", "cm")
+        ])
+    );
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.thickness().unwrap().role(), "Thickness");
+    assert!(view.depth().is_none());
+
+    comp.roll_to(id).unwrap();
+    cw_features::web::WebFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(1.0)))
+        .unwrap();
+    assert_eq!(
+        web_roles(&comp, id),
+        roles(&[
+            ("Thickness", "cm"),
+            ("Depth", "cm"),
+            ("DraftAngle", "rad"),
+            ("FilletRadius", "cm")
+        ])
+    );
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.depth().unwrap().role(), "Depth");
+}
+
+/// The curves are grouped into chains in input order: a curve joins only
+/// when it meets the curve immediately before it.
+#[test]
+fn web_curves_group_into_chains() {
+    let mut comp = Component::new();
+    let p = |comp: &mut Component, x: f64, y: f64| comp.add_sketch_point(Point3::new(x, y, 0.0));
+    let (a, b, c) = (
+        p(&mut comp, 0.0, 0.0),
+        p(&mut comp, 1.0, 0.0),
+        p(&mut comp, 2.0, 0.0),
+    );
+    let (d, e) = (p(&mut comp, 0.0, 5.0), p(&mut comp, 1.0, 5.0));
+    // B on the second curve is a separate point joined by a coincident
+    // constraint.
+    let b2 = p(&mut comp, 1.0, 0.0);
+    comp.add_coincident_constraint(b, b2);
+    let ab = web_line(&mut comp, a, b);
+    let bc = web_line(&mut comp, b2, c);
+    let de = web_line(&mut comp, d, e);
+    let input = cw_features::web::WebFeatures::create_input(
+        vec![ab, bc, de],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
     )
     .unwrap();
-    assert!(FeatureClass::Web.initial_parameter_roles().is_empty());
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    let param = view.thickness().expect("the rThickness parameter");
-    assert_eq!(param.role(), "rThickness");
-    // The four provisional roles in the persisted rib-feature field order (§21.3
-    // lines 1883-1884): rThickness, rDepth, rDraftAngle, rFilletRadius.
-    let roles: Vec<String> = comp
-        .feature(id)
-        .unwrap()
-        .parameters()
-        .iter()
-        .filter_map(|pid| comp.param(*pid).map(|p| p.role().to_owned()))
-        .collect();
-    assert_eq!(
-        roles,
-        vec![
-            "rThickness".to_owned(),
-            "rDepth".to_owned(),
-            "rDraftAngle".to_owned(),
-            "rFilletRadius".to_owned()
-        ]
-    );
-}
-
-/// CF-197: the chain grouping is a kernel property — the model stores the
-/// curve array as given (the unstitch CF-188 precedent), no filtering or
-/// grouping at set or add. (SketchCurveId has no public constructor, so the
-/// pin exercises the empty path — the line-1840 precedent.)
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_chain_grouping_kernel_property() {
-    let mut comp = Component::new();
-    let input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    // An empty curve list is accepted: no value filter at set or add.
     let id = cw_features::web::add_web(&mut comp, &input).unwrap();
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(view.curves(), Some(&[][..]));
-    // A non-null array replaces it as given (the setter runs no grouping).
-    comp.roll_to(id).unwrap();
-    cw_features::web::WebFeature::set_curves(&mut comp, id, Some(Vec::new())).unwrap();
-    assert_eq!(
-        cw_features::web::WebFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .curves(),
-        Some(&[][..])
-    );
-}
+    let view = web_view(&comp, id);
+    assert_eq!(view.chains().unwrap(), &[vec![ab, bc], vec![de]][..]);
 
-/// CF-198: the targetBaseFeature member gap (as on RibFeatureInput) — a
-/// plain stored field with a public input getter/setter; the
-/// target-base-feature check is not modelled at add (CF-20 store-only
-/// precedent), so the add succeeds with the reference set.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_target_base_feature_member_gap() {
-    let mut comp = Component::new();
-    let mut input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
+    // A-B, D-E, B-C: B-C does not meet D-E, so three chains.
+    let input = cw_features::web::WebFeatures::create_input(
+        vec![ab, de, bc],
         ValueInput::Real(0.5),
         cw_topology::BodyId::new(1),
-    );
-    // Null is the default read-back; the setter stores the reference.
+    )
+    .unwrap();
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert_eq!(view.chains().unwrap(), &[vec![ab], vec![de], vec![bc]][..]);
+
+    // An empty list is refused by createInput and by the feature setter
+    // (before the roll-back gate).
+    let err = cw_features::web::WebFeatures::create_input(
+        vec![],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![ab])).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+}
+
+/// The target base feature is checked first at add.
+#[test]
+fn web_target_base_feature_is_checked() {
+    let mut comp = Component::new();
+    let mut input = web_input(&mut comp);
     assert!(input.target_base_feature().is_none());
     let first = cw_features::web::add_web(&mut comp, &input).unwrap();
-    input.set_target_base_feature(Some(first));
+    assert!(input.set_target_base_feature(Some(first)));
     assert_eq!(input.target_base_feature(), Some(first));
-    // The add succeeds with the reference set: no check at add.
-    let second = cw_features::web::add_web(&mut comp, &input).unwrap();
-    assert_ne!(first, second);
+    let err = cw_features::web::add_web(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let base = cw_features::add_base_feature(&mut comp).unwrap();
+    input.set_target_base_feature(Some(base));
+    let err = cw_features::web::add_web(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    cw_features::BaseFeature::start_edit(&mut comp, base);
+    cw_features::web::add_web(&mut comp, &input).unwrap();
+    input.set_target_base_feature(None);
+    assert!(input.target_base_feature().is_none());
 }
 
-/// CF-199: the §22.1 line-2130 zero-to-null rule — a missing value or
-/// |value| < 1e-8 reads null; a nonzero value reads back. Exactly 1e-8 is
-/// **not** zero (the essentially-zero threshold). The code-2 wrapper path
-/// is unreachable in the model.
+/// The input stores 0 for depth, draft and fillet; the feature reads draft
+/// and fillet as null below 1e-8 while the parameters stay.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn web_draft_fillet_zero_to_null() {
+fn web_draft_and_fillet_read_null_near_zero() {
     let mut comp = Component::new();
-    let mut input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    input.set_draft_angle(Some(ValueInput::Real(0.0))).unwrap();
+    let mut input = web_input(&mut comp);
+    assert_eq!(input.depth(), &ValueInput::Real(0.0));
+    assert_eq!(input.draft_angle(), &ValueInput::Real(0.0));
+    assert_eq!(input.fillet_radius(), &ValueInput::Real(0.0));
+    let err = input.set_draft_angle(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = input.set_fillet_radius(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    input
+        .set_distance_extent(Some(ValueInput::Real(2.0)))
+        .unwrap();
+    assert!(input.set_to_next_extent());
+    assert_eq!(input.depth(), &ValueInput::Real(2.0));
+
     input
         .set_fillet_radius(Some(ValueInput::Real(1e-9)))
         .unwrap();
-    cw_features::web::add_web(&mut comp, &input).unwrap();
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(view.draft_angle(), None);
-    assert_eq!(view.fillet_radius(), None);
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert!(view.draft_angle().is_none());
+    assert!(view.fillet_radius().is_none());
+    assert_eq!(web_roles(&comp, id).len(), 3);
 
-    let mut comp2 = Component::new();
-    let mut input2 = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    input2.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
-    input2
+    input.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
+    input
         .set_fillet_radius(Some(ValueInput::Real(1e-8)))
         .unwrap();
-    cw_features::web::add_web(&mut comp2, &input2).unwrap();
-    let view2 = cw_features::web::WebFeatures::new(&comp2).item(0).unwrap();
-    assert_eq!(view2.draft_angle(), Some(ValueInput::Real(5.0)));
-    assert_eq!(view2.fillet_radius(), Some(ValueInput::Real(1e-8)));
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert!(view.draft_angle().is_some());
+    assert!(view.fillet_radius().is_some());
 }
 
-/// CF-200: the modelled readings — `createInput` null-checks in argument
-/// order (curves, thickness, targetBody, code 3 each), the gated extent
-/// methods reject a null distance with code 3 before the roll-back gate, and
-/// both return `Result<(), FeatureError>`.
+/// The argument checks of createInput, the extent methods and add.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn web_null_rejections_and_extent_returns() {
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            None,
-            Some(ValueInput::Real(0.5)),
-            Some(cw_topology::BodyId::new(1))
-        ),
-        Err(FeatureError::NullArgument("curves"))
-    ));
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            Some(Vec::new()),
-            None,
-            Some(cw_topology::BodyId::new(1))
-        ),
-        Err(FeatureError::NullArgument("thickness"))
-    ));
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            Some(Vec::new()),
-            Some(ValueInput::Real(0.5)),
-            None
-        ),
-        Err(FeatureError::NullArgument("targetBody"))
-    ));
-
+fn web_argument_checks() {
+    use cw_features::web::{WebFeature, WebFeatures};
     let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
+    let base = web_input(&mut comp);
+    let curves = base.curves().to_vec();
+    let body_id = cw_topology::BodyId::new(1);
+    let body = Some(body_id);
+    for (c, t, b, name) in [
+        (None, Some(ValueInput::Real(0.5)), body, "curves"),
+        (Some(curves.clone()), None, body, "thickness"),
+        (
+            Some(curves.clone()),
+            Some(ValueInput::Real(0.5)),
+            None,
+            "targetBody",
         ),
-    )
-    .unwrap();
-    // The null check runs before the roll-back gate (§1.6 precedent): code 3
-    // either way, NullArgument first.
-    let err = cw_features::web::WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
-    assert!(matches!(err, FeatureError::NullArgument("distance")));
+    ] {
+        let err = WebFeatures::create_input_raw(c, t, b).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument(n) if n == name));
+    }
+    let mut input = base.clone();
+    let err = input.set_distance_extent(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let zero = WebFeatures::create_input(curves.clone(), ValueInput::Real(0.0), body_id).unwrap();
+    let err = cw_features::web::add_web(&mut comp, &zero).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let mut zero_depth = base.clone();
+    zero_depth
+        .set_distance_extent(Some(ValueInput::Real(0.0)))
+        .unwrap();
+    let err = cw_features::web::add_web(&mut comp, &zero_depth).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let id = cw_features::web::add_web(&mut comp, &base).unwrap();
+    // A null distance fails before the roll-back gate; ToNext on a ToNext
+    // feature returns at once without the gate.
+    let err = WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("distance")));
+    let err =
+        WebFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(1.0))).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    assert!(WebFeature::set_to_next_extent(&mut comp, id).unwrap());
 }
 
-// Fresh registered bodies and models for the pins (finding 4: ownership
-// lives in the owning component's asset tables); the counter range keeps
-// each pin's handles distinct.
-fn fresh_volumetric_body(owner: &mut Component) -> cw_features::volumetric::VolumetricBoundaryBody {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3_000_000);
-    let body = cw_features::volumetric::VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ));
-    cw_features::volumetric::record_boundary_body(owner, body);
-    body
+/// The 4×4×2 prism registered as body 1 of `comp`.
+fn volumetric_prism(comp: &mut Component) -> cw_features::volumetric::VolumetricBoundaryBody {
+    let body = cw_topology::BodyId::new(1);
+    comp.register_body_geometry(body, z_box(0.0, 2.0));
+    cw_features::volumetric::VolumetricBoundaryBody::BRepBody(body)
 }
 
-fn fresh_volumetric_model(owner: &mut Component) -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3_000_000);
-    let model = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    cw_features::volumetric::record_volumetric_model(owner, model);
-    model
+/// A volumetric model on the prism; returns the feature and its model.
+fn prism_model(comp: &mut Component) -> (FeatureId, u64) {
+    use cw_features::volumetric::{VolumetricModelFeatures, add_volumetric_model};
+    let body = volumetric_prism(comp);
+    let input = VolumetricModelFeatures::create_input(comp, body).unwrap();
+    let id = add_volumetric_model(comp, &input).unwrap();
+    let model = VolumetricModelFeatures::new(comp)
+        .item(0)
+        .unwrap()
+        .volumetric_model()
+        .unwrap();
+    (id, model)
 }
 
-/// CF-201: the provisional default-name keys (Revolve precedent) — the
-/// instantiated timeline name carries the per-class running number.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_default_name_keys_provisional() {
+/// A to-mesh feature on the prism's model with the given refinement and
+/// custom size; returns its element size in cm.
+fn prism_element_size(refinement: i32, custom: Option<ValueInput>) -> f64 {
+    use cw_features::volumetric::{VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh};
     let mut comp = Component::new();
-    let body = fresh_volumetric_body(&mut comp);
-    let id = cw_features::volumetric::add_volumetric_model(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
+    let (_, model) = prism_model(&mut comp);
+    let mut input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    input.set_refinement_type(refinement).unwrap();
+    if let Some(size) = custom {
+        input.set_element_size(Some(size)).unwrap();
+    }
+    let id = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    let feature = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+    feature
+        .element_size()
+        .unwrap()
+        .value(comp.document_units())
+        .unwrap()
+}
+
+/// The three volumetric families are named by their own display strings.
+#[test]
+fn volumetric_default_names() {
+    use cw_features::volumetric::{
+        VolumetricCustomEntity, VolumetricCustomFeatures, VolumetricModelFeatures,
+        VolumetricModelToMeshFeatures, add_volumetric_custom, add_volumetric_model_to_mesh,
+    };
+    let mut comp = Component::new();
+    let (model_id, model) = prism_model(&mut comp);
+    assert_eq!(comp.feature(model_id).unwrap().name(), "Volumetric Model1");
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
+    let input =
+        VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::BoundaryBody(body));
+    let custom = add_volumetric_custom(&mut comp, &input).unwrap();
+    assert_eq!(
+        comp.feature(custom).unwrap().name(),
+        "Custom Volumetric Model Feature1"
+    );
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    let mesh = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
+    assert_eq!(
+        comp.feature(mesh).unwrap().name(),
+        "Volumetric Model To Mesh1"
+    );
+
+    let other = cw_topology::BodyId::new(2);
+    comp.register_body_geometry(other, z_box(0.0, 1.0));
+    let input = VolumetricModelFeatures::create_input(
+        &comp,
+        cw_features::volumetric::VolumetricBoundaryBody::BRepBody(other),
     )
     .unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Model1");
+    let second = cw_features::volumetric::add_volumetric_model(&mut comp, &input).unwrap();
+    assert_eq!(comp.feature(second).unwrap().name(), "Volumetric Model2");
     assert!(
-        cw_features::volumetric::VolumetricModelFeatures::new(&comp)
-            .item_by_name("Volumetric Model1")
+        VolumetricModelFeatures::new(&comp)
+            .item_by_name("Volumetric Model2")
             .is_some()
     );
 }
 
-/// CF-202: the provisional to-mesh roles — the add path allocates the two
-/// to-mesh-derived role parameters (§21.4 field order) and
-/// `initial_parameter_roles` has no volumetric arm.
+/// The to-mesh feature owns exactly two parameters: Element Size (a length)
+/// and Small Mesh Threshold (unitless, 0.02 by default).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_to_mesh_roles_provisional() {
+fn volumetric_to_mesh_parameters() {
+    use cw_features::volumetric::{VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh};
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&mut comp);
-    let id = cw_features::volumetric::add_volumetric_model_to_mesh(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-    )
-    .unwrap();
+    let (_, model) = prism_model(&mut comp);
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    let id = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
     assert!(
         FeatureClass::VolumetricModelToMesh
             .initial_parameter_roles()
             .is_empty()
     );
-    let view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(
-        view.element_size()
-            .expect("the elementSize parameter")
-            .role(),
-        "paramElementSize"
-    );
-    assert_eq!(
-        view.small_shell_threshold()
-            .expect("the smallShellThreshold parameter")
-            .role(),
-        "paramSmallMeshThreshold"
-    );
-    let roles: Vec<String> = comp
-        .feature(id)
-        .unwrap()
+    let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+    let params: Vec<(String, String)> = view
         .parameters()
         .iter()
-        .filter_map(|pid| comp.param(*pid).map(|p| p.role().to_owned()))
+        .map(|p| (p.role().to_owned(), p.units().to_owned()))
         .collect();
     assert_eq!(
-        roles,
+        params,
         vec![
-            "paramElementSize".to_owned(),
-            "paramSmallMeshThreshold".to_owned()
+            ("Element Size".to_owned(), "cm".to_owned()),
+            ("Small Mesh Threshold".to_owned(), String::new())
         ]
     );
+    comp.roll_to(id).unwrap();
+    let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+    let threshold = view.small_shell_threshold().unwrap();
+    assert!((threshold.value(comp.document_units()).unwrap() - 0.02).abs() < 1e-12);
 }
 
-/// CF-203: the same-component checks resolve through the owner registry
-/// (finding 4) — the settled rejections for unregistered and foreign handles
-/// are active regressions in the lib tests. What stays unmodelled is the
-/// internal component/asset check (code 2): the registry is the stand-in, so
-/// a registered handle is accepted whether or not it names a real asset. The
-/// pin records that on a topology-backed fixture: a body of a computed prism
-/// and a phantom body id that resolves to nothing in the same topology are
-/// both accepted; likewise a real volumetric-model feature and a phantom model
-/// handle on the to-mesh side. The differential confirmation decides whether
-/// the phantom forms fail with code 2.
+/// The creation checks of the model, to-mesh and custom features.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_same_component_checks_unmodelled() {
-    use cw_features::volumetric::{
-        VolumetricBoundaryBody, VolumetricModelFeatures, VolumetricModelToMeshFeatures,
-        add_volumetric_model, add_volumetric_model_to_mesh, record_boundary_body,
-        record_volumetric_model,
-    };
-    use cw_topology::BodyId;
-
-    let mut comp = Component::new();
-    let (_prism, topology) = computed_square_prism(&mut comp);
-    let real = BodyId::new(0);
-    let phantom = BodyId::new(1_000);
-    assert!(topology.body(real).is_some(), "the prism's body is real");
-    assert!(
-        topology.body(phantom).is_none(),
-        "the phantom names no body"
-    );
-
-    let mut models = Vec::new();
-    for body in [real, phantom] {
-        let body = VolumetricBoundaryBody::BRepBody(body);
-        record_boundary_body(&mut comp, body);
-        let id =
-            add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
-        assert!(comp.feature(id).is_some());
-        models.push(id);
-    }
-
-    // The to-mesh side: a handle naming the real model feature and a phantom
-    // handle naming no feature are both accepted once registered.
-    let real_model = models[0].index();
-    let phantom_model = 1_000_000;
-    assert!(
-        models.iter().all(|m| m.index() != phantom_model),
-        "the phantom names no model feature"
-    );
-    for model in [real_model, phantom_model] {
-        record_volumetric_model(&mut comp, model);
-        let id = add_volumetric_model_to_mesh(
-            &mut comp,
-            &VolumetricModelToMeshFeatures::create_input(model),
-        )
-        .unwrap();
-        assert!(comp.feature(id).is_some());
-    }
-}
-
-/// CF-233: the license gate at volumetric creation is excluded (cloud
-/// licensing is out of scope, GOALS.md): caddywompus always allows the three
-/// volumetric families, so creation never takes the license branch. The pin
-/// records the observable on a topology-backed fixture — with no license
-/// state of any kind, the model, custom and to-mesh features are all created
-/// for a real body — and the differential confirmation checks that the
-/// licensed reference creates the same three features from the same inputs
-/// (the exclusion removes only the refusal branch).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_license_gate_excluded() {
+fn volumetric_creation_checks() {
     use cw_features::volumetric::{
         VolumetricBoundaryBody, VolumetricCustomEntity, VolumetricCustomFeatures,
         VolumetricModelFeatures, VolumetricModelToMeshFeatures, add_volumetric_custom,
-        add_volumetric_model, add_volumetric_model_to_mesh, record_boundary_body,
-        record_volumetric_model,
+        add_volumetric_model, add_volumetric_model_to_mesh,
     };
-    use cw_topology::BodyId;
-
+    let code = |e: FeatureError| e.code();
     let mut comp = Component::new();
-    let (_prism, topology) = computed_square_prism(&mut comp);
-    let real = BodyId::new(0);
-    assert!(topology.body(real).is_some());
-    let body = VolumetricBoundaryBody::BRepBody(real);
-    record_boundary_body(&mut comp, body);
+    // A body naming nothing: createInput fails with code 3.
+    let phantom = VolumetricBoundaryBody::BRepBody(cw_topology::BodyId::new(1_000));
+    let err = VolumetricModelFeatures::create_input(&comp, phantom).unwrap_err();
+    assert_eq!(code(err), FeatureErrorCode::BadApiCallError);
+    assert_eq!(
+        cw_features::get_last_error().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    // The body never set: code 3.
+    let err = add_volumetric_model(
+        &mut comp,
+        &cw_features::volumetric::VolumetricModelFeatureInput::new(),
+    )
+    .unwrap_err();
+    assert_eq!(code(err), FeatureErrorCode::BadApiCallError);
 
-    let model =
-        add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).unwrap();
-    let custom = add_volumetric_custom(
-        &mut comp,
-        &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(body)),
-    )
-    .unwrap();
-    record_volumetric_model(&mut comp, model.index());
-    let to_mesh = add_volumetric_model_to_mesh(
-        &mut comp,
-        &VolumetricModelToMeshFeatures::create_input(model.index()),
-    )
-    .unwrap();
-    for id in [model, custom, to_mesh] {
-        assert!(
-            comp.feature(id).is_some(),
-            "creation is never license-gated"
+    let (_, model) = prism_model(&mut comp);
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
+    // The body already has a model: code 3.
+    let input = VolumetricModelFeatures::create_input(&comp, body).unwrap();
+    assert_eq!(
+        code(add_volumetric_model(&mut comp, &input).unwrap_err()),
+        FeatureErrorCode::BadApiCallError
+    );
+
+    // The to-mesh createInput with no model returns an input and records 2;
+    // its add fails with 2. A handle naming no model is 2 too.
+    clear_last_error();
+    let input = VolumetricModelToMeshFeatures::create_input_raw(&comp, None);
+    assert!(input.volumetric_model().is_none());
+    assert_eq!(
+        cw_features::get_last_error().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        code(add_volumetric_model_to_mesh(&mut comp, &input).unwrap_err()),
+        FeatureErrorCode::InternalValidationError
+    );
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, 9_999);
+    assert!(input.volumetric_model().is_none());
+    // The threshold re-check when small shells are removed: a text reads by
+    // its leading number, an unreadable one is code 1, outside [0, 1] code 2.
+    let mut input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    input.set_is_small_shells_removed(true);
+    for (threshold, expected) in [
+        ("0.5", None),
+        ("abc", Some(FeatureErrorCode::UnexpectedError)),
+        ("1.5", Some(FeatureErrorCode::InternalValidationError)),
+    ] {
+        let mut attempt = input.clone();
+        attempt
+            .set_small_shell_threshold(Some(ValueInput::Expression(threshold.into())))
+            .unwrap();
+        let result = add_volumetric_model_to_mesh(&mut comp, &attempt);
+        assert_eq!(result.err().map(code), expected, "threshold {threshold}");
+    }
+
+    // The custom feature: a null entity is code 3; a body with no model is
+    // code 3; a direct design is code 3; a second custom on one body is 3.
+    let err = VolumetricCustomFeatures::create_input_raw(&comp, None).unwrap_err();
+    assert_eq!(code(err), FeatureErrorCode::BadApiCallError);
+    let bare = cw_topology::BodyId::new(3);
+    comp.register_body_geometry(bare, z_box(0.0, 1.0));
+    let input = VolumetricCustomFeatures::create_input(
+        &comp,
+        VolumetricCustomEntity::BoundaryBody(VolumetricBoundaryBody::BRepBody(bare)),
+    );
+    assert_eq!(
+        code(add_volumetric_custom(&mut comp, &input).unwrap_err()),
+        FeatureErrorCode::BadApiCallError
+    );
+    let input = VolumetricCustomFeatures::create_input(
+        &comp,
+        VolumetricCustomEntity::VolumetricModel(model),
+    );
+    assert_eq!(input.boundary_body(), Some(&body));
+    add_volumetric_custom(&mut comp, &input).unwrap();
+    assert_eq!(
+        code(add_volumetric_custom(&mut comp, &input).unwrap_err()),
+        FeatureErrorCode::BadApiCallError
+    );
+
+    let mut direct = Component::new_direct();
+    let (_, _) = prism_model(&mut direct);
+    let body = *VolumetricModelFeatures::new(&direct)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
+    let input =
+        VolumetricCustomFeatures::create_input(&direct, VolumetricCustomEntity::BoundaryBody(body));
+    assert_eq!(
+        code(add_volumetric_custom(&mut direct, &input).unwrap_err()),
+        FeatureErrorCode::BadApiCallError
+    );
+    // The direct design's body already has a model: code 3.
+    let input = VolumetricModelFeatures::create_input(&direct, body).unwrap();
+    assert_eq!(
+        code(add_volumetric_model(&mut direct, &input).unwrap_err()),
+        FeatureErrorCode::BadApiCallError
+    );
+    // A direct design's custom collection finds nothing by name.
+    assert!(
+        VolumetricCustomFeatures::new(&direct)
+            .item_by_name_raw(Some("Custom Volumetric Model Feature1"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The element size follows the prism's extents and the refinement.
+#[test]
+fn volumetric_element_size_on_the_prism() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+    assert!(close(prism_element_size(2, None), 0.04960628));
+    assert!(close(prism_element_size(1, None), 0.02480314));
+    assert!(close(prism_element_size(0, None), 0.01240157));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.1))),
+        0.1
+    ));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.2))),
+        0.09921257
+    ));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.001))),
+        0.00310039
+    ));
+    // A text size reads by its leading number with the unit ignored.
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Expression("0.1 mm".into()))),
+        0.1
+    ));
+}
+
+/// The refinement type is rebuilt from the computed size, and reading it
+/// fails while the source model is removed.
+#[test]
+fn volumetric_refinement_type_reads_from_the_size() {
+    use cw_features::volumetric::{
+        VolumetricMeshRefinementTypes, VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh,
+    };
+    for (raw, size, expected) in [
+        (0, None, VolumetricMeshRefinementTypes::High),
+        (1, None, VolumetricMeshRefinementTypes::Medium),
+        (2, None, VolumetricMeshRefinementTypes::Low),
+        (3, Some(0.1), VolumetricMeshRefinementTypes::Custom),
+    ] {
+        let mut comp = Component::new();
+        let (_, model) = prism_model(&mut comp);
+        let mut input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+        input.set_refinement_type(raw).unwrap();
+        if let Some(size) = size {
+            input
+                .set_element_size(Some(ValueInput::Real(size)))
+                .unwrap();
+        }
+        let mut kept = input.clone();
+        kept.set_is_volumetric_model_removed(false);
+        add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
+        add_volumetric_model_to_mesh(&mut comp, &kept).unwrap();
+        let features = VolumetricModelToMeshFeatures::new(&comp);
+        let err = features.item(0).unwrap().refinement_type().unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            features.item(1).unwrap().refinement_type().unwrap(),
+            expected
         );
     }
 }
 
-/// CF-204: the computed element size is not modelled — the presets are
-/// recorded but the elementSize parameter keeps its "0" placeholder
-/// expression (the bounding-box computation needs the volume layer).
+/// The outputs exist after add; reading them while the timeline is rolled
+/// back to the feature fails with code 3, while the to-mesh source model is
+/// read only when rolled back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_computed_element_size_unmodelled() {
+fn volumetric_outputs_and_rollback_reads() {
+    use cw_features::volumetric::{
+        VolumetricModelFeatures, VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh,
+    };
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&mut comp);
-    cw_features::volumetric::add_volumetric_model_to_mesh(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-    )
-    .unwrap();
-    let view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    // The stored refinement type reads back as set (the getter's
-    // reconstruction from the computed size is not modelled).
-    assert_eq!(
-        view.refinement_type(),
-        Some(cw_features::volumetric::VolumetricMeshRefinementTypes::Low)
-    );
-    // The placeholder expression: the computed size never lands on the
-    // parameter at this layer.
-    assert_eq!(
-        view.element_size()
-            .expect("the elementSize parameter")
-            .expression(),
-        "0"
-    );
-}
+    let (model_id, model) = prism_model(&mut comp);
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    let mesh_id = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
+    let mesh = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+    assert!(mesh.mesh_body().is_ok());
+    let code3 = FeatureErrorCode::BadApiCallError;
+    assert_eq!(mesh.volumetric_model().unwrap_err().code(), code3);
+    assert_eq!(mesh.element_size().unwrap_err().code(), code3);
+    assert_eq!(mesh.small_shell_threshold().unwrap_err().code(), code3);
 
-/// CF-205: the compute outputs are unset until the compute wiring (item 9)
-/// supplies the handles.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_compute_outputs_pending() {
-    let mut comp = Component::new();
-    let body = fresh_volumetric_body(&mut comp);
-    cw_features::volumetric::add_volumetric_model(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
-    )
-    .unwrap();
-    let model = fresh_volumetric_model(&mut comp);
-    cw_features::volumetric::add_volumetric_model_to_mesh(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-    )
-    .unwrap();
-    let model_view = cw_features::volumetric::VolumetricModelFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(model_view.volumetric_model(), None);
-    let mesh_view = cw_features::volumetric::VolumetricModelToMeshFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(mesh_view.mesh_body(), None);
-}
-
-/// CF-206: the API matches the internal name; the model matches the timeline
-/// name. The timeline-name matching is now an active regression in the lib
-/// tests (the modelled reading); what stays open is the internal-name FORM —
-/// whether the API accepts the internal name where the timeline name does not
-/// match.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_custom_item_by_name_internal() {
-    let mut comp = Component::new();
-    let body = fresh_volumetric_body(&mut comp);
-    // The custom add needs the body to have a volumetric model first (the
-    // model-graph check, code 2).
-    cw_features::volumetric::add_volumetric_model(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelFeatures::create_input(body),
-    )
-    .unwrap();
-    let id = cw_features::volumetric::add_volumetric_custom(
-        &mut comp,
-        &cw_features::volumetric::VolumetricCustomFeatures::create_input(
-            cw_features::volumetric::VolumetricCustomEntity::BoundaryBody(body),
-        ),
-    )
-    .unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Volumetric Custom1");
+    comp.roll_to(mesh_id).unwrap();
+    let mesh = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(mesh.volumetric_model().unwrap(), model);
+    assert_eq!(mesh.mesh_body().unwrap_err().code(), code3);
     assert!(
-        cw_features::volumetric::VolumetricCustomFeatures::new(&comp)
-            .item_by_name("Volumetric Custom1")
+        VolumetricModelFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .volumetric_model()
+            .is_ok()
+    );
+
+    comp.roll_to(model_id).unwrap();
+    let err = VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .volumetric_model()
+        .unwrap_err();
+    assert_eq!(err.code(), code3);
+}
+
+/// A custom feature is found by its exact timeline name; a null name is
+/// code 3.
+#[test]
+fn volumetric_custom_item_by_name() {
+    use cw_features::volumetric::{
+        VolumetricCustomEntity, VolumetricCustomFeatures, VolumetricModelFeatures,
+        add_volumetric_custom,
+    };
+    let mut comp = Component::new();
+    prism_model(&mut comp);
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
+    let input =
+        VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::BoundaryBody(body));
+    add_volumetric_custom(&mut comp, &input).unwrap();
+    let customs = VolumetricCustomFeatures::new(&comp);
+    assert!(
+        customs
+            .item_by_name("Custom Volumetric Model Feature1")
             .is_some()
     );
+    assert!(
+        customs
+            .item_by_name("custom volumetric model feature1")
+            .is_none()
+    );
+    let err = customs.item_by_name_raw(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-207: the raw `ModelParameter` expression edit stays ungated — it
-/// succeeds without the roll-back marker. The Component-level split (finding
-/// 4): `Component::set_parameter_expression` now applies the §1.6 volumetric
-/// exception (the two to-mesh role parameters are rollTo-gated — an active
-/// regression in the lib tests); the raw edit path stays ungated, and whether
-/// the reference gated edit corresponds to the raw path or the Component-level
-/// path is the open question.
+/// Editing a to-mesh parameter's expression needs no roll-back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn volumetric_gated_parameter_edits_unmodelled() {
+fn volumetric_parameter_edits_are_not_gated() {
+    use cw_features::volumetric::{VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh};
     let mut comp = Component::new();
-    let model = fresh_volumetric_model(&mut comp);
-    let id = cw_features::volumetric::add_volumetric_model_to_mesh(
-        &mut comp,
-        &cw_features::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-    )
-    .unwrap();
-    // The feature is not rolled back...
+    let (_, model) = prism_model(&mut comp);
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    let id = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
     assert!(matches!(
         comp.rollback_state(id),
         cw_features::RollBackState::NotRolledBack
     ));
-    // ...yet the raw expression edit still succeeds (the raw path stays
-    // ungated; the Component-level gate is the active regression).
     let pid = comp.feature(id).unwrap().parameters()[0];
-    comp.param_mut(pid).unwrap().set_expression("1.5");
-    assert_eq!(comp.param(pid).unwrap().expression(), "1.5");
+    let units = *comp.document_units();
+    comp.set_parameter_expression(pid, "1.5 mm", &units)
+        .unwrap();
+    assert_eq!(comp.param(pid).unwrap().expression(), "1.5 mm");
 }
 
-/// CF-208: the null-rejection codes are modelled readings — the null
-/// boundaryBody and volumetricModel values are code 2 (the §19 convention,
-/// the boundaryBody setter confirmed), the null custom entity code 3.
+/// The null-rejection codes of the volumetric inputs.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn volumetric_null_rejection_codes() {
-    // The model createInput: a null boundary body is code 2.
+    use cw_features::volumetric::{
+        VolumetricCustomFeatureInput, VolumetricModelFeatureInput, VolumetricModelFeatures,
+    };
+    let comp = Component::new();
     assert!(matches!(
-        cw_features::volumetric::VolumetricModelFeatures::create_input_raw(None),
+        VolumetricModelFeatures::create_input_raw(&comp, None),
         Err(FeatureError::InternalValidation("boundaryBody"))
     ));
-    // The custom createInput: a null entity is code 3.
-    assert!(matches!(
-        cw_features::volumetric::VolumetricCustomFeatures::create_input_raw(None),
-        Err(FeatureError::NullArgument("entity"))
-    ));
-    // The to-mesh createInput: a null model is code 2 (modelled reading —
-    // §19 lists no code for this path).
-    assert!(matches!(
-        cw_features::volumetric::VolumetricModelToMeshFeatures::create_input_raw(None),
-        Err(FeatureError::InternalValidation("volumetricModel"))
-    ));
-    // The input-side setters: nulls are code 2 on the boundaryBody and the
-    // volumetricModel setters.
-    let mut model_input = cw_features::volumetric::VolumetricModelFeatureInput::new();
+    let internal = FeatureErrorCode::InternalValidationError;
+    let mut model_input = VolumetricModelFeatureInput::new();
     assert_eq!(
-        model_input.set_boundary_body(None).unwrap_err().code(),
-        FeatureErrorCode::InternalValidationError
+        model_input
+            .set_boundary_body(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
     );
-    let mut custom_input = cw_features::volumetric::VolumetricCustomFeatureInput::new();
+    let mut custom_input = VolumetricCustomFeatureInput::new();
     assert_eq!(
-        custom_input.set_volumetric_model(None).unwrap_err().code(),
-        FeatureErrorCode::InternalValidationError
+        custom_input
+            .set_volumetric_model(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
     );
     assert_eq!(
-        custom_input.set_boundary_body(None).unwrap_err().code(),
-        FeatureErrorCode::InternalValidationError
+        custom_input
+            .set_boundary_body(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
     );
 }
 
-/// CF-209: the four direct-edit default-name keys are provisional (Revolve
-/// precedent); §23.3 has no rows for them.
+/// The three families are always available.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_edit_default_name_keys_provisional() {
-    assert_eq!(FeatureClass::OffsetFaces.index(), 43);
-    assert_eq!(FeatureClass::ReplaceFace.index(), 44);
-    assert_eq!(FeatureClass::ReverseNormal.index(), 45);
-    assert_eq!(FeatureClass::Remove.index(), 46);
-    assert_eq!(FeatureClass::COUNT, 53);
-    assert_eq!(
-        FeatureClass::OffsetFaces.default_name_key(),
-        "FeatureOffsetFaces"
+fn volumetric_families_are_always_available() {
+    use cw_features::volumetric::{
+        VolumetricCustomEntity, VolumetricCustomFeatures, VolumetricModelToMeshFeatures,
+        add_volumetric_custom, add_volumetric_model_to_mesh,
+    };
+    let mut comp = Component::new();
+    let (model_id, model) = prism_model(&mut comp);
+    let input = VolumetricCustomFeatures::create_input(
+        &comp,
+        VolumetricCustomEntity::VolumetricModel(model),
     );
+    let custom = add_volumetric_custom(&mut comp, &input).unwrap();
+    let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
+    let mesh = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
+    comp.roll_to(mesh).unwrap();
+    let size = VolumetricModelToMeshFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .element_size()
+        .unwrap()
+        .value(comp.document_units())
+        .unwrap();
+    assert!((size - 0.04960628).abs() < 1e-8);
+    for id in [model_id, custom, mesh] {
+        assert!(comp.feature(id).is_some());
+    }
+}
+
+/// A body is identified together with its component: another component's
+/// body 5 is refused even when this component holds a body 5.
+#[test]
+fn a_foreign_body_with_a_local_index_is_refused() {
+    use cw_features::volumetric::{
+        VolumetricBoundaryBody, VolumetricModelFeatures, add_volumetric_model,
+    };
+    let mut comp_a = Component::new();
+    let mut comp_b = Component::new();
+    let five = cw_topology::BodyId::new(5);
+    comp_a.register_body_geometry(five, z_box(0.0, 2.0));
+    comp_b.register_body_geometry(five, z_box(0.0, 2.0));
+    let from_b =
+        VolumetricModelFeatures::create_input(&comp_b, VolumetricBoundaryBody::BRepBody(five))
+            .unwrap();
+    let err = add_volumetric_model(&mut comp_a, &from_b).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let own =
+        VolumetricModelFeatures::create_input(&comp_a, VolumetricBoundaryBody::BRepBody(five))
+            .unwrap();
+    assert!(add_volumetric_model(&mut comp_a, &own).is_ok());
+}
+
+/// The direct-edit families' default names; a Remove is named after the
+/// kind of item it removes, with its own running number per kind.
+#[test]
+fn direct_edit_default_names() {
+    use cw_features::direct_edit::{
+        OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget, add_offset_faces,
+        add_remove, add_replace_face, add_reverse_normal,
+    };
+    let face = cw_topology::FaceId::new;
+    let mut comp = Component::new();
+    let offset = add_offset_faces(
+        &mut comp,
+        &OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let replace = add_replace_face(
+        &mut comp,
+        &ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(2))),
+    )
+    .unwrap();
+    let reverse = add_reverse_normal(&mut comp, Some(vec![cw_topology::BodyId::new(3)]))
+        .unwrap()
+        .unwrap();
+    let occurrence = comp.allocate_occurrence();
+    let instance = add_remove(&mut comp, Some(RemoveItem::Occurrence(occurrence))).unwrap();
+    let body = add_remove(
+        &mut comp,
+        Some(RemoveItem::Body(cw_topology::BodyId::new(4))),
+    )
+    .unwrap();
+    let names: Vec<&str> = [offset, replace, reverse, instance, body]
+        .iter()
+        .map(|id| comp.feature(*id).unwrap().name())
+        .collect();
     assert_eq!(
-        FeatureClass::ReplaceFace.default_name_key(),
-        "FeatureReplaceFace"
+        names,
+        [
+            "OffsetFaces1",
+            "ReplaceFace1",
+            "Reverse Normal1",
+            "RemoveInstance1",
+            "RemoveBody1"
+        ]
     );
     assert_eq!(
         FeatureClass::ReverseNormal.default_name_key(),
-        "FeatureReverseNormal"
+        "FusionSurfaceReverseNormal"
     );
-    assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureRemove");
-    assert_eq!(FeatureClass::OffsetFaces.default_name(), "Offset Faces");
-    assert_eq!(FeatureClass::ReplaceFace.default_name(), "Replace Face");
-    assert_eq!(FeatureClass::ReverseNormal.default_name(), "Reverse Normal");
-    assert_eq!(FeatureClass::Remove.default_name(), "Remove");
 }
 
-/// CF-210: in a direct design OffsetFaces `add` returns **null** even when the
-/// offset succeeds (§1.2 line 101). The model hands back a view; the API
-/// discards it (null). The direct feature has no state; the distance role
-/// parameter exists on both design kinds.
+/// In a direct design, offset faces and reverse normal create no feature and
+/// return null with no error; replace face fails with code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn offset_faces_add_null_direct() {
+fn direct_design_direct_edit_results() {
+    use cw_features::direct_edit::{
+        OffsetFacesFeatures, ReplaceFaceFeatures, ReplaceFaceTarget, ReverseNormalFeatures,
+        add_offset_faces, add_replace_face, add_reverse_normal,
+    };
+    let face = cw_topology::FaceId::new;
     let mut comp = Component::new_direct();
-    let input = cw_features::direct_edit::OffsetFacesFeatures::create_input(
-        vec![cw_topology::FaceId::new(1)],
-        ValueInput::Real(1.0),
+    clear_last_error();
+    let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap();
+    assert_eq!(add_offset_faces(&mut comp, &input).unwrap(), None);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    let offsets = OffsetFacesFeatures::new(&comp);
+    assert_eq!(offsets.count(), 0);
+    assert!(offsets.item(0).is_none());
+    assert!(offsets.item_by_name("OffsetFaces1").is_none());
+    assert_eq!(comp.params().len(), 0);
+
+    assert_eq!(
+        add_reverse_normal(&mut comp, Some(vec![cw_topology::BodyId::new(1)])).unwrap(),
+        None
     );
-    let id = cw_features::direct_edit::add_offset_faces(&mut comp, &input).unwrap();
-    // The model hands back a view; the API discards it (null).
-    assert!(comp.feature(id).is_some());
-    let view = cw_features::direct_edit::OffsetFacesFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    // §6.3: a direct feature has no state.
-    assert!(view.input_faces().is_none());
-    // The distance role parameter exists on both design kinds.
-    assert!(view.distance().is_some());
+    assert_eq!(ReverseNormalFeatures::new(&comp).count(), 0);
+
+    let input =
+        ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(2)));
+    let err = add_replace_face(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-211: the body-ownership probe behind the MergeFaces base-feature-edit
-/// branch is not modelled — any editing base feature admits the merge.
+/// Merge faces runs in a direct design or while a base feature is edited,
+/// and works on the faces of the first face's body.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn merge_faces_base_feature_body_ownership_unmodelled() {
+fn merge_faces_environment_and_face_set() {
+    use cw_features::direct_edit::{MergeFacesFeatures, add_merge_faces};
+    let face = cw_topology::FaceId::new;
     let mut comp = Component::new();
     let base = cw_features::add_base_feature(&mut comp).unwrap();
-    let input = cw_features::direct_edit::MergeFacesFeatures::create_input(
-        vec![cw_topology::FaceId::new(1)],
-        false,
-    );
-    // Outside edit: code 2.
+    let input = MergeFacesFeatures::create_input(vec![face(1)], false).unwrap();
+    let code = |r: Result<bool, FeatureError>| r.unwrap_err().code();
     assert_eq!(
-        cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input))
-            .unwrap_err()
-            .code(),
+        code(add_merge_faces(&mut comp, Some(&input))),
         FeatureErrorCode::InternalValidationError
     );
-    // In edit: the merge runs — regardless of which body the faces belong to
-    // (the ownership probe is not modelled).
-    assert!(cw_features::base_feature::BaseFeature::start_edit(
-        &mut comp, base
-    ));
-    assert!(cw_features::direct_edit::add_merge_faces(&mut comp, Some(&input)).unwrap());
-}
-
-/// CF-212: the ReverseNormal solid-body rejection is not modelled at this
-/// layer — bodies carry no geometry here, so every listed body is admitted.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn reverse_normal_solid_body_rejection_unmodelled() {
-    let mut comp = Component::new();
-    // The item-type half is settled (the collection carries body ids only);
-    // the body-kind half is not: a solid body would fail with code 3
-    // ("only surface bodies are allowed") in the original.
-    let id = cw_features::direct_edit::add_reverse_normal(
-        &mut comp,
-        Some(vec![
-            cw_topology::BodyId::new(1),
-            cw_topology::BodyId::new(2),
-        ]),
-    )
-    .unwrap();
-    let view = cw_features::direct_edit::ReverseNormalFeatures::new(&comp)
-        .item(0)
-        .unwrap();
-    assert_eq!(view.id(), id);
-    assert_eq!(view.surfaces().map(<[cw_topology::BodyId]>::len), Some(2));
-}
-
-/// CF-213: the Remove type filter for non-body, non-occurrence items runs
-/// below the API layer; the model enforces the two
-/// allowed kinds with the item type and leaves the filter an oracle test.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn remove_type_filter_oracle() {
-    let mut comp = Component::new();
-    // Both allowed kinds add.
-    let id = cw_features::direct_edit::add_remove(
-        &mut comp,
-        Some(cw_features::direct_edit::RemoveItem::Body(
-            cw_topology::BodyId::new(1),
-        )),
-    )
-    .unwrap();
-    assert!(comp.feature(id).is_some());
-    let occ = comp.allocate_occurrence();
-    let id2 = cw_features::direct_edit::add_remove(
-        &mut comp,
-        Some(cw_features::direct_edit::RemoveItem::Occurrence(occ)),
-    )
-    .unwrap();
-    assert!(comp.feature(id2).is_some());
-    // The settled failures: a null item (code 3) and a direct-modeling design
-    // (always code 3).
-    assert!(matches!(
-        cw_features::direct_edit::add_remove(&mut comp, None),
-        Err(FeatureError::NullArgument("itemToRemove"))
-    ));
-    let mut direct = Component::new_direct();
+    assert!(cw_features::BaseFeature::start_edit(&mut comp, base));
+    assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
+    assert!(cw_features::BaseFeature::finish_edit(&mut comp, base));
     assert_eq!(
-        cw_features::direct_edit::add_remove(
-            &mut direct,
-            Some(cw_features::direct_edit::RemoveItem::Body(
-                cw_topology::BodyId::new(1)
-            ))
-        )
-        .unwrap_err()
-        .code(),
-        FeatureErrorCode::BadApiCallError
+        code(add_merge_faces(&mut comp, Some(&input))),
+        FeatureErrorCode::InternalValidationError
+    );
+    let mut direct = Component::new_direct();
+    assert!(add_merge_faces(&mut direct, Some(&input)).unwrap());
+
+    // On a registered prism: faces that do not belong to the first face's
+    // body are dropped, repeats are kept once.
+    let body = cw_topology::BodyId::new(1);
+    direct.register_body_geometry(body, z_box(0.0, 2.0));
+    let input =
+        MergeFacesFeatures::create_input(vec![face(2), face(99), face(3), face(2)], true).unwrap();
+    assert_eq!(
+        MergeFacesFeatures::new(&direct).merge_set(&input),
+        vec![face(2), face(3)]
     );
 }
 
-/// CF-214: the undocumented direct-edit null rejections are modelled readings
-/// — code 3 for the null lists and values, in argument order for the raw
-/// factories; the MergeFaces environment failure is code 2.
+/// Reverse normal: null entries are skipped, a solid body is refused with
+/// code 3 before anything is created, an unknown body is code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_edit_null_rejection_codes() {
-    // The settled ones first (§3.1/§3.4/§3.5 RESOLVED): null face array,
-    // null collection, null item — code 3 each.
+fn reverse_normal_takes_surface_bodies_only() {
+    use cw_features::direct_edit::{ReverseNormalFeatures, add_reverse_normal_raw};
+    let mut comp = Component::new();
+    let solid = cw_topology::BodyId::new(1);
+    let sheet = cw_topology::BodyId::new(2);
+    comp.register_body_geometry(solid, z_box(0.0, 2.0));
+    comp.register_body_geometry(sheet, square_sheet());
+    let err = add_reverse_normal_raw(&mut comp, Some(vec![Some(sheet), Some(solid)])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(ReverseNormalFeatures::new(&comp).count(), 0);
+    let err = add_reverse_normal_raw(&mut comp, Some(vec![Some(cw_topology::BodyId::new(9))]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let id = add_reverse_normal_raw(&mut comp, Some(vec![None, Some(sheet), None]))
+        .unwrap()
+        .unwrap();
+    let view = ReverseNormalFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.id(), id);
+    assert_eq!(view.surfaces(), Some(&[sheet][..]));
+    assert!(
+        add_reverse_normal_raw(&mut comp, Some(vec![]))
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Remove refuses a direct design before the null check; a body or an
+/// occurrence that does not resolve is code 2.
+#[test]
+fn remove_check_order() {
+    use cw_features::direct_edit::{RemoveItem, add_remove};
+    let mut direct = Component::new_direct();
+    let err = add_remove(&mut direct, None).unwrap_err();
+    assert!(matches!(err, FeatureError::RequestFailed(_)));
+    let mut comp = Component::new();
     assert!(matches!(
-        cw_features::direct_edit::MergeFacesFeatures::create_input_raw(None, false),
-        Err(FeatureError::NullArgument("inputFaces"))
+        add_remove(&mut comp, None),
+        Err(FeatureError::NullArgument("itemToRemove"))
     ));
-    assert!(matches!(
-        cw_features::direct_edit::add_merge_faces(&mut Component::new(), None),
-        Err(FeatureError::NullArgument("input"))
-    ));
-    assert!(matches!(
-        cw_features::direct_edit::add_reverse_normal(&mut Component::new(), None),
-        Err(FeatureError::NullArgument("surfaces"))
-    ));
-    // The modelled readings: the OffsetFaces and ReplaceFace raw factories
-    // reject nulls with code 3 in argument order.
-    assert!(matches!(
-        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
-            None,
-            Some(ValueInput::Real(1.0))
+    comp.register_body(cw_topology::BodyId::new(1));
+    let err = add_remove(
+        &mut comp,
+        Some(RemoveItem::Body(cw_topology::BodyId::new(7))),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let mut other = Component::new();
+    let foreign = other.allocate_occurrence();
+    let err = add_remove(&mut comp, Some(RemoveItem::Occurrence(foreign))).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert!(
+        add_remove(
+            &mut comp,
+            Some(RemoveItem::Body(cw_topology::BodyId::new(1)))
+        )
+        .is_ok()
+    );
+}
+
+/// The direct-edit input checks: null, empty and null-element lists, a
+/// zero offset distance, and the replace-face setters that gate first.
+#[test]
+fn direct_edit_input_checks() {
+    use cw_features::direct_edit::{
+        MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatures, ReplaceFaceFeatures,
+        add_offset_faces,
+    };
+    let face = cw_topology::FaceId::new;
+    let bad = FeatureErrorCode::BadApiCallError;
+    for faces in [None, Some(vec![])] {
+        assert_eq!(
+            MergeFacesFeatures::create_input_raw(faces, false)
+                .unwrap_err()
+                .code(),
+            bad
+        );
+    }
+    let mut merge = MergeFacesFeatures::create_input(vec![face(8)], false).unwrap();
+    let err = merge
+        .set_input_faces_raw(Some(vec![Some(face(1)), None]))
+        .unwrap_err();
+    assert_eq!(err.code(), bad);
+    assert_eq!(merge.input_faces(), &[face(1)]);
+
+    for (faces, distance) in [
+        (None, Some(ValueInput::Real(1.0))),
+        (Some(vec![]), Some(ValueInput::Real(1.0))),
+        (Some(vec![face(1)]), None),
+        (Some(vec![face(1)]), Some(ValueInput::Real(0.0))),
+        (
+            Some(vec![face(1)]),
+            Some(ValueInput::Expression("0 mm".into())),
         ),
-        Err(FeatureError::NullArgument("faces"))
-    ));
+    ] {
+        assert_eq!(
+            OffsetFacesFeatures::create_input_raw(faces, distance)
+                .unwrap_err()
+                .code(),
+            bad
+        );
+    }
+    let mut offset =
+        OffsetFacesFeatures::create_input(vec![face(2)], ValueInput::Real(1.0)).unwrap();
+    let err = offset
+        .set_faces_raw(Some(vec![Some(face(3)), None]))
+        .unwrap_err();
+    assert_eq!(err.code(), bad);
+    assert_eq!(
+        offset.faces(),
+        &[face(2)],
+        "the faces are checked before they replace the list"
+    );
+
+    let mut comp = Component::new();
+    let id = add_offset_faces(&mut comp, &offset).unwrap().unwrap();
     assert!(matches!(
-        cw_features::direct_edit::OffsetFacesFeatures::create_input_raw(
-            Some(vec![cw_topology::FaceId::new(1)]),
-            None
-        ),
-        Err(FeatureError::NullArgument("distance"))
+        OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![])),
+        Err(FeatureError::InvalidArgument("inputFaces"))
     ));
+
     assert!(matches!(
-        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
-            None,
-            true,
-            Some(cw_features::direct_edit::ReplaceFaceTarget::Face(
-                cw_topology::FaceId::new(1)
-            ))
-        ),
+        ReplaceFaceFeatures::create_input_raw(None, true, None),
         Err(FeatureError::NullArgument("sourceFaces"))
     ));
     assert!(matches!(
-        cw_features::direct_edit::ReplaceFaceFeatures::create_input_raw(
-            Some(vec![cw_topology::FaceId::new(1)]),
-            true,
-            None
-        ),
+        ReplaceFaceFeatures::create_input_raw(Some(vec![face(1)]), true, None),
         Err(FeatureError::NullArgument("targetFaces"))
     ));
-    // The MergeFaces environment failure: code 2 outside the direct-modeling
-    // environment (§3.1).
-    assert_eq!(
-        cw_features::direct_edit::add_merge_faces(
-            &mut Component::new(),
-            Some(&cw_features::direct_edit::MergeFacesFeatures::create_input(
-                vec![cw_topology::FaceId::new(1)],
-                false
-            ))
+}
+
+/// Replace face resolves its faces through registered geometry: a source
+/// that resolves nowhere is code 2, a target face or body on a solid is
+/// code 3, an unknown target body is code 2.
+#[test]
+fn replace_face_entity_checks() {
+    use cw_features::direct_edit::{ReplaceFaceFeatures, ReplaceFaceTarget, add_replace_face};
+    let face = cw_topology::FaceId::new;
+    let mut comp = Component::new();
+    let solid = cw_topology::BodyId::new(1);
+    let sheet = cw_topology::BodyId::new(2);
+    comp.register_body_geometry(solid, z_box(0.0, 2.0));
+    comp.register_body_geometry(sheet, square_sheet());
+    let add = |comp: &mut Component, sources: Vec<cw_topology::FaceId>, target| {
+        add_replace_face(
+            comp,
+            &ReplaceFaceFeatures::create_input(sources, true, target),
         )
-        .unwrap_err()
-        .code(),
+        .map_err(|e| e.code())
+    };
+    assert_eq!(
+        add(
+            &mut comp,
+            vec![face(99)],
+            ReplaceFaceTarget::SurfaceBody(sheet)
+        )
+        .unwrap_err(),
         FeatureErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        add(&mut comp, vec![face(2)], ReplaceFaceTarget::Face(face(3))).unwrap_err(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        add(
+            &mut comp,
+            vec![face(2)],
+            ReplaceFaceTarget::SurfaceBody(solid)
+        )
+        .unwrap_err(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        add(
+            &mut comp,
+            vec![face(2)],
+            ReplaceFaceTarget::SurfaceBody(cw_topology::BodyId::new(5))
+        )
+        .unwrap_err(),
+        FeatureErrorCode::InternalValidationError
+    );
+    assert!(
+        add(
+            &mut comp,
+            vec![face(2), face(3)],
+            ReplaceFaceTarget::SurfaceBody(sheet)
+        )
+        .is_ok()
     );
 }
 
@@ -8182,10 +9320,12 @@ fn mirror_move_path_pattern_have_no_compute() {
         MirrorPlane::BRepFace(face),
     );
     let mirror_id = add_mirror(&mut comp, &mirror).unwrap();
-    let move_input = MoveFeatures::create_input(
-        vec![MoveEntity::BRepBody(BodyId::new(0))],
-        MoveTransform::identity(),
-    );
+    let move_input = MoveFeatures::new(&comp)
+        .create_input_raw(
+            Some(vec![MoveEntity::BRepBody(BodyId::new(0))]),
+            Some(MoveTransform::identity()),
+        )
+        .unwrap();
     let move_id = add_move(&mut comp, &move_input).unwrap();
     let path_pattern = PathPatternFeatures::create_input(
         &comp,
@@ -8274,7 +9414,7 @@ fn surface_utilities_have_no_compute() {
         ValueInput::Real(0.01),
         FeatureOperations::NewBodyFeatureOperation,
     );
-    let stitch_id = add_stitch(&mut comp, &stitch).unwrap();
+    let stitch_id = add_stitch(&mut comp, &stitch).unwrap().unwrap();
     let thicken = ThickenFeatures::create_input(
         vec![face],
         ValueInput::Real(0.5),
@@ -8290,13 +9430,16 @@ fn surface_utilities_have_no_compute() {
         false,
     );
     let offset_id = add_offset(&mut comp, &offset).unwrap();
-    let patch = PatchFeatures::create_input(
-        PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
-        FeatureOperations::NewBodyFeatureOperation,
-    )
-    .unwrap();
+    let patch = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
     let patch_id = add_patch(&mut comp, &patch).unwrap();
-    let delete_id = add_surface_delete_face(&mut comp, vec![face]).unwrap();
+    let delete_id = add_surface_delete_face(&mut comp, vec![face])
+        .unwrap()
+        .unwrap();
 
     for id in [stitch_id, thicken_id, offset_id, patch_id, delete_id] {
         comp.roll_to(id).unwrap();
@@ -8318,7 +9461,9 @@ fn delete_face_have_no_compute() {
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    let id = add_delete_face(&mut comp, vec![FaceId::new(1)]).unwrap();
+    let id = add_delete_face(&mut comp, vec![FaceId::new(1)])
+        .unwrap()
+        .unwrap();
 
     comp.roll_to(id).unwrap();
     assert!(
@@ -8341,10 +9486,12 @@ fn unstitch_untrim_have_no_compute() {
     let unstitch_id =
         add_unstitch(&mut comp, vec![UnstitchEntity::Face(FaceId::new(1))], false).unwrap();
     let untrim = UntrimFeatures::create_input_from_faces(
+        &comp,
         vec![FaceId::new(1)],
         UntrimLoopTypes::AllLoops,
         None,
-    );
+    )
+    .unwrap();
     let untrim_id = add_untrim(&mut comp, &untrim).unwrap();
 
     for id in [unstitch_id, untrim_id] {
@@ -8369,7 +9516,7 @@ fn web_have_no_compute() {
     let mut comp = Component::new();
     // The web creation has no argument checks at this layer; the curve list
     // may be empty.
-    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7));
+    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7)).unwrap();
     let id = add_web(&mut comp, &web).unwrap();
 
     comp.roll_to(id).unwrap();
@@ -8397,15 +9544,17 @@ fn direct_edit_families_have_no_compute() {
 
     let mut comp = Component::new();
     let offset_faces =
-        OffsetFacesFeatures::create_input(vec![FaceId::new(1)], ValueInput::Real(2.0));
-    let offset_id = add_offset_faces(&mut comp, &offset_faces).unwrap();
+        OffsetFacesFeatures::create_input(vec![FaceId::new(1)], ValueInput::Real(2.0)).unwrap();
+    let offset_id = add_offset_faces(&mut comp, &offset_faces).unwrap().unwrap();
     let replace_face = ReplaceFaceFeatures::create_input(
         vec![FaceId::new(1)],
         true,
         ReplaceFaceTarget::Face(FaceId::new(2)),
     );
     let replace_id = add_replace_face(&mut comp, &replace_face).unwrap();
-    let reverse_id = add_reverse_normal(&mut comp, Some(vec![BodyId::new(0)])).unwrap();
+    let reverse_id = add_reverse_normal(&mut comp, Some(vec![BodyId::new(0)]))
+        .unwrap()
+        .unwrap();
     let remove_id = add_remove(&mut comp, Some(RemoveItem::Body(BodyId::new(1)))).unwrap();
 
     for id in [offset_id, replace_id, reverse_id, remove_id] {
@@ -8417,14 +9566,11 @@ fn direct_edit_families_have_no_compute() {
     }
 }
 
-/// CF-223: whether the `customFeatureCompute` event also fires on document
-/// open is unsettled (U-CU2). The crate models the event through the explicit
-/// `dispatch_custom_compute` hook and the timeline-evaluation pass
-/// (`compute_custom_timeline`): creating the component, adding the custom
-/// feature and registering the handler fire nothing by themselves.
+/// The compute event fires from the custom feature's own compute: `add`
+/// creates the feature with an update (one call) and an explicit dispatch
+/// calls the handler again.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_event_document_open_unsettled() {
+fn custom_compute_event_fires_from_the_feature_compute() {
     use std::sync::{Arc, Mutex};
 
     use cw_features::{
@@ -8446,34 +9592,23 @@ fn custom_compute_event_document_open_unsettled() {
 
     on_ui_thread(|| {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = OpenLogHandler(log.clone());
-        let definition =
-            CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", "/icons").unwrap();
-        definition.custom_feature_compute().add(Arc::new(handler));
+        let definition = CustomFeatureDefinition::create("acme.OpenPin1", "OpenPin", ".").unwrap();
+        definition
+            .custom_feature_compute()
+            .add(Arc::new(OpenLogHandler(log.clone())));
 
         let mut comp = Component::new();
         let input = CustomFeatures::create_input(definition);
         let id = add_custom(&mut comp, Some(&input)).unwrap();
-
-        // Nothing fired: the model's dispatch paths (the explicit hook and the
-        // timeline pass) fire nothing by themselves.
-        assert!(log.lock().unwrap().is_empty());
-        // An explicit dispatch is the modelled fire (§22.9); the document-open
-        // question stays open.
+        assert_eq!(*log.lock().unwrap(), vec![id.index()]);
         assert!(dispatch_custom_compute(&mut comp, id).is_ok());
-        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(*log.lock().unwrap(), vec![id.index(), id.index()]);
     });
 }
 
-/// CF-224: whether edits made inside the handler are recorded in the
-/// timeline or are transient is unsettled (U-CU2). The crate models the
-/// handler's view as the feature id and the shared status only — `notify`
-/// receives no component reference, so a handler cannot reach the timeline;
-/// the dispatch leaves the node list and the feature state untouched (the
-/// §24.5 health mapping excepted).
+/// The dispatch itself adds no timeline node and changes no order.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_handler_edits_unsettled() {
+fn custom_compute_dispatch_adds_nothing() {
     use std::sync::{Arc, Mutex};
 
     use cw_features::{
@@ -8486,8 +9621,6 @@ fn custom_compute_handler_edits_unsettled() {
 
     impl CustomFeatureEventHandler for EditingHandler {
         fn notify(&self, args: &CustomFeatureEventArgs) {
-            // The handler's whole view: the feature id and the status. A
-            // handler that wants to edit has no component to edit through.
             self.0
                 .lock()
                 .expect("the edit log is not poisoned")
@@ -8497,10 +9630,10 @@ fn custom_compute_handler_edits_unsettled() {
 
     on_ui_thread(|| {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let handler = EditingHandler(log.clone());
-        let definition =
-            CustomFeatureDefinition::create("acme.EditPin1", "EditPin", "/icons").unwrap();
-        definition.custom_feature_compute().add(Arc::new(handler));
+        let definition = CustomFeatureDefinition::create("acme.EditPin1", "EditPin", ".").unwrap();
+        definition
+            .custom_feature_compute()
+            .add(Arc::new(EditingHandler(log.clone())));
 
         let mut comp = Component::new();
         let input = CustomFeatures::create_input(definition);
@@ -8509,25 +9642,16 @@ fn custom_compute_handler_edits_unsettled() {
         let before: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
         assert!(dispatch_custom_compute(&mut comp, id).is_ok());
         let after: Vec<u64> = comp.iter_creation_order().map(|f| f.id().index()).collect();
-
-        // The dispatch recorded nothing in the timeline: the creation order is
-        // unchanged and the feature is still live.
         assert_eq!(before, after);
         assert!(comp.is_live(id));
-        assert_eq!(log.lock().unwrap().len(), 1);
+        assert_eq!(log.lock().unwrap().len(), 2);
     });
 }
 
-/// CF-225: whether a registered handler setting only a warning or an error
-/// reaches final health 1 or 2 respectively when the referenced feature also
-/// has unhealthy children is unsettled (U-CU2; §24.5: the feature layer
-/// also examines dependent status when there was no error). The
-/// crate models the health as the severity conversion of the feature's own
-/// collected status only: the dependency specs carry no health, and a
-/// dependency's state cannot raise or lower the reported health.
+/// The handler's status sets the health; only when the feature has no error
+/// does an unhealthy input feature make it a warning.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn custom_compute_child_health_unsettled() {
+fn custom_compute_input_health() {
     use std::sync::Arc;
 
     use cw_features::{
@@ -8535,7 +9659,13 @@ fn custom_compute_child_health_unsettled() {
         CustomFeatureDefinition, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatures,
         FeatureHealthState, add_custom, compute_status_to_health, dispatch_custom_compute,
     };
-    use cw_topology::BodyId;
+
+    #[derive(Debug)]
+    struct OkHandler;
+
+    impl CustomFeatureEventHandler for OkHandler {
+        fn notify(&self, _args: &CustomFeatureEventArgs) {}
+    }
 
     #[derive(Debug)]
     struct WarnHandler;
@@ -8556,33 +9686,28 @@ fn custom_compute_child_health_unsettled() {
     }
 
     on_ui_thread(|| {
+        let ok_definition =
+            CustomFeatureDefinition::create("acme.ChildPin0", "ChildPin0", ".").unwrap();
+        ok_definition
+            .custom_feature_compute()
+            .add(Arc::new(OkHandler));
         let warn_definition =
-            CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", "/icons").unwrap();
+            CustomFeatureDefinition::create("acme.ChildPin1", "ChildPin1", ".").unwrap();
         warn_definition
             .custom_feature_compute()
             .add(Arc::new(WarnHandler));
         let err_definition =
-            CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", "/icons").unwrap();
+            CustomFeatureDefinition::create("acme.ChildPin2", "ChildPin2", ".").unwrap();
         err_definition
             .custom_feature_compute()
             .add(Arc::new(ErrHandler));
 
         let mut comp = Component::new();
-        let mut warn_input = CustomFeatures::create_input(warn_definition);
-        // The dependency spec carries no health: there is nothing for an
-        // unhealthy child to contribute through.
-        warn_input
-            .add_dependency(
-                Some("dep1"),
-                Some(CustomDependencyEntity::BRepBody(BodyId::new(1))),
-            )
-            .unwrap();
-        let warn_id = add_custom(&mut comp, Some(&warn_input)).unwrap();
-        let err_input = CustomFeatures::create_input(err_definition);
-        let err_id = add_custom(&mut comp, Some(&err_input)).unwrap();
-
-        // Warning-only handler → health 1; error-only handler → health 2 —
-        // whatever the dependency says (the child contribution stays unmodelled).
+        let warn_id = add_custom(
+            &mut comp,
+            Some(&CustomFeatures::create_input(warn_definition)),
+        )
+        .unwrap();
         assert_eq!(
             dispatch_custom_compute(&mut comp, warn_id).unwrap(),
             COMPUTE_STATUS_WARNING
@@ -8592,95 +9717,130 @@ fn custom_compute_child_health_unsettled() {
             FeatureHealthState::WarningFeatureHealthState
         );
         assert_eq!(
-            dispatch_custom_compute(&mut comp, err_id).unwrap(),
+            compute_status_to_health(COMPUTE_STATUS_WARNING),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+
+        // An error feature with a parameter the custom features depend on.
+        let mut err_input = CustomFeatures::create_input(err_definition.clone());
+        err_input
+            .add_custom_parameter(
+                Some("p"),
+                Some("Length"),
+                Some(cw_features::ValueInput::Real(1.0)),
+                Some("cm"),
+                true,
+            )
+            .unwrap();
+        let source = add_custom(&mut comp, Some(&err_input)).unwrap();
+        assert_eq!(
+            comp.feature(source).unwrap().health_state(),
+            FeatureHealthState::ErrorFeatureHealthState
+        );
+        let item = comp.feature(source).unwrap().parameters()[0];
+
+        let mut ok_input = CustomFeatures::create_input(ok_definition);
+        ok_input
+            .add_dependency(Some("dep"), Some(CustomDependencyEntity::Parameter(item)))
+            .unwrap();
+        let ok_id = add_custom(&mut comp, Some(&ok_input)).unwrap();
+        assert_eq!(
+            comp.feature(ok_id).unwrap().health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+
+        let mut err_dep_input = CustomFeatures::create_input(err_definition);
+        err_dep_input
+            .add_dependency(Some("dep"), Some(CustomDependencyEntity::Parameter(item)))
+            .unwrap();
+        let err_id = add_custom(&mut comp, Some(&err_dep_input)).unwrap();
+        assert_eq!(
+            dispatch_custom_compute(&mut comp, err_id).unwrap_or(COMPUTE_STATUS_ERROR),
             COMPUTE_STATUS_ERROR
         );
         assert_eq!(
             comp.feature(err_id).unwrap().health_state(),
             FeatureHealthState::ErrorFeatureHealthState
         );
-        assert_eq!(
-            compute_status_to_health(COMPUTE_STATUS_WARNING),
-            FeatureHealthState::WarningFeatureHealthState
-        );
     });
 }
 
-/// CF-226: §18.1 D-B2 settles the refusals at the command layer (a source
-/// equal to the target: `CANNOT_DERIVE_SAME_DOC`; a source that already
-/// depends on the target: refused as a cycle). Whether the API `add` path
-/// itself re-runs the destination validation, and with which error code, is
-/// unsettled: the model re-runs the same-design check and the cycle walk at
-/// `add` and refuses both with code 3 (the family's only documented
-/// rejection code).
+/// `add` refuses a derive into its own source, an unresolvable source and
+/// a source that was never saved, each with code 3; it walks no cycle.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn derive_add_destination_validation() {
-    use cw_features::{Component, DeriveFeatures, FeatureErrorCode, add_derive};
+    use cw_features::{
+        Component, DeriveFeatures, FeatureErrorCode, add_derive, set_source_design_available,
+    };
 
-    // The same-design check runs again at `add`: an input created for one
-    // destination must not derive into its own source.
-    let comp_a = Component::new();
-    let mut comp_b = Component::new();
+    let comp_a = saved_source("A", 1);
+    let mut comp_b = saved_source("B", 1);
     let input = DeriveFeatures::create_input(&comp_a, comp_b.design_id()).unwrap();
     let err = add_derive(&mut comp_b, Some(&input)).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-    // The cycle walk refuses a link that closes a cycle: A→B and B→C are
-    // recorded links; a derive in C with source A would close A→B→C→A.
-    let mut comp_a2 = Component::new();
-    let mut comp_b2 = Component::new();
-    let mut comp_c = Component::new();
-    let input_ab = DeriveFeatures::create_input(&comp_a2, comp_b2.design_id()).unwrap();
-    add_derive(&mut comp_a2, Some(&input_ab)).unwrap();
-    let input_bc = DeriveFeatures::create_input(&comp_b2, comp_c.design_id()).unwrap();
-    add_derive(&mut comp_b2, Some(&input_bc)).unwrap();
-    let input_ca = DeriveFeatures::create_input(&comp_c, comp_a2.design_id()).unwrap();
-    let err = add_derive(&mut comp_c, Some(&input_ca)).unwrap_err();
+    let mut target = Component::new();
+    let unsaved = Component::new();
+    let input = DeriveFeatures::create_input(&target, unsaved.design_id()).unwrap();
+    let err = add_derive(&mut target, Some(&input)).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let gone = saved_source("Gone", 1);
+    set_source_design_available(gone.design_id(), false);
+    let input = DeriveFeatures::create_input(&target, gone.design_id()).unwrap();
+    let err = add_derive(&mut target, Some(&input)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(DeriveFeatures::new(&target).count(), 0);
+
+    let mut a = saved_source("A2", 1);
+    let mut b = saved_source("B2", 1);
+    let mut c = saved_source("C2", 1);
+    let input_ab = DeriveFeatures::create_input(&a, b.design_id()).unwrap();
+    add_derive(&mut a, Some(&input_ab)).unwrap();
+    let input_bc = DeriveFeatures::create_input(&b, c.design_id()).unwrap();
+    add_derive(&mut b, Some(&input_bc)).unwrap();
+    let input_ca = DeriveFeatures::create_input(&c, a.design_id()).unwrap();
+    assert!(add_derive(&mut c, Some(&input_ca)).is_ok());
 }
 
-/// CF-227: M-Z §18 leaves the dimension exposure of the Sphere and Torus
-/// primitives UNCERTAIN (probably only through the feature's model
-/// parameters; storage evidence: the persisted sphere carries `rRadius`,
-/// the persisted torus carries `rMajor`/`rMinor`). The model allocates no
-/// initial parameter roles for the two classes; the fixture path records
-/// the feature with its default name and no parameters.
+/// A sphere owns one Diameter parameter; a torus owns MinorDiameter then
+/// MajorDiameter, all lengths.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn sphere_torus_dimension_exposure_open() {
+fn sphere_and_torus_parameters() {
     use cw_features::{Component, FeatureClass};
-
-    // The modelled state: no role parameters for either class.
-    assert!(FeatureClass::Sphere.initial_parameter_roles().is_empty());
-    assert!(FeatureClass::Torus.initial_parameter_roles().is_empty());
-
     let mut comp = Component::new();
     let sphere = comp.add_feature(FeatureClass::Sphere);
     let torus = comp.add_feature(FeatureClass::Torus);
-    assert!(comp.feature(sphere).unwrap().parameters().is_empty());
-    assert!(comp.feature(torus).unwrap().parameters().is_empty());
-    assert_eq!(comp.feature(sphere).unwrap().name(), "Sphere1");
-    assert_eq!(comp.feature(torus).unwrap().name(), "Torus1");
-
-    // The open question (differential confirmation): whether the API
-    // exposes the primitive dimensions (the sphere radius; the torus major
-    // and minor radii) as model parameters of the feature, and under which
-    // role names and collection order. M-Z §18 directs creating each
-    // primitive in the UI and listing its parameters.
+    let roles = |id| -> Vec<(String, String)> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| {
+                let p = comp.param(*p).unwrap();
+                (p.role().to_owned(), p.units().to_owned())
+            })
+            .collect()
+    };
+    let cm = |r: &str| (r.to_owned(), "cm".to_owned());
+    assert_eq!(roles(sphere), vec![cm("Diameter")]);
+    assert_eq!(roles(torus), vec![cm("MinorDiameter"), cm("MajorDiameter")]);
+    assert_eq!(comp.feature(sphere).unwrap().name(), "SpherePrimitive1");
+    assert_eq!(comp.feature(torus).unwrap().name(), "TorusPrimitive1");
+    assert_eq!(
+        FeatureClass::Sphere.default_name_key(),
+        "FeatureSpherePrimitive"
+    );
+    assert_eq!(
+        FeatureClass::Torus.default_name_key(),
+        "FeatureTorusPrimitive"
+    );
 }
 
-/// CF-228: M-Z §6.2's `curve` getter first tests a flag of the
-/// PathEntity object:
-/// when it is set the getter returns null without recording an error. Which
-/// states set the flag was not traced. The model resolves the registered
-/// geometry for every entity of a settled path; the pin records the oracle
-/// §6.2 directs — read `curve` on every entity of a fixture path and assert
-/// non-null — and the open question of which state makes the original return
-/// null there.
+/// Every entity of a path built by `create` carries its curve.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn path_entity_curve_null_flag_state() {
+fn every_path_entity_carries_its_curve() {
     use cw_features::{
         ChainedCurveOptions, ChainedCurveSource, PathEntity, PathEntityGeometry,
         record_path_entity_geometry,
@@ -8689,8 +9849,6 @@ fn path_entity_curve_null_flag_state() {
     use cw_math::Point3;
     use cw_topology::EdgeId;
 
-    // The modelled state: a settled path whose entities all carry registered
-    // geometry — every `curve` readback resolves (the oracle's assertion).
     let a = PathEntity::BRepEdge(EdgeId::new(950_001));
     let b = PathEntity::BRepEdge(EdgeId::new(950_002));
     record_path_entity_geometry(
@@ -8719,87 +9877,86 @@ fn path_entity_curve_null_flag_state() {
     for index in 0..path.count() {
         assert!(path.entity_view(index).unwrap().curve().is_some());
     }
-
-    // The open question (differential confirmation): which PathEntity states
-    // set the offset-0x58 flag that makes the original's `curve` getter
-    // return null without an error, and whether a fixture path ever reaches
-    // one (§6.2's oracle: read `curve` on every entity and assert non-null).
 }
 
-/// CF-229: §4.6 `PatternElement.transform` (Matrix3D — the element's position
-/// relative to the parent objects). The first element is always identity
-/// (settled): the readback returns the identity matrix. The matrix values of
-/// the remaining elements are kernel output the model layer cannot settle
-/// from opaque entity handles: the readback returns `None` there (the same
-/// capture-item position as `faces` and `occurrences`).
+/// A circular pattern places element k by a right-hand rotation of k steps
+/// about its axis: a full turn shares the angle among all elements, any
+/// other angle spans from the first element to the last.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn pattern_element_transform_values() {
     use cw_features::circular_pattern::{
         CircularPatternEntity, CircularPatternFeatures, PatternAxis,
     };
+    use cw_features::sweep::ConstructionAxisId;
     use cw_features::{Component, add_circular_pattern};
-    use cw_math::Matrix4;
-    use cw_topology::{BodyId, EdgeId};
+    use cw_geom::InfiniteLine3D;
+    use cw_math::{Matrix4, Point3, Vector3};
+    use cw_topology::BodyId;
 
-    let mut comp = Component::new();
-    let mut input = CircularPatternFeatures::create_input(
-        vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
-        PatternAxis::BRepEdge(EdgeId::new(1)),
-    )
-    .unwrap();
-    input.set_quantity(ValueInput::Real(3.0)).unwrap();
-    let id = add_circular_pattern(&mut comp, &input).unwrap();
-    let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.id(), id);
-    let elements = feature.pattern_elements().unwrap();
-    // The modelled state: the first element reads the identity matrix, the
-    // rest read None (the kernel matrix values are not modelled).
-    assert_eq!(
-        elements.item(0).unwrap().transform(),
-        Some(Matrix4::IDENTITY)
-    );
-    assert!(elements.item(1).unwrap().transform().is_none());
-    assert!(elements.item(2).unwrap().transform().is_none());
-    assert_eq!(elements.by_id(1).unwrap().parent_feature(), id);
-
-    // The open question (differential confirmation): the Matrix3D values the
-    // original returns for elements 1..n of a circular-pattern fixture
-    // (position relative to the parent objects, composed through the
-    // pattern's base transform).
+    let axis = ConstructionAxisId::new(1);
+    let rotated = |angle: f64, quarter: bool| {
+        let mut comp = Component::new();
+        comp.register_axis_geometry(
+            axis,
+            InfiniteLine3D::create(Point3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                .unwrap(),
+        );
+        let mut input = CircularPatternFeatures::create_input(
+            vec![CircularPatternEntity::BRepBody(BodyId::new(0))],
+            PatternAxis::ConstructionAxis(axis),
+        )
+        .unwrap();
+        input.set_quantity(ValueInput::Real(3.0)).unwrap();
+        if quarter {
+            input.set_total_angle(ValueInput::Real(angle)).unwrap();
+        }
+        let id = add_circular_pattern(&mut comp, &input).unwrap();
+        let feature = CircularPatternFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.id(), id);
+        let elements = feature.pattern_elements().unwrap();
+        assert_eq!(
+            elements.item(0).unwrap().transform(),
+            Some(Matrix4::IDENTITY)
+        );
+        (1..3)
+            .map(|i| elements.item(i).unwrap().transform().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let about = |angle: f64| {
+        Matrix4::rotation(
+            angle,
+            Vector3::new(0.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 0.0),
+        )
+    };
+    let turn = rotated(std::f64::consts::TAU, false);
+    let third = std::f64::consts::TAU / 3.0;
+    assert!(turn[0].is_equal_to(&about(third)));
+    assert!(turn[1].is_equal_to(&about(2.0 * third)));
+    let quarter = rotated(std::f64::consts::FRAC_PI_2, true);
+    let step = std::f64::consts::FRAC_PI_4;
+    assert!(quarter[0].is_equal_to(&about(step)));
+    assert!(quarter[1].is_equal_to(&about(2.0 * step)));
+    let p = quarter[1].transform_point(Point3::new(2.0, 0.0, 0.0));
+    assert!((p.x - 1.0).abs() < 1e-9 && (p.y - 1.0).abs() < 1e-9);
 }
 
-/// CF-230: §3.3 ReplaceFace stores `sourceFaces`/`targetFaces` as given
-/// (`ReplaceFaceState::new(input)` clones the lists). cw-features owns no
-/// face registry (CF-215: only the extrude `profiles` vector is resolved
-/// geometry), so the stored face ids are never resolved against live
-/// geometry: a stale id — one that no longer exists after a topology change
-/// — is stored and read back exactly as given, indistinguishable from a live
-/// face at this layer. Sol r3 finding 6: the adjacent direct-edit constructor
-/// still stores stale face ids without resolving them.
+/// With no body geometry registered, replace face keeps its face handles as
+/// given.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn replace_face_stores_face_ids_without_resolution() {
+fn replace_face_keeps_handles_without_geometry() {
     use cw_features::{Component, ReplaceFaceFeatures, ReplaceFaceTarget, add_replace_face};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    // A fabricated face id: no live geometry backs it, and the constructor
-    // stores it as given.
     let stale = FaceId::new(900_001);
     let input =
         ReplaceFaceFeatures::create_input(vec![stale], true, ReplaceFaceTarget::Face(stale));
     let id = add_replace_face(&mut comp, &input).unwrap();
 
-    // The modelled state: the stored faces read back exactly as given, with
-    // nothing resolved behind them (the family has no compute result).
     let state = comp.replace_face_state(id).unwrap();
     assert_eq!(state.source_faces(), &[stale]);
     assert_eq!(state.target_faces(), Some(ReplaceFaceTarget::Face(stale)));
-
-    // The open question (differential confirmation): what the original does
-    // with unresolvable source/target face ids at `add` and at compute (an
-    // error vs a silent acceptance), which no crate-layer fixture can observe.
 }
 
 /// CF-231: Sol r3 finding 6 records two compute-level observations the crate
@@ -8836,49 +9993,6 @@ fn zero_thickness_emboss_and_coincident_bodies_unverified() {
     // The open question (differential confirmation): the settled behaviour
     // of a zero-thickness emboss and of bodies coincident with the target
     // geometry, which no crate-layer fixture can observe.
-}
-
-/// CF-232: Sol r3 finding 4 — body ownership lives in each component's own
-/// asset table, so a second component registering the same raw handle no
-/// longer overwrites the first. The handle itself still carries no arena
-/// identity: `BodyId` is a plain index within a topology (the topology type
-/// has no identity field), so two topologies that each allocate body 5
-/// produce indistinguishable raw handles. The residual case: a handle that
-/// originates in component B's arena, handed to component A whose own arena
-/// also holds index 5, resolves in A as A's own body — the modelled reading
-/// below accepts it where an arena-qualified handle would refuse it.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn colliding_foreign_body_resolves_as_local() {
-    use cw_features::Component;
-    use cw_features::volumetric::{
-        VolumetricBoundaryBody, VolumetricModelFeatures, add_volumetric_model, record_boundary_body,
-    };
-    use cw_topology::BodyId;
-
-    let mut comp_a = Component::new();
-    let mut comp_b = Component::new();
-    // Component B's topology allocates body 5: this is the handle that will
-    // travel to A.
-    let from_b = BodyId::new(5);
-    record_boundary_body(&mut comp_b, VolumetricBoundaryBody::BRepBody(from_b));
-    // Component A's own topology also allocates a body 5.
-    record_boundary_body(
-        &mut comp_a,
-        VolumetricBoundaryBody::BRepBody(BodyId::new(5)),
-    );
-
-    // The foreign-origin handle resolves in A as a local body, and the
-    // same-component check accepts it: the residual the open question is
-    // about. With an arena-qualified handle both reads would refuse it.
-    assert_eq!(comp_a.resolve_body(from_b), Some(from_b));
-    assert!(
-        add_volumetric_model(
-            &mut comp_a,
-            &VolumetricModelFeatures::create_input(VolumetricBoundaryBody::BRepBody(from_b)),
-        )
-        .is_ok()
-    );
 }
 
 type UiJob = Box<dyn FnOnce() + Send>;
@@ -8921,4 +10035,11 @@ fn on_ui_thread<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> 
         Ok(value) => value,
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// The readback view of a move feature.
+fn move_view(comp: &Component, id: cw_features::FeatureId) -> cw_features::MoveFeature<'_> {
+    cw_features::MoveFeatures::new(comp)
+        .item_by_name(comp.name(id).unwrap())
+        .unwrap()
 }

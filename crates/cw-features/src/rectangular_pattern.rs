@@ -99,8 +99,8 @@ use crate::extent::{PlaneId, ValueInput, Vector3D};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, PathEntity, SketchCurveId};
 use crate::parameter::ModelParameter;
-use crate::path_pattern::PatternDistanceType;
-use crate::pattern_elements::PatternElements;
+use crate::path_pattern::{PatternDistanceType, evaluate_distance, evaluate_quantity};
+use crate::pattern_elements::{GridElements, PatternElements};
 use crate::sweep::ConstructionAxisId;
 
 // ---------------------------------------------------------------------------
@@ -202,33 +202,119 @@ impl RectangularPatternEntity {
     }
 }
 
-/// The §4.1/§4.5 entity validation: the construction-geometry rule runs
-/// **first** (§4.5: the pattern geometry validator runs before the request —
-/// more than one entity under `ConstructionGeometryPatternType` fails with
-/// code 3), then the same-kind rule (§4.1). An empty collection carries no
-/// entity to pattern and is treated as a rejected argument (the settled ground
-/// truth covers null only — capture item, `UNCERTAIN.md`).
-fn validate_rectangular_entities(
-    entities: &[RectangularPatternEntity],
-) -> Result<(), FeatureError> {
-    let Some(&first_entity) = entities.first() else {
-        return Err(FeatureError::InvalidArgument(
-            "the input entity collection is empty (§4.1)",
+/// A grid count: negative counts hold no cells.
+fn grid_count(quantity: i64) -> u64 {
+    u64::try_from(quantity).unwrap_or(0)
+}
+
+/// Re-reads a rectangular pattern's counts from its `countU` and `CountV`
+/// parameters after a parameter edit. A changed grid is appended to the
+/// history, which keeps the element list in its edit order.
+pub(crate) fn refresh_rectangular_quantities(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.rectangular_pattern_state(feature) else {
+        return;
+    };
+    let read = |index: usize| {
+        state
+            .param_ids
+            .get(index)
+            .and_then(|id| comp.params().value(*id, comp.document_units()).ok())
+            .map(|v| v.round() as i64)
+    };
+    let (Some(q1), Some(q2)) = (read(0), read(1)) else {
+        return;
+    };
+    let Some(state) = comp.rectangular_pattern_state_mut(feature) else {
+        return;
+    };
+    state.quantity_one = q1;
+    state.quantity_two = q2;
+    let grid = (grid_count(q1), grid_count(q2));
+    if state.grid_history.last() != Some(&grid) {
+        state.grid_history.push(grid);
+    }
+}
+
+/// The message of a construction-geometry pattern given more than one entity.
+const CONSTRUCTION_SINGLE: &str = "a construction-geometry pattern takes a single input entity";
+
+/// The `inputEntities` setter rule (code 3): with more than one entity, no
+/// entry at any position may be construction geometry.
+fn check_construction_count(entities: &[RectangularPatternEntity]) -> Result<(), FeatureError> {
+    if entities.len() > 1
+        && entities
+            .iter()
+            .any(RectangularPatternEntity::is_construction)
+    {
+        return Err(FeatureError::InvalidArgument(CONSTRUCTION_SINGLE));
+    }
+    Ok(())
+}
+
+/// The entity step of `add`: an empty collection is an internal failure
+/// (code 2); construction geometry must stand alone, and every other entity
+/// must be the same type as the first (code 3 each).
+fn check_add_entities(entities: &[RectangularPatternEntity]) -> Result<(), FeatureError> {
+    let Some(&first) = entities.first() else {
+        return Err(FeatureError::InternalValidation(
+            "the input entity collection must hold at least one object",
         ));
     };
-    if first_entity.is_construction() && entities.len() > 1 {
-        // §4.5: construction-geometry input with more than one entity fails.
-        return Err(FeatureError::InvalidArgument(
-            "construction-geometry input accepts at most one entity (§4.5)",
-        ));
+    if first.is_construction() && entities.len() != 1 {
+        return Err(FeatureError::InvalidArgument(CONSTRUCTION_SINGLE));
     }
-    let first = first_entity.kind();
-    if entities.iter().all(|e| e.kind() == first) {
+    if entities.iter().all(|e| e.kind() == first.kind()) {
         return Ok(());
     }
     Err(FeatureError::InvalidArgument(
-        "the input entities must all be one kind (§4.1)",
+        "the input entities must be of a single type",
     ))
+}
+
+/// The geometry check of a construction-geometry pattern (code 3): every
+/// direction whose count is at least 2, whose spacing is nonzero and whose
+/// vector is nonzero must move the copies off the entity. A plane fails for a
+/// direction in the plane (the copies would be coplanar), an axis for a
+/// direction along it (collinear); a point never fails.
+fn check_construction_geometry(
+    comp: &Component,
+    entity: RectangularPatternEntity,
+    directions: [(i64, f64, Option<Vector3D>); 2],
+    distance_type: PatternDistanceType,
+) -> Result<(), FeatureError> {
+    let tol = Tolerance::GLOBAL;
+    for (count, distance, vector) in directions {
+        let spacing = RectangularPatternState::instance_spacing(distance, count, distance_type);
+        let Some(v) = vector else {
+            continue;
+        };
+        let d = Vector3::new(v.x, v.y, v.z);
+        if count < 2 || spacing == 0.0 || d.is_zero_length() {
+            continue;
+        }
+        match entity {
+            RectangularPatternEntity::ConstructionPlane(plane) => {
+                if let Some(p) = comp.plane_geometry(plane)
+                    && d.is_perpendicular_to_with(p.normal(), tol)
+                {
+                    return Err(FeatureError::InvalidArgument(
+                        "the pattern directions lie in the plane, so the copies would be coplanar: choose directions that leave the plane",
+                    ));
+                }
+            }
+            RectangularPatternEntity::ConstructionAxis(axis) => {
+                if let Some(line) = comp.axis_geometry(axis)
+                    && d.is_parallel_to_with(line.direction(), tol)
+                {
+                    return Err(FeatureError::InvalidArgument(
+                        "the pattern directions run along the axis, so the copies would be collinear: choose other directions",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -348,9 +434,10 @@ impl RectangularPatternFeatureInput {
         let Some(entities) = entities else {
             return Err(FeatureError::NullArgument("inputEntities"));
         };
-        validate_rectangular_entities(&entities)?;
+        // The collection is stored before it is checked: a rejected list stays.
+        let checked = check_construction_count(&entities);
         self.input_entities = entities;
-        Ok(())
+        checked
     }
 
     /// `directionOneEntity` (get, §4.5): null while unset.
@@ -616,6 +703,8 @@ pub struct RectangularPatternState {
     /// The role parameters (`countU`, `CountV`, `uSpaceDistance`,
     /// `vSpaceDistance`), in allocation order.
     param_ids: Vec<crate::parameter::ParamId>,
+    /// The (quantityOne, quantityTwo) grids the pattern has had, oldest first.
+    grid_history: Vec<(u64, u64)>,
 }
 
 impl RectangularPatternState {
@@ -648,6 +737,7 @@ impl RectangularPatternState {
             direction_one_vector: None,
             direction_two_vector: None,
             param_ids: Vec::new(),
+            grid_history: vec![(grid_count(quantity_one), grid_count(quantity_two))],
         }
     }
 
@@ -1124,67 +1214,34 @@ fn create_rectangular_pattern(
 ) -> Result<FeatureId, FeatureError> {
     // The §4.1 same-kind rule and the §4.5 construction-geometry rule (the
     // pattern geometry validator runs first).
-    validate_rectangular_entities(&input.input_entities)?;
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
+    check_add_entities(&input.input_entities)?;
     // §3.5: a removed body or occurrence is absent (code 3).
     check_removed_entities(comp, &input.input_entities)?;
 
-    // The settled request values (§4.5, the request builder): `add`
-    // fails with code 2 while `distanceOne` or `quantityOne` is unset. A set
-    // value is evaluated as a real; an expression fails at this layer with code
-    // 6 (the circular-pattern precedent).
-    let quantity_one = match &input.quantity_one {
-        // The conversion check (finding 5): an out-of-range real saturates (the
-        // modelled integer-cast reading). The read side stays safe: the product
-        // check clamps and the element view is lazy.
-        Some(ValueInput::Real(v)) => *v as i64,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the rectangular-pattern quantityOne expression is not settled at this layer"
-                    .to_owned(),
-            ));
-        }
-        None => {
-            return Err(FeatureError::InternalValidation(
-                "quantityOne is unset, so the pattern cannot be created",
-            ));
-        }
+    // The request values: `distanceOne` is read before `quantityOne`, and an
+    // unset one fails with code 2. Direction two never set takes count 3 and
+    // distance 0 (three coincident rows).
+    let Some(distance_one_input) = &input.distance_one else {
+        return Err(FeatureError::InternalValidation(
+            "distanceOne is unset, so the pattern cannot be created",
+        ));
     };
-    let distance_one = match &input.distance_one {
-        Some(ValueInput::Real(v)) => *v,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the rectangular-pattern distanceOne expression is not settled at this layer"
-                    .to_owned(),
-            ));
-        }
-        None => {
-            return Err(FeatureError::InternalValidation(
-                "distanceOne is unset, so the pattern cannot be created",
-            ));
-        }
+    let Some(quantity_one_input) = &input.quantity_one else {
+        return Err(FeatureError::InternalValidation(
+            "quantityOne is unset, so the pattern cannot be created",
+        ));
     };
-    // Direction two (§4.5): never set → the request receives the helper's
-    // initial count 3 and distance 0 (the three coincident rows of §22.1).
+    let distance_one = evaluate_distance(comp, distance_one_input)?;
+    let quantity_one = evaluate_quantity(comp, quantity_one_input)?;
     let quantity_two = match &input.quantity_two {
-        // The conversion check (finding 5): an out-of-range real saturates (the
-        // modelled integer-cast reading; see `quantityOne` above).
-        Some(ValueInput::Real(v)) => *v as i64,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the rectangular-pattern quantityTwo expression is not settled at this layer"
-                    .to_owned(),
-            ));
-        }
+        Some(q) => evaluate_quantity(comp, q)?,
         None => 3,
     };
     let distance_two = match &input.distance_two {
-        Some(ValueInput::Real(v)) => *v,
-        Some(ValueInput::Expression(_)) => {
-            return Err(FeatureError::Expression(
-                "the rectangular-pattern distanceTwo expression is not settled at this layer"
-                    .to_owned(),
-            ));
-        }
+        Some(d) => evaluate_distance(comp, d)?,
         None => 0.0,
     };
 
@@ -1193,6 +1250,19 @@ fn create_rectangular_pattern(
     let directions =
         resolve_directions(comp, input.direction_one_entity, input.direction_two_entity)
             .unwrap_or((None, None));
+    if let [entity] = input.input_entities.as_slice()
+        && entity.is_construction()
+    {
+        check_construction_geometry(
+            comp,
+            *entity,
+            [
+                (quantity_one, distance_one, directions.0),
+                (quantity_two, distance_two, directions.1),
+            ],
+            input.pattern_distance_type,
+        )?;
+    }
 
     // The request executes: the role parameters are allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
@@ -1226,6 +1296,17 @@ fn create_rectangular_pattern(
             quantity_two,
             distance_two,
         );
+        // Each role parameter carries its input: the two counts, then the
+        // two distances (direction two's defaults when never set).
+        let values = [
+            quantity_one_input.clone(),
+            input.quantity_two.clone().unwrap_or(ValueInput::Real(3.0)),
+            distance_one_input.clone(),
+            input.distance_two.clone().unwrap_or(ValueInput::Real(0.0)),
+        ];
+        for (param, value) in param_ids.iter().zip(values.iter()) {
+            comp.write_value(*param, value);
+        }
         state.set_param_ids(param_ids);
         state.set_direction_vectors(directions.0, directions.1);
         comp.set_rectangular_pattern_state(id, state);
@@ -1339,8 +1420,7 @@ impl<'a> RectangularPatternFeatures<'a> {
         if !PatternDistanceType::in_range(pattern_distance_type) {
             return Err(FeatureError::EnumOutOfRange("patternDistanceType"));
         }
-        // The same-kind rule (§4.1).
-        validate_rectangular_entities(&input_entities)?;
+        check_construction_count(&input_entities)?;
 
         let mut input = RectangularPatternFeatureInput::new();
         input.input_entities = input_entities;
@@ -1521,16 +1601,30 @@ impl<'a> RectangularPatternFeature<'a> {
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        // The product check (finding 5): the count saturates — the lazy span
-        // view allocates nothing per read, so the saturated count stays
-        // readable.
-        let count =
-            (state.quantity_one.max(0) as u64).saturating_mul(state.quantity_two.max(0) as u64);
-        Some(PatternElements::span(
-            self.feature,
-            count,
-            state.suppressed_element_ids.clone(),
-        ))
+        let step = |v: Option<Vector3D>, distance: f64, count: i64| {
+            let s = RectangularPatternState::instance_spacing(
+                distance,
+                count,
+                state.pattern_distance_type,
+            );
+            v.map(|v| [v.x * s, v.y * s, v.z * s])
+        };
+        let steps = step(
+            state.direction_one_vector,
+            state.distance_one,
+            state.quantity_one,
+        )
+        .zip(step(
+            state.direction_two_vector,
+            state.distance_two,
+            state.quantity_two,
+        ));
+        Some(PatternElements::grid(GridElements {
+            parent: self.feature,
+            history: state.grid_history.clone(),
+            suppressed: state.suppressed_element_ids.clone(),
+            steps,
+        }))
     }
 
     /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
@@ -1564,7 +1658,8 @@ impl<'a> RectangularPatternFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         require_rectangular_pattern(comp, feature)?;
-        validate_rectangular_entities(&entities)?;
+        check_construction_count(&entities)?;
+        check_add_entities(&entities)?;
         check_removed_entities(comp, &entities)?;
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.input_entities = entities;
@@ -1884,21 +1979,19 @@ mod tests {
             err,
             FeatureError::EnumOutOfRange("patternDistanceType")
         ));
-        // Chaining the same-kind rule through create_input_raw: a mixed-kind
-        // list fails (§4.1).
+        // A mixed-kind list passes create_input_raw: the type check runs at add.
         let mixed = vec![
             RectangularPatternEntity::BRepFace(FaceId::new(0)),
             RectangularPatternEntity::BRepBody(BodyId::new(0)),
         ];
-        let err = RectangularPatternFeatures::create_input_raw(
+        RectangularPatternFeatures::create_input_raw(
             Some(mixed),
             Some(direction_one()),
             Some(ValueInput::Real(3.0)),
             Some(ValueInput::Real(2.0)),
             0,
         )
-        .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
+        .unwrap();
         // Two construction entities fail (§4.1: exactly one; §4.5: the
         // construction-geometry validator runs first).
         let two_construction = vec![
@@ -2120,29 +2213,24 @@ mod tests {
     }
 
     #[test]
-    fn add_with_expression_fails_code_6() {
-        // An expression member is not settled at this layer: code 6 (the
-        // circular-pattern precedent).
+    fn add_evaluates_expression_members() {
+        // An expression member is evaluated; its parameter keeps the text.
         let mut comp = Component::new();
         let mut input = full_input();
         input.set_quantity_one(ValueInput::Expression("3 + 1".to_owned()));
-        let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        let mut input = full_input();
         input.set_distance_one(ValueInput::Expression("2 cm".to_owned()));
-        let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+        let state = comp.rectangular_pattern_state(id).unwrap();
+        assert_eq!(state.quantity_one(), 4);
+        assert!((state.distance_one() - 2.0).abs() < 1e-12);
+        let count_u = comp.feature(id).unwrap().parameters()[0];
+        assert_eq!(comp.param(count_u).unwrap().expression(), "3 + 1");
+        // An expression that does not evaluate fails with code 3.
         let mut input = full_input();
-        input
-            .set_quantity_two(Some(ValueInput::Expression("2 + 1".to_owned())))
-            .unwrap();
+        input.set_quantity_one(ValueInput::Expression("3 +".to_owned()));
         let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        let mut input = full_input();
-        input.set_distance_two(ValueInput::Expression("1 cm".to_owned()));
-        let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(RectangularPatternFeatures::new(&comp).count(), 1);
     }
 
     #[test]
@@ -2156,12 +2244,11 @@ mod tests {
         let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
         assert!(matches!(err, FeatureError::InvalidArgument(_)));
         assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
-        // An empty collection fails (§4.1: no entity to pattern — capture
-        // item, `UNCERTAIN.md`).
+        // An empty collection is an internal failure (code 2).
         let mut input = full_input();
         input.input_entities.clear();
         let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
+        assert!(matches!(err, FeatureError::InternalValidation(_)));
         assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
     }
 
@@ -2331,10 +2418,56 @@ mod tests {
     }
 
     #[test]
+    fn a_construction_plane_needs_a_direction_off_the_plane() {
+        let mut comp = Component::new();
+        let plane = PlaneId(0);
+        comp.register_plane_geometry(
+            plane,
+            cw_geom::Plane::create(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                .unwrap(),
+        );
+        let axis = |n: u64, d: Vector3| {
+            let id = ConstructionAxisId(crate::component::ComponentId::NULL, n);
+            (
+                id,
+                cw_geom::InfiniteLine3D::create(Point3::new(0.0, 0.0, 0.0), d).unwrap(),
+            )
+        };
+        let (along_x, x_line) = axis(1, Vector3::new(1.0, 0.0, 0.0));
+        let (along_z, z_line) = axis(2, Vector3::new(0.0, 0.0, 1.0));
+        comp.register_axis_geometry(along_x, x_line);
+        comp.register_axis_geometry(along_z, z_line);
+        let input_for = |axis: ConstructionAxisId, count: f64| {
+            RectangularPatternFeatures::create_input_raw(
+                Some(vec![RectangularPatternEntity::ConstructionPlane(plane)]),
+                Some(RectangularDirectionEntity::ConstructionAxis(axis)),
+                Some(ValueInput::Real(count)),
+                Some(ValueInput::Real(2.0)),
+                0,
+            )
+            .unwrap()
+        };
+        // A direction in the plane would make coplanar copies.
+        let err = add_rectangular_pattern(&mut comp, &input_for(along_x, 3.0)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        // A single copy, or a direction along the normal, passes.
+        add_rectangular_pattern(&mut comp, &input_for(along_x, 1.0)).unwrap();
+        add_rectangular_pattern(&mut comp, &input_for(along_z, 3.0)).unwrap();
+        // Two entities with construction geometry fail at the setter.
+        let mut input = input_for(along_z, 3.0);
+        let two = vec![
+            RectangularPatternEntity::BRepFace(FaceId::new(0)),
+            RectangularPatternEntity::ConstructionPlane(plane),
+        ];
+        let err = input.set_input_entities(Some(two.clone())).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(input.input_entities(), two.as_slice());
+    }
+
+    #[test]
     fn a_huge_grid_stays_readable() {
-        // Finding 5: the quantity product is checked — an overflowing product
-        // clamps to the representable maximum, and the lazy span view allocates
-        // nothing per read, so the saturated count stays readable.
+        // A count clamps into the 32-bit range, and the element view
+        // allocates nothing per read, so a huge grid stays readable.
         let mut comp = Component::new();
         let mut input = full_input();
         input.set_quantity_one(ValueInput::Real(1e18));
@@ -2346,8 +2479,8 @@ mod tests {
         add_rectangular_pattern(&mut comp, &input).unwrap();
         let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
         let elements = feature.pattern_elements().unwrap();
-        // 1e18 × 1e18 overflows u64: the count clamps to the maximum.
-        assert_eq!(elements.count(), usize::MAX);
+        let max = i32::MAX as usize;
+        assert_eq!(elements.count(), max * max);
         assert_eq!(elements.item(7).unwrap().id(), 7);
         assert!(elements.item(usize::MAX).is_none());
     }

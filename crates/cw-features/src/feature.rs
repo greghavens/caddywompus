@@ -298,42 +298,23 @@ impl FeatureClass {
             Self::Offset => "FeatureSurfaceOffset",
             Self::Patch => "FeatureSurfacePatch",
             Self::Stitch => "FeatureSurfaceStitch",
-            // SurfaceDeleteFace's key is not in the §23.3 table either (capture
-            // item, `UNCERTAIN.md`); the key below follows the Revolve
-            // precedent (provisional).
             Self::SurfaceDeleteFace => "FeatureSurfaceDeleteFace",
             Self::Thicken => "FeatureThicken",
-            // Trim's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Trim => "FeatureTrim",
-            // Unstitch's and Untrim's keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the Revolve
-            // precedent (provisional).
-            Self::Unstitch => "FeatureUnstitch",
-            Self::Untrim => "FeatureUntrim",
-            // Web's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
+            Self::Trim => "FeatureSurfaceTrim",
+            Self::Unstitch => "FeatureUnStitch",
+            Self::Untrim => "FeatureSurfaceUntrim",
             Self::Web => "FeatureWeb",
-            // The three volumetric keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the
-            // Revolve precedent (provisional).
             Self::VolumetricModel => "FeatureVolumetricModel",
-            Self::VolumetricCustom => "FeatureVolumetricCustom",
+            Self::VolumetricCustom => "FeatureVolumetricModelCustom",
             Self::VolumetricModelToMesh => "FeatureVolumetricModelToMesh",
-            // The four direct-edit keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the
-            // Revolve precedent (provisional).
             Self::OffsetFaces => "FeatureOffsetFaces",
             Self::ReplaceFace => "FeatureReplaceFace",
-            Self::ReverseNormal => "FeatureReverseNormal",
-            Self::Remove => "FeatureRemove",
-            // Sphere's and Torus's keys are not in the §23.3 table (capture item,
-            // `UNCERTAIN.md`): the API cannot create these primitives, and the keys
-            // below follow the Revolve precedent (provisional).
-            Self::Sphere => "FeatureSphere",
-            Self::Torus => "FeatureTorus",
+            Self::ReverseNormal => "FusionSurfaceReverseNormal",
+            // A remove of a body; a remove of an occurrence is named with
+            // `FeatureDeleteInstance` instead.
+            Self::Remove => "FeatureDeleteBody",
+            Self::Sphere => "FeatureSpherePrimitive",
+            Self::Torus => "FeatureTorusPrimitive",
             // The four sketch-driven keys: the ruled surface's base name is
             // "SurfaceRuled" (so the first one reads `SurfaceRuled1`); the other
             // three are named after their class.
@@ -383,35 +364,21 @@ impl FeatureClass {
             Self::Offset => "SurfaceOffset",
             Self::Patch => "SurfacePatch",
             Self::Stitch => "SurfaceStitch",
-            // Provisional display string for SurfaceDeleteFace (same reason as
-            // the key above; `UNCERTAIN.md`).
             Self::SurfaceDeleteFace => "SurfaceDeleteFace",
             Self::Thicken => "Thicken",
-            // Provisional display string for Trim (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Trim => "Trim",
-            // Provisional display strings for Unstitch and Untrim (same reason
-            // as the keys above; `UNCERTAIN.md`).
-            Self::Unstitch => "Unstitch",
-            Self::Untrim => "Untrim",
-            // Provisional display string for Web (same reason as the key above;
-            // `UNCERTAIN.md`).
+            Self::Trim => "SurfaceTrim",
+            Self::Unstitch => "UnStitch",
+            Self::Untrim => "SurfaceUntrim",
             Self::Web => "Web",
-            // Provisional display strings for the three volumetric classes
-            // (same reason as the keys above; `UNCERTAIN.md`).
             Self::VolumetricModel => "Volumetric Model",
-            Self::VolumetricCustom => "Volumetric Custom",
+            Self::VolumetricCustom => "Custom Volumetric Model Feature",
             Self::VolumetricModelToMesh => "Volumetric Model To Mesh",
-            // Provisional display strings for the four direct-edit classes
-            // (same reason as the keys above; `UNCERTAIN.md`).
             Self::OffsetFaces => "OffsetFaces",
             Self::ReplaceFace => "ReplaceFace",
             Self::ReverseNormal => "Reverse Normal",
-            Self::Remove => "Remove",
-            // Provisional display strings for Sphere and Torus (same reason as the
-            // keys above; `UNCERTAIN.md`).
-            Self::Sphere => "Sphere",
-            Self::Torus => "Torus",
+            Self::Remove => "RemoveBody",
+            Self::Sphere => "SpherePrimitive",
+            Self::Torus => "TorusPrimitive",
             // The four sketch-driven display strings (the first features read
             // `SurfaceRuled1`, `Scale1`, `Rib1`, `Shell1`).
             Self::RuledSurface => "SurfaceRuled",
@@ -430,12 +397,8 @@ impl FeatureClass {
     #[must_use]
     pub const fn initial_parameter_roles(self) -> &'static [&'static str] {
         match self {
-            // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle (U-EX2 confirms).
             Self::Extrude => &["AlongDistance", "TaperAngle"],
-            // U-GEN4: HoleDepth, HoleDiameter, TipAngle.
             Self::Hole => &["HoleDepth", "HoleDiameter", "TipAngle"],
-            // §21.1 box primitive roles: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
-            // OffsetDistanceY in that order.
             Self::Box => &[
                 "DistanceX",
                 "DistanceY",
@@ -443,10 +406,12 @@ impl FeatureClass {
                 "OffsetDistanceX",
                 "OffsetDistanceY",
             ],
-            // §21.1 cylinder primitive roles: Height, Diameter.
             Self::Cylinder => &["Height", "Diameter"],
-            // U-HO9 (the tapped hole's hidden thread): roles ThreadOffset then
-            // ThreadDepth; §14.3: the partial-thread parameters always exist.
+            // A sphere exposes its diameter; a torus its minor then major
+            // diameter.
+            Self::Sphere => &["Diameter"],
+            Self::Torus => &["MinorDiameter", "MajorDiameter"],
+            // A tapped hole's hidden thread: offset then depth, always present.
             Self::Thread => &["ThreadOffset", "ThreadDepth"],
             _ => &[],
         }

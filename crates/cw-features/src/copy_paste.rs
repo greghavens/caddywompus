@@ -320,14 +320,25 @@ fn create_paste_feature(
     class: FeatureClass,
     bodies: &[BodyId],
 ) -> Result<FeatureId, FeatureError> {
-    // §3.5: a source body an active Remove has removed is absent in the
-    // current timeline state, so it cannot be copied or cut (code 3).
+    if !comp.is_parametric_component() {
+        return Err(FeatureError::InvalidArgument(
+            "pasting bodies needs a parametric design",
+        ));
+    }
     comp.check_body_inputs(bodies)?;
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(class, &[])
-    } else {
-        comp.add_feature_without_timeline(class, &[])
-    };
+    // A cut skips the bodies that already belong to the target component.
+    let kept: Vec<BodyId> = bodies
+        .iter()
+        .copied()
+        .filter(|b| class != FeatureClass::CutPasteBodies || !comp.owns_body(*b))
+        .collect();
+    let bodies = kept.as_slice();
+    if bodies.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the paste created no feature",
+        ));
+    }
+    let id = comp.add_feature_with_roles(class, &[]);
 
     if comp.is_parametric_component() {
         let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
@@ -511,33 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_source_list_accepted() {
-        // CF-160: §19 states no empty-list rule; the model accepts an empty
-        // source list at add (the surface delete face precedent CF-158).
-        let mut comp = Component::new();
-        add_copy_paste_bodies(&mut comp, Vec::new()).unwrap();
-        assert_eq!(
-            CopyPasteBodies::new(&comp)
-                .item(0)
-                .unwrap()
-                .source_body()
-                .unwrap(),
-            &[][..]
-        );
-        add_cut_paste_bodies(&mut comp, Vec::new()).unwrap();
-        let id = CutPasteBodies::new(&comp).item(0).unwrap().id();
-        comp.roll_to(id).unwrap();
-        assert_eq!(
-            CutPasteBodies::new(&comp)
-                .item(0)
-                .unwrap()
-                .source_body()
-                .unwrap(),
-            &[][..]
-        );
-    }
-
-    #[test]
     fn copy_source_body_is_ungated() {
         // §1.6: `CopyPasteBody.sourceBody` is NOT on the gated-getter list —
         // the read succeeds regardless of the marker position (CF-163).
@@ -567,30 +551,6 @@ mod tests {
         comp.roll_to(id).unwrap();
         let feature = CutPasteBodies::new(&comp).item(0).unwrap();
         assert_eq!(feature.source_body().unwrap(), &bodies()[..]);
-    }
-
-    #[test]
-    fn direct_design_has_no_state() {
-        // §6.3 state pattern: a direct feature has no state. The ungated copy
-        // read returns null; the gated cut read fails with code 3 (the
-        // direct-design case of §1.6) before the state is read.
-        let mut comp = Component::new_direct();
-        add_copy_paste_bodies(&mut comp, bodies()).unwrap();
-        add_cut_paste_bodies(&mut comp, bodies()).unwrap();
-
-        assert!(
-            CopyPasteBodies::new(&comp)
-                .item(0)
-                .unwrap()
-                .source_body()
-                .is_none()
-        );
-        let err = CutPasteBodies::new(&comp)
-            .item(0)
-            .unwrap()
-            .source_body()
-            .unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
     #[test]

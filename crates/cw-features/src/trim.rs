@@ -1,57 +1,27 @@
 //! `trim.rs`: the trim family model (M-Z §17.1).
 //!
-//! `TrimFeatures` / `TrimFeature` / `TrimFeatureInput` (M-Z §17.1). The
-//! settled contracts:
+//! `TrimFeatures` / `TrimFeature` / `TrimFeatureInput` (M-Z §17.1):
 //!
 //! - The tool (`trimTool`, RW on the input and the feature) can be a patch
 //!   body, a BRep face, a ConstructionPlane or a sketch curve (§17.1).
-//! - **Transaction rules** (§17.1, measured in §22.1 items 28/55):
-//!   `createInput` partly computes the trim so it can list the candidate
-//!   cells — it **opens a trim-feature transaction** and computes the cells
-//!   eagerly (unlike the boundary-fill input, whose generation is lazy).
-//!   A successful `add` commits. With no cell selected, the creation helper
-//!   raises code 3 before the final execution step and the input
-//!   remains usable (the transaction stays open; select and retry on the same
-//!   input — §22.1 item 55). An explicit `cancel()` discards the preview; two
-//!   successive cancels return true (§22.1 item 28).
-//! - The input `trimTool` setter: a null or unusable value
-//!   fails with code 3; otherwise the tool is replaced and the cell
-//!   computation routine runs again, so `bRepCells` read
-//!   afterwards reflects the new tool. Changing the tool resets the cell
-//!   selections (§22.1: two cells start unselected; select the first, change
-//!   the tool, both new cells are unselected).
-//! - Trim reuses the boundary-fill [`BRepCell`] class (A-L §15.3, §17.1) but
-//!   the selection semantics invert: a **selected** cell is **removed** by
-//!   trim (boundary fill retains selected cells).
-//! - Feature-side gates (§21.1d): `applyCellChanges` and the
-//!   `trimTool` setter. `bRepCells` is **not** listed — per the
-//!   §21.1d preamble a member of the area that is not listed runs no roll-back
-//!   check at the API layer, whatever its header says (the §17.1 "only valid
-//!   with the timeline rolled to just before the feature" note is a data
-//!   validity note, not an API check). `set_cell_selected` is likewise not
-//!   gated.
-//! - `applyCellChanges` with nothing pending is **not** a failure site for trim
-//!   (§24.7 is silent; the boundary-fill analog is a settled throw — A-L
-//!   CF-61). The model commits and returns true (UNCERTAIN CF-186).
-//! - The family allocates **no** role parameters (§21.2: the persisted
-//!   trim feature carries `faceTrackers`/`toolBodyDR` data fields,
-//!   no role fields; §24.6 is silent — UNCERTAIN register item for the §17
-//!   families), so there are no ModelParameters and no initial roles.
-//! - Line-138 target-base-feature check (§1.4): Trim is **not** in the family
-//!   list, so `add` runs no such step; the input's `targetBaseFeature` is
-//!   store-only.
-//! - The cell geometry is the compute layer's sheet-trim request
-//!   (§21.2: blank/tool bodies, cell groups, all groups marked for removal); at
-//!   this layer the cells are a placeholder — the tool yields one cell
-//!   bounded by that tool (UNCERTAIN CF-185, the CF-59 boundary-fill shape).
-//! - The default-name key is provisional (`FeatureTrim` / display name
-//!   "Trim", Revolve precedent — UNCERTAIN CF-184); the instantiated timeline
-//!   names carry the per-class running number ("Trim1", ...).
-//! - The creation path (§21.2a) builds a parametric request in a parametric
-//!   design and a direct one otherwise (§21.2).
+//! - `createInput` stores the tool only. The first `count` or `item` read of
+//!   the input's cells opens the trim request and computes the cells; new
+//!   cells are unselected. The `trimTool` setter refuses null (code 3), stores
+//!   the tool and discards the cells, their selections and any open request.
+//!   `cancel()` does the same discarding and always returns true; the input
+//!   stays usable and the next cell read computes a fresh set.
+//! - A **selected** cell is **removed** by trim (boundary fill keeps selected
+//!   cells).
+//! - On the feature, the `bRepCells` read needs the roll-back and opens a
+//!   cell-edit session whose cells come back with the stored selections;
+//!   `applyCellChanges` commits that session's selections.
+//! - The family allocates no role parameters.
+//! - `add` needs a selected cell, then runs the target-base-feature check.
+//! - The default name is `SurfaceTrim` plus the running number.
 
 use cw_topology::{BodyId, FaceId};
 
+use crate::boundary_fill::BRepCell;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::PlaneId;
@@ -77,40 +47,39 @@ pub enum TrimTool {
 }
 
 // ---------------------------------------------------------------------------
-// The trim transaction (§17.1)
+// The trim request (§17.1)
 // ---------------------------------------------------------------------------
 
-/// The state of the trim-feature transaction (§17.1): `createInput` opens
-/// it, a successful `add` commits it, `cancel()` (and destruction of a still
-/// open input) discards it. Mirrors the boundary-fill sculpt request
-/// (A-L §15.1) with the trim transaction semantics of §17.1.
+/// The state of the input's trim request (§17.1): the first cell read opens
+/// it, a successful `add` commits it, `cancel()` and a tool change discard it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimRequest {
-    /// No live transaction: the preview was cancelled, committed or the
-    /// input was destroyed.
+    /// No live request: none was opened yet, or it was cancelled or
+    /// discarded.
     None,
-    /// A live transaction: `createInput` computed the candidate cells and
-    /// opened the transaction.
+    /// A live request: the cells were computed from the tool.
     Open,
-    /// The transaction was committed by `add`.
+    /// The request was committed by `add`.
     Committed,
+}
+
+/// The cells the target surfaces split into along the tool, unselected. The
+/// split itself is the geometry kernel's; one cell bounded by the tool stands
+/// for the result here.
+fn compute_cells(tool: TrimTool) -> Vec<BRepCell<TrimTool>> {
+    vec![BRepCell::new(vec![tool])]
 }
 
 // ---------------------------------------------------------------------------
 // The candidate-cell collection (§17.1, A-L §15.3)
 // ---------------------------------------------------------------------------
 
-/// The source a [`TrimBRepCells`] wrapper reads. The trim cells are computed
-/// eagerly by `createInput` (§17.1) — there is no lazy generation path like
-/// the boundary-fill input's — and `cancel()` discards them with the open
-/// transaction (UNCERTAIN CF-187).
+/// The source a [`TrimBRepCells`] wrapper reads.
 #[derive(Debug)]
 enum TrimBRepCellsSource<'a> {
-    /// The input side (§17.1): the eagerly computed candidate cells.
+    /// The input side (§17.1): the cells are computed on the first read.
     Input(&'a mut TrimFeatureInput),
-    /// The feature side: the committed cells of a feature. The §17.1
-    /// readback is valid only with the marker immediately before the feature
-    /// (a data validity note — §21.1d lists no gate for this member).
+    /// The feature side: the open cell-edit session of a feature.
     Feature {
         comp: &'a Component,
         feature: FeatureId,
@@ -118,10 +87,7 @@ enum TrimBRepCellsSource<'a> {
 }
 
 /// `BRepCells` for trim (§17.1): `item(index)`, `count`, and the in-place
-/// selection edit. The class serves the input and the feature like the
-/// boundary-fill [`crate::boundary_fill::BRepCells`], but trim gets its own
-/// wrapper because the boundary-fill source is hardwired to the boundary-fill
-/// input (there is no `itemByName` — the sub-collection pattern, §1.2).
+/// selection edit (there is no `itemByName`).
 #[derive(Debug)]
 pub struct TrimBRepCells<'a> {
     source: TrimBRepCellsSource<'a>,
@@ -140,55 +106,40 @@ impl<'a> TrimBRepCells<'a> {
         }
     }
 
-    /// `count` (§17.1): the candidate cells of the input (zero after
-    /// `cancel()` discarded the preview) or the committed cells of the
-    /// feature.
+    /// `count` (§17.1): the input's cells, computed on the first read, or the
+    /// cells of the feature's open session.
     pub fn count(&mut self) -> usize {
-        match &self.source {
-            TrimBRepCellsSource::Input(input) => input.cells.as_ref().map_or(0, Vec::len),
+        match &mut self.source {
+            TrimBRepCellsSource::Input(input) => input.ensure_cells().len(),
             TrimBRepCellsSource::Feature { comp, feature } => comp
                 .trim_state(*feature)
-                .map_or(0, |state| state.cells().len()),
+                .and_then(|state| state.session_cells.as_ref())
+                .map_or(0, Vec::len),
         }
     }
 
     /// `item(index)` (§17.1): an index at or above `count` fails with code 3.
-    pub fn item(
-        &mut self,
-        index: usize,
-    ) -> Result<crate::boundary_fill::BRepCell<TrimTool>, FeatureError> {
-        let count = self.count();
-        if index >= count {
-            return Err(FeatureError::BadIndex);
-        }
-        match &self.source {
-            TrimBRepCellsSource::Input(input) => input
-                .cells
-                .as_ref()
-                .and_then(|cells| cells.get(index))
-                .cloned()
-                .ok_or(FeatureError::BadIndex),
+    pub fn item(&mut self, index: usize) -> Result<BRepCell<TrimTool>, FeatureError> {
+        match &mut self.source {
+            TrimBRepCellsSource::Input(input) => input.ensure_cells().get(index).cloned(),
             TrimBRepCellsSource::Feature { comp, feature } => comp
                 .trim_state(*feature)
-                .and_then(|state| state.cells().get(index).cloned())
-                .ok_or(FeatureError::BadIndex),
+                .and_then(|state| state.session_cells.as_ref())
+                .and_then(|cells| cells.get(index).cloned()),
         }
+        .ok_or(FeatureError::BadIndex)
     }
 
     /// The in-place selection edit the API makes through `BRepCell.isSelected`
     /// (input side): mark the cells to trim away (§17.1). The feature-side
-    /// cells are edited through [`TrimFeature::set_cell_selected`], which goes
-    /// through the component. An index out of range fails with code 3.
+    /// cells are edited through [`TrimFeature::set_cell_selected`]. An index
+    /// out of range fails with code 3.
     pub fn set_selected(&mut self, index: usize, selected: bool) -> Result<(), FeatureError> {
         if let TrimBRepCellsSource::Input(input) = &mut self.source {
-            let Some(cells) = input.cells.as_mut() else {
-                // No live preview (cancelled before any selection): nothing to
-                // edit — code 3, the same shape as the out-of-range index.
-                return Err(FeatureError::BadIndex);
-            };
-            let Some(cell) = cells.get_mut(index) else {
-                return Err(FeatureError::BadIndex);
-            };
+            let cell = input
+                .ensure_cells()
+                .get_mut(index)
+                .ok_or(FeatureError::BadIndex)?;
             cell.set_selected(selected);
             return Ok(());
         }
@@ -202,21 +153,18 @@ impl<'a> TrimBRepCells<'a> {
 // TrimFeatureInput (§17.1)
 // ---------------------------------------------------------------------------
 
-/// `TrimFeatureInput` (§17.1): the transaction opens at `createInput` and the
-/// cells are computed eagerly there (the §17.1 transaction rules); the
-/// `trimTool` setter replaces the tool and re-runs the cell computation
-/// (the recompute), resetting the selections.
+/// `TrimFeatureInput` (§17.1): the tool, the cells computed on the first read
+/// and the request they belong to.
 #[derive(Clone, Debug)]
 pub struct TrimFeatureInput {
     /// `trimTool` (§17.1): the tool the candidate cells are computed from.
     trim_tool: TrimTool,
-    /// The eagerly computed candidate cells (§17.1): `None` once
-    /// `cancel()` discarded the preview.
-    cells: Option<Vec<crate::boundary_fill::BRepCell<TrimTool>>>,
-    /// The trim transaction (§17.1).
+    /// The computed candidate cells; `None` until the first read and after a
+    /// tool change or `cancel()`.
+    cells: Option<Vec<BRepCell<TrimTool>>>,
+    /// The trim request (§17.1).
     request: TrimRequest,
-    /// `targetBaseFeature` (§17.1): null by default; store-only — Trim is not
-    /// in the line-138 target-base-feature check list (§1.4).
+    /// `targetBaseFeature` (§17.1): null by default; checked at `add`.
     target_base_feature: Option<FeatureId>,
 }
 
@@ -228,29 +176,40 @@ impl TrimFeatureInput {
     }
 
     /// `trimTool(value)` (§17.1): a null value fails with code 3; otherwise the
-    /// tool is replaced and the cell computation routine runs again,
-    /// so `bRepCells` read afterwards
-    /// reflects the new tool. The recompute produces fresh unselected cells —
-    /// the selection reset §22.1 measured for a tool change.
+    /// tool is replaced and the cells, their selections and any open request
+    /// are discarded.
+    ///
+    /// # Errors
+    /// Code 3 for a null value.
     pub fn set_trim_tool(&mut self, tool: Option<TrimTool>) -> Result<(), FeatureError> {
         let Some(tool) = tool else {
             return Err(FeatureError::NullArgument("trimTool"));
         };
         self.trim_tool = tool;
-        self.recompute_cells();
+        self.discard();
         Ok(())
     }
 
-    /// `cancel()` (§17.1): discards the preview — the open transaction and the
-    /// provisional cells are released and the original sheet and timeline stay
-    /// intact (§22.1: two successive cancels return true; the return is true
-    /// even without a live transaction).
+    /// `cancel()` (§17.1): cancels any open request and discards the cells and
+    /// their selections. Always true; the input stays usable.
     pub fn cancel(&mut self) -> bool {
-        if matches!(self.request, TrimRequest::Open) {
-            self.request = TrimRequest::None;
-            self.cells = None;
-        }
+        self.discard();
         true
+    }
+
+    fn discard(&mut self) {
+        self.cells = None;
+        self.request = TrimRequest::None;
+    }
+
+    /// The cells, computed from the tool on the first read (the read opens
+    /// the request).
+    fn ensure_cells(&mut self) -> &mut Vec<BRepCell<TrimTool>> {
+        if self.cells.is_none() {
+            self.request = TrimRequest::Open;
+        }
+        let tool = self.trim_tool;
+        self.cells.get_or_insert_with(|| compute_cells(tool))
     }
 
     /// `bRepCells()` (§17.1): the candidate cells computed from the tool. Mark
@@ -259,49 +218,36 @@ impl TrimFeatureInput {
         TrimBRepCells::for_input(self)
     }
 
-    /// `targetBaseFeature()` (§17.1): null by default; store-only (§1.4: Trim
-    /// runs no target-base-feature check at `add`).
+    /// `targetBaseFeature()` (§17.1): null by default.
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
     }
 
-    /// `targetBaseFeature(value)` (§17.1): stores the reference; null is the
-    /// default read-back.
+    /// `targetBaseFeature(value)` (§17.1): stores the reference; null clears
+    /// it.
     pub const fn set_target_base_feature(&mut self, feature: Option<FeatureId>) -> bool {
         self.target_base_feature = feature;
         true
     }
 
-    /// The transaction state (§17.1): diagnostics and tests.
+    /// The request state (§17.1).
     #[must_use]
     pub const fn request(&self) -> TrimRequest {
         self.request
     }
 
-    /// The stored cells after the eager computation; `None` after `cancel()`
-    /// discarded the preview.
+    /// The computed cells; `None` before the first read and after a tool
+    /// change or `cancel()`.
     #[must_use]
-    pub fn cells(&self) -> Option<&[crate::boundary_fill::BRepCell<TrimTool>]> {
+    pub fn cells(&self) -> Option<&[BRepCell<TrimTool>]> {
         self.cells.as_deref()
-    }
-
-    /// The cell computation routine (§17.1): the placeholder of
-    /// the compute layer's sheet-trim request (§21.2) — the tool yields
-    /// one cell bounded by that tool, unselected (UNCERTAIN CF-185, the CF-59
-    /// boundary-fill shape).
-    fn recompute_cells(&mut self) {
-        self.cells = Some(vec![crate::boundary_fill::BRepCell::new(vec![
-            self.trim_tool,
-        ])]);
     }
 }
 
 impl Drop for TrimFeatureInput {
-    /// §17.1: destruction releases the provisional state — a still-open
-    /// transaction is discarded (the next undo reverts the preceding committed
-    /// action, the original sheet and timeline intact). A committed or already
-    /// cancelled transaction stays as it is.
+    /// §17.1: destruction releases a still-open request; a committed one stays
+    /// as it is.
     fn drop(&mut self) {
         if matches!(self.request, TrimRequest::Open) {
             self.request = TrimRequest::None;
@@ -314,18 +260,18 @@ impl Drop for TrimFeatureInput {
 // ---------------------------------------------------------------------------
 
 /// The stored state of a parametric trim feature (M-Z §17.1). Direct features
-/// carry no state (§6.3): their state readbacks return null. The family
-/// allocates no role parameters (§21.2: the persisted trim feature
-/// carries data fields, no role fields), so the state carries no parameter ids
-/// (the boundary-fill state shape).
+/// carry no state (§6.3). The family allocates no role parameters.
 #[derive(Clone, Debug)]
 pub struct TrimState {
     trim_tool: TrimTool,
     /// The committed cells with their selections: a selected cell is removed
     /// by the trim (§17.1).
-    cells: Vec<crate::boundary_fill::BRepCell<TrimTool>>,
-    /// Selection edits since the last `applyCellChanges` commit (§17.1).
-    selections_pending: bool,
+    cells: Vec<BRepCell<TrimTool>>,
+    /// Whether a cell-edit session is open: the first feature-side cell read
+    /// opens it and it stays open after a commit.
+    session_open: bool,
+    /// The session's cells; cleared by a commit and rebuilt by the next read.
+    session_cells: Option<Vec<BRepCell<TrimTool>>>,
 }
 
 impl TrimState {
@@ -333,7 +279,8 @@ impl TrimState {
         Self {
             trim_tool: input.trim_tool,
             cells: input.cells.clone().unwrap_or_default(),
-            selections_pending: false,
+            session_open: false,
+            session_cells: None,
         }
     }
 
@@ -345,40 +292,34 @@ impl TrimState {
 
     /// The committed cells with their selections (§17.1).
     #[must_use]
-    pub fn cells(&self) -> &[crate::boundary_fill::BRepCell<TrimTool>] {
+    pub fn cells(&self) -> &[BRepCell<TrimTool>] {
         &self.cells
     }
 
-    /// Whether selection edits are pending the `applyCellChanges` commit
-    /// (§17.1).
+    /// Whether a cell-edit session is open.
     #[must_use]
-    pub const fn selections_pending(&self) -> bool {
-        self.selections_pending
+    pub const fn session_open(&self) -> bool {
+        self.session_open
     }
 
-    /// §17.1: the feature-side `trimTool` setter replaces the stored tool.
-    /// The committed cells and selections stay (the recompute that follows the
-    /// edit is the compute layer's — UNCERTAIN register item for the
-    /// setter's aftermath).
-    pub(crate) const fn set_trim_tool(&mut self, tool: TrimTool) {
-        self.trim_tool = tool;
+    /// The cell-edit session's cells, when they have been read since the last
+    /// commit.
+    #[must_use]
+    pub fn session_cells(&self) -> Option<&[BRepCell<TrimTool>]> {
+        self.session_cells.as_deref()
     }
 
-    /// The selection edit (§17.1): index out of range fails with code 3; the
-    /// edit stays pending until `applyCellChanges` commits it.
-    pub(crate) fn mark_selection(
-        &mut self,
-        index: usize,
-        selected: bool,
-    ) -> Result<(), FeatureError> {
-        let cell = self.cells.get_mut(index).ok_or(FeatureError::BadIndex)?;
-        cell.set_selected(selected);
-        self.selections_pending = true;
-        Ok(())
-    }
-
-    pub(crate) fn commit_selections(&mut self) {
-        self.selections_pending = false;
+    /// Opens the session and rebuilds its cells: the removed cells come back
+    /// selected.
+    fn open_session(&mut self) {
+        self.session_open = true;
+        if self.session_cells.is_none() {
+            let mut cells = compute_cells(self.trim_tool);
+            for (cell, stored) in cells.iter_mut().zip(&self.cells) {
+                cell.set_selected(stored.is_selected());
+            }
+            self.session_cells = Some(cells);
+        }
     }
 }
 
@@ -386,10 +327,7 @@ impl TrimState {
 // TrimFeature (§17.1)
 // ---------------------------------------------------------------------------
 
-/// `TrimFeature` (§17.1): the feature-side handle. The gated setters
-/// (§21.1d: `trimTool`, `applyCellChanges`) run the
-/// shared roll-back gate (§1.6) first; the read paths and
-/// [`TrimFeature::set_cell_selected`] run no gate (§21.1d lists none).
+/// `TrimFeature` (§17.1): the feature-side handle.
 #[derive(Clone, Copy, Debug)]
 pub struct TrimFeature<'a> {
     comp: &'a Component,
@@ -407,51 +345,58 @@ impl<'a> TrimFeature<'a> {
         self.feature
     }
 
-    fn state(&self) -> Result<&'a TrimState, FeatureError> {
-        self.comp
-            .trim_state(self.feature)
-            .ok_or(FeatureError::EmptySlot)
-    }
-
-    /// `trimTool()` (§17.1): the stored tool. The read path is ungated —
-    /// §21.1d lists the `trimTool` setter only.
+    /// `trimTool()` (§17.1): the stored tool; ungated.
     #[must_use]
     pub fn trim_tool(&self) -> Option<TrimTool> {
-        self.state().ok().map(TrimState::trim_tool)
+        self.comp.trim_state(self.feature).map(TrimState::trim_tool)
     }
 
-    /// `bRepCells()` (§17.1): the committed cells. Valid only with the
-    /// timeline rolled to just before the feature (§17.1 data validity note),
-    /// but **ungated** — §21.1d lists no gate for this member, and its
-    /// preamble settles that a member not listed runs no roll-back check at
-    /// the API layer. After changing `isSelected` on cells, call
-    /// [`TrimFeature::apply_cell_changes`].
-    pub fn b_rep_cells(&self) -> Result<TrimBRepCells<'a>, FeatureError> {
-        self.state()?;
-        Ok(TrimBRepCells::for_feature(self.comp, self.feature))
+    /// `bRepCells()` (§17.1): opens the cell-edit session and returns its
+    /// cells, the removed ones selected. After changing `isSelected` on cells,
+    /// call [`TrimFeature::apply_cell_changes`].
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to or is suppressed; code 2
+    /// for a feature without trim state.
+    pub fn b_rep_cells(
+        comp: &mut Component,
+        feature: FeatureId,
+    ) -> Result<TrimBRepCells<'_>, FeatureError> {
+        comp.rollback_state(feature).check()?;
+        comp.trim_state_mut(feature)
+            .ok_or(FeatureError::EmptySlot)?
+            .open_session();
+        Ok(TrimBRepCells::for_feature(comp, feature))
     }
 
-    /// The cell-selection edit the API makes through `BRepCell.isSelected`
-    /// (§17.1): mark the cells to trim away. Not roll-back gated (§21.1d
-    /// lists neither this member nor the `bRepCells` read). The edit stays
-    /// pending until [`TrimFeature::apply_cell_changes`] commits it. Index out
-    /// of range fails with code 3.
+    /// The cell-selection edit the API makes through `BRepCell.isSelected` on
+    /// the session's cells (§17.1): mark the cells to trim away. The edit
+    /// stays in the session until [`TrimFeature::apply_cell_changes`] commits
+    /// it.
+    ///
+    /// # Errors
+    /// Code 3 for an index that names no cell of the read session.
     pub fn set_cell_selected(
         comp: &mut Component,
         feature: FeatureId,
         index: usize,
         selected: bool,
     ) -> Result<(), FeatureError> {
-        let Some(state) = comp.trim_state_mut(feature) else {
-            return Err(FeatureError::EmptySlot);
-        };
-        state.mark_selection(index, selected)
+        let cell = comp
+            .trim_state_mut(feature)
+            .and_then(|state| state.session_cells.as_mut())
+            .and_then(|cells| cells.get_mut(index))
+            .ok_or(FeatureError::BadIndex)?;
+        cell.set_selected(selected);
+        Ok(())
     }
 
-    /// `trimTool(value)` (§17.1) [RB]: replaces the stored
-    /// tool and marks the feature for recompute; the committed cells and
-    /// selections stay until the recompute runs (the recompute is the compute
-    /// layer's — UNCERTAIN register item for the setter's aftermath).
+    /// `trimTool(value)` (§17.1) [RB]: replaces the stored tool and marks the
+    /// feature for recompute.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to or is suppressed, or for
+    /// a patch body an active Remove has removed.
     pub fn set_trim_tool(
         comp: &mut Component,
         feature: FeatureId,
@@ -462,26 +407,48 @@ impl<'a> TrimFeature<'a> {
             comp.check_body_inputs([&body])?;
         }
         if let Some(state) = comp.trim_state_mut(feature) {
-            state.set_trim_tool(tool);
+            state.trim_tool = tool;
         }
         mark_recompute(comp, feature);
         Ok(())
     }
 
-    /// `applyCellChanges()` (§17.1): commits cell-selection edits to the
-    /// feature. Gated. **Nothing pending is not a failure site for
-    /// trim** — §24.7 is silent and the boundary-fill analog (a settled throw,
-    /// A-L CF-61) has no trim counterpart; the model commits and returns true
-    /// (UNCERTAIN CF-186).
+    /// `applyCellChanges()` (§17.1): commits the session's selections. A
+    /// direct feature returns false. After the commit the session's cells are
+    /// cleared but the session stays open.
+    ///
+    /// # Errors
+    /// Code 3 when the feature is not rolled back to or is suppressed, when no
+    /// cell-edit session is open, or when no cell is selected; code 2 when the
+    /// session has no cells.
     pub fn apply_cell_changes(
         comp: &mut Component,
         feature: FeatureId,
     ) -> Result<bool, FeatureError> {
+        if comp.feature(feature).is_some_and(|f| !f.is_parametric()) {
+            return Ok(false);
+        }
         comp.rollback_state(feature).check()?;
         let Some(state) = comp.trim_state_mut(feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        state.commit_selections();
+        if !state.session_open {
+            return Err(FeatureError::RequestFailed(
+                "there are no cell changes to apply",
+            ));
+        }
+        let cells = state.session_cells.take().unwrap_or_default();
+        if cells.is_empty() {
+            return Err(FeatureError::InternalValidation(
+                "the cell-edit session has no cells",
+            ));
+        }
+        if !cells.iter().any(BRepCell::is_selected) {
+            state.session_cells = Some(cells);
+            return Err(FeatureError::RequestFailed("no cell is selected"));
+        }
+        state.cells = cells;
+        mark_recompute(comp, feature);
         Ok(true)
     }
 }
@@ -540,18 +507,14 @@ impl<'a> TrimFeatures<'a> {
     }
 
     /// §17.1 `createInput(trimTool)`: the input with the tool stored; the
-    /// transaction opens and the candidate cells are computed eagerly (the
-    /// §17.1 transaction rules).
+    /// cells are computed on the first read.
     pub fn create_input(tool: TrimTool) -> TrimFeatureInput {
-        let mut input = TrimFeatureInput {
+        TrimFeatureInput {
             trim_tool: tool,
             cells: None,
             request: TrimRequest::None,
             target_base_feature: None,
-        };
-        input.recompute_cells();
-        input.request = TrimRequest::Open;
-        input
+        }
     }
 
     /// §17.1 `createInput(trimTool)` from the raw API: a null tool fails with
@@ -563,9 +526,7 @@ impl<'a> TrimFeatures<'a> {
         Ok(TrimFeatures::create_input(tool))
     }
 
-    /// §17.1 `add(input)`: commits the open transaction and creates the
-    /// feature. The signature takes `&mut` for the commit state (the
-    /// boundary-fill `add` shape).
+    /// §17.1 `add(input)`: commits the open request and creates the feature.
     pub fn add(
         comp: &mut Component,
         input: &mut TrimFeatureInput,
@@ -586,8 +547,6 @@ pub fn add_trim(
 ) -> Result<FeatureId, FeatureError> {
     match create_trim(comp, input) {
         Ok(id) => {
-            // The commit (§17.1): the transaction is committed; the input
-            // keeps the committed state.
             input.request = TrimRequest::Committed;
             Ok(id)
         }
@@ -599,28 +558,26 @@ pub fn add_trim(
 }
 
 /// The creation checks and the feature creation (§17.1): the input must hold
-/// a selected cell — with no cell selected the creation helper
-/// raises code 3 **before the final execution step** and the input remains
-/// usable (the transaction stays open; select and retry on the same input,
-/// §22.1 item 55). Trim is not in the line-138 target-base-feature check
-/// list (§1.4), so `add` runs no such step.
+/// a selected cell (code 3; the input stays usable), then the
+/// target-base-feature check runs.
 fn create_trim(comp: &mut Component, input: &TrimFeatureInput) -> Result<FeatureId, FeatureError> {
     let has_selection = input
         .cells
         .as_deref()
-        .is_some_and(|cells| cells.iter().any(|cell| cell.is_selected()));
+        .is_some_and(|cells| cells.iter().any(BRepCell::is_selected));
     if !has_selection {
         return Err(FeatureError::RequestFailed(
             "trim add without a selected cell",
         ));
+    }
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
     }
     // §3.5: a patch-body tool an active Remove has removed is absent
     // (code 3).
     if let TrimTool::PatchBody(body) = input.trim_tool {
         comp.check_body_inputs([&body])?;
     }
-    // The persisted trim feature (§21.2)
-    // carries no §24.6 role parameters.
     let id = comp.add_feature(FeatureClass::Trim);
     // The state is stored on parametric designs only (the §6.3 state pattern).
     if comp.is_parametric_component() {
@@ -631,7 +588,7 @@ fn create_trim(comp: &mut Component, input: &TrimFeatureInput) -> Result<Feature
 }
 
 // ---------------------------------------------------------------------------
-// Local helpers (the boundary_fill.rs pattern)
+// Local helpers
 // ---------------------------------------------------------------------------
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
@@ -653,20 +610,21 @@ mod tests {
         TrimTool::ConstructionPlane(PlaneId::new(i))
     }
 
-    /// An open input with one unselected placeholder cell (§17.1).
+    /// A fresh input on a construction plane.
     fn open_input() -> TrimFeatureInput {
         TrimFeatures::create_input(plane(1))
     }
 
-    /// §17.1: `createInput` opens the transaction and computes the cells
-    /// eagerly — one placeholder cell (CF-185), unselected (§22.1: cells start
-    /// unselected).
+    /// `createInput` stores the tool; the first cell read opens the request
+    /// and computes one unselected cell.
     #[test]
-    fn create_input_opens_the_transaction_and_computes_eagerly() {
-        let input = open_input();
+    fn create_input_computes_the_cells_on_the_first_read() {
+        let mut input = open_input();
+        assert_eq!(input.request(), TrimRequest::None);
+        assert!(input.cells().is_none());
+        assert_eq!(input.b_rep_cells().count(), 1);
         assert_eq!(input.request(), TrimRequest::Open);
         let cells = input.cells().unwrap();
-        assert_eq!(cells.len(), 1);
         assert!(!cells[0].is_selected());
         assert_eq!(cells[0].source_tools(), &[plane(1)]);
         assert_eq!(input.trim_tool(), plane(1));
@@ -680,37 +638,39 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
-    /// §17.1/§22.1: the `trimTool` setter replaces the tool, re-runs the cell
-    /// computation and resets the selections (a null value fails code 3).
+    /// The `trimTool` setter refuses null and otherwise discards the cells,
+    /// their selections and the open request.
     #[test]
-    fn tool_setter_recomputes_and_resets_selection() {
+    fn tool_setter_discards_the_cells() {
         let mut input = open_input();
         input.b_rep_cells().set_selected(0, true).unwrap();
-        // The null value fails code 3 and leaves the input untouched.
         let err = input.set_trim_tool(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(input.trim_tool(), plane(1));
         assert!(input.cells().unwrap()[0].is_selected());
-        // A real tool replaces it: fresh cells, unselected (§22.1).
         input.set_trim_tool(Some(plane(2))).unwrap();
         assert_eq!(input.trim_tool(), plane(2));
-        let cells = input.cells().unwrap();
-        assert_eq!(cells.len(), 1);
-        assert!(!cells[0].is_selected());
-        assert_eq!(cells[0].source_tools(), &[plane(2)]);
+        assert!(input.cells().is_none());
+        assert_eq!(input.request(), TrimRequest::None);
+        let mut cells = input.b_rep_cells();
+        assert_eq!(cells.count(), 1);
+        assert!(!cells.item(0).unwrap().is_selected());
+        assert_eq!(cells.item(0).unwrap().source_tools(), &[plane(2)]);
     }
 
-    /// §17.1/§22.1: `cancel()` discards the preview; two successive cancels
-    /// return true, and the discarded input has no cells.
+    /// `cancel()` discards the cells and the request, returns true every time,
+    /// and the next read computes a fresh unselected set.
     #[test]
-    fn cancel_discards_the_preview_and_returns_true_twice() {
+    fn cancel_discards_the_cells_and_returns_true_twice() {
         let mut input = open_input();
+        input.b_rep_cells().set_selected(0, true).unwrap();
         assert!(input.cancel());
         assert_eq!(input.request(), TrimRequest::None);
         assert!(input.cells().is_none());
         assert!(input.cancel());
-        assert_eq!(input.request(), TrimRequest::None);
-        assert_eq!(input.b_rep_cells().count(), 0);
+        let mut cells = input.b_rep_cells();
+        assert_eq!(cells.count(), 1);
+        assert!(!cells.item(0).unwrap().is_selected());
     }
 
     /// §17.1/§22.1: `add` with no cell selected raises code 3 before the final
@@ -723,11 +683,10 @@ mod tests {
         let err = add_trim(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(TrimFeatures::new(&comp).count(), 0);
-        // The input remains usable: the transaction is still open and the
-        // cells are intact.
-        assert_eq!(input.request(), TrimRequest::Open);
-        assert_eq!(input.cells().unwrap().len(), 1);
+        // The input remains usable: select a cell and retry.
+        assert_eq!(input.request(), TrimRequest::None);
         input.b_rep_cells().set_selected(0, true).unwrap();
+        assert_eq!(input.request(), TrimRequest::Open);
         let id = add_trim(&mut comp, &mut input).unwrap();
         assert_eq!(input.request(), TrimRequest::Committed);
         assert_eq!(TrimFeatures::new(&comp).count(), 1);
@@ -751,9 +710,9 @@ mod tests {
         let state = comp.trim_state(id).unwrap();
         assert_eq!(state.cells().len(), 1);
         assert!(state.cells()[0].is_selected());
-        assert_eq!(comp.feature(id).unwrap().name(), "Trim1");
-        assert!(features.item_by_name("Trim1").is_some());
-        assert!(features.item_by_name("Trim2").is_none());
+        assert_eq!(comp.feature(id).unwrap().name(), "SurfaceTrim1");
+        assert!(features.item_by_name("SurfaceTrim1").is_some());
+        assert!(features.item_by_name("SurfaceTrim2").is_none());
     }
 
     /// §6.3: a direct feature carries no state — the state readbacks return
@@ -782,51 +741,52 @@ mod tests {
         let mut input = open_input();
         let err = input.b_rep_cells().set_selected(1, true).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // After cancel there is no preview to edit.
+        // After cancel the next edit works on a fresh set.
         input.cancel();
-        let err = input.b_rep_cells().set_selected(0, true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(input.b_rep_cells().set_selected(0, true).is_ok());
     }
 
-    /// §17.1/§21.1d: the feature-side selection edit is ungated; out of range
-    /// fails code 3; the edit stays pending until `applyCellChanges`.
+    /// The feature-side selection edit works on the read session's cells and
+    /// stays there until `applyCellChanges`.
     #[test]
-    fn feature_selection_edit_is_ungated_and_pending() {
+    fn feature_selection_edit_works_on_the_session() {
         let mut comp = Component::new();
         let mut input = open_input();
         input.b_rep_cells().set_selected(0, true).unwrap();
         let id = add_trim(&mut comp, &mut input).unwrap();
-        // No rollback yet: the edit still succeeds (ungated).
+        let err = TrimFeature::set_cell_selected(&mut comp, id, 0, false).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(id).unwrap();
+        TrimFeature::b_rep_cells(&mut comp, id).unwrap();
         TrimFeature::set_cell_selected(&mut comp, id, 0, false).unwrap();
-        assert!(!comp.trim_state(id).unwrap().cells()[0].is_selected());
-        assert!(comp.trim_state(id).unwrap().selections_pending());
-        // The out-of-range index fails code 3.
+        assert!(!comp.trim_state(id).unwrap().session_cells().unwrap()[0].is_selected());
+        assert!(comp.trim_state(id).unwrap().cells()[0].is_selected());
         let err = TrimFeature::set_cell_selected(&mut comp, id, 1, true).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
 
-    /// §17.1/§21.1d: `applyCellChanges` is gated — without the roll-back it
-    /// fails code 3; rolled back it commits and returns true. With nothing
-    /// pending it is **not** a failure site for trim: it commits and returns
-    /// true (CF-186, unlike the boundary-fill CF-61 throw).
+    /// `applyCellChanges` needs the roll-back and an open session, and a
+    /// selected cell; the commit clears the session's cells.
     #[test]
-    fn apply_cell_changes_gate_and_nothing_pending() {
+    fn apply_cell_changes_needs_an_open_session() {
         let mut comp = Component::new();
         let mut input = open_input();
         input.b_rep_cells().set_selected(0, true).unwrap();
         let id = add_trim(&mut comp, &mut input).unwrap();
-        // Not rolled back: the gate fails code 3.
         let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         comp.roll_to(id).unwrap();
-        // Nothing pending: commit-and-true (CF-186).
+        let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        TrimFeature::b_rep_cells(&mut comp, id).unwrap();
         assert!(TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
-        assert!(!comp.trim_state(id).unwrap().selections_pending());
-        // A pending edit commits.
-        TrimFeature::set_cell_selected(&mut comp, id, 0, false).unwrap();
-        assert!(comp.trim_state(id).unwrap().selections_pending());
-        assert!(TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
-        assert!(!comp.trim_state(id).unwrap().selections_pending());
+        let state = comp.trim_state(id).unwrap();
+        assert!(state.session_open());
+        assert!(state.session_cells().is_none());
+        assert!(state.cells()[0].is_selected());
+        // The cleared session has no cells: code 2.
+        let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     }
 
     /// §17.1/§21.1d: the feature-side `trimTool` setter is gated; rolled back
@@ -850,20 +810,20 @@ mod tests {
         assert!(comp.feature(id).unwrap().recompute_pending());
     }
 
-    /// §17.1: the feature-side `bRepCells` read is ungated (§21.1d lists no
-    /// gate) and reads the committed cells.
+    /// The feature-side `bRepCells` read needs the roll-back and returns the
+    /// cells with the removed ones selected.
     #[test]
-    fn feature_b_rep_cells_is_ungated() {
+    fn feature_b_rep_cells_is_gated() {
         let mut comp = Component::new();
         let mut input = open_input();
         input.b_rep_cells().set_selected(0, true).unwrap();
         let id = add_trim(&mut comp, &mut input).unwrap();
-        // No rollback: the read succeeds (ungated) and sees the cells.
-        let mut cells = TrimFeature::new(&comp, id).b_rep_cells().unwrap();
+        let err = TrimFeature::b_rep_cells(&mut comp, id).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(id).unwrap();
+        let mut cells = TrimFeature::b_rep_cells(&mut comp, id).unwrap();
         assert_eq!(cells.count(), 1);
-        let cell = cells.item(0).unwrap();
-        assert!(cell.is_selected());
-        // The feature-side wrapper edits through the feature setter, not here.
+        assert!(cells.item(0).unwrap().is_selected());
         let err = cells.set_selected(0, false).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     }

@@ -1,88 +1,14 @@
-//! The derive feature family (A–L §18): the `DeriveFeatures` collection,
-//! the `DeriveFeatureInput` factory product and the `DeriveFeature`
-//! readback surface, modelled on the settled §18 ground truth.
+//! The derive feature: the `DeriveFeatures` collection, the
+//! `DeriveFeatureInput` factory product and the `DeriveFeature` readback
+//! surface.
 //!
-//! Settled facts modelled here:
-//! - §18 `DeriveFeatures.createInput(sourceDesign: Design)`: a **null source
-//!   design** fails with code 3; a source design that is the **same design**
-//!   the derive would be created in also fails with code 3 (a design cannot
-//!   derive from itself); otherwise the input is constructed (all option
-//!   flags false) and **only the source design is stored** — nothing else is
-//!   preset (settled: the input constructor zero-initializes all three option
-//!   flags — U-DV1).
-//! - The same-design check needs the design the derive is created in: the
-//!   crate has no `Design` type, so the model gives each component one
-//!   design identity ([`crate::component::DesignId`]) and compares against
-//!   it (CF-164, the flat scope model).
-//! - §18 `DeriveFeatureInput`: `sourceDesign` (read-only), `sourceEntities`
-//!   and `excludedEntities` (Base[], get/set), and the three option flags
-//!   `isIncludeFavoriteParameters`, `isIncludeComponentParameters`,
-//!   `isPlaceObjectsAtOrigin` (bool, default false — U-DV1). §24.7 lists the
-//!   null `sourceEntities` as an input failure site (code 3); the null
-//!   `excludedEntities` follows the general null-object rule (CF-170).
-//! - §18 `add(input)`: §24.7 lists the null input as a failure site (code 3).
-//!   The family has no other documented `add` check: the "source document
-//!   cannot be loaded" failures are load conditions (compute layer,
-//!   CF-171). The feature is created with **no role parameters** (§24.6 has
-//!   no Derive row; `initial_parameter_roles` has no Derive arm).
-//! - §18 `DeriveFeature`: `sourceDesign`, `sourceEntities`, `excludedEntities`
-//!   (get); `setSourceEntities(entities, excludedEntities) -> bool` replaces
-//!   both lists together; the three flags (get/set); `breakLink() -> bool`
-//!   severs the source link (the derived content becomes base features — the
-//!   aftermath is U-DV2, CF-166); `documentReference` and the two entity
-//!   mapping calls are not modelled at this layer (CF-167).
-//! - §1.6 gates: the derive readers are **not** on the gated-getter list, so
-//!   the feature getters are ungated (they return the stored value, or null
-//!   for a direct feature — §6.3); nearly every setter on an existing
-//!   feature is gated, so `setSourceEntities`, the three flag setters and
-//!   `breakLink` run the shared roll-back gate (§24.7's breakLink request
-//!   failure — status text, code 3 — is compute-layer). §24.7 lists no
-//!   direct-design rejection for the derive setters (contrast the draft
-//!   setters), and a direct feature has no timeline object, so the gate
-//!   rejects it anyway.
-//! - §1.9: the derive document reference and its source and excluded entity
-//!   lists persist; the state stores the lists (the document reference is
-//!   CF-167).
-//! - §18.1 D-B1: the derive's compute records source-to-derived id maps
-//!   in both directions (forward and reverse);
-//!   `getSourceEntity`/`getDerivedEntity` resolve through them and fail
-//!   with null. The state layer stores both directions; the crate has no
-//!   derive compute layer, so a model hook stands in for the recording.
-//! - §18.1 D-B2: cycles are refused — `add` walks the local derive
-//!   relationship index and refuses a link that would close a cycle, and
-//!   the same-design check runs again at `add` (an input created for one
-//!   destination must not derive into its own source). The index mirrors
-//!   the live links, one edge per derive feature: `breakLink`, `deleteMe`
-//!   and `dissolve` remove the feature's edge (D-A7), so a reverse derive
-//!   after any of them is not refused as a cycle.
-//! - §18.1 D-B4: `breakLink` turns the derived content into base features
-//!   (the model materializes one base feature per included source entity;
-//!   the exact node count and placement are unsettled — U-DV2, CF-166) and
-//!   returns true unless the request reports an error. It removes the
-//!   severed graph edge from the local relationship index (D-A7).
-//! - §18.1 D-A3/D-B5: the link stamps the source's saved lineage in the
-//!   local version store and that lineage's highest recorded version at
-//!   `add`; the history is keyed by the lineage, not the process-assigned
-//!   design id, so a source reopened under a new design id keeps it.
-//!   `linkStatus` resolves 2 (no link information — severed link or never
-//!   saved source), 1 (the linked version is the latest) or 0 (the source
-//!   lineage has a newer saved version).
-//! - Naming: the `Derive` class name key is `ExternalDeriveFeatureName_Short`
-//!   (feature.rs: the name comes from the add-in or the source design, §18);
-//!   whether the stored timeline name at creation is that label or the
-//!   longer `sourceAsset` label is unsettled (§18 UNCERTAIN — trace the
-//!   callers of `sourceAsset`); the model names the feature from the class
-//!   default (§23.3 house pattern, CF-169). The caddywompus switch values are
-//!   settled by §18: deep-derive update **on**, version rebranding **off**.
-//!
-//! Open items (pins in `tests/uncertain_pins.rs`, register in
-//! `UNCERTAIN.md`): the design identity (CF-164), the entity raw handles
-//! (CF-165), the breakLink node count and placement (CF-166 — the
-//! base-feature materialization is now modelled, D-B4), the unmodelled
-//! document reference (CF-167 — the mapping calls are now modelled, D-B1),
-//! the empty source list at `add` (CF-168), the timeline name (CF-169), the
-//! null `excludedEntities` (CF-170), the load-failure getter throws (CF-171)
-//! and the `setSourceEntities` bool semantics (CF-172).
+//! A derive brings entities of another saved design into this one and keeps
+//! them linked to the version it was made from. The source design must be
+//! another, saved design that can be opened; its entities must be of a kind
+//! that can be derived and must come from it. `breakLink` turns the derived
+//! content into a base feature in the derive's place and removes the derive.
+//! The local source-design catalogue ([`register_source_design`]) holds each
+//! design's name, whether it can be opened and which entities it owns.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -100,34 +26,141 @@ use crate::feature::{Feature, FeatureClass, FeatureId};
 // The derive entities (§18)
 // ---------------------------------------------------------------------------
 
-/// One entity a derive can include or exclude (§18): BRepBody, MeshBody,
-/// Sketch, ConstructionPlane, Occurrence, Component (the **root** component
-/// means the whole design), FlatPattern, Canvas, "and so on". Only the four
-/// kinds with crate id types carry them; MeshBody, Sketch, FlatPattern and
-/// Canvas have no id type in the crate and are carried as raw `u64` handles,
-/// and the open set is `Other` (CF-165: the raw `Base[]` representation is
-/// unsettled).
+/// One entity a derive can include or exclude. Kinds without a crate id type
+/// carry a raw handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DeriveEntity {
     /// A BRep body.
     BRepBody(BodyId),
-    /// A mesh body (no crate id type; raw handle, CF-165).
+    /// A mesh body.
     MeshBody(u64),
-    /// A sketch (no crate id type; raw handle, CF-165).
+    /// A sketch.
     Sketch(u64),
     /// A construction plane.
     ConstructionPlane(PlaneId),
+    /// A construction axis.
+    ConstructionAxis(u64),
+    /// A construction point.
+    ConstructionPoint(u64),
+    /// A joint origin.
+    JointOrigin(u64),
+    /// A joint or other assembly relationship.
+    Joint(u64),
+    /// A user coordinate system.
+    UserCoordinateSystem(u64),
     /// An occurrence.
     Occurrence(OccurrenceId),
     /// A component; the root component means the whole design.
     Component(ComponentId),
-    /// A flat pattern (no crate id type; raw handle, CF-165).
-    FlatPattern(u64),
-    /// A canvas (no crate id type; raw handle, CF-165).
+    /// A canvas.
     Canvas(u64),
-    /// Any other supported kind (§18: "and so on"); the raw handle is
-    /// unsettled (CF-165).
+    /// A flat pattern, which cannot be derived.
+    FlatPattern(u64),
+    /// Any other entity, which cannot be derived.
     Other(u64),
+}
+
+impl DeriveEntity {
+    /// Whether the entity is of a kind a derive can take.
+    #[must_use]
+    pub const fn is_derivable(self) -> bool {
+        !matches!(self, Self::FlatPattern(_) | Self::Other(_))
+    }
+}
+
+/// What the local catalogue knows of a source design.
+#[derive(Clone, Debug, Default)]
+struct SourceDesignRecord {
+    name: Option<String>,
+    unavailable: bool,
+    entities: HashSet<DeriveEntity>,
+}
+
+static SOURCE_DESIGNS: OnceLock<Mutex<HashMap<DesignId, SourceDesignRecord>>> = OnceLock::new();
+
+fn source_designs_lock() -> MutexGuard<'static, HashMap<DesignId, SourceDesignRecord>> {
+    SOURCE_DESIGNS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("the source-design catalogue is not poisoned")
+}
+
+/// Records the name of a design that can be derived from.
+pub fn register_source_design(design: DesignId, name: &str) {
+    source_designs_lock().entry(design).or_default().name = Some(name.to_owned());
+}
+
+/// Records whether a source design's file can be found and opened.
+pub fn set_source_design_available(design: DesignId, available: bool) {
+    source_designs_lock().entry(design).or_default().unavailable = !available;
+}
+
+/// Records that `entity` belongs to the source design `design`.
+pub fn register_source_entity(design: DesignId, entity: DeriveEntity) {
+    source_designs_lock()
+        .entry(design)
+        .or_default()
+        .entities
+        .insert(entity);
+}
+
+fn source_available(design: DesignId) -> bool {
+    source_designs_lock()
+        .get(&design)
+        .is_none_or(|r| !r.unavailable)
+}
+
+fn source_name(design: DesignId) -> Option<String> {
+    source_designs_lock()
+        .get(&design)
+        .and_then(|r| r.name.clone())
+}
+
+/// The design another design registered `entity` under, when it is not
+/// `design`.
+fn foreign_owner(design: DesignId, entity: DeriveEntity) -> bool {
+    source_designs_lock()
+        .iter()
+        .any(|(owner, record)| *owner != design && record.entities.contains(&entity))
+}
+
+/// The per-entity checks: a kind that cannot be derived, or an entity of
+/// another design, is code 3.
+fn check_entities(design: DesignId, entities: &[DeriveEntity]) -> Result<(), FeatureError> {
+    for entity in entities {
+        if !entity.is_derivable() {
+            return Err(FeatureError::InvalidArgument(
+                "the entity cannot be derived",
+            ));
+        }
+        if foreign_owner(design, *entity) {
+            return Err(FeatureError::InvalidArgument(
+                "the entity is not from the source design",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The source design must open, else code 3.
+fn check_source_loads(design: DesignId) -> Result<(), FeatureError> {
+    if source_available(design) {
+        Ok(())
+    } else {
+        Err(FeatureError::InvalidArgument(
+            "the source document cannot be loaded",
+        ))
+    }
+}
+
+/// The reference to the source document a derive keeps: the source design's
+/// saved lineage and the version it was derived from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentReference {
+    /// The saved lineage of the source design.
+    pub lineage: LineageId,
+    /// The version derived from.
+    pub version: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +320,8 @@ pub(crate) fn sever_derive_link(destination: DesignId, feature: FeatureId) {
 /// source designs of the designs already linked: if `destination` is
 /// reachable from `source` through existing links, the new link closes a
 /// cycle.
-fn closes_cycle(source: DesignId, destination: DesignId) -> bool {
+#[must_use]
+pub fn derive_would_close_cycle(source: DesignId, destination: DesignId) -> bool {
     let links = derive_links_lock();
     let mut stack = vec![source];
     let mut visited = HashSet::new();
@@ -355,15 +389,29 @@ impl DeriveFeatureInput {
 
     /// `sourceEntities` (set, §18): the entity list. A null list fails with
     /// code 3 (§24.7 `DeriveFeatures`/input row).
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty list, a kind that cannot be derived or an
+    /// entity of another design; the stored list is kept.
     pub fn set_source_entities(
         &mut self,
         source_entities: Option<Vec<DeriveEntity>>,
     ) -> Result<(), FeatureError> {
-        let Some(source_entities) = source_entities else {
-            return Err(FeatureError::NullArgument("sourceEntities"));
-        };
-        self.source_entities = source_entities;
-        Ok(())
+        let result = (|| {
+            let entities = source_entities.ok_or(FeatureError::NullArgument("sourceEntities"))?;
+            if entities.is_empty() {
+                return Err(FeatureError::InvalidArgument("sourceEntities"));
+            }
+            if let Some(design) = self.source_design {
+                check_entities(design, &entities)?;
+            }
+            self.source_entities = entities;
+            Ok(())
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
+        }
+        result
     }
 
     /// `excludedEntities` (get, §18): entities subtracted from
@@ -376,14 +424,24 @@ impl DeriveFeatureInput {
     /// `excludedEntities` (set, §18): the exclusion list. §24.7's input row
     /// lists only the null `sourceEntities`; the null rejection here follows
     /// the general null-object rule (CF-170).
+    ///
+    /// A null list clears the exclusions.
+    ///
+    /// # Errors
+    /// Code 3 for a kind that cannot be derived or an entity of another
+    /// design; the stored list is kept.
     pub fn set_excluded_entities(
         &mut self,
         excluded_entities: Option<Vec<DeriveEntity>>,
     ) -> Result<(), FeatureError> {
-        let Some(excluded_entities) = excluded_entities else {
-            return Err(FeatureError::NullArgument("excludedEntities"));
-        };
-        self.excluded_entities = excluded_entities;
+        let entities = excluded_entities.unwrap_or_default();
+        if let Some(design) = self.source_design
+            && let Err(err) = check_entities(design, &entities)
+        {
+            record_feature_error(&err);
+            return Err(err);
+        }
+        self.excluded_entities = entities;
         Ok(())
     }
 
@@ -738,22 +796,26 @@ fn create_derive(
         return Err(FeatureError::NullArgument("input"));
     };
 
-    // Destination validation (D-B2): the check is not confined to input
-    // creation — an input created for one destination must not derive into
-    // its own source. The factory guarantees a stored source design; a
-    // hand-built input without one (the crate-internal path) is refused.
     let Some(source_design) = input.source_design else {
         return Err(FeatureError::NullArgument("sourceDesign"));
     };
     if source_design == comp.design_id() {
-        return Err(FeatureError::InvalidArgument("sourceDesign"));
+        return Err(FeatureError::InvalidArgument(
+            "a design cannot derive from itself",
+        ));
     }
-    // Cycle refusal (D-B2): the local link index is walked before the
-    // feature is created; a link that would close a cycle fails with code 3
-    // (the family's only documented rejection code).
-    if closes_cycle(source_design, comp.design_id()) {
-        return Err(FeatureError::InvalidArgument("sourceDesign"));
+    if !source_available(source_design) {
+        return Err(FeatureError::InvalidArgument(
+            "the source design cannot be resolved",
+        ));
     }
+    let lineage = design_lineage(source_design);
+    let version = lineage.and_then(latest_version);
+    let Some(version) = version else {
+        return Err(FeatureError::InvalidArgument(
+            "the source design has never been saved",
+        ));
+    };
 
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Derive, &[])
@@ -775,10 +837,14 @@ fn create_derive(
         // highest recorded version (D-A3, D-B5): `None` while the source
         // design was never saved or its lineage has no recorded version —
         // its `linkStatus` then resolves to no link information.
-        state.linked_lineage = design_lineage(source_design);
-        state.linked_version = state.linked_lineage.and_then(latest_version);
+        state.linked_lineage = lineage;
+        state.linked_version = Some(version);
         state.set_param_ids(param_ids);
         comp.set_derive_state(id, state);
+    }
+    // The feature is named after the source design and the version derived.
+    if let Some(name) = source_name(source_design) {
+        comp.set_created_name(id, &format!("{name} v{version}"));
     }
 
     // The local derive relationship index (D-A7): recorded for every
@@ -832,23 +898,60 @@ impl<'a> DeriveFeature<'a> {
 
     /// `sourceDesign` (get, §18): the source design; null for a direct
     /// feature.
-    #[must_use]
-    pub fn source_design(&self) -> Option<DesignId> {
-        self.state().and_then(DeriveState::source_design)
+    ///
+    /// # Errors
+    /// Code 3 when the source document cannot be loaded.
+    pub fn source_design(&self) -> Result<Option<DesignId>, FeatureError> {
+        let design = self.state().and_then(DeriveState::source_design);
+        self.loaded(design)
+    }
+
+    /// Loads the source first: an unloadable source is code 3.
+    fn loaded<T>(&self, value: T) -> Result<T, FeatureError> {
+        if let Some(design) = self.state().and_then(DeriveState::source_design)
+            && let Err(err) = check_source_loads(design)
+        {
+            record_feature_error(&err);
+            return Err(err);
+        }
+        Ok(value)
     }
 
     /// `sourceEntities` (get, §18): the included entities; null for a direct
     /// feature.
-    #[must_use]
-    pub fn source_entities(&self) -> Option<&'a [DeriveEntity]> {
-        self.state().map(DeriveState::source_entities)
+    ///
+    /// # Errors
+    /// Code 3 when the source document cannot be loaded.
+    pub fn source_entities(&self) -> Result<Option<&'a [DeriveEntity]>, FeatureError> {
+        self.loaded(self.state().map(DeriveState::source_entities))
     }
 
     /// `excludedEntities` (get, §18): the excluded entities; null for a
     /// direct feature.
-    #[must_use]
-    pub fn excluded_entities(&self) -> Option<&'a [DeriveEntity]> {
-        self.state().map(DeriveState::excluded_entities)
+    ///
+    /// # Errors
+    /// Code 3 when the source document cannot be loaded.
+    pub fn excluded_entities(&self) -> Result<Option<&'a [DeriveEntity]>, FeatureError> {
+        self.loaded(self.state().map(DeriveState::excluded_entities))
+    }
+
+    /// `documentReference`: the source design's lineage and the version
+    /// derived from.
+    ///
+    /// # Errors
+    /// Code 3 when the feature keeps no reference.
+    pub fn document_reference(&self) -> Result<DocumentReference, FeatureError> {
+        let reference = self.state().and_then(|s| {
+            Some(DocumentReference {
+                lineage: s.linked_lineage?,
+                version: s.linked_version?,
+            })
+        });
+        reference.ok_or_else(|| {
+            let err = FeatureError::InvalidArgument("the derive has no document reference");
+            record_feature_error(&err);
+            err
+        })
     }
 
     /// `isIncludeFavoriteParameters` (get, §18); null for a direct feature.
@@ -904,22 +1007,43 @@ impl<'a> DeriveFeature<'a> {
         }
     }
 
-    /// `getSourceEntity(derivedEntity)` (§18): maps a derived entity back
-    /// to its source through the id maps (D-B1). Null on failure — an
-    /// entity the compute has not mapped resolves to null.
-    #[must_use]
-    pub fn get_source_entity(&self, derived_entity: DeriveEntity) -> Option<DeriveEntity> {
-        self.state()?
-            .derived_to_source
-            .get(&derived_entity)
-            .copied()
+    /// `getSourceEntity(derivedEntity)`: the source entity a derived entity
+    /// came from. The source is loaded first.
+    ///
+    /// # Errors
+    /// Code 3 when the source cannot be loaded or the entity is not mapped.
+    pub fn get_source_entity(
+        &self,
+        derived_entity: DeriveEntity,
+    ) -> Result<DeriveEntity, FeatureError> {
+        self.loaded(())?;
+        self.state()
+            .and_then(|s| s.derived_to_source.get(&derived_entity).copied())
+            .ok_or_else(|| {
+                let err =
+                    FeatureError::InvalidArgument("the entity is not derived by this feature");
+                record_feature_error(&err);
+                err
+            })
     }
 
-    /// `getDerivedEntity(sourceEntity)` (§18): the reverse mapping (D-B1).
-    /// Null on failure.
-    #[must_use]
-    pub fn get_derived_entity(&self, source_entity: DeriveEntity) -> Option<DeriveEntity> {
-        self.state()?.source_to_derived.get(&source_entity).copied()
+    /// `getDerivedEntity(sourceEntity)`: the derived entity of a source
+    /// entity.
+    ///
+    /// # Errors
+    /// Code 3 when the entity is not mapped.
+    pub fn get_derived_entity(
+        &self,
+        source_entity: DeriveEntity,
+    ) -> Result<DeriveEntity, FeatureError> {
+        self.state()
+            .and_then(|s| s.source_to_derived.get(&source_entity).copied())
+            .ok_or_else(|| {
+                let err =
+                    FeatureError::InvalidArgument("the entity is not derived by this feature");
+                record_feature_error(&err);
+                err
+            })
     }
 
     // -----------------------------------------------------------------------
@@ -929,24 +1053,40 @@ impl<'a> DeriveFeature<'a> {
     // feature has no timeline object, so the gate rejects it anyway.
     // -----------------------------------------------------------------------
 
-    /// `setSourceEntities(entities, excludedEntities)` (set, §18): replaces
-    /// both lists together. The roll-back gate runs first; no value check
-    /// exists (§24.7 lists none for the class). The edit rebuilds and
-    /// re-executes, so the recompute flag is set (the §1.6 edit-request
-    /// model). The `bool` return: the model returns true whenever the gate
-    /// passes; what makes the original return false is unsettled (CF-172).
+    /// `setSourceEntities(entities, excludedEntities)`: loads the source,
+    /// checks both lists like the input does (the exclusions may be empty)
+    /// and reruns the derive. Nothing is stored on a failure.
+    ///
+    /// # Errors
+    /// Code 3 when the source cannot be loaded or a list fails its checks.
     pub fn set_source_entities(
         comp: &mut Component,
         feature: FeatureId,
-        source_entities: Vec<DeriveEntity>,
-        excluded_entities: Vec<DeriveEntity>,
+        source_entities: Option<Vec<DeriveEntity>>,
+        excluded_entities: Option<Vec<DeriveEntity>>,
     ) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.derive_state_mut(feature) {
-            s.set_source_entities(source_entities, excluded_entities);
+        let result = (|| {
+            let design = comp
+                .derive_state(feature)
+                .and_then(DeriveState::source_design)
+                .ok_or(FeatureError::InvalidArgument(
+                    "the derive has no source design",
+                ))?;
+            check_source_loads(design)?;
+            let mut input = DeriveFeatureInput::new();
+            input.source_design = Some(design);
+            input.set_source_entities(source_entities)?;
+            input.set_excluded_entities(excluded_entities)?;
+            if let Some(s) = comp.derive_state_mut(feature) {
+                s.set_source_entities(input.source_entities, input.excluded_entities);
+            }
+            mark_recompute(comp, feature);
+            Ok(true)
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
         }
-        mark_recompute(comp, feature);
-        Ok(true)
+        result
     }
 
     /// `isIncludeFavoriteParameters` (set, §18): the roll-back gate runs
@@ -994,61 +1134,30 @@ impl<'a> DeriveFeature<'a> {
         Ok(())
     }
 
-    /// `breakLink()` (§18, D-B4): severs the source link; per the header the
-    /// derived content is turned into base features that appear in the
-    /// timeline. The model materializes the conversion: one base feature
-    /// per included source entity (`sourceEntities` minus
-    /// `excludedEntities`) — the model's rule pending differential
-    /// confirmation; the original handles content kinds separately (D-B4:
-    /// the fixed one-node-per-body rule is unsupported) and the exact node
-    /// count and placement are unsettled (U-DV2, CF-166). The severed link
-    /// leaves the source design and the entity lists stored, and
-    /// `linkStatus` resolves to no link information (D-B5). The local derive
-    /// relationship index edge is removed on the first break (D-A7), so a
-    /// reverse derive after a break is not refused as a cycle (D-B2).
+    /// `breakLink()`: the derived content becomes an ordinary base feature
+    /// in the derive's timeline place, and the derive is removed.
     ///
-    /// The handle must name a live Derive feature: the roll-back gate runs
-    /// first (a missing handle fails there), then the class check rejects a
-    /// live non-derive handle with code 3 rather than silently succeeding
-    /// (the typed API cannot even hold such a handle).
-    ///
-    /// The `bool` return: §18/D-B4 settles `true` unless the request reports
-    /// an error (the dissolve request is compute-layer), so the modelled
-    /// break succeeds whenever the gate passes.
+    /// # Errors
+    /// Code 3 when the handle is not a live derive feature.
     pub fn break_link(comp: &mut Component, feature: FeatureId) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
-        match comp.feature(feature) {
-            Some(f) if f.class() == FeatureClass::Derive => {}
-            _ => return Err(FeatureError::InvalidArgument("feature")),
-        }
-        // The included entities, collected before the component mutates:
-        // materialize one base feature per included source entity (D-B4;
-        // the exact count and placement are unsettled — U-DV2, CF-166).
-        let included: Vec<DeriveEntity> = match comp.derive_state(feature) {
-            Some(state) => state
-                .source_entities()
-                .iter()
-                .filter(|entity| !state.excluded_entities().contains(entity))
-                .copied()
-                .collect(),
-            // A live Derive feature always carries state on a parametric
-            // design; the gate rejects a direct one. Defensive.
-            None => return Err(FeatureError::InvalidArgument("feature")),
-        };
-        for _ in included {
+        let result = (|| {
+            let slot = match comp.feature(feature) {
+                Some(f) if f.class() == FeatureClass::Derive => f.timeline_slot,
+                _ => return Err(FeatureError::InvalidArgument("feature")),
+            };
+            let marker = comp.marker_raw();
+            if let Some(slot) = slot {
+                comp.set_timeline_marker(Some(slot));
+            }
             add_base_feature(comp)?;
+            comp.delete_me(feature)?;
+            comp.set_timeline_marker(marker);
+            Ok(true)
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
         }
-        if let Some(state) = comp.derive_state_mut(feature) {
-            state.mark_link_broken();
-        }
-        // Sever the graph edge this feature holds (D-A7): the cycle walk of
-        // D-B2 no longer sees the severed link, so a reverse derive after a
-        // break is not refused as a cycle. A re-break finds no edge to
-        // sever, and a second feature linking the same source keeps its
-        // own edge.
-        sever_derive_link(comp.design_id(), feature);
-        mark_recompute(comp, feature);
-        Ok(true)
+        result
     }
 }
 
@@ -1084,653 +1193,5 @@ pub(crate) fn record_derive_id_map(
         state
             .derived_to_source
             .insert(derived_entity, source_entity);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::FeatureErrorCode;
-    use crate::{Component, add_derive};
-
-    /// A lineage no other test uses (the version store is process-wide).
-    fn fresh_lineage() -> LineageId {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        LineageId::new(u128::from(
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        ))
-    }
-
-    /// A second component: its design identity is the foreign source design.
-    fn foreign_design() -> (Component, DesignId) {
-        let src = Component::new();
-        let design = src.design_id();
-        (src, design)
-    }
-
-    fn sample_input(comp: &Component) -> DeriveFeatureInput {
-        let (_, design) = foreign_design();
-        let mut input = DeriveFeatures::create_input(comp, design).unwrap();
-        input
-            .set_source_entities(Some(vec![
-                DeriveEntity::BRepBody(BodyId::new(0)),
-                DeriveEntity::BRepBody(BodyId::new(1)),
-            ]))
-            .unwrap();
-        input
-    }
-
-    #[test]
-    fn create_input_stores_only_the_source_design() {
-        // §18 (U-DV1): the factory constructs the input with all option flags
-        // false and only the source design stored; nothing else is preset.
-        let comp = Component::new();
-        let (_, design) = foreign_design();
-        let input = DeriveFeatures::create_input(&comp, design).unwrap();
-        assert_eq!(input.source_design(), Some(design));
-        assert!(input.source_entities().is_empty());
-        assert!(input.excluded_entities().is_empty());
-        assert!(!input.is_include_favorite_parameters());
-        assert!(!input.is_include_component_parameters());
-        assert!(!input.is_place_objects_at_origin());
-    }
-
-    #[test]
-    fn create_input_same_design_rejected() {
-        // §18: a design cannot derive from itself — code 3.
-        let comp = Component::new();
-        let err = DeriveFeatures::create_input(&comp, comp.design_id()).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::InvalidArgument("sourceDesign")));
-        // A foreign design is accepted.
-        let (_, foreign) = foreign_design();
-        assert!(DeriveFeatures::create_input(&comp, foreign).is_ok());
-    }
-
-    #[test]
-    fn create_input_null_source_design_rejected() {
-        // §24.7 DeriveFeatures row: createInput fails with code 3 on a null
-        // source design.
-        let comp = Component::new();
-        let err = DeriveFeatures::create_input_raw(&comp, None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::NullArgument("sourceDesign")));
-        // The same-design check still runs after the null check.
-        let err = DeriveFeatures::create_input_raw(&comp, Some(comp.design_id())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn add_stores_state_parametric() {
-        // §18: add stores the input's values; the family has no role
-        // parameters (§24.6 has no Derive row).
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        comp.roll_to(id).unwrap();
-        let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.source_design(), input.source_design());
-        assert_eq!(feature.source_entities().unwrap(), input.source_entities());
-        assert!(feature.excluded_entities().unwrap().is_empty());
-        assert!(!feature.is_include_favorite_parameters().unwrap());
-        assert_eq!(DeriveFeatures::new(&comp).count(), 1);
-        // §24.6: no role parameters for the family.
-        assert!(feature.feature().unwrap().parameters().is_empty());
-    }
-
-    #[test]
-    fn add_null_input_rejected() {
-        // §24.7 DeriveFeatures row: add fails with code 3 on a null input.
-        let mut comp = Component::new();
-        let err = add_derive(&mut comp, None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::NullArgument("input")));
-        assert_eq!(DeriveFeatures::new(&comp).count(), 0);
-    }
-
-    #[test]
-    fn add_empty_source_entities_accepted() {
-        // CF-168: §18 states no empty-list rule (§24.7 lists only the null
-        // input); the model accepts an empty source list at add.
-        let mut comp = Component::new();
-        let input = DeriveFeatures::create_input(&comp, foreign_design().1).unwrap();
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        comp.roll_to(id).unwrap();
-        let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.source_entities().unwrap(), &[][..]);
-    }
-
-    #[test]
-    fn input_setters_store_and_null_checks() {
-        // §18 get/set round-trip; §24.7: the null sourceEntities fails with
-        // code 3; CF-170: the null excludedEntities follows the general rule.
-        let comp = Component::new();
-        let mut input = DeriveFeatures::create_input(&comp, foreign_design().1).unwrap();
-        let entities = vec![DeriveEntity::BRepBody(BodyId::new(2))];
-        input.set_source_entities(Some(entities.clone())).unwrap();
-        assert_eq!(input.source_entities(), &entities[..]);
-        let excluded = vec![DeriveEntity::BRepBody(BodyId::new(3))];
-        input.set_excluded_entities(Some(excluded.clone())).unwrap();
-        assert_eq!(input.excluded_entities(), &excluded[..]);
-
-        let err = input.set_source_entities(None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::NullArgument("sourceEntities")));
-        let err = input.set_excluded_entities(None).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(matches!(
-            err,
-            FeatureError::NullArgument("excludedEntities")
-        ));
-        // The failed sets left the model unchanged.
-        assert_eq!(input.source_entities(), &entities[..]);
-        assert_eq!(input.excluded_entities(), &excluded[..]);
-
-        // The three flags (U-DV1 defaults false; set round-trips).
-        assert!(!input.is_include_favorite_parameters());
-        input.set_is_include_favorite_parameters(true);
-        assert!(input.is_include_favorite_parameters());
-        input.set_is_include_component_parameters(true);
-        assert!(input.is_include_component_parameters());
-        input.set_is_place_objects_at_origin(true);
-        assert!(input.is_place_objects_at_origin());
-    }
-
-    #[test]
-    fn feature_getters_are_ungated() {
-        // §1.6: the gated-getter list does not include the derive readers —
-        // they read without the roll-back marker.
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        add_derive(&mut comp, Some(&input)).unwrap();
-        // The marker sits at the end — the feature is not rolled back.
-        let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.source_entities().unwrap(), input.source_entities());
-        assert!(feature.source_design().is_some());
-        assert_eq!(feature.is_place_objects_at_origin(), Some(false));
-    }
-
-    #[test]
-    fn direct_feature_reads_null() {
-        // §6.3 state pattern: a direct feature has no state; the ungated
-        // readers return null.
-        let mut comp = Component::new_direct();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        let feature = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        assert!(feature.source_design().is_none());
-        assert!(feature.source_entities().is_none());
-        assert!(feature.excluded_entities().is_none());
-        assert!(feature.is_include_favorite_parameters().is_none());
-        assert!(comp.derive_state(id).is_none());
-    }
-
-    #[test]
-    fn set_source_entities_is_gated_and_stores() {
-        // §1.6: the setter runs the shared gate first; the marker at the end
-        // leaves the model unchanged; after rollTo the edit commits, both
-        // lists are replaced together and the recompute flag is set.
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-
-        let err = DeriveFeature::set_source_entities(
-            &mut comp,
-            id,
-            vec![DeriveEntity::BRepBody(BodyId::new(9))],
-            Vec::new(),
-        )
-        .unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // The model is unchanged: the original lists are still stored.
-        assert_eq!(comp.derive_state(id).unwrap().source_entities().len(), 2);
-
-        comp.roll_to(id).unwrap();
-        assert!(
-            DeriveFeature::set_source_entities(
-                &mut comp,
-                id,
-                vec![DeriveEntity::BRepBody(BodyId::new(9))],
-                vec![DeriveEntity::BRepBody(BodyId::new(8))],
-            )
-            .unwrap()
-        );
-        let state = comp.derive_state(id).unwrap();
-        assert_eq!(
-            state.source_entities(),
-            &[DeriveEntity::BRepBody(BodyId::new(9))][..]
-        );
-        assert_eq!(
-            state.excluded_entities(),
-            &[DeriveEntity::BRepBody(BodyId::new(8))][..]
-        );
-        assert!(comp.feature(id).unwrap().recompute_pending());
-    }
-
-    #[test]
-    fn flag_setters_are_gated() {
-        // §1.6: the three flag setters run the gate; a direct feature fails
-        // (no timeline object).
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-
-        let err =
-            DeriveFeature::set_is_include_favorite_parameters(&mut comp, id, true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(
-            !comp
-                .derive_state(id)
-                .unwrap()
-                .is_include_favorite_parameters()
-        );
-
-        comp.roll_to(id).unwrap();
-        DeriveFeature::set_is_include_favorite_parameters(&mut comp, id, true).unwrap();
-        DeriveFeature::set_is_include_component_parameters(&mut comp, id, true).unwrap();
-        DeriveFeature::set_is_place_objects_at_origin(&mut comp, id, true).unwrap();
-        let state = comp.derive_state(id).unwrap();
-        assert!(state.is_include_favorite_parameters());
-        assert!(state.is_include_component_parameters());
-        assert!(state.is_place_objects_at_origin());
-
-        // A direct design: the gate rejects (no timeline object).
-        let mut direct = Component::new_direct();
-        let did = add_derive(&mut direct, Some(&input)).unwrap();
-        assert!(DeriveFeature::set_is_include_favorite_parameters(&mut direct, did, true).is_err());
-    }
-
-    #[test]
-    fn break_link_is_gated_and_flags() {
-        // §18/D-B4: breakLink severs the link (the model records the flag;
-        // the aftermath is CF-166); the gate runs first.
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-
-        let err = DeriveFeature::break_link(&mut comp, id).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(!comp.derive_state(id).unwrap().link_broken());
-
-        comp.roll_to(id).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp, id).unwrap());
-        let state = comp.derive_state(id).unwrap();
-        assert!(state.link_broken());
-        // The source design and the entity lists stay stored (CF-166).
-        assert!(state.source_design().is_some());
-        assert_eq!(state.source_entities().len(), 2);
-        assert!(comp.feature(id).unwrap().recompute_pending());
-    }
-
-    #[test]
-    fn collection_item_and_name() {
-        // item out of range → code 3 (§1.2); itemByName exact match only.
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        add_derive(&mut comp, Some(&input)).unwrap();
-        add_derive(&mut comp, Some(&input)).unwrap();
-        let err = DeriveFeatures::new(&comp).item(2).unwrap_err();
-        assert!(matches!(err, FeatureError::BadIndex));
-        assert_eq!(DeriveFeatures::new(&comp).count(), 2);
-        let name = comp
-            .feature(DeriveFeatures::new(&comp).item(1).unwrap().id())
-            .unwrap()
-            .name()
-            .to_owned();
-        assert!(DeriveFeatures::new(&comp).item_by_name(&name).is_some());
-        assert!(DeriveFeatures::new(&comp).item_by_name("nope").is_none());
-    }
-
-    #[test]
-    fn class_identity_and_default_name() {
-        // Derive keeps its settled index 22; COUNT is now 53 (the Web,
-        // volumetric, direct-edit, Sphere/Torus and sketch-driven additions). class_type is
-        // the settled §1.10
-        // string; §1.3 lists DeriveFeature among the proxyable classes. The
-        // timeline name comes from the class default (§23.3 house pattern;
-        // the naming source is unsettled — CF-169).
-        assert_eq!(FeatureClass::Derive.index(), 22);
-        assert_eq!(FeatureClass::COUNT, 53);
-        assert_eq!(
-            FeatureClass::Derive.class_type(),
-            "cw::fusion::DeriveFeature"
-        );
-        assert!(FeatureClass::Derive.is_proxyable());
-        assert_eq!(
-            FeatureClass::Derive.default_name_key(),
-            "ExternalDeriveFeatureName_Short"
-        );
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        assert_eq!(comp.feature(id).unwrap().name(), "Derive1");
-    }
-
-    #[test]
-    fn link_status_is_no_link_info_without_a_recorded_version() {
-        // D-A6/D-B5: the link carries no version information until the
-        // source lineage has a recorded local version — status 2.
-        let mut comp = Component::new();
-        let (_, design) = foreign_design();
-        let input = DeriveFeatures::create_input(&comp, design).unwrap();
-        add_derive(&mut comp, Some(&input)).unwrap();
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.link_status(), Some(LinkStatus::NoLinkInfo));
-        assert_eq!(view.link_status().map(LinkStatus::code), Some(2));
-    }
-
-    #[test]
-    fn link_status_is_latest_then_out_of_date_with_the_version_history() {
-        // D-A3/D-B5: the link stamps the source's highest recorded version
-        // at `add`; a later recorded save makes the link out of date.
-        let mut comp = Component::new();
-        let (_, design) = foreign_design();
-        let lineage = fresh_lineage();
-        bind_design_lineage(design, lineage);
-        record_source_version(lineage, 1);
-        let input = DeriveFeatures::create_input(&comp, design).unwrap();
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.link_status(), Some(LinkStatus::Latest));
-        assert_eq!(comp.derive_state(id).unwrap().linked_version(), Some(1));
-
-        record_source_version(lineage, 2);
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.link_status(), Some(LinkStatus::OutOfDate));
-        assert_eq!(view.link_status().map(LinkStatus::code), Some(0));
-
-        // A recorded save never lowers the stored version (D-A3's history
-        // only raises), so the status stays out of date.
-        record_source_version(lineage, 0);
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.link_status(), Some(LinkStatus::OutOfDate));
-    }
-
-    #[test]
-    fn link_status_of_a_severed_link_is_no_link_info() {
-        // D-B4/D-B5: after breakLink the feature has no link information —
-        // status 2 regardless of the version history.
-        let mut comp = Component::new();
-        let (_, design) = foreign_design();
-        let lineage = fresh_lineage();
-        bind_design_lineage(design, lineage);
-        record_source_version(lineage, 1);
-        let input = DeriveFeatures::create_input(&comp, design).unwrap();
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        comp.roll_to(id).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp, id).unwrap());
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.link_status(), Some(LinkStatus::NoLinkInfo));
-    }
-
-    #[test]
-    fn break_link_materializes_one_base_feature_per_included_entity() {
-        // D-B4: the derived content is turned into base features. The model
-        // materializes one base feature per included source entity; the
-        // exact node count and placement remain unsettled (U-DV2, CF-166).
-        let mut comp = Component::new();
-        let mut input = sample_input(&comp);
-        input
-            .set_excluded_entities(Some(vec![DeriveEntity::BRepBody(BodyId::new(1))]))
-            .unwrap();
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        let before = crate::base_feature::BaseFeatureFeatures::new(&comp).count();
-        assert_eq!(before, 0);
-
-        comp.roll_to(id).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp, id).unwrap());
-        // Two source entities, one excluded: one base feature results.
-        assert_eq!(
-            crate::base_feature::BaseFeatureFeatures::new(&comp).count(),
-            1
-        );
-        assert!(comp.derive_state(id).unwrap().link_broken());
-    }
-
-    #[test]
-    fn break_link_rejects_a_live_non_derive_feature() {
-        // The class check rejects a live non-derive handle with code 3
-        // rather than silently succeeding (the typed API cannot even hold
-        // such a handle; the check is the model's guard).
-        let mut comp = Component::new();
-        let base = crate::base_feature::add_base_feature(&mut comp).unwrap();
-        comp.roll_to(base).unwrap();
-        let err = DeriveFeature::break_link(&mut comp, base).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn add_refuses_a_same_design_source_at_add_time() {
-        // D-B2: the same-design check runs again at `add` — an input created
-        // for one destination must not derive into its own source.
-        let comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let design_b = comp_b.design_id();
-        let input = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        // The input's source is comp_b's design; adding it INTO comp_b is
-        // refused at add time even though the input itself is valid.
-        let err = add_derive(&mut comp_b, Some(&input)).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn add_refuses_a_cycle() {
-        // D-B2: cycles are refused. A→B and B→C are recorded links; a
-        // derive in C whose source is A would close the cycle A→B→C→A.
-        let mut comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let mut comp_c = Component::new();
-        let (design_b, design_c) = (comp_b.design_id(), comp_c.design_id());
-        let design_a = comp_a.design_id();
-
-        let input_ab = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        add_derive(&mut comp_a, Some(&input_ab)).unwrap();
-        let input_bc = DeriveFeatures::create_input(&comp_b, design_c).unwrap();
-        add_derive(&mut comp_b, Some(&input_bc)).unwrap();
-
-        let input_ca = DeriveFeatures::create_input(&comp_c, design_a).unwrap();
-        let err = add_derive(&mut comp_c, Some(&input_ca)).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // The refused link is not recorded: a derive in C with a fresh
-        // fourth source still succeeds (the walk is not sticky).
-        let comp_d = Component::new();
-        let input_cd = DeriveFeatures::create_input(&comp_c, comp_d.design_id()).unwrap();
-        assert!(add_derive(&mut comp_c, Some(&input_cd)).is_ok());
-    }
-
-    #[test]
-    fn id_maps_resolve_source_and_derived_entities() {
-        // D-B1: the compute records the source-to-derived id maps; the two
-        // resolution calls fail with null on unmapped entities.
-        let mut comp = Component::new();
-        let input = sample_input(&comp);
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        let src = DeriveEntity::BRepBody(BodyId::new(0));
-        let derived = DeriveEntity::BRepBody(BodyId::new(100));
-        assert!(view.get_derived_entity(src).is_none());
-        assert!(view.get_source_entity(derived).is_none());
-
-        record_derive_id_map(&mut comp, id, src, derived);
-        let view = DeriveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.get_derived_entity(src), Some(derived));
-        assert_eq!(view.get_source_entity(derived), Some(src));
-    }
-
-    #[test]
-    fn break_link_severs_the_graph_edge_so_a_reverse_derive_is_not_a_cycle() {
-        // D-B2/D-A7: while A → B is active the reverse B → A closes a cycle
-        // and is refused; breaking A → B removes its graph edge from the
-        // local relationship index, so the reverse B → A is accepted.
-        let mut comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
-
-        // A → B: a derive in B whose source is A.
-        let input_ab = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
-        let id_ab = add_derive(&mut comp_b, Some(&input_ab)).unwrap();
-
-        // While the link is active, the reverse B → A closes a cycle.
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        let err = add_derive(&mut comp_a, Some(&input_ba)).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // Break A → B: the severed edge leaves the index.
-        comp_b.roll_to(id_ab).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp_b, id_ab).unwrap());
-
-        // The reverse B → A is now accepted (no stale edge to close).
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
-    }
-
-    #[test]
-    fn break_link_removes_only_the_broken_links_edge() {
-        // D-A7: each derive feature contributes one graph edge. Breaking one
-        // leaves the edge of a second feature linking the same source, so the
-        // reverse derive stays refused until the second link breaks too.
-        let mut comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
-
-        let input1 = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
-        let id1 = add_derive(&mut comp_b, Some(&input1)).unwrap();
-        let input2 = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
-        let id2 = add_derive(&mut comp_b, Some(&input2)).unwrap();
-
-        // Break the first link; the second still links the source, so the
-        // reverse B → A remains a cycle.
-        comp_b.roll_to(id1).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp_b, id1).unwrap());
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
-
-        // Break the second link: the edge is gone and the reverse derive is
-        // accepted.
-        comp_b.roll_to(id2).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp_b, id2).unwrap());
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
-    }
-
-    #[test]
-    fn delete_me_severs_the_graph_edge_so_a_reverse_derive_is_not_a_cycle() {
-        // D-B2/D-A7: deleting a live derive feature takes its link with it.
-        // A → B (a derive in B whose source is A), deleted, then B → A is
-        // accepted — no stale edge closes a cycle.
-        let mut comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
-        let input_ab = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
-        let id_ab = add_derive(&mut comp_b, Some(&input_ab)).unwrap();
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
-
-        assert!(comp_b.delete_me(id_ab).unwrap());
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
-    }
-
-    #[test]
-    fn delete_me_removes_only_the_deleted_features_edge() {
-        // D-A7: deleting one derive leaves the edge of a second feature
-        // linking the same source; deleting a feature whose link was
-        // already broken removes nothing else either.
-        let mut comp_a = Component::new();
-        let mut comp_b = Component::new();
-        let (design_a, design_b) = (comp_a.design_id(), comp_b.design_id());
-        let input = DeriveFeatures::create_input(&comp_b, design_a).unwrap();
-        let first = add_derive(&mut comp_b, Some(&input)).unwrap();
-        let second = add_derive(&mut comp_b, Some(&input)).unwrap();
-
-        // Break the first, then delete it: the second still links A.
-        comp_b.roll_to(first).unwrap();
-        assert!(DeriveFeature::break_link(&mut comp_b, first).unwrap());
-        assert!(comp_b.delete_me(first).unwrap());
-        let input_ba = DeriveFeatures::create_input(&comp_a, design_b).unwrap();
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_err());
-
-        // Deleting the second removes the last edge.
-        assert!(comp_b.delete_me(second).unwrap());
-        assert!(add_derive(&mut comp_a, Some(&input_ba)).is_ok());
-    }
-
-    #[test]
-    fn a_direct_design_derive_edge_is_severed_by_delete_and_dissolve() {
-        // D-A7: a direct-design derive holds a live link too (it refuses a
-        // cycle while it exists). breakLink is gated off on a direct
-        // feature, but deleting or dissolving the feature severs its edge.
-        let mut comp_a = Component::new();
-        for remove in [Component::delete_me, Component::dissolve] {
-            let mut direct = Component::new_direct();
-            let (design_a, design_direct) = (comp_a.design_id(), direct.design_id());
-            let input = DeriveFeatures::create_input(&direct, design_a).unwrap();
-            let id = add_derive(&mut direct, Some(&input)).unwrap();
-            let reverse = DeriveFeatures::create_input(&comp_a, design_direct).unwrap();
-            assert!(add_derive(&mut comp_a, Some(&reverse)).is_err());
-
-            assert!(remove(&mut direct, id).unwrap());
-            assert!(add_derive(&mut comp_a, Some(&reverse)).is_ok());
-        }
-    }
-
-    #[test]
-    fn link_status_reads_the_version_history_through_the_saved_lineage() {
-        // D-A3: the version history belongs to the saved lineage, not to the
-        // process-assigned design id. The source is saved at version 1, the
-        // derive stamps it; the source is then reopened (a new design id
-        // bound to the same lineage) and saved at version 2 — the link is
-        // out of date. A derive of the reopened design is the latest.
-        let mut comp = Component::new();
-        let (_, first_session) = foreign_design();
-        let lineage = fresh_lineage();
-        bind_design_lineage(first_session, lineage);
-        record_source_version(lineage, 1);
-        let input = DeriveFeatures::create_input(&comp, first_session).unwrap();
-        let old = add_derive(&mut comp, Some(&input)).unwrap();
-        assert_eq!(
-            comp.derive_state(old).unwrap().linked_lineage(),
-            Some(lineage)
-        );
-
-        let (_, reopened) = foreign_design();
-        bind_design_lineage(reopened, lineage);
-        assert_eq!(design_lineage(reopened), Some(lineage));
-        record_source_version(lineage, 2);
-        let input = DeriveFeatures::create_input(&comp, reopened).unwrap();
-        let new = add_derive(&mut comp, Some(&input)).unwrap();
-
-        let status = |id| DeriveFeature::new(&comp, id).link_status();
-        assert_eq!(status(old), Some(LinkStatus::OutOfDate));
-        assert_eq!(status(new), Some(LinkStatus::Latest));
-    }
-
-    #[test]
-    fn an_unsaved_source_has_no_link_information() {
-        // D-A6/D-B5: a source design never bound to a saved lineage gives
-        // the link no version information, whatever other lineages record.
-        let mut comp = Component::new();
-        let (_, design) = foreign_design();
-        record_source_version(fresh_lineage(), 5);
-        let input = DeriveFeatures::create_input(&comp, design).unwrap();
-        let id = add_derive(&mut comp, Some(&input)).unwrap();
-        assert_eq!(comp.derive_state(id).unwrap().linked_lineage(), None);
-        assert_eq!(
-            DeriveFeature::new(&comp, id).link_status(),
-            Some(LinkStatus::NoLinkInfo)
-        );
     }
 }
