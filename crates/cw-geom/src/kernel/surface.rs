@@ -960,6 +960,7 @@ fn circular_cone_foot(
     Some(apex)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn torus_point_perp(
     c: V,
     n: V,
