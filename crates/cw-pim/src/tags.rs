@@ -1615,7 +1615,10 @@ impl MaterialAttribDef {
 // ---------------------------------------------------------------------------
 
 /// One naming entry of a naming tag.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Equality compares the stored ids and operations; the partial-matching mark is not
+/// part of it.
+#[derive(Clone, Debug, Default)]
 pub struct TagData {
     /// The name bytes as kept: never past the first zero byte of what was read.
     pub primary_id: Vec<u8>,
@@ -1628,6 +1631,20 @@ pub struct TagData {
     pub operation_ids: Vec<i32>,
     /// The approach id.
     pub approach_id: i32,
+    /// Set on a survivor entry when an optimised pattern merge folds a partial match into
+    /// it. It lives only in memory: copies carry it, but it is never saved, restored,
+    /// compared or ordered on, and nothing reads it.
+    pub partial_matching: bool,
+}
+
+impl PartialEq for TagData {
+    fn eq(&self, other: &Self) -> bool {
+        self.primary_id == other.primary_id
+            && self.primary_id_len == other.primary_id_len
+            && self.secondary_id == other.secondary_id
+            && self.operation_ids == other.operation_ids
+            && self.approach_id == other.approach_id
+    }
 }
 
 /// Converts the version-1 double form of a primary id to its integer: truncation toward
@@ -1662,6 +1679,7 @@ impl TagData {
             secondary_id,
             operation_ids,
             approach_id,
+            partial_matching: false,
         }
     }
 
@@ -1766,6 +1784,7 @@ impl TagData {
                 secondary_id,
                 operation_ids,
                 approach_id,
+                partial_matching: false,
             },
             pos,
         ))
@@ -2124,6 +2143,21 @@ impl CustomAttribute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_partial_matching_mark_is_not_compared_or_saved() {
+        let plain = TagData::new(b"7", 2, vec![1, -3], 0);
+        let mut marked = plain.clone();
+        marked.partial_matching = true;
+        assert_eq!(plain, marked);
+        assert!(marked.clone().partial_matching, "copies carry the mark");
+        let bytes = |t: &TagData| {
+            let mut w = TagWriter::new();
+            t.save(&mut w).unwrap();
+            w.into_bytes()
+        };
+        assert_eq!(bytes(&plain), bytes(&marked));
+    }
 
     fn ints(values: &[i32]) -> Vec<u8> {
         let mut w = TagWriter::new();

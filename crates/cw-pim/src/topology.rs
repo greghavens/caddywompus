@@ -207,6 +207,7 @@ fn fold_optimised(existing: &mut TagData, incoming: &TagData, pattern: bool) -> 
             for id in tail {
                 append_negated(&mut existing.operation_ids, id);
             }
+            existing.partial_matching = true;
             return true;
         }
     }
@@ -1351,6 +1352,21 @@ mod tests {
             NamingMergeMode::Optimised { pattern: true },
         );
         assert_eq!(ops(&pattern), vec![vec![1, 2, 6, -8, -4]]);
+        assert!(pattern[0].partial_matching, "the survivor entry is marked");
+        assert!(!plain[0].partial_matching);
+        assert!(!plain[1].partial_matching);
+    }
+
+    #[test]
+    fn extensions_and_negations_leave_the_partial_mark_clear() {
+        let mut survivors = vec![entry("3", 0, &[1, 2])];
+        merge_naming_entries(
+            &mut survivors,
+            &[entry("3", 0, &[1, 2, 5])],
+            NamingMergeMode::Optimised { pattern: true },
+        );
+        assert_eq!(ops(&survivors), vec![vec![1, 2, -5]]);
+        assert!(!survivors[0].partial_matching);
     }
 
     #[test]
