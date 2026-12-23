@@ -345,6 +345,7 @@ impl ConstraintSystem {
         self.reproject(id, &c);
         self.link_line_ellipse(id, &c);
         self.resnap_param(&c);
+        self.resnap_circle_ellipse(id, &c);
         let subs: Vec<(usize, Constraint2D)> = self
             .prepared
             .get(&id)
@@ -569,6 +570,113 @@ impl ConstraintSystem {
             }
         }
         (false, true, p)
+    }
+
+    /// The met error of `c` (its first met row) at the current state.
+    fn met_error(&self, c: &Constraint2D) -> f64 {
+        self.residual_rows_at_pose(c)
+            .first()
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// The re-snap of a circle tangent to an ellipse before each solve, then (with a
+    /// tangent point, at the first solve) the tangent point's anchor. With a tangent point
+    /// the parameter goes to the mean of the parameters of the ellipse points closest to
+    /// the centre (searching from the current parameter) and to the tangent point
+    /// (searching from zero). Otherwise it goes to the ellipse point nearest the circle;
+    /// then the first point-on-circle constraint on the circle's body whose other body
+    /// carries a point-on-ellipse constraint to the ellipse's body offers that point's
+    /// closest ellipse point, kept unless it raises the error; with none, the foot of the
+    /// centre within half a radian is kept when it lowers the error.
+    fn resnap_circle_ellipse(&mut self, id: usize, c: &Constraint2D) {
+        let Constraint2D::TangentCircleEllipse {
+            geom,
+            ellipse,
+            tangent_point,
+            anchor,
+            aux,
+            ..
+        } = c
+        else {
+            return;
+        };
+        let (Some(cb), Some(eb)) = (geom.body_a, geom.body_b) else {
+            return;
+        };
+        let k = aux[0];
+        if k >= self.aux.len() {
+            return;
+        }
+        let pose = self.pose_of(eb);
+        let centre = to_local(pose, self.world_point(cb, Local::pt(0.0, 0.0)));
+        let centre = V2::new(centre.x, centre.y);
+        if let Some((tb, tp)) = tangent_point {
+            let q = to_local(pose, self.world_point(*tb, *tp));
+            let tc = ellipse.closest_param(centre, self.aux[k]);
+            let tt = ellipse.closest_param(V2::new(q.x, q.y), 0.0);
+            self.aux[k] = (tt + tc) * 0.5;
+        } else {
+            let r = self.radius(cb).unwrap_or(0.0);
+            let t1 = ellipse.closest_param_to_circle(centre, r);
+            self.aux[k] = t1;
+            let mut found = None;
+            for (h, c1) in &self.constraints {
+                let Constraint2D::PointOnCircle { geom: g1, .. } = c1 else {
+                    continue;
+                };
+                if !h.active || !c1.bodies().contains(&cb) {
+                    continue;
+                }
+                let other = if g1.body_a == Some(cb) {
+                    g1.body_b
+                } else {
+                    g1.body_a
+                };
+                let Some(other) = other else { continue };
+                found = self.constraints.iter().find_map(|(h2, c2)| match c2 {
+                    Constraint2D::PointOnEllipse {
+                        geom: g2, point, ..
+                    } if h2.active && c2.bodies().contains(&other) && c2.bodies().contains(&eb) => {
+                        Some(self.world_point(g2.body_a?, *point))
+                    }
+                    _ => None,
+                });
+                if found.is_some() {
+                    break;
+                }
+            }
+            if let Some(p) = found {
+                let before = self.met_error(c);
+                let q = to_local(pose, p);
+                self.aux[k] = ellipse.closest_param(V2::new(q.x, q.y), 0.0);
+                // Kept only when no worse (an incomparable error restores).
+                let after = self.met_error(c);
+                if after.partial_cmp(&before).is_none_or(|o| o.is_gt()) {
+                    self.aux[k] = t1;
+                }
+            } else {
+                let acc = self.tol.linear_tolerance() * 0.01;
+                let u = ellipse.foot_param_near(centre, t1, acc);
+                let before = self.met_error(c);
+                self.aux[k] = u;
+                // Kept only when strictly better.
+                let after = self.met_error(c);
+                if after.partial_cmp(&before).is_none_or(|o| o.is_ge()) {
+                    self.aux[k] = t1;
+                }
+            }
+        }
+        if tangent_point.is_some() && anchor.is_none() {
+            let e = ellipse.point(self.aux[k]);
+            for (h, c2) in &mut self.constraints {
+                if h.id == id
+                    && let Constraint2D::TangentCircleEllipse { anchor, .. } = c2
+                {
+                    *anchor = Some(Local::pt(e.x, e.y));
+                }
+            }
+        }
     }
 
     /// The starting parameter of a line tangent to an ellipse: the point closest to the
