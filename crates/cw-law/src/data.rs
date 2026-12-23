@@ -1,0 +1,79 @@
+//! Law data: the geometry and other values a law expression refers to by position.
+//!
+//! A law read from a stream is its expression text and a list of data items. The text names an
+//! item by its symbol and one-based position (`EDGE1`, `SURF2`); any data symbol names any item,
+//! the symbol only says what kind of reference it is. Laws that take data check the item's
+//! [`DataKind::type_id`].
+
+use crate::law::Law;
+
+/// What a data item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DataKind {
+    /// A law (made when an argument of a data law is itself a law expression).
+    Law,
+    /// A transform (`TRANS`).
+    Transform,
+    /// A wire: curves with their parameter ranges (`WIRE`).
+    Wire,
+    /// A curve with its parameter range (`EDGE`).
+    Curve,
+    /// A surface with its parameter ranges (`SURF`).
+    Surface,
+    /// A parameter curve with its range (`PCURVE`).
+    Pcurve,
+    /// A pattern (`PATTERN`).
+    Pattern,
+    /// A swept edge curve (`SWEDGE`).
+    SweptEdge,
+    /// Spline law data (`SPLINE_LAW`).
+    Spline,
+}
+
+impl DataKind {
+    /// The type number laws check their data against.
+    pub const fn type_id(self) -> i32 {
+        match self {
+            Self::Wire => 2,
+            Self::Curve | Self::SweptEdge => 3,
+            Self::Pcurve => 4,
+            Self::Surface => 5,
+            Self::Law => 6,
+            Self::Transform => 7,
+            Self::Pattern => 9,
+            Self::Spline => 10,
+        }
+    }
+}
+
+/// One data item.
+#[derive(Debug, Clone)]
+pub struct LawData {
+    kind: DataKind,
+    law: Option<Law>,
+}
+
+impl LawData {
+    /// A data item of `kind` (not a law).
+    pub fn new(kind: DataKind) -> Self {
+        Self { kind, law: None }
+    }
+
+    /// A data item holding a law (or no law, when the argument could not be read).
+    pub fn law(law: Option<Law>) -> Self {
+        Self {
+            kind: DataKind::Law,
+            law,
+        }
+    }
+
+    /// What the item is.
+    pub const fn kind(&self) -> DataKind {
+        self.kind
+    }
+
+    /// The law of a law item.
+    pub fn held_law(&self) -> Option<&Law> {
+        self.law.as_ref()
+    }
+}
