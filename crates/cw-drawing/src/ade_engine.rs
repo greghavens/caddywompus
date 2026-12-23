@@ -392,6 +392,12 @@ impl DimensionEngine {
     /// The steps run before any recipe, in phase order, each when it is on: dimension points,
     /// loops, unique sections and the symmetric strategy choice.
     pub fn initialize(&mut self) {
+        self.initialize_on(None);
+    }
+
+    /// [`initialize`](Self::initialize) for views on a drawing: the dimensions already on the
+    /// views also enter the engine-level recipe, as locked groups.
+    pub fn initialize_on(&mut self, drawing: Option<&crate::drawing::Drawing>) {
         if self.enabled(Algo::DimensionPointGenerator) {
             for vd in &mut self.views {
                 vd.dims = dimension_points(&vd.view);
@@ -408,6 +414,15 @@ impl DimensionEngine {
                     vd.sections = generate_unique_sections(&vd.view, &vd.dims, loops);
                 }
             }
+        }
+        if let Some(drawing) = drawing
+            && self.enabled(Algo::ExistingDimGenerator)
+        {
+            crate::ade_existing::run_existing_dimension_step(
+                drawing,
+                &self.views,
+                &mut self.engine_level_recipe,
+            );
         }
         if self.enabled(Algo::SymmetricRecipeSetting) {
             self.set_symmetric_recipe();
