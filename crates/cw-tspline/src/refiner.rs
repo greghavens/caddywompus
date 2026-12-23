@@ -375,10 +375,10 @@ impl Refiner {
             if w.param == AT_VERTEX {
                 return Err(unsupported("a vertex extension"));
             }
-            if w.param >= 0.0 {
-                if let Some(point) = Self::edge_point(links, &w) {
-                    self.edge_splits.push(point);
-                }
+            if w.param >= 0.0
+                && let Some(point) = Self::edge_point(links, &w)
+            {
+                self.edge_splits.push(point);
             }
             return Ok(());
         }
@@ -581,10 +581,10 @@ impl Refiner {
             if mask(&k, true) != wanted[1] {
                 score += 0x0100_0000;
             }
-            for d in 0..DIRECTIONS {
+            for (d, &want) in zr.iter().enumerate() {
                 let z = leading_zeros(&k, d);
-                if z < zr[d] {
-                    score += i64::from(zr[d] - z) * 0x1_0000;
+                if z < want {
+                    score += i64::from(want - z) * 0x1_0000;
                 }
             }
             let (_, a, b) = groups.offsets_of(c);
@@ -725,7 +725,7 @@ impl Refiner {
         let mut sum = [0.0f64; 4];
         for &((_, p, w0), w) in &terms {
             for (acc, x) in sum.iter_mut().zip([p.x, p.y, p.z, w0]) {
-                *acc = w * x + *acc;
+                *acc += w * x;
             }
         }
         let (middle, tail) = cage.split_edge(slot, offset / interval);
@@ -862,7 +862,7 @@ impl Refiner {
             for (h, w) in weights {
                 let x = position(h);
                 for (acc, xi) in sum.iter_mut().zip(x) {
-                    *acc = w * xi + *acc;
+                    *acc += w * xi;
                 }
             }
             writes.push((self.view.grip_slots[&g], sum));
@@ -928,115 +928,113 @@ mod tests {
             }
         }
     }
-}
 
-/// A plain evaluator for tests on flat cages: every grip's cubic blending
-/// function from its knot vectors, anchored at its vertex's parameter.
-#[cfg(test)]
-pub(crate) struct Evaluator {
-    functions: Vec<([f64; 5], [f64; 5], Point3)>,
-}
+    /// A plain evaluator for tests on flat cages: every grip's cubic blending
+    /// function from its knot vectors, anchored at its vertex's parameter.
+    pub(crate) struct Evaluator {
+        functions: Vec<([f64; 5], [f64; 5], Point3)>,
+    }
 
-#[cfg(test)]
-impl Evaluator {
-    pub(crate) fn new(cage: &Cage) -> Self {
-        use std::collections::VecDeque;
-        let surface = encode_cage(cage, &TsmSurface::new());
-        let mesh = KnotMesh::new(&surface);
-        // Vertex parameters from the cage's straight rows and columns.
-        let start = cage
-            .vertices()
-            .min_by(|a, b| {
-                let (p, q) = (a.position(), b.position());
-                (p.x + p.y).partial_cmp(&(q.x + q.y)).unwrap()
-            })
-            .unwrap()
-            .id()
-            .index();
-        let mut param: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
-        param.insert(start, (0.0, 0.0));
-        let mut queue = VecDeque::from([start]);
-        while let Some(v) = queue.pop_front() {
-            let (pu, pv) = param[&v];
-            for e in cage.edges() {
-                let (a, b) = (e.start().index(), e.end().index());
-                let other = if a == v {
-                    b
-                } else if b == v {
-                    a
-                } else {
-                    continue;
-                };
-                if param.contains_key(&other) {
-                    continue;
+    impl Evaluator {
+        pub(crate) fn new(cage: &Cage) -> Self {
+            use std::collections::VecDeque;
+            let surface = encode_cage(cage, &TsmSurface::new());
+            let mesh = KnotMesh::new(&surface);
+            // Vertex parameters from the cage's straight rows and columns.
+            let start = cage
+                .vertices()
+                .min_by(|a, b| {
+                    let (p, q) = (a.position(), b.position());
+                    (p.x + p.y).partial_cmp(&(q.x + q.y)).unwrap()
+                })
+                .unwrap()
+                .id()
+                .index();
+            let mut param: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+            param.insert(start, (0.0, 0.0));
+            let mut queue = VecDeque::from([start]);
+            while let Some(v) = queue.pop_front() {
+                let (pu, pv) = param[&v];
+                for e in cage.edges() {
+                    let (a, b) = (e.start().index(), e.end().index());
+                    let other = if a == v {
+                        b
+                    } else if b == v {
+                        a
+                    } else {
+                        continue;
+                    };
+                    if param.contains_key(&other) {
+                        continue;
+                    }
+                    let d = cage.position_of(other) - cage.position_of(v);
+                    let t = e.knot_interval();
+                    let next = if d.x.abs() > d.y.abs() {
+                        (pu + t * d.x.signum(), pv)
+                    } else {
+                        (pu, pv + t * d.y.signum())
+                    };
+                    param.insert(other, next);
+                    queue.push_back(other);
                 }
-                let d = cage.position_of(other) - cage.position_of(v);
-                let t = e.knot_interval();
-                let next = if d.x.abs() > d.y.abs() {
-                    (pu + t * d.x.signum(), pv)
-                } else {
-                    (pu, pv + t * d.y.signum())
-                };
-                param.insert(other, next);
-                queue.push_back(other);
             }
-        }
-        let mut functions = Vec::new();
-        for g in cage.grips() {
-            let Some(k) = mesh.knot_vectors(g.record() as i32) else {
-                continue;
-            };
-            let s = |d: usize, i: usize| k.spans[d][i].max(0.0);
-            let (au, av) = param[&g.vertex().index()];
-            let u = [
-                au - s(3, 0) - s(3, 1),
-                au - s(3, 0),
-                au,
-                au + s(1, 0),
-                au + s(1, 0) + s(1, 1),
-            ];
-            let v = [
-                av - s(2, 0) - s(2, 1),
-                av - s(2, 0),
-                av,
-                av + s(0, 0),
-                av + s(0, 0) + s(0, 1),
-            ];
-            functions.push((u, v, g.position()));
-        }
-        Evaluator { functions }
-    }
-
-    fn basis(t: &[f64; 5], x: f64) -> f64 {
-        let mut n = [0.0f64; 4];
-        for i in 0..4 {
-            n[i] = if t[i] <= x && x < t[i + 1] { 1.0 } else { 0.0 };
-        }
-        for p in 1..4 {
-            for i in 0..4 - p {
-                let a = if t[i + p] > t[i] {
-                    (x - t[i]) / (t[i + p] - t[i]) * n[i]
-                } else {
-                    0.0
+            let mut functions = Vec::new();
+            for g in cage.grips() {
+                let Some(k) = mesh.knot_vectors(g.record() as i32) else {
+                    continue;
                 };
-                let b = if t[i + p + 1] > t[i + 1] {
-                    (t[i + p + 1] - x) / (t[i + p + 1] - t[i + 1]) * n[i + 1]
-                } else {
-                    0.0
-                };
-                n[i] = a + b;
+                let s = |d: usize, i: usize| k.spans[d][i].max(0.0);
+                let (au, av) = param[&g.vertex().index()];
+                let u = [
+                    au - s(3, 0) - s(3, 1),
+                    au - s(3, 0),
+                    au,
+                    au + s(1, 0),
+                    au + s(1, 0) + s(1, 1),
+                ];
+                let v = [
+                    av - s(2, 0) - s(2, 1),
+                    av - s(2, 0),
+                    av,
+                    av + s(0, 0),
+                    av + s(0, 0) + s(0, 1),
+                ];
+                functions.push((u, v, g.position()));
             }
+            Evaluator { functions }
         }
-        n[0]
-    }
 
-    pub(crate) fn at(&self, u: f64, v: f64) -> Point3 {
-        let (mut sum, mut total) = (cw_math::Vector3::ZERO, 0.0);
-        for (ku, kv, p) in &self.functions {
-            let b = Self::basis(ku, u) * Self::basis(kv, v);
-            sum += (*p - Point3::ORIGIN) * b;
-            total += b;
+        fn basis(t: &[f64; 5], x: f64) -> f64 {
+            let mut n = [0.0f64; 4];
+            for i in 0..4 {
+                n[i] = if t[i] <= x && x < t[i + 1] { 1.0 } else { 0.0 };
+            }
+            for p in 1..4 {
+                for i in 0..4 - p {
+                    let a = if t[i + p] > t[i] {
+                        (x - t[i]) / (t[i + p] - t[i]) * n[i]
+                    } else {
+                        0.0
+                    };
+                    let b = if t[i + p + 1] > t[i + 1] {
+                        (t[i + p + 1] - x) / (t[i + p + 1] - t[i + 1]) * n[i + 1]
+                    } else {
+                        0.0
+                    };
+                    n[i] = a + b;
+                }
+            }
+            n[0]
         }
-        Point3::ORIGIN + sum * (1.0 / total)
+
+        pub(crate) fn at(&self, u: f64, v: f64) -> Point3 {
+            let (mut sum, mut total) = (cw_math::Vector3::ZERO, 0.0);
+            for (ku, kv, p) in &self.functions {
+                let b = Self::basis(ku, u) * Self::basis(kv, v);
+                sum += (*p - Point3::ORIGIN) * b;
+                total += b;
+            }
+            Point3::ORIGIN + sum * (1.0 / total)
+        }
     }
 }
