@@ -10,3 +10,4 @@ pub mod segment_signature;
 pub mod signature;
 pub mod thread;
 pub mod thread_data;
+pub mod torus;
