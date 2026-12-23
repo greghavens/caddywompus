@@ -8,7 +8,6 @@
 //! dimensions are needed when they fix the angle of a slanted edge, starting from the longest
 //! slanted edge of a view whose edges are all slanted.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ade::CurveShape;
@@ -133,16 +132,10 @@ impl Walk<'_> {
                     }
                 }
             }
-            pairs.sort_by_key(|&(m, ..)| m);
+            crate::stl_sort::sort_by(&mut pairs, |x, y| x.0 < y.0);
             pairs.dedup_by_key(|&mut (m, ..)| m);
-            pairs.sort_by(|x, y| {
-                if self.recipe.ranks_below(self.views, y.0, x.0) {
-                    Ordering::Less
-                } else if self.recipe.ranks_below(self.views, x.0, y.0) {
-                    Ordering::Greater
-                } else {
-                    Ordering::Equal
-                }
+            crate::stl_sort::sort_by(&mut pairs, |x, y| {
+                self.recipe.ranks_below(self.views, y.0, x.0)
             });
             let mut next = Vec::new();
             for (m, w, p, a) in pairs {
