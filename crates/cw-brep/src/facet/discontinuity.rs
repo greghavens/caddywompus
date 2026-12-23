@@ -5,7 +5,9 @@
 //! of it are compared geometrically: a jump in the unit tangent is order 1, in the
 //! curvature vector order 2, in the curvature's rate order 3 (each within 100 times the
 //! kernel's normal tolerance). A knot found discontinuous takes the larger of that order
-//! and `degree − multiplicity + 1`. Knots closer than 1e-10 count as one.
+//! and `degree − multiplicity + 1`. Knots closer than 1e-10 count as one. Only
+//! parameters strictly inside the curve's range (by that tolerance) are kept, so a
+//! periodic curve's seam is never reported.
 
 use cw_geom::Curve3D;
 use cw_nurbs::NurbsCurve3;
@@ -146,26 +148,8 @@ fn spline_discontinuities(c: &NurbsCurve3) -> Vec<Discontinuity> {
         }
         i += 1;
     }
-    if c.is_periodic() {
-        let range = c.parameter_range();
-        let end = c.eval_at(range.end, 3);
-        let start = c.eval_at(range.start, 3);
-        let o = test(
-            &[end[1], end[2], end[3]],
-            &[start[1], start[2], start[3]],
-            3,
-            &tol,
-        );
-        if 0 < o {
-            out.insert(
-                0,
-                Discontinuity {
-                    parameter: range.start,
-                    order: o,
-                },
-            );
-        }
-    }
+    let range = c.parameter_range();
+    out.retain(|d| range.start + KNOT_TOL <= d.parameter && d.parameter <= range.end - KNOT_TOL);
     out
 }
 
