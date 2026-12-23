@@ -522,7 +522,7 @@ pub(crate) fn add_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32
 /// then one edge per side in corner order and the face. Nothing is welded,
 /// since a blank cage has no vertex to weld to and the new points are never
 /// matched against each other.
-pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> u32 {
+pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, TsplineError> {
     cage.set_appending(true);
     let vertices: Vec<u32> = corners.iter().map(|&p| cage.push_vertex(p)).collect();
     let n = vertices.len();
@@ -549,8 +549,8 @@ pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> u32 {
         cage.set_vertex_sharp(v, true);
     }
     cage.set_appending(false);
-    crate::repair::prepare(cage, &meta);
-    face
+    crate::repair::prepare(cage, &meta)?;
+    Ok(face)
 }
 
 /// The direction that follows `d` round a new face's corners.
