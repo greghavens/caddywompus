@@ -349,7 +349,12 @@ impl ConstraintSystem {
                     geom: *geom,
                     local1: origin,
                     local2: origin,
-                    value: if *internal { (r1 - r2).abs() } else { r1 + r2 },
+                    // A gap within the tolerance still counts.
+                    value: if *internal {
+                        ((r1 - r2).abs() - gap.abs()).abs()
+                    } else {
+                        r1 + r2 + gap
+                    },
                     signed: false,
                     dir: Local::pt(1.0, 0.0),
                 };
