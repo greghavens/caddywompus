@@ -621,18 +621,53 @@ fn is_accepted_curve(c: &Curve3D) -> bool {
     curve_class(c).is_some()
 }
 
-/// Whether a string reads as a URI (`scheme:` with a letter first and then letters,
-/// digits, `+`, `-` or `.`, and something after the colon).
+/// Whether a whole string matches the URI form the image check accepts:
+/// `[scheme://][userinfo@]host[:port][path][?query][#fragment]`, where the scheme is a letter
+/// followed by letters, digits, `+`, `.` or `-`; the user info has no `@` or `?`; the host is
+/// letters, digits, `.` and `-` (possibly empty); the port is 1 to 5 digits; the path starts
+/// with `/` or a backslash and has no `?` or `#`; the query has no `#`.
 #[must_use]
 pub fn looks_like_uri(s: &str) -> bool {
-    let Some((scheme, rest)) = s.split_once(':') else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    scheme.len() > 1
-        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && !rest.is_empty()
+    let b = s.as_bytes();
+    let mut starts = vec![0];
+    let scheme_len = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if scheme_len > 0 && b[0].is_ascii_alphabetic() && b[scheme_len..].starts_with(b"://") {
+        starts.push(scheme_len + 3);
+    }
+    starts.into_iter().any(|i| {
+        let mut after_user = vec![i];
+        if let Some(at) = b[i..].iter().position(|&c| c == b'@' || c == b'?') {
+            if b[i + at] == b'@' {
+                after_user.push(i + at + 1);
+            }
+        }
+        after_user.into_iter().any(|j| uri_tail(&b[j..]))
+    })
+}
+
+/// Host, port, path, query and fragment of the URI form, to the end of the string.
+fn uri_tail(b: &[u8]) -> bool {
+    let mut i = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        .count();
+    if b.get(i) == Some(&b':') {
+        let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=5).contains(&digits) {
+            return false;
+        }
+        i += 1 + digits;
+    }
+    if matches!(b.get(i), Some(b'/' | b'\\')) {
+        i += b[i..].iter().take_while(|&&c| c != b'?' && c != b'#').count();
+    }
+    if b.get(i) == Some(&b'?') {
+        i += b[i..].iter().take_while(|&&c| c != b'#').count();
+    }
+    b.get(i).is_none_or(|&c| c == b'#')
 }
 
 impl CustomGraphicsGroups {
@@ -937,20 +972,22 @@ impl CustomGraphicsGroups {
         )
     }
 
-    /// Resolves a point image the way `addPointSet` does: an empty string passes as is; an
-    /// absolute path is kept; a relative path is resolved against the resource folder.
-    /// Without a resource folder the string must read as a URI (`UNCERTAIN.md`
-    /// U-RND-CG-IMAGE).
+    /// Resolves a point image the way `addPointSet` does: an empty string passes as is.
+    /// Otherwise an absolute path is used as given and a relative one is joined to the
+    /// running folder (the current directory without one); an existing file passes as that
+    /// path. A missing file still passes, as the string given, when the whole string has the
+    /// URI form of [`looks_like_uri`].
     fn resolve_image(&self, image: &str) -> ApiResult<String> {
         if image.is_empty() {
             return Ok(String::new());
         }
         let p = Path::new(image);
-        if p.is_absolute() {
-            return Ok(image.to_owned());
-        }
-        if let Some(folder) = self.host.as_ref().and_then(|h| h.resources_folder()) {
-            return Ok(folder.join(p).to_string_lossy().into_owned());
+        let resolved = match self.host.as_ref().and_then(|h| h.resources_folder()) {
+            Some(folder) if !p.is_absolute() => folder.join(p),
+            _ => p.to_path_buf(),
+        };
+        if resolved.exists() {
+            return Ok(resolved.to_string_lossy().into_owned());
         }
         if looks_like_uri(image) {
             return Ok(image.to_owned());
