@@ -163,6 +163,18 @@ pub(crate) fn spline_discontinuities(c: &NurbsCurve<Point3>) -> Option<Vec<(f64,
     Some(out)
 }
 
+/// The parameters of the discontinuities of order `order` or lower, in parameter order, as
+/// the kernel's curve reports them for a span to split at.
+pub(crate) fn discontinuities_up_to(discs: &[(f64, u32)], order: u32) -> Vec<f64> {
+    let mut t: Vec<f64> = discs
+        .iter()
+        .filter(|&&(_, o)| o <= order)
+        .map(|&(t, _)| t)
+        .collect();
+    t.sort_by(f64::total_cmp);
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +220,9 @@ mod tests {
             .collect();
         let k = NurbsCurve::create_non_rational(&pts7, 3, &kinked, false).unwrap();
         assert_eq!(spline_discontinuities(&k).unwrap(), vec![(1.5, 1)]);
+        assert_eq!(
+            discontinuities_up_to(&[(2.0, 3), (1.0, 2), (0.5, 1)], 2),
+            vec![0.5, 1.0]
+        );
     }
 }
