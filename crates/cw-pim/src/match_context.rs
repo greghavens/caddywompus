@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::tag_info::TagInfo;
+use crate::tag_info::{TagInfo, local_tag_data_equal};
+use crate::tags::TagData;
 use crate::uv_data::FaceUvDataComputer;
 
 /// The match options of a context made without bodies.
@@ -59,6 +60,9 @@ pub struct MatchContext<E: Ord> {
     pub tag_index_result_map: BTreeMap<i32, Vec<RichMatchResult<E>>>,
     /// The edges found for each face.
     face_edges: BTreeMap<E, BTreeSet<E>>,
+    /// The entries of naming information kept for matching at one level, by naming
+    /// information, positive-only flag and level.
+    local_tag_data_cache: BTreeMap<(TagInfoKey, bool, u32), Vec<TagData>>,
     /// The parameter-direction computer vertex matching uses; without one, each vertex
     /// match makes its own.
     pub uv_computer: Option<FaceUvDataComputer<E>>,
@@ -112,6 +116,7 @@ impl<E: Ord + Copy> Default for MatchContext<E> {
             tag_info_results: BTreeMap::new(),
             tag_index_result_map: BTreeMap::new(),
             face_edges: BTreeMap::new(),
+            local_tag_data_cache: BTreeMap::new(),
             uv_computer: None,
         }
     }
@@ -191,6 +196,46 @@ impl<E: Ord + Copy> MatchContext<E> {
     /// Sets whether local modifiers are ignored.
     pub fn set_ignore_local_modifer(&mut self, on: bool) {
         self.ignore_local_modifier = on;
+    }
+
+    /// The entries of `info` kept for matching at `level` (with `positive_only`), made
+    /// and kept on first use: an entry is left out when one kept before it already
+    /// matches it at that level.
+    pub fn find_local_tag_data_set(
+        &mut self,
+        info: &TagInfo,
+        positive_only: bool,
+        level: u32,
+    ) -> &[TagData] {
+        self.local_tag_data_cache
+            .entry((TagInfoKey(info.clone()), positive_only, level))
+            .or_insert_with(|| {
+                let mut kept: Vec<TagData> = Vec::new();
+                for e in info.iter() {
+                    if !kept
+                        .iter()
+                        .any(|k| local_tag_data_equal(e, k, level, positive_only))
+                    {
+                        kept.push(e.clone());
+                    }
+                }
+                kept
+            })
+    }
+
+    /// Forgets every entry set [`Self::find_local_tag_data_set`] kept.
+    pub fn clear_local_tag_data_cache(&mut self) {
+        self.local_tag_data_cache.clear();
+    }
+
+    /// The parameter-direction computer vertex matching uses.
+    pub fn uv_computer(&self) -> Option<&FaceUvDataComputer<E>> {
+        self.uv_computer.as_ref()
+    }
+
+    /// Sets the parameter-direction computer vertex matching uses.
+    pub fn set_uv_computer(&mut self, computer: Option<FaceUvDataComputer<E>>) {
+        self.uv_computer = computer;
     }
 
     /// The entities a match may return.
@@ -286,7 +331,6 @@ impl<E: Ord + Copy> MatchContext<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tags::TagData;
 
     #[test]
     fn a_new_context_has_the_default_options_and_version() {
@@ -348,5 +392,34 @@ mod tests {
         assert_eq!(c.find_tag_index_result_map(3), Some(&[r(1)][..]));
         let copy = c.clone();
         assert_eq!(copy.find_tag_index_result_map(3), Some(&[r(1)][..]));
+    }
+
+    #[test]
+    fn local_tag_data_sets_drop_entries_matched_by_one_kept_earlier() {
+        let mut c: MatchContext<u32> = MatchContext::default();
+        let info = TagInfo::from(vec![
+            TagData::new(b"7", 1, vec![4], 0),
+            TagData::new(b"7", 2, vec![4], 0),
+            TagData::new(b"8", 1, vec![4], 0),
+        ]);
+        // Level 1 compares names (and approach ids) only.
+        assert_eq!(c.find_local_tag_data_set(&info, false, 1).len(), 2);
+        // Level 3 also compares secondary ids.
+        assert_eq!(c.find_local_tag_data_set(&info, false, 3).len(), 3);
+        c.clear_local_tag_data_cache();
+        assert_eq!(
+            c.find_local_tag_data_set(&info, false, 1)[1].primary_id,
+            b"8"
+        );
+    }
+
+    #[test]
+    fn the_uv_computer_can_be_set_and_cleared() {
+        let mut c: MatchContext<u32> = MatchContext::default();
+        assert!(c.uv_computer().is_none());
+        c.set_uv_computer(Some(FaceUvDataComputer::default()));
+        assert!(c.uv_computer().is_some());
+        c.set_uv_computer(None);
+        assert!(c.uv_computer().is_none());
     }
 }
