@@ -49,11 +49,55 @@ pub struct LinearDimension {
     pub direction: LinearDirection,
 }
 
+/// A radius or diameter dimension on a circle or arc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CircularDimension {
+    /// The view entry.
+    pub view: usize,
+    /// The curve (index into the view's curves).
+    pub curve: usize,
+    /// A radius (an open arc) rather than a diameter (a full circle).
+    pub radial: bool,
+}
+
+impl CircularDimension {
+    /// A dimension on a curve: radial unless the curve is a full circle.
+    #[must_use]
+    pub fn new(views: &[EngineViewData], view: usize, curve: usize) -> CircularDimension {
+        let c = &views[view].view.curves[curve];
+        let radial = !(c.geometry_type() == crate::ade::GeometryType::CircArc && c.is_closed());
+        CircularDimension {
+            view,
+            curve,
+            radial,
+        }
+    }
+
+    /// The curve's centre point, if the view has one.
+    #[must_use]
+    pub fn centre(&self, views: &[EngineViewData]) -> Option<[f64; 3]> {
+        views[self.view].view.curves[self.curve]
+            .center
+            .map(|p| p.position)
+    }
+
+    /// The engine orders circular dimensions by centre alone: it compares the dimension's
+    /// radius with its own.
+    fn is_less_than(&self, views: &[EngineViewData], other: &CircularDimension) -> bool {
+        match (self.centre(views), other.centre(views)) {
+            (Some(a), Some(b)) => point_order(&a, &b, POINT_TOLERANCE) == Ordering::Less,
+            _ => false,
+        }
+    }
+}
+
 /// The kinds of constraint.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstraintKind {
     /// A linear dimension.
     Linear(LinearDimension),
+    /// A radius or diameter dimension.
+    Circular(CircularDimension),
 }
 
 impl ConstraintKind {
@@ -62,6 +106,7 @@ impl ConstraintKind {
     pub fn type_id(&self) -> i32 {
         match self {
             ConstraintKind::Linear(_) => 0,
+            ConstraintKind::Circular(_) => 1,
         }
     }
 }
@@ -171,6 +216,7 @@ impl FungibleConstraint {
     pub fn view(&self) -> usize {
         match &self.kind {
             ConstraintKind::Linear(l) => l.start.view,
+            ConstraintKind::Circular(c) => c.view,
         }
     }
 }
@@ -206,6 +252,8 @@ pub struct RecipeSettings {
     pub limit: u64,
     /// Whether an extra offset twin is made for each linear dimension.
     pub offset_twins: bool,
+    /// Whether holes and threads get notes (their circles then get no circular dimension).
+    pub hole_notes: bool,
 }
 
 impl Default for RecipeSettings {
@@ -221,6 +269,7 @@ impl Default for RecipeSettings {
             sweep_threshold: 45.0,
             limit: 1000,
             offset_twins: false,
+            hole_notes: true,
         }
     }
 }
@@ -470,6 +519,7 @@ impl DimensionRecipe {
     fn is_valid_constraint(views: &[EngineViewData], c: &FungibleConstraint) -> bool {
         match &c.kind {
             ConstraintKind::Linear(l) => l.is_valid(views),
+            ConstraintKind::Circular(_) => true,
         }
     }
 
@@ -479,6 +529,10 @@ impl DimensionRecipe {
         }
         match (&a.kind, &b.kind) {
             (ConstraintKind::Linear(x), ConstraintKind::Linear(y)) => x.is_equal(views, y),
+            (ConstraintKind::Circular(x), ConstraintKind::Circular(y)) => {
+                x.view == y.view && x.curve == y.curve
+            }
+            _ => false,
         }
     }
 
@@ -589,6 +643,8 @@ impl DimensionRecipe {
             (ConstraintKind::Linear(p), ConstraintKind::Linear(q)) => {
                 p.is_less_than(views, self, q)
             }
+            (ConstraintKind::Circular(p), ConstraintKind::Circular(q)) => p.is_less_than(views, q),
+            _ => false,
         }
     }
 
