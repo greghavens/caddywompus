@@ -215,10 +215,12 @@ pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnan
     }
 }
 
-/// The Fusion shape → toolkit kind mapping. The decompiled call passes the mapping
-/// in a register it does not show, so the mapping is UNCERTAIN (SM-40): the Tear
-/// depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2 are
-/// modeled by the internal enum order (Straight = 0, Tear = 1, Round = 2).
+/// The Fusion shape → toolkit kind mapping (settled, SM-40): the shape value passes
+/// through as the relief kind. The internal and API enums both order Straight = 0,
+/// Tear = 1, Round = 2, and the decompiled join compute (`1810f78a0`) replaces the
+/// relief depth for shape value 1 (Tear) with 0.001 — matching the toolkit check's
+/// kind-1 "depth ≠ 0" requirement — while no shape → kind conversion appears in the
+/// compute, so the shape is handed to `set_bend_relief` unchanged.
 #[must_use]
 pub const fn join_shape_toolkit_kind(shape: BendReliefShapes) -> i32 {
     match shape {
