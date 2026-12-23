@@ -684,17 +684,18 @@ fn hem_undefined_type_literal_and_naming() {
     assert_eq!(second.name(), "Hem2");
 }
 
-/// SM-29: the null-value literals on the `set*Hem` path are modeled with the add-path
-/// "Invalid … distance" family; only the flat bend-position and rolled radius setter
-/// literals were verified, and "Invalid edge." has ambiguous attribution.
+/// SM-29 settled: all six `set*Hem` vfunctions throw the verified "Invalid …
+/// argument" family (each setter checked against its decompiled body), and
+/// `redefineAs*Hem` delegates to the setters, so it throws the same literals.
+/// The double-hem setback reuses the length literal; teardrop is checked in
+/// product order edge→length→gap→radius.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn hem_null_value_literal_attribution() {
     use cw_sheetmetal::enums::BendPositionTypes;
     use cw_sheetmetal::hem::HemFeatureInput;
 
     let mut input = HemFeatureInput::new();
-    // Flat null length → the modeled "Invalid … distance" family.
+    // Flat null length → "Invalid length argument" (flat setter body).
     let err = input
         .set_flat_hem(
             Some(EdgeId::new(7)),
@@ -703,10 +704,20 @@ fn hem_null_value_literal_attribution() {
             BendPositionTypes::StartEdge,
         )
         .unwrap_err();
-    assert_eq!(err.message(), "Invalid length distance");
+    assert_eq!(err.message(), "Invalid length argument");
 
-    // Rolled null radius: the verified setter literal is "Invalid radius argument";
-    // the model uses the distance family instead.
+    // Null edge → "Invalid edge argument" (verified on every setter).
+    let err = input
+        .set_flat_hem(
+            None,
+            Some(ValueInput::Real(2.0)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid edge argument");
+
+    // Rolled null radius: the verified setter literal is "Invalid radius argument".
     let err = input
         .set_rolled_hem(
             Some(EdgeId::new(7)),
@@ -716,7 +727,46 @@ fn hem_null_value_literal_attribution() {
             BendPositionTypes::StartEdge,
         )
         .unwrap_err();
-    assert_eq!(err.message(), "Invalid radius distance");
+    assert_eq!(err.message(), "Invalid radius argument");
+
+    // Double null setback reuses the length literal — no "Invalid setback
+    // argument" literal exists in the product's string region.
+    let err = input
+        .set_double_hem(
+            Some(EdgeId::new(7)),
+            Some(ValueInput::Real(0.2)),
+            Some(ValueInput::Real(2.0)),
+            None,
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid length argument");
+
+    // Teardrop null length and gap: the product checks length before gap
+    // (source lines 0x218/0x219), so the length literal wins.
+    let err = input
+        .set_teardrop_hem(
+            Some(EdgeId::new(7)),
+            None,
+            None,
+            Some(ValueInput::Real(0.5)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid length argument");
+    let err = input
+        .set_teardrop_hem(
+            Some(EdgeId::new(7)),
+            None,
+            Some(ValueInput::Real(2.0)),
+            None,
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid gap argument");
 
     // The verified flat bend-position literal.
     let err = input
