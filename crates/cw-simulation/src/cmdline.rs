@@ -7,7 +7,7 @@
 //! **substring search** (case-sensitive; the lower-cased copy is consulted
 //! only for `/automation`), so a path argument that happens to contain a
 //! token — a folder named `x/results` — also enables that option. The argv
-//! parser runs only when `/fusion` occurs and compares each argument
+//! parser runs only when `/host` occurs and compares each argument
 //! **exactly** (length and content).
 //!
 //! Environment writes are collected in emission order rather than performed
@@ -285,9 +285,9 @@ pub fn derived_paths(folder: &str, surfacing: bool) -> DerivedPaths {
 /// The parsed command line: every parser effect as data.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParsedCommandLine {
-    /// The `/fusion` session flag (set by the substring and re-set by the
+    /// The `/host` session flag (set by the substring and re-set by the
     /// argv parser's exact argument).
-    pub fusion_session: bool,
+    pub host_session: bool,
     /// The `--version` flag: `CW_SOLVER_WriteOutVersion=1` was written (step 2 or
     /// the argv parser).
     pub write_out_version: bool,
@@ -352,7 +352,7 @@ pub struct ParsedCommandLine {
     pub default_collector_path: Option<String>,
 }
 
-/// The argv parser's outcome (ext §6.2, runs only when `/fusion` occurs):
+/// The argv parser's outcome (ext §6.2, runs only when `/host` occurs):
 /// each argument is compared **exactly** (length and content); anything else
 /// is ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,8 +364,8 @@ pub struct ArgvOutcome {
     /// The debug flag (`--debug`, `-d` or `--writeDebugData` — all three set
     /// the same flag).
     pub debug_flag: bool,
-    /// The host-session flag (`/fusion`).
-    pub fusion: bool,
+    /// The host-session flag (`/host`).
+    pub host: bool,
     /// The `--version` flag (`CW_SOLVER_WriteOutVersion=1`, as in step 2).
     pub write_out_version: bool,
 }
@@ -404,8 +404,8 @@ pub fn parse_argv(args: &[String]) -> Result<ArgvOutcome, SimError> {
             "--debug" | "-d" | "--writeDebugData" => {
                 out.debug_flag = true;
             }
-            "/fusion" => {
-                out.fusion = true;
+            "/host" => {
+                out.host = true;
             }
             "--version" => {
                 out.write_out_version = true;
@@ -497,7 +497,7 @@ fn folder_remainder(command_line: &str) -> Option<String> {
 
 /// The full parse of one command line (ext §6.2). `lookup` is the
 /// `GetRegistryInt(name, default)` closure; `argv` is `argv[1..]` (the argv
-/// parser walks it only when `/fusion` occurs); `is_dir` decides the step 3
+/// parser walks it only when `/host` occurs); `is_dir` decides the step 3
 /// directory change (the default reading uses `Path::is_dir`).
 ///
 /// A missing argv argument throws; a step 3 filesystem error throws.
@@ -514,12 +514,12 @@ pub fn parse(
     let startup = startup_state(command_line, lookup);
     env_writes.extend(startup.env_writes);
 
-    // Step 1: `/fusion` anywhere sets the session flag, and the argv parser
+    // Step 1: `/host` anywhere sets the session flag, and the argv parser
     // also runs (exact matching).
-    if command_line.contains("/fusion") {
-        out.fusion_session = true;
+    if command_line.contains("/host") {
+        out.host_session = true;
         let argv_out = parse_argv(argv)?;
-        out.fusion_session |= argv_out.fusion;
+        out.host_session |= argv_out.host;
         out.write_out_version |= argv_out.write_out_version;
         if argv_out.write_out_version {
             env_writes.push(EnvWrite::set("CW_SOLVER_WriteOutVersion", "1"));
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn lowered_copy_and_debug_env() {
-        assert_eq!(lowered_copy("/Fusion /Automation"), "/fusion /automation");
+        assert_eq!(lowered_copy("/Host /Automation"), "/host /automation");
         let fx = debug_env_effects(Some("1"), None);
         assert!(fx.message_box && !fx.log_append);
         // The value "0" does not fire the message box.
@@ -1013,9 +1013,9 @@ mod tests {
         // All three debug spellings set the same flag.
         assert!(parse_argv(&args(&["--debug"])).unwrap().debug_flag);
         assert!(parse_argv(&args(&["--writeDebugData"])).unwrap().debug_flag);
-        // /fusion and --version.
-        let out = parse_argv(&args(&["/fusion", "--version"])).unwrap();
-        assert!(out.fusion && out.write_out_version);
+        // /host and --version.
+        let out = parse_argv(&args(&["/host", "--version"])).unwrap();
+        assert!(out.host && out.write_out_version);
         // Anything else is ignored.
         let out = parse_argv(&args(&["/unknown"])).unwrap();
         assert_eq!(out, ArgvOutcome::default());
@@ -1030,10 +1030,10 @@ mod tests {
     }
 
     #[test]
-    fn argv_parser_runs_only_with_fusion_substring() {
+    fn argv_parser_runs_only_with_host_substring() {
         let map = std::collections::HashMap::new();
         let lookup = map_lookup(&map);
-        // Without /fusion the argv parser does not run: the scalaris folder
+        // Without /host the argv parser does not run: the scalaris folder
         // is not set even though the argument is present.
         let p = parse(
             "/breps",
@@ -1043,17 +1043,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.scalaris_folder, None);
-        // With /fusion the argv parser runs and its folder wins over the
+        // With /host the argv parser runs and its folder wins over the
         // /folder substring step (step 3 applies only when the argv parser
         // did not set a folder).
         let p = parse(
-            "/fusion /folder substring",
+            "/host /folder substring",
             &args(&["/scalaris", "study1"]),
             &lookup,
             &|_: &str| false,
         )
         .unwrap();
-        assert!(p.fusion_session);
+        assert!(p.host_session);
         assert_eq!(p.scalaris_folder.as_deref(), Some("study1"));
         assert_eq!(p.root_folder, None);
     }
