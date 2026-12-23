@@ -11654,7 +11654,10 @@ mod tests {
         );
         assert_eq!(
             t("6AE9DE8C-A6F6-40CB-B13D-4091AEA4968D"),
-            ("01CAE6B2-DF44-4569-A7E8-70486A17F4BD", "BrowserAddInIdentifier")
+            (
+                "01CAE6B2-DF44-4569-A7E8-70486A17F4BD",
+                "BrowserAddInIdentifier"
+            )
         );
         assert_eq!(
             t("E9577D96-F5AA-4B6A-B7DE-AB4B6FA509D1"),
