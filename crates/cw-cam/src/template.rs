@@ -16,23 +16,13 @@ use crate::model::DesignModel;
 use crate::params::EditContext;
 use crate::strategy::Strategy;
 use crate::tool::Tool;
+use crate::holes::operation::{GeometryType, HoleGeometryIndex, HoleOperationData, ToolSelectionMethod};
 use crate::xml::{self, Element};
 
 /// Template namespace.
 pub const NAMESPACE: &str = "http://www.hsmworks.com/namespace/hsmworks/document/template";
 /// Template file extension.
 pub const EXTENSION: &str = "f3dhsm-template";
-
-/// Hole data of one hole-template operation.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct HoleData {
-    /// Operation type within the hole recipe.
-    pub operation_type: String,
-    /// Tool diameter relative to the hole diameter.
-    pub tool_diameter_ratio: Option<f64>,
-    /// Hole segment indices the operation maps to.
-    pub hole_mapping: Vec<u32>,
-}
 
 /// One parameter of a template operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +59,7 @@ pub struct TemplateOperation {
     /// Reference tool.
     pub reference_tool: Option<Tool>,
     /// Hole data.
-    pub hole_data: Option<HoleData>,
+    pub hole_data: HoleOperationData,
 }
 
 impl TemplateOperation {
@@ -93,7 +83,7 @@ impl TemplateOperation {
             parameters: Vec::new(),
             tool: None,
             reference_tool: None,
-            hole_data: None,
+            hole_data: HoleOperationData::default(),
         })
     }
 
@@ -255,7 +245,7 @@ impl CamTemplate {
                 parameters,
                 tool: o.tool.clone(),
                 reference_tool: o.reference_tool.clone(),
-                hole_data: None,
+                hole_data: HoleOperationData::default(),
             });
         }
         Ok(t)
@@ -430,15 +420,10 @@ fn operation_element(op: &TemplateOperation) -> Element {
     if let Some(t) = &op.reference_tool {
         e = e.child(template_tool(t, "referenceTool"));
     }
-    if let Some(h) = &op.hole_data {
-        let mut he = Element::new("holeData").attr("operationType", &h.operation_type);
-        if let Some(r) = h.tool_diameter_ratio {
-            he.set_attr("toolDiameterRatio", fmt_num(r));
+    if op.hole_data.valid {
+        if let Ok(he) = op.hole_data.to_xml() {
+            e = e.child(he);
         }
-        for i in &h.hole_mapping {
-            he = he.child(Element::new("holeMapping").attr("segment", i.to_string()));
-        }
-        e = e.child(he);
     }
     e
 }
@@ -455,6 +440,43 @@ fn template_tool(t: &Tool, name: &str) -> Element {
 
 fn read_tool(e: Option<&Element>) -> CamResult<Option<Tool>> {
     e.map(crate::tool_xml::tool_from_element).transpose()
+}
+
+/// The strategies whose hole geometry is contours, not circular faces
+/// (`HoleGeometryIndex::strategyUsesContours`).
+fn strategy_uses_contours(s: Strategy) -> bool {
+    matches!(s.internal, "adaptive2d" | "chamfer2d" | "contour2d" | "pocket2d")
+}
+
+/// The hole data of a template operation: each `holeMapping` or `holeData` child in turn
+/// replaces it. For a strategy that machines contours, circular-face indices become pocket
+/// indices. An operation that must use a specific tool but has no `tool` before its hole
+/// data is invalidated.
+fn read_hole_data(e: &Element, strategy: Strategy) -> CamResult<HoleOperationData> {
+    let mut d = HoleOperationData::default();
+    let mut has_tool = false;
+    for c in &e.children {
+        match c.name.as_str() {
+            "tool" => has_tool = true,
+            "holeMapping" | "holeData" => {
+                d = HoleOperationData::from_xml(c).map_err(|err| CamError::bad_call(err.to_string()))?;
+                if strategy_uses_contours(strategy)
+                    && d.mapping.iter().next().is_some_and(|g| g.kind == GeometryType::CircularFace)
+                {
+                    d.mapping = d
+                        .mapping
+                        .iter()
+                        .map(|g| HoleGeometryIndex::new(g.index, g.segment_id, GeometryType::Pocket))
+                        .collect();
+                }
+                if d.tool_selection.method == ToolSelectionMethod::SpecificTool && !has_tool {
+                    d.valid = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(d)
 }
 
 fn read_operation(e: &Element) -> CamResult<TemplateOperation> {
@@ -475,14 +497,7 @@ fn read_operation(e: &Element) -> CamResult<TemplateOperation> {
                 .collect(),
         })
         .collect();
-    let hole_data = e.find("holeData").map(|h| HoleData {
-        operation_type: h.get("operationType").unwrap_or_default().to_string(),
-        tool_diameter_ratio: h.get("toolDiameterRatio").and_then(|v| v.parse().ok()),
-        hole_mapping: h
-            .find_all("holeMapping")
-            .filter_map(|m| m.get("segment").and_then(|v| v.parse().ok()))
-            .collect(),
-    });
+    let hole_data = read_hole_data(e, strategy)?;
     Ok(TemplateOperation {
         strategy,
         display_name: e.get("description").unwrap_or_default().to_string(),
