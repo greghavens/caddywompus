@@ -1182,6 +1182,55 @@ impl ConstraintSystem {
             };
             self.aux.push(t);
         }
+        if let Constraint2D::TangentLineBSpline {
+            geom,
+            line1,
+            line2,
+            curve,
+            aux,
+            bias,
+            foot,
+        } = &mut c
+            && let Some(lb) = geom.body_a
+            && lb < self.bodies.len()
+        {
+            // The line's point is the foot of the bias point on the world line, kept on the
+            // line's body; the parameter starts at the curve point closest to the bias point.
+            let lin = self.tol.linear_tolerance();
+            let a = self.world_point(lb, *line1);
+            let b = self.world_point(lb, *line2);
+            let d = b.minus(a);
+            let len2 = d.dot(d);
+            let q = crate::geom::V2::new(bias.x, bias.y);
+            let f = if len2 > 0.0 {
+                a.plus(d.scale(q.minus(a).dot(d) / len2))
+            } else {
+                a
+            };
+            *foot = compound::to_local(self.pose_of(lb), f);
+            let t = curve.closest_param(q, 0.0, lin);
+            // The tangent scale: ±1/|C'| at the parameter, negative against the line.
+            let mut scale = 1.0;
+            if let Some(cb) = geom.body_b
+                && cb < self.bodies.len()
+            {
+                let (lo, hi) = curve.range();
+                let d1 = curve.eval(t.clamp(lo, hi), lin)[1];
+                let o = self.world_point(cb, Local::pt(0.0, 0.0));
+                let w = self.world_point(cb, Local::pt(d1.x, d1.y)).minus(o);
+                let len = w.len();
+                if len > 1e-9 {
+                    scale = 1.0 / len;
+                }
+                if d.dot(w) < 0.0 {
+                    scale = -scale;
+                }
+            }
+            *aux = [self.aux.len(), self.aux.len() + 1, self.aux.len() + 2];
+            self.aux.push(t);
+            self.aux.push(scale);
+            self.aux.push(0.0);
+        }
         if let Constraint2D::PointOnCurve {
             curve,
             param,
@@ -2231,6 +2280,14 @@ impl ConstraintSystem {
             {
                 unknowns.push(Unknown::Aux(*param));
             }
+            // A line tangent to a B-spline brings its curve parameter (the scale and the
+            // grounded flag have no column).
+            if let Constraint2D::TangentLineBSpline { aux, .. } = &cons[i]
+                && aux[0] < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(aux[0]))
+            {
+                unknowns.push(Unknown::Aux(aux[0]));
+            }
             // A line perpendicular to an ellipse brings the parameter and the normal's
             // factor.
             if let Constraint2D::PerpendicularLineEllipse { aux, .. }
@@ -2963,6 +3020,7 @@ impl ConstraintSystem {
                     | Constraint2D::TangentCircleCurve { .. }
                     | Constraint2D::TangentEllipseCurve { .. }
                     | Constraint2D::PerpendicularLineBSpline { .. }
+                    | Constraint2D::TangentLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
@@ -3461,6 +3519,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::TangentCircleCurve { geom, .. }
         | Constraint2D::TangentEllipseCurve { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
+        | Constraint2D::TangentLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::TangentLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
@@ -3887,6 +3946,21 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(bias.y));
             args.push(JournalArg::Flag(fixed.is_some()));
             args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::TangentLineBSpline {
+            geom, curve, bias, ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
         }
         Constraint2D::PointOnCurve {
             geom, bias, fixed, ..
