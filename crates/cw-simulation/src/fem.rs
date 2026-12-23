@@ -1,0 +1,742 @@
+//! Linear static finite-element analysis on four-node tetrahedra.
+//!
+//! The model is small-strain, isotropic linear elasticity. Each tetrahedron
+//! has a constant strain; its stiffness is `V · Bᵀ D B`, with `B` the
+//! strain–displacement matrix from the shape-function gradients and `D` the
+//! isotropic elasticity matrix. The global stiffness is assembled into a
+//! compressed sparse row matrix, fixed degrees of freedom are eliminated by
+//! zeroing their rows and columns (unit diagonal), and the system is solved
+//! with the Jacobi-preconditioned conjugate gradient method. Units are
+//! whatever the caller uses consistently (SI in the solve pipeline).
+
+// The small dense matrices read most clearly with explicit row and column
+// indices.
+#![allow(clippy::needless_range_loop)]
+
+use std::collections::BTreeMap;
+
+/// One isotropic linear-elastic material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Elastic {
+    /// Young's modulus.
+    pub youngs_modulus: f64,
+    /// Poisson's ratio, in `[0, 0.5)`.
+    pub poisson_ratio: f64,
+    /// Mass density.
+    pub density: f64,
+    /// Yield strength (for the safety factor); 0 when unknown.
+    pub yield_strength: f64,
+}
+
+impl Elastic {
+    /// The 6×6 elasticity matrix in Voigt order `xx, yy, zz, xy, yz, zx`
+    /// (engineering shear strains).
+    #[must_use]
+    pub fn d_matrix(&self) -> [[f64; 6]; 6] {
+        let e = self.youngs_modulus;
+        let nu = self.poisson_ratio;
+        let c = e / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        let mut d = [[0.0; 6]; 6];
+        for i in 0..3 {
+            for j in 0..3 {
+                d[i][j] = if i == j { c * (1.0 - nu) } else { c * nu };
+            }
+            d[i + 3][i + 3] = c * (1.0 - 2.0 * nu) / 2.0;
+        }
+        d
+    }
+}
+
+/// A tetrahedral mesh: node coordinates and elements of four node indices
+/// with their material index.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TetMesh {
+    /// The node coordinates.
+    pub nodes: Vec<[f64; 3]>,
+    /// The elements: four node indices each.
+    pub tets: Vec<[usize; 4]>,
+    /// The material index of each element.
+    pub material: Vec<usize>,
+}
+
+impl TetMesh {
+    /// The signed volume of element `e` (positive for the standard node
+    /// order).
+    #[must_use]
+    pub fn volume(&self, e: usize) -> f64 {
+        let [a, b, c, d] = self.tets[e].map(|i| self.nodes[i]);
+        let u = sub(b, a);
+        let v = sub(c, a);
+        let w = sub(d, a);
+        dot(u, cross(v, w)) / 6.0
+    }
+}
+
+/// The boundary conditions and loads of one static analysis.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StaticCase {
+    /// Prescribed displacement components: `(node, axis) → value`.
+    pub fixed: BTreeMap<(usize, usize), f64>,
+    /// Nodal forces.
+    pub forces: Vec<(usize, [f64; 3])>,
+    /// A body acceleration (gravity), applied through each element's mass.
+    pub acceleration: Option<[f64; 3]>,
+}
+
+/// The results of one static analysis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticResult {
+    /// Nodal displacements.
+    pub displacement: Vec<[f64; 3]>,
+    /// Element stresses in Voigt order.
+    pub stress: Vec<[f64; 6]>,
+    /// Element von Mises stresses.
+    pub von_mises: Vec<f64>,
+    /// Nodal von Mises stresses: the volume-weighted average of the
+    /// elements around each node.
+    pub nodal_von_mises: Vec<f64>,
+    /// Element safety factors (yield / von Mises; infinite where the stress
+    /// is zero or the yield unknown).
+    pub safety_factor: Vec<f64>,
+    /// Reaction forces at the fixed nodes.
+    pub reactions: Vec<(usize, [f64; 3])>,
+    /// Conjugate-gradient iterations used.
+    pub iterations: usize,
+}
+
+/// A solve failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FemError {
+    /// The mesh has no elements.
+    EmptyMesh,
+    /// An element has no positive volume.
+    DegenerateElement(usize),
+    /// An element's material index is out of range or its material is not
+    /// usable.
+    BadMaterial(usize),
+    /// Nothing restrains the model: the stiffness is singular.
+    Unrestrained,
+    /// The iteration did not converge.
+    NoConvergence,
+}
+
+impl std::fmt::Display for FemError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyMesh => write!(f, "the mesh has no elements"),
+            Self::DegenerateElement(e) => write!(f, "element {e} has no volume"),
+            Self::BadMaterial(e) => write!(f, "element {e} has no usable material"),
+            Self::Unrestrained => write!(f, "the model is not restrained"),
+            Self::NoConvergence => write!(f, "the solver did not converge"),
+        }
+    }
+}
+
+impl std::error::Error for FemError {}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The shape-function gradients of a tetrahedron (one row per node) and its
+/// volume.
+fn gradients(p: [[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
+    let u = sub(p[1], p[0]);
+    let v = sub(p[2], p[0]);
+    let w = sub(p[3], p[0]);
+    let det = dot(u, cross(v, w));
+    let vol = det / 6.0;
+    // Rows of the inverse Jacobian give the gradients of nodes 1..3.
+    let g1 = cross(v, w).map(|x| x / det);
+    let g2 = cross(w, u).map(|x| x / det);
+    let g3 = cross(u, v).map(|x| x / det);
+    let g0 = [
+        -(g1[0] + g2[0] + g3[0]),
+        -(g1[1] + g2[1] + g3[1]),
+        -(g1[2] + g2[2] + g3[2]),
+    ];
+    ([g0, g1, g2, g3], vol)
+}
+
+/// The 6×12 strain–displacement matrix of a tetrahedron.
+fn b_matrix(g: &[[f64; 3]; 4]) -> [[f64; 12]; 6] {
+    let mut b = [[0.0; 12]; 6];
+    for (a, gr) in g.iter().enumerate() {
+        let c = 3 * a;
+        b[0][c] = gr[0];
+        b[1][c + 1] = gr[1];
+        b[2][c + 2] = gr[2];
+        b[3][c] = gr[1];
+        b[3][c + 1] = gr[0];
+        b[4][c + 1] = gr[2];
+        b[4][c + 2] = gr[1];
+        b[5][c] = gr[2];
+        b[5][c + 2] = gr[0];
+    }
+    b
+}
+
+/// The 12×12 element stiffness `V · Bᵀ D B`.
+fn element_stiffness(b: &[[f64; 12]; 6], d: &[[f64; 6]; 6], vol: f64) -> [[f64; 12]; 12] {
+    let mut db = [[0.0; 12]; 6];
+    for i in 0..6 {
+        for j in 0..12 {
+            db[i][j] = (0..6).map(|k| d[i][k] * b[k][j]).sum();
+        }
+    }
+    let mut k = [[0.0; 12]; 12];
+    for i in 0..12 {
+        for j in 0..12 {
+            k[i][j] = vol * (0..6).map(|m| b[m][i] * db[m][j]).sum::<f64>();
+        }
+    }
+    k
+}
+
+/// A symmetric sparse matrix in compressed sparse row form.
+#[derive(Debug, Clone)]
+struct Csr {
+    row_start: Vec<usize>,
+    cols: Vec<usize>,
+    vals: Vec<f64>,
+}
+
+impl Csr {
+    fn from_rows(rows: Vec<BTreeMap<usize, f64>>) -> Self {
+        let mut row_start = Vec::with_capacity(rows.len() + 1);
+        let mut cols = Vec::new();
+        let mut vals = Vec::new();
+        row_start.push(0);
+        for r in rows {
+            for (c, v) in r {
+                cols.push(c);
+                vals.push(v);
+            }
+            row_start.push(cols.len());
+        }
+        Self {
+            row_start,
+            cols,
+            vals,
+        }
+    }
+
+    fn mul(&self, x: &[f64], y: &mut [f64]) {
+        for (i, yi) in y.iter_mut().enumerate() {
+            let mut s = 0.0;
+            for k in self.row_start[i]..self.row_start[i + 1] {
+                s += self.vals[k] * x[self.cols[k]];
+            }
+            *yi = s;
+        }
+    }
+
+    fn diagonal(&self) -> Vec<f64> {
+        (0..self.row_start.len() - 1)
+            .map(|i| {
+                (self.row_start[i]..self.row_start[i + 1])
+                    .find(|&k| self.cols[k] == i)
+                    .map_or(0.0, |k| self.vals[k])
+            })
+            .collect()
+    }
+}
+
+/// Jacobi-preconditioned conjugate gradient for `A x = b`.
+fn pcg(a: &Csr, b: &[f64], tol: f64, max_iter: usize) -> Result<(Vec<f64>, usize), FemError> {
+    let n = b.len();
+    let diag = a.diagonal();
+    if diag.iter().any(|&d| d <= 0.0 || !d.is_finite()) {
+        return Err(FemError::Unrestrained);
+    }
+    let mut x = vec![0.0; n];
+    let mut r = b.to_vec();
+    let bnorm = b.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if bnorm == 0.0 {
+        return Ok((x, 0));
+    }
+    let mut z: Vec<f64> = r.iter().zip(&diag).map(|(r, d)| r / d).collect();
+    let mut p = z.clone();
+    let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+    let mut ap = vec![0.0; n];
+    for it in 1..=max_iter {
+        a.mul(&p, &mut ap);
+        let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+        if pap <= 0.0 || !pap.is_finite() {
+            return Err(FemError::Unrestrained);
+        }
+        let alpha = rz / pap;
+        for i in 0..n {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        let rnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if rnorm <= tol * bnorm {
+            return Ok((x, it));
+        }
+        for i in 0..n {
+            z[i] = r[i] / diag[i];
+        }
+        let rz_new: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+        let beta = rz_new / rz;
+        rz = rz_new;
+        for i in 0..n {
+            p[i] = z[i] + beta * p[i];
+        }
+    }
+    Err(FemError::NoConvergence)
+}
+
+/// The von Mises stress of a Voigt stress vector.
+#[must_use]
+pub fn von_mises(s: &[f64; 6]) -> f64 {
+    let [xx, yy, zz, xy, yz, zx] = *s;
+    (0.5 * ((xx - yy).powi(2) + (yy - zz).powi(2) + (zz - xx).powi(2))
+        + 3.0 * (xy * xy + yz * yz + zx * zx))
+        .sqrt()
+}
+
+/// The rigid-body test: a static case restrains the model when the fixed
+/// components pin at least three non-collinear nodes in a way that removes
+/// all six rigid motions. The check here is the conservative necessary
+/// condition: at least six fixed components on at least three nodes, or
+/// the stiffness solve fails with [`FemError::Unrestrained`].
+fn obviously_unrestrained(case: &StaticCase) -> bool {
+    let nodes: std::collections::BTreeSet<usize> = case.fixed.keys().map(|k| k.0).collect();
+    case.fixed.len() < 6 || nodes.len() < 3
+}
+
+/// Solve one linear static case.
+///
+/// # Errors
+/// [`FemError`] for an empty or degenerate mesh, an unusable material, an
+/// unrestrained model or a solve that does not converge.
+pub fn solve_static(
+    mesh: &TetMesh,
+    materials: &[Elastic],
+    case: &StaticCase,
+) -> Result<StaticResult, FemError> {
+    if mesh.tets.is_empty() {
+        return Err(FemError::EmptyMesh);
+    }
+    if obviously_unrestrained(case) {
+        return Err(FemError::Unrestrained);
+    }
+    let ndof = 3 * mesh.nodes.len();
+    let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); ndof];
+    let mut f = vec![0.0; ndof];
+    let mut bmats = Vec::with_capacity(mesh.tets.len());
+    let mut vols = Vec::with_capacity(mesh.tets.len());
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let m = materials
+            .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
+            .filter(|m| m.youngs_modulus > 0.0 && (0.0..0.5).contains(&m.poisson_ratio))
+            .ok_or(FemError::BadMaterial(e))?;
+        let p = tet.map(|i| mesh.nodes[i]);
+        let (g, vol) = gradients(p);
+        if vol.is_nan() || vol <= 0.0 {
+            return Err(FemError::DegenerateElement(e));
+        }
+        let b = b_matrix(&g);
+        let ke = element_stiffness(&b, &m.d_matrix(), vol);
+        let dofs: Vec<usize> = tet
+            .iter()
+            .flat_map(|&n| [3 * n, 3 * n + 1, 3 * n + 2])
+            .collect();
+        for i in 0..12 {
+            for j in 0..12 {
+                *rows[dofs[i]].entry(dofs[j]).or_insert(0.0) += ke[i][j];
+            }
+        }
+        if let Some(acc) = case.acceleration {
+            // Lumped body force: a quarter of the element mass per node.
+            let w = m.density * vol / 4.0;
+            for &n in tet {
+                for a in 0..3 {
+                    f[3 * n + a] += w * acc[a];
+                }
+            }
+        }
+        bmats.push((b, m.d_matrix()));
+        vols.push(vol);
+    }
+    for (n, force) in &case.forces {
+        for a in 0..3 {
+            f[3 * n + a] += force[a];
+        }
+    }
+    // Keep the unconstrained rows for the reactions.
+    let full = Csr::from_rows(rows.clone());
+    // Eliminate the prescribed components.
+    let mut prescribed = vec![None; ndof];
+    for (&(n, a), &val) in &case.fixed {
+        if n < mesh.nodes.len() && a < 3 {
+            prescribed[3 * n + a] = Some(val);
+        }
+    }
+    // Move the known columns to the right-hand side.
+    for (i, row) in rows.iter().enumerate() {
+        if prescribed[i].is_some() {
+            continue;
+        }
+        for (&j, &kij) in row {
+            if let Some(val) = prescribed[j] {
+                f[i] -= kij * val;
+            }
+        }
+    }
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some(val) = prescribed[i] {
+            row.clear();
+            row.insert(i, 1.0);
+            f[i] = val;
+        } else {
+            row.retain(|j, _| prescribed[*j].is_none());
+        }
+    }
+    let k = Csr::from_rows(rows);
+    let (u, iterations) = pcg(&k, &f, 1e-10, 20 * ndof + 100)?;
+    let displacement: Vec<[f64; 3]> = (0..mesh.nodes.len())
+        .map(|n| [u[3 * n], u[3 * n + 1], u[3 * n + 2]])
+        .collect();
+    // Element stresses.
+    let mut stress = Vec::with_capacity(mesh.tets.len());
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        let (b, d) = &bmats[e];
+        let ue: Vec<f64> = tet.iter().flat_map(|&n| displacement[n]).collect();
+        let strain: Vec<f64> = (0..6)
+            .map(|i| (0..12).map(|j| b[i][j] * ue[j]).sum())
+            .collect();
+        let mut s = [0.0; 6];
+        for i in 0..6 {
+            s[i] = (0..6).map(|j| d[i][j] * strain[j]).sum();
+        }
+        stress.push(s);
+    }
+    let vm: Vec<f64> = stress.iter().map(von_mises).collect();
+    let mut nodal = vec![0.0; mesh.nodes.len()];
+    let mut weight = vec![0.0; mesh.nodes.len()];
+    for (e, tet) in mesh.tets.iter().enumerate() {
+        for &n in tet {
+            nodal[n] += vm[e] * vols[e];
+            weight[n] += vols[e];
+        }
+    }
+    for (v, w) in nodal.iter_mut().zip(&weight) {
+        if *w > 0.0 {
+            *v /= w;
+        }
+    }
+    let safety_factor = vm
+        .iter()
+        .enumerate()
+        .map(|(e, &s)| {
+            let y = materials[mesh.material[e]].yield_strength;
+            if s > 0.0 && y > 0.0 {
+                y / s
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect();
+    // Reactions: K u − f at the fixed components.
+    let mut ku = vec![0.0; ndof];
+    full.mul(&u, &mut ku);
+    let mut f_ext = vec![0.0; ndof];
+    for (n, force) in &case.forces {
+        for a in 0..3 {
+            f_ext[3 * n + a] += force[a];
+        }
+    }
+    if let Some(acc) = case.acceleration {
+        for (e, tet) in mesh.tets.iter().enumerate() {
+            let w = materials[mesh.material[e]].density * vols[e] / 4.0;
+            for &n in tet {
+                for a in 0..3 {
+                    f_ext[3 * n + a] += w * acc[a];
+                }
+            }
+        }
+    }
+    let mut reactions: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+    for &(n, a) in case.fixed.keys() {
+        let i = 3 * n + a;
+        reactions.entry(n).or_insert([0.0; 3])[a] = ku[i] - f_ext[i];
+    }
+    Ok(StaticResult {
+        displacement,
+        stress,
+        von_mises: vm,
+        nodal_von_mises: nodal,
+        safety_factor,
+        reactions: reactions.into_iter().collect(),
+        iterations,
+    })
+}
+
+/// A structured mesh of the box `[0, size]` with `div` cells per axis, each
+/// cell split into six tetrahedra of positive volume.
+#[must_use]
+pub fn box_mesh(size: [f64; 3], div: [usize; 3]) -> TetMesh {
+    let [nx, ny, nz] = div;
+    let node = |i: usize, j: usize, k: usize| i + (nx + 1) * (j + (ny + 1) * k);
+    let mut nodes = Vec::new();
+    for k in 0..=nz {
+        for j in 0..=ny {
+            for i in 0..=nx {
+                nodes.push([
+                    size[0] * i as f64 / nx as f64,
+                    size[1] * j as f64 / ny as f64,
+                    size[2] * k as f64 / nz as f64,
+                ]);
+            }
+        }
+    }
+    let mut tets = Vec::new();
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let c = [
+                    node(i, j, k),
+                    node(i + 1, j, k),
+                    node(i + 1, j + 1, k),
+                    node(i, j + 1, k),
+                    node(i, j, k + 1),
+                    node(i + 1, j, k + 1),
+                    node(i + 1, j + 1, k + 1),
+                    node(i, j + 1, k + 1),
+                ];
+                // The six tetrahedra around the diagonal c0–c6.
+                for t in [
+                    [0, 1, 2, 6],
+                    [0, 2, 3, 6],
+                    [0, 3, 7, 6],
+                    [0, 7, 4, 6],
+                    [0, 4, 5, 6],
+                    [0, 5, 1, 6],
+                ] {
+                    tets.push(t.map(|v| c[v]));
+                }
+            }
+        }
+    }
+    let mut mesh = TetMesh {
+        material: vec![0; tets.len()],
+        nodes,
+        tets,
+    };
+    orient(&mut mesh);
+    mesh
+}
+
+/// Reorders every element of negative volume so all volumes are positive.
+pub fn orient(mesh: &mut TetMesh) {
+    for e in 0..mesh.tets.len() {
+        if mesh.volume(e) < 0.0 {
+            mesh.tets[e].swap(2, 3);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEEL: Elastic = Elastic {
+        youngs_modulus: 200e9,
+        poisson_ratio: 0.3,
+        density: 7850.0,
+        yield_strength: 250e6,
+    };
+
+    /// Fixes x on the x = 0 face, plus y and z at enough nodes to stop the
+    /// rigid motions without restraining the lateral contraction.
+    fn tension_case(mesh: &TetMesh, length: f64, total_force: f64) -> StaticCase {
+        let mut case = StaticCase::default();
+        let mut end = Vec::new();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert((n, 0), 0.0);
+                if p[1] == 0.0 {
+                    case.fixed.insert((n, 1), 0.0);
+                }
+                if p[2] == 0.0 {
+                    case.fixed.insert((n, 2), 0.0);
+                }
+            }
+            if (p[0] - length).abs() < 1e-12 {
+                end.push(n);
+            }
+        }
+        // The consistent loads of a uniform traction: each boundary triangle
+        // of the end face gives a third of its share to each of its nodes.
+        let on_end = |n: usize| end.contains(&n);
+        let mut tris = Vec::new();
+        for tet in &mesh.tets {
+            for skip in 0..4 {
+                let face: Vec<usize> = (0..4).filter(|&k| k != skip).map(|k| tet[k]).collect();
+                if face.iter().all(|&n| on_end(n)) {
+                    tris.push([face[0], face[1], face[2]]);
+                }
+            }
+        }
+        let area = |t: &[usize; 3]| {
+            let [a, b, c] = t.map(|n| mesh.nodes[n]);
+            let cr = cross(sub(b, a), sub(c, a));
+            dot(cr, cr).sqrt() / 2.0
+        };
+        let total_area: f64 = tris.iter().map(area).sum();
+        for t in &tris {
+            let share = total_force * area(t) / total_area / 3.0;
+            for &n in t {
+                case.forces.push((n, [share, 0.0, 0.0]));
+            }
+        }
+        case
+    }
+
+    #[test]
+    fn uniaxial_tension_is_exact() {
+        // A 1 m × 0.1 m × 0.1 m bar, one cell across, ten along.
+        let mesh = box_mesh([1.0, 0.1, 0.1], [10, 1, 1]);
+        let force = 1.0e5;
+        let case = tension_case(&mesh, 1.0, force);
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        let area = 0.01;
+        let sigma = force / area;
+        // The axial stress is uniform.
+        for s in &r.stress {
+            assert!((s[0] - sigma).abs() < 1e-6 * sigma, "{s:?}");
+            assert!(s[1].abs() < 1e-6 * sigma);
+        }
+        // The end displacement is σL/E, the lateral contraction ν times the
+        // axial strain.
+        let tip = mesh
+            .nodes
+            .iter()
+            .position(|p| p[0] == 1.0 && p[1] == 0.1 && p[2] == 0.1)
+            .unwrap();
+        let ux = r.displacement[tip][0];
+        assert!((ux - sigma / STEEL.youngs_modulus).abs() < 1e-9 * 1e3);
+        let uy = r.displacement[tip][1];
+        let expected_uy = -STEEL.poisson_ratio * sigma / STEEL.youngs_modulus * 0.1;
+        assert!(
+            (uy - expected_uy).abs() < 1e-3 * expected_uy.abs(),
+            "{uy} {expected_uy}"
+        );
+        // Von Mises equals the axial stress; the safety factor is yield / σ.
+        assert!((r.von_mises[0] - sigma).abs() < 1e-6 * sigma);
+        assert!((r.safety_factor[0] - 250e6 / sigma).abs() < 1e-6);
+        // The reactions balance the load.
+        let rx: f64 = r.reactions.iter().map(|(_, f)| f[0]).sum();
+        assert!((rx + force).abs() < 1e-6 * force);
+    }
+
+    #[test]
+    fn cantilever_tip_deflection_approaches_beam_theory() {
+        // A 1 m cantilever, 0.1 m square, tip load 1 kN; linear tetrahedra
+        // are stiff in bending, so the deflection approaches PL³/3EI from
+        // below with refinement.
+        let (l, a, p): (f64, f64, f64) = (1.0, 0.1, 1.0e3);
+        let i = a.powi(4) / 12.0;
+        let exact = p * l.powi(3) / (3.0 * STEEL.youngs_modulus * i);
+        let mut last = 0.0;
+        for div in [[10, 2, 2], [20, 4, 4]] {
+            let mesh = box_mesh([l, a, a], div);
+            let mut case = StaticCase::default();
+            let mut tip = Vec::new();
+            for (n, q) in mesh.nodes.iter().enumerate() {
+                if q[0] == 0.0 {
+                    for ax in 0..3 {
+                        case.fixed.insert((n, ax), 0.0);
+                    }
+                }
+                if (q[0] - l).abs() < 1e-12 {
+                    tip.push(n);
+                }
+            }
+            let share = p / tip.len() as f64;
+            for &n in &tip {
+                case.forces.push((n, [0.0, 0.0, -share]));
+            }
+            let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+            let w = tip.iter().map(|&n| -r.displacement[n][2]).sum::<f64>() / tip.len() as f64;
+            assert!(w < 1.05 * exact, "{w} vs {exact}");
+            assert!(w > last, "refinement softens the model");
+            last = w;
+        }
+        assert!(last > 0.6 * exact, "{last} vs {exact}");
+    }
+
+    #[test]
+    fn gravity_reaction_equals_weight() {
+        let mesh = box_mesh([0.2, 0.2, 0.2], [2, 2, 2]);
+        let mut case = StaticCase::default();
+        for (n, q) in mesh.nodes.iter().enumerate() {
+            if q[2] == 0.0 {
+                for ax in 0..3 {
+                    case.fixed.insert((n, ax), 0.0);
+                }
+            }
+        }
+        case.acceleration = Some([0.0, 0.0, -9.81]);
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        let weight = STEEL.density * 0.008 * 9.81;
+        let rz: f64 = r.reactions.iter().map(|(_, f)| f[2]).sum();
+        assert!((rz - weight).abs() < 1e-6 * weight, "{rz} vs {weight}");
+    }
+
+    #[test]
+    fn failures() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]);
+        assert_eq!(
+            solve_static(&TetMesh::default(), &[STEEL], &StaticCase::default()),
+            Err(FemError::EmptyMesh)
+        );
+        assert_eq!(
+            solve_static(&mesh, &[STEEL], &StaticCase::default()),
+            Err(FemError::Unrestrained)
+        );
+        let mut case = StaticCase::default();
+        for n in 0..4 {
+            for a in 0..3 {
+                case.fixed.insert((n, a), 0.0);
+            }
+        }
+        let bad = Elastic {
+            poisson_ratio: 0.5,
+            ..STEEL
+        };
+        assert_eq!(
+            solve_static(&mesh, &[bad], &case),
+            Err(FemError::BadMaterial(0))
+        );
+        let mut flat = mesh.clone();
+        for p in &mut flat.nodes {
+            p[2] = 0.0;
+        }
+        assert_eq!(
+            solve_static(&flat, &[STEEL], &case),
+            Err(FemError::DegenerateElement(0))
+        );
+    }
+
+    #[test]
+    fn von_mises_of_pure_shear() {
+        let tau = 10.0;
+        assert!((von_mises(&[0.0, 0.0, 0.0, tau, 0.0, 0.0]) - 3f64.sqrt() * tau).abs() < 1e-12);
+        assert_eq!(von_mises(&[5.0, 5.0, 5.0, 0.0, 0.0, 0.0]), 0.0);
+    }
+}
