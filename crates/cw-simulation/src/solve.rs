@@ -407,7 +407,10 @@ mod tests {
         let mut study = study_of_type(StudyTypes::ThermalStudyType, &r);
         let (state, messages) = crate::precheck::run_study_precheck(&study, &r);
         assert_eq!(state, PrecheckStates::NotReadyToSolvePrecheckState);
-        assert_eq!(keys(&messages), [rules::NO_THERMAL_LOAD]);
+        assert_eq!(
+            keys(&messages),
+            [rules::NO_THERMAL_LOAD, rules::NO_HEAT_SINK]
+        );
         // An applied temperature load on the face clears it.
         let loads = study.load_cases_mut().items_mut()[0].loads_mut();
         let input = loads
