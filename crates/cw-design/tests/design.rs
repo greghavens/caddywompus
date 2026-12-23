@@ -336,11 +336,11 @@ fn a_transaction_group_is_one_undo_step_and_an_abort_withdraws_it() {
     assert!(d.commit_transaction());
     assert_eq!(d.undo_labels().len(), base + 1);
     assert_eq!(d.undo_labels().last().map(String::as_str), Some("Group"));
-    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+    assert_eq!(item_names(&d), ["Sketch1", "BoxPrimitive1"]);
     assert!(d.undo().unwrap());
     assert!(item_names(&d).is_empty());
     assert!(d.redo().unwrap());
-    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+    assert_eq!(item_names(&d), ["Sketch1", "BoxPrimitive1"]);
 
     // An aborted group leaves the design and the redo history as they were.
     assert!(d.undo().unwrap());
@@ -349,5 +349,5 @@ fn a_transaction_group_is_one_undo_step_and_an_abort_withdraws_it() {
     assert!(d.abort_transaction().unwrap());
     assert!(item_names(&d).is_empty());
     assert!(d.redo().unwrap());
-    assert_eq!(item_names(&d), ["Sketch1", "Box1"]);
+    assert_eq!(item_names(&d), ["Sketch1", "BoxPrimitive1"]);
 }
