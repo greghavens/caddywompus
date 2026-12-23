@@ -122,6 +122,27 @@ impl FeatureHole {
         true
     }
 
+    /// `isInClosedRegion`: whether, over all edges of the hole's faces, at most one
+    /// face beside an edge lies outside the hole.
+    #[must_use]
+    pub fn is_in_closed_region(&self, k: &dyn Kernel) -> bool {
+        let mut outside = 0;
+        for face in &self.base.faces {
+            for e in k.face_edges(*face) {
+                for f in k.edge_faces(e) {
+                    if self.base.faces.contains(&f) {
+                        continue;
+                    }
+                    outside += 1;
+                    if outside > 1 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// `parameterize`: measures the hole from its faces.
     pub fn parameterize(&mut self, k: &dyn Kernel) -> bool {
         match self.hole_type {

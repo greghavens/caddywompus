@@ -296,6 +296,11 @@ impl Kernel for TableKernel {
             })
             .collect()
     }
+    fn vertex_edges(&self, vertex: usize) -> Vec<usize> {
+        (0..self.edges.len())
+            .filter(|e| self.edge_vertices(*e).contains(&vertex))
+            .collect()
+    }
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64 {
         let e = &self.edges[edge];
         let d = [

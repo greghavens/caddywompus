@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 
 use crate::feature_extrude::{FeatureExtrude, convert_edge_to_data, operations};
-use crate::fr_feature_manager::FrFeatureManager;
+use crate::feature_revolve_finder::FeatureRevolveFinder;
+use crate::found_feature::FoundFeature;
+use crate::fr_feature::types;
+use crate::fr_feature_manager::{FrFeatureManager, is_selective_fr};
 use crate::recognition_geometry::{
     EQUAL_VECTOR, Kernel, RESABS, RESNOR, V3, biparallel, curve_type, dot, entity_area,
     is_codirectional_to, is_parallel_to, is_perpendicular_to, points_equal, scale, sub,
@@ -1118,7 +1121,7 @@ impl FeatureExtrudeFinder {
         data: &mut FaceGraph,
         mode: i32,
         order: &[ExtrudeKind],
-        out: &mut Vec<FeatureExtrude>,
+        out: &mut Vec<FoundFeature>,
     ) -> bool {
         for kind in order {
             let mut search = PatternExtrude::new(*kind);
@@ -1135,7 +1138,7 @@ impl FeatureExtrudeFinder {
             if let Some(m) = search.find(k, graph, mode)
                 && let Some(f) = search.build(k, &m)
             {
-                out.push(f);
+                out.push(FoundFeature::Extrude(f));
                 return true;
             }
         }
@@ -1144,21 +1147,37 @@ impl FeatureExtrudeFinder {
 
     /// Finds one extrude in `data`. Mode 0 walks the data; mode 1 first matches the
     /// first data node with each template, then runs as mode 0 and returns that
-    /// result. Other modes find nothing.
+    /// result. Other modes find nothing. After a mode-0 find outside a selective
+    /// run with revolves targeted, the first listed feature gives way to the
+    /// revolve its faces belong to, which is added last.
     pub fn find(
         k: &dyn Kernel,
+        m: &FrFeatureManager,
         data: &mut FaceGraph,
         mode: i32,
-        out: &mut Vec<FeatureExtrude>,
+        out: &mut Vec<FoundFeature>,
     ) -> bool {
         match mode {
-            0 => Self::run(k, data, 0, &Self::RUN, out),
+            0 => {}
             1 => {
                 Self::run(k, data, 1, &Self::RUN_FIRST_NODE, out);
-                Self::run(k, data, 0, &Self::RUN, out)
             }
-            _ => false,
+            _ => return false,
         }
+        let found = Self::run(k, data, 0, &Self::RUN, out);
+        if found
+            && mode == 0
+            && !is_selective_fr()
+            && m.is_in_target_features_map(types::REVOLVE)
+            && let Some(first) = out.first()
+        {
+            let faces = first.base().faces.clone();
+            if let Some(revolve) = FeatureRevolveFinder::new().substitute(k, m, &faces) {
+                out.remove(0);
+                out.push(FoundFeature::Revolve(revolve));
+            }
+        }
+        found
     }
 }
 
@@ -1224,8 +1243,11 @@ mod tests {
         let (k, faces) = pocket();
         let mut data = load(&k, &faces).expect("graph");
         let mut out = Vec::new();
-        assert!(FeatureExtrudeFinder::find(&k, &mut data, 0, &mut out));
-        let f = &out[0];
+        let m = FrFeatureManager::default();
+        assert!(FeatureExtrudeFinder::find(&k, &m, &mut data, 0, &mut out));
+        let FoundFeature::Extrude(f) = &out[0] else {
+            panic!("an extrude");
+        };
         assert_eq!(f.operation, operations::CUT);
         assert!(!f.to_next);
         assert_eq!(f.profile_face, Some(faces[0]));
