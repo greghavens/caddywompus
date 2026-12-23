@@ -1264,3 +1264,55 @@ fn add_face_keeps_the_corner_order() {
     assert_eq!(loop_, [x, o, om, xm]);
     assert_eq!(cage.edges().filter(|e| e.faces().len() == 2).count(), 1);
 }
+
+/// `addFace` across two bodies merges them into the first corner's body,
+/// but the newest body keeps its numbering: its vertices stay first and the
+/// older body's follow, whichever body the first corner is on.
+#[test]
+fn add_face_across_bodies_keeps_the_newest_numbering() {
+    let mut collection = collection();
+    create(&mut collection, ShapeInput::Plane(plane_input()));
+    let (_, x, y) = frame();
+    let mut far = PlaneInput::new(Some(p(3.0, 0.0, 0.0)), x, y, 1.0, 1.0).expect("valid");
+    far.x_face_count = 1;
+    far.y_face_count = 1;
+    create(&mut collection, ShapeInput::Plane(far));
+    let older: Vec<Point3> = {
+        let cage = collection.item(0).unwrap().cage();
+        cage.vertices().map(|v| v.position()).collect()
+    };
+    let newer: Vec<Point3> = {
+        let cage = collection.item(1).unwrap().cage();
+        cage.vertices().map(|v| v.position()).collect()
+    };
+    let older_serial = collection.item(0).unwrap().serial();
+    let newer_serial = collection.item(1).unwrap().serial();
+
+    // The first corner is on the newer body, the last two on the older one.
+    let (a, b) = (p(3.0, 0.0, 0.0), p(3.0, 1.0, 0.0));
+    let (c, d) = (p(1.0, 1.0, 0.0), p(1.0, 0.0, 0.0));
+    let corners = {
+        let newer_cage = collection.item(1).unwrap().cage();
+        let older_cage = collection.item(0).unwrap().cage();
+        vec![
+            FaceCorner::Vertex(vertex_at(newer_cage, a)),
+            FaceCorner::Vertex(vertex_at(newer_cage, b)),
+            FaceCorner::Vertex(vertex_at(older_cage, c)),
+            FaceCorner::Vertex(vertex_at(older_cage, d)),
+        ]
+    };
+    let input = FormAddFaceInput::new(corners).unwrap();
+    let (face, error) = collection.manager().add_face(&input);
+    assert!(error.is_none(), "{error:?}");
+    assert!(matches!(face.unwrap().target, EntityTarget::Face(_)));
+
+    assert_eq!(collection.count(), 1);
+    let body = collection.item(0).unwrap();
+    assert_eq!(body.serial(), newer_serial);
+    assert_ne!(body.serial(), older_serial);
+    let merged: Vec<Point3> = body.cage().vertices().map(|v| v.position()).collect();
+    assert_eq!(merged.len(), 8);
+    assert_eq!(merged[..4], newer[..]);
+    assert_eq!(merged[4..], older[..]);
+    assert_eq!(body.cage().face_count(), 3);
+}
