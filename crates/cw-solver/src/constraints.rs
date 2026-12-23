@@ -587,6 +587,40 @@ pub enum Constraint2D {
         angle: f64,
         aux: [usize; 2],
     },
+    /// Line `line1 → line2` on body A perpendicular to B-spline `curve` (in body B's frame)
+    /// at the curve point of parameter `param`, which starts at the point closest to `bias`
+    /// (or, with `fixed` a fraction `f`, at `(1 − f)·lo + f·hi`). Three rows: the line's
+    /// first point minus the curve point (two), and the curve derivative dotted with the
+    /// line's unit direction (one). The parameter has no column: before each solve, unless
+    /// it is fixed, it is re-snapped to the curve point closest to the line's first point.
+    /// The met row is `½·|d̂·Ĉ'| + ½·dist(line, C(t))`, met at or below the linear
+    /// tolerance.
+    PerpendicularLineBSpline {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        curve: crate::geom::BSpline,
+        param: usize,
+        bias: Local,
+        fixed: Option<f64>,
+    },
+    /// Line `line1 → line2` on body A perpendicular to host curve `curve` (in body B's
+    /// frame), solved as two pieces built once: the curve point at parameter `param` (a
+    /// point fixed on body B) on the line, and the line's direction at `π/2` from the curve
+    /// tangent there (fixed on body B). At the build the parameter goes, unless `fixed`
+    /// holds it, to the curve point closest to the line's first point; then to a point
+    /// that a zero point distance or point-line distance joins to the line's body and that
+    /// a met point-on-curve constraint puts on the curve's body (or to a grounded point
+    /// coincident with it), when one is found.
+    PerpendicularLineCurve {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        curve: Box<dyn crate::geom::HostCurve>,
+        param: usize,
+        bias: Local,
+        fixed: Option<f64>,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -690,6 +724,8 @@ impl Constraint2D {
             | Self::PointOnBSpline { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
+            | Self::PerpendicularLineBSpline { geom, .. }
+            | Self::PerpendicularLineCurve { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -765,6 +801,7 @@ impl Constraint2D {
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
             | Self::PointOnCurve { .. } => 2,
+            Self::PerpendicularLineBSpline { .. } => 3,
             Self::PerpendicularLineEllipse { mate, .. } => {
                 if mate.is_some() {
                     5
@@ -865,7 +902,9 @@ impl Constraint2D {
             Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
             Self::PointOnPolyline { param, .. }
             | Self::PointOnBSpline { param, .. }
-            | Self::PointOnCurve { param, .. } => std::slice::from_ref(param),
+            | Self::PointOnCurve { param, .. }
+            | Self::PerpendicularLineBSpline { param, .. }
+            | Self::PerpendicularLineCurve { param, .. } => std::slice::from_ref(param),
             _ => &[],
         }
     }
@@ -931,13 +970,15 @@ impl Constraint2D {
             | Self::CircleDistance { .. }
             | Self::SignedCircleDistance { .. }
             | Self::CircleVarDistance { .. }
-            | Self::PointOnEllipse { .. } => 14,
+            | Self::PointOnEllipse { .. }
+            | Self::PerpendicularLineCurve { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
             Self::EqualPointLineDistances { .. } => 13,
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
             | Self::PointOnCurve { .. }
-            | Self::PerpendicularLineEllipse { .. } => 10,
+            | Self::PerpendicularLineEllipse { .. }
+            | Self::PerpendicularLineBSpline { .. } => 10,
         }
     }
 
@@ -977,6 +1018,8 @@ impl Constraint2D {
             Self::PointOnBSpline { .. } => "PointOnBSpline",
             Self::PointOnCurve { .. } => "PointOnCurve",
             Self::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
+            Self::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
+            Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -1100,6 +1143,8 @@ impl Constraint2D {
             | Self::PointOnBSpline { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
+            | Self::PerpendicularLineBSpline { geom, .. }
+            | Self::PerpendicularLineCurve { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
@@ -1720,7 +1765,45 @@ impl Constraint2D {
                     p.minus(l1).len()
                 };
             }
-            Self::SymmetricDirections { .. } | Self::SymmetricLines { .. } => out[0] = R::c(0.0),
+            Self::SymmetricDirections { .. }
+            | Self::SymmetricLines { .. }
+            | Self::PerpendicularLineCurve { .. } => out[0] = R::c(0.0),
+            Self::PerpendicularLineBSpline {
+                geom,
+                line1,
+                line2,
+                curve,
+                param,
+                ..
+            } => {
+                let (lb, cb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                // The parameter enters as a constant: it has no column.
+                let t = ctx.aux(*param).v();
+                let [c0, c1, _] = curve.eval(t, ctx.lin());
+                let cpose = ctx.pose(cb);
+                let on = cpose.point_r(c0.lift());
+                let tan = cpose.point_r(c0.plus(c1).lift()).minus(on);
+                let lpose = ctx.pose(lb);
+                let local = V2::<f64>::new(line2.x - line1.x, line2.y - line1.y).unit();
+                let l1 = lpose.point(*line1);
+                let dir = lpose
+                    .point(Local::pt(line1.x + local.x, line1.y + local.y))
+                    .minus(l1);
+                if equations {
+                    out[0] = l1.x - on.x;
+                    out[1] = l1.y - on.y;
+                    out[2] = tan.dot(dir);
+                } else {
+                    let tl = tan.len();
+                    let tu = if tl.v() > 1e-9 {
+                        tan.scale(R::c(1.0) / tl)
+                    } else {
+                        tan
+                    };
+                    let du = dir.scale(R::c(1.0) / dir.len());
+                    out[0] = du.dot(tu).abs() * 0.5 + on.minus(l1).cross(du).abs() * 0.5;
+                }
+            }
             Self::PointOnPolyline {
                 geom,
                 point,
