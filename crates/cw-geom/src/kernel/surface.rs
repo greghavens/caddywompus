@@ -25,7 +25,7 @@
 
 use cw_nurbs::NurbsSurface;
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
 
 use super::cvec::{RESABS, RESNOR, len_sq, normalise};
 use super::interval::{Bounds, Interval};
@@ -502,7 +502,8 @@ impl<'a> KernelSurface<'a> {
                 } else if (v - PI).abs() < ANGLE_END_TOLERANCE {
                     v = -PI;
                 }
-                let mut u = cosine * (dx * n[0] + dy * n[1] + dz * n[2]) - (len(*major) - rho) * sine;
+                let mut u =
+                    cosine * (dx * n[0] + dy * n[1] + dz * n[2]) - (len(*major) - rho) * sine;
                 if (*cosine < 0.0) != *reverse_u {
                     u = -u;
                 }
@@ -574,7 +575,11 @@ impl<'a> KernelSurface<'a> {
                     -PI
                 };
                 let mut v = if tol2 <= y * y + x * x || guess.is_none() {
-                    if y == 0.0 && x == 0.0 { -PI } else { y.atan2(x) }
+                    if y == 0.0 && x == 0.0 {
+                        -PI
+                    } else {
+                        y.atan2(x)
+                    }
                 } else {
                     guess.map_or(0.0, |g| g[1])
                 };
@@ -633,11 +638,7 @@ impl<'a> KernelSurface<'a> {
             }
             Self::Sphere { centre, radius, .. } => {
                 let n = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
-                if *radius < 0.0 {
-                    neg(n)
-                } else {
-                    n
-                }
+                if *radius < 0.0 { neg(n) } else { n }
             }
             Self::Torus {
                 centre,
@@ -656,11 +657,7 @@ impl<'a> KernelSurface<'a> {
                 let k = major_radius / l;
                 q = [k * q[0], k * q[1], k * q[2]];
                 let nn = normalise([d[0] - q[0], d[1] - q[1], d[2] - q[2]]);
-                if *minor_radius < 0.0 {
-                    neg(nn)
-                } else {
-                    nn
-                }
+                if *minor_radius < 0.0 { neg(nn) } else { nn }
             }
             Self::Cone {
                 centre: c,
@@ -698,7 +695,9 @@ impl<'a> KernelSurface<'a> {
     /// whose feet are found through the point cache instead.
     pub(crate) fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
         match self {
-            Self::Plane { root, normal: n, .. } => {
+            Self::Plane {
+                root, normal: n, ..
+            } => {
                 let s = (root[1] - pos[1]) * n[1]
                     + (root[0] - pos[0]) * n[0]
                     + (root[2] - pos[2]) * n[2];
@@ -731,7 +730,11 @@ impl<'a> KernelSurface<'a> {
                 }
                 let r = *radius;
                 Some((
-                    [r * n[0] + centre[0], r * n[1] + centre[1], r * n[2] + centre[2]],
+                    [
+                        r * n[0] + centre[0],
+                        r * n[1] + centre[1],
+                        r * n[2] + centre[2],
+                    ],
                     n,
                 ))
             }
@@ -761,7 +764,7 @@ impl<'a> KernelSurface<'a> {
                 cosine,
                 ..
             } if *ratio == 1.0 => {
-                let foot = circular_cone_foot(*centre, *normal, *major, *sine, *cosine, pos, guess)?;
+                let foot = cone_foot(*centre, *normal, *major, 1.0, *sine, *cosine, pos, guess)?;
                 Some((foot, self.point_normal(foot)))
             }
             Self::Cone { .. } | Self::Spline { .. } => None,
@@ -873,6 +876,168 @@ fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
     ]
 }
 
+/// The point, first and second derivatives of an ellipse at the angle `t`, in the kernel's
+/// arithmetic.
+fn ellipse_eval(c: V, n: V, m: V, ratio: f64, t: f64) -> [V; 3] {
+    let w = [
+        (m[2] * n[1] - m[1] * n[2]) * ratio,
+        (m[0] * n[2] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - m[0] * n[1]) * ratio,
+    ];
+    let (st, ct) = (t.sin(), t.cos());
+    let ws = [w[0] * st, w[1] * st, w[2] * st];
+    [
+        [
+            m[0] * ct + c[0] + ws[0],
+            m[1] * ct + c[1] + ws[1],
+            m[2] * ct + c[2] + ws[2],
+        ],
+        [
+            w[0] * ct - st * m[0],
+            w[1] * ct - st * m[1],
+            w[2] * ct - st * m[2],
+        ],
+        [-ct * m[0] - ws[0], -ct * m[1] - ws[1], -ct * m[2] - ws[2]],
+    ]
+}
+
+/// `(p − P)·D` with the terms summed `y, x, z`.
+fn foot_residual(p: V, e: &[V; 3]) -> f64 {
+    (p[1] - e[0][1]) * e[1][1] + (p[0] - e[0][0]) * e[1][0] + (p[2] - e[0][2]) * e[1][2]
+}
+
+/// The kernel's foot of the perpendicular from `pos` to an unbounded ellipse (centre `c`, unit
+/// normal `n`, major vector `m`, radius ratio `ratio`), taken without a guess. `None` where the
+/// kernel reports an error.
+///
+/// A point on the axis falls on the quarter point. On a circle the point moves radially onto
+/// it. On an ellipse the start angle blends the point's central angle with its angle across
+/// the major axis (when that is defined), weighted by the squared ratio; Newton steps on the
+/// tangent residual follow, with steps of 0.1 where the step would be too large. Three rounds
+/// are made, the later two starting from a bracket of the residual's sign change and the last
+/// without the curvature term; the foot is the last point evaluated when none converges.
+fn ellipse_foot(c: V, n: V, m: V, ratio: f64, pos: V) -> Option<V> {
+    let mut d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let k = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+    d = [d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k];
+    if is_zero(d, RESABS) {
+        let mut t = FRAC_PI_2;
+        map_into_range(
+            -PI - RESNOR,
+            PI - RESNOR,
+            &mut t,
+            TAU,
+            MapSetting::OutsideHiOpen,
+        );
+        return Some(ellipse_eval(c, n, m, ratio, t)[0]);
+    }
+    if ratio == 1.0 {
+        let f = (len_sq(m) / (d[1] * d[1] + d[0] * d[0] + d[2] * d[2])).sqrt();
+        let d = [d[0] * f, d[1] * f, d[2] * f];
+        return Some([d[0] + c[0], d[1] + c[1], d[2] + c[2]]);
+    }
+    let tol = RESABS * 0.001;
+    let mut foot = [0.0; 3];
+    for round in [1, 3, 5] {
+        // The start angle.
+        let x1 = d[0] * m[0] + d[1] * m[1] + d[2] * m[2];
+        let y1 = ((n[2] * m[0] - n[0] * m[2]) * d[1]
+            + (n[1] * m[2] - n[2] * m[1]) * d[0]
+            + (n[0] * m[1] - n[1] * m[0]) * d[2])
+            / ratio;
+        if y1 == 0.0 && x1 == 0.0 {
+            return None;
+        }
+        let t1 = y1.atan2(x1);
+        let q = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+        let x2 =
+            (m[1] * q[1] + m[0] * q[0] + m[2] * q[2]) / (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        let r2 = ratio * ratio;
+        let mut t = if x2.abs() < 1.0 - r2 {
+            let mut y2 = (1.0 - x2 * x2).sqrt();
+            if (n[2] * m[0] - n[0] * m[2]) * q[1]
+                + (n[1] * m[2] - n[2] * m[1]) * q[0]
+                + (n[0] * m[1] - n[1] * m[0]) * q[2]
+                < 0.0
+            {
+                y2 = -y2;
+            }
+            if y2 == 0.0 && x2 == 0.0 {
+                return None;
+            }
+            (1.0 - r2) * y2.atan2(x2) + t1 * r2
+        } else {
+            t1
+        };
+        map_into_range(
+            -PI - RESNOR,
+            PI - RESNOR,
+            &mut t,
+            TAU,
+            MapSetting::OutsideHiOpen,
+        );
+        // A bracket of the residual's sign change about the start.
+        if round > 1 {
+            let f0 = foot_residual(pos, &ellipse_eval(c, n, m, ratio, t));
+            let (mut a, mut b, mut h) = (t, t, 0.1);
+            for _ in 0..200 {
+                b += h;
+                let eb = ellipse_eval(c, n, m, ratio, b);
+                a -= h;
+                let fb = (pos[1] - eb[0][1]) * eb[1][1]
+                    + (pos[0] - eb[0][0]) * eb[1][0]
+                    + (pos[2] - eb[0][2]) * eb[1][2];
+                let fa = foot_residual(pos, &ellipse_eval(c, n, m, ratio, a)) * f0;
+                if 0.0 < fb * f0 {
+                    if fa <= 0.0 {
+                        t = h * 0.5 + a;
+                        break;
+                    }
+                } else {
+                    if 0.0 < fa {
+                        t = b - h * 0.5;
+                        break;
+                    }
+                    if h < 0.0001 {
+                        t = h * 0.5 + a;
+                        break;
+                    }
+                    b -= h;
+                    a += h;
+                    h *= 0.1;
+                }
+            }
+        }
+        // Newton steps.
+        let mut small = false;
+        for _ in 0..200 {
+            let e = ellipse_eval(c, n, m, ratio, t);
+            foot = e[0];
+            let dv = [pos[0] - e[0][0], pos[1] - e[0][1], pos[2] - e[0][2]];
+            let tu = normalise(e[1]);
+            let r = tu[0] * dv[0] + tu[1] * dv[1] + tu[2] * dv[2];
+            if small || r.abs() < tol {
+                return Some(foot);
+            }
+            let p1 = e[1];
+            let mut den = p1[1] * p1[1] + p1[0] * p1[0] + p1[2] * p1[2];
+            if round < 4 {
+                let p2 = e[2];
+                den -= p2[1] * dv[1] + p2[0] * dv[0] + p2[2] * dv[2];
+            }
+            let g = p1[1] * dv[1] + p1[0] * dv[0] + p1[2] * dv[2];
+            if den.abs() * FRAC_PI_8 <= g.abs() {
+                t += if (g < 0.0) == (den < 0.0) { 0.1 } else { -0.1 };
+            } else {
+                let delta = g / den;
+                t += delta;
+                small = delta.abs() <= RESNOR;
+            }
+        }
+    }
+    Some(foot)
+}
+
 /// The kernel's unit tangent of an ellipse (centre `c`, unit normal `n`, major vector `m`,
 /// radius ratio `ratio`) at the angle of `pos`; zero for a point within the smaller of the
 /// absolute tolerance and a tenth of the major radius of the axis.
@@ -887,7 +1052,11 @@ fn ellipse_direction(c: V, n: V, m: V, ratio: f64, pos: V) -> V {
     let x = d[1] * mh[1] + d[0] * mh[0] + d[2] * mh[2];
     let y = w[1] * d[1] + w[0] * d[0] + w[2] * d[2];
     let lim = len_sq(m) * 0.01;
-    let tol = if RESABS * RESABS <= lim { RESABS * RESABS } else { lim };
+    let tol = if RESABS * RESABS <= lim {
+        RESABS * RESABS
+    } else {
+        lim
+    };
     if tol <= y * y + x * x {
         let y = y / ratio;
         let x = ratio * x;
@@ -932,7 +1101,13 @@ fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64
     let mut t = y.atan2(x);
     match guess {
         None => {
-            map_into_range(-PI - RESNOR, PI - RESNOR, &mut t, TAU, MapSetting::OutsideHiOpen);
+            map_into_range(
+                -PI - RESNOR,
+                PI - RESNOR,
+                &mut t,
+                TAU,
+                MapSetting::OutsideHiOpen,
+            );
         }
         Some(g) => {
             map_into_interval(g - PI, g + PI, &mut t, TAU);
@@ -949,10 +1124,12 @@ fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64
 /// at the point's angle, near the guessed angle when given (turned half a turn when the angle
 /// found is more than a quarter turn from it); a foot past the apex is tried again without the
 /// guess and otherwise falls on the apex.
-fn circular_cone_foot(
+#[allow(clippy::too_many_arguments)]
+fn cone_foot(
     c: V,
     n: V,
     m: V,
+    ratio: f64,
     sine: f64,
     cosine: f64,
     pos: V,
@@ -961,22 +1138,7 @@ fn circular_cone_foot(
     if sine.abs() < RESNOR {
         let h = (pos[1] - c[1]) * n[1] + (pos[0] - c[0]) * n[0] + (pos[2] - c[2]) * n[2];
         let cc = [h * n[0] + c[0], h * n[1] + c[1], h * n[2] + c[2]];
-        let mut d = [pos[0] - cc[0], pos[1] - cc[1], pos[2] - cc[2]];
-        let k = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
-        d = [d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k];
-        if is_zero(d, RESABS) {
-            let mut t = FRAC_PI_2;
-            map_into_range(-PI - RESNOR, PI - RESNOR, &mut t, TAU, MapSetting::OutsideHiOpen);
-            return Some(ellipse_point(cc, n, m, 1.0, t));
-        }
-        let mm = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
-        let dd = d[1] * d[1] + d[0] * d[0] + d[2] * d[2];
-        let f = (mm / dd).sqrt();
-        return Some([
-            d[0] * f + cc[0],
-            d[1] * f + cc[1],
-            d[2] * f + cc[2],
-        ]);
+        return ellipse_foot(cc, n, m, ratio, pos);
     }
     let l = len(m);
     let a = (l * cosine) / sine;
