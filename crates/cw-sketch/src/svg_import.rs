@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use cw_geom::Circle3D;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchEntity, SketchLine};
@@ -344,6 +345,8 @@ fn read_tree(text: &str) -> Result<Element, SketchError> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ReadCurve {
     Line(Point3, Point3),
+    /// A full circle in the plane: centre, radius, normal.
+    Circle(Point3, f64, Vector3),
 }
 
 struct Reader {
@@ -380,6 +383,8 @@ impl Reader {
         let name = node.name.as_str();
         if name.eq_ignore_ascii_case("line") {
             self.line(node, m)
+        } else if name.eq_ignore_ascii_case("circle") {
+            self.circle(node, m)
         } else if name.eq_ignore_ascii_case("switch") {
             for child in &node.children {
                 self.element(child, m, skewed)?;
@@ -388,7 +393,7 @@ impl Reader {
         } else if name.eq_ignore_ascii_case("g") {
             self.group(node, m, skewed)
         } else {
-            // circle, ellipse, rect, polyline, polygon, text and path have their own
+            // ellipse, rect, polyline, polygon, text and path have their own
             // handlers, ported one at a time; other elements are ignored.
             Ok(())
         }
@@ -424,6 +429,37 @@ impl Reader {
             let a = self.merge(m.transform_point(Point3::new(x1, y1, 0.0)));
             let b = self.merge(m.transform_point(Point3::new(x2, y2, 0.0)));
             self.curves.push(ReadCurve::Line(a, b));
+        }
+        Ok(())
+    }
+}
+
+impl Reader {
+    /// A circle: `cx`, `cy`, `r` and `transform`. The transform moves the centre and
+    /// scales the radius by how far it moves the point `r` to the right of the centre; a
+    /// circle stays a circle. Its centre is kept for merging, but never merged itself.
+    fn circle(&mut self, node: &Element, parent: &Matrix4) -> Result<(), SketchError> {
+        let (mut cx, mut cy, mut r) = (0.0, 0.0, 0.0);
+        let mut own = Matrix4::IDENTITY;
+        for (key, value) in &node.attributes {
+            match key.as_str() {
+                "cx" => cx = read_length(value)?,
+                "cy" => cy = read_length(value)?,
+                "r" => r = read_length(value)?,
+                "transform" => own = read_transform(value)?,
+                _ => {}
+            }
+        }
+        let m = *parent * own;
+        if r >= cw_math::tolerance::kernel::resabs() {
+            let center = m.transform_point(Point3::new(cx, cy, 0.0));
+            self.points.insert(center, ());
+            let edge = m.transform_point(Point3::new(cx + r, cy, 0.0));
+            self.curves.push(ReadCurve::Circle(
+                center,
+                center.distance_to(edge),
+                Vector3::Z,
+            ));
         }
         Ok(())
     }
@@ -493,6 +529,35 @@ impl Sketch {
         let resabs = cw_math::tolerance::kernel::resabs();
         for curve in curves {
             match curve {
+                ReadCurve::Circle(c, r, normal) => {
+                    if r <= DEGENERATE_LENGTH {
+                        continue;
+                    }
+                    // The circle starts on its reference direction, the x axis.
+                    let start = root.transform_point(c + Vector3::X * r);
+                    let (c, normal) = (root.transform_point(c), root.transform_vector(normal));
+                    let r = c.distance_to(start);
+                    // Every curve's ends become sketch points first; a circle's start and
+                    // end are the same point, which no curve uses.
+                    self.import_point(&mut points, start);
+                    let center = self.add_raw_point(c);
+                    if let Some(SketchEntity::Point(p)) = self.entities.last_mut() {
+                        p.set_is_fixed(true);
+                        p.is_visible = false;
+                    }
+                    points.insert(c, center);
+                    let Ok(circle) = Circle3D::create_proper(c, normal.normalized(), r) else {
+                        continue;
+                    };
+                    self.push_curve(
+                        CurveKind::Circle,
+                        CurveGeometry::Circle(circle),
+                        vec![center],
+                    );
+                    if let Some(SketchEntity::Curve(curve)) = self.entities.last_mut() {
+                        curve.set_is_fixed(true);
+                    }
+                }
                 ReadCurve::Line(a, b) => {
                     if a.distance_to(b) <= DEGENERATE_LENGTH {
                         continue;
@@ -658,6 +723,47 @@ mod tests {
         close(l1.end().y, 2.0 - 5.08);
         // Three new points: the corner is shared.
         assert_eq!(s.points().count(), before_points + 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn circles_keep_their_shape_and_get_a_hidden_fixed_centre() {
+        let c = read_svg(
+            r#"<svg><circle cx="10" cy="20" r="5" transform="scale(2 4)"/>
+                <circle cx="0" cy="0" r="0"/>
+                <line x1="20.00001" y1="80" x2="0" y2="0"/></svg>"#,
+        )
+        .unwrap();
+        // Only x moves the radius; the line's end merges with the circle's centre.
+        assert_eq!(
+            c,
+            vec![
+                ReadCurve::Circle(Point3::new(20.0, 80.0, 0.0), 10.0, Vector3::Z),
+                ReadCurve::Line(Point3::new(20.0, 80.0, 0.0), Point3::new(0.0, 0.0, 0.0)),
+            ]
+        );
+        let dir = std::env::temp_dir().join(format!("cw_svg_c_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.svg");
+        std::fs::write(&path, r#"<svg><circle cx="96" cy="96" r="96"/></svg>"#).unwrap();
+        let mut s = Sketch::new("s", Matrix4::IDENTITY);
+        let before = s.points().count();
+        s.import_svg(path.to_str().unwrap(), 0.0, 0.0, 1.0).unwrap();
+        let circle = s.curves().item(0).unwrap().clone();
+        assert!(circle.is_fixed());
+        let CurveGeometry::Circle(g) = circle.geometry() else {
+            panic!()
+        };
+        close(g.center().x, 2.54);
+        close(g.center().y, -2.54);
+        close(g.radius(), 2.54);
+        // A point where the circle starts, then the hidden fixed centre.
+        assert_eq!(s.points().count(), before + 2);
+        let points: Vec<_> = s.points().iter().cloned().collect();
+        let start = &points[before];
+        close(start.geometry().x, 5.08);
+        let centre = &points[before + 1];
+        assert!(centre.is_fixed() && !centre.is_visible());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
