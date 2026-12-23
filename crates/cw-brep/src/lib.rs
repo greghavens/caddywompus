@@ -19,6 +19,7 @@ pub mod builder;
 pub mod conventions;
 pub mod convexity;
 pub mod error;
+pub mod facet;
 pub mod manager;
 
 mod extent;
