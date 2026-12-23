@@ -1665,10 +1665,38 @@ fn a_point_on_the_line_body_pins_the_other_to_its_image() {
 }
 
 #[test]
-fn mirrored_points_on_one_body_are_never_met() {
-    let mut s = anchored_pair();
+fn mirrored_points_on_one_body_turn_and_move_that_body() {
+    // Points (0, 1) and (1, 0) on body 1 at (3, 4), turned a quarter of a radian: the
+    // segment ends perpendicular to the x axis with its midpoint on it.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.25));
     s.add_constraint(Constraint2D::MirroredPoints {
         geom: pair(1, 1),
+        local1: Local::pt(0.0, 1.0),
+        local2: Local::pt(1.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let b = s.body(1).unwrap();
+    let at = |x: f64, y: f64| {
+        let (c, sn) = (b.angle.cos(), b.angle.sin());
+        (b.x + c * x - sn * y, b.y + sn * x + c * y)
+    };
+    let (p1, p2) = (at(0.0, 1.0), at(1.0, 0.0));
+    assert!((p1.0 - p2.0).abs() < 1e-9);
+    assert!((p1.1 + p2.1).abs() < 1e-9);
+}
+
+#[test]
+fn mirrored_points_on_the_line_body_are_never_met() {
+    let mut s = anchored_pair();
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(0, 0),
         local1: Local::pt(0.0, 1.0),
         local2: Local::pt(0.0, -1.0),
         line1: Local::pt(0.0, 0.0),
