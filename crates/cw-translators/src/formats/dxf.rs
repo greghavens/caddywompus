@@ -97,6 +97,11 @@ struct Fixed {
     style_standard: u64,
     appid_acad: u64,
     dimstyle_standard: u64,
+    /// The annotative copies of the dimension style and text style "Standard", and the
+    /// application their annotative marks belong to.
+    dimstyle_annotative: u64,
+    style_annotative: u64,
+    appid_annotative: u64,
     root_dict: u64,
     group_dict: u64,
     layout_dict: u64,
@@ -165,6 +170,9 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         style_standard: h.take(),
         appid_acad: h.take(),
         dimstyle_standard: h.take(),
+        dimstyle_annotative: h.take(),
+        style_annotative: h.take(),
+        appid_annotative: h.take(),
         root_dict: h.take(),
         group_dict: h.take(),
         layout_dict: h.take(),
@@ -428,6 +436,17 @@ fn table_start(o: &mut Out, name: &str, handle: u64, count: usize) {
     o.pair(70, count);
 }
 
+/// The extended data that marks a style annotative: the item "AnnotativeData" and, in
+/// braces, two 16-bit integers 1 (the data version and the annotative flag).
+fn annotative_xdata(o: &mut Out) {
+    o.pair(1001, "AcadAnnotative");
+    o.pair(1000, "AnnotativeData");
+    o.pair(1002, "{");
+    o.pair(1070, 1);
+    o.pair(1070, 1);
+    o.pair(1002, "}");
+}
+
 fn record_start(o: &mut Out, kind: &str, handle: u64, owner: u64, subclass: &str) {
     o.pair(0, kind);
     o.handle(if kind == "DIMSTYLE" { 105 } else { 5 }, handle);
@@ -528,23 +547,26 @@ fn tables(
     }
     o.pair(0, "ENDTAB");
 
-    table_start(o, "STYLE", f.styles, 1);
-    record_start(
-        o,
-        "STYLE",
-        f.style_standard,
-        f.styles,
-        "AcDbTextStyleTableRecord",
-    );
-    o.pair(2, "Standard");
-    o.pair(70, 0);
-    o.real(40, 0.0);
-    o.real(41, 1.0);
-    o.real(50, 0.0);
-    o.pair(71, 0);
-    o.real(42, 2.5);
-    o.pair(3, "txt");
-    o.pair(4, "");
+    let text_height = if db.measurement != 0 { 2.5 } else { 0.2 };
+    table_start(o, "STYLE", f.styles, 2);
+    for (h, name) in [
+        (f.style_standard, "Standard"),
+        (f.style_annotative, "Annotative"),
+    ] {
+        record_start(o, "STYLE", h, f.styles, "AcDbTextStyleTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+        o.real(40, 0.0);
+        o.real(41, 1.0);
+        o.real(50, 0.0);
+        o.pair(71, 0);
+        o.real(42, text_height);
+        o.pair(3, "txt");
+        o.pair(4, "");
+        if h == f.style_annotative {
+            annotative_xdata(o);
+        }
+    }
     o.pair(0, "ENDTAB");
 
     table_start(o, "VIEW", f.views, 0);
@@ -552,26 +574,34 @@ fn tables(
     table_start(o, "UCS", f.ucs, 0);
     o.pair(0, "ENDTAB");
 
-    table_start(o, "APPID", f.appids, 1);
-    record_start(o, "APPID", f.appid_acad, f.appids, "AcDbRegAppTableRecord");
-    o.pair(2, "ACAD");
-    o.pair(70, 0);
+    table_start(o, "APPID", f.appids, 2);
+    for (h, name) in [
+        (f.appid_acad, "ACAD"),
+        (f.appid_annotative, "AcadAnnotative"),
+    ] {
+        record_start(o, "APPID", h, f.appids, "AcDbRegAppTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+    }
     o.pair(0, "ENDTAB");
 
-    table_start(o, "DIMSTYLE", f.dimstyles, 1);
+    table_start(o, "DIMSTYLE", f.dimstyles, 2);
     o.pair(100, "AcDbDimStyleTable");
-    o.pair(71, 1);
+    o.pair(71, 2);
     o.handle(340, f.dimstyle_standard);
-    record_start(
-        o,
-        "DIMSTYLE",
-        f.dimstyle_standard,
-        f.dimstyles,
-        "AcDbDimStyleTableRecord",
-    );
-    o.pair(2, "Standard");
-    o.pair(70, 0);
-    o.handle(340, f.style_standard);
+    o.handle(340, f.dimstyle_annotative);
+    for (h, name) in [
+        (f.dimstyle_standard, "Standard"),
+        (f.dimstyle_annotative, "Annotative"),
+    ] {
+        record_start(o, "DIMSTYLE", h, f.dimstyles, "AcDbDimStyleTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+        o.handle(340, f.style_standard);
+        if h == f.dimstyle_annotative {
+            annotative_xdata(o);
+        }
+    }
     o.pair(0, "ENDTAB");
 
     table_start(o, "BLOCK_RECORD", f.block_records, 2 + db.blocks.len());
