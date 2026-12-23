@@ -905,68 +905,38 @@ impl Drawing {
                     upper,
                     lower,
                     all_around,
+                    label,
                     majority,
                     ..
                 } => {
-                    let body = EdgeBody {
+                    let look = crate::edge_symbol::EdgeLook {
                         upper,
                         lower,
                         all_around: *all_around,
+                        label: *label,
                     };
-                    let w = body.draw(&mut out, at, p, &stroke, color, th, &width);
-                    if *majority {
-                        let listed = self.majority_edge_list(sheet, sym.id);
-                        // Round brackets to the right of the body.
-                        let offset = EDGE_BRACKET_RATIO * th;
-                        let mut x = at.x + w + 2.0 * offset;
-                        let (lo, hi) = (at.y - 0.5 * th, at.y + 2.5 * th);
-                        out.push(bracket(
-                            Point2::new(x, lo),
-                            Point2::new(x, hi),
-                            true,
-                            &stroke,
-                        ));
-                        x += offset;
-                        if listed.is_empty() {
-                            // One plain basic frame without values.
-                            let plain = EdgeBody {
-                                upper: "",
-                                lower: "",
-                                all_around: false,
-                            };
-                            x += plain.draw(
-                                &mut out,
-                                Point2::new(x, at.y),
-                                p,
-                                &stroke,
-                                color,
-                                th,
-                                &width,
-                            );
-                        } else {
-                            for (i, e) in listed.iter().enumerate() {
-                                if i > 0 {
-                                    x += EDGE_LIST_SPACING * th;
-                                }
-                                x += e.draw(
-                                    &mut out,
-                                    Point2::new(x, at.y),
-                                    p,
-                                    &stroke,
-                                    color,
-                                    th,
-                                    &width,
-                                );
-                            }
-                        }
-                        x += offset;
-                        out.push(bracket(
-                            Point2::new(x, lo),
-                            Point2::new(x, hi),
-                            false,
-                            &stroke,
-                        ));
-                    }
+                    let exceptions = if *majority {
+                        self.edge_exceptions(sheet, sym.id)
+                    } else {
+                        Vec::new()
+                    };
+                    let full = self.settings.symbol_settings.edge_majority
+                        == crate::enums::MajorityListTypes::Full;
+                    let to_right =
+                        crate::edge_symbol::extends_right(sym.leader.first().copied(), at);
+                    crate::edge_symbol::draw(
+                        &mut out,
+                        at,
+                        &look,
+                        *majority,
+                        to_right,
+                        &exceptions,
+                        full,
+                        th,
+                        &width,
+                        &stroke,
+                        &|pos, t, anchor| p.text(pos, th, 0.0, t, color, anchor),
+                    );
                 }
                 SymbolKind::FeatureControlFrame {
                     rows, top, bottom, ..
@@ -1157,131 +1127,75 @@ impl Drawing {
     }
 }
 
-/// Horizontal depth of the round brackets of a majority edge symbol, and the bracket
-/// offset, as fractions of the text height.
-pub const EDGE_BRACKET_RATIO: f64 = 0.3;
-
-/// Space between listed exception symbols, as a fraction of the text height.
-pub const EDGE_LIST_SPACING: f64 = 0.1;
-
-/// The drawn part of an edge symbol: the corner frame and its limits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct EdgeBody<'a> {
-    upper: &'a str,
-    lower: &'a str,
-    all_around: bool,
-}
-
-impl EdgeBody<'_> {
-    /// Draws the body with its corner at `c` and returns its width.
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &self,
-        out: &mut Vec<Primitive>,
-        c: Point2,
-        p: &Painter<'_>,
-        stroke: &crate::render::Stroke,
-        color: crate::settings::Color,
-        th: f64,
-        width: &dyn Fn(&str) -> f64,
-    ) -> f64 {
-        out.push(line(c, c + Vector2::new(2.0 * th, 0.0), stroke));
-        out.push(line(c, c + Vector2::new(0.0, 2.0 * th), stroke));
-        if self.all_around {
-            out.push(Primitive::Shape {
-                geometry: crate::geometry2d::ViewGeometry::Circle {
-                    center: c,
-                    radius: th / 3.0,
-                },
-                stroke: stroke.clone(),
-            });
-        }
-        let pos = c + Vector2::new(0.5 * th, 0.5 * th);
-        if !self.upper.is_empty() {
-            out.push(p.text(
-                pos + Vector2::new(0.0, 1.2 * th),
-                th,
-                0.0,
-                self.upper.to_string(),
-                color,
-                TextAnchor::Left,
-            ));
-        }
-        if !self.lower.is_empty() {
-            out.push(p.text(
-                pos,
-                th,
-                0.0,
-                self.lower.to_string(),
-                color,
-                TextAnchor::Left,
-            ));
-        }
-        let texts = width(self.upper).max(width(self.lower));
-        (2.0 * th).max(0.5 * th + texts)
-    }
-}
-
-/// A round bracket from `lo` to `hi` (an arc bulging left for an opening bracket).
-fn bracket(lo: Point2, hi: Point2, opening: bool, stroke: &crate::render::Stroke) -> Primitive {
-    let h = hi.y - lo.y;
-    let depth = 0.15 * h;
-    // The circle through both ends and the apex `depth` away from the chord.
-    let r = (h * h / 4.0 + depth * depth) / (2.0 * depth);
-    let half = ((h / 2.0) / r).asin();
-    let (center, start, end) = if opening {
-        let c = Point2::new(lo.x - depth + r, (lo.y + hi.y) / 2.0);
-        (c, std::f64::consts::PI - half, std::f64::consts::PI + half)
-    } else {
-        let c = Point2::new(lo.x + depth - r, (lo.y + hi.y) / 2.0);
-        (c, -half, half)
-    };
-    Primitive::Shape {
-        geometry: crate::geometry2d::ViewGeometry::Arc {
-            center,
-            radius: r,
-            start_angle: start,
-            end_angle: end,
-        },
-        stroke: stroke.clone(),
-    }
-}
-
 impl Drawing {
-    /// What a majority edge symbol lists in its brackets: with the full representation,
-    /// every other non-majority edge symbol on the sheet in creation order, each distinct
-    /// content once; with the simplified one, nothing (a plain frame is drawn instead).
-    fn majority_edge_list(&self, sheet: SheetId, own: EntityId) -> Vec<EdgeBody<'_>> {
-        if self.settings.symbol_settings.edge_majority != crate::enums::MajorityListTypes::Full {
-            return Vec::new();
-        }
+    /// The exceptions a majority edge symbol lists, in the order it holds them.
+    ///
+    /// Creating an edge symbol links it, both ways, with every edge symbol of the other kind
+    /// (majority or not) that shares its border. A symbol placed on the paper of a bordered
+    /// sheet shares the sheet's border; every other symbol shares the one group of symbols
+    /// outside any border. A symbol holds its links in the order they were made, so a
+    /// majority symbol holds the plain symbols of its group in creation order. When the list
+    /// is read, of two symbols that show the same thing the later one is dropped by moving
+    /// the last symbol of the list into its place.
+    pub(crate) fn edge_exceptions(
+        &self,
+        sheet: SheetId,
+        own: EntityId,
+    ) -> Vec<crate::edge_symbol::EdgeLook<'_>> {
         let Ok(s) = self.sheet(sheet) else {
             return Vec::new();
         };
-        let mut out: Vec<EdgeBody<'_>> = Vec::new();
-        for x in &s.content.symbols {
-            if x.id == own {
-                continue;
+        let group = |at: Point2| {
+            s.bordered && at.x >= 0.0 && at.y >= 0.0 && at.x <= s.paper_mm.0 && at.y <= s.paper_mm.1
+        };
+        let Some(me) = s.content.symbols.iter().find(|x| x.id == own) else {
+            return Vec::new();
+        };
+        let mine = group(me.placement);
+        let mut ids: Vec<&SymbolKind> = s
+            .content
+            .symbols
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x.kind,
+                    SymbolKind::Edge {
+                        majority: false,
+                        ..
+                    }
+                ) && group(x.placement) == mine
+            })
+            .map(|x| &x.kind)
+            .collect();
+        let mut i = 0;
+        while i < ids.len() {
+            let mut j = i + 1;
+            while j < ids.len() {
+                if ids[i] == ids[j] {
+                    ids.swap_remove(j);
+                } else {
+                    j += 1;
+                }
             }
-            if let SymbolKind::Edge {
-                upper,
-                lower,
-                all_around,
-                majority: false,
-                ..
-            } = &x.kind
-            {
-                let b = EdgeBody {
+            i += 1;
+        }
+        ids.into_iter()
+            .filter_map(|k| match k {
+                SymbolKind::Edge {
+                    upper,
+                    lower,
+                    all_around,
+                    label,
+                    ..
+                } => Some(crate::edge_symbol::EdgeLook {
                     upper,
                     lower,
                     all_around: *all_around,
-                };
-                if !out.contains(&b) {
-                    out.push(b);
-                }
-            }
-        }
-        out
+                    label: *label,
+                }),
+                _ => None,
+            })
+            .collect()
     }
 }
 
