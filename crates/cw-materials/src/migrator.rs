@@ -1,15 +1,17 @@
 //! Material library migrator (§9): command dispatch, history selection, source locating,
 //! the worker invocation, the favourites copy rule and the `migrate` state machine.
 //!
-//! The original is a console executable (Qt, Boost.Log). Everything the binary decoding pins
-//! is implemented here: the argument protocol (§9.1 — commands are matched case-sensitively
-//! by exact length, e.g. a nine-character compare for `terminate`), the history slot
+//! Implemented here: the argument protocol (§9.1 — commands are matched case-sensitively
+//! and by exact length), the history slot
 //! layout (§9.2), the source-candidate walk (§9.3), the three-argument worker invocation with
 //! its 30-minute wait (§9.4), the log file name and line format (§9.5) and the four-way state
-//! decision with its per-state actions (§9.6). Two log lines are reproduced verbatim
-//! (`Faild : GetMaterialLibraryHistory()` and the favourites copy line); every other
-//! log message is this port's own wording (T-MIG-1: capture the original's full wording from
-//! a log under Wine).
+//! decision with its per-state actions (§9.6).
+//!
+//! Logging follows the original's event set exactly — ten log sites and no others: the
+//! history failure line, the source-path line, the favourites copy line, and the seven
+//! process-runner lines of [`run_worker`]. Nothing is logged before the history is read
+//! (there is no start banner) and the in-process commands log nothing. Every line carries
+//! the original's values in this crate's own wording.
 
 use crate::error::{MaterialsError, Result};
 use crate::xmlcars;
@@ -20,8 +22,62 @@ use std::path::{Path, PathBuf};
 /// temporary-directory getter), **not** next to the executable.
 pub const LOG_FILE_NAME: &str = "MaterialLibraryMigrator.log";
 
-/// Log line template (§9.5): `%TimeStamp%`: `%Message%`, with a severity filter.
+/// Log line template (§9.5): `%TimeStamp%`: `%Message%`, with a severity filter. Every
+/// line is ended by [`LOG_LINE_END`]; the log file is truncated at the start of each run.
 pub const LOG_LINE_TEMPLATE: &str = "[%TimeStamp%]: %Message%";
+
+/// The line ending of the log file: CRLF.
+pub const LOG_LINE_END: &str = "\r\n";
+
+/// The log timestamp: local time as `YYYY-Mon-DD HH:MM:SS.ffffff` (English three-letter
+/// month, six fractional digits), e.g. `2026-Dec-22 14:03:07.123456`. `month` is 1–12.
+#[must_use]
+pub fn log_timestamp(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    micros: u32,
+) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let name = MONTHS[(month.clamp(1, 12) - 1) as usize];
+    format!("{year:04}-{name}-{day:02} {hour:02}:{minute:02}:{second:02}.{micros:06}")
+}
+
+/// Quote a path for a migrator message: wrapped in `"`, with every `"` or `&` inside
+/// preceded by `&`. An absent path is the empty quoted string `""`.
+#[must_use]
+pub fn quote_path(path: Option<&str>) -> String {
+    let mut out = String::from("\"");
+    for ch in path.unwrap_or_default().chars() {
+        if ch == '"' || ch == '&' {
+            out.push('&');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+/// Join two Windows path parts the way the migrator does: a `\` is inserted unless the
+/// left part is empty or already ends in `/`, `\` or `:`.
+#[must_use]
+pub fn windows_join(left: &str, right: &str) -> String {
+    let mut out = left.to_string();
+    if !out.is_empty() && !out.ends_with(['/', '\\', ':']) {
+        out.push('\\');
+    }
+    out.push_str(right);
+    out
+}
+
+/// The label of the source-path log line, which is followed by the quoted path of the older
+/// version's `adexmtsv.cfg` (or `""` when none was found).
+pub const SOURCE_PATH_LABEL: &str = "Source library configuration: ";
 
 /// The worker's wait timeout (§9.4): 30 minutes.
 pub const WORKER_WAIT_MS: u64 = 1_800_000;
@@ -31,42 +87,45 @@ pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 
 /// The first of the 21 older identifiers compiled into the program for the favourites
 /// fallback search (§9.4). The other 20 are 40-hex-digit hashes, all
-/// recorded from the binary.
+/// compiled into the program as well.
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
-/// Total number of compiled-in fallback identifiers. The binary assigns 21
-/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the search covers exactly
-/// the compiled-in id count (the native bound/count identity and its write-site analysis
-/// are recorded in the private registry); the feature
-/// map §9.4 "20" is a recorded divergence, the binary is authoritative.
+/// Total number of compiled-in fallback identifiers: 21 (`15050701` + 20 hashes). The
+/// search covers all of them, the last included.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
-/// Library file names under a version folder (§9.6). The library containers use our own
-/// `.matlib` extension.
+/// Library file names under a version folder (§9.6).
 pub mod files {
     /// `adexmtsv.cfg` (§9.3).
     pub const CFG: &str = "adexmtsv.cfg";
-    /// `Favorites.matlib` (§9.3, §9.4).
-    pub const FAVOURITES: &str = "Favorites.matlib";
-    /// `PhysicalMaterial.matlib` (§9.6).
-    pub const PHYSICAL: &str = "PhysicalMaterial.matlib";
-    /// `assetlibrary_base.matlib` (§9.6).
-    pub const BASE: &str = "assetlibrary_base.matlib";
-    /// `ExportedPhysicalMaterial.matlib` (§9.6).
-    pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial.matlib";
-    /// `ExportedAssetlibrary_base.matlib` (§9.6).
-    pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base.matlib";
+    /// Stem of the favourites package (§9.3, §9.4).
+    pub const FAVOURITES: &str = "Favorites";
+    /// Stem of the physical-material package (§9.6).
+    pub const PHYSICAL: &str = "PhysicalMaterial";
+    /// Stem of the base appearance package (§9.6).
+    pub const BASE: &str = "assetlibrary_base";
+    /// Stem of the exported physical-material package (§9.6).
+    pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial";
+    /// Stem of the exported base appearance package (§9.6).
+    pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base";
+
+    /// A package file name: a stem above followed by
+    /// [`crate::interop::LIBRARY_EXTENSION`].
+    #[must_use]
+    pub fn file(stem: &str) -> String {
+        crate::interop::library_file(stem)
+    }
     /// `ReducedLibraryContent.xml` (§9.6 filter set), under the current version folder.
     pub const REDUCED: &str = "ReducedLibraryContent.xml";
-    /// Texture folder under `assetlibrary_base.fbm`, preferred form. The binary builds these
-    /// with forward slashes (`L"assetlibrary_base.fbm/1/Mats"`, 28 chars).
+    /// Texture folder under `assetlibrary_base.fbm`, preferred form, written with forward
+    /// slashes.
     pub const TEXTURE_PREFERRED: &str = "assetlibrary_base.fbm/1/Mats";
-    /// Texture folder fallback form (§9.6), `L"assetlibrary_base.fbm/Mats"` (26 chars).
+    /// Texture folder fallback form (§9.6).
     pub const TEXTURE_FALLBACK: &str = "assetlibrary_base.fbm/Mats";
 }
 
-/// The compiled-in fallback list of §9.4, in binary order: `15050701`
-/// first, then the 20 recorded 40-hex-digit hashes.
+/// The compiled-in fallback list of §9.4, in search order: `15050701` first, then the 20
+/// 40-hex-digit hashes.
 #[must_use]
 pub fn default_fallback_ids() -> Vec<&'static str> {
     vec![
@@ -94,7 +153,7 @@ pub fn default_fallback_ids() -> Vec<&'static str> {
     ]
 }
 
-/// Format one log line (§9.5).
+/// Format one log line (§9.5), without its [`LOG_LINE_END`].
 #[must_use]
 pub fn log_line(timestamp: &str, message: &str) -> String {
     LOG_LINE_TEMPLATE
@@ -123,7 +182,7 @@ impl History {
 }
 
 /// Parse the history file (§9.2). Failure modes, all of which make `migratelib`/
-/// `migratecache` log the verbatim `"Faild : GetMaterialLibraryHistory()"` line and return
+/// `migratecache` log [`HISTORY_FAILURE_LINE`] and return
 /// 1 (§9.2 step 5):
 ///
 /// - the root element key is not `MaterialLibraryHistory`;
@@ -182,18 +241,21 @@ pub fn parse_history(data: &[u8]) -> Result<History> {
     })
 }
 
-/// The verbatim failure line logged when the history file cannot be read or parsed
-/// (§9.2 step 5; the typo "Faild" is verbatim, 35 characters).
-pub const HISTORY_FAILURE_LINE: &str = "Faild : GetMaterialLibraryHistory()";
+/// The line logged when the history file cannot be read or parsed (§9.2 step 5).
+pub const HISTORY_FAILURE_LINE: &str = "Unable to load the library version history";
+
+/// The label of the favourites copy line, which is followed by the quoted source, ` to `
+/// and the quoted destination.
+pub const FAVOURITES_COPY_LABEL: &str = "Copying favourites library ";
 
 /// The source choice of one migration (§9.3): the first existing `adexmtsv.cfg` and the
-/// first existing `Favorites.matlib`, walking legacy tags newest first. The paths are
+/// first existing favourites package, walking legacy tags newest first. The paths are
 /// native (`PathBuf`); the Windows-format rendering belongs to the worker adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceChoice {
     /// `<base>/<tag>/adexmtsv.cfg` of the newest tag that has one.
     pub library_cfg: Option<PathBuf>,
-    /// `<base>/<tag>/Favorites.matlib` of the newest tag that has one.
+    /// `<base>/<tag>/Favorites<ext>` of the newest tag that has one.
     pub favourites: Option<PathBuf>,
 }
 
@@ -203,7 +265,7 @@ impl SourceChoice {
     }
 }
 
-/// §9.3: for each tag, test `<base>/<tag>/adexmtsv.cfg` and `<base>/<tag>/Favorites.matlib`;
+/// §9.3: for each tag, test `<base>/<tag>/adexmtsv.cfg` and `<base>/<tag>/Favorites<ext>`;
 /// stop as soon as both sources are chosen. `exists` is the filesystem probe; paths are built
 /// with native joins.
 pub fn locate_sources(
@@ -217,7 +279,7 @@ pub fn locate_sources(
         if choice.library_cfg.is_none() && exists(&cfg) {
             choice.library_cfg = Some(cfg);
         }
-        let fav = base.join(tag).join(files::FAVOURITES);
+        let fav = base.join(tag).join(files::file(files::FAVOURITES));
         if choice.favourites.is_none() && exists(&fav) {
             choice.favourites = Some(fav);
         }
@@ -228,17 +290,18 @@ pub fn locate_sources(
     choice
 }
 
-/// The worker invocation of §9.4: `<exe dir>\CMTools\cmenginebuilder.exe` with exactly
-/// three arguments — the command word, the current tag's `adexmtsv.cfg` and the chosen
-/// older tag's `adexmtsv.cfg`. The worker dispatcher checks for exactly four arguments
+/// The worker invocation of §9.4: `<exe dir>\CMTools\cmenginebuilder` (no extension: the
+/// process start resolves it) with exactly three arguments — the command word, the current
+/// tag's `adexmtsv.cfg` and the chosen older tag's `adexmtsv.cfg` — and the working
+/// directory `<exe dir>\CMTools`. The worker dispatcher checks for exactly four arguments
 /// including the executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerInvocation {
-    /// The worker program path.
+    /// The program path.
     pub program: String,
-    /// The three arguments, in order.
+    /// The arguments, in order.
     pub args: Vec<String>,
-    /// The working directory; empty means "not set" (§9.4 step 1).
+    /// The working directory; empty means "not set" (and is not logged).
     pub working_dir: String,
 }
 
@@ -250,16 +313,27 @@ pub fn worker_invocation(
     command: &str,
     current_cfg: &Path,
     old_cfg: &Path,
-    working_dir: &str,
 ) -> WorkerInvocation {
+    let tools = windows_join(exe_dir, "CMTools");
     WorkerInvocation {
-        program: format!("{exe_dir}\\CMTools\\cmenginebuilder.exe"),
+        program: windows_join(&tools, "cmenginebuilder"),
         args: vec![
             command.to_string(),
             windows_form(current_cfg),
             windows_form(old_cfg),
         ],
-        working_dir: working_dir.to_string(),
+        working_dir: tools,
+    }
+}
+
+/// The `terminate` invocation (§9.1): program `wmic` with the [`terminate_wmic_args`]
+/// argument vector and no working directory.
+#[must_use]
+pub fn terminate_invocation(exe_dir: &str) -> WorkerInvocation {
+    WorkerInvocation {
+        program: "wmic".to_string(),
+        args: terminate_wmic_args(exe_dir),
+        working_dir: String::new(),
     }
 }
 
@@ -290,38 +364,50 @@ pub trait WorkerProcess {
     fn exit_code(&self) -> Option<i32>;
 }
 
-/// Run the worker and log every step of the §9.4 worker-launch helper. Returns the child's exit
-/// code; the history-driven branch returns 0 whenever the history file was read, so the
-/// caller must not propagate it.
+/// Run a child process and log every step of the §9.4 process runner, in this order:
+///
+/// 1. the program path;
+/// 2. one line per argument;
+/// 3. the working directory, only when one is set;
+/// 4. a wait-failure line, only when the child could not start or did not finish within
+///    [`WORKER_WAIT_MS`] (the child is then killed);
+/// 5. the program path and the exit code (always; 0 after a failed start or a timeout);
+/// 6. the child's standard output (always, even when empty);
+/// 7. the child's standard error (always).
+///
+/// Paths are logged unquoted. Returns the child's exit code (`None` after a failed start or
+/// a timeout); the history-driven branch
+/// returns 0 whatever it is, so the caller must not propagate it.
 pub fn run_worker(
     process: &mut dyn WorkerProcess,
     invocation: &WorkerInvocation,
     mut log: impl FnMut(&str),
 ) -> Option<i32> {
-    log(&format!(
-        "running {} with args {:?}",
-        invocation.program, invocation.args
-    ));
+    log(&invocation.program);
+    for arg in &invocation.args {
+        log(arg);
+    }
     if !invocation.working_dir.is_empty() {
-        log(&format!("working directory {}", invocation.working_dir));
+        log(&format!("working directory: {}", invocation.working_dir));
         process.set_working_directory(&invocation.working_dir);
     }
-    if let Err(e) = process.start(&invocation.program, &invocation.args) {
-        log(&format!("failed to start {}: {e}", invocation.program));
-        return None;
-    }
-    if !process.wait_finished(WORKER_WAIT_MS) {
-        log("worker wait failed; killing the process");
+    let finished = process.start(&invocation.program, &invocation.args).is_ok()
+        && process.wait_finished(WORKER_WAIT_MS);
+    if !finished {
+        log("process did not finish ");
         process.kill();
     }
     let (stdout, stderr) = process.read_all();
-    let code = process.exit_code();
-    log(&format!("worker stdout: {stdout}"));
-    log(&format!("worker stderr: {stderr}"));
+    // After a failed start or a timeout the child has not been seen to finish, so its exit
+    // code is still the initial 0.
+    let code = if finished { process.exit_code() } else { None };
     log(&format!(
-        "worker exit code: {}",
-        code.map_or_else(|| "none".to_string(), |c| c.to_string())
+        "{} exit code: {}",
+        invocation.program,
+        code.unwrap_or(0)
     ));
+    log(&format!("stdout: {stdout}"));
+    log(&format!("stderr: {stderr}"));
     code
 }
 
@@ -493,9 +579,9 @@ pub enum FavouritesResult {
     Missing,
 }
 
-/// The favourites step (§9.4): destination `<base>/<current tag>/Favorites.matlib`. If it
+/// The favourites step (§9.4): destination `<base>/<current tag>/Favorites<ext>`. If it
 /// does not exist, use the §9.3 favourites source, or search the compiled-in fallback
-/// identifiers for `<base>/<id>/Favorites.matlib`; log and copy when a source exists.
+/// identifiers for `<base>/<id>/Favorites<ext>`; log and copy when a source exists.
 pub fn resolve_favourites(
     base: &Path,
     current_tag: &str,
@@ -503,7 +589,7 @@ pub fn resolve_favourites(
     fallback_ids: &[&str],
     env: &mut dyn Env,
 ) -> FavouritesResult {
-    let dest = base.join(current_tag).join(files::FAVOURITES);
+    let dest = base.join(current_tag).join(files::file(files::FAVOURITES));
     if env.file_exists(&dest) {
         return FavouritesResult::Kept;
     }
@@ -511,27 +597,22 @@ pub fn resolve_favourites(
         Some(path) => Some(path.to_path_buf()),
         None => fallback_ids
             .iter()
-            .map(|id| base.join(id).join(files::FAVOURITES))
+            .map(|id| base.join(id).join(files::file(files::FAVOURITES)))
             .find(|path| env.file_exists(path)),
     };
     let Some(source) = source else {
         return FavouritesResult::Missing;
     };
-    // Copy-log wording: `"Favorites Library:
-    // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to". The
-    // embedded paths render with the separators of the paths actually probed (divergence
-    // noted in UNCERTAIN.md U-MIG-5).
+    // The copy line: the label, the quoted source, ` to `, the quoted destination. The
+    // paths render with the separators of the paths actually probed.
     env.log(&format!(
-        "Favorites Library: Copy from  {}to{}",
-        source.display(),
-        dest.display()
+        "{FAVOURITES_COPY_LABEL}{} to {}",
+        quote_path(Some(&source.display().to_string())),
+        quote_path(Some(&dest.display().to_string()))
     ));
     match env.copy_favourites_file(&source, &dest) {
         Ok(()) => FavouritesResult::Copied(source),
-        Err(e) => {
-            env.log(&format!("favourites copy failed: {e}"));
-            FavouritesResult::Missing
-        }
+        Err(_) => FavouritesResult::Missing,
     }
 }
 
@@ -551,27 +632,21 @@ pub enum MigrationState {
     LegacyCreateExport,
 }
 
-/// §9.6 texture/export probe, fully decoded:
+/// §9.6 texture/export probe:
 ///
 /// 1. the working folder must stat (fail otherwise);
 /// 2. the preferred texture folder `<working>\assetlibrary_base.fbm/1/Mats` is OPTIONAL: on
 ///    a miss the preferred-texture state is cleared and the probe continues;
 /// 3. the fallback texture folder `<working>\assetlibrary_base.fbm/Mats` is REQUIRED: on a
 ///    miss the probe fails;
-/// 4. both `ExportedPhysicalMaterial.matlib` and `ExportedAssetlibrary_base.matlib` of
+/// 4. both the `ExportedPhysicalMaterial` package and the `ExportedAssetlibrary_base` package of
 ///    the working folder must stat (≥ 2 of 2);
 /// 5. both open for writing; if the second open fails, the first is unloaded, the opened
 ///    library state is cleared and the probe fails; when both open the probe succeeds.
 ///
-/// The stat check behind all five sites is the type-classified status of the stat hook:
-/// the status word classifies the stat outcome into native status classes (the full
-/// classification is recorded in the private
-/// registry). Every site requires the status to clear the same threshold: file,
-/// directory and resolved symlink all pass, directory-ness is never required, and
-/// a sharing violation passes (its class clears the same threshold). This port's
-/// `Env::stat_ok` bool models that pass/fail outcome.
-///
-/// The original's fail paths yield 0; this port returns the decoded bool directly.
+/// The stat check behind all five sites passes for a file, a directory or a resolved
+/// symlink alike (directory-ness is never required) and also when the path exists but is
+/// locked by another process; `Env::stat_ok` models that pass/fail outcome.
 pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
     if !env.stat_ok(working_folder) {
         return false;
@@ -586,8 +661,8 @@ pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
         // Required: fail.
         return false;
     }
-    let physical = working_folder.join(files::EXPORT_PHYSICAL);
-    let base = working_folder.join(files::EXPORT_BASE);
+    let physical = working_folder.join(files::file(files::EXPORT_PHYSICAL));
+    let base = working_folder.join(files::file(files::EXPORT_BASE));
     if !env.stat_ok(&physical) || !env.stat_ok(&base) {
         return false;
     }
@@ -604,8 +679,7 @@ pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
 }
 
 /// §9.6 legacy-folder probe: the folder can create the export. Kept as a
-/// platform hook — the original's create path lives inside the asset platform, not in this
-/// binary.
+/// platform hook — the create path lives inside the asset platform, not in the migrator.
 pub fn can_create_export(folder: &Path, env: &mut dyn Env) -> bool {
     env.creatable(folder)
 }
@@ -655,15 +729,15 @@ pub enum PlatformAction {
     /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls for the libraries
     /// loaded from `folder`; a failure returns 1.
     UnloadLoadedLibraries { folder: PathBuf },
-    /// State 2/3 tail: copy `Favorites.matlib` from the winning legacy
+    /// State 2/3 tail: copy the `Favorites` package from the winning legacy
     /// folder to the current folder, only when the destination has none (no-overwrite,
-    /// the decoded contract). Runs after the definition copy.
+    /// ). Runs after the definition copy.
     CopyFavourites { from: PathBuf, to: PathBuf },
-    /// §9.6 export chain: open the old `PhysicalMaterial.matlib` and
-    /// `assetlibrary_base.matlib` read-only (open-by-URI).
+    /// §9.6 export chain: open the old `PhysicalMaterial` package and
+    /// the `assetlibrary_base` package read-only (open-by-URI).
     LoadOldLibraries { physical: PathBuf, base: PathBuf },
-    /// §9.6 export chain: create `ExportedPhysicalMaterial.matlib` and
-    /// `ExportedAssetlibrary_base.matlib` (create-new-library call).
+    /// §9.6 export chain: create the `ExportedPhysicalMaterial` package and
+    /// the `ExportedAssetlibrary_base` package (create-new-library call).
     CreateExportLibraries { physical: PathBuf, base: PathBuf },
     /// §9.6 export chain: for every physical-material definition and then every
     /// appearance definition whose identifier is in `ids` (the filter set of
@@ -706,8 +780,8 @@ pub struct StateContext {
 /// they return 1 (the state cannot be decided without it, so this is unreachable from
 /// [`run_migrate`]).
 ///
-/// Returns the process exit code: 0 on success, 1 on any failure (the decoded structure
-/// returns 1 on every action failure, not only unload).
+/// Returns the process exit code: 0 on success, 1 on any action failure (not only unload).
+/// Nothing is logged.
 pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env) -> i32 {
     match state {
         MigrationState::Nothing => 0,
@@ -719,10 +793,7 @@ pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env)
                 to: ctx.current.clone(),
             }) {
                 Ok(()) => 0,
-                Err(e) => {
-                    env.log(&format!("state 1 open/copy failed: {e}"));
-                    1
-                }
+                Err(_) => 1,
             }
         }
         MigrationState::LegacyExportReady => {
@@ -730,11 +801,13 @@ pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env)
                 return 1;
             };
             // State 2: presets first, then the shared tail. No recursion into state 3.
-            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets {
-                from: legacy.clone(),
-                to: ctx.current.clone(),
-            }) {
-                env.log(&format!("presets copy failed: {e}"));
+            if env
+                .platform_action(PlatformAction::CopyUserPresets {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                })
+                .is_err()
+            {
                 return 1;
             }
             shared_tail(&legacy, &ctx.current, env)
@@ -743,24 +816,30 @@ pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env)
             let Some(legacy) = ctx.legacy.clone() else {
                 return 1;
             };
-            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets {
-                from: legacy.clone(),
-                to: ctx.current.clone(),
-            }) {
-                env.log(&format!("presets copy failed: {e}"));
+            if env
+                .platform_action(PlatformAction::CopyUserPresets {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                })
+                .is_err()
+            {
                 return 1;
             }
-            if let Err(e) = env.platform_action(PlatformAction::RunExportCopy {
-                from: legacy.clone(),
-                to: ctx.current.clone(),
-            }) {
-                env.log(&format!("export copy failed: {e}"));
+            if env
+                .platform_action(PlatformAction::RunExportCopy {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                })
+                .is_err()
+            {
                 return 1;
             }
-            if let Err(e) = env.platform_action(PlatformAction::UnloadLoadedLibraries {
-                folder: legacy.clone(),
-            }) {
-                env.log(&format!("library unload failed: {e}"));
+            if env
+                .platform_action(PlatformAction::UnloadLoadedLibraries {
+                    folder: legacy.clone(),
+                })
+                .is_err()
+            {
                 return 1;
             }
             shared_tail(&legacy, &ctx.current, env)
@@ -769,30 +848,37 @@ pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env)
 }
 
 /// The state 2/3 shared tail: open the current libraries writable, copy the filtered
-/// definitions from the winning legacy folder and then copy `Favorites.matlib` from the
+/// definitions from the winning legacy folder and then copy the `Favorites` package from the
 /// winning legacy folder into the current folder (no-overwrite, after the definition
 /// copy).
 fn shared_tail(legacy: &Path, current: &Path, env: &mut dyn Env) -> i32 {
-    if let Err(e) = env.platform_action(PlatformAction::CopyFilteredDefinitions {
-        from: legacy.to_path_buf(),
-        to: current.to_path_buf(),
-    }) {
-        env.log(&format!("tail open/copy failed: {e}"));
+    if env
+        .platform_action(PlatformAction::CopyFilteredDefinitions {
+            from: legacy.to_path_buf(),
+            to: current.to_path_buf(),
+        })
+        .is_err()
+    {
         return 1;
     }
-    if let Err(e) = env.platform_action(PlatformAction::CopyFavourites {
-        from: legacy.join(files::FAVOURITES),
-        to: current.join(files::FAVOURITES),
-    }) {
-        env.log(&format!("tail favourites copy failed: {e}"));
+    if env
+        .platform_action(PlatformAction::CopyFavourites {
+            from: legacy.join(files::file(files::FAVOURITES)),
+            to: current.join(files::file(files::FAVOURITES)),
+        })
+        .is_err()
+    {
         return 1;
     }
     0
 }
 
-/// The filter set of asset identifiers (§9.6): read from
-/// `ReducedLibraryContent.xml` (root `ReducedLibraryContent`; child elements `Material`
-/// with attribute `ID`), plus the identifier `PhysMat`.
+/// The filter set of asset identifiers (§9.6), read from `ReducedLibraryContent.xml`: the
+/// root must be named exactly `ReducedLibraryContent`; every direct child named exactly
+/// `Material` contributes its `ID` attribute verbatim (an absent attribute reads as the
+/// empty string); other children (`PhysMat` elements included) and any other attributes
+/// (`UUID`, `Status`, `Updated`) are ignored. The literal identifier `PhysMat` is then
+/// always added. The set is sorted, unique and case-sensitive.
 pub fn filter_ids(data: &[u8]) -> Result<Vec<String>> {
     let decoded = xmlcars::decode_input(data)?;
     let root = xmlmini::parse_document(&decoded)?;
@@ -802,17 +888,16 @@ pub fn filter_ids(data: &[u8]) -> Result<Vec<String>> {
             root.name
         )));
     }
-    let mut ids: Vec<String> = root
+    let mut ids: std::collections::BTreeSet<String> = root
         .children_named("Material")
-        .filter_map(|m| m.attr("ID"))
-        .map(str::to_string)
+        .map(|m| m.attr("ID").unwrap_or_default().to_string())
         .collect();
-    ids.push("PhysMat".to_string());
-    Ok(ids)
+    ids.insert("PhysMat".to_string());
+    Ok(ids.into_iter().collect())
 }
 
-/// The external operations the commands drive. The original performs them through Qt and
-/// Boost.Log; the port keeps the same call order (§9.5 lists the events). Filesystem hooks
+/// The external operations the commands drive, in the order the commands call them (§9.5
+/// lists the events). Filesystem hooks
 /// take native `Path`s so a Linux caller probes real files without translating separators;
 /// Windows path formatting stays in the worker adapter ([`worker_invocation`],
 /// [`terminate_wmic_args`]).
@@ -830,9 +915,8 @@ pub trait Env {
     /// Sleep (§9.1 `terminate`: the sleep after the `wmic` run; the
     /// duration is 2 seconds).
     fn sleep(&mut self, secs: u64);
-    /// End every running `adexmtsv.exe` (§9.1 `terminate`: `wmic process WHERE
-    /// ExecutablePath='<dir>\adexmtsv.exe' DELETE`, through the spawn worker; see
-    /// [`terminate_wmic_args`] for the decoded argv).
+    /// End every running `adexmtsv.exe` (§9.1 `terminate`: run [`terminate_invocation`]
+    /// through [`run_worker`], which logs it).
     fn terminate_hosts(&mut self);
     /// initialise the asset library manager (the in-process branch, §9.1).
     fn asset_library_manager_init(&mut self) -> bool;
@@ -884,26 +968,25 @@ pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -
     }
 }
 
-/// `terminate` (§9.1): start logging, then the `wmic` kill
-/// of `adexmtsv.exe` plus a sleep, then exit 0.
+/// `terminate` (§9.1): the `wmic` kill of `adexmtsv.exe` ([`terminate_invocation`], run
+/// and logged through [`run_worker`] by the environment), a 2-second sleep, exit 0.
 fn terminate(env: &mut dyn Env) -> i32 {
-    env.log("Material Library Migrator started");
     env.terminate_hosts();
-    // The sleep runs for 2.0 seconds after the `wmic` run (§9.1, decoded).
     env.sleep(2);
     0
 }
 
-/// `migratelib` / `migratecache` (§9.3, §9.4): history-driven migration. Every branch
-/// starts logging first (§9.5). Exit 0 whenever the history was read; exit 1 with the
-/// verbatim [`HISTORY_FAILURE_LINE`] when it cannot be read or parsed.
+/// `migratelib` / `migratecache` (§9.3, §9.4): history-driven migration. Exit 0 whenever
+/// the history was read; exit 1 with [`HISTORY_FAILURE_LINE`] (and nothing else logged)
+/// when it cannot be read or parsed. Otherwise the source-path line is logged right after
+/// the history scan whether or not a source was found, then the worker runs (when a source
+/// was found), then the favourites step.
 fn migrate_history(
     command: &str,
     base: &Path,
     paths: &MigratorPaths<'_>,
     env: &mut dyn Env,
 ) -> i32 {
-    env.log("Material Library Migrator started");
     let data = match env.read_file(paths.history_path) {
         Ok(data) => data,
         Err(_) => {
@@ -921,22 +1004,23 @@ fn migrate_history(
 
     // §9.4: the current-version paths are built before the tag loop.
     let current_cfg = base.join(&history.current).join(files::CFG);
-    let _current_favourites = base.join(&history.current).join(files::FAVOURITES);
 
     // §9.3: walk the legacy tags, newest first, until both sources are chosen.
     let tags: Vec<String> = history.tags().map(str::to_string).collect();
     let choice = locate_sources(base, &tags, |path| env.file_exists(path));
-    if let Some(cfg) = &choice.library_cfg {
-        env.log(&format!("chosen source library {}", cfg.display()));
-    }
-    if let Some(fav) = &choice.favourites {
-        env.log(&format!("chosen favourites source {}", fav.display()));
-    }
+    let source = choice
+        .library_cfg
+        .as_ref()
+        .map(|cfg| cfg.display().to_string());
+    env.log(&format!(
+        "{SOURCE_PATH_LABEL}{}",
+        quote_path(source.as_deref())
+    ));
 
     // §9.4: run the worker when a source was found. The child's exit code does not change
     // the migrator's own exit code.
     if let Some(old_cfg) = &choice.library_cfg {
-        let invocation = worker_invocation(paths.exe_dir, command, &current_cfg, old_cfg, "");
+        let invocation = worker_invocation(paths.exe_dir, command, &current_cfg, old_cfg);
         let _code = env.spawn_worker(&invocation);
     }
 
@@ -968,14 +1052,14 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 
 /// The gate (§9.6). Every step must succeed; the first
 /// failure returns `None`, producing a silent exit with status 1 before any
-/// platform action. The check set and its native order are recorded in the
-/// private registry; it includes the filter-file read (the current tag's
-/// `ReducedLibraryContent.xml` — the filter set) and a check on each of the
-/// two Mats folders.
+/// platform action, and logs nothing. The checks, in order: the history read and parse,
+/// the asset-library-manager initialisation, the filter-file read (the current tag's
+/// `ReducedLibraryContent.xml` — the filter set) and a check on each of the two Mats
+/// folders.
 ///
 /// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
-/// preferred folder as optional. On success the gate's result feeds the command
-/// body (the handoff mechanics are recorded in the private registry).
+/// preferred folder as optional. On success the gate's result feeds the command body,
+/// which does not read the files again.
 fn gate(
     base: &Path,
     paths: &MigratorPaths<'_>,
@@ -1028,7 +1112,6 @@ fn run_migrate(base: &Path, history: &History, env: &mut dyn Env) -> i32 {
         }
     }
     let state = decide_state(current_ready, &legacy);
-    env.log(&format!("migration state {}", state as u8));
     let ctx = StateContext {
         current: current_folder,
         legacy: winning,
@@ -1038,70 +1121,68 @@ fn run_migrate(base: &Path, history: &History, env: &mut dyn Env) -> i32 {
 
 /// The `export` command: drive the §9.6 export chain —
 /// open the old pair read-only, create the export pair, copy the filtered definitions,
-/// commit both. The paths and the filter set are decoded by [`gate`], which runs before
-/// any platform action; the body itself only drives the operations. **Always return 0**,
-/// whatever the operations decided (the decoded command never folds action failures into
-/// its exit code); failures are logged instead. The operations are Fusion asset-platform
-/// hooks.
+/// commit both. The paths and the filter set come from [`gate`], which runs before any
+/// platform action; the body itself only drives the operations, stopping at the first
+/// failure. **Always return 0**, whatever the operations decided, and log nothing. The
+/// operations are asset-platform hooks.
 fn run_export(base: &Path, history: &History, ids: Vec<String>, env: &mut dyn Env) -> i32 {
     let folder = base.join(&history.current);
-    let old_physical = folder.join(files::PHYSICAL);
-    let old_base = folder.join(files::BASE);
-    let new_physical = folder.join(files::EXPORT_PHYSICAL);
-    let new_base = folder.join(files::EXPORT_BASE);
+    let old_physical = folder.join(files::file(files::PHYSICAL));
+    let old_base = folder.join(files::file(files::BASE));
+    let new_physical = folder.join(files::file(files::EXPORT_PHYSICAL));
+    let new_base = folder.join(files::file(files::EXPORT_BASE));
     // §9.6: the four platform operations, in order.
     // The creation operation is the probe — it succeeds only when the old pair loads and
     // the export pair can be created; a creation failure releases the first export
     // (§9.6), which the platform hook owns.
-    if let Err(e) = env.platform_action(PlatformAction::LoadOldLibraries {
-        physical: old_physical,
-        base: old_base,
-    }) {
-        env.log(&format!("export: load old pair failed: {e}"));
+    if env
+        .platform_action(PlatformAction::LoadOldLibraries {
+            physical: old_physical,
+            base: old_base,
+        })
+        .is_err()
+    {
         return 0;
     }
-    if let Err(e) = env.platform_action(PlatformAction::CreateExportLibraries {
-        physical: new_physical.clone(),
-        base: new_base.clone(),
-    }) {
-        env.log(&format!("export: create export pair failed: {e}"));
+    if env
+        .platform_action(PlatformAction::CreateExportLibraries {
+            physical: new_physical.clone(),
+            base: new_base.clone(),
+        })
+        .is_err()
+    {
         return 0;
     }
     // The filter set (§9.6) was read and parsed by the gate; a failure
     // there exits 1 before any platform action runs.
-    if let Err(e) = env.platform_action(PlatformAction::CopyDefinitionsById {
-        ids,
-        from: folder.clone(),
-        to: folder.clone(),
-    }) {
-        env.log(&format!("export: filtered copy failed: {e}"));
+    if env
+        .platform_action(PlatformAction::CopyDefinitionsById {
+            ids,
+            from: folder.clone(),
+            to: folder.clone(),
+        })
+        .is_err()
+    {
         return 0;
     }
-    if let Err(e) = env.platform_action(PlatformAction::CommitLibraries {
+    // A commit failure changes nothing: the command exits 0 either way.
+    let _ = env.platform_action(PlatformAction::CommitLibraries {
         physical: new_physical,
         base: new_base,
-    }) {
-        env.log(&format!("export: commit failed: {e}"));
-    }
+    });
     0
 }
 
-/// The `terminate` `wmic` invocation (§9.1, decoded): the argv
+/// The `terminate` `wmic` arguments (§9.1): the argv
 /// vector is exactly `process`, `WHERE`, `ExecutablePath='<escaped path>'`, `DELETE` —
 /// the `wmic` program itself is passed separately to the spawn worker
 /// as its program, and there is no `call` token. The target path joins
-/// `<dir>` and `adexmtsv.exe` with the native separator guarantee
-/// (one `\` unless the dir is empty or already ends in `/`, `\`, or
-/// `:`), and every `\` is doubled
-/// before the single-quote wrapping.
+/// `<dir>` and `adexmtsv.exe` with [`windows_join`] (one `\` unless the dir is empty or
+/// already ends in `/`, `\`, or `:`), and every `\` is doubled before the single-quote
+/// wrapping.
 #[must_use]
 pub fn terminate_wmic_args(exe_dir: &str) -> Vec<String> {
-    // Separator guarantee: append `\` unless the dir is empty or ends `/`, `\`, `:`.
-    let mut path = exe_dir.to_string();
-    if !path.is_empty() && !path.ends_with('/') && !path.ends_with('\\') && !path.ends_with(':') {
-        path.push('\\');
-    }
-    path.push_str("adexmtsv.exe");
+    let path = windows_join(exe_dir, "adexmtsv.exe");
     // Every `\` → `\\` on the full path, before the single-quote wrapping.
     let escaped = path.replace('\\', "\\\\");
     vec![
@@ -1274,10 +1355,16 @@ mod tests {
     }
 
     #[test]
-    fn terminate_exits_0_and_starts_logging() {
+    fn terminate_exits_0_without_a_banner() {
+        // There is no start banner: the only terminate lines are the process-runner lines,
+        // which the environment writes while it runs the `wmic` invocation.
         let mut env = FakeEnv::new();
         assert_eq!(dispatch(&argv("terminate"), &paths(), &mut env), 0);
-        assert!(!env.logs.is_empty());
+        assert!(env.logs.is_empty());
+        let invocation = terminate_invocation("C:\\App");
+        assert_eq!(invocation.program, "wmic");
+        assert_eq!(invocation.args, terminate_wmic_args("C:\\App"));
+        assert!(invocation.working_dir.is_empty());
     }
 
     #[test]
@@ -1296,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_ids_are_the_21_binary_entries() {
+    fn fallback_ids_are_the_21_compiled_in_entries() {
         let ids = default_fallback_ids();
         assert_eq!(ids.len(), FALLBACK_ID_COUNT);
         assert_eq!(FALLBACK_ID_COUNT, 21);
@@ -1371,14 +1458,141 @@ mod tests {
     fn worker_invocation_has_exactly_three_args() {
         let current = under("/base", "5.0.0", "adexmtsv.cfg");
         let old = under("/base", "t", "adexmtsv.cfg");
-        let invocation = worker_invocation("/exe", "migratelib", &current, &old, "");
-        assert_eq!(invocation.program, "/exe\\CMTools\\cmenginebuilder.exe");
+        let invocation = worker_invocation("/exe", "migratelib", &current, &old);
+        // No extension: the process start resolves it. The working directory is the tools
+        // folder.
+        assert_eq!(invocation.program, "/exe\\CMTools\\cmenginebuilder");
+        assert_eq!(invocation.working_dir, "/exe\\CMTools");
+        // The join inserts no separator after a trailing `/`, `\` or `:`.
+        let invocation = worker_invocation("C:\\dir\\", "migratelib", &current, &old);
+        assert_eq!(invocation.program, "C:\\dir\\CMTools\\cmenginebuilder");
+        let invocation = worker_invocation("C:", "migratelib", &current, &old);
+        assert_eq!(invocation.working_dir, "C:CMTools");
         assert_eq!(invocation.args.len(), 3);
         assert_eq!(invocation.args[0], "migratelib");
         // The worker adapter renders the cfg paths in the Windows form the worker expects;
         // the same rendering holds on Windows, where the join already uses backslashes.
         assert_eq!(invocation.args[1], "\\base\\5.0.0\\adexmtsv.cfg");
         assert_eq!(invocation.args[2], "\\base\\t\\adexmtsv.cfg");
+    }
+
+    /// A scripted child process for the runner-line tests.
+    struct ScriptedProcess {
+        starts: bool,
+        finishes: bool,
+        code: Option<i32>,
+        killed: bool,
+        working_dir: Option<String>,
+    }
+
+    impl WorkerProcess for ScriptedProcess {
+        fn start(&mut self, _program: &str, _args: &[String]) -> std::io::Result<()> {
+            if self.starts {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("cannot start"))
+            }
+        }
+        fn set_working_directory(&mut self, dir: &str) {
+            self.working_dir = Some(dir.to_string());
+        }
+        fn wait_finished(&mut self, timeout_ms: u64) -> bool {
+            assert_eq!(timeout_ms, WORKER_WAIT_MS);
+            self.finishes
+        }
+        fn kill(&mut self) {
+            self.killed = true;
+        }
+        fn read_all(&mut self) -> (String, String) {
+            if self.starts {
+                ("out".into(), "err".into())
+            } else {
+                (String::new(), String::new())
+            }
+        }
+        fn exit_code(&self) -> Option<i32> {
+            self.code
+        }
+    }
+
+    fn run_scripted(process: &mut ScriptedProcess, invocation: &WorkerInvocation) -> Vec<String> {
+        let mut logs = Vec::new();
+        run_worker(process, invocation, |l| logs.push(l.to_string()));
+        logs
+    }
+
+    #[test]
+    fn runner_lines_follow_the_seven_step_order() {
+        let current = PathBuf::from("/b/5/adexmtsv.cfg");
+        let old = PathBuf::from("/b/4/adexmtsv.cfg");
+        let invocation = worker_invocation("C:\\M", "migratelib", &current, &old);
+        // A normal run: program, three arguments, working directory, exit code, stdout,
+        // stderr; no wait-failure line.
+        let mut ok = ScriptedProcess {
+            starts: true,
+            finishes: true,
+            code: Some(3),
+            killed: false,
+            working_dir: None,
+        };
+        let logs = run_scripted(&mut ok, &invocation);
+        assert_eq!(
+            logs,
+            vec![
+                "C:\\M\\CMTools\\cmenginebuilder".to_string(),
+                "migratelib".to_string(),
+                invocation.args[1].clone(),
+                invocation.args[2].clone(),
+                "working directory: C:\\M\\CMTools".to_string(),
+                "C:\\M\\CMTools\\cmenginebuilder exit code: 3".to_string(),
+                "stdout: out".to_string(),
+                "stderr: err".to_string(),
+            ]
+        );
+        assert_eq!(ok.working_dir.as_deref(), Some("C:\\M\\CMTools"));
+        assert!(!ok.killed);
+
+        // A timeout: the wait-failure line, a kill, and exit code 0 whatever the child
+        // reports; the output gathered so far is still logged.
+        let mut slow = ScriptedProcess {
+            starts: true,
+            finishes: false,
+            code: Some(9),
+            killed: false,
+            working_dir: None,
+        };
+        let logs = run_scripted(&mut slow, &invocation);
+        assert_eq!(logs[5], "process did not finish ");
+        assert_eq!(logs[6], "C:\\M\\CMTools\\cmenginebuilder exit code: 0");
+        assert_eq!(logs[7..], ["stdout: out", "stderr: err"]);
+        assert!(slow.killed);
+
+        // A failed start: the same wait-failure path, exit code 0, empty output lines.
+        let mut dead = ScriptedProcess {
+            starts: false,
+            finishes: true,
+            code: None,
+            killed: false,
+            working_dir: None,
+        };
+        let logs = run_scripted(&mut dead, &invocation);
+        assert_eq!(logs[5], "process did not finish ");
+        assert_eq!(logs[7..], ["stdout: ", "stderr: "]);
+
+        // `terminate`: no working-directory line.
+        let mut wmic = ScriptedProcess {
+            starts: true,
+            finishes: true,
+            code: Some(0),
+            killed: false,
+            working_dir: None,
+        };
+        let logs = run_scripted(&mut wmic, &terminate_invocation("C:\\M"));
+        assert_eq!(logs.len(), 8);
+        assert_eq!(logs[0], "wmic");
+        assert_eq!(logs[1..5], terminate_wmic_args("C:\\M"));
+        assert_eq!(logs[5], "wmic exit code: 0");
+        assert!(wmic.working_dir.is_none());
     }
 
     #[test]
@@ -1420,12 +1634,12 @@ mod tests {
             FavouritesResult::Copied(source.clone())
         );
         assert_eq!(env.copies.len(), 1);
-        // Copy-log wording; the port renders the paths it actually probed.
+        // The copy line: both paths quoted, `to` with no spaces around it.
         let dest = under("/base", "5.0.0", "Favorites.matlib");
         assert!(
             env.logs.iter().any(|l| l
                 == &format!(
-                    "Favorites Library: Copy from  {}to{}",
+                    "{FAVOURITES_COPY_LABEL}\"{}\" to \"{}\"",
                     source.display(),
                     dest.display()
                 )),
@@ -1436,9 +1650,8 @@ mod tests {
 
     #[test]
     fn fallback_search_covers_the_whole_compiled_in_list() {
-        // U-MIG-1 (resolved 2026-12-22): the loop bound equals the id count (21), so
-        // the search must reach the LAST compiled-in id — a bound of 20 (the feature
-        // map §9.4 count) would miss it.
+        // The loop bound equals the id count (21), so the search must reach the LAST
+        // compiled-in id; a bound of 20 would miss it.
         let mut env = FakeEnv::new();
         let ids = default_fallback_ids();
         let source = under("/base", ids[ids.len() - 1], "Favorites.matlib");
@@ -1452,16 +1665,16 @@ mod tests {
 
     #[test]
     fn terminate_wmic_args_matches_the_settled_form() {
-        // U-MIG-2 (resolved 2026-12-22): the native argv is exactly
+        // The argv is exactly
         // [process, WHERE, ExecutablePath='<escaped>', DELETE] — no `call`
         // token, single-quoted filter, every `\` doubled before the quoting.
-        let args = terminate_wmic_args("C:\\Program Files\\Materials");
+        let args = terminate_wmic_args("C:\\Program Files\\caddywompus");
         assert_eq!(
             args,
             vec![
                 "process".to_string(),
                 "WHERE".to_string(),
-                "ExecutablePath='C:\\\\Program Files\\\\Materials\\\\adexmtsv.exe'".to_string(),
+                "ExecutablePath='C:\\\\Program Files\\\\caddywompus\\\\adexmtsv.exe'".to_string(),
                 "DELETE".to_string(),
             ]
         );
@@ -1545,8 +1758,8 @@ mod tests {
                     to: ctx.current.clone(),
                 },
                 PlatformAction::CopyFavourites {
-                    from: legacy.join(files::FAVOURITES),
-                    to: ctx.current.join(files::FAVOURITES),
+                    from: legacy.join(files::file(files::FAVOURITES)),
+                    to: ctx.current.join(files::file(files::FAVOURITES)),
                 },
             ]
         );
@@ -1580,8 +1793,8 @@ mod tests {
                     to: ctx.current.clone(),
                 },
                 PlatformAction::CopyFavourites {
-                    from: legacy.join(files::FAVOURITES),
-                    to: ctx.current.join(files::FAVOURITES),
+                    from: legacy.join(files::file(files::FAVOURITES)),
+                    to: ctx.current.join(files::file(files::FAVOURITES)),
                 },
             ]
         );
@@ -1655,10 +1868,14 @@ mod tests {
         let mut env = FakeEnv::new();
         env.stat_ok.push(working.clone());
         env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
-        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
-        env.stat_ok.push(working.join(files::EXPORT_BASE));
-        env.writable.push(working.join(files::EXPORT_PHYSICAL));
-        env.writable.push(working.join(files::EXPORT_BASE));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_BASE)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_BASE)));
         assert!(texture_probe(&working, &mut env));
         assert_eq!(env.cleared_preferred, 1);
 
@@ -1667,10 +1884,14 @@ mod tests {
         env.stat_ok.push(working.clone());
         env.stat_ok.push(working.join(files::TEXTURE_PREFERRED));
         env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
-        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
-        env.stat_ok.push(working.join(files::EXPORT_BASE));
-        env.writable.push(working.join(files::EXPORT_PHYSICAL));
-        env.writable.push(working.join(files::EXPORT_BASE));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_BASE)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_BASE)));
         assert!(texture_probe(&working, &mut env));
         assert_eq!(env.cleared_preferred, 0);
     }
@@ -1681,12 +1902,18 @@ mod tests {
         let mut env = FakeEnv::new();
         env.stat_ok.push(working.clone());
         env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
-        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
-        env.stat_ok.push(working.join(files::EXPORT_BASE));
-        env.writable.push(working.join(files::EXPORT_PHYSICAL));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_BASE)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
         // Second open fails: unload the first, clear the global, fail.
         assert!(!texture_probe(&working, &mut env));
-        assert_eq!(env.unloaded, vec![working.join(files::EXPORT_PHYSICAL)]);
+        assert_eq!(
+            env.unloaded,
+            vec![working.join(files::file(files::EXPORT_PHYSICAL))]
+        );
         assert_eq!(env.cleared_opened, 1);
     }
 
@@ -1697,6 +1924,51 @@ mod tests {
             filter_ids(xml.as_bytes()).unwrap(),
             vec!["A", "B", "PhysMat"]
         );
+        // Sorted and unique; only direct `Material` children count; `PhysMat` elements,
+        // nested elements and the other attributes are ignored; an absent ID reads as the
+        // empty string; the literal `PhysMat` is always added.
+        let xml = "<ReducedLibraryContent>\
+            <Material ID=\"Z\" UUID=\"u\" Status=\"1\" Updated=\"1\"/>\
+            <Material ID=\"A\"/><Material ID=\"Z\"/><PhysMat ID=\"P\"/>\
+            <Group><Material ID=\"N\"/></Group><Material/>\
+            </ReducedLibraryContent>";
+        assert_eq!(
+            filter_ids(xml.as_bytes()).unwrap(),
+            vec!["", "A", "PhysMat", "Z"]
+        );
+        assert_eq!(
+            filter_ids(b"<ReducedLibraryContent/>").unwrap(),
+            vec!["PhysMat"]
+        );
+        // Status and UUID never change the set.
+        let a = "<ReducedLibraryContent><Material ID=\"A\" UUID=\"1\" Status=\"0\"/></ReducedLibraryContent>";
+        let b = "<ReducedLibraryContent><Material ID=\"A\" UUID=\"2\" Status=\"1\"/></ReducedLibraryContent>";
+        assert_eq!(
+            filter_ids(a.as_bytes()).unwrap(),
+            filter_ids(b.as_bytes()).unwrap()
+        );
+        // A wrong root collects nothing (an error: the gate fails).
+        assert!(filter_ids(b"<Other><Material ID=\"A\"/></Other>").is_err());
+    }
+
+    #[test]
+    fn log_helpers() {
+        assert_eq!(
+            log_timestamp(2026, 12, 22, 14, 3, 7, 123_456),
+            "2026-Dec-22 14:03:07.123456"
+        );
+        assert_eq!(
+            log_timestamp(2027, 1, 2, 0, 0, 0, 5),
+            "2027-Jan-02 00:00:00.000005"
+        );
+        assert_eq!(LOG_LINE_END, "\r\n");
+        assert_eq!(quote_path(None), "\"\"");
+        assert_eq!(quote_path(Some("C:\\a b")), "\"C:\\a b\"");
+        assert_eq!(quote_path(Some("x\"y&z")), "\"x&\"y&&z\"");
+        assert_eq!(windows_join("", "a"), "a");
+        assert_eq!(windows_join("C:", "a"), "C:a");
+        assert_eq!(windows_join("d/", "a"), "d/a");
+        assert_eq!(windows_join("d", "a"), "d\\a");
     }
 
     #[test]
@@ -1716,23 +1988,22 @@ mod tests {
             .push(under("/base", "16021701", "Favorites.matlib"));
         env.worker_codes.push(Some(3)); // child exit code must not leak
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 0);
-        // Every branch starts logging (§9.5).
-        assert_eq!(env.logs[0], "Material Library Migrator started");
+        // No banner: the source-path line comes first (the worker's runner lines are the
+        // environment's), then the favourites line — exactly two lines.
         let chosen = under("/base", "16021701", "adexmtsv.cfg");
-        assert!(
-            env.logs
-                .iter()
-                .any(|l| l == &format!("chosen source library {}", chosen.display())),
-            "logs: {:?}",
-            env.logs
+        assert_eq!(
+            env.logs[0],
+            format!("{SOURCE_PATH_LABEL}\"{}\"", chosen.display())
         );
-        assert!(
-            env.logs
-                .iter()
-                .any(|l| l.starts_with("Favorites Library: Copy from  ")),
-            "logs: {:?}",
-            env.logs
-        );
+        assert_eq!(env.logs.len(), 2, "logs: {:?}", env.logs);
+        assert!(env.logs[1].starts_with(&format!("{FAVOURITES_COPY_LABEL}\"")));
+
+        // No source anywhere: the source-path line still appears, with an empty path.
+        let mut env = FakeEnv::new();
+        env.existing
+            .push(under("/base", "5.0.0", "Favorites.matlib"));
+        assert_eq!(dispatch(&argv("migratecache"), &paths(), &mut env), 0);
+        assert_eq!(env.logs, vec![format!("{SOURCE_PATH_LABEL}\"\"")]);
     }
 
     #[test]
@@ -1745,10 +2016,14 @@ mod tests {
         env.stat_ok.push(working.clone());
         env.stat_ok.push(working.join(files::TEXTURE_PREFERRED));
         env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
-        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
-        env.stat_ok.push(working.join(files::EXPORT_BASE));
-        env.writable.push(working.join(files::EXPORT_PHYSICAL));
-        env.writable.push(working.join(files::EXPORT_BASE));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.stat_ok
+            .push(working.join(files::file(files::EXPORT_BASE)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_PHYSICAL)));
+        env.writable
+            .push(working.join(files::file(files::EXPORT_BASE)));
         // State 1; the state action succeeds → exit 0.
         assert_eq!(dispatch(&argv("migrate"), &paths(), &mut env), 0);
         // §9.6: no legacy folder is probed once the current pair qualifies.
@@ -1757,11 +2032,16 @@ mod tests {
             "probes: {:?}",
             env.probes
         );
+        // State 1's action, and nothing logged.
         assert!(
-            env.logs.iter().any(|l| l == "migration state 1"),
-            "logs: {:?}",
-            env.logs
+            matches!(
+                env.actions.as_slice(),
+                [PlatformAction::CopyFilteredDefinitions { .. }]
+            ),
+            "actions: {:?}",
+            env.actions
         );
+        assert!(env.logs.is_empty());
     }
 
     #[test]
@@ -1784,30 +2064,40 @@ mod tests {
             "probes: {:?}",
             env.probes
         );
+        // State 3's actions start with the presets copy and the export copy; nothing is
+        // logged.
         assert!(
-            env.logs.iter().any(|l| l == "migration state 3"),
-            "logs: {:?}",
-            env.logs
+            matches!(
+                env.actions.as_slice(),
+                [
+                    PlatformAction::CopyUserPresets { .. },
+                    PlatformAction::RunExportCopy { .. },
+                    ..
+                ]
+            ),
+            "actions: {:?}",
+            env.actions
         );
+        assert!(env.logs.is_empty());
     }
 
     #[test]
     fn export_chain_drives_the_four_operations() {
         let mut env = FakeEnv::new();
         gate_ready(&mut env);
-        // The decoded command always exits 0 (U-MIG-3).
+        // The export command always exits 0.
         assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
         let folder = Path::new("/base").join("5.0.0");
         assert_eq!(
             env.actions,
             vec![
                 PlatformAction::LoadOldLibraries {
-                    physical: folder.join(files::PHYSICAL),
-                    base: folder.join(files::BASE),
+                    physical: folder.join(files::file(files::PHYSICAL)),
+                    base: folder.join(files::file(files::BASE)),
                 },
                 PlatformAction::CreateExportLibraries {
-                    physical: folder.join(files::EXPORT_PHYSICAL),
-                    base: folder.join(files::EXPORT_BASE),
+                    physical: folder.join(files::file(files::EXPORT_PHYSICAL)),
+                    base: folder.join(files::file(files::EXPORT_BASE)),
                 },
                 PlatformAction::CopyDefinitionsById {
                     ids: vec!["A".to_string(), "B".to_string(), "PhysMat".to_string()],
@@ -1815,8 +2105,8 @@ mod tests {
                     to: folder.clone(),
                 },
                 PlatformAction::CommitLibraries {
-                    physical: folder.join(files::EXPORT_PHYSICAL),
-                    base: folder.join(files::EXPORT_BASE),
+                    physical: folder.join(files::file(files::EXPORT_PHYSICAL)),
+                    base: folder.join(files::file(files::EXPORT_BASE)),
                 },
             ]
         );
@@ -1828,7 +2118,7 @@ mod tests {
         // filter_data stays None: the gate's filter read fails.
         assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 1);
         // The gate fails before any platform action runs, and logs nothing (the gate's
-        // failure paths are silent — U-MIG-6).
+        // failure paths are silent).
         assert!(env.actions.is_empty());
         assert!(env.logs.is_empty());
     }
@@ -1837,7 +2127,7 @@ mod tests {
     fn export_action_failures_never_change_the_exit_code() {
         let mut env = FakeEnv::new();
         gate_ready(&mut env);
-        // Every operation would fail; the decoded contract keeps the exit code at 0.
+        // Every operation would fail; the exit code stays 0.
         env.action_results = vec![
             Err(std::io::Error::other("load")),
             Err(std::io::Error::other("create")),
@@ -1901,13 +2191,8 @@ mod tests {
         }
         let mut env = Unreadable(FakeEnv::new());
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 1);
-        // The verbatim line of the binary, including its "Faild" typo.
-        assert!(
-            env.0.logs.iter().any(|l| l == HISTORY_FAILURE_LINE),
-            "logs: {:?}",
-            env.0.logs
-        );
-        assert_eq!(HISTORY_FAILURE_LINE.len(), 35);
+        // The failure line and nothing else.
+        assert_eq!(env.0.logs, vec![HISTORY_FAILURE_LINE.to_string()]);
     }
 
     #[test]
