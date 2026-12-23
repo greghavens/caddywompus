@@ -329,6 +329,16 @@ impl<'a> Design<'a> {
         Self::from_parts(MetaStream::parse(meta)?, bulk)
     }
 
+    /// Parse the two streams of a segment in a sub-asset of `asset_type`, with that asset
+    /// type's build refusals ([`MetaStream::parse_in`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`].
+    pub fn parse_in(meta: &[u8], bulk: Cow<'a, [u8]>, asset_type: &[u8]) -> Result<Self> {
+        Self::from_parts(MetaStream::parse_in(meta, asset_type)?, bulk)
+    }
+
     /// Combine a parsed `MetaStream.dat` with the `BulkStream.dat` bytes it indexes.
     ///
     /// # Errors
@@ -455,9 +465,10 @@ impl<'a> Design<'a> {
             primary,
             secondary,
             next_object_id,
-            // The 2707 grammar stores a trailer table; set it via [`Design::meta_mut`] when
-            // building with a 2707 header.
-            trailer: None,
+            // Cross references and migrators are set via [`Design::meta_mut`] for a revision
+            // that stores them.
+            cross_references: Vec::new(),
+            migrators: Vec::new(),
         };
         Design::from_parts(meta, Cow::Owned(bulk))
     }
