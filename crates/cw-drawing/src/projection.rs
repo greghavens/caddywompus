@@ -105,8 +105,15 @@ impl ViewFrame {
         let s = if third_angle { 1.0 } else { -1.0 };
         let (fx, fy) = (f64::from(sx) * s, f64::from(sy) * s);
         if sx != 0 && sy != 0 {
-            let eye = self.z + self.x * fx + self.y * fy;
-            return Self::from_eye(eye, self.y);
+            // The camera orbits 45 degrees about the parent's up axis and then by
+            // DIAGONAL_VIEW_ELEVATION about its own right axis; the up vector follows.
+            let h = std::f64::consts::FRAC_PI_4 * fx;
+            let v = -DIAGONAL_VIEW_ELEVATION * fy;
+            let (sh, ch, sv, cv) = (h.sin(), h.cos(), v.sin(), v.cos());
+            let z = self.x * (sh * cv) + self.y * (-sv) + self.z * (ch * cv);
+            let y = self.x * (sh * sv) + self.y * cv + self.z * (ch * sv);
+            let x = y.cross(z);
+            return Some(Self { x, y, z });
         }
         if sx != 0 {
             // Quarter turn about the screen up axis.
@@ -316,8 +323,21 @@ pub struct ProjectedCurve {
     pub origin: CurveOrigin,
 }
 
-/// Fraction of each end trimmed from a tangent edge shown shortened.
-pub const SHORTENED_TANGENT_FRACTION: f64 = 0.05;
+/// The elevation (radians) of a projected view placed on a diagonal of its parent: close to,
+/// but not exactly, the true isometric angle.
+pub const DIAGONAL_VIEW_ELEVATION: f64 = 0.613_657_765_001_090_4;
+
+/// Fraction of its parameter length trimmed from each end of every visible piece of an open
+/// tangent edge shown shortened: half of one tenth, where the tenth is the double nearest
+/// `1 - 0.9` (so the value sits one unit in the last place below 0.05).
+pub const SHORTENED_TANGENT_FRACTION: f64 = 0.5 * 0.099_999_999_999_999_98;
+
+/// The parameter range left of a visible tangent-edge piece `[a, b]` shown shortened.
+#[must_use]
+pub fn shortened_piece(a: f64, b: f64) -> (f64, f64) {
+    let cut = SHORTENED_TANGENT_FRACTION * (b - a);
+    (a + cut, b - cut)
+}
 
 // ---------------------------------------------------------------------------------------
 // Scene preparation
@@ -406,7 +426,7 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     for fid in body.faces() {
         if let Some(f) = topo.face(fid) {
             let mut s = f.surface.clone();
-            if identity || s.transform_by(m).is_ok() {
+            if identity || s.transform_proper(m).is_ok() {
                 faces.push((fid, s));
             }
         }
@@ -415,7 +435,7 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     for eid in body.edges() {
         if let Some(e) = topo.edge(eid)
             && let Some(mut c) = e.curve.clone()
-            && (identity || c.transform_by(m).is_ok())
+            && (identity || c.transform_proper(m).is_ok())
         {
             edges.push((eid, c));
         }
@@ -839,10 +859,14 @@ impl Scene {
                 }
                 continue;
             }
-            let Ok(line) = Line3D::create(p, p + dir * far) else {
+            let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
-            for h in line.intersect_with_surface(&f.surface).as_slice() {
+            for h in line
+                .intersect_with_surface(&f.surface)
+                .unwrap_or_default()
+                .as_slice()
+            {
                 let t = (*h - p).dot(dir);
                 if t > min_t && t <= far && f.contains(*h, boundary_tol) {
                     return true;
@@ -880,10 +904,14 @@ impl Scene {
                 }
                 continue;
             }
-            let Ok(line) = Line3D::create(p, p + dir * far) else {
+            let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
-            for h in line.intersect_with_surface(&f.surface).as_slice() {
+            for h in line
+                .intersect_with_surface(&f.surface)
+                .unwrap_or_default()
+                .as_slice()
+            {
                 let t = (*h - p).dot(dir);
                 if t > self.eps && t <= far && f.contains(*h, self.strict_tol) {
                     hits.push(t);
@@ -1250,7 +1278,7 @@ fn classify_edge(body: &BRepBody, m: &Matrix4, edge: EdgeId, curve: &Curve3D) ->
     let normal = |fid: FaceId| -> Option<Vector3> {
         let mut s = topo.face(fid)?.surface.clone();
         if *m != Matrix4::IDENTITY {
-            s.transform_by(m).ok()?;
+            s.transform_proper(m).ok()?;
         }
         s.normal_at_point(p).ok()?.try_normalized()
     };
@@ -1543,17 +1571,14 @@ pub fn project_bodies_with_edges(
             {
                 continue;
             }
-            let Some((mut t0, mut t1)) = curve_range(curve) else {
+            let Some((t0, t1)) = curve_range(curve) else {
                 continue;
             };
-            let full = body.edge(*eid).is_some_and(|e| e.is_closed())
-                && matches!(curve, Curve3D::Circle(_) | Curve3D::Ellipse(_));
-            // Closed circles and ellipses are not shortened.
-            if tangent && options.tangent == TangentEdgeDisplayTypes::Shortened && !full {
-                let cut = SHORTENED_TANGENT_FRACTION * (t1 - t0);
-                t0 += cut;
-                t1 -= cut;
-            }
+            let closed = body.edge(*eid).is_some_and(|e| e.is_closed());
+            let full = closed && matches!(curve, Curve3D::Circle(_) | Curve3D::Ellipse(_));
+            // Visible pieces of open tangent edges are shortened after hidden-line removal.
+            let shorten =
+                tangent && options.tangent == TangentEdgeDisplayTypes::Shortened && !closed;
             let n = (curve_segments(curve) * 2).max(16);
             let eval = |t: f64| curve.point_at(t).ok();
             let hidden = |p: Point3| scene.occluded(p, projector, None, 0.0, scene.boundary_tol);
@@ -1566,7 +1591,10 @@ pub fn project_bodies_with_edges(
             if !options.hidden && !any_visible {
                 continue;
             }
-            for (a, b, visible) in pieces {
+            for (mut a, mut b, visible) in pieces {
+                if shorten && visible {
+                    (a, b) = shortened_piece(a, b);
+                }
                 if let Some(g) = project_edge_piece(curve, a, b, projector, full && whole, tol) {
                     out.push(ProjectedCurve {
                         geometry: g,
@@ -1794,6 +1822,22 @@ mod tests {
     }
 
     #[test]
+    fn shortened_tangent_pieces_lose_a_twentieth_at_each_end() {
+        assert_eq!(SHORTENED_TANGENT_FRACTION, 0.5 * (1.0 - 0.9));
+        const { assert!(SHORTENED_TANGENT_FRACTION < 0.05) };
+        let close = |x: (f64, f64), y: (f64, f64)| {
+            assert!(
+                (x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-12,
+                "{x:?}"
+            );
+        };
+        close(shortened_piece(0.0, 10.0), (0.5, 9.5));
+        // Each visible piece is trimmed by its own length.
+        close(shortened_piece(0.0, 4.0), (0.2, 3.8));
+        close(shortened_piece(4.0, 10.0), (4.3, 9.7));
+    }
+
+    #[test]
     fn standard_frames_are_right_handed() {
         for o in ViewOrientationTypes::ALL {
             match ViewFrame::for_orientation(*o) {
@@ -1824,9 +1868,31 @@ mod tests {
         let top = ViewFrame::for_orientation(ViewOrientationTypes::Top).unwrap();
         assert!((third_top.z - top.z).length() < 1e-12);
         assert!((third_top.y - top.y).length() < 1e-12);
-        let iso = f.projected(1, 1, true).unwrap();
-        let expected = ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap();
-        assert!((iso.z - expected.z).length() < 1e-12);
+        // Diagonals: 45 degrees round, DIAGONAL_VIEW_ELEVATION up or down; first angle looks
+        // from the opposite corner.
+        let close = |a: Vector3, b: (f64, f64, f64)| {
+            assert!((a - Vector3::new(b.0, b.1, b.2)).length() < 1e-6, "{a:?}");
+        };
+        let ur = f.projected(1, 1, true).unwrap();
+        close(ur.z, (0.578_093, 0.575_862, 0.578_093));
+        close(ur.y, (-0.407_196, 0.817_547, -0.407_196));
+        assert!((ur.x.cross(ur.y).dot(ur.z) - 1.0).abs() < 1e-12);
+        close(
+            f.projected(-1, 1, true).unwrap().z,
+            (-0.578_093, 0.575_862, 0.578_093),
+        );
+        let ll = f.projected(-1, -1, true).unwrap();
+        close(ll.z, (-0.578_093, -0.575_862, 0.578_093));
+        close(ll.y, (-0.407_196, 0.817_547, 0.407_196));
+        close(
+            f.projected(1, -1, true).unwrap().z,
+            (0.578_093, -0.575_862, 0.578_093),
+        );
+        let first_ur = f.projected(1, 1, false).unwrap();
+        assert!((first_ur.z - ll.z).length() < 1e-12 && (first_ur.y - ll.y).length() < 1e-12);
+        // Not quite the isometric orientation.
+        let iso = ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap();
+        assert!((ur.z - iso.z).length() > 1e-3);
         assert!(f.projected(0, 0, true).is_none());
     }
 
@@ -1919,7 +1985,6 @@ mod tests {
                 Point3::new(0.0, 5.0, 0.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let curves = project_bodies(
             &[(cyl.clone(), Matrix4::IDENTITY)],
@@ -1985,7 +2050,6 @@ mod tests {
                 Point3::new(0.0, 2.0, 0.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let iso = Projector::Orthographic(
             ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap(),
