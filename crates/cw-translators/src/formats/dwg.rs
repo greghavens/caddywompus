@@ -939,16 +939,6 @@ fn rank(v: CadVersion) -> u8 {
     }
 }
 
-/// The maintenance release written for a release.
-fn maint_version(v: CadVersion) -> u8 {
-    match v {
-        CadVersion::R2007 => 3,
-        CadVersion::R2010 => 6,
-        CadVersion::R2013 => 8,
-        CadVersion::R2018 => 4,
-    }
-}
-
 /// Whether the header and class sections carry the high half of their size (2010 and 2013
 /// with a maintenance release above 3, and 2018).
 fn has_size_hi(v: CadVersion) -> bool {
@@ -3228,29 +3218,61 @@ fn aux_version(v: CadVersion) -> u16 {
     }
 }
 
+/// The maintenance number of a release as the auxiliary header records it.
+fn release_maintenance(v: CadVersion) -> u32 {
+    match v {
+        CadVersion::R2018 => WRITER_MAINTENANCE,
+        _ => u32::from(file_maint_byte(v)),
+    }
+}
+
+/// The platform code the auxiliary header records for the writing system, and its slot
+/// in the per-platform save counters.
+const AUX_PLATFORM: u16 = 1;
+
+/// The auxiliary header of a drawing saved for the first time: the marker and save flags
+/// (a full save), the writing release and maintenance number, the save count, the
+/// per-kind save counters, the release the drawing was first saved as and the writing
+/// release (maintenance numbers as 32-bit values in 2018, 16-bit before), the platform,
+/// the last-save flags, creation and update times, the handle seed, and the per-platform
+/// save counters.
 fn aux_header_section(p: &Plan) -> Vec<u8> {
-    let v = aux_version(p.ver);
-    let m = u16::from(maint_version(p.ver));
+    let wide = at_least(p.ver, CadVersion::R2018);
     let mut o = vec![0xff, 0x77, 0x01];
     let rs = |o: &mut Vec<u8>, x: u16| o.extend_from_slice(&x.to_le_bytes());
     let rl = |o: &mut Vec<u8>, x: u32| o.extend_from_slice(&x.to_le_bytes());
-    rs(&mut o, v);
-    rs(&mut o, m);
+    let maint = |o: &mut Vec<u8>, x: u32| {
+        if wide {
+            rl(o, x);
+        } else {
+            rs(o, x.min(0x7fff) as u16);
+        }
+    };
+    let release = u16::from(WRITER_RELEASE);
+    rs(&mut o, release);
+    maint(&mut o, WRITER_MAINTENANCE);
     rl(&mut o, 1); // saves
     rl(&mut o, u32::MAX);
-    rs(&mut o, 1);
-    rs(&mut o, 0);
-    rl(&mut o, 0);
-    for _ in 0..2 {
-        rs(&mut o, v);
-        rs(&mut o, m);
-    }
-    for x in [5, 0x893, 5, 0x893, 0, 1] {
+    // Full saves, other saves, saves of the two further kinds.
+    for x in [1, 0, 0, 0] {
         rs(&mut o, x);
     }
-    for _ in 0..5 {
+    rs(&mut o, aux_version(p.ver));
+    maint(&mut o, release_maintenance(p.ver));
+    rs(&mut o, release);
+    maint(&mut o, WRITER_MAINTENANCE);
+    rl(&mut o, 0);
+    rl(&mut o, 0);
+    rs(&mut o, 0);
+    rs(&mut o, AUX_PLATFORM);
+    for _ in 0..3 {
         rl(&mut o, 0);
     }
+    // Last-save flags, platform slot, previous flags and slot, saves under these flags,
+    // and the incremental save counter.
+    o.extend_from_slice(&[0, AUX_PLATFORM as u8, 0, 0]);
+    rs(&mut o, 1);
+    rs(&mut o, 1);
     for _ in 0..2 {
         rl(&mut o, p.stamp.day);
         rl(&mut o, p.stamp.ms);
@@ -3264,19 +3286,11 @@ fn aux_header_section(p: &Plan) -> Vec<u8> {
         },
     );
     rl(&mut o, 0);
-    rs(&mut o, 0);
-    rs(&mut o, 1);
-    for _ in 0..3 {
-        rl(&mut o, 0);
+    for i in 0..6 {
+        rs(&mut o, u16::from(i == AUX_PLATFORM));
     }
-    rl(&mut o, 1);
-    for _ in 0..4 {
-        rl(&mut o, 0);
-    }
-    if at_least(p.ver, CadVersion::R2018) {
-        for _ in 0..3 {
-            rs(&mut o, 0);
-        }
+    for i in 0..6 {
+        rl(&mut o, u32::from(i == AUX_PLATFORM));
     }
     o
 }
