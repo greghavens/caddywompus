@@ -1762,7 +1762,7 @@ pub fn match_edge_face_groups<K: TrackingKernel>(
         return;
     };
     let tags = recipe.get_tags().cloned().unwrap_or_default();
-    let mut matched =
+    let matched =
         |ctx: &mut MatchContext<K::Entity>, face: &FaceRecipeData, out: &mut Vec<K::Entity>| {
             out.extend(
                 match_face_data(kernel, ctx, callback, &tags, face)
