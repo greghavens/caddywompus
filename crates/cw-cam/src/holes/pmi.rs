@@ -117,7 +117,9 @@ pub fn is_valid_designation(designation: &str, dimension: &Dc) -> bool {
     if dimension.has_nominal_value() {
         return iso286::is_valid_hole_tolerance(designation, dimension.exact_or_nominal_value());
     }
-    iso286::all_hole_designations().iter().any(|d| d == designation)
+    iso286::all_hole_designations()
+        .iter()
+        .any(|d| d == designation)
 }
 
 impl PmiTolerance {
@@ -130,7 +132,11 @@ impl PmiTolerance {
     /// `createSymmetricTolerance`.
     #[must_use]
     pub fn symmetric(tolerance: f64) -> Self {
-        Self { kind: PmiToleranceType::Symmetric, upper: Some(tolerance), ..Self::default() }
+        Self {
+            kind: PmiToleranceType::Symmetric,
+            upper: Some(tolerance),
+            ..Self::default()
+        }
     }
 
     /// `createDeviationTolerance`.
@@ -158,19 +164,28 @@ impl PmiTolerance {
     /// `createMAXTolerance`.
     #[must_use]
     pub fn max() -> Self {
-        Self { kind: PmiToleranceType::Max, ..Self::default() }
+        Self {
+            kind: PmiToleranceType::Max,
+            ..Self::default()
+        }
     }
 
     /// `createMINTolerance`.
     #[must_use]
     pub fn min() -> Self {
-        Self { kind: PmiToleranceType::Min, ..Self::default() }
+        Self {
+            kind: PmiToleranceType::Min,
+            ..Self::default()
+        }
     }
 
     /// `createAnyTolerance`.
     #[must_use]
     pub fn any() -> Self {
-        Self { kind: PmiToleranceType::Any, ..Self::default() }
+        Self {
+            kind: PmiToleranceType::Any,
+            ..Self::default()
+        }
     }
 
     /// `createLimitsFitsTolerance`.
@@ -266,7 +281,11 @@ impl PmiTolerance {
     /// `setType`: changes the kind, carrying the values over from the previous kind where it
     /// can and filling the rest with defaults (0.01 mm tolerances, 10.01/9.99 limits without
     /// a nominal, the first hole fit valid at the nominal).
-    pub fn set_type(&mut self, kind: PmiToleranceType, dimension: &Dc) -> Result<(), BadOptionalAccess> {
+    pub fn set_type(
+        &mut self,
+        kind: PmiToleranceType,
+        dimension: &Dc,
+    ) -> Result<(), BadOptionalAccess> {
         use PmiToleranceType as T;
         let old = self.kind;
         self.kind = kind;
@@ -360,7 +379,11 @@ impl PmiTolerance {
         Ok(())
     }
 
-    fn set_limits_from(&mut self, old: PmiToleranceType, dimension: &Dc) -> Result<(), BadOptionalAccess> {
+    fn set_limits_from(
+        &mut self,
+        old: PmiToleranceType,
+        dimension: &Dc,
+    ) -> Result<(), BadOptionalAccess> {
         use PmiToleranceType as T;
         let has_nominal = dimension.has_nominal_value();
         let nominal = || dimension.exact_or_nominal_value();
@@ -422,10 +445,17 @@ impl PmiTolerance {
     /// Reads a `tolerance` element: `type`, then the values of that kind; the result must
     /// be valid.
     pub fn from_xml(e: &Element) -> Result<Self, TemplateError> {
-        let type_name = e.get("type").ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
-        let mut t = Self { kind: PmiToleranceType::from_name(type_name)?, ..Self::default() };
+        let type_name = e
+            .get("type")
+            .ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
+        let mut t = Self {
+            kind: PmiToleranceType::from_name(type_name)?,
+            ..Self::default()
+        };
         match t.kind {
-            PmiToleranceType::Symmetric => t.upper = Some(extract_double_attribute(e, "tolerance")?),
+            PmiToleranceType::Symmetric => {
+                t.upper = Some(extract_double_attribute(e, "tolerance")?)
+            }
             PmiToleranceType::Deviation => {
                 t.upper = Some(extract_double_attribute(e, "upperTolerance")?);
                 t.lower = Some(extract_double_attribute(e, "lowerTolerance")?);
@@ -443,7 +473,9 @@ impl PmiTolerance {
             _ => {}
         }
         if !t.is_valid() {
-            return Err(TemplateError::Invalid("The PMI tolerance was not valid".into()));
+            return Err(TemplateError::Invalid(
+                "The PMI tolerance was not valid".into(),
+            ));
         }
         Ok(t)
     }
@@ -454,10 +486,15 @@ impl PmiTolerance {
         let v = |o: Option<f64>| o.map(format_f).ok_or(BadOptionalAccess);
         match self.kind {
             PmiToleranceType::LimitsFits => {
-                e = e.attr("designation", self.designation.clone().ok_or(BadOptionalAccess)?);
+                e = e.attr(
+                    "designation",
+                    self.designation.clone().ok_or(BadOptionalAccess)?,
+                );
             }
             PmiToleranceType::Limits => {
-                e = e.attr("minimum", v(self.minimum)?).attr("maximum", v(self.maximum)?);
+                e = e
+                    .attr("minimum", v(self.minimum)?)
+                    .attr("maximum", v(self.maximum)?);
             }
             PmiToleranceType::Deviation => {
                 e = e
@@ -482,7 +519,11 @@ pub struct PmiDimension {
 
 impl Default for PmiDimension {
     fn default() -> Self {
-        Self { dimension: Dc::undefined(), has_tolerance_flag: false, tolerance: PmiTolerance::empty() }
+        Self {
+            dimension: Dc::undefined(),
+            has_tolerance_flag: false,
+            tolerance: PmiTolerance::empty(),
+        }
     }
 }
 
@@ -492,7 +533,11 @@ const CHILD_ELEMENT_VERSION: i32 = 18;
 impl PmiDimension {
     #[must_use]
     pub fn new(dimension: Dc, tolerance: PmiTolerance) -> Self {
-        Self { dimension, has_tolerance_flag: false, tolerance }
+        Self {
+            dimension,
+            has_tolerance_flag: false,
+            tolerance,
+        }
     }
 
     /// `hasTolerance`.
@@ -554,7 +599,12 @@ impl PmiDimension {
     ///
     /// With `pmi_check`, a template Limits tolerance stands in for the dimension match, and
     /// for other kinds the nominals need not agree, only the effective deviations.
-    pub fn matches(&self, other: &Self, tol: f64, pmi_check: bool) -> Result<bool, BadOptionalAccess> {
+    pub fn matches(
+        &self,
+        other: &Self,
+        tol: f64,
+        pmi_check: bool,
+    ) -> Result<bool, BadOptionalAccess> {
         use PmiToleranceType as T;
         let (a, b) = (&self.dimension, &other.dimension);
         if !a.has_nominal_value() && !b.has_nominal_value() && !a.is_none() && !b.is_none() {
@@ -625,7 +675,9 @@ impl PmiDimension {
             }
             return Ok(out);
         }
-        let type_name = e.get("type").ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
+        let type_name = e
+            .get("type")
+            .ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
         let nominal = extract_double_attribute(e, "nominal")?;
         let upper = extract_double_attribute(e, "upperTolerance")?;
         let lower = extract_double_attribute(e, "lowerTolerance")?;
@@ -680,7 +732,8 @@ mod tests {
         s.set_type(PmiToleranceType::Symmetric, &dim).unwrap();
         assert!((s.upper.unwrap() - 0.01).abs() < 1e-12);
         let mut l = PmiTolerance::empty();
-        l.set_type(PmiToleranceType::Limits, &Dc::undefined()).unwrap();
+        l.set_type(PmiToleranceType::Limits, &Dc::undefined())
+            .unwrap();
         assert_eq!((l.minimum, l.maximum), (Some(9.99), Some(10.01)));
     }
 
@@ -722,7 +775,10 @@ mod tests {
             tolerance: PmiTolerance::deviation(0.02, -0.02),
         };
         assert!(template.matches(&doc, 1e-5, false).unwrap());
-        let other = PmiDimension { tolerance: PmiTolerance::deviation(0.03, -0.02), ..doc };
+        let other = PmiDimension {
+            tolerance: PmiTolerance::deviation(0.03, -0.02),
+            ..doc
+        };
         assert!(!template.matches(&other, 1e-5, false).unwrap());
     }
 }

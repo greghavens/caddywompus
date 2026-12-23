@@ -10,7 +10,7 @@ use super::group_signature::HoleGroupSignature;
 use super::hole_group::{GroupHole, HoleGroup};
 use super::hole_signature::{HoleMatchingOptions, HoleSignature};
 use super::pmi::BadOptionalAccess;
-use super::segment::{stoi, TemplateError};
+use super::segment::{TemplateError, stoi};
 use crate::additive::fea::format_f;
 use crate::xml::Element;
 
@@ -141,7 +141,11 @@ pub fn default_original_signatures(groups: &[HoleGroup]) -> OriginalSignatures {
 
 /// `getGroupInstances`: for each group index (ascending), how many non-empty groups before it
 /// have a first hole that `sig` matches.
-pub fn group_instances(sig: &HoleSignature, groups: &[HoleGroup], indices: &[usize]) -> Result<Vec<u64>, BadOptionalAccess> {
+pub fn group_instances(
+    sig: &HoleSignature,
+    groups: &[HoleGroup],
+    indices: &[usize],
+) -> Result<Vec<u64>, BadOptionalAccess> {
     let mut out = Vec::with_capacity(indices.len());
     let (mut j, mut count) = (0usize, 0u64);
     for &idx in indices {
@@ -173,7 +177,11 @@ impl HoleGroupsModification {
     #[must_use]
     pub fn new(mut signature: HoleSignature, instance: u64, kind: ModificationKind) -> Self {
         signature.remove_source_geometry();
-        Self { signature, instance, kind }
+        Self {
+            signature,
+            instance,
+            kind,
+        }
     }
 
     /// `getType`.
@@ -204,7 +212,8 @@ impl HoleGroupsModification {
             (ModificationKind::Split(a), ModificationKind::Split(b)) => {
                 a.len() == b.len()
                     && a.iter().zip(b).all(|(p, q)| {
-                        vec_approx_equal(p.top, q.top, 1e-9) && vec_approx_equal(p.normal, q.normal, 1e-9)
+                        vec_approx_equal(p.top, q.top, 1e-9)
+                            && vec_approx_equal(p.normal, q.normal, 1e-9)
                     })
             }
             _ => true,
@@ -212,7 +221,11 @@ impl HoleGroupsModification {
     }
 
     /// `getGroupsToApplyModificationTo`: the index of the group each instance names, or -1.
-    pub fn groups_to_apply_to(&self, groups: &[HoleGroup], instances: &[u64]) -> Result<Vec<i32>, BadOptionalAccess> {
+    pub fn groups_to_apply_to(
+        &self,
+        groups: &[HoleGroup],
+        instances: &[u64],
+    ) -> Result<Vec<i32>, BadOptionalAccess> {
         let mut out = vec![-1; instances.len()];
         let Some(&max) = instances.iter().max() else {
             return Ok(out);
@@ -241,12 +254,20 @@ impl HoleGroupsModification {
 
     /// `applyModification`: applies the edit to `groups`, keeping `originals` in step. False
     /// when the named groups are not there or the edit changes nothing.
-    pub fn apply(&self, groups: &mut Vec<HoleGroup>, originals: &mut OriginalSignatures) -> Result<bool, BadOptionalAccess> {
+    pub fn apply(
+        &self,
+        groups: &mut Vec<HoleGroup>,
+        originals: &mut OriginalSignatures,
+    ) -> Result<bool, BadOptionalAccess> {
         match &self.kind {
             ModificationKind::Merge(others) => self.apply_merge(others, groups, originals),
             ModificationKind::Split(holes) => self.apply_split(holes, groups, originals),
-            ModificationKind::SplitByOrientation => self.apply_split_by_orientation(groups, originals),
-            ModificationKind::RemoveTopSegment | ModificationKind::RemoveBottomSegment | ModificationKind::ReverseHoles => {
+            ModificationKind::SplitByOrientation => {
+                self.apply_split_by_orientation(groups, originals)
+            }
+            ModificationKind::RemoveTopSegment
+            | ModificationKind::RemoveBottomSegment
+            | ModificationKind::ReverseHoles => {
                 let Some(t) = self.target(groups, originals)? else {
                     return Ok(false);
                 };
@@ -273,7 +294,10 @@ impl HoleGroupsModification {
                 let Some(Some(_)) = originals[t].first() else {
                     return Ok(false);
                 };
-                let restored: Vec<GroupHole> = std::mem::take(&mut originals[t]).into_iter().flatten().collect();
+                let restored: Vec<GroupHole> = std::mem::take(&mut originals[t])
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 groups[t].restore_holes(restored, true);
                 originals[t] = vec![None; groups[t].len()];
                 Ok(true)
@@ -282,12 +306,23 @@ impl HoleGroupsModification {
     }
 
     /// The group this edit names, when it and its original list exist.
-    fn target(&self, groups: &[HoleGroup], originals: &OriginalSignatures) -> Result<Option<usize>, BadOptionalAccess> {
+    fn target(
+        &self,
+        groups: &[HoleGroup],
+        originals: &OriginalSignatures,
+    ) -> Result<Option<usize>, BadOptionalAccess> {
         let t = self.group_to_apply_to(groups)?;
-        Ok(usize::try_from(t).ok().filter(|&t| t < groups.len() && t < originals.len()))
+        Ok(usize::try_from(t)
+            .ok()
+            .filter(|&t| t < groups.len() && t < originals.len()))
     }
 
-    fn apply_merge(&self, others: &[u64], groups: &mut Vec<HoleGroup>, originals: &mut OriginalSignatures) -> Result<bool, BadOptionalAccess> {
+    fn apply_merge(
+        &self,
+        others: &[u64],
+        groups: &mut Vec<HoleGroup>,
+        originals: &mut OriginalSignatures,
+    ) -> Result<bool, BadOptionalAccess> {
         let mut instances = vec![self.instance];
         instances.extend_from_slice(others);
         let idx = self.groups_to_apply_to(groups, &instances)?;
@@ -314,7 +349,12 @@ impl HoleGroupsModification {
         Ok(true)
     }
 
-    fn apply_split(&self, picked: &[SplitHole], groups: &mut Vec<HoleGroup>, originals: &mut OriginalSignatures) -> Result<bool, BadOptionalAccess> {
+    fn apply_split(
+        &self,
+        picked: &[SplitHole],
+        groups: &mut Vec<HoleGroup>,
+        originals: &mut OriginalSignatures,
+    ) -> Result<bool, BadOptionalAccess> {
         let Some(t) = self.target(groups, originals)? else {
             return Ok(false);
         };
@@ -325,7 +365,8 @@ impl HoleGroupsModification {
             .enumerate()
             .filter(|(_, h)| {
                 picked.iter().any(|p| {
-                    vec_is_equal(h.signature.top, p.top, 1e-5) && vec_is_equal(h.signature.normal, p.normal, 1e-5)
+                    vec_is_equal(h.signature.top, p.top, 1e-5)
+                        && vec_is_equal(h.signature.normal, p.normal, 1e-5)
                 })
             })
             .map(|(i, _)| i)
@@ -351,7 +392,11 @@ impl HoleGroupsModification {
         Ok(true)
     }
 
-    fn apply_split_by_orientation(&self, groups: &mut Vec<HoleGroup>, originals: &mut OriginalSignatures) -> Result<bool, BadOptionalAccess> {
+    fn apply_split_by_orientation(
+        &self,
+        groups: &mut Vec<HoleGroup>,
+        originals: &mut OriginalSignatures,
+    ) -> Result<bool, BadOptionalAccess> {
         let Some(t) = self.target(groups, originals)? else {
             return Ok(false);
         };
@@ -363,7 +408,11 @@ impl HoleGroupsModification {
         let mut new_groups = Vec::new();
         let mut new_orig = Vec::new();
         for (g, idx) in parts {
-            new_orig.push(idx.iter().map(|&i| old.get_mut(i).and_then(Option::take)).collect::<Vec<_>>());
+            new_orig.push(
+                idx.iter()
+                    .map(|&i| old.get_mut(i).and_then(Option::take))
+                    .collect::<Vec<_>>(),
+            );
             new_groups.push(g);
         }
         groups.remove(t);
@@ -392,11 +441,18 @@ impl HoleGroupsModification {
             }
             ModificationKind::Split(holes) => {
                 let point = |name: &str, v: Vector3| {
-                    Element::new(name).attr("x", format_f(v.x)).attr("y", format_f(v.y)).attr("z", format_f(v.z))
+                    Element::new(name)
+                        .attr("x", format_f(v.x))
+                        .attr("y", format_f(v.y))
+                        .attr("z", format_f(v.z))
                 };
                 let mut s = Element::new("holesToSplit");
                 for h in holes {
-                    s = s.child(Element::new("hole").child(point("top", h.top)).child(point("normal", h.normal)));
+                    s = s.child(
+                        Element::new("hole")
+                            .child(point("top", h.top))
+                            .child(point("normal", h.normal)),
+                    );
                 }
                 e = e.child(s);
             }
@@ -425,7 +481,11 @@ impl HoleGroupsModification {
             ModificationType::ReverseHoles => ModificationKind::ReverseHoles,
             ModificationType::SplitByOrientation => return Ok(None),
         };
-        Ok(Some(Self { signature, instance, kind }))
+        Ok(Some(Self {
+            signature,
+            instance,
+            kind,
+        }))
     }
 }
 
@@ -436,7 +496,9 @@ fn read_base(e: &Element) -> Result<(HoleSignature, u64), ModificationError> {
     for c in e.children.iter().filter(|c| c.name == "holeSignature") {
         signature = Some(HoleSignature::from_xml(c)?);
     }
-    let signature = signature.filter(HoleSignature::is_valid).ok_or(ModificationError::Invalid)?;
+    let signature = signature
+        .filter(HoleSignature::is_valid)
+        .ok_or(ModificationError::Invalid)?;
     let instance = stoi(e.get("instance").unwrap_or(""))?;
     let instance = u64::try_from(instance).map_err(|_| ModificationError::Invalid)?;
     Ok((signature, instance))
@@ -491,8 +553,12 @@ fn read_point(e: &Element) -> Result<Vector3, ModificationError> {
     for (i, k) in ["x", "y", "z"].iter().enumerate() {
         let t = e.get(k).ok_or(ModificationError::Invalid)?;
         v[i] = super::dimension::stod(t).map_err(|err| match err {
-            super::dimension::NumberError::Invalid(_) => ModificationError::Number("invalid stod argument".into()),
-            super::dimension::NumberError::OutOfRange(_) => ModificationError::Number("stod argument out of range".into()),
+            super::dimension::NumberError::Invalid(_) => {
+                ModificationError::Number("invalid stod argument".into())
+            }
+            super::dimension::NumberError::OutOfRange(_) => {
+                ModificationError::Number("stod argument out of range".into())
+            }
         })?;
     }
     Ok(Vector3::new(v[0], v[1], v[2]))
@@ -537,7 +603,10 @@ mod tests {
             codes: Vec::new(),
             partial: false,
         };
-        GroupHole { signature: HoleGroupSignature::from_recognised(&h, &NoDesign, None), id }
+        GroupHole {
+            signature: HoleGroupSignature::from_recognised(&h, &NoDesign, None),
+            id,
+        }
     }
 
     fn group(holes: Vec<GroupHole>, name: &str) -> HoleGroup {
@@ -549,7 +618,11 @@ mod tests {
 
     #[test]
     fn type_names_round_trip_and_split_by_orientation_is_not_stored() {
-        for t in [ModificationType::SplitHoleGroups, ModificationType::MergeHoleGroups, ModificationType::ReverseHoles] {
+        for t in [
+            ModificationType::SplitHoleGroups,
+            ModificationType::MergeHoleGroups,
+            ModificationType::ReverseHoles,
+        ] {
             assert_eq!(ModificationType::from_name(t.as_str()), Some(t));
         }
         assert_eq!(ModificationType::from_name("reverseholes"), None);
@@ -559,13 +632,17 @@ mod tests {
         assert_eq!(e.get("type"), Some("SplitByOrientation"));
         assert_eq!(HoleGroupsModification::from_xml(&e).unwrap(), None);
         let no_instance = Element::new("Modification").attr("type", "ReverseHoles");
-        assert_eq!(HoleGroupsModification::from_xml(&no_instance).unwrap(), None);
+        assert_eq!(
+            HoleGroupsModification::from_xml(&no_instance).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn merge_and_split_edits_round_trip_through_xml() {
         let sig = bore(3.0, 0.0, [0.0, 0.0, 1.0], 1).signature.signature;
-        let merge = HoleGroupsModification::new(sig.clone(), 2, ModificationKind::Merge(vec![0, 4]));
+        let merge =
+            HoleGroupsModification::new(sig.clone(), 2, ModificationKind::Merge(vec![0, 4]));
         let e = merge.to_xml().unwrap();
         assert_eq!(e.get("instance"), Some("2"));
         let back = HoleGroupsModification::from_xml(&e).unwrap().unwrap();
@@ -573,10 +650,19 @@ mod tests {
         let split = HoleGroupsModification::new(
             sig,
             0,
-            ModificationKind::Split(vec![SplitHole { top: Vector3::new(1.5, 0.0, 0.0), normal: Vector3::new(0.0, 0.0, 1.0) }]),
+            ModificationKind::Split(vec![SplitHole {
+                top: Vector3::new(1.5, 0.0, 0.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+            }]),
         );
         let e = split.to_xml().unwrap();
-        let top = e.find("holesToSplit").unwrap().find("hole").unwrap().find("top").unwrap();
+        let top = e
+            .find("holesToSplit")
+            .unwrap()
+            .find("hole")
+            .unwrap()
+            .find("top")
+            .unwrap();
         assert_eq!(top.get("x"), Some("1.500000"));
         let back = HoleGroupsModification::from_xml(&e).unwrap().unwrap();
         assert!(back.is_equal(&split).unwrap());
@@ -586,12 +672,20 @@ mod tests {
     #[test]
     fn a_merge_without_instances_or_a_negative_instance_is_refused() {
         let sig = bore(3.0, 0.0, [0.0, 0.0, 1.0], 1).signature.signature;
-        let mut e = HoleGroupsModification::new(sig, 0, ModificationKind::Merge(vec![1])).to_xml().unwrap();
+        let mut e = HoleGroupsModification::new(sig, 0, ModificationKind::Merge(vec![1]))
+            .to_xml()
+            .unwrap();
         e.children.retain(|c| c.name != "mergeInstances");
-        assert_eq!(HoleGroupsModification::from_xml(&e), Err(ModificationError::Invalid));
+        assert_eq!(
+            HoleGroupsModification::from_xml(&e),
+            Err(ModificationError::Invalid)
+        );
         e.set_attr("type", "ReverseHoles");
         e.set_attr("instance", "-1");
-        assert_eq!(HoleGroupsModification::from_xml(&e), Err(ModificationError::Invalid));
+        assert_eq!(
+            HoleGroupsModification::from_xml(&e),
+            Err(ModificationError::Invalid)
+        );
     }
 
     #[test]
@@ -604,15 +698,24 @@ mod tests {
             group(vec![small(30.0, 4)], "4"),
         ];
         let sig = groups[0].front().signature.clone();
-        assert_eq!(group_instances(&sig, &groups, &[0, 2, 3]).unwrap(), vec![0, 1, 2]);
+        assert_eq!(
+            group_instances(&sig, &groups, &[0, 2, 3]).unwrap(),
+            vec![0, 1, 2]
+        );
         let m = HoleGroupsModification::new(sig, 0, ModificationKind::Merge(vec![1, 2]));
-        assert_eq!(m.groups_to_apply_to(&groups, &[0, 1, 2, 3]).unwrap(), vec![0, 2, 3, -1]);
+        assert_eq!(
+            m.groups_to_apply_to(&groups, &[0, 1, 2, 3]).unwrap(),
+            vec![0, 2, 3, -1]
+        );
     }
 
     #[test]
     fn merge_moves_the_holes_and_their_originals_into_the_first_group() {
         let small = |x, id| bore(3.0, x, [0.0, 0.0, 1.0], id);
-        let mut groups = vec![group(vec![small(5.0, 1)], "1.1"), group(vec![small(0.0, 2)], "1.2")];
+        let mut groups = vec![
+            group(vec![small(5.0, 1)], "1.1"),
+            group(vec![small(0.0, 2)], "1.2"),
+        ];
         let mut originals = default_original_signatures(&groups);
         originals[1][0] = Some(small(0.0, 9));
         let sig = groups[0].front().signature.clone();
@@ -621,24 +724,53 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].name, "1");
         // Ordered by position: the hole at x = 0 first, and its original with it.
-        assert_eq!(groups[0].holes.iter().map(|h| h.id).collect::<Vec<_>>(), vec![2, 1]);
-        assert_eq!(originals[0].iter().map(|o| o.as_ref().map(|h| h.id)).collect::<Vec<_>>(), vec![Some(9), None]);
-        let missing = HoleGroupsModification::new(groups[0].front().signature.clone(), 0, ModificationKind::Merge(vec![5]));
+        assert_eq!(
+            groups[0].holes.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert_eq!(
+            originals[0]
+                .iter()
+                .map(|o| o.as_ref().map(|h| h.id))
+                .collect::<Vec<_>>(),
+            vec![Some(9), None]
+        );
+        let missing = HoleGroupsModification::new(
+            groups[0].front().signature.clone(),
+            0,
+            ModificationKind::Merge(vec![5]),
+        );
         assert!(!missing.apply(&mut groups, &mut originals).unwrap());
     }
 
     #[test]
     fn split_takes_the_picked_holes_into_a_second_group() {
         let small = |x, id| bore(3.0, x, [0.0, 0.0, 1.0], id);
-        let mut groups = vec![group(vec![small(0.0, 1), small(10.0, 2), small(20.0, 3)], "4")];
+        let mut groups = vec![group(
+            vec![small(0.0, 1), small(10.0, 2), small(20.0, 3)],
+            "4",
+        )];
         let mut originals = default_original_signatures(&groups);
         let sig = groups[0].front().signature.clone();
-        let pick = |x: f64| SplitHole { top: Vector3::new(x + 1e-6, 0.0, 0.0), normal: Vector3::new(0.0, 0.0, 1.0) };
-        let m = HoleGroupsModification::new(sig.clone(), 0, ModificationKind::Split(vec![pick(10.0)]));
+        let pick = |x: f64| SplitHole {
+            top: Vector3::new(x + 1e-6, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        };
+        let m =
+            HoleGroupsModification::new(sig.clone(), 0, ModificationKind::Split(vec![pick(10.0)]));
         assert!(m.apply(&mut groups, &mut originals).unwrap());
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["4.1", "4.2"]);
-        assert_eq!(groups[1].holes.iter().map(|h| h.id).collect::<Vec<_>>(), vec![2]);
-        assert_eq!(originals.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["4.1", "4.2"]
+        );
+        assert_eq!(
+            groups[1].holes.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(
+            originals.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
         // Picking every hole, or none, changes nothing.
         let all = HoleGroupsModification::new(sig, 1, ModificationKind::Split(vec![pick(10.0)]));
         assert!(!all.apply(&mut groups, &mut originals).unwrap());
@@ -654,7 +786,11 @@ mod tests {
         assert!(rev.apply(&mut groups, &mut originals).unwrap());
         assert_eq!(originals[0][0].as_ref(), Some(&before[0]));
         assert!(!groups[0].reversed);
-        let restore = HoleGroupsModification::new(groups[0].front().signature.clone(), 0, ModificationKind::RestoreRemovedSegments);
+        let restore = HoleGroupsModification::new(
+            groups[0].front().signature.clone(),
+            0,
+            ModificationKind::RestoreRemovedSegments,
+        );
         assert!(restore.apply(&mut groups, &mut originals).unwrap());
         assert_eq!(groups[0].holes, before);
         assert_eq!(originals[0], vec![None]);
@@ -666,12 +802,25 @@ mod tests {
     fn split_by_orientation_needs_two_directions() {
         let up = bore(3.0, 0.0, [0.0, 0.0, 1.0], 1);
         let side = bore(3.0, 10.0, [1.0, 0.0, 0.0], 2);
-        let mut groups = vec![group(vec![up.clone(), side, bore(3.0, 20.0, [0.0, 0.0, 1.0], 3)], "2")];
+        let mut groups = vec![group(
+            vec![up.clone(), side, bore(3.0, 20.0, [0.0, 0.0, 1.0], 3)],
+            "2",
+        )];
         let mut originals = default_original_signatures(&groups);
-        let m = HoleGroupsModification::new(up.signature.signature.clone(), 0, ModificationKind::SplitByOrientation);
+        let m = HoleGroupsModification::new(
+            up.signature.signature.clone(),
+            0,
+            ModificationKind::SplitByOrientation,
+        );
         assert!(m.apply(&mut groups, &mut originals).unwrap());
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["2.1", "2.2"]);
-        assert_eq!(groups[0].holes.iter().map(|h| h.id).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["2.1", "2.2"]
+        );
+        assert_eq!(
+            groups[0].holes.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
         assert!(!m.apply(&mut groups, &mut originals).unwrap());
     }
 }

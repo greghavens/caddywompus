@@ -177,7 +177,11 @@ impl FilletData {
                 self.bottom.add(p)
             };
         } else {
-            self.bottom = if e { self.top.add(p) } else { self.top.subtract(p) };
+            self.bottom = if e {
+                self.top.add(p)
+            } else {
+                self.top.subtract(p)
+            };
         }
         self.update_major_radius();
     }
@@ -203,7 +207,11 @@ impl FilletData {
                 self.bottom.add(&r)
             };
         } else {
-            self.bottom = if expanding { self.top.add(&r) } else { self.top.subtract(&r) };
+            self.bottom = if expanding {
+                self.top.add(&r)
+            } else {
+                self.top.subtract(&r)
+            };
         }
         self.update_major_radius();
         self.update_angles();
@@ -301,10 +309,10 @@ impl FilletData {
         torus.read_xml(e, version)?;
         let mut f = Self::unread(torus);
         f.upper = FilletType::from_name(e.get("filletType").unwrap_or(""))? == FilletType::Upper;
-        if version > 17 {
-            if let Some(v) = e.get("filletRadiusMatchingType") {
-                f.matching = DimensionMatchingType::from_name(v, "filletRadiusMatchingType")?;
-            }
+        if version > 17
+            && let Some(v) = e.get("filletRadiusMatchingType")
+        {
+            f.matching = DimensionMatchingType::from_name(v, "filletRadiusMatchingType")?;
         }
         for c in &e.children {
             match c.name.as_str() {
@@ -380,7 +388,9 @@ mod tests {
         let mut f = FilletData::new(false);
         f.set_fillet_radius(&Dc::exact(0.5));
         f.set_top_radius(&Dc::exact(3.0));
-        let e = f.write_xml(Element::new("segment").attr("filletType", "Lower"), 18).unwrap();
+        let e = f
+            .write_xml(Element::new("segment").attr("filletType", "Lower"), 18)
+            .unwrap();
         let g = FilletData::from_xml(&e, 18).unwrap();
         assert!(!g.upper);
         assert!(g.top.is_equal(&f.top, EPS) && g.bottom.is_equal(&f.bottom, EPS));

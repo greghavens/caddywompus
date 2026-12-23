@@ -5,7 +5,7 @@
 
 use super::dimension::{DimensionConstraint as Dc, DimensionType};
 use super::pmi::{PmiTolerance, PmiToleranceType};
-use super::segment::{format_get_double, DimensionMatchingType};
+use super::segment::{DimensionMatchingType, format_get_double};
 use super::segment_signature::{CylinderData, SegmentSignature};
 use super::thread::ThreadDirection;
 use super::thread_data::thread_data_library;
@@ -43,7 +43,10 @@ pub struct DesignValue {
 impl DesignValue {
     #[must_use]
     pub fn new(value: f64) -> Self {
-        Self { value, tolerances: None }
+        Self {
+            value,
+            tolerances: None,
+        }
     }
 }
 
@@ -75,9 +78,13 @@ pub struct DesignHoleNote {
 
 /// The PMI attached to the faces of a segment (`getSegmentPMIData`).
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SegmentPmi {
     /// A dimension (`PMIDimensionData`): its nominal distance and tolerances.
-    Dimension { nominal_distance: Option<f64>, tolerances: Option<DesignTolerances> },
+    Dimension {
+        nominal_distance: Option<f64>,
+        tolerances: Option<DesignTolerances>,
+    },
     /// A hole/thread note.
     HoleNote(DesignHoleNote),
 }
@@ -109,7 +116,10 @@ impl PmiTolerance {
         };
         if t.upper.is_none() && t.lower.is_none() {
             return match kind {
-                PmiToleranceType::Max | PmiToleranceType::Min => Self { kind, ..Self::empty() },
+                PmiToleranceType::Max | PmiToleranceType::Min => Self {
+                    kind,
+                    ..Self::empty()
+                },
                 _ => Self::empty(),
             };
         }
@@ -151,7 +161,11 @@ pub struct SegmentRoles {
 
 /// `updatePMIDiameterFromDesign`: the PMI diameter of a cylinder, from a counterbore note on a
 /// counterbore segment, or else from a dimension with a nominal distance.
-pub fn update_pmi_diameter(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: SegmentRoles) -> bool {
+pub fn update_pmi_diameter(
+    c: &mut CylinderData,
+    pmi: Option<&SegmentPmi>,
+    roles: SegmentRoles,
+) -> bool {
     let Some(pmi) = pmi else {
         c.radius_matching = DimensionMatchingType::Geometry;
         return false;
@@ -159,9 +173,13 @@ pub fn update_pmi_diameter(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles
     let value = match pmi.note() {
         Some(note) if roles.counterbore && note.is_counterbore => note.counterbore_diameter.clone(),
         _ => match pmi {
-            SegmentPmi::Dimension { nominal_distance: Some(n), tolerances } => {
-                Some(DesignValue { value: *n, tolerances: tolerances.clone() })
-            }
+            SegmentPmi::Dimension {
+                nominal_distance: Some(n),
+                tolerances,
+            } => Some(DesignValue {
+                value: *n,
+                tolerances: tolerances.clone(),
+            }),
             _ => None,
         },
     };
@@ -176,7 +194,11 @@ pub fn update_pmi_diameter(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles
 
 /// `updatePMIDepthFromDesign`: the PMI depth of a cylinder from a hole note: the counterbore
 /// depth on a counterbore segment; otherwise a through note, or the depth.
-pub fn update_pmi_depth(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: SegmentRoles) -> bool {
+pub fn update_pmi_depth(
+    c: &mut CylinderData,
+    pmi: Option<&SegmentPmi>,
+    roles: SegmentRoles,
+) -> bool {
     let Some(note) = pmi.and_then(SegmentPmi::note) else {
         c.height_matching = DimensionMatchingType::Geometry;
         return false;
@@ -201,7 +223,11 @@ pub fn update_pmi_depth(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: S
 }
 
 /// `updatePMIFilletRadiusFromDesign`: the counterbore fillet radius of a counterbore segment.
-pub fn update_pmi_fillet_radius(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: SegmentRoles) -> bool {
+pub fn update_pmi_fillet_radius(
+    c: &mut CylinderData,
+    pmi: Option<&SegmentPmi>,
+    roles: SegmentRoles,
+) -> bool {
     let Some(note) = pmi.and_then(SegmentPmi::note) else {
         return false;
     };
@@ -217,7 +243,11 @@ pub fn update_pmi_fillet_radius(c: &mut CylinderData, pmi: Option<&SegmentPmi>, 
 
 /// `updatePMIThreadFromDesign`: the PMI thread of a cylinder from a threaded hole note in an
 /// ISO metric or ANSI unified category, and its PMI thread depth.
-pub fn update_pmi_thread(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: SegmentRoles) -> bool {
+pub fn update_pmi_thread(
+    c: &mut CylinderData,
+    pmi: Option<&SegmentPmi>,
+    roles: SegmentRoles,
+) -> bool {
     let Some(note) = pmi.and_then(SegmentPmi::note) else {
         return false;
     };
@@ -242,9 +272,17 @@ pub fn update_pmi_thread(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: 
     t.is_thread_defined = true;
     let size_text = note.thread_size.split('(').next().unwrap_or_default();
     t.set_size(format_get_double(size_text).unwrap_or(0.0) * mm_per_unit);
-    t.direction = if note.left_handed_thread { ThreadDirection::Left } else { ThreadDirection::Right };
+    t.direction = if note.left_handed_thread {
+        ThreadDirection::Left
+    } else {
+        ThreadDirection::Right
+    };
     t.set_category_name(&category);
-    if let Some(i) = t.available_designations.iter().position(|d| *d == note.thread_designation) {
+    if let Some(i) = t
+        .available_designations
+        .iter()
+        .position(|d| *d == note.thread_designation)
+    {
         t.set_designation_index(i32::try_from(i).unwrap_or(-1));
     }
     t.set_class(&note.thread_class);
@@ -262,7 +300,11 @@ pub fn update_pmi_thread(c: &mut CylinderData, pmi: Option<&SegmentPmi>, roles: 
 /// `ConeSegmentSignature::updatePMIFromDesign`: the countersink diameter and angle of a cone,
 /// from a countersink note on a countersink segment, or from any note with a countersink
 /// diameter.
-pub fn update_cone_pmi(s: &mut SegmentSignature, pmi: Option<&SegmentPmi>, roles: SegmentRoles) -> bool {
+pub fn update_cone_pmi(
+    s: &mut SegmentSignature,
+    pmi: Option<&SegmentPmi>,
+    roles: SegmentRoles,
+) -> bool {
     let Some(cone) = s.cone_values_mut() else {
         return false;
     };
@@ -295,7 +337,12 @@ mod tests {
     use super::*;
 
     fn tol(kind: u32, upper: Option<f64>, lower: Option<f64>) -> DesignTolerances {
-        DesignTolerances { tolerance_type: Some(kind), upper, lower, tolerance_class: "H7".into() }
+        DesignTolerances {
+            tolerance_type: Some(kind),
+            upper,
+            lower,
+            tolerance_class: "H7".into(),
+        }
     }
 
     #[test]
@@ -305,14 +352,29 @@ mod tests {
         let d = PmiTolerance::from_design(&tol(1, Some(0.2), Some(-0.1)), None);
         assert_eq!((d.upper, d.lower), (Some(0.2), Some(-0.1)));
         let l = PmiTolerance::from_design(&tol(3, Some(0.2), Some(-0.1)), Some(10.0));
-        assert_eq!((l.kind, l.minimum, l.maximum), (PmiToleranceType::Limits, Some(9.9), Some(10.2)));
+        assert_eq!(
+            (l.kind, l.minimum, l.maximum),
+            (PmiToleranceType::Limits, Some(9.9), Some(10.2))
+        );
         // Limits need the nominal; without one the tolerance stays empty.
-        assert_eq!(PmiTolerance::from_design(&tol(2, Some(0.2), None), None).kind, PmiToleranceType::None);
-        assert_eq!(PmiTolerance::from_design(&tol(4, None, None), None).kind, PmiToleranceType::Max);
-        assert_eq!(PmiTolerance::from_design(&tol(1, None, None), None).kind, PmiToleranceType::None);
+        assert_eq!(
+            PmiTolerance::from_design(&tol(2, Some(0.2), None), None).kind,
+            PmiToleranceType::None
+        );
+        assert_eq!(
+            PmiTolerance::from_design(&tol(4, None, None), None).kind,
+            PmiToleranceType::Max
+        );
+        assert_eq!(
+            PmiTolerance::from_design(&tol(1, None, None), None).kind,
+            PmiToleranceType::None
+        );
         let f = PmiTolerance::from_design(&tol(8, Some(0.0), None), None);
         assert_eq!(f.designation.as_deref(), Some("H7"));
-        assert_eq!(PmiTolerance::from_design(&tol(10, Some(1.0), None), None).kind, PmiToleranceType::None);
+        assert_eq!(
+            PmiTolerance::from_design(&tol(10, Some(1.0), None), None).kind,
+            PmiToleranceType::None
+        );
     }
 
     #[test]
@@ -323,22 +385,43 @@ mod tests {
             ..DesignHoleNote::default()
         });
         let mut c = CylinderData::default();
-        let cb = SegmentRoles { counterbore: true, countersink: false };
+        let cb = SegmentRoles {
+            counterbore: true,
+            countersink: false,
+        };
         assert!(update_pmi_diameter(&mut c, Some(&note), cb));
         assert_eq!(c.radius_matching, DimensionMatchingType::Pmi);
         assert_eq!(c.pmi_diameter.dimension, Dc::exact(12.0));
         let mut plain = CylinderData::default();
-        assert!(!update_pmi_diameter(&mut plain, Some(&note), SegmentRoles::default()));
+        assert!(!update_pmi_diameter(
+            &mut plain,
+            Some(&note),
+            SegmentRoles::default()
+        ));
         assert_eq!(plain.radius_matching, DimensionMatchingType::Geometry);
     }
 
     #[test]
     fn a_through_note_sets_a_through_depth() {
-        let note = SegmentPmi::HoleNote(DesignHoleNote { through: Some(true), ..DesignHoleNote::default() });
+        let note = SegmentPmi::HoleNote(DesignHoleNote {
+            through: Some(true),
+            ..DesignHoleNote::default()
+        });
         let mut c = CylinderData::default();
-        assert!(update_pmi_depth(&mut c, Some(&note), SegmentRoles::default()));
+        assert!(update_pmi_depth(
+            &mut c,
+            Some(&note),
+            SegmentRoles::default()
+        ));
         assert!(c.pmi_depth_is_through());
-        let dim = SegmentPmi::Dimension { nominal_distance: Some(5.0), tolerances: None };
-        assert!(!update_pmi_depth(&mut CylinderData::default(), Some(&dim), SegmentRoles::default()));
+        let dim = SegmentPmi::Dimension {
+            nominal_distance: Some(5.0),
+            tolerances: None,
+        };
+        assert!(!update_pmi_depth(
+            &mut CylinderData::default(),
+            Some(&dim),
+            SegmentRoles::default()
+        ));
     }
 }

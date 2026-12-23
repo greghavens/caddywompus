@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::pmi::BadOptionalAccess;
-use super::segment::{extract_double_attribute, stoi, TemplateError};
+use super::segment::{TemplateError, extract_double_attribute, stoi};
 use crate::additive::fea::format_f;
 use crate::xml::Element;
 
@@ -40,7 +40,10 @@ impl GeometryType {
             "chain" => Self::Chain,
             "face_contour" => Self::FaceContour,
             _ => {
-                return Err(TemplateError::UnrecognizedEnumValue { attribute: "type".into(), value: s.into() });
+                return Err(TemplateError::UnrecognizedEnumValue {
+                    attribute: "type".into(),
+                    value: s.into(),
+                });
             }
         })
     }
@@ -59,7 +62,11 @@ impl HoleGeometryIndex {
     /// `HoleGeometryIndex(index, segmentId, type)`.
     #[must_use]
     pub fn new(index: i32, segment_id: i32, kind: GeometryType) -> Self {
-        Self { index, kind, segment_id }
+        Self {
+            index,
+            kind,
+            segment_id,
+        }
     }
 
     /// `getIndexAsString`: the index attribute's name.
@@ -76,14 +83,22 @@ impl HoleGeometryIndex {
     /// from version 3 so is `segmentId` (before that the index stands for it).
     pub fn from_xml(e: &Element, version: i32) -> Result<Self, TemplateError> {
         let kind = GeometryType::from_name(&e.name)?;
-        let mut g = Self { index: 0, kind, segment_id: 0 };
+        let mut g = Self {
+            index: 0,
+            kind,
+            segment_id: 0,
+        };
         let a = g.index_attribute();
-        let v = e.get(a).ok_or_else(|| TemplateError::AttributeMissing(a.into()))?;
+        let v = e
+            .get(a)
+            .ok_or_else(|| TemplateError::AttributeMissing(a.into()))?;
         g.index = stoi(v)?;
         if version < 3 {
             g.segment_id = g.index;
         } else {
-            let v = e.get("segmentId").ok_or_else(|| TemplateError::AttributeMissing("segmentId".into()))?;
+            let v = e
+                .get("segmentId")
+                .ok_or_else(|| TemplateError::AttributeMissing("segmentId".into()))?;
             g.segment_id = stoi(v)?;
         }
         Ok(g)
@@ -217,7 +232,9 @@ impl PresetSelectionOptions {
     pub fn is_valid(&self) -> bool {
         match self.method {
             PresetSelectionMethod::Default | PresetSelectionMethod::Manual => true,
-            PresetSelectionMethod::Prefer | PresetSelectionMethod::Require => !self.contains.is_empty(),
+            PresetSelectionMethod::Prefer | PresetSelectionMethod::Require => {
+                !self.contains.is_empty()
+            }
         }
     }
 }
@@ -301,7 +318,10 @@ impl ToolSelectionOptions {
     /// `ToolSelectionOptions(method)`: everything else unset.
     #[must_use]
     pub fn new(method: ToolSelectionMethod) -> Self {
-        Self { method, ..Self::default() }
+        Self {
+            method,
+            ..Self::default()
+        }
     }
 
     /// `requiresThreadData`: tapping and the core drills.
@@ -336,10 +356,12 @@ impl ToolSelectionOptions {
                 (Some(lo), Some(hi)) => lo > 0.0 && lo <= hi,
                 _ => false,
             },
-            M::MinMaxDiameterRatio => match (self.minimum_diameter_ratio, self.maximum_diameter_ratio) {
-                (Some(lo), Some(hi)) => lo > 0.0 && lo <= hi,
-                _ => false,
-            },
+            M::MinMaxDiameterRatio => {
+                match (self.minimum_diameter_ratio, self.maximum_diameter_ratio) {
+                    (Some(lo), Some(hi)) => lo > 0.0 && lo <= hi,
+                    _ => false,
+                }
+            }
             M::Tapping | M::CoreDrillForThread | M::CoreDrillForFormTap => true,
         };
         let range = |r: &CheckedRange, positive_max: bool| !r.check || r.is_valid(positive_max);
@@ -384,7 +406,8 @@ impl ToolSelectionOptions {
             t.minimum_diameter_ratio = Some(extract_double_attribute(e, "minimumDiameterRatio")?);
             t.maximum_diameter_ratio = Some(extract_double_attribute(e, "maximumDiameterRatio")?);
         }
-        t.length_below_holder = CheckedRange::read(e, "minimumLengthBelowHolder", "maximumLengthBelowHolder")?;
+        t.length_below_holder =
+            CheckedRange::read(e, "minimumLengthBelowHolder", "maximumLengthBelowHolder")?;
         t.tip_angle = CheckedRange::read(e, "minimumTipAngle", "maximumTipAngle")?;
         t.chamfer_angle = CheckedRange::read(e, "minimumChamferAngle", "maximumChamferAngle")?;
         t.corner_radius = CheckedRange::read(e, "minimumCornerRadius", "maximumCornerRadius")?;
@@ -393,8 +416,11 @@ impl ToolSelectionOptions {
         t.check_minimum_length_above_top = expr.is_some() && applies.is_some();
         if let (true, Some(x), Some(a)) = (t.check_minimum_length_above_top, expr, applies) {
             t.minimum_length_above_top_expression = x.to_string();
-            t.minimum_length_above_top_applies_to =
-                if a == "shoulder" { LengthAboveTopAppliesTo::Shoulder } else { LengthAboveTopAppliesTo::Flute };
+            t.minimum_length_above_top_applies_to = if a == "shoulder" {
+                LengthAboveTopAppliesTo::Shoulder
+            } else {
+                LengthAboveTopAppliesTo::Flute
+            };
         }
         if let Some(v) = e.get("drillTipThroughBottom") {
             t.drill_tip_through_bottom = v == "True";
@@ -403,7 +429,10 @@ impl ToolSelectionOptions {
             t.break_through_depth = extract_double_attribute(e, "breakThroughDepth")?;
         }
         if let Some(m) = e.get("presetSelectionMethod") {
-            t.preset = PresetSelectionOptions { method: PresetSelectionMethod::from_name(m)?, contains: String::new() };
+            t.preset = PresetSelectionOptions {
+                method: PresetSelectionMethod::from_name(m)?,
+                contains: String::new(),
+            };
             if let Some(c) = e.get("presetContains") {
                 t.preset.contains = c.to_string();
             }
@@ -437,19 +466,36 @@ impl ToolSelectionOptions {
                 LengthAboveTopAppliesTo::Flute => "flute",
             };
             e.set_attr("minimumLengthAboveTopAppliesTo", a);
-            e.set_attr("minimumLengthAboveTopExpression", self.minimum_length_above_top_expression.as_str());
+            e.set_attr(
+                "minimumLengthAboveTopExpression",
+                self.minimum_length_above_top_expression.as_str(),
+            );
         }
-        e.set_attr("drillTipThroughBottom", if self.drill_tip_through_bottom { "True" } else { "False" });
+        e.set_attr(
+            "drillTipThroughBottom",
+            if self.drill_tip_through_bottom {
+                "True"
+            } else {
+                "False"
+            },
+        );
         if self.drill_tip_through_bottom {
             e.set_attr("breakThroughDepth", format_f(self.break_through_depth));
         }
         if self.method == ToolSelectionMethod::SpecificTool {
             return Ok(e);
         }
-        self.length_below_holder.write(&mut e, "minimumLengthBelowHolder", "maximumLengthBelowHolder")?;
-        self.tip_angle.write(&mut e, "minimumTipAngle", "maximumTipAngle")?;
-        self.chamfer_angle.write(&mut e, "minimumChamferAngle", "maximumChamferAngle")?;
-        self.corner_radius.write(&mut e, "minimumCornerRadius", "maximumCornerRadius")?;
+        self.length_below_holder.write(
+            &mut e,
+            "minimumLengthBelowHolder",
+            "maximumLengthBelowHolder",
+        )?;
+        self.tip_angle
+            .write(&mut e, "minimumTipAngle", "maximumTipAngle")?;
+        self.chamfer_angle
+            .write(&mut e, "minimumChamferAngle", "maximumChamferAngle")?;
+        self.corner_radius
+            .write(&mut e, "minimumCornerRadius", "maximumCornerRadius")?;
         e.set_attr("presetSelectionMethod", self.preset.method.as_str());
         if !self.preset.contains.is_empty() {
             e.set_attr("presetContains", self.preset.contains.as_str());
@@ -516,10 +562,13 @@ impl HoleOperationType {
 
     /// `operationTypeAsEnum`; any other name is refused.
     pub fn from_name(s: &str) -> Result<Self, TemplateError> {
-        Self::ALL.into_iter().find(|t| t.as_str() == s).ok_or_else(|| TemplateError::UnrecognizedEnumValue {
-            attribute: "operationType".into(),
-            value: s.into(),
-        })
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| TemplateError::UnrecognizedEnumValue {
+                attribute: "operationType".into(),
+                value: s.into(),
+            })
     }
 }
 
@@ -557,13 +606,19 @@ impl HoleOperationData {
     /// `createValidHoleOperationData`: an empty operation marked valid.
     #[must_use]
     pub fn new_valid() -> Self {
-        Self { valid: true, ..Self::default() }
+        Self {
+            valid: true,
+            ..Self::default()
+        }
     }
 
     /// `isTap`.
     #[must_use]
     pub fn is_tap(&self) -> bool {
-        matches!(self.operation_type, HoleOperationType::RightTap | HoleOperationType::LeftTap)
+        matches!(
+            self.operation_type,
+            HoleOperationType::RightTap | HoleOperationType::LeftTap
+        )
     }
 
     /// `isThread`.
@@ -587,7 +642,9 @@ impl HoleOperationData {
         use ToolSelectionMethod as M;
         let t = &mut self.tool_selection;
         match self.operation_type {
-            HoleOperationType::RightTap | HoleOperationType::LeftTap => *t = ToolSelectionOptions::new(M::Tapping),
+            HoleOperationType::RightTap | HoleOperationType::LeftTap => {
+                *t = ToolSelectionOptions::new(M::Tapping)
+            }
             HoleOperationType::MillingThread => {
                 *t = ToolSelectionOptions::new(M::DiameterRatio);
                 t.tool_diameter_ratio = Some(0.7);
@@ -606,7 +663,11 @@ impl HoleOperationData {
             _ => {
                 *t = ToolSelectionOptions::new(M::DiameterRatio);
                 t.tool_diameter_ratio = Some(ratio);
-                t.search_tolerance = Some(if ratio <= 0.95 || 1.05 <= ratio { 0.5 } else { 0.05 });
+                t.search_tolerance = Some(if ratio <= 0.95 || 1.05 <= ratio {
+                    0.5
+                } else {
+                    0.05
+                });
             }
         }
     }
@@ -615,7 +676,8 @@ impl HoleOperationData {
     /// is dropped).
     fn read_hole_mapping(&mut self, e: &Element, version: i32) -> Result<(), TemplateError> {
         for c in &e.children {
-            self.mapping.insert(HoleGeometryIndex::from_xml(c, version)?);
+            self.mapping
+                .insert(HoleGeometryIndex::from_xml(c, version)?);
         }
         Ok(())
     }
@@ -642,7 +704,9 @@ impl HoleOperationData {
                         .into(),
                 ));
             }
-            let t = e.get("operationType").ok_or_else(|| TemplateError::AttributeMissing("operationType".into()))?;
+            let t = e
+                .get("operationType")
+                .ok_or_else(|| TemplateError::AttributeMissing("operationType".into()))?;
             d.operation_type = HoleOperationType::from_name(t)?;
             if e.get("modelRadialClearance").is_some() {
                 d.model_radial_clearance = extract_double_attribute(e, "modelRadialClearance")?;
@@ -668,15 +732,22 @@ impl HoleOperationData {
                 };
                 d.migrate_legacy_tool_selection(ratio);
             }
-            if d.version < 4 && d.is_tap() && d.tool_selection.method != ToolSelectionMethod::SpecificTool {
+            if d.version < 4
+                && d.is_tap()
+                && d.tool_selection.method != ToolSelectionMethod::SpecificTool
+            {
                 d.tool_selection = ToolSelectionOptions::new(ToolSelectionMethod::Tapping);
             }
         }
-        if d.tool_selection.method == ToolSelectionMethod::ExactDiameter && d.tool_selection.exact_diameter.is_none() {
+        if d.tool_selection.method == ToolSelectionMethod::ExactDiameter
+            && d.tool_selection.exact_diameter.is_none()
+        {
             return Err(TemplateError::AttributeMissing("exactToolDiameter".into()));
         }
         if !d.tool_selection.is_valid() {
-            return Err(TemplateError::Invalid("Invalid tool selection options".into()));
+            return Err(TemplateError::Invalid(
+                "Invalid tool selection options".into(),
+            ));
         }
         d.valid = true;
         Ok(d)
@@ -692,7 +763,10 @@ impl HoleOperationData {
         Ok(Element::new("holeData")
             .attr("operationType", self.operation_type.as_str())
             .attr("version", CURRENT_HOLE_OPERATION_DATA_VERSION.to_string())
-            .attr("modelRadialClearance", format_f(self.model_radial_clearance))
+            .attr(
+                "modelRadialClearance",
+                format_f(self.model_radial_clearance),
+            )
             .attr("modelAxialClearance", format_f(self.model_axial_clearance))
             .child(self.tool_selection.to_xml()?)
             .child(mapping))
@@ -722,7 +796,10 @@ mod tests {
         assert_eq!(e.get("indexBelowThis"), Some("3"));
         let old = Element::new("chain").attr("indexBelowThis", "3");
         assert_eq!(HoleGeometryIndex::from_xml(&old, 2).unwrap().segment_id, 3);
-        assert_eq!(HoleGeometryIndex::from_xml(&old, 3), Err(TemplateError::AttributeMissing("segmentId".into())));
+        assert_eq!(
+            HoleGeometryIndex::from_xml(&old, 3),
+            Err(TemplateError::AttributeMissing("segmentId".into()))
+        );
     }
 
     #[test]
@@ -732,7 +809,11 @@ mod tests {
         t.tool_diameter_ratio = Some(1.0);
         t.search_tolerance = Some(0.05);
         assert!(t.is_valid());
-        t.tip_angle = CheckedRange { check: true, minimum: Some(120.0), maximum: Some(90.0) };
+        t.tip_angle = CheckedRange {
+            check: true,
+            minimum: Some(120.0),
+            maximum: Some(90.0),
+        };
         assert!(!t.is_valid());
         t.tip_angle.maximum = Some(140.0);
         assert!(t.is_valid());
@@ -746,14 +827,18 @@ mod tests {
         let e = Element::new("toolSelection").attr("selectionMethod", "threadMilling");
         let t = ToolSelectionOptions::from_xml(&e).unwrap();
         assert_eq!(t.method, ToolSelectionMethod::DiameterRatio);
-        assert_eq!((t.tool_diameter_ratio, t.search_tolerance), (Some(0.7), Some(0.1)));
+        assert_eq!(
+            (t.tool_diameter_ratio, t.search_tolerance),
+            (Some(0.7), Some(0.1))
+        );
     }
 
     #[test]
     fn an_operation_round_trips() {
         let mut d = HoleOperationData::new_valid();
         d.operation_type = HoleOperationType::FlatEndMill;
-        d.mapping.insert(HoleGeometryIndex::new(0, 0, GeometryType::CircularFace));
+        d.mapping
+            .insert(HoleGeometryIndex::new(0, 0, GeometryType::CircularFace));
         d.tool_selection = ToolSelectionOptions::new(ToolSelectionMethod::MinMaxDiameterRatio);
         d.tool_selection.minimum_diameter_ratio = Some(0.501);
         d.tool_selection.maximum_diameter_ratio = Some(0.85);
@@ -769,20 +854,40 @@ mod tests {
     #[test]
     fn an_operation_needs_geometry_and_a_known_version() {
         let e = Element::new("holeData").attr("operationType", "drill");
-        assert_eq!(HoleOperationData::from_xml(&e), Err(TemplateError::AttributeMissing("holeMapping".into())));
-        let e = Element::new("holeData").attr("version", "7").attr("operationType", "drill");
-        assert!(matches!(HoleOperationData::from_xml(&e), Err(TemplateError::Invalid(_))));
+        assert_eq!(
+            HoleOperationData::from_xml(&e),
+            Err(TemplateError::AttributeMissing("holeMapping".into()))
+        );
+        let e = Element::new("holeData")
+            .attr("version", "7")
+            .attr("operationType", "drill");
+        assert!(matches!(
+            HoleOperationData::from_xml(&e),
+            Err(TemplateError::Invalid(_))
+        ));
     }
 
     #[test]
     fn first_format_operations_get_rules_from_their_kind() {
-        let map = Element::new("holeMapping").child(Element::new("circular_face").attr("index", "0"));
-        let e = Element::new("holeData").attr("operationType", "spot").child(map.clone());
+        let map =
+            Element::new("holeMapping").child(Element::new("circular_face").attr("index", "0"));
+        let e = Element::new("holeData")
+            .attr("operationType", "spot")
+            .child(map.clone());
         let d = HoleOperationData::from_xml(&e).unwrap();
         assert_eq!(d.tool_selection.method, ToolSelectionMethod::DiameterRatio);
         assert_eq!(d.tool_selection.search_tolerance, Some(10.0));
-        let e = Element::new("holeData").attr("operationType", "drill").attr("toolDiameterRatio", "0.5").child(map);
+        let e = Element::new("holeData")
+            .attr("operationType", "drill")
+            .attr("toolDiameterRatio", "0.5")
+            .child(map);
         let d = HoleOperationData::from_xml(&e).unwrap();
-        assert_eq!((d.tool_selection.tool_diameter_ratio, d.tool_selection.search_tolerance), (Some(0.5), Some(0.5)));
+        assert_eq!(
+            (
+                d.tool_selection.tool_diameter_ratio,
+                d.tool_selection.search_tolerance
+            ),
+            (Some(0.5), Some(0.5))
+        );
     }
 }

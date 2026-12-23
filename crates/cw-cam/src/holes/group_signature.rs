@@ -12,10 +12,14 @@ use super::dimension::DimensionConstraint as Dc;
 use super::hole_signature::{
     HoleMatchingOptions, HoleSignature, HoleSignatureView, HoleSignatureViewMut, HoleType,
 };
-use super::pmi::BadOptionalAccess;
-use super::recognition::{self, HoleCode, Segment as RecognisedSegment, SegmentKind as RecognisedKind};
 use super::operation::HoleGeometryIndex;
-use super::segment::{ConeData, ConeDefinitionType, DimensionMatchingType, HoleFaceType, RadialChange, TopBottom};
+use super::pmi::BadOptionalAccess;
+use super::recognition::{
+    self, HoleCode, Segment as RecognisedSegment, SegmentKind as RecognisedKind,
+};
+use super::segment::{
+    ConeData, ConeDefinitionType, DimensionMatchingType, HoleFaceType, RadialChange, TopBottom,
+};
 use super::segment_signature::{
     CylinderData, GeometryIssue, SegmentBase, SegmentGeometry, SegmentKind, SegmentOperations,
     SegmentSignature,
@@ -131,9 +135,11 @@ pub fn segment_roles(segments: &[&RecognisedSegment]) -> Vec<SegmentRoles> {
     let first = segments[0];
     let top_d = |s: &RecognisedSegment| 2.0 * s.top_radius;
     let bottom_d = |s: &RecognisedSegment| 2.0 * s.bottom_radius;
-    let Some(next) = segments[1..].iter().copied().find(|s| {
-        s.kind != first.kind || (top_d(s) - bottom_d(first)).abs() >= ROLE_EPS
-    }) else {
+    let Some(next) = segments[1..]
+        .iter()
+        .copied()
+        .find(|s| s.kind != first.kind || (top_d(s) - bottom_d(first)).abs() >= ROLE_EPS)
+    else {
         return roles;
     };
     if first.kind == RecognisedKind::Cylinder && next.kind != RecognisedKind::Cone {
@@ -172,7 +178,12 @@ fn issue_of(code: HoleCode) -> Option<GeometryIssue> {
 
 /// `SegmentSignature(id, faceType, Segment, document)`: the source geometry (the faces, the
 /// axis and the recognised issues), the colour the faces share and the PMI note.
-fn base_from(id: u64, face: HoleFaceType, s: &RecognisedSegment, design: &dyn HoleDesign) -> SegmentBase {
+fn base_from(
+    id: u64,
+    face: HoleFaceType,
+    s: &RecognisedSegment,
+    design: &dyn HoleDesign,
+) -> SegmentBase {
     let faces = faces_of(s);
     let mut issues = Vec::new();
     let mut add = |i: GeometryIssue| {
@@ -206,7 +217,12 @@ fn base_from(id: u64, face: HoleFaceType, s: &RecognisedSegment, design: &dyn Ho
         base.has_pmi_notes = true;
         base.pmi_notes = note;
     }
-    base.geometry = Some(SegmentGeometry { faces, normal: v(s.axis()), thread_data: None, issues });
+    base.geometry = Some(SegmentGeometry {
+        faces,
+        normal: v(s.axis()),
+        thread_data: None,
+        issues,
+    });
     base
 }
 
@@ -236,14 +252,26 @@ fn cylinder_from(
         height: Dc::exact(s.height()),
         ..CylinderData::default()
     };
-    let faces = base.geometry.as_ref().map(|g| g.faces.clone()).unwrap_or_default();
+    let faces = base
+        .geometry
+        .as_ref()
+        .map(|g| g.faces.clone())
+        .unwrap_or_default();
     if let Some(t) = design.modelled_thread(&faces) {
         if let Some(g) = base.geometry.as_mut() {
             g.thread_data = Some(t.data.clone());
         }
-        let direction = if t.right_handed { ThreadDirection::Right } else { ThreadDirection::Left };
+        let direction = if t.right_handed {
+            ThreadDirection::Right
+        } else {
+            ThreadDirection::Left
+        };
         c.thread = ThreadSignature::from_thread(Some(&t.data), direction);
-        c.thread_depth = if t.full_length { Dc::custom() } else { Dc::exact(t.length) };
+        c.thread_depth = if t.full_length {
+            Dc::custom()
+        } else {
+            Dc::exact(t.length)
+        };
     }
     if !design::update_pmi_diameter(&mut c, pmi, roles) && c.radius.has_nominal_value() {
         c.pmi_diameter.dimension = Dc::exact(2.0 * c.radius.exact_or_nominal_value());
@@ -251,7 +279,10 @@ fn cylinder_from(
     design::update_pmi_depth(&mut c, pmi, roles);
     design::update_pmi_thread(&mut c, pmi, roles);
     design::update_pmi_fillet_radius(&mut c, pmi, roles);
-    SegmentSignature { base, kind: SegmentKind::Cylinder(c) }
+    SegmentSignature {
+        base,
+        kind: SegmentKind::Cylinder(c),
+    }
 }
 
 fn cone_from(
@@ -262,17 +293,27 @@ fn cone_from(
     roles: SegmentRoles,
 ) -> SegmentSignature {
     let base = base_from(id, HoleFaceType::Cone, s, design);
-    let radial_change =
-        if s.top_radius <= s.bottom_radius { RadialChange::Increasing } else { RadialChange::Decreasing };
+    let radial_change = if s.top_radius <= s.bottom_radius {
+        RadialChange::Increasing
+    } else {
+        RadialChange::Decreasing
+    };
     let mut cone = ConeData {
-        radii: TopBottom { radial_change, top: Dc::exact(s.top_radius), bottom: Dc::exact(s.bottom_radius) },
+        radii: TopBottom {
+            radial_change,
+            top: Dc::exact(s.top_radius),
+            bottom: Dc::exact(s.bottom_radius),
+        },
         height: Dc::exact(s.height()),
         definition: ConeDefinitionType::TopRadiusBottomRadiusHeight,
         pmi_cone_angle: Dc::none(),
         ..ConeData::default()
     };
     cone.compute_dependent_value(true);
-    let mut seg = SegmentSignature { base, kind: SegmentKind::Cone(cone) };
+    let mut seg = SegmentSignature {
+        base,
+        kind: SegmentKind::Cone(cone),
+    };
     if !design::update_cone_pmi(&mut seg, pmi, roles) {
         let top = seg.top_radius();
         if top.has_nominal_value() {
@@ -295,14 +336,17 @@ fn torus_from(id: u64, s: &RecognisedSegment, design: &dyn HoleDesign) -> Segmen
     t.top_angle = Dc::exact(top);
     t.sweep = Dc::exact(sweep);
     t.invalidate_cache();
-    let mut seg = SegmentSignature { base: base.clone(), kind: SegmentKind::Torus(t) };
+    let mut seg = SegmentSignature {
+        base: base.clone(),
+        kind: SegmentKind::Torus(t),
+    };
     let missing = !seg.top_radius().is_valid() || !seg.bottom_radius().is_valid();
     let degenerate = s.top_radius.abs() < EPS / 2.0 && s.bottom_radius.abs() < EPS / 2.0;
     if missing || degenerate {
-        if let Some(g) = base.geometry.as_mut() {
-            if !g.issues.contains(&GeometryIssue::TorusWithoutData) {
-                g.issues.push(GeometryIssue::TorusWithoutData);
-            }
+        if let Some(g) = base.geometry.as_mut()
+            && !g.issues.contains(&GeometryIssue::TorusWithoutData)
+        {
+            g.issues.push(GeometryIssue::TorusWithoutData);
         }
         seg.base = base;
     }
@@ -312,10 +356,20 @@ fn torus_from(id: u64, s: &RecognisedSegment, design: &dyn HoleDesign) -> Segmen
 /// `FlatSegmentSignature(id, face, normal, top, bottom)`.
 fn flat_from(id: u64, s: &RecognisedSegment, design: &dyn HoleDesign) -> SegmentSignature {
     let base = base_from(id, HoleFaceType::Flat, s, design);
-    let radial_change =
-        if s.top_radius - s.bottom_radius > EPS { RadialChange::Decreasing } else { RadialChange::Increasing };
-    let radii = TopBottom { radial_change, top: Dc::exact(s.top_radius), bottom: Dc::exact(s.bottom_radius) };
-    SegmentSignature { base, kind: SegmentKind::Flat(radii) }
+    let radial_change = if s.top_radius - s.bottom_radius > EPS {
+        RadialChange::Decreasing
+    } else {
+        RadialChange::Increasing
+    };
+    let radii = TopBottom {
+        radial_change,
+        top: Dc::exact(s.top_radius),
+        bottom: Dc::exact(s.bottom_radius),
+    };
+    SegmentSignature {
+        base,
+        kind: SegmentKind::Flat(radii),
+    }
 }
 
 impl HoleGroupSignature {
@@ -330,8 +384,11 @@ impl HoleGroupSignature {
     ) -> Self {
         let mut signature = HoleSignature::new();
         signature.tolerance = 0.005;
-        let shaped: Vec<&RecognisedSegment> =
-            hole.segments.iter().filter(|s| s.kind != RecognisedKind::Flat).collect();
+        let shaped: Vec<&RecognisedSegment> = hole
+            .segments
+            .iter()
+            .filter(|s| s.kind != RecognisedKind::Flat)
+            .collect();
         let roles = segment_roles(&shaped);
         let mut shaped_index = 0;
         for s in &hole.segments {
@@ -357,13 +414,26 @@ impl HoleGroupSignature {
             .iter()
             .filter_map(|c| match c {
                 HoleCode::ErrorMissingFlatFace => Some(GroupHoleCode::MissingFlatFace),
-                HoleCode::WarningBottomFaceNotPerpendicular => Some(GroupHoleCode::BottomFaceNotPerpendicular),
+                HoleCode::WarningBottomFaceNotPerpendicular => {
+                    Some(GroupHoleCode::BottomFaceNotPerpendicular)
+                }
                 _ => None,
             })
             .collect();
-        let mut g = Self { signature, top: v(hole.top), normal: v(hole.normal), codes, split: hole.partial, thread_diameter_override: None };
+        let mut g = Self {
+            signature,
+            top: v(hole.top),
+            normal: v(hole.normal),
+            codes,
+            split: hole.partial,
+            thread_diameter_override: None,
+        };
         g.check_and_add_fillet_for_counterbore_pmi();
-        g.signature.set_hole_type(if hole.hole_type == 1 { HoleType::Through } else { HoleType::Blind });
+        g.signature.set_hole_type(if hole.hole_type == 1 {
+            HoleType::Through
+        } else {
+            HoleType::Blind
+        });
         g.signature.repair_threaded_through();
         g.signature.update_cylinder_full_heights();
         if let Some(ops) = operations {
@@ -384,9 +454,10 @@ impl HoleGroupSignature {
         let sig = &mut self.signature;
         for i in (0..sig.segments.len()).rev() {
             let normal = match &sig.segments[i] {
-                SegmentSignature { kind: SegmentKind::Cylinder(c), base } if has_pmi_counterbore_radius(c) => {
-                    base.geometry.as_ref().map(|g| g.normal)
-                }
+                SegmentSignature {
+                    kind: SegmentKind::Cylinder(c),
+                    base,
+                } if has_pmi_counterbore_radius(c) => base.geometry.as_ref().map(|g| g.normal),
                 _ => continue,
             };
             let mut torus_faces = Vec::new();
@@ -401,9 +472,10 @@ impl HoleGroupSignature {
             }
             sig.add_lower_fillet_for_counterbore_pmi(i);
             let normal = normal.unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            for (offset, faces, face) in
-                [(1, &torus_faces, HoleFaceType::Torus), (2, &flat_faces, HoleFaceType::Flat)]
-            {
+            for (offset, faces, face) in [
+                (1, &torus_faces, HoleFaceType::Torus),
+                (2, &flat_faces, HoleFaceType::Flat),
+            ] {
                 let n = sig.segments.len();
                 if i + offset < n && !faces.is_empty() {
                     let s = &mut sig.segments[i + offset];
@@ -438,8 +510,12 @@ impl HoleGroupSignature {
             if usize::try_from(g.index).ok() == Some(n) {
                 continue;
             }
-            let Ok(i) = usize::try_from(g.index) else { continue };
-            let Some(seg) = self.signature.segments.get(i) else { continue };
+            let Ok(i) = usize::try_from(g.index) else {
+                continue;
+            };
+            let Some(seg) = self.signature.segments.get(i) else {
+                continue;
+            };
             if seg.base.face_type != HoleFaceType::Cylinder {
                 continue;
             }
@@ -470,7 +546,9 @@ impl HoleGroupSignature {
     pub fn pmi_thread_data<'a>(&self, library: &'a ThreadDataLibrary) -> Option<&'a ThreadData> {
         let mut best: Option<&ThreadData> = None;
         for seg in &self.signature.segments {
-            let Some(c) = seg.cylinder_data() else { continue };
+            let Some(c) = seg.cylinder_data() else {
+                continue;
+            };
             if !c.is_threaded() || c.thread_matching != DimensionMatchingType::Pmi {
                 continue;
             }
@@ -478,10 +556,10 @@ impl HoleGroupSignature {
             if t.category.is_empty() || t.designation.is_empty() {
                 continue;
             }
-            if let Some(td) = library.thread_data(&t.category, &t.designation, &t.thread_class) {
-                if best.is_none_or(|b| b.minor_diameter_low > td.minor_diameter_low) {
-                    best = Some(td);
-                }
+            if let Some(td) = library.thread_data(&t.category, &t.designation, &t.thread_class)
+                && best.is_none_or(|b| b.minor_diameter_low > td.minor_diameter_low)
+            {
+                best = Some(td);
             }
         }
         best
@@ -496,7 +574,14 @@ impl HoleGroupSignature {
             if !seg.base.has_source_geometry() {
                 continue;
             }
-            let Some(td) = seg.base.geometry.as_ref().and_then(|g| g.thread_data.as_ref()) else { continue };
+            let Some(td) = seg
+                .base
+                .geometry
+                .as_ref()
+                .and_then(|g| g.thread_data.as_ref())
+            else {
+                continue;
+            };
             if best.is_none_or(|b| b.minor_diameter_low > td.minor_diameter_low) {
                 best = Some(td);
             }
@@ -508,18 +593,33 @@ impl HoleGroupSignature {
     pub fn add_hole_operations(&mut self, map: &dyn HoleGeometryToOperations) {
         for s in &mut self.signature.segments {
             let faces = geometry_faces(s);
-            let SegmentOperations { mut operations, mut top_operations, mut bottom_operations } =
-                s.base.ops.clone();
+            let SegmentOperations {
+                mut operations,
+                mut top_operations,
+                mut bottom_operations,
+            } = s.base.ops.clone();
             operations.extend(map.operation_ids(OperationGeometry::Faces(&faces)));
-            top_operations.extend(map.operation_ids(OperationGeometry::ContourEdges { faces: &faces, top: true }));
-            bottom_operations
-                .extend(map.operation_ids(OperationGeometry::ContourEdges { faces: &faces, top: false }));
-            s.base.ops = SegmentOperations { operations, top_operations, bottom_operations };
+            top_operations.extend(map.operation_ids(OperationGeometry::ContourEdges {
+                faces: &faces,
+                top: true,
+            }));
+            bottom_operations.extend(map.operation_ids(OperationGeometry::ContourEdges {
+                faces: &faces,
+                top: false,
+            }));
+            s.base.ops = SegmentOperations {
+                operations,
+                top_operations,
+                bottom_operations,
+            };
         }
     }
 
     fn any_geometry(&self, f: impl Fn(&SegmentGeometry) -> bool) -> bool {
-        self.signature.segments.iter().any(|s| s.base.geometry.as_ref().is_some_and(&f))
+        self.signature
+            .segments
+            .iter()
+            .any(|s| s.base.geometry.as_ref().is_some_and(&f))
     }
 
     /// `hasLargeFaceWarning`.
@@ -555,7 +655,8 @@ impl HoleGroupSignature {
     /// `hasBottomFaceNotPerpendicularWarning`.
     #[must_use]
     pub fn has_bottom_face_not_perpendicular_warning(&self) -> bool {
-        self.codes.contains(&GroupHoleCode::BottomFaceNotPerpendicular)
+        self.codes
+            .contains(&GroupHoleCode::BottomFaceNotPerpendicular)
     }
 
     /// `hasSharedOperationsWarning`: never raised.
@@ -567,13 +668,18 @@ impl HoleGroupSignature {
     /// `hasOperations`: some segment is machined.
     #[must_use]
     pub fn has_operations(&self) -> bool {
-        self.signature.segments.iter().any(|s| s.base.has_operations())
+        self.signature
+            .segments
+            .iter()
+            .any(|s| s.base.has_operations())
     }
 
     /// `hasErrors`.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.has_unknown_end_type_error() || self.has_torus_without_data_error() || self.has_missing_flat_face_error()
+        self.has_unknown_end_type_error()
+            || self.has_torus_without_data_error()
+            || self.has_missing_flat_face_error()
     }
 
     /// `hasWarnings`.
@@ -613,7 +719,11 @@ impl HoleGroupSignature {
     #[must_use]
     pub fn bottom(&self) -> Vector3 {
         let l = self.total_length();
-        Vector3::new(self.top.x - self.normal.x * l, self.top.y - self.normal.y * l, self.top.z - self.normal.z * l)
+        Vector3::new(
+            self.top.x - self.normal.x * l,
+            self.top.y - self.normal.y * l,
+            self.top.z - self.normal.z * l,
+        )
     }
 
     /// `reverseHole`: the top moves to the bottom, the normal turns round, and so do the
@@ -629,7 +739,10 @@ impl HoleGroupSignature {
     #[must_use]
     pub fn hole_type_matches_group(&self, o: &HoleSignature) -> bool {
         let (a, b) = (&self.signature, o);
-        if a.segments.len() != b.segments.len() || a.hole_type != b.hole_type || a.segments.is_empty() {
+        if a.segments.len() != b.segments.len()
+            || a.hole_type != b.hole_type
+            || a.segments.is_empty()
+        {
             return false;
         }
         self.face(a.segments.len() - 1) == b.segments[b.segments.len() - 1].base.face_type
@@ -638,7 +751,11 @@ impl HoleGroupSignature {
     /// `matches`: with the recognised-hole tolerance when none is given, the hole signatures
     /// match; with `orientation`, so do the normals; the codes are the same, and the split
     /// states are too when split faces are compared.
-    pub fn matches(&self, o: &HoleGroupSignature, opts: &HoleMatchingOptions) -> Result<bool, BadOptionalAccess> {
+    pub fn matches(
+        &self,
+        o: &HoleGroupSignature,
+        opts: &HoleMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
         let mut opts = *opts;
         if opts.tolerance.is_none() {
             opts.tolerance = Some(GROUP_TOLERANCE);
@@ -666,7 +783,11 @@ fn has_pmi_counterbore_radius(c: &CylinderData) -> bool {
 }
 
 fn geometry_faces(s: &SegmentSignature) -> Vec<u64> {
-    s.base.geometry.as_ref().map(|g| g.faces.clone()).unwrap_or_default()
+    s.base
+        .geometry
+        .as_ref()
+        .map(|g| g.faces.clone())
+        .unwrap_or_default()
 }
 
 impl HoleSignatureView for HoleGroupSignature {
@@ -702,7 +823,15 @@ mod tests {
     use super::*;
     use recognition::{Hole, RadialChange as Rc};
 
-    fn seg(kind: RecognisedKind, id: u32, top: f64, bottom: f64, z0: f64, z1: f64, face: usize) -> RecognisedSegment {
+    fn seg(
+        kind: RecognisedKind,
+        id: u32,
+        top: f64,
+        bottom: f64,
+        z0: f64,
+        z1: f64,
+        face: usize,
+    ) -> RecognisedSegment {
         RecognisedSegment {
             kind,
             faces: vec![face],
@@ -741,8 +870,11 @@ mod tests {
     #[test]
     fn a_wider_cylinder_over_a_narrower_one_is_a_counterbore() {
         let h = counterbored();
-        let shaped: Vec<&RecognisedSegment> =
-            h.segments.iter().filter(|s| s.kind != RecognisedKind::Flat).collect();
+        let shaped: Vec<&RecognisedSegment> = h
+            .segments
+            .iter()
+            .filter(|s| s.kind != RecognisedKind::Flat)
+            .collect();
         let r = segment_roles(&shaped);
         assert!(r[0].counterbore && !r[0].countersink);
         assert!(!r[1].counterbore);
@@ -754,8 +886,20 @@ mod tests {
     #[test]
     fn a_recognised_hole_becomes_a_valid_through_signature() {
         let g = HoleGroupSignature::from_recognised(&counterbored(), &NoDesign, None);
-        let faces: Vec<HoleFaceType> = g.signature.segments.iter().map(|s| s.base.face_type).collect();
-        assert_eq!(faces, vec![HoleFaceType::Cylinder, HoleFaceType::Flat, HoleFaceType::Cylinder]);
+        let faces: Vec<HoleFaceType> = g
+            .signature
+            .segments
+            .iter()
+            .map(|s| s.base.face_type)
+            .collect();
+        assert_eq!(
+            faces,
+            vec![
+                HoleFaceType::Cylinder,
+                HoleFaceType::Flat,
+                HoleFaceType::Cylinder
+            ]
+        );
         assert_eq!(g.signature.hole_type, HoleType::Through);
         assert!(g.signature.valid_flag && !g.has_errors() && !g.has_warnings());
         assert!((g.total_length() - 15.0).abs() < 1e-12);
@@ -775,8 +919,15 @@ mod tests {
         let plain = HoleGroupSignature::from_recognised(&counterbored(), &NoDesign, None);
         let mut flipped = plain.clone();
         flipped.normal = Vector3::new(0.0, 1.0, 0.0);
-        let oriented = HoleMatchingOptions { orientation: true, ..HoleMatchingOptions::default() };
-        assert!(plain.matches(&flipped, &HoleMatchingOptions::default()).unwrap());
+        let oriented = HoleMatchingOptions {
+            orientation: true,
+            ..HoleMatchingOptions::default()
+        };
+        assert!(
+            plain
+                .matches(&flipped, &HoleMatchingOptions::default())
+                .unwrap()
+        );
         assert!(!plain.matches(&flipped, &oriented).unwrap());
     }
 
@@ -811,7 +962,12 @@ mod tests {
         let mut g = HoleGroupSignature::from_recognised(&counterbored(), &NoDesign, None);
         assert!(g.thread_data().is_none());
         for (i, t) in [(0, td("M12", 10.1)), (2, td("M6", 4.9))] {
-            g.signature.segments[i].base.geometry.as_mut().unwrap().thread_data = Some(t);
+            g.signature.segments[i]
+                .base
+                .geometry
+                .as_mut()
+                .unwrap()
+                .thread_data = Some(t);
         }
         assert_eq!(g.thread_data().map(|t| t.designation.as_str()), Some("M6"));
         assert!(g.pmi_thread_data(&ThreadDataLibrary::default()).is_none());

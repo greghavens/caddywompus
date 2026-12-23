@@ -9,12 +9,16 @@
 //! Where the original asks its virtual minor radius (a fillet answers with its own fillet
 //! radius), the functions here take that radius as `vm`.
 
-use std::cell::OnceCell;
+// The original's literal constants and negated comparisons are kept as written so rounding and
+// NaN handling match it exactly.
+#![allow(clippy::approx_constant, clippy::neg_cmp_op_on_partial_ord)]
+
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::OnceLock;
 
 use super::dimension::DimensionConstraint as Dc;
 use super::segment::{
-    passes_length_check, passes_non_negative_check, RadialChange, SegmentError, TemplateError,
+    RadialChange, SegmentError, TemplateError, passes_length_check, passes_non_negative_check,
 };
 use crate::additive::fea::format_f;
 use crate::xml::Element;
@@ -29,20 +33,12 @@ fn within(x: f64, eps: f64) -> bool {
 
 /// SSE `maxsd`: the first value when it is strictly larger, otherwise the second.
 fn maxsd(a: f64, b: f64) -> f64 {
-    if a > b {
-        a
-    } else {
-        b
-    }
+    if a > b { a } else { b }
 }
 
 /// SSE `minsd`: the first value when it is strictly smaller, otherwise the second.
 fn minsd(a: f64, b: f64) -> f64 {
-    if a < b {
-        a
-    } else {
-        b
-    }
+    if a < b { a } else { b }
 }
 
 /// `makeRange(-π/2, 3π/2)`, the range a top or bottom angle may take.
@@ -90,7 +86,13 @@ fn boundary_points(a: &Dc, b: &Dc) -> Vec<(f64, f64)> {
 
 /// The lowest and highest of `f` over the points that lie in both ranges and are compatible;
 /// `floor` drops lower values below -1e-5 from the minimum.
-fn extremes(points: &[(f64, f64)], t: &Dc, s: &Dc, floor: bool, f: impl Fn(f64, f64) -> f64) -> (f64, f64) {
+fn extremes(
+    points: &[(f64, f64)],
+    t: &Dc,
+    s: &Dc,
+    floor: bool,
+    f: impl Fn(f64, f64) -> f64,
+) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::MAX, -f64::MAX);
     for &(a, b) in points {
         if t.is_within_range(a, EPS) && s.is_within_range(b, EPS) && angles_compatible(a, b) {
@@ -128,10 +130,10 @@ pub struct TorusData {
     pub major: Dc,
     pub top_angle: Dc,
     pub sweep: Dc,
-    height_cache: OnceCell<Dc>,
-    max_radius_cache: OnceCell<Dc>,
-    min_radius_cache: OnceCell<Dc>,
-    width_cache: OnceCell<Dc>,
+    height_cache: OnceLock<Dc>,
+    max_radius_cache: OnceLock<Dc>,
+    min_radius_cache: OnceLock<Dc>,
+    width_cache: OnceLock<Dc>,
 }
 
 impl Default for TorusData {
@@ -142,10 +144,10 @@ impl Default for TorusData {
             major: Dc::undefined(),
             top_angle: Dc::undefined(),
             sweep: Dc::undefined(),
-            height_cache: OnceCell::new(),
-            max_radius_cache: OnceCell::new(),
-            min_radius_cache: OnceCell::new(),
-            width_cache: OnceCell::new(),
+            height_cache: OnceLock::new(),
+            max_radius_cache: OnceLock::new(),
+            min_radius_cache: OnceLock::new(),
+            width_cache: OnceLock::new(),
         }
     }
 }
@@ -164,10 +166,10 @@ impl TorusData {
 
     /// `invalidateTorusCache`.
     pub fn invalidate_cache(&mut self) {
-        self.height_cache = OnceCell::new();
-        self.max_radius_cache = OnceCell::new();
-        self.min_radius_cache = OnceCell::new();
-        self.width_cache = OnceCell::new();
+        self.height_cache = OnceLock::new();
+        self.max_radius_cache = OnceLock::new();
+        self.min_radius_cache = OnceLock::new();
+        self.width_cache = OnceLock::new();
     }
 
     /// `getSweepAngleRange`: [-π, π], narrowed so the profile stays within -π/2..3π/2 from a
@@ -207,9 +209,10 @@ impl TorusData {
     /// of the right angle the sweep needs.
     #[must_use]
     pub fn fully_bounded_top_angle(&self) -> Dc {
-        let mut t = self
-            .top_angle
-            .intersect(&Dc::range(-1.570_776_326_794_896_6, 4.712_368_980_384_689_5), EPS);
+        let mut t = self.top_angle.intersect(
+            &Dc::range(-1.570_776_326_794_896_6, 4.712_368_980_384_689_5),
+            EPS,
+        );
         let s = &self.sweep;
         if !t.is_valid() || !s.is_valid() {
             return Dc::invalid();
@@ -283,7 +286,11 @@ impl TorusData {
             return Dc::invalid();
         }
         if self.is_convex() == Some(true) {
-            let floor = if m.has_minimum_value() { m.minimum } else { 2e-5 };
+            let floor = if m.has_minimum_value() {
+                m.minimum
+            } else {
+                2e-5
+            };
             self.major.intersect(&Dc::minimum(floor), EPS)
         } else {
             self.major.intersect(&Dc::minimum(0.0), EPS)
@@ -315,8 +322,16 @@ impl TorusData {
         }
         let c1 = ang.minimum.cos();
         let c2 = ang.maximum.cos();
-        let hi = if ang.is_within_range(0.0, EPS) { 1.0 } else { maxsd(c2, c1) };
-        let lo = if ang.is_within_range(PI, EPS) { -1.0 } else { minsd(c2, c1) };
+        let hi = if ang.is_within_range(0.0, EPS) {
+            1.0
+        } else {
+            maxsd(c2, c1)
+        };
+        let lo = if ang.is_within_range(PI, EPS) {
+            -1.0
+        } else {
+            minsd(c2, c1)
+        };
         if within(lo - hi, EPS) {
             Dc::exact((lo + hi) * 0.5)
         } else {
@@ -339,15 +354,22 @@ impl TorusData {
         }
         if minor.is_exact() && major.is_exact() && ang.is_exact() {
             let v = major.nominal - minor.nominal * ang.nominal.cos();
-            return if v < -EPS { Dc::invalid() } else { Dc::exact(v) };
+            return if v < -EPS {
+                Dc::invalid()
+            } else {
+                Dc::exact(v)
+            };
         }
         let c = if ang.is_exact() {
             Dc::exact(ang.nominal.cos())
         } else {
             Self::cosine_range(ang)
         };
-        let mut r = major.subtract(&minor.multiply(&c, EPS)).intersect(&Dc::minimum(0.0), EPS);
-        if r.is_valid() && r.is_range_like() && ang.has_nominal_value() && major.has_nominal_value() {
+        let mut r = major
+            .subtract(&minor.multiply(&c, EPS))
+            .intersect(&Dc::minimum(0.0), EPS);
+        if r.is_valid() && r.is_range_like() && ang.has_nominal_value() && major.has_nominal_value()
+        {
             let cn = ang.exact_or_nominal_value().cos();
             if minor.has_nominal_value() || within(cn, EPS) {
                 let off = if within(cn, EPS) {
@@ -577,7 +599,11 @@ impl TorusData {
                 pts.push((v, 0.0));
                 pts.push((v, TAU - (v + v)));
             }
-            let k = if self.radial_change == RadialChange::Decreasing { -1.0 } else { 1.0 };
+            let k = if self.radial_change == RadialChange::Decreasing {
+                -1.0
+            } else {
+                1.0
+            };
             let (mut lo, hi) = extremes(&pts, &t, &s, true, |a, b| (a.cos() - (b + a).cos()) * k);
             if within(lo, EPS) {
                 lo = 0.0;
@@ -640,7 +666,11 @@ impl TorusData {
                 m1 = -1.0;
             }
             let m2 = minsd((c + a).cos(), c.cos());
-            let m2 = if c - PI > EPS || c + a - PI < -EPS { m2 } else { -1.0 };
+            let m2 = if c - PI > EPS || c + a - PI < -EPS {
+                m2
+            } else {
+                -1.0
+            };
             maxsd(m2, m1)
         } else {
             let w = minsd(sw.maximum, 0.0);
@@ -670,7 +700,8 @@ impl TorusData {
                 if within(c, EPS) {
                     Some(ma.maximum)
                 } else if c < 0.0 {
-                    mi.has_maximum_value().then(|| ma.maximum - mi.maximum * c)
+                    mi.has_maximum_value()
+                        .then_some(ma.maximum - mi.maximum * c)
                 } else {
                     Some(ma.maximum - mi.minimum * c)
                 }
@@ -757,13 +788,17 @@ impl TorusData {
     /// `getMaxRadius` (cached).
     #[must_use]
     pub fn max_radius(&self, vm: &Dc) -> Dc {
-        *self.max_radius_cache.get_or_init(|| self.calculate_max_radius(vm))
+        *self
+            .max_radius_cache
+            .get_or_init(|| self.calculate_max_radius(vm))
     }
 
     /// `getMinRadius` (cached).
     #[must_use]
     pub fn min_radius(&self, vm: &Dc) -> Dc {
-        *self.min_radius_cache.get_or_init(|| self.calculate_min_radius(vm))
+        *self
+            .min_radius_cache
+            .get_or_init(|| self.calculate_min_radius(vm))
     }
 
     /// `updateRadialChange`: from the cosines at the two ends of the profile.

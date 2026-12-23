@@ -13,10 +13,10 @@ use cw_math::Vector3;
 use super::filters::hole_orientation;
 use super::group_signature::HoleGroupSignature;
 use super::hole_signature::{HoleMatchingOptions, HoleSignature, HoleSignatureView};
+use super::operation::HoleGeometryIndex;
 use super::pmi::BadOptionalAccess;
 use super::recognition::{self, SegmentKind as RecognisedKind};
-use super::operation::HoleGeometryIndex;
-use super::thread_data::{thread_data_library, ThreadData, ThreadDataLibrary};
+use super::thread_data::{ThreadData, ThreadDataLibrary, thread_data_library};
 use crate::template::CamTemplate;
 
 /// The tolerance of hole positions (`HoleGroupSignature::EPS_MM`).
@@ -57,9 +57,15 @@ impl HoleGroupAction {
     /// `stringToAction`; `isValidAction` is whether this gives a value.
     #[must_use]
     pub fn from_name(s: &str) -> Option<Self> {
-        [Self::KeepExisting, Self::CombineWith, Self::SimpleDrill, Self::Ignore, Self::HoleTemplate]
-            .into_iter()
-            .find(|a| a.as_str() == s)
+        [
+            Self::KeepExisting,
+            Self::CombineWith,
+            Self::SimpleDrill,
+            Self::Ignore,
+            Self::HoleTemplate,
+        ]
+        .into_iter()
+        .find(|a| a.as_str() == s)
     }
 }
 
@@ -76,7 +82,10 @@ impl HoleTemplate {
     pub fn new(template: CamTemplate) -> Option<Self> {
         let e = template.hole_signature.as_ref()?;
         let signature = HoleSignature::from_xml(e).ok()?;
-        Some(Self { template, signature })
+        Some(Self {
+            template,
+            signature,
+        })
     }
 
     /// `getThreadIndices`: the geometry of the first operation that taps or mills a thread,
@@ -94,7 +103,10 @@ impl HoleTemplate {
     /// `hasTapOrThread`: an operation taps or mills a thread.
     #[must_use]
     pub fn has_tap_or_thread(&self) -> bool {
-        self.template.operations.iter().any(|o| o.hole_data.is_tap() || o.hole_data.is_thread())
+        self.template
+            .operations
+            .iter()
+            .any(|o| o.hole_data.is_tap() || o.hole_data.is_thread())
     }
 
     /// `HoleTemplateDocument::lessThan`: templates with a priority come first, lower
@@ -136,7 +148,11 @@ fn hash_value(h: u64, v: f64) -> u64 {
 #[must_use]
 pub fn segment_id(s: &recognition::Segment) -> u64 {
     let length = {
-        let d = [s.top_point[0] - s.bottom_point[0], s.top_point[1] - s.bottom_point[1], s.top_point[2] - s.bottom_point[2]];
+        let d = [
+            s.top_point[0] - s.bottom_point[0],
+            s.top_point[1] - s.bottom_point[1],
+            s.top_point[2] - s.bottom_point[2],
+        ];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     };
     let axis = s.axis();
@@ -159,7 +175,11 @@ pub fn segment_id(s: &recognition::Segment) -> u64 {
 
 /// `getHoleLineId`: the hole's axis line from its top along its length.
 fn hole_line_id(top: Vector3, normal: Vector3, length: f64) -> u64 {
-    let bottom = Vector3::new(top.x - normal.x * length, top.y - normal.y * length, top.z - normal.z * length);
+    let bottom = Vector3::new(
+        top.x - normal.x * length,
+        top.y - normal.y * length,
+        top.z - normal.z * length,
+    );
     let mut h = 0;
     for v in [top.x, top.y, top.z, bottom.x, bottom.y, bottom.z] {
         h = hash_value(h, v);
@@ -171,8 +191,11 @@ fn hole_line_id(top: Vector3, normal: Vector3, length: f64) -> u64 {
 /// hash of its axis line when it has none.
 #[must_use]
 pub fn hole_id(hole: &recognition::Hole) -> u32 {
-    let shaped: Vec<&recognition::Segment> =
-        hole.segments.iter().filter(|s| s.kind != RecognisedKind::Flat).collect();
+    let shaped: Vec<&recognition::Segment> = hole
+        .segments
+        .iter()
+        .filter(|s| s.kind != RecognisedKind::Flat)
+        .collect();
     let h = if shaped.is_empty() {
         let top = Vector3::new(hole.top[0], hole.top[1], hole.top[2]);
         let n = Vector3::new(hole.normal[0], hole.normal[1], hole.normal[2]);
@@ -192,7 +215,9 @@ pub fn hole_id(hole: &recognition::Hole) -> u32 {
 /// `HoleIdGenerator::getGroupId`: the hole ids hashed in order.
 #[must_use]
 pub fn group_id(hole_ids: &[u32]) -> u32 {
-    let h = hole_ids.iter().fold(0, |h, &id| hash_step(h, i64::from(id)));
+    let h = hole_ids
+        .iter()
+        .fold(0, |h, &id| hash_step(h, i64::from(id)));
     #[allow(clippy::cast_possible_truncation)]
     {
         h as u32
@@ -270,7 +295,11 @@ impl HoleGroup {
     /// `shallowCopy`: the same settings with no holes.
     #[must_use]
     pub fn shallow_copy(&self) -> Self {
-        Self { holes: Vec::new(), matching_templates: Vec::new(), ..self.clone() }
+        Self {
+            holes: Vec::new(),
+            matching_templates: Vec::new(),
+            ..self.clone()
+        }
     }
 
     /// `size`.
@@ -299,9 +328,11 @@ impl HoleGroup {
     /// `addHole`: appends, then orders the holes by x, then y, then z (z decides).
     pub fn add_hole(&mut self, hole: GroupHole) {
         self.holes.push(hole);
-        let key = |h: &GroupHole, c: usize| [h.signature.top.x, h.signature.top.y, h.signature.top.z][c];
+        let key =
+            |h: &GroupHole, c: usize| [h.signature.top.x, h.signature.top.y, h.signature.top.z][c];
         for c in 0..3 {
-            self.holes.sort_by(|a, b| eps_order(key(a, c), key(b, c), EPS_MM));
+            self.holes
+                .sort_by(|a, b| eps_order(key(a, c), key(b, c), EPS_MM));
         }
     }
 
@@ -309,8 +340,14 @@ impl HoleGroup {
     /// (rows are the frame axes): the tilt from Z, then the turn, both in steps of 1e-4 rad.
     pub fn order_holes(&mut self, wcs: &[Vector3; 3]) {
         let order = hole_order(&self.holes, wcs);
-        let mut old: Vec<Option<GroupHole>> = std::mem::take(&mut self.holes).into_iter().map(Some).collect();
-        self.holes = order.iter().map(|&i| old[i].take().expect("each hole once")).collect();
+        let mut old: Vec<Option<GroupHole>> = std::mem::take(&mut self.holes)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.holes = order
+            .iter()
+            .map(|&i| old[i].take().expect("each hole once"))
+            .collect();
     }
 
     /// `HoleGroup::matches(signature, options, allowReverse)`: the signature matches every
@@ -335,7 +372,9 @@ impl HoleGroup {
     /// `areAllHolesThrough`.
     #[must_use]
     pub fn are_all_holes_through(&self) -> bool {
-        self.holes.iter().all(|h| h.signature.signature.is_through())
+        self.holes
+            .iter()
+            .all(|h| h.signature.signature.is_through())
     }
 
     /// `isPartial`: every hole is partial.
@@ -374,7 +413,11 @@ impl HoleGroup {
         if self.holes_to_machine.is_empty() {
             (0..self.holes.len()).collect()
         } else {
-            self.holes_to_machine.iter().copied().filter(|&i| i < self.holes.len()).collect()
+            self.holes_to_machine
+                .iter()
+                .copied()
+                .filter(|&i| i < self.holes.len())
+                .collect()
         }
     }
 
@@ -385,7 +428,11 @@ impl HoleGroup {
         let list: Vec<usize> = if indices.is_empty() {
             (0..self.holes.len()).collect()
         } else {
-            indices.iter().copied().filter(|&i| i < self.holes.len()).collect()
+            indices
+                .iter()
+                .copied()
+                .filter(|&i| i < self.holes.len())
+                .collect()
         };
         let Some((&first, rest)) = list.split_first() else {
             return 0;
@@ -452,7 +499,10 @@ impl HoleGroup {
     pub fn can_simple_drill(&self) -> bool {
         !self.holes.is_empty()
             && self.include_simple_drill
-            && !HoleSignature::decompose_into_simple_drill_operation_groups_view(&self.holes[0].signature).is_empty()
+            && !HoleSignature::decompose_into_simple_drill_operation_groups_view(
+                &self.holes[0].signature,
+            )
+            .is_empty()
     }
 
     /// `getSelectedTemplate`.
@@ -461,7 +511,8 @@ impl HoleGroup {
         if self.action != HoleGroupAction::HoleTemplate || self.template_index < 0 {
             return None;
         }
-        self.matching_templates.get(usize::try_from(self.template_index).ok()?)
+        self.matching_templates
+            .get(usize::try_from(self.template_index).ok()?)
     }
 
     /// `getTemplateIndex`: the position of a template among the matching ones, or -1.
@@ -478,16 +529,24 @@ impl HoleGroup {
     /// a thread, else 0.
     #[must_use]
     pub fn default_template_index(&self) -> i32 {
-        if !self.holes.is_empty() && self.holes[0].signature.signature.is_threaded() {
-            if let Some(i) = self.matching_templates.iter().position(|t| t.has_tap_or_thread()) {
-                return i32::try_from(i).unwrap_or(0);
-            }
+        if !self.holes.is_empty()
+            && self.holes[0].signature.signature.is_threaded()
+            && let Some(i) = self
+                .matching_templates
+                .iter()
+                .position(|t| t.has_tap_or_thread())
+        {
+            return i32::try_from(i).unwrap_or(0);
         }
         0
     }
 
     fn template_options(&self) -> HoleMatchingOptions {
-        HoleMatchingOptions { color: self.matching_color, check_split_face: true, ..HoleMatchingOptions::default() }
+        HoleMatchingOptions {
+            color: self.matching_color,
+            check_split_face: true,
+            ..HoleMatchingOptions::default()
+        }
     }
 
     /// `setTemplates`.
@@ -510,7 +569,10 @@ impl HoleGroup {
         let opts = self.template_options();
         let mut matching: Vec<Arc<HoleTemplate>> = all
             .iter()
-            .filter(|t| self.matches_signature(&t.signature, &opts, self.allow_match_reverse).unwrap_or(false))
+            .filter(|t| {
+                self.matches_signature(&t.signature, &opts, self.allow_match_reverse)
+                    .unwrap_or(false)
+            })
             .cloned()
             .collect();
         matching.sort_by(|a, b| {
@@ -527,7 +589,11 @@ impl HoleGroup {
         self.template_index = -1;
         if let Some(s) = selected {
             let i = self.template_index_of(&s);
-            self.template_index = if i >= 0 { i } else { self.default_template_index() };
+            self.template_index = if i >= 0 {
+                i
+            } else {
+                self.default_template_index()
+            };
         }
     }
 
@@ -542,12 +608,13 @@ impl HoleGroup {
             return false;
         }
         let opts = self.template_options();
-        let forward = self
+        let forward = self.holes.iter().all(|h| {
+            HoleSignature::matches_view(&t.signature, &h.signature, &opts).unwrap_or(false)
+        });
+        let backward = self
             .holes
             .iter()
-            .all(|h| HoleSignature::matches_view(&t.signature, &h.signature, &opts).unwrap_or(false));
-        let backward =
-            self.holes.iter().all(|h| matches_reverse(&t.signature, &h.signature, &opts).unwrap_or(false));
+            .all(|h| matches_reverse(&t.signature, &h.signature, &opts).unwrap_or(false));
         forward && backward
     }
 
@@ -574,7 +641,10 @@ impl HoleGroup {
                 let misfits = self
                     .holes
                     .iter()
-                    .filter(|h| !HoleSignature::matches_view(&t.signature, &h.signature, &opts).unwrap_or(false))
+                    .filter(|h| {
+                        !HoleSignature::matches_view(&t.signature, &h.signature, &opts)
+                            .unwrap_or(false)
+                    })
                     .count();
                 for _ in 0..misfits {
                     self.reverse_holes();
@@ -620,35 +690,43 @@ impl HoleGroup {
         }
         let own = template.signature.thread_signature();
         if own.is_threaded && own.has_valid_designation() {
-            self.matching_threads =
-                vec![library.thread_data(&own.category, &own.designation, &own.thread_class).cloned()];
+            self.matching_threads = vec![
+                library
+                    .thread_data(&own.category, &own.designation, &own.thread_class)
+                    .cloned(),
+            ];
             self.thread_index = 0;
             return;
         }
         let front = &self.holes[0].signature;
         let diameter = front.thread_diameter(&indices);
         if let Some(d) = diameter {
-            self.matching_threads =
-                library.all_matching(d, self.thread_diameter_tolerance).into_iter().cloned().map(Some).collect();
+            self.matching_threads = library
+                .all_matching(d, self.thread_diameter_tolerance)
+                .into_iter()
+                .cloned()
+                .map(Some)
+                .collect();
         }
         let pmi = front.pmi_thread_data(library).cloned();
         let listed = |list: &[Option<ThreadData>], designation: &str| {
-            list.iter().position(|t| t.as_ref().is_some_and(|t| t.designation == designation))
+            list.iter()
+                .position(|t| t.as_ref().is_some_and(|t| t.designation == designation))
         };
-        if let Some(p) = &pmi {
-            if listed(&self.matching_threads, &p.designation).is_none() {
-                let all = library.all_designations();
-                if let Some(mut k) = all.iter().position(|d| *d == p.designation) {
-                    let mut at = 0;
-                    while k > 0 {
-                        if let Some(i) = listed(&self.matching_threads, &all[k]) {
-                            at = i + 1;
-                            break;
-                        }
-                        k -= 1;
+        if let Some(p) = &pmi
+            && listed(&self.matching_threads, &p.designation).is_none()
+        {
+            let all = library.all_designations();
+            if let Some(mut k) = all.iter().position(|d| *d == p.designation) {
+                let mut at = 0;
+                while k > 0 {
+                    if let Some(i) = listed(&self.matching_threads, &all[k]) {
+                        at = i + 1;
+                        break;
                     }
-                    self.matching_threads.insert(at, Some(p.clone()));
+                    k -= 1;
                 }
+                self.matching_threads.insert(at, Some(p.clone()));
             }
         }
         if self.matching_threads.is_empty() {
@@ -666,16 +744,24 @@ impl HoleGroup {
         }
         self.thread_index = 0;
         if let Some(p) = &pmi {
-            self.thread_index = listed(&self.matching_threads, &p.designation).map_or(len, index_of);
+            self.thread_index =
+                listed(&self.matching_threads, &p.designation).map_or(len, index_of);
             return;
         }
-        if let Some(i) = front.thread_data().and_then(|t| listed(&self.matching_threads, &t.designation)) {
+        if let Some(i) = front
+            .thread_data()
+            .and_then(|t| listed(&self.matching_threads, &t.designation))
+        {
             self.thread_index = index_of(i);
             return;
         }
         let d = diameter.expect("threads are listed only for a thread diameter or a PMI thread");
         let recommended = library.find_recommended_thread(d);
-        if let Some(i) = self.matching_threads.iter().position(|t| t.as_ref() == recommended) {
+        if let Some(i) = self
+            .matching_threads
+            .iter()
+            .position(|t| t.as_ref() == recommended)
+        {
             self.thread_index = index_of(i);
         }
     }
@@ -696,19 +782,28 @@ impl HoleGroup {
     /// `setThread`: the chosen thread, -1 when `index` is out of range.
     pub fn set_thread(&mut self, index: i32) {
         let n = self.matching_threads.len();
-        self.thread_index = if usize::try_from(index).is_ok_and(|i| i < n) { index } else { -1 };
+        self.thread_index = if usize::try_from(index).is_ok_and(|i| i < n) {
+            index
+        } else {
+            -1
+        };
     }
 
     /// `getSelectedThread`.
     #[must_use]
     pub fn selected_thread(&self) -> Option<&ThreadData> {
-        usize::try_from(self.thread_index).ok().and_then(|i| self.matching_threads.get(i))?.as_ref()
+        usize::try_from(self.thread_index)
+            .ok()
+            .and_then(|i| self.matching_threads.get(i))?
+            .as_ref()
     }
 
     /// `getSelectedThreadName`: the chosen thread's designation, empty when none.
     #[must_use]
     pub fn selected_thread_name(&self) -> String {
-        self.selected_thread().map(|t| t.designation.clone()).unwrap_or_default()
+        self.selected_thread()
+            .map(|t| t.designation.clone())
+            .unwrap_or_default()
     }
 
     /// `splitGroup`: the listed holes go to a group named `<name>.2`, the rest to one named
@@ -765,9 +860,14 @@ fn hole_order(holes: &[GroupHole], wcs: &[Vector3; 3]) -> Vec<usize> {
         let v = Vector3::new(n.dot(wcs[0]), n.dot(wcs[1]), n.dot(wcs[2]));
         let tilt = (v.z / v.length()).acos();
         #[allow(clippy::cast_possible_truncation)]
-        ((tilt * 10000.0).floor() as i32, (v.y.atan2(v.x) * 10000.0).floor() as i32)
+        (
+            (tilt * 10000.0).floor() as i32,
+            (v.y.atan2(v.x) * 10000.0).floor() as i32,
+        )
     };
-    order.sort_by(|&a, &b| quantised(holes[a].signature.normal).cmp(&quantised(holes[b].signature.normal)));
+    order.sort_by(|&a, &b| {
+        quantised(holes[a].signature.normal).cmp(&quantised(holes[b].signature.normal))
+    });
     order
 }
 
@@ -775,10 +875,16 @@ impl HoleGroup {
     /// [`HoleGroup::merge_groups`], also giving where each merged hole came from: (0 for
     /// `target`, `k + 1` for `others[k]`; the hole's index there).
     #[must_use]
-    pub fn merge_groups_with_sources(target: &HoleGroup, others: &[&HoleGroup]) -> (HoleGroup, Vec<(usize, usize)>) {
+    pub fn merge_groups_with_sources(
+        target: &HoleGroup,
+        others: &[&HoleGroup],
+    ) -> (HoleGroup, Vec<(usize, usize)>) {
         let mut all: Vec<GroupHole> = Vec::new();
         let mut sources = Vec::new();
-        for (g, group) in std::iter::once(target).chain(others.iter().copied()).enumerate() {
+        for (g, group) in std::iter::once(target)
+            .chain(others.iter().copied())
+            .enumerate()
+        {
             for (i, h) in group.holes.iter().enumerate() {
                 all.push(h.clone());
                 sources.push((g, i));
@@ -823,7 +929,11 @@ impl HoleGroup {
 }
 
 fn identity() -> [Vector3; 3] {
-    [Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0)]
+    [
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+    ]
 }
 
 fn normals_equal(a: Vector3, b: Vector3) -> bool {
@@ -930,10 +1040,10 @@ pub fn order_hole_groups(groups: &mut [HoleGroup], wcs: &[Vector3; 3]) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::group_signature::NoDesign;
     use super::super::operation::{GeometryType, HoleOperationType};
     use super::super::recognition::{Hole, RadialChange, Segment};
+    use super::*;
     use crate::template::TemplateOperation;
 
     /// A 6 mm through bore 10 deep.
@@ -963,16 +1073,28 @@ mod tests {
             codes: Vec::new(),
             partial: false,
         };
-        GroupHole { signature: HoleGroupSignature::from_recognised(&h, &NoDesign, None), id: 1 }
+        GroupHole {
+            signature: HoleGroupSignature::from_recognised(&h, &NoDesign, None),
+            id: 1,
+        }
     }
 
     fn tapping_template(signature: HoleSignature) -> Arc<HoleTemplate> {
         let mut op = TemplateOperation::new("drill").unwrap();
         op.hole_data.valid = true;
         op.hole_data.operation_type = HoleOperationType::RightTap;
-        op.hole_data.mapping.insert(HoleGeometryIndex::new(0, 0, GeometryType::CircularFace));
-        let template = CamTemplate { name: "Tap".into(), operations: vec![op], ..CamTemplate::default() };
-        Arc::new(HoleTemplate { template, signature })
+        op.hole_data
+            .mapping
+            .insert(HoleGeometryIndex::new(0, 0, GeometryType::CircularFace));
+        let template = CamTemplate {
+            name: "Tap".into(),
+            operations: vec![op],
+            ..CamTemplate::default()
+        };
+        Arc::new(HoleTemplate {
+            template,
+            signature,
+        })
     }
 
     fn library() -> ThreadDataLibrary {
@@ -993,7 +1115,11 @@ mod tests {
         g.action = HoleGroupAction::HoleTemplate;
         g.template_index = 0;
         g.match_threads_in(&lib);
-        let names: Vec<_> = g.matching_threads.iter().map(|t| t.as_ref().unwrap().designation.clone()).collect();
+        let names: Vec<_> = g
+            .matching_threads
+            .iter()
+            .map(|t| t.as_ref().unwrap().designation.clone())
+            .collect();
         assert_eq!(names, vec!["M6x1".to_string(), "M7x1".to_string()]);
         // No PMI or modelled thread, and no recommendation from a category the design tables
         // do not know: the first is chosen.
@@ -1002,7 +1128,10 @@ mod tests {
         g.match_threads_in(&lib);
         assert_eq!(g.selected_thread_name(), "M7x1");
         g.set_thread(5);
-        assert_eq!((g.thread_index, g.selected_thread_name()), (-1, String::new()));
+        assert_eq!(
+            (g.thread_index, g.selected_thread_name()),
+            (-1, String::new())
+        );
         // A wider tolerance takes in M8x1.25 too (its minor diameter is 0.647 above 6).
         g.thread_diameter_tolerance = 0.7;
         g.match_threads_in(&lib);
@@ -1011,7 +1140,11 @@ mod tests {
         g.set_thread_diameter(7.5);
         g.thread_diameter_tolerance = 0.0;
         g.match_threads_in(&lib);
-        let names: Vec<_> = g.matching_threads.iter().map(|t| t.as_ref().unwrap().designation.clone()).collect();
+        let names: Vec<_> = g
+            .matching_threads
+            .iter()
+            .map(|t| t.as_ref().unwrap().designation.clone())
+            .collect();
         assert_eq!(names, vec!["M8x1.25".to_string()]);
         // Without a template action there are no threads.
         g.action = HoleGroupAction::Ignore;

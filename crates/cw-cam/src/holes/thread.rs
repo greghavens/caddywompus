@@ -105,11 +105,11 @@ impl ThreadSignature {
         s.size = d.major_diameter;
         s.category = library().category_of_designation(&d.designation);
         s.update_available_designations();
-        if s.available_designations.iter().any(|x| *x == d.designation) {
+        if s.available_designations.contains(&d.designation) {
             s.designation = d.designation.clone();
         }
         s.update_available_classes();
-        if s.available_classes.iter().any(|x| *x == d.thread_class) {
+        if s.available_classes.contains(&d.thread_class) {
             s.thread_class = d.thread_class.clone();
         }
         s
@@ -120,7 +120,10 @@ impl ThreadSignature {
     pub fn from_xml(e: &Element) -> Result<Self, TemplateError> {
         let mut s = Self::blank();
         s.is_threaded = true;
-        s.category = e.get("threadCategory").unwrap_or(DEFAULT_CATEGORY).to_string();
+        s.category = e
+            .get("threadCategory")
+            .unwrap_or(DEFAULT_CATEGORY)
+            .to_string();
         if let Some(d) = e.get("threadDesignation") {
             s.designation = d.to_string();
         }
@@ -158,7 +161,7 @@ impl ThreadSignature {
     }
 
     fn fall_back_to_first_class(&mut self) {
-        if !self.available_classes.iter().any(|c| *c == self.thread_class) {
+        if !self.available_classes.contains(&self.thread_class) {
             self.thread_class = self.available_classes.first().cloned().unwrap_or_default();
         }
     }
@@ -168,8 +171,11 @@ impl ThreadSignature {
         self.available_designations.clear();
         let lib = library();
         if let Some(set) = lib.sets.get(&self.category) {
-            self.available_designations =
-                set.matching(self.size, 0.0).iter().map(|t| t.designation.clone()).collect();
+            self.available_designations = set
+                .matching(self.size, 0.0)
+                .iter()
+                .map(|t| t.designation.clone())
+                .collect();
         }
     }
 
@@ -270,7 +276,10 @@ impl ThreadSignature {
 
     /// `setThreadDesignationIndex`.
     pub fn set_designation_index(&mut self, index: i32) -> bool {
-        match usize::try_from(index).ok().and_then(|i| self.available_designations.get(i)) {
+        match usize::try_from(index)
+            .ok()
+            .and_then(|i| self.available_designations.get(i))
+        {
             Some(d) => {
                 self.designation = d.clone();
                 self.update_thread_class();
@@ -298,7 +307,7 @@ impl ThreadSignature {
     /// `setThreadClass`. The original checks the current class (not the new one) against the
     /// available classes: when the current class is not available the class is cleared.
     pub fn set_class(&mut self, thread_class: &str) -> bool {
-        if !self.available_classes.iter().any(|c| *c == self.thread_class) {
+        if !self.available_classes.contains(&self.thread_class) {
             self.thread_class.clear();
             return false;
         }
@@ -308,7 +317,10 @@ impl ThreadSignature {
 
     /// `setThreadClassIndex`.
     pub fn set_class_index(&mut self, index: i32) -> bool {
-        match usize::try_from(index).ok().and_then(|i| self.available_classes.get(i)) {
+        match usize::try_from(index)
+            .ok()
+            .and_then(|i| self.available_classes.get(i))
+        {
             Some(c) => {
                 self.thread_class = c.clone();
                 true
@@ -341,13 +353,15 @@ impl ThreadSignature {
         self.is_threaded
             && self.is_thread_defined
             && !self.designation.is_empty()
-            && self.available_designations.iter().any(|d| *d == self.designation)
+            && self.available_designations.contains(&self.designation)
     }
 
     /// `getThreadData`: the library thread of the category, designation and class.
     #[must_use]
     pub fn thread_data(&self) -> Option<ThreadData> {
-        library().thread_data(&self.category, &self.designation, &self.thread_class).cloned()
+        library()
+            .thread_data(&self.category, &self.designation, &self.thread_class)
+            .cloned()
     }
 
     /// `getMajorDiameter`; 0 without a valid designation.
@@ -369,7 +383,11 @@ impl ThreadSignature {
     }
 
     fn valid_data(&self) -> Option<ThreadData> {
-        if self.has_valid_designation() { self.thread_data() } else { None }
+        if self.has_valid_designation() {
+            self.thread_data()
+        } else {
+            None
+        }
     }
 
     /// `isValid`: not a defined thread, or one with a valid designation.

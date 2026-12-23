@@ -6,6 +6,9 @@
 //! negative factor becomes a maximum, and so on) and treats products of values closer to zero
 //! than the epsilon as zero.
 
+// The original's negated comparisons are kept as written so NaN handling matches it exactly.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use crate::sim::format::strtod_prefix;
 use crate::xml::Element;
 
@@ -437,7 +440,7 @@ impl DimensionConstraint {
     /// `operator-`: shifts by −d.
     #[must_use]
     pub fn offset_neg(&self, d: f64) -> Self {
-        self.offset(d * -1.0)
+        self.offset(-d)
     }
 
     /// Sum of two constraints (`addDimension`).

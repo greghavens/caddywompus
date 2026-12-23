@@ -5,18 +5,20 @@
 //! When exactly one of two compared segments has geometry, the other one is the template and
 //! its PMI or range values are checked against the found one.
 
+// The original's negated comparisons are kept as written so NaN handling matches it exactly.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use std::collections::BTreeSet;
 
 use cw_math::Vector3;
 
 use super::dimension::DimensionConstraint as Dc;
+use super::fillet::FilletData;
 use super::pmi::{BadOptionalAccess, PmiDimension, PmiTolerance};
 use super::segment::{
-    passes_length_check, stoul, ConeData, ConeDefinitionType, DimensionMatchingType, FilletType,
-    HoleFaceType, RadialChange, TopBottom,
-    SegmentError, TemplateError, EPS_MM,
+    ConeData, ConeDefinitionType, DimensionMatchingType, EPS_MM, FilletType, HoleFaceType,
+    RadialChange, SegmentError, TemplateError, TopBottom, passes_length_check, stoul,
 };
-use super::fillet::FilletData;
 use super::thread::ThreadSignature;
 use super::thread_data::ThreadData;
 use super::torus::TorusData;
@@ -142,20 +144,20 @@ impl SegmentBase {
     /// Reads the attributes every segment element has: from version 11 the `color` (which
     /// may not be negative), from version 17 the `pmiNotes`.
     pub fn read_xml(&mut self, e: &Element, version: i32) -> Result<(), TemplateError> {
-        if version > 10 {
-            if let Some(c) = e.get("color") {
-                if c.contains('-') {
-                    return Err(TemplateError::AttributeNegative("color".into()));
-                }
-                self.color = stoul(c)?;
-                self.has_color = true;
+        if version > 10
+            && let Some(c) = e.get("color")
+        {
+            if c.contains('-') {
+                return Err(TemplateError::AttributeNegative("color".into()));
             }
+            self.color = stoul(c)?;
+            self.has_color = true;
         }
-        if version > 16 {
-            if let Some(n) = e.get("pmiNotes") {
-                self.pmi_notes = n.to_string();
-                self.has_pmi_notes = true;
-            }
+        if version > 16
+            && let Some(n) = e.get("pmiNotes")
+        {
+            self.pmi_notes = n.to_string();
+            self.has_pmi_notes = true;
         }
         Ok(())
     }
@@ -169,7 +171,9 @@ impl SegmentBase {
     /// `hasErrors`: the geometry has errors.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.geometry.as_ref().is_some_and(SegmentGeometry::has_errors)
+        self.geometry
+            .as_ref()
+            .is_some_and(SegmentGeometry::has_errors)
     }
 
     /// `hasOperations`.
@@ -193,7 +197,11 @@ impl SegmentBase {
         if self.has_source_geometry() == other.has_source_geometry() {
             return self.has_color == other.has_color && self.color == other.color;
         }
-        let template = if self.has_source_geometry() { other } else { self };
+        let template = if self.has_source_geometry() {
+            other
+        } else {
+            self
+        };
         !template.has_color || self.color == other.color
     }
 
@@ -206,8 +214,11 @@ impl SegmentBase {
             }
             return !self.has_pmi_notes || self.pmi_notes == other.pmi_notes;
         }
-        let (found, template) =
-            if self.has_source_geometry() { (self, other) } else { (other, self) };
+        let (found, template) = if self.has_source_geometry() {
+            (self, other)
+        } else {
+            (other, self)
+        };
         if !template.has_pmi_notes {
             return true;
         }
@@ -219,7 +230,10 @@ impl SegmentBase {
         if let Some(g) = self.geometry.as_mut() {
             g.reverse_normal();
         }
-        std::mem::swap(&mut self.ops.top_operations, &mut self.ops.bottom_operations);
+        std::mem::swap(
+            &mut self.ops.top_operations,
+            &mut self.ops.bottom_operations,
+        );
     }
 }
 
@@ -345,7 +359,9 @@ impl CylinderData {
     fn write_xml(&self, mut e: Element, version: i32) -> Result<Element, BadOptionalAccess> {
         use DimensionMatchingType::{Geometry, Pmi};
         if version > 10 {
-            e = e.child(self.radius.to_xml("radius", "")).child(self.height.to_xml("height", ""));
+            e = e
+                .child(self.radius.to_xml("radius", ""))
+                .child(self.height.to_xml("height", ""));
         }
         if version > 13 && self.thread_matching == Geometry && self.thread.is_threaded {
             e = e.child(self.thread.to_xml("threadData", false));
@@ -360,7 +376,14 @@ impl CylinderData {
             }
             e.set_attr("heightMatchingType", self.height_matching.as_str());
             if self.height_matching == Pmi {
-                e.set_attr("pmiDepthThrough", if self.pmi_depth_through { "True" } else { "False" });
+                e.set_attr(
+                    "pmiDepthThrough",
+                    if self.pmi_depth_through {
+                        "True"
+                    } else {
+                        "False"
+                    },
+                );
                 if !self.pmi_depth_through {
                     e = e.child(self.pmi_depth.to_xml("pmiDepth", "")?);
                 }
@@ -386,7 +409,9 @@ impl CylinderData {
             out.push(SegmentError::CylinderRadius);
         }
         if self.height_matching == Geometry
-            && !(self.height.is_valid() && len_ok(&self.full_height) && passes_length_check(&self.height))
+            && !(self.height.is_valid()
+                && len_ok(&self.full_height)
+                && passes_length_check(&self.height))
         {
             out.push(SegmentError::Height);
         }
@@ -479,19 +504,26 @@ impl CylinderData {
         if !self.has_thread_depth() {
             return Ok(ok);
         }
-        Ok(ok && self.pmi_thread_depth.is_equal(&o.pmi_thread_depth, EPS_MM)?)
+        Ok(ok
+            && self
+                .pmi_thread_depth
+                .is_equal(&o.pmi_thread_depth, EPS_MM)?)
     }
 }
 
 /// The kind of a segment, with the values it adds to the base.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SegmentKind {
     Cylinder(CylinderData),
     /// A plane across the hole axis between two radii.
     Flat(TopBottom),
     Cone(ConeData),
     /// A cone that rounds off a neighbouring step; `upper` when it sits on the top edge.
-    Chamfer { cone: ConeData, upper: bool },
+    Chamfer {
+        cone: ConeData,
+        upper: bool,
+    },
     /// A ring face around the axis.
     Torus(TorusData),
     /// A quarter-round torus that rounds off a neighbouring step.
@@ -538,7 +570,10 @@ impl SegmentSignature {
     pub fn chamfer(segment_id: u64, upper: bool) -> Self {
         Self {
             base: SegmentBase::new(segment_id, HoleFaceType::Cone),
-            kind: SegmentKind::Chamfer { cone: ConeData::default(), upper },
+            kind: SegmentKind::Chamfer {
+                cone: ConeData::default(),
+                upper,
+            },
         }
     }
 
@@ -561,19 +596,33 @@ impl SegmentSignature {
     }
 
     /// Reads a torus segment element written by template `version`.
-    pub fn torus_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+    pub fn torus_from_xml(
+        segment_id: u64,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
         let mut base = SegmentBase::new(segment_id, HoleFaceType::Torus);
         base.read_xml(e, version)?;
         let mut t = TorusData::default();
         t.read_xml(e, version)?;
-        Ok(Self { base, kind: SegmentKind::Torus(t) })
+        Ok(Self {
+            base,
+            kind: SegmentKind::Torus(t),
+        })
     }
 
     /// Reads a fillet segment element written by template `version`.
-    pub fn fillet_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+    pub fn fillet_from_xml(
+        segment_id: u64,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
         let mut base = SegmentBase::new(segment_id, HoleFaceType::Torus);
         base.read_xml(e, version)?;
-        Ok(Self { base, kind: SegmentKind::Fillet(FilletData::from_xml(e, version)?) })
+        Ok(Self {
+            base,
+            kind: SegmentKind::Fillet(FilletData::from_xml(e, version)?),
+        })
     }
 
     /// The torus values of a torus or fillet.
@@ -606,7 +655,11 @@ impl SegmentSignature {
     }
 
     /// Reads a cylinder segment element written by template `version`.
-    pub fn cylinder_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+    pub fn cylinder_from_xml(
+        segment_id: u64,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
         let mut s = Self::cylinder(segment_id);
         s.base.read_xml(e, version)?;
         if let SegmentKind::Cylinder(c) = &mut s.kind {
@@ -616,7 +669,11 @@ impl SegmentSignature {
     }
 
     /// Reads a flat segment element written by template `version`.
-    pub fn flat_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+    pub fn flat_from_xml(
+        segment_id: u64,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
         let mut s = Self::flat(segment_id);
         s.base.read_xml(e, version)?;
         if let SegmentKind::Flat(r) = &mut s.kind {
@@ -626,7 +683,11 @@ impl SegmentSignature {
     }
 
     /// Reads a cone segment element written by template `version`.
-    pub fn cone_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+    pub fn cone_from_xml(
+        segment_id: u64,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
         let mut s = Self::cone(segment_id);
         s.read_cone_xml(e, version)?;
         Ok(s)
@@ -669,7 +730,9 @@ impl SegmentSignature {
             let c = self.cone_data_mut();
             for ch in &e.children {
                 match ch.name.as_str() {
-                    "pmiTopDiameter" => c.pmi_top_diameter = PmiDimension::from_xml(ch, version, "")?,
+                    "pmiTopDiameter" => {
+                        c.pmi_top_diameter = PmiDimension::from_xml(ch, version, "")?
+                    }
                     "pmiConeAngle" => c.pmi_cone_angle = Dc::from_xml(ch, "")?,
                     _ => {}
                 }
@@ -792,7 +855,11 @@ impl SegmentSignature {
                 let contracting = self.is_contracting();
                 self.cone_set_radius(false, p);
                 let h = self.height();
-                let t = if contracting { p.add(&h) } else { p.subtract(&h) };
+                let t = if contracting {
+                    p.add(&h)
+                } else {
+                    p.subtract(&h)
+                };
                 self.cone_set_radius(true, &t);
             }
             SegmentKind::Fillet(f) => f.set_bottom_radius(p),
@@ -803,7 +870,11 @@ impl SegmentSignature {
     /// `setIsExpanding`: flats and cones take Increasing or Decreasing; a chamfer that
     /// changes direction moves its far radius by its width; a fillet follows its own rule.
     pub fn set_is_expanding(&mut self, expanding: bool) {
-        let rc = if expanding { RadialChange::Increasing } else { RadialChange::Decreasing };
+        let rc = if expanding {
+            RadialChange::Increasing
+        } else {
+            RadialChange::Decreasing
+        };
         match &mut self.kind {
             SegmentKind::Flat(r) => r.radial_change = rc,
             SegmentKind::Cone(c) => c.radii.radial_change = rc,
@@ -1010,9 +1081,14 @@ impl SegmentSignature {
     pub fn fully_bounded_top_radius(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.top_radius().intersect(&Dc::minimum(2e-5), EPS_MM),
-            SegmentKind::Flat(r) | SegmentKind::Cone(ConeData { radii: r, .. }) => r.fully_bounded_top(),
+            SegmentKind::Flat(r) | SegmentKind::Cone(ConeData { radii: r, .. }) => {
+                r.fully_bounded_top()
+            }
             SegmentKind::Chamfer { cone, .. } => {
-                let (top, bottom) = (cone.radii.fully_bounded_top(), cone.radii.fully_bounded_bottom());
+                let (top, bottom) = (
+                    cone.radii.fully_bounded_top(),
+                    cone.radii.fully_bounded_bottom(),
+                );
                 let other = if self.is_expanding() {
                     bottom.subtract(&cone.height)
                 } else {
@@ -1034,7 +1110,10 @@ impl SegmentSignature {
                 r.fully_bounded_bottom()
             }
             SegmentKind::Chamfer { cone, .. } => {
-                let (top, bottom) = (cone.radii.fully_bounded_top(), cone.radii.fully_bounded_bottom());
+                let (top, bottom) = (
+                    cone.radii.fully_bounded_top(),
+                    cone.radii.fully_bounded_bottom(),
+                );
                 let other = if self.is_contracting() {
                     top.subtract(&cone.height)
                 } else {
@@ -1054,13 +1133,15 @@ impl SegmentSignature {
             match &self.kind {
                 SegmentKind::Cylinder(c) if c.radius_matching == DimensionMatchingType::Pmi => {
                     let d = &c.pmi_diameter.dimension;
-                    return d.has_nominal_value().then(|| d.exact_or_nominal_value() * 0.5);
+                    return d
+                        .has_nominal_value()
+                        .then(|| d.exact_or_nominal_value() * 0.5);
                 }
                 SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. }
                     if c.matching == DimensionMatchingType::Pmi =>
                 {
                     let d = &c.pmi_top_diameter.dimension;
-                    return d.has_nominal_value().then(|| d.nominal * 0.5);
+                    return d.has_nominal_value().then_some(d.nominal * 0.5);
                 }
                 _ => {}
             }
@@ -1133,10 +1214,16 @@ impl SegmentSignature {
             return t.width(&self.minor_radius());
         }
         if self.is_expanding() {
-            return self.bottom_radius().subtract(&self.top_radius()).intersect(&Dc::minimum(0.0), EPS_MM);
+            return self
+                .bottom_radius()
+                .subtract(&self.top_radius())
+                .intersect(&Dc::minimum(0.0), EPS_MM);
         }
         if self.is_contracting() {
-            return self.top_radius().subtract(&self.bottom_radius()).intersect(&Dc::minimum(0.0), EPS_MM);
+            return self
+                .top_radius()
+                .subtract(&self.bottom_radius())
+                .intersect(&Dc::minimum(0.0), EPS_MM);
         }
         Dc::exact(0.0)
     }
@@ -1166,9 +1253,9 @@ impl SegmentSignature {
                 c.radii.is_fully_defined() && !c.height.is_undefined()
             }
             SegmentKind::Torus(t) => t.is_fully_defined(&self.top_radius(), &self.bottom_radius()),
-            SegmentKind::Fillet(f) => {
-                f.torus.is_fully_defined(&self.top_radius(), &self.bottom_radius())
-            }
+            SegmentKind::Fillet(f) => f
+                .torus
+                .is_fully_defined(&self.top_radius(), &self.bottom_radius()),
         }
     }
 
@@ -1299,7 +1386,9 @@ impl SegmentSignature {
             && self.base.has_color == o.base.has_color
             && self.base.color == o.base.color
             && self.is_threaded() == o.is_threaded()
-            && self.thread_signature().is_equal(&o.thread_signature(), EPS_MM)
+            && self
+                .thread_signature()
+                .is_equal(&o.thread_signature(), EPS_MM)
             && self.base.has_pmi_notes == o.base.has_pmi_notes
     }
 
@@ -1336,14 +1425,17 @@ impl SegmentSignature {
         geometry_only: bool,
     ) -> Result<bool, BadOptionalAccess> {
         let (rc_a, rc_b) = (self.radial_change(), o.radial_change());
-        let rc_ok = rc_a == RadialChange::Undefined || rc_b == RadialChange::Undefined || rc_a == rc_b;
+        let rc_ok =
+            rc_a == RadialChange::Undefined || rc_b == RadialChange::Undefined || rc_a == rc_b;
         match (&self.kind, &o.kind) {
             (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => {
                 cylinder_dimensions_match(self, a, o, b, rc_ok, tol, symmetric, geometry_only)
             }
             (SegmentKind::Flat(_), _) => Ok(rc_a == rc_b),
             (SegmentKind::Torus(_), _) => Ok(self.torus_dimensions_match(o, tol)),
-            (SegmentKind::Fillet(_), _) => self.fillet_dimensions_match(o, tol, symmetric, geometry_only),
+            (SegmentKind::Fillet(_), _) => {
+                self.fillet_dimensions_match(o, tol, symmetric, geometry_only)
+            }
             (SegmentKind::Cone(_) | SegmentKind::Chamfer { .. }, _) => {
                 if self.base.face_type != o.base.face_type {
                     return Ok(false);
@@ -1407,7 +1499,11 @@ impl SegmentSignature {
                 && self.top_radius().matches(&o.top_radius(), tol)
                 && self.bottom_radius().matches(&o.bottom_radius(), tol));
         }
-        let (templ, found) = if o.base.has_source_geometry() { (self, o) } else { (o, self) };
+        let (templ, found) = if o.base.has_source_geometry() {
+            (self, o)
+        } else {
+            (o, self)
+        };
         let (tf, ff) = (templ.fillet_data(), found.fillet_data());
         let mut ok = match (tf, ff) {
             (Some(a), Some(b))
@@ -1426,7 +1522,11 @@ impl SegmentSignature {
                 ok = ok && a.matches(&c, tol) && b.matches(&d, tol);
                 if c.has_nominal_value() && d.has_nominal_value() {
                     let (c, d) = (c.exact_or_nominal_value(), d.exact_or_nominal_value());
-                    let widening = if templ.is_expanding() { d > c + tol } else { c > d + tol };
+                    let widening = if templ.is_expanding() {
+                        d > c + tol
+                    } else {
+                        c > d + tol
+                    };
                     if !widening {
                         return Ok(false);
                     }
@@ -1452,7 +1552,11 @@ impl SegmentSignature {
     }
 
     /// The base `matches`.
-    fn base_matches(&self, o: &Self, opts: &SegmentMatchingOptions) -> Result<bool, BadOptionalAccess> {
+    fn base_matches(
+        &self,
+        o: &Self,
+        opts: &SegmentMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
         let mut ok = self.base.face_type == o.base.face_type
             && self.dimensions_match(o, opts.tolerance, opts.symmetric, opts.geometry_only)?
             && !self.base.has_errors()
@@ -1476,12 +1580,18 @@ impl SegmentSignature {
     }
 
     /// `matches`.
-    pub fn matches(&self, o: &Self, opts: &SegmentMatchingOptions) -> Result<bool, BadOptionalAccess> {
+    pub fn matches(
+        &self,
+        o: &Self,
+        opts: &SegmentMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
         if !self.base_matches(o, opts)? {
             return Ok(false);
         }
         match (&self.kind, &o.kind) {
-            (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => cylinder_matches(self, a, o, b, opts),
+            (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => {
+                cylinder_matches(self, a, o, b, opts)
+            }
             _ => Ok(true),
         }
     }
@@ -1504,7 +1614,9 @@ impl SegmentSignature {
         match &self.kind {
             SegmentKind::Cylinder(c) => c.write_xml(e, version),
             SegmentKind::Flat(r) => Ok(r.write_xml(e, version)),
-            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => cone_write_xml(c, e, version),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => {
+                cone_write_xml(c, e, version)
+            }
             SegmentKind::Torus(t) => Ok(t.write_xml(e, version)),
             SegmentKind::Fillet(f) => f.write_xml(e, version),
         }
@@ -1684,7 +1796,8 @@ fn cone_dimensions_match(
             return Ok(ok);
         }
         let ok = ok
-            && a.pmi_top_diameter.matches(&b.pmi_top_diameter, tol, false)?
+            && a.pmi_top_diameter
+                .matches(&b.pmi_top_diameter, tol, false)?
             && cone_has_angle(a) == cone_has_angle(b);
         if !cone_has_angle(a) {
             return Ok(ok);
@@ -1705,7 +1818,9 @@ fn cone_dimensions_match(
 fn cone_write_xml(c: &ConeData, e: Element, version: i32) -> Result<Element, BadOptionalAccess> {
     let mut e = c.radii.write_xml(e, version);
     if version > 10 {
-        e = e.child(c.height.to_xml("height", "")).child(c.half_angle.to_xml("halfAngle", ""));
+        e = e
+            .child(c.height.to_xml("height", ""))
+            .child(c.half_angle.to_xml("halfAngle", ""));
         e.set_attr("definitionType", c.definition.as_str());
     }
     if version > 18 {
@@ -1737,7 +1852,11 @@ fn cylinder_dimensions_match(
     let both_geometry = this.base.has_source_geometry() && other.base.has_source_geometry();
     if !symmetric && !both_geometry {
         let this_found = this.base.has_source_geometry();
-        let (t, ts, d, ds) = if this_found { (b, other, a, this) } else { (a, this, b, other) };
+        let (t, ts, d, ds) = if this_found {
+            (b, other, a, this)
+        } else {
+            (a, this, b, other)
+        };
         let radius = if !geometry_only && t.radius_matching != Geometry {
             d.radius_matching == Pmi && t.pmi_diameter.matches(&d.pmi_diameter, tol, true)?
         } else {
@@ -1752,13 +1871,13 @@ fn cylinder_dimensions_match(
         };
         return Ok(rc_ok && radius && height);
     }
-    let mut ok = rc_ok
-        && a.radius.matches(&b.radius, tol * 0.5)
-        && a.radius_matching == b.radius_matching;
+    let mut ok =
+        rc_ok && a.radius.matches(&b.radius, tol * 0.5) && a.radius_matching == b.radius_matching;
     if ok && !geometry_only && a.radius_matching == Pmi {
         ok = a.pmi_diameter.matches(&b.pmi_diameter, tol, false)?;
     }
-    ok = ok && this.height().matches(&other.height(), tol) && a.height_matching == b.height_matching;
+    ok =
+        ok && this.height().matches(&other.height(), tol) && a.height_matching == b.height_matching;
     if ok && !geometry_only && a.height_matching == Pmi {
         ok = a.pmi_depth_through == b.pmi_depth_is_through()
             && (a.pmi_depth_through || a.pmi_depth.matches(&b.pmi_depth, tol, false)?);
@@ -1786,7 +1905,11 @@ fn cylinder_matches(
 ) -> Result<bool, BadOptionalAccess> {
     use DimensionMatchingType::{Geometry, Pmi};
     let this_found = this.base.has_source_geometry();
-    let (t, d, ds) = if this_found { (b, a, this) } else { (a, b, other) };
+    let (t, d, ds) = if this_found {
+        (b, a, this)
+    } else {
+        (a, b, other)
+    };
     let both_geometry = this_found && other.base.has_source_geometry();
     let mut ok;
     if both_geometry {
@@ -1821,7 +1944,9 @@ fn cylinder_matches(
         }
         let (s, o) = (&a.pmi_thread_depth.dimension, &b.pmi_thread_depth.dimension);
         if !s.is_custom() && !o.is_custom() {
-            return Ok(ok && a.pmi_thread_depth.matches(&b.pmi_thread_depth, tol, false)?);
+            return Ok(ok
+                && a.pmi_thread_depth
+                    .matches(&b.pmi_thread_depth, tol, false)?);
         }
         let c = if s.is_custom() { o } else { s };
         return Ok(ok && (c.is_custom() || exact_within(c, h, tol)));
@@ -1958,7 +2083,10 @@ mod tests {
         assert!(s.is_chamfer_construction_valid());
         s.cone_data_mut().height = Dc::exact(0.5);
         assert!(!s.is_chamfer_construction_valid());
-        assert!(s.segment_errors().contains(&SegmentError::ChamferConstruction));
+        assert!(
+            s.segment_errors()
+                .contains(&SegmentError::ChamferConstruction)
+        );
         s.reverse();
         assert_eq!(s.fillet_type(), FilletType::Lower);
         assert_eq!(s.radial_change(), RadialChange::Increasing);
@@ -2011,9 +2139,18 @@ mod tests {
     fn symmetric_fillet_match_needs_the_same_side_and_radii() {
         let a = quarter_round(true, 1.0, 5.0);
         assert!(a.segment_errors().is_empty());
-        assert!(a.dimensions_match(&quarter_round(true, 1.0, 5.0), 1e-3, true, false).unwrap());
-        assert!(!a.dimensions_match(&quarter_round(false, 1.0, 5.0), 1e-3, true, false).unwrap());
-        assert!(!a.dimensions_match(&quarter_round(true, 1.0, 5.5), 1e-3, true, false).unwrap());
+        assert!(
+            a.dimensions_match(&quarter_round(true, 1.0, 5.0), 1e-3, true, false)
+                .unwrap()
+        );
+        assert!(
+            !a.dimensions_match(&quarter_round(false, 1.0, 5.0), 1e-3, true, false)
+                .unwrap()
+        );
+        assert!(
+            !a.dimensions_match(&quarter_round(true, 1.0, 5.5), 1e-3, true, false)
+                .unwrap()
+        );
         assert!(a.is_equal(&quarter_round(true, 1.0, 5.0)).unwrap());
     }
 

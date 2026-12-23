@@ -12,11 +12,13 @@
 use crate::document::{CamDocument, ObjectId, ObjectKind};
 use crate::enums::{AutomaticGenerationModes, NoteIconColors, OperationTypes};
 use crate::error::{CamError, CamResult};
+use crate::holes::operation::{
+    GeometryType, HoleGeometryIndex, HoleOperationData, ToolSelectionMethod,
+};
 use crate::model::DesignModel;
 use crate::params::EditContext;
 use crate::strategy::Strategy;
 use crate::tool::Tool;
-use crate::holes::operation::{GeometryType, HoleGeometryIndex, HoleOperationData, ToolSelectionMethod};
 use crate::xml::{self, Element};
 
 /// Template namespace.
@@ -420,10 +422,10 @@ fn operation_element(op: &TemplateOperation) -> Element {
     if let Some(t) = &op.reference_tool {
         e = e.child(template_tool(t, "referenceTool"));
     }
-    if op.hole_data.valid {
-        if let Ok(he) = op.hole_data.to_xml() {
-            e = e.child(he);
-        }
+    if op.hole_data.valid
+        && let Ok(he) = op.hole_data.to_xml()
+    {
+        e = e.child(he);
     }
     e
 }
@@ -445,7 +447,10 @@ fn read_tool(e: Option<&Element>) -> CamResult<Option<Tool>> {
 /// The strategies whose hole geometry is contours, not circular faces
 /// (`HoleGeometryIndex::strategyUsesContours`).
 fn strategy_uses_contours(s: Strategy) -> bool {
-    matches!(s.internal, "adaptive2d" | "chamfer2d" | "contour2d" | "pocket2d")
+    matches!(
+        s.internal,
+        "adaptive2d" | "chamfer2d" | "contour2d" | "pocket2d"
+    )
 }
 
 /// The hole data of a template operation: each `holeMapping` or `holeData` child in turn
@@ -459,14 +464,20 @@ fn read_hole_data(e: &Element, strategy: Strategy) -> CamResult<HoleOperationDat
         match c.name.as_str() {
             "tool" => has_tool = true,
             "holeMapping" | "holeData" => {
-                d = HoleOperationData::from_xml(c).map_err(|err| CamError::bad_call(err.to_string()))?;
+                d = HoleOperationData::from_xml(c)
+                    .map_err(|err| CamError::bad_call(err.to_string()))?;
                 if strategy_uses_contours(strategy)
-                    && d.mapping.iter().next().is_some_and(|g| g.kind == GeometryType::CircularFace)
+                    && d.mapping
+                        .iter()
+                        .next()
+                        .is_some_and(|g| g.kind == GeometryType::CircularFace)
                 {
                     d.mapping = d
                         .mapping
                         .iter()
-                        .map(|g| HoleGeometryIndex::new(g.index, g.segment_id, GeometryType::Pocket))
+                        .map(|g| {
+                            HoleGeometryIndex::new(g.index, g.segment_id, GeometryType::Pocket)
+                        })
                         .collect();
                 }
                 if d.tool_selection.method == ToolSelectionMethod::SpecificTool && !has_tool {

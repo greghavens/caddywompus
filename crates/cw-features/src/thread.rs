@@ -1728,14 +1728,19 @@ mod tests {
     fn minor_diameter_recommendation_uses_the_minor_field() {
         let q = ThreadDataQuery::create(false);
         // M10x1.5 6H internal: minor 0.8526 cm against major 1.0198 cm.
-        let minor = q.minor_diameter_of("ISO Metric profile", "M10x1.5", "6H", true).expect("minor");
+        let minor = q
+            .minor_diameter_of("ISO Metric profile", "M10x1.5", "6H", true)
+            .expect("minor");
         assert!((minor - 0.8526).abs() < 1e-9);
         let (size, designation, _) = q
             .recommend_thread_by_minor_diameter(0.85, true, "ISO Metric profile")
             .expect("recommendation");
         assert_eq!(designation, "M10x1.5");
         assert_eq!(size, "10.0");
-        assert!(q.minor_diameter_of("No such family", "M10x1.5", "6H", true).is_none());
+        assert!(
+            q.minor_diameter_of("No such family", "M10x1.5", "6H", true)
+                .is_none()
+        );
     }
 
     #[test]

@@ -40,7 +40,11 @@ impl std::fmt::Display for ThreadDataError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Number { file, line } => {
-                write!(f, "invalid number in thread table {}: {line}", file.display())
+                write!(
+                    f,
+                    "invalid number in thread table {}: {line}",
+                    file.display()
+                )
             }
             Self::Folder(m) => write!(f, "thread table folder: {m}"),
         }
@@ -215,8 +219,10 @@ impl ThreadDataSet {
         }
         it.next();
         for line in it {
-            let t = ThreadData::from_row(line, inch)
-                .map_err(|line| ThreadDataError::Number { file: path.to_path_buf(), line })?;
+            let t = ThreadData::from_row(line, inch).map_err(|line| ThreadDataError::Number {
+                file: path.to_path_buf(),
+                line,
+            })?;
             let entry = set.threads.entry(t.designation.clone()).or_default();
             if !entry.iter().any(|e| e.thread_class == t.thread_class) {
                 entry.push(t);
@@ -252,7 +258,10 @@ impl ThreadDataSet {
     /// `getThreadData`.
     #[must_use]
     pub fn thread_data(&self, designation: &str, thread_class: &str) -> Option<&ThreadData> {
-        self.threads.get(designation)?.iter().find(|t| t.thread_class == thread_class)
+        self.threads
+            .get(designation)?
+            .iter()
+            .find(|t| t.thread_class == thread_class)
     }
 }
 
@@ -334,19 +343,32 @@ impl ThreadDataLibrary {
     /// `getAllMatchingThreadData`: the matches of every category in turn.
     #[must_use]
     pub fn all_matching(&self, diameter: f64, tolerance: f64) -> Vec<&ThreadData> {
-        self.sets.values().flat_map(|s| s.matching(diameter, tolerance)).collect()
+        self.sets
+            .values()
+            .flat_map(|s| s.matching(diameter, tolerance))
+            .collect()
     }
 
     /// `getAvailableThreadClasses`.
     #[must_use]
     pub fn available_classes(&self, category: &str, designation: &str) -> Vec<String> {
-        self.sets.get(category).map(|s| s.classes_for(designation)).unwrap_or_default()
+        self.sets
+            .get(category)
+            .map(|s| s.classes_for(designation))
+            .unwrap_or_default()
     }
 
     /// `getThreadData`.
     #[must_use]
-    pub fn thread_data(&self, category: &str, designation: &str, thread_class: &str) -> Option<&ThreadData> {
-        self.sets.get(category)?.thread_data(designation, thread_class)
+    pub fn thread_data(
+        &self,
+        category: &str,
+        designation: &str,
+        thread_class: &str,
+    ) -> Option<&ThreadData> {
+        self.sets
+            .get(category)?
+            .thread_data(designation, thread_class)
     }
 
     /// `CadUtil::findRecommendedThread`: for a hole of `diameter` mm, every category is
@@ -360,7 +382,9 @@ impl ThreadDataLibrary {
         let mut best = f64::MAX;
         let mut pick: Option<(String, String, String)> = None;
         for category in self.all_category_names() {
-            let Ok((_, designation, class)) = query.recommend_thread_by_minor_diameter(cm, true, &category) else {
+            let Ok((_, designation, class)) =
+                query.recommend_thread_by_minor_diameter(cm, true, &category)
+            else {
                 continue;
             };
             let Some(minor) = query.minor_diameter_of(&category, &designation, &class, true) else {
@@ -385,12 +409,19 @@ struct Shared {
 
 fn shared() -> &'static Mutex<Shared> {
     static S: OnceLock<Mutex<Shared>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(Shared { folder: None, library: None }))
+    S.get_or_init(|| {
+        Mutex::new(Shared {
+            folder: None,
+            library: None,
+        })
+    })
 }
 
 /// Sets the folder of the shared thread data library; it is read again on next use.
 pub fn set_thread_data_folder(folder: Option<PathBuf>) {
-    let mut s = shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = shared()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     s.folder = folder;
     s.library = None;
 }
@@ -399,7 +430,9 @@ pub fn set_thread_data_folder(folder: Option<PathBuf>) {
 /// folder is set or the folder cannot be read.
 #[must_use]
 pub fn thread_data_library() -> std::sync::Arc<ThreadDataLibrary> {
-    let mut s = shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = shared()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if s.library.is_none() {
         let lib = s
             .folder
@@ -422,19 +455,31 @@ mod tests {
     #[test]
     fn reads_tables_and_keeps_the_first_category_file() {
         let lib = ThreadDataLibrary::from_sets(vec![
-            table("Units,mm\r\nCategory,Metric\r\nh\r\nM6x1,6H,4.917,5.153,6,1\r\nM6x1,6H,9,9,9,9\r\nM6x1,5H,4.9,5.1,6,1,12\r\n"),
+            table(
+                "Units,mm\r\nCategory,Metric\r\nh\r\nM6x1,6H,4.917,5.153,6,1\r\nM6x1,6H,9,9,9,9\r\nM6x1,5H,4.9,5.1,6,1,12\r\n",
+            ),
             table("Units,Inch\nCategory,Unified\nh\n1/4-20,2B,0.1887,0.2,0.25,20\n"),
             table("Units,mm\nCategory,Metric\nh\nM8x1.25,6H,6.6,6.9,8,1.25\n"),
         ]);
-        assert_eq!(lib.all_category_names(), vec!["Metric".to_string(), "Unified".to_string()]);
+        assert_eq!(
+            lib.all_category_names(),
+            vec!["Metric".to_string(), "Unified".to_string()]
+        );
         let m = &lib.sets["Metric"];
-        assert_eq!(m.classes_for("M6x1"), vec!["6H".to_string(), "5H".to_string()]);
+        assert_eq!(
+            m.classes_for("M6x1"),
+            vec!["6H".to_string(), "5H".to_string()]
+        );
         assert_eq!(m.thread_data("M6x1", "5H").unwrap().extra, Some(12.0));
         let u = lib.thread_data("Unified", "1/4-20", "2B").unwrap();
         assert!((u.pitch - 25.4 / 20.0).abs() < 1e-12);
         assert!((u.major_diameter - 6.35).abs() < 1e-12);
         assert_eq!(lib.category_of_designation("1/4-20"), "Unified");
-        let found: Vec<_> = lib.all_matching(5.0, 0.1).iter().map(|t| t.designation.clone()).collect();
+        let found: Vec<_> = lib
+            .all_matching(5.0, 0.1)
+            .iter()
+            .map(|t| t.designation.clone())
+            .collect();
         assert_eq!(found, vec!["M6x1".to_string(), "1/4-20".to_string()]);
     }
 }
@@ -445,16 +490,25 @@ mod recommend_tests {
 
     #[test]
     fn recommended_thread_is_the_closest_minor_diameter_tap() {
-        let table = |text: &str| ThreadDataSet::from_bytes(text.as_bytes(), Path::new("t.csv")).unwrap();
+        let table =
+            |text: &str| ThreadDataSet::from_bytes(text.as_bytes(), Path::new("t.csv")).unwrap();
         let lib = ThreadDataLibrary::from_sets(vec![
-            table("Units,mm\nCategory,ISO Metric profile\nh\nM10x1.5,6H,8.376,8.676,10,1.5\nM8x1.25,6H,6.647,6.912,8,1.25\n"),
+            table(
+                "Units,mm\nCategory,ISO Metric profile\nh\nM10x1.5,6H,8.376,8.676,10,1.5\nM8x1.25,6H,6.647,6.912,8,1.25\n",
+            ),
             table("Units,mm\nCategory,Not a design family\nh\nX1,1,8.5,8.5,9,1\n"),
         ]);
         // The design tables pick M10x1.5 6H (minor 8.526 mm) for 8.5 mm; the category the
         // design tables do not know is passed over.
         let t = lib.find_recommended_thread(8.5).unwrap();
-        assert_eq!((t.designation.as_str(), t.thread_class.as_str()), ("M10x1.5", "6H"));
-        let a = lib.thread_data("ISO Metric profile", "M10x1.5", "6H").unwrap().clone();
+        assert_eq!(
+            (t.designation.as_str(), t.thread_class.as_str()),
+            ("M10x1.5", "6H")
+        );
+        let a = lib
+            .thread_data("ISO Metric profile", "M10x1.5", "6H")
+            .unwrap()
+            .clone();
         let mut b = a.clone();
         b.pitch += 5e-7;
         assert!(a.equals(&b));

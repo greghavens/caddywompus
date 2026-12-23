@@ -8,6 +8,8 @@
 //!
 //! Lengths are millimetres and angles radians, as in the signature XML.
 
+// The original's negated comparisons are kept as written so NaN handling matches it exactly.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use super::dimension::{DimensionConstraint as Dc, DimensionType, NumberError};
 use super::pmi::PmiDimension;
@@ -51,7 +53,10 @@ impl std::fmt::Display for TemplateError {
             TemplateError::AttributeInvalid(a) => write!(f, "Attribute '{a}' was invalid"),
             TemplateError::AttributeOutOfRange(a) => write!(f, "Attribute '{a}' was out of range."),
             TemplateError::UnrecognizedEnumValue { attribute, value } => {
-                write!(f, "Unrecognized value for the '{attribute}' attribute: '{value}'.")
+                write!(
+                    f,
+                    "Unrecognized value for the '{attribute}' attribute: '{value}'."
+                )
             }
             TemplateError::Invalid(m) | TemplateError::Number(m) => f.write_str(m),
             TemplateError::VersionTooNew(v) => write!(f, "Unsupported hole template version {v}"),
@@ -80,7 +85,9 @@ pub fn format_get_double(text: &str) -> Option<f64> {
 
 /// Whether a full decimal number reads as zero only because it is too small (`ERANGE`).
 fn strtod_underflows(text: &str) -> bool {
-    let t = text.trim_start_matches(is_c_space).trim_start_matches(['+', '-']);
+    let t = text
+        .trim_start_matches(is_c_space)
+        .trim_start_matches(['+', '-']);
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("inf") || lower.starts_with("nan") {
         return false;
@@ -164,7 +171,9 @@ pub fn format_get_int(text: &str) -> Option<i32> {
 
 /// `InvalidHoleTemplateException::extractDoubleAttribute`: a required, finite number.
 pub fn extract_double_attribute(e: &Element, name: &str) -> Result<f64, TemplateError> {
-    let text = e.get(name).ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
+    let text = e
+        .get(name)
+        .ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
     let v = format_get_double(text).ok_or_else(|| TemplateError::AttributeInvalid(name.into()))?;
     if v.is_finite() {
         Ok(v)
@@ -175,7 +184,9 @@ pub fn extract_double_attribute(e: &Element, name: &str) -> Result<f64, Template
 
 /// `InvalidHoleTemplateException::extractIntAttribute`: a required 32-bit integer.
 pub fn extract_int_attribute(e: &Element, name: &str) -> Result<i32, TemplateError> {
-    let text = e.get(name).ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
+    let text = e
+        .get(name)
+        .ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
     format_get_int(text).ok_or_else(|| TemplateError::AttributeInvalid(name.into()))
 }
 
@@ -188,7 +199,8 @@ impl From<NumberError> for TemplateError {
 /// `std::stoi` on a wide string: leading white space, an optional sign and decimal digits;
 /// trailing text is ignored.
 pub fn stoi(text: &str) -> Result<i32, TemplateError> {
-    let v = strtol_prefix(text).ok_or_else(|| TemplateError::Number("invalid stoi argument".into()))?;
+    let v =
+        strtol_prefix(text).ok_or_else(|| TemplateError::Number("invalid stoi argument".into()))?;
     i32::try_from(v).map_err(|_| TemplateError::Number("stoi argument out of range".into()))
 }
 
@@ -722,20 +734,12 @@ pub fn passes_non_negative_check(d: &Dc) -> bool {
 
 /// SSE `maxsd`: the first value when it is strictly larger, otherwise the second.
 fn maxsd(a: f64, b: f64) -> f64 {
-    if a > b {
-        a
-    } else {
-        b
-    }
+    if a > b { a } else { b }
 }
 
 /// SSE `minsd`: the first value when it is strictly smaller, otherwise the second.
 fn minsd(a: f64, b: f64) -> f64 {
-    if a < b {
-        a
-    } else {
-        b
-    }
+    if a < b { a } else { b }
 }
 
 /// The cone-specific values of a cone or chamfer segment.

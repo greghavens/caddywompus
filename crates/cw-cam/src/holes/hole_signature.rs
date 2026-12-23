@@ -4,10 +4,13 @@
 use std::collections::BTreeSet;
 
 use super::dimension::DimensionConstraint as Dc;
-use super::segment::{HoleFaceType, RadialChange, TemplateError};
-use super::operation::{GeometryType, HoleGeometryIndex, HoleOperationData, HoleOperationType, ToolSelectionMethod, ToolSelectionOptions};
+use super::operation::{
+    GeometryType, HoleGeometryIndex, HoleOperationData, HoleOperationType, ToolSelectionMethod,
+    ToolSelectionOptions,
+};
 use super::pmi::BadOptionalAccess;
-use super::segment::{extract_double_attribute, stoi, DimensionMatchingType, FilletType};
+use super::segment::{DimensionMatchingType, FilletType, extract_double_attribute, stoi};
+use super::segment::{HoleFaceType, RadialChange, TemplateError};
 use super::segment_signature::{SegmentKind, SegmentMatchingOptions, SegmentSignature};
 use crate::additive::fea::format_f;
 use crate::xml::Element;
@@ -50,7 +53,10 @@ impl HoleType {
             "through" => Ok(Self::Through),
             "either" => Ok(Self::Either),
             "legacy" => Ok(Self::Legacy),
-            _ => Err(TemplateError::UnrecognizedEnumValue { attribute: "holeType".into(), value: s.into() }),
+            _ => Err(TemplateError::UnrecognizedEnumValue {
+                attribute: "holeType".into(),
+                value: s.into(),
+            }),
         }
     }
 }
@@ -183,7 +189,9 @@ impl HoleSignature {
     /// types give none.
     pub fn create_default_segment(&mut self, face: HoleFaceType) -> Option<SegmentSignature> {
         match face {
-            HoleFaceType::Cylinder => Some(SegmentSignature::cylinder(self.next_available_segment_id())),
+            HoleFaceType::Cylinder => {
+                Some(SegmentSignature::cylinder(self.next_available_segment_id()))
+            }
             HoleFaceType::Cone => Some(SegmentSignature::cone(self.next_available_segment_id())),
             HoleFaceType::Torus => Some(SegmentSignature::torus(self.next_available_segment_id())),
             HoleFaceType::Unsupported | HoleFaceType::Flat => None,
@@ -203,14 +211,22 @@ impl HoleSignature {
     /// `getSegmentDisplayCount`: the segments shown to the user (all but flats).
     #[must_use]
     pub fn segment_display_count(&self) -> usize {
-        self.segments.iter().filter(|s| s.is_display_segment()).count()
+        self.segments
+            .iter()
+            .filter(|s| s.is_display_segment())
+            .count()
     }
 
     /// `getDisplaySegmentIndex`: how many display segments come before `i`.
     #[must_use]
     pub fn display_segment_index(&self, i: Option<usize>) -> Option<usize> {
         let i = i?;
-        Some(self.segments[..i].iter().filter(|s| s.is_display_segment()).count())
+        Some(
+            self.segments[..i]
+                .iter()
+                .filter(|s| s.is_display_segment())
+                .count(),
+        )
     }
 
     /// `getSegmentIndexFromDisplaySegmentIndex`: the index of display segment `d`.
@@ -232,14 +248,22 @@ impl HoleSignature {
     /// `getPrimarySegmentCount`: segments that are neither fillets nor flats.
     #[must_use]
     pub fn primary_segment_count(&self) -> usize {
-        self.segments.iter().filter(|s| s.is_primary_segment()).count()
+        self.segments
+            .iter()
+            .filter(|s| s.is_primary_segment())
+            .count()
     }
 
     /// `getPrimarySegmentIndex`: how many primary segments come before `i`.
     #[must_use]
     pub fn primary_segment_index(&self, i: Option<usize>) -> Option<usize> {
         let i = i?;
-        Some(self.segments[..i].iter().filter(|s| s.is_primary_segment()).count())
+        Some(
+            self.segments[..i]
+                .iter()
+                .filter(|s| s.is_primary_segment())
+                .count(),
+        )
     }
 
     /// `getSegmentIndexFromPrimarySegmentIndex`.
@@ -260,7 +284,8 @@ impl HoleSignature {
     /// `getPrimarySegment`.
     #[must_use]
     pub fn primary_segment(&self, p: usize) -> Option<&SegmentSignature> {
-        self.segment_index_from_primary_segment_index(Some(p)).map(|j| &self.segments[j])
+        self.segment_index_from_primary_segment_index(Some(p))
+            .map(|j| &self.segments[j])
     }
 
     /// `getAllSegmentIndicesFromPrimarySegmentIndex`: the primary segment with the fillets or
@@ -292,7 +317,11 @@ impl HoleSignature {
     #[must_use]
     pub fn likely_threaded_segment(&self) -> Option<&SegmentSignature> {
         self.threaded_segment()
-            .or_else(|| self.segments.iter().find(|s| s.base.face_type == HoleFaceType::Cylinder))
+            .or_else(|| {
+                self.segments
+                    .iter()
+                    .find(|s| s.base.face_type == HoleFaceType::Cylinder)
+            })
             .or_else(|| self.segments.first())
     }
 
@@ -305,7 +334,9 @@ impl HoleSignature {
     /// `getThreadSignature`: the threaded segment's thread, or an empty one.
     #[must_use]
     pub fn thread_signature(&self) -> super::thread::ThreadSignature {
-        self.threaded_segment().map(SegmentSignature::thread_signature).unwrap_or_default()
+        self.threaded_segment()
+            .map(SegmentSignature::thread_signature)
+            .unwrap_or_default()
     }
 
     /// `removeSourceGeometry`.
@@ -333,10 +364,11 @@ impl HoleSignature {
                 continue;
             }
             let h = s.height();
-            if let SegmentKind::Cylinder(c) = &mut s.kind {
-                if c.pmi_thread_depth.dimension.is_custom() && (!through || i != n - 1) {
-                    c.pmi_thread_depth.dimension = h;
-                }
+            if let SegmentKind::Cylinder(c) = &mut s.kind
+                && c.pmi_thread_depth.dimension.is_custom()
+                && (!through || i != n - 1)
+            {
+                c.pmi_thread_depth.dimension = h;
             }
         }
     }
@@ -407,7 +439,9 @@ impl HoleSignature {
     /// `hasInvalidSegment`: a bounded radius came out invalid.
     #[must_use]
     pub fn has_invalid_segment(&self) -> bool {
-        self.bounded_radii_dimensions().iter().any(|d| !d.is_valid())
+        self.bounded_radii_dimensions()
+            .iter()
+            .any(|d| !d.is_valid())
     }
 
     /// `isSegmentInvalid`: either bounded radius of segment `i` is invalid.
@@ -509,13 +543,21 @@ impl HoleSignature {
     /// top diameter at its top.
     fn comparison_radius(s: &SegmentSignature, bottom: bool) -> Dc {
         use super::segment::DimensionMatchingType::Pmi;
-        let mut r = if bottom { s.bottom_radius() } else { s.top_radius() };
+        let mut r = if bottom {
+            s.bottom_radius()
+        } else {
+            s.top_radius()
+        };
         match &s.kind {
             SegmentKind::Cylinder(c) if c.radius_matching == Pmi => {
                 r = c.pmi_diameter.dimension.divide(2.0);
             }
             SegmentKind::Cone(c) if c.matching == Pmi => {
-                r = if bottom { Dc::undefined() } else { c.pmi_top_diameter.dimension.divide(2.0) };
+                r = if bottom {
+                    Dc::undefined()
+                } else {
+                    c.pmi_top_diameter.dimension.divide(2.0)
+                };
             }
             _ => {}
         }
@@ -529,9 +571,18 @@ impl HoleSignature {
         let Some(t) = s.torus_data() else {
             return false;
         };
-        let end = if bottom { s.bottom_radius() } else { s.top_radius() };
-        let mut unknown = s.minor_radius().is_undefined() || t.major.is_undefined() || !end.is_valid();
-        let angle = if bottom { t.bottom_angle() } else { t.top_angle };
+        let end = if bottom {
+            s.bottom_radius()
+        } else {
+            s.top_radius()
+        };
+        let mut unknown =
+            s.minor_radius().is_undefined() || t.major.is_undefined() || !end.is_valid();
+        let angle = if bottom {
+            t.bottom_angle()
+        } else {
+            t.top_angle
+        };
         let axial = !t.major.is_undefined() && {
             let c = angle.exact_or_nominal_value().cos();
             -EPS < c && c < EPS
@@ -580,13 +631,21 @@ impl HoleSignature {
 
     /// `shouldAddContractingFlat`.
     #[must_use]
-    pub fn should_add_contracting_flat(a: &SegmentSignature, b: &SegmentSignature, rc: RadialChange) -> bool {
+    pub fn should_add_contracting_flat(
+        a: &SegmentSignature,
+        b: &SegmentSignature,
+        rc: RadialChange,
+    ) -> bool {
         Self::size_or(a, b, rc) == RadialChange::Decreasing
     }
 
     /// `shouldAddExpandingFlat`.
     #[must_use]
-    pub fn should_add_expanding_flat(a: &SegmentSignature, b: &SegmentSignature, rc: RadialChange) -> bool {
+    pub fn should_add_expanding_flat(
+        a: &SegmentSignature,
+        b: &SegmentSignature,
+        rc: RadialChange,
+    ) -> bool {
         Self::size_or(a, b, rc) == RadialChange::Increasing
     }
 
@@ -599,9 +658,15 @@ impl HoleSignature {
     /// `shouldRemoveFlat`: the hole keeps its size, or it is unknown and `rc` gives no
     /// direction.
     #[must_use]
-    pub fn should_remove_flat(a: &SegmentSignature, b: &SegmentSignature, rc: RadialChange) -> bool {
+    pub fn should_remove_flat(
+        a: &SegmentSignature,
+        b: &SegmentSignature,
+        rc: RadialChange,
+    ) -> bool {
         match Self::infer_relative_size(a, b) {
-            RadialChange::Undefined => matches!(rc, RadialChange::Constant | RadialChange::Undefined),
+            RadialChange::Undefined => {
+                matches!(rc, RadialChange::Constant | RadialChange::Undefined)
+            }
             r => r == RadialChange::Constant,
         }
     }
@@ -676,7 +741,9 @@ impl HoleSignature {
             let up = &self.segments[i - 2];
             let r = Self::infer_relative_size(up, cur);
             let remove = match r {
-                RadialChange::Undefined => matches!(rc, RadialChange::Constant | RadialChange::Undefined),
+                RadialChange::Undefined => {
+                    matches!(rc, RadialChange::Constant | RadialChange::Undefined)
+                }
                 r => r == RadialChange::Constant,
             };
             if remove {
@@ -801,16 +868,15 @@ impl HoleSignature {
             r.set_bottom_radius(&self.segments[i].top_radius());
         } else {
             r.set_top_radius(&self.segments[i].bottom_radius());
-            if fillet {
-                if let SegmentKind::Cylinder(c) = &self.segments[i].kind {
-                    let pmi = &c.pmi_counterbore_radius;
-                    if cylinder_has_pmi_counterbore_radius(c) && pmi.dimension.has_nominal_value() {
-                        if let SegmentKind::Fillet(f) = &mut r.kind {
-                            f.set_fillet_radius(&pmi.dimension);
-                            f.set_fillet_radius_matching_type(DimensionMatchingType::Pmi);
-                            f.pmi_radius = pmi.clone();
-                        }
-                    }
+            if fillet && let SegmentKind::Cylinder(c) = &self.segments[i].kind {
+                let pmi = &c.pmi_counterbore_radius;
+                if cylinder_has_pmi_counterbore_radius(c)
+                    && pmi.dimension.has_nominal_value()
+                    && let SegmentKind::Fillet(f) = &mut r.kind
+                {
+                    f.set_fillet_radius(&pmi.dimension);
+                    f.set_fillet_radius_matching_type(DimensionMatchingType::Pmi);
+                    f.pmi_radius = pmi.clone();
                 }
             }
         }
@@ -869,7 +935,11 @@ impl HoleSignature {
         };
         if let SegmentKind::Fillet(f) = &mut r.kind {
             f.set_top_radius(&cyl_bottom);
-            let radius = if pmi.dimension.has_nominal_value() { pmi.dimension } else { Dc::undefined() };
+            let radius = if pmi.dimension.has_nominal_value() {
+                pmi.dimension
+            } else {
+                Dc::undefined()
+            };
             f.set_fillet_radius(&radius);
         }
         r.set_is_expanding(expanding);
@@ -949,7 +1019,11 @@ impl HoleSignature {
             return;
         }
         let closes = |d: &Dc, need_nominal: bool| {
-            let known = if need_nominal { d.has_nominal_value() } else { !d.is_undefined() };
+            let known = if need_nominal {
+                d.has_nominal_value()
+            } else {
+                !d.is_undefined()
+            };
             known && {
                 let v = d.exact_or_nominal_value();
                 -EPS < v && v < EPS
@@ -1107,8 +1181,10 @@ impl HoleSignature {
         if n < 2 {
             return;
         }
-        if matches!(self.face(n - 2), HoleFaceType::Cylinder | HoleFaceType::Cone)
-            && self.is_flat(n - 1)
+        if matches!(
+            self.face(n - 2),
+            HoleFaceType::Cylinder | HoleFaceType::Cone
+        ) && self.is_flat(n - 1)
             && self.segments[n - 1].is_contracting()
         {
             self.segments.pop();
@@ -1146,7 +1222,12 @@ impl HoleSignature {
         let rc_seam = rc_b.reversed();
         if Self::should_add_flat(&self.segments[mid - 1], &self.segments[mid], rc_seam) {
             let id = flat_id.unwrap_or_else(|| self.next_available_segment_id());
-            let f = SegmentSignature::flat_between(id, &self.segments[mid - 1], &self.segments[mid], rc_seam);
+            let f = SegmentSignature::flat_between(
+                id,
+                &self.segments[mid - 1],
+                &self.segments[mid],
+                rc_seam,
+            );
             self.segments.insert(mid, f);
         } else {
             last -= 1;
@@ -1156,7 +1237,9 @@ impl HoleSignature {
             if self.is_flat(a - 1) {
                 let r = Self::infer_relative_size(&self.segments[a - 2], &self.segments[a]);
                 let remove = match r {
-                    RadialChange::Undefined => matches!(rc_a, RadialChange::Constant | RadialChange::Undefined),
+                    RadialChange::Undefined => {
+                        matches!(rc_a, RadialChange::Constant | RadialChange::Undefined)
+                    }
                     r => r == RadialChange::Constant,
                 };
                 if remove {
@@ -1166,7 +1249,12 @@ impl HoleSignature {
                     last -= 1;
                 } else {
                     self.refresh_flat(a - 1);
-                    if Self::should_reverse_flat(&self.segments[a - 2], &self.segments[a], &self.segments[a - 1], rc_a) {
+                    if Self::should_reverse_flat(
+                        &self.segments[a - 2],
+                        &self.segments[a],
+                        &self.segments[a - 1],
+                        rc_a,
+                    ) {
                         self.toggle_flat(a - 1);
                     }
                 }
@@ -1183,7 +1271,8 @@ impl HoleSignature {
         if last < n - 1 {
             if self.is_flat(last + 1) {
                 if last < n - 2 {
-                    let r = Self::infer_relative_size(&self.segments[last], &self.segments[last + 2]);
+                    let r =
+                        Self::infer_relative_size(&self.segments[last], &self.segments[last + 2]);
                     let remove = match r {
                         RadialChange::Undefined => {
                             matches!(rc_c, RadialChange::Constant | RadialChange::Undefined)
@@ -1226,9 +1315,17 @@ impl HoleSignature {
     /// `moveSegmentsUp`: moves `start..end` above the component above it. Returns where the
     /// moved group's first primary segment ends up.
     pub fn move_segments_up(&mut self, start: usize, end: usize) -> usize {
-        let b = if self.is_flat(start - 1) { start - 1 } else { start };
+        let b = if self.is_flat(start - 1) {
+            start - 1
+        } else {
+            start
+        };
         let top = b - usize::from(self.segments[b - 1].is_lower_fillet()) - 1;
-        let a = if top > 0 && self.segments[top - 1].is_upper_fillet() { top - 1 } else { top };
+        let a = if top > 0 && self.segments[top - 1].is_upper_fillet() {
+            top - 1
+        } else {
+            top
+        };
         self.swap_component_groups(a, b, end, true)
     }
 
@@ -1272,7 +1369,11 @@ impl HoleSignature {
             RadialChange::Constant => out = *above,
             RadialChange::Decreasing => {
                 if above.has_maximum_value() {
-                    let w = if width.has_minimum_value() { MIN_WIDTH.max(width.minimum) } else { MIN_WIDTH };
+                    let w = if width.has_minimum_value() {
+                        MIN_WIDTH.max(width.minimum)
+                    } else {
+                        MIN_WIDTH
+                    };
                     out = out.intersect(&Dc::maximum(above.maximum - w), EPS);
                 }
                 if above.has_minimum_value() && width.has_maximum_value() {
@@ -1281,7 +1382,11 @@ impl HoleSignature {
             }
             RadialChange::Increasing => {
                 if above.has_minimum_value() {
-                    let w = if width.has_minimum_value() { MIN_WIDTH.max(width.minimum) } else { MIN_WIDTH };
+                    let w = if width.has_minimum_value() {
+                        MIN_WIDTH.max(width.minimum)
+                    } else {
+                        MIN_WIDTH
+                    };
                     out = out.intersect(&Dc::minimum(above.minimum + w), EPS);
                 }
                 if above.has_maximum_value() && width.has_maximum_value() {
@@ -1343,7 +1448,11 @@ impl HoleSignature {
                 RadialChange::Constant => out = out.intersect(&b, EPS),
                 RadialChange::Decreasing | RadialChange::Increasing => {
                     if rc != RadialChange::Constant {
-                        widths += if w.has_minimum_value() { MIN_WIDTH.max(w.minimum) } else { MIN_WIDTH };
+                        widths += if w.has_minimum_value() {
+                            MIN_WIDTH.max(w.minimum)
+                        } else {
+                            MIN_WIDTH
+                        };
                     }
                     if dir == RadialChange::Decreasing {
                         if b.has_minimum_value() {
@@ -1448,12 +1557,17 @@ impl HoleSignature {
                 -EPS < v && v < EPS
             }
             HoleType::Through => {
-                o.hole_type == HoleType::Through && o.segment_display_count() == self.segment_display_count()
+                o.hole_type == HoleType::Through
+                    && o.segment_display_count() == self.segment_display_count()
             }
             HoleType::Either => self.segment_display_count() == o.segment_display_count(),
             HoleType::Legacy => {
                 let extra = o.has_optional_bottom() && last.base.face_type != HoleFaceType::Flat;
-                let want = if extra { self.segment_display_count() + 1 } else { self.segment_display_count() };
+                let want = if extra {
+                    self.segment_display_count() + 1
+                } else {
+                    self.segment_display_count()
+                };
                 want == o.segment_display_count()
             }
         }
@@ -1491,13 +1605,20 @@ impl HoleSignature {
         };
         let n = a.segment_display_count().min(b.segment_display_count());
         for d in 0..n {
-            let i = a.segment_index_from_display_segment_index(d).expect("display index in range");
-            let j = b.segment_index_from_display_segment_index(d).expect("display index in range");
+            let i = a
+                .segment_index_from_display_segment_index(d)
+                .expect("display index in range");
+            let j = b
+                .segment_index_from_display_segment_index(d)
+                .expect("display index in range");
             if !a.segments[i].matches(&b.segments[j], &seg)? {
                 return Ok(false);
             }
             if a.below_flat_must_match(i) {
-                let other_flat = b.segments.get(j + 1).filter(|s| s.base.face_type == HoleFaceType::Flat);
+                let other_flat = b
+                    .segments
+                    .get(j + 1)
+                    .filter(|s| s.base.face_type == HoleFaceType::Flat);
                 if a.is_flat(i + 1) {
                     match other_flat {
                         Some(f) if a.segments[i + 1].matches(f, &seg)? => {}
@@ -1512,7 +1633,11 @@ impl HoleSignature {
     }
 
     /// `matches` of this signature against another plain signature.
-    pub fn matches(&self, o: &HoleSignature, opts: &HoleMatchingOptions) -> Result<bool, BadOptionalAccess> {
+    pub fn matches(
+        &self,
+        o: &HoleSignature,
+        opts: &HoleMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
         Self::matches_view(self, o, opts)
     }
 
@@ -1540,7 +1665,6 @@ impl HoleSignature {
         Self::matches_view(this, reversed.as_view(), opts)
     }
 
-
     // ----- simple drilling -----
 
     /// `decomposeIntoSimpleDrillOperationGroups`: the segments, top down, cut into runs of
@@ -1551,9 +1675,12 @@ impl HoleSignature {
     /// signature is not valid, has errors, holds a segment that cannot be simply drilled or
     /// does not cut into the patterns.
     #[must_use]
-    pub fn decompose_into_simple_drill_operation_groups_view(this: &dyn HoleSignatureView) -> Vec<HoleOperationData> {
+    pub fn decompose_into_simple_drill_operation_groups_view(
+        this: &dyn HoleSignatureView,
+    ) -> Vec<HoleOperationData> {
         use HoleFaceType::{Cone, Cylinder, Flat};
-        const PATTERNS: [&[HoleFaceType]; 4] = [&[Cylinder, Cone], &[Cylinder, Flat], &[Cylinder], &[Cone]];
+        const PATTERNS: [&[HoleFaceType]; 4] =
+            [&[Cylinder, Cone], &[Cylinder, Flat], &[Cylinder], &[Cone]];
         let s = this.signature();
         if !s.valid_flag || s.segments.is_empty() || this.has_errors() {
             return Vec::new();
@@ -1573,10 +1700,15 @@ impl HoleSignature {
             };
             let mut op = HoleOperationData::default();
             let pointed = matches!(p[p.len() - 1], Cylinder | Cone);
-            op.operation_type = if pointed { HoleOperationType::Drill } else { HoleOperationType::FlatEndMill };
+            op.operation_type = if pointed {
+                HoleOperationType::Drill
+            } else {
+                HoleOperationType::FlatEndMill
+            };
             for k in 0..p.len() {
                 let i = i32::try_from(idx + k).expect("segment index fits");
-                op.mapping.insert(HoleGeometryIndex::new(i, i, GeometryType::CircularFace));
+                op.mapping
+                    .insert(HoleGeometryIndex::new(i, i, GeometryType::CircularFace));
             }
             op.tool_selection = if pointed {
                 let mut t = ToolSelectionOptions::new(ToolSelectionMethod::DiameterRatio);
@@ -1604,7 +1736,9 @@ impl HoleSignature {
     /// `canSimpleDrill`: the decomposition is not empty.
     #[must_use]
     pub fn can_simple_drill(&self) -> bool {
-        !self.decompose_into_simple_drill_operation_groups().is_empty()
+        !self
+            .decompose_into_simple_drill_operation_groups()
+            .is_empty()
     }
 
     // ----- geometry indices -----
@@ -1622,7 +1756,11 @@ impl HoleSignature {
         (0..count)
             .filter(|&i| self.include_component_index_in_geometry_indices(kind as u32, i))
             .map(|i| {
-                let sid = if i == n { -1 } else { segment_id_i32(&self.segments[i]) };
+                let sid = if i == n {
+                    -1
+                } else {
+                    segment_id_i32(&self.segments[i])
+                };
                 HoleGeometryIndex::new(index_i32(i), sid, kind)
             })
             .collect()
@@ -1631,7 +1769,10 @@ impl HoleSignature {
     /// `remapGeometryIndices`: each index moved to where its segment id now sits (-1 is the
     /// bottom of the hole, an id that is gone gives index -1).
     #[must_use]
-    pub fn remap_geometry_indices(&self, mapping: &BTreeSet<HoleGeometryIndex>) -> BTreeSet<HoleGeometryIndex> {
+    pub fn remap_geometry_indices(
+        &self,
+        mapping: &BTreeSet<HoleGeometryIndex>,
+    ) -> BTreeSet<HoleGeometryIndex> {
         mapping
             .iter()
             .map(|g| {
@@ -1670,7 +1811,10 @@ impl HoleSignature {
                 continue;
             };
             let flat = !template.segments[ku].is_display_segment();
-            let d = if flat { ku.checked_sub(1).and_then(|a| template.display_segment_index(Some(a))) } else {
+            let d = if flat {
+                ku.checked_sub(1)
+                    .and_then(|a| template.display_segment_index(Some(a)))
+            } else {
                 template.display_segment_index(Some(ku))
             };
             let Some(d) = d.filter(|&d| d < shown) else {
@@ -1681,7 +1825,11 @@ impl HoleSignature {
             };
             let j = if flat { j + 1 } else { j };
             if let Some(s) = self.segments.get(j) {
-                out.insert(HoleGeometryIndex::new(index_i32(j), segment_id_i32(s), g.kind));
+                out.insert(HoleGeometryIndex::new(
+                    index_i32(j),
+                    segment_id_i32(s),
+                    g.kind,
+                ));
             }
         }
         out
@@ -1692,16 +1840,23 @@ impl HoleSignature {
     /// above and below, and the nearest other segment above and below.
     #[must_use]
     pub fn unpack_segment(&self, i: usize) -> UnpackedSegment {
-        let mut u = UnpackedSegment { index: i, ..UnpackedSegment::default() };
+        let mut u = UnpackedSegment {
+            index: i,
+            ..UnpackedSegment::default()
+        };
         if !self.segments[i].is_primary_segment() {
             return u;
         }
         let p = self.primary_segment_index(Some(i)).expect("index given");
         if p > 0 {
-            u.previous_primary = self.segment_index_from_primary_segment_index(Some(p - 1)).map(|s| (p - 1, s));
+            u.previous_primary = self
+                .segment_index_from_primary_segment_index(Some(p - 1))
+                .map(|s| (p - 1, s));
         }
         if p + 1 < self.primary_segment_count() {
-            u.next_primary = self.segment_index_from_primary_segment_index(Some(p + 1)).map(|s| (p + 1, s));
+            u.next_primary = self
+                .segment_index_from_primary_segment_index(Some(p + 1))
+                .map(|s| (p + 1, s));
         }
         for j in (0..i).rev() {
             let s = &self.segments[j];
@@ -1714,8 +1869,7 @@ impl HoleSignature {
                 u.above_flat = Some(j);
             }
         }
-        for j in i + 1..self.len() {
-            let s = &self.segments[j];
+        for (j, s) in self.segments.iter().enumerate().skip(i + 1) {
             if j == i + 1 && s.is_lower_fillet() {
                 u.lower_edge = Some(j);
             } else if s.base.face_type != HoleFaceType::Flat {
@@ -1731,7 +1885,8 @@ impl HoleSignature {
     /// `unpackPrimarySegment`: `unpackSegment` of the `p`-th primary segment.
     #[must_use]
     pub fn unpack_primary_segment(&self, p: usize) -> Option<UnpackedSegment> {
-        self.segment_index_from_primary_segment_index(Some(p)).map(|i| self.unpack_segment(i))
+        self.segment_index_from_primary_segment_index(Some(p))
+            .map(|i| self.unpack_segment(i))
     }
     // ----- validation -----
 
@@ -1748,7 +1903,10 @@ impl HoleSignature {
             return;
         }
         if let Some(s) = self.segments.iter().find(|s| !s.is_valid()) {
-            *message = format!("Invalid segment definition for {} segment.", s.base.face_type.as_str());
+            *message = format!(
+                "Invalid segment definition for {} segment.",
+                s.base.face_type.as_str()
+            );
             return;
         }
         if self.is_flat(0) {
@@ -1760,8 +1918,15 @@ impl HoleSignature {
             *message = "The last segment of a hole signature cannot be an expanding flat.".into();
             return;
         }
-        if let Some(s) = self.segments.iter().find(|s| s.radial_change() == RadialChange::Undefined) {
-            *message = format!("{} segment has an undefined radial change.", s.base.face_type.as_str());
+        if let Some(s) = self
+            .segments
+            .iter()
+            .find(|s| s.radial_change() == RadialChange::Undefined)
+        {
+            *message = format!(
+                "{} segment has an undefined radial change.",
+                s.base.face_type.as_str()
+            );
             return;
         }
         if (1..n).any(|i| self.is_flat(i) && self.is_flat(i - 1)) {
@@ -1770,7 +1935,11 @@ impl HoleSignature {
         }
         for i in 0..n {
             let s = &self.segments[i];
-            let what = if s.base.face_type == HoleFaceType::Cone { "chamfer" } else { "fillet" };
+            let what = if s.base.face_type == HoleFaceType::Cone {
+                "chamfer"
+            } else {
+                "fillet"
+            };
             if s.is_upper_fillet() && (i + 1 >= n || self.face(i + 1) != HoleFaceType::Cylinder) {
                 *message = format!("Upper {what} does not have an attached cylinder segment.");
                 return;
@@ -1781,7 +1950,8 @@ impl HoleSignature {
             }
         }
         if self.has_invalid_segment() {
-            *message = "Unable to construct a valid signature based on the segment definitions.".into();
+            *message =
+                "Unable to construct a valid signature based on the segment definitions.".into();
             return;
         }
         self.valid_flag = true;
@@ -1827,7 +1997,11 @@ impl HoleSignature {
                         let v = b.exact_or_nominal_value();
                         -EPS < v && v < EPS
                     };
-                    s.hole_type = if point { HoleType::Legacy } else { HoleType::Blind };
+                    s.hole_type = if point {
+                        HoleType::Legacy
+                    } else {
+                        HoleType::Blind
+                    };
                 }
             }
         }
@@ -1847,7 +2021,9 @@ impl HoleSignature {
     /// before that the next id is used. From version 12 an optional `filletType` turns a
     /// cone into a chamfer and a torus into a fillet. Unsupported faces are skipped.
     fn add_segment_from_xml(&mut self, c: &Element, version: i32) -> Result<(), TemplateError> {
-        let ty = c.get("type").ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
+        let ty = c
+            .get("type")
+            .ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
         let face = HoleFaceType::from_name(ty)?;
         let fillet = match c.get("filletType").filter(|_| version >= 12) {
             Some(f) => FilletType::from_name(f)?,
@@ -1856,7 +2032,9 @@ impl HoleSignature {
         let id = if version < 15 {
             self.next_available_segment_id()
         } else {
-            let v = c.get("segmentId").ok_or_else(|| TemplateError::AttributeMissing("segmentId".into()))?;
+            let v = c
+                .get("segmentId")
+                .ok_or_else(|| TemplateError::AttributeMissing("segmentId".into()))?;
             if v.contains('-') {
                 return Err(TemplateError::AttributeNegative("segmentId".into()));
             }
@@ -1869,10 +2047,16 @@ impl HoleSignature {
         let seg = match (face, fillet) {
             (HoleFaceType::Unsupported, _) => return Ok(()),
             (HoleFaceType::Cylinder, _) => SegmentSignature::cylinder_from_xml(id, c, version)?,
-            (HoleFaceType::Cone, FilletType::None) => SegmentSignature::cone_from_xml(id, c, version)?,
-            (HoleFaceType::Cone, f) => SegmentSignature::chamfer_from_xml(id, f == FilletType::Upper, c, version)?,
+            (HoleFaceType::Cone, FilletType::None) => {
+                SegmentSignature::cone_from_xml(id, c, version)?
+            }
+            (HoleFaceType::Cone, f) => {
+                SegmentSignature::chamfer_from_xml(id, f == FilletType::Upper, c, version)?
+            }
             (HoleFaceType::Flat, _) => SegmentSignature::flat_from_xml(id, c, version)?,
-            (HoleFaceType::Torus, FilletType::None) => SegmentSignature::torus_from_xml(id, c, version)?,
+            (HoleFaceType::Torus, FilletType::None) => {
+                SegmentSignature::torus_from_xml(id, c, version)?
+            }
             (HoleFaceType::Torus, _) => SegmentSignature::fillet_from_xml(id, c, version)?,
         };
         self.segments.push(seg);
@@ -2049,7 +2233,10 @@ mod tests {
     fn a_newer_template_is_refused() {
         let mut e = one_cylinder().to_xml().unwrap();
         e.set_attr("version", "20");
-        assert_eq!(HoleSignature::from_xml(&e), Err(TemplateError::VersionTooNew(20)));
+        assert_eq!(
+            HoleSignature::from_xml(&e),
+            Err(TemplateError::VersionTooNew(20))
+        );
     }
 
     #[test]
@@ -2057,9 +2244,15 @@ mod tests {
         let mut e = one_cylinder().to_xml().unwrap();
         e.set_attr("version", "12");
         // A cylinder does not close to a point, so the hole reads as blind.
-        assert_eq!(HoleSignature::from_xml(&e).unwrap().hole_type, HoleType::Blind);
+        assert_eq!(
+            HoleSignature::from_xml(&e).unwrap().hole_type,
+            HoleType::Blind
+        );
         e.set_attr("version", "13");
-        assert_eq!(HoleSignature::from_xml(&e).unwrap().hole_type, HoleType::Either);
+        assert_eq!(
+            HoleSignature::from_xml(&e).unwrap().hole_type,
+            HoleType::Either
+        );
     }
 
     #[test]
@@ -2118,18 +2311,34 @@ mod tests {
         let mut s = HoleSignature::new();
         cylinder(&mut s, 5.0, 3.0);
         cylinder(&mut s, 3.0, 10.0);
-        let f = SegmentSignature::flat_between(9, &s.segments[0], &s.segments[1], RadialChange::Decreasing);
+        let f = SegmentSignature::flat_between(
+            9,
+            &s.segments[0],
+            &s.segments[1],
+            RadialChange::Decreasing,
+        );
         s.segments.insert(1, f);
         s.valid_flag = true;
         let faces: Vec<_> = s.segments.iter().map(|g| g.base.face_type).collect();
-        assert_eq!(faces, vec![HoleFaceType::Cylinder, HoleFaceType::Flat, HoleFaceType::Cylinder]);
+        assert_eq!(
+            faces,
+            vec![
+                HoleFaceType::Cylinder,
+                HoleFaceType::Flat,
+                HoleFaceType::Cylinder
+            ]
+        );
         let ops = s.decompose_into_simple_drill_operation_groups();
         assert_eq!(ops.len(), 2);
         assert_eq!(ops[0].operation_type, HoleOperationType::FlatEndMill);
         assert_eq!(ops[0].mapping.len(), 2);
         assert_eq!(ops[1].operation_type, HoleOperationType::Drill);
         assert_eq!(ops[1].tool_selection.tool_diameter_ratio, Some(1.0));
-        assert!(ops[1].mapping.contains(&HoleGeometryIndex::new(2, 2, GeometryType::CircularFace)));
+        assert!(
+            ops[1]
+                .mapping
+                .contains(&HoleGeometryIndex::new(2, 2, GeometryType::CircularFace))
+        );
         assert!(s.can_simple_drill());
         s.valid_flag = false;
         assert!(!s.can_simple_drill());
@@ -2139,7 +2348,12 @@ mod tests {
         let mut s = HoleSignature::new();
         cylinder(&mut s, 5.0, 3.0);
         cylinder(&mut s, 3.0, 10.0);
-        let f = SegmentSignature::flat_between(9, &s.segments[0], &s.segments[1], RadialChange::Decreasing);
+        let f = SegmentSignature::flat_between(
+            9,
+            &s.segments[0],
+            &s.segments[1],
+            RadialChange::Decreasing,
+        );
         s.segments.insert(1, f);
         s
     }
@@ -2147,16 +2361,26 @@ mod tests {
     #[test]
     fn chains_reach_the_bottom_of_a_hole_that_is_not_blind() {
         let mut s = counterbore();
-        let ids: Vec<i32> = s.segments.iter().map(|g| g.base.segment_id as i32).collect();
+        let ids: Vec<i32> = s
+            .segments
+            .iter()
+            .map(|g| g.base.segment_id as i32)
+            .collect();
         let chains = s.available_geometry_indices(GeometryType::Chain);
         assert_eq!(chains.len(), 4);
-        assert_eq!(chains[3], HoleGeometryIndex::new(3, -1, GeometryType::Chain));
+        assert_eq!(
+            chains[3],
+            HoleGeometryIndex::new(3, -1, GeometryType::Chain)
+        );
         assert_eq!(chains[1].segment_id, ids[1]);
         s.hole_type = HoleType::Blind;
         assert_eq!(s.available_geometry_indices(GeometryType::Chain).len(), 3);
         // Faces exist for the cylinders only.
         let faces = s.available_geometry_indices(GeometryType::CircularFace);
-        assert_eq!(faces.iter().map(|g| g.index).collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(
+            faces.iter().map(|g| g.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
     }
 
     #[test]
@@ -2189,7 +2413,11 @@ mod tests {
         .into_iter()
         .collect();
         let e = s.equivalent_geometry_mapping(&t, &m);
-        assert!(e.contains(&HoleGeometryIndex::new(1, s.segments[1].base.segment_id as i32, GeometryType::Chain)));
+        assert!(e.contains(&HoleGeometryIndex::new(
+            1,
+            s.segments[1].base.segment_id as i32,
+            GeometryType::Chain
+        )));
         assert!(e.contains(&HoleGeometryIndex::new(2, 40, GeometryType::CircularFace)));
         assert!(e.contains(&HoleGeometryIndex::new(3, -1, GeometryType::Chain)));
     }
@@ -2202,7 +2430,10 @@ mod tests {
         assert_eq!(u.next_primary, None);
         assert_eq!((u.above_flat, u.above), (Some(1), Some(0)));
         assert_eq!((u.below_flat, u.below), (None, None));
-        assert_eq!(s.unpack_primary_segment(0).unwrap().next_primary, Some((1, 2)));
+        assert_eq!(
+            s.unpack_primary_segment(0).unwrap().next_primary,
+            Some((1, 2))
+        );
         assert_eq!(s.unpack_segment(1).above, None);
     }
 
