@@ -1,0 +1,20 @@
+//! Law expressions: functions written as text (`SIN(X)*2`, `CUR(EDGE1)`) over data items, used
+//! by sweeps, variable fillets, offsets and the binary body format.
+//!
+//! * [`str_to_law`] reads expression text with its data items into a [`Law`], as the kernel's
+//!   parser does, reporting problems to a [`Problems`].
+//! * [`Law`] gives a law's input and output sizes.
+
+pub mod data;
+mod eval;
+pub mod law;
+mod make;
+pub mod parse;
+pub mod problem;
+pub mod registry;
+
+pub use data::{DataKind, LawData};
+pub use law::Law;
+pub use parse::str_to_law;
+pub use problem::{LawError, PROBLEM_CODE, Problems, Result, Session};
+pub use registry::{CLASSES, Category, Class, ClassInfo};
