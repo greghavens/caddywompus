@@ -268,9 +268,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 times(q, d(p, &Some(at(subs, 0)?.clone()), which)?)
             }
             C::Bend | C::TwistPath | C::Unbend => {
-                return Err(LawError::Unported(
-                    "the derivative of BEND, TWIST or UNBEND",
-                ));
+                let h = law
+                    .helper()
+                    .ok_or(LawError::Crash("a missing law is differentiated"))?;
+                derivative(p, h, which)?
             }
             C::Cross | C::Dot => {
                 let (a, b) = (at(subs, 0)?, at(subs, 1)?);
