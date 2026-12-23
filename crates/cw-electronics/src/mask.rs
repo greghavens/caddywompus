@@ -128,6 +128,36 @@ pub fn via_stop(
     }
 }
 
+/// How a pad's solder mask growth is decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadMask {
+    /// By the solder mask rule from the pad's copper diameter.
+    Auto,
+    /// The pad's own growth: as it is in a library, through the rule's limits on a
+    /// board.
+    Own(i32),
+}
+
+/// The mask growth of a pad on one stop layer: `None` when the pad has no stop
+/// opening. `diameter` is its diameter on that side's copper layer.
+#[must_use]
+pub fn pad_stop(
+    mask_rule: &Rule,
+    stop: bool,
+    mode: PadMask,
+    on_board: bool,
+    diameter: i32,
+) -> Option<i32> {
+    if !stop {
+        return None;
+    }
+    Some(match mode {
+        PadMask::Auto => mask_from_size(mask_rule, diameter).value,
+        PadMask::Own(own) if on_board => mask_from_own(mask_rule, own).value,
+        PadMask::Own(own) => own,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +207,26 @@ mod tests {
         r.sizing.as_mut().unwrap().auto_resize = true;
         let m = mask_from_own(&r, 6 * MIL);
         assert_eq!((m.value, m.report), (4 * MIL, Some(MASK_RESIZED)));
+    }
+
+    #[test]
+    fn pads_open_by_their_stop_flag() {
+        let r = mask_rule();
+        assert_eq!(pad_stop(&r, false, PadMask::Auto, true, 60 * MIL), None);
+        assert_eq!(
+            pad_stop(&r, true, PadMask::Auto, true, 60 * MIL),
+            Some(4 * MIL)
+        );
+        assert_eq!(
+            pad_stop(&r, true, PadMask::Own(6 * MIL), false, 0),
+            Some(6 * MIL)
+        );
+        let mut r = r;
+        r.sizing.as_mut().unwrap().auto_resize = true;
+        assert_eq!(
+            pad_stop(&r, true, PadMask::Own(6 * MIL), true, 0),
+            Some(4 * MIL)
+        );
     }
 
     #[test]
