@@ -16,6 +16,7 @@ pub mod ade_interloop;
 pub mod ade_linear;
 pub mod ade_loops;
 pub mod ade_sections;
+pub mod ade_symmetric;
 pub mod auto_dimension;
 pub mod cellmap;
 pub mod cellmap_debug;
