@@ -34,6 +34,9 @@ pub enum AttachRole {
     /// The centre of the paper extent of the curve's view: where its vertical and horizontal
     /// centre lines cross. Symmetric automatic dimensions measure to it.
     ViewCenter,
+    /// An end of the lines of the center mark on the curve: 0 leftmost, 1 rightmost, 2
+    /// lowest, 3 highest. Automatic dimensions to a marked centre start there.
+    CenterMarkEnd(u8),
 }
 
 /// One end of a dimension: a curve and a point role on it.
@@ -340,8 +343,8 @@ fn role_point(g: &ViewGeometry, role: AttachRole) -> Option<Point2> {
         AttachRole::Mid => g.mid_point(),
         AttachRole::Center => g.center(),
         AttachRole::Parameter(t) => g.point_at(t),
-        // Depends on the whole view, not on the curve alone.
-        AttachRole::ViewCenter => None,
+        // Depend on the whole view or on a center mark, not on the curve alone.
+        AttachRole::ViewCenter | AttachRole::CenterMarkEnd(_) => None,
     }
 }
 
@@ -526,6 +529,11 @@ impl Drawing {
         if a.role == AttachRole::ViewCenter {
             let (lo, hi) = self.view(a.curve.view).ok()?.extent_mm()?;
             return Some(lo.midpoint(hi));
+        }
+        if let AttachRole::CenterMarkEnd(i) = a.role {
+            return self
+                .center_mark_ends(a.curve)
+                .and_then(|(_, ends)| ends.get(usize::from(i)).copied());
         }
         role_point(g, a.role)
     }
