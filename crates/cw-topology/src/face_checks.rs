@@ -191,7 +191,7 @@ fn turns_back(sector: f64) -> bool {
 /// Whether `p` lies on the closing seam of a surface direction that is
 /// closed but not periodic, within the resolution.
 fn on_non_periodic_seam(surface: &Surface, p: Point3) -> bool {
-    let Ok(uv) = surface.parameter_at_point(p) else {
+    let Some(uv) = crate::loops::project_uv(surface, p) else {
         return false;
     };
     let (ur, vr) = (surface.u_range(), surface.v_range());
@@ -241,7 +241,7 @@ pub(crate) fn at_vortex_point(surface: &Surface, p: Point3) -> bool {
         return (torus.major_radius() - torus.minor_radius().abs()).abs() < RESOLUTION
             && torus.origin().distance_to(p) <= RESOLUTION;
     }
-    let Ok(uv) = surface.parameter_at_point(p) else {
+    let Some(uv) = crate::loops::project_uv(surface, p) else {
         return false;
     };
     let (ur, vr) = (surface.u_range(), surface.v_range());
@@ -362,7 +362,7 @@ pub(crate) fn torus_misoriented_loops(topo: &Topology, face: &Face) -> Vec<LoopI
         .filter_map(|&l| UvLoop::build(topo, l))
         .collect();
     let inside = |q: Point3| -> bool {
-        let Ok(uv) = face.surface.parameter_at_point(q) else {
+        let Some(uv) = crate::loops::project_uv(&face.surface, q) else {
             return false;
         };
         crate::loops::point_in_face(&uv_loops, uv) == Some(true)
@@ -392,7 +392,7 @@ pub(crate) fn torus_misoriented_loops(topo: &Topology, face: &Face) -> Vec<LoopI
                 continue;
             };
             let probe = p + into * TORUS_PROBE_STEP;
-            let Ok(uv) = face.surface.parameter_at_point(probe) else {
+            let Some(uv) = crate::loops::project_uv(&face.surface, probe) else {
                 continue;
             };
             let Ok(on) = face.surface.point_at(uv) else {
