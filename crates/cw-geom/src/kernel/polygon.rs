@@ -568,6 +568,78 @@ pub(crate) fn find_interior_point_on_ray(
     }
     found
 }
+
+/// The fit resolution.
+pub(crate) const RESFIT: f64 = 1e-3;
+
+/// A point well inside the ring: the middle of the longest inside stretch along iso lines
+/// spread evenly across the ring's box (3 lines, or 10 for a self-intersecting ring), along
+/// u lines when `along_u`, else along v lines. The stretch's length goes in `dist`.
+///
+/// Along v lines the result fails under `resabs`, or for a self-intersecting ring under
+/// `resfit` and a hundredth of the box's u size. Along u lines a stretch of a tenth of the
+/// box's v size is taken at once; otherwise v lines are tried too and their point taken
+/// unless the u lines' stretch was good (at least `resabs`, and `resfit` or a hundredth of
+/// the v size) and no shorter. `dist` is always the u lines' length then.
+pub(crate) fn find_root_point(
+    frame: &PsFrame,
+    ring: &mut [PsLoc],
+    self_intersecting: bool,
+    along_u: bool,
+    root: &mut [f64; 2],
+    dist_out: Option<&mut f64>,
+) -> bool {
+    let (mut minu, mut maxu, mut minv, mut maxv) = (f64::MAX, -f64::MAX, f64::MAX, -f64::MAX);
+    for p in ring.iter() {
+        let (u, v) = (p.uv[0], p.uv[1]);
+        minu = if minu <= u { minu } else { u };
+        maxu = if u <= maxu { maxu } else { u };
+        minv = if minv <= v { minv } else { v };
+        maxv = if v <= maxv { maxv } else { v };
+    }
+    let du = maxu - minu;
+    let dv = maxv - minv;
+    let n = if self_intersecting { 11 } else { 4 };
+    let mut dist = 0.0;
+    let mut p = [0.0; 2];
+    let result;
+    if !along_u {
+        for i in 1..n {
+            let c = f64::from(i) * (dv / f64::from(n)) + minv;
+            find_interior_point_on_ray(frame, ring, false, c, &mut p, &mut dist);
+        }
+        if frame.tol > dist
+            || (RESFIT > dist && du * 0.01 > dist && (self_intersecting || frame.tol > dist))
+        {
+            return false;
+        }
+        result = p;
+    } else {
+        for i in 1..n {
+            let c = f64::from(i) * (du / f64::from(n)) + minu;
+            find_interior_point_on_ray(frame, ring, true, c, &mut p, &mut dist);
+        }
+        let ok = !(frame.tol > dist || (RESFIT > dist && dv * 0.01 > dist));
+        if ok && dv * 0.1 <= dist {
+            result = p;
+        } else {
+            let mut dist2 = 0.0;
+            let mut p2 = [0.0; 2];
+            if find_root_point(frame, ring, self_intersecting, false, &mut p2, Some(&mut dist2)) {
+                result = if ok && dist2 <= dist { p } else { p2 };
+            } else if ok {
+                result = p;
+            } else {
+                return false;
+            }
+        }
+    }
+    if let Some(d) = dist_out {
+        *d = dist;
+    }
+    *root = result;
+    true
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +717,20 @@ mod tests {
         assert!(find_interior_point_on_ray(&f, &mut ring, false, 0.25, &mut p, &mut d));
         assert_eq!((p, d), ([0.5, 0.25], 1.0));
         assert!(!find_interior_point_on_ray(&f, &mut ring, true, 0.5, &mut p, &mut d));
+    }
+
+    #[test]
+    fn root_point_is_on_the_first_of_the_longest_u_lines() {
+        let f = frame();
+        let mut ring = vec![
+            loc(0.0, 0.0),
+            loc(1.0, 0.0),
+            loc(1.0, 1.0),
+            loc(0.0, 1.0),
+            loc(0.0, 0.0),
+        ];
+        let (mut r, mut d) = ([0.0; 2], 0.0);
+        assert!(find_root_point(&f, &mut ring, false, true, &mut r, Some(&mut d)));
+        assert_eq!((r, d), ([0.25, 0.5], 1.0));
     }
 }
