@@ -23,6 +23,7 @@ pub mod delete;
 pub mod electronics;
 pub mod electronics_catalog;
 pub mod execute;
+pub mod filter_options;
 pub mod geometry;
 pub mod primitives;
 pub mod read;
