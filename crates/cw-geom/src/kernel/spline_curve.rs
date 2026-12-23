@@ -135,6 +135,44 @@ pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> 
     Some(PerpNewton::Exhausted(t))
 }
 
+/// The kernel's parameter of the foot of the perpendicular from `pos` to the non-periodic
+/// curve `c`, searched from `guess`. When the Newton search does not settle in twenty steps,
+/// the kernel's minimiser looks for the least `|C(x) − pos|²` over the range, from its middle
+/// with a step of a tenth of its length; its answer is taken when the distance along the
+/// tangent there is under `resabs/1000`, else the Newton search's last parameter. `None` when
+/// the curve cannot be evaluated.
+pub(crate) fn perp_param(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> Option<f64> {
+    let t = match perp_newton(c, pos, guess)? {
+        PerpNewton::Done(t) => return Some(t),
+        PerpNewton::Exhausted(t) => t,
+    };
+    let k = c.knots();
+    let p = c.degree();
+    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+    let dist = |x: &[f64]| {
+        evaluate(c, x[0], 0).map_or(f64::NAN, |e| {
+            let d = [e[0][0] - pos[0], e[0][1] - pos[1], e[0][2] - pos[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        })
+    };
+    let inside = |x: &[f64]| f64::from(u8::from(lo <= x[0] && hi >= x[0]));
+    let mid = Interval::new(lo, hi).mid_pt();
+    let len = hi - lo;
+    let found = super::nmin::nmin(
+        dist,
+        inside,
+        &[mid],
+        &[len / 10.0],
+        0.0,
+        super::nmin::NminLimits::default(),
+    );
+    let tf = found.x[0];
+    let e = evaluate(c, tf, 1)?;
+    let u = normalise(e[1]);
+    let g = (pos[1] - e[0][1]) * u[1] + (pos[0] - e[0][0]) * u[0] + (pos[2] - e[0][2]) * u[2];
+    Some(if RESABS * 1e-3 > g.abs() { tf } else { t })
+}
+
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
 /// the control polygon of the curve cut to `range`, summed. As the kernel walks it, the
 /// first leg runs from the first control point to the second and each later leg from the
@@ -940,6 +978,7 @@ mod tests {
         // A point past the start clamps to the start and stops there.
         let before = [-1.0, -0.5, 0.0];
         assert_eq!(perp_newton(&c, before, 0.0), Some(PerpNewton::Done(0.0)));
+        assert_eq!(perp_param(&c, p, 0.3), Some(t));
     }
 
     #[test]
