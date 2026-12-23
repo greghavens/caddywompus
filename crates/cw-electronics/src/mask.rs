@@ -18,7 +18,7 @@
 //! automatically unless the solder mask rule tents vias whose drill is below its
 //! tenting limit.
 
-use crate::rule::Rule;
+use crate::rule::{Rule, SizingType};
 
 /// The report of a mask kept smaller or larger than its rule asks.
 pub const MASK_DIFFERS: u8 = 31;
@@ -45,14 +45,16 @@ pub fn limit(rule: &Rule, v: i32) -> i32 {
     let Some(s) = rule.sizing.as_ref() else {
         return v;
     };
-    if s.calculated {
-        if v > s.maximum {
-            s.maximum
-        } else {
-            v.max(s.minimum)
+    match s.parameter_type {
+        SizingType::Calculated => {
+            if v > s.maximum {
+                s.maximum
+            } else {
+                v.max(s.minimum)
+            }
         }
-    } else {
-        s.absolute.max(v)
+        SizingType::Absolute => s.absolute.max(v),
+        SizingType::Undefined => v,
     }
 }
 
@@ -60,8 +62,11 @@ pub fn limit(rule: &Rule, v: i32) -> i32 {
 #[must_use]
 pub fn mask_from_size(rule: &Rule, size: i32) -> MaskSize {
     let base = match rule.sizing.as_ref() {
-        Some(s) if s.calculated => crate::outline::round(f64::from(size) * s.percentage),
-        Some(s) => s.absolute,
+        Some(s) => match s.parameter_type {
+            SizingType::Calculated => crate::outline::round(f64::from(size) * s.percentage),
+            SizingType::Absolute => s.absolute,
+            SizingType::Undefined => 0,
+        },
         None => 0,
     };
     let v = limit(rule, base);
@@ -191,9 +196,13 @@ mod tests {
         assert_eq!(mask_from_size(&r, 100 * MIL).value, 8 * MIL);
         // Absolute: the length.
         let s = r.sizing.as_mut().unwrap();
-        s.calculated = false;
+        s.parameter_type = SizingType::Absolute;
         s.absolute = 3 * MIL;
         assert_eq!(mask_from_size(&r, 100 * MIL).value, 3 * MIL);
+        // Undefined: no size from a reference, an own value kept.
+        r.sizing.as_mut().unwrap().parameter_type = SizingType::Undefined;
+        assert_eq!(mask_from_size(&r, 100 * MIL).value, 0);
+        assert_eq!(mask_from_own(&r, 7 * MIL).value, 7 * MIL);
     }
 
     #[test]
