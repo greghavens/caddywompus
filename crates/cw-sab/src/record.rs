@@ -466,13 +466,10 @@ impl<'a> Items<'a> {
         self.full_version > NAMED_BULLETINS_MAX_FULL_VERSION
     }
 
-    /// A problem: an error when problems stop the restore, nothing when it carries on.
-    fn problem(&self, what: &'static str, at: usize) -> Result<()> {
-        if self.restore.problems.carry_on() {
-            Ok(())
-        } else {
-            Err(SabError::new(ErrorKind::Inconsistent(what), at))
-        }
+    /// A problem the restore cannot recover from: an error when problems stop the restore,
+    /// recorded when it carries on.
+    fn problem(&mut self, what: &'static str, at: usize) -> Result<()> {
+        self.r.problem(false, what, at)
     }
 
     /// A pointer read as a typed field, with its offset.
@@ -878,7 +875,7 @@ impl<'a> SabFile<'a> {
             items.before.check(entities)?;
         }
         items.after.check(entities)?;
-        check_deltas(&items, &types)?;
+        check_deltas(&mut items, &types)?;
         let capacity = entity_capacity(items.limit, entities);
         for &(p, at) in &items.stream_entities {
             let Ok(index) = usize::try_from(p) else {
@@ -1045,13 +1042,25 @@ impl<'a> SabFile<'a> {
     }
 
     /// Copies the header bytes as read (a header may take values from a text block, which the
-    /// writer does not produce), re-encodes the items token by token, then appends the ignored
-    /// tail. For a parsed stream the result equals [`SabFile::data`].
+    /// writer does not produce), writes each item as it was read with [`Writer::item`], then
+    /// appends the ignored tail. Markers are copied as read too: the kernel knows them by
+    /// their joined name text, which one name token can also spell. Nothing is re-tokenized,
+    /// since the kernel's typed reads accept forms a whole-token read refuses, so the result
+    /// equals [`SabFile::data`] for every parsed stream.
     pub fn to_vec(&self) -> Result<Vec<u8>> {
         let mut w = Writer::with_buffer(Vec::with_capacity(self.data.len()), self.format());
         w.raw(&self.data[..self.body_start]);
-        for token in self.tokens() {
-            w.token(&token?)?;
+        let mut items = self.items();
+        let mut start = items.offset();
+        while let Some(item) = items.next() {
+            let item = item?;
+            let end = items.offset();
+            match item {
+                Item::Marker(..) | Item::End(_) => w.raw(&self.data[start..end]),
+                Item::Stop(_) => {}
+                _ => w.item(&item, self.header.marker_word())?,
+            }
+            start = end;
         }
         w.raw(self.ignored_tail());
         Ok(w.into_inner())
@@ -1070,9 +1079,11 @@ fn is_history_attrib(name: TypeName<'_>) -> bool {
 /// The checks the kernel makes on the `delta_state` records once every record is read, in its
 /// three passes over them: their bulletin boards and bulletins, the rings of partner states,
 /// then the history each bulletin's entity belongs to.
-fn check_deltas(items: &Items<'_>, types: &[Option<TypeName<'_>>]) -> Result<()> {
-    let deltas = &items.deltas;
-    let problem = |what, at| items.problem(what, at);
+fn check_deltas(items: &mut Items<'_>, types: &[Option<TypeName<'_>>]) -> Result<()> {
+    let deltas = std::mem::take(&mut items.deltas);
+    let deltas = &deltas;
+    let next_stream = items.next_stream;
+    let mut problem = |what, at| items.problem(what, at);
     // Bulletins: each entity must name a record; old and new entities of one type; each
     // board owned by its state.
     for (d, delta) in deltas.iter().enumerate() {
@@ -1121,7 +1132,7 @@ fn check_deltas(items: &Items<'_>, types: &[Option<TypeName<'_>>]) -> Result<()>
     let mut block: Vec<usize> = (0..types.len()).collect();
     let mut owner: Vec<Option<usize>> = vec![None; types.len()];
     for delta in deltas {
-        let stream = resolve_in(items.next_stream, delta.stream.0);
+        let stream = resolve_in(next_stream, delta.stream.0);
         for board in delta.boards.iter().rev() {
             for &[(old, old_at), (new, new_at)] in &board.bulletins {
                 let (o, n) = (resolve(types, old), resolve(types, new));

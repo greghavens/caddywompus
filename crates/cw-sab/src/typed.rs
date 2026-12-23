@@ -38,6 +38,10 @@ pub struct Transform {
     pub shear: bool,
 }
 
+/// The value [`TypedReader::enumeration_in`] gives for a word that names no value of the
+/// field: the end marker of the kernel's enumeration tables.
+pub const UNDEFINED_ENUM: i64 = -9999;
+
 /// The C whitespace set the kernel skips in text: space, tab, line feed, vertical tab, form
 /// feed and carriage return.
 pub(crate) const fn is_space(b: u8) -> bool {
@@ -577,6 +581,44 @@ impl<'a> TypedReader<'a> {
         }
     }
 
+    /// An enumeration value of the field whose names and values are `table`: tag 0x04 or
+    /// 0x15, a value of the stream's width. From text, a value starting with a digit or `-`
+    /// is a decimal integer; any other is a word, ended (and consumed) by whitespace or a zero
+    /// byte, looked up by exact name, the first match winning. A name not in the table gives
+    /// [`UNDEFINED_ENUM`]. Whether the value is defined is the caller's check.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingEnum`] for any other tag; [`ErrorKind::MissingInteger`] for a `-`
+    /// without digits; [`ErrorKind::IdentifierTooLong`] for a word of 50 bytes or more;
+    /// [`ErrorKind::UnexpectedEof`]; [`ErrorKind::IntegerOutOfRange`].
+    pub fn enumeration_in(&mut self, table: &[(&str, i64)]) -> Result<i64> {
+        match self.source()? {
+            Source::Text => {
+                let text = self.text_mut();
+                if text.at().is_ascii_digit() || text.at() == b'-' {
+                    return Ok(i64::from(text.long(ErrorKind::MissingInteger)? as i32));
+                }
+                let start = text.pos;
+                while text.at() != 0 && !is_space(text.at()) {
+                    text.pos += 1;
+                }
+                let word = &text.block[start..text.pos];
+                if word.len() >= 50 {
+                    text.pos = start;
+                    return Err(text.error(ErrorKind::IdentifierTooLong));
+                }
+                // The byte that ends the word is consumed.
+                text.pos += 1;
+                Ok(table
+                    .iter()
+                    .find(|(name, _)| name.as_bytes() == word)
+                    .map_or(UNDEFINED_ENUM, |&(_, v)| v))
+            }
+            Source::Binary(tag::INT | tag::ENUM, at) => self.width_int(at),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingEnum, at)),
+        }
+    }
+
     /// A double: tag 0x06 only. From text: the C runtime's conversion. A non-finite value is a
     /// problem: kept when the restore carries on.
     ///
@@ -601,15 +643,22 @@ impl<'a> TypedReader<'a> {
 
     /// A floating value read as a field must be finite: a non-finite one is a problem, an
     /// error when problems stop the restore and kept as read when it carries on.
-    fn finite(&self, v: f64, at: usize) -> Result<f64> {
-        if v.is_finite() || self.t.problems().carry_on() {
-            Ok(v)
-        } else {
-            Err(SabError::new(
-                ErrorKind::Inconsistent("non-finite number"),
-                at,
-            ))
+    fn finite(&mut self, v: f64, at: usize) -> Result<f64> {
+        if !v.is_finite() {
+            self.t.problem(true, "non-finite number", at)?;
         }
+        Ok(v)
+    }
+
+    /// Reports a problem the restore can carry on from (see [`Tokenizer::problem_found`]):
+    /// an [`ErrorKind::Inconsistent`] error when problems stop the restore.
+    pub(crate) fn problem(
+        &mut self,
+        recoverable: bool,
+        what: &'static str,
+        at: usize,
+    ) -> Result<()> {
+        self.t.problem(recoverable, what, at)
     }
 
     /// `N` doubles: tag `want` then `N` doubles, or `N` doubles parsed from the same text
@@ -774,19 +823,16 @@ impl<'a> TypedReader<'a> {
         }
     }
 
-    /// The byte that opens or closes a subtype where a typed restore expects one: one byte of
-    /// any value, consumed. With text pending in the active block nothing is consumed (a
-    /// block holding only whitespace is dropped first).
+    /// The byte that opens or closes a subtype where a typed restore expects one: the next
+    /// tag, of any value, consumed. It is found as every typed value is: with text pending in
+    /// the active block nothing is consumed, and a text block (tag 0x12) is opened (one that
+    /// holds only whitespace is dropped and the next tag read instead).
     ///
     /// # Errors
-    /// [`ErrorKind::UnexpectedEof`] at the end of the data.
+    /// [`ErrorKind::UnexpectedEof`] at the end of the data; the errors of a text block's
+    /// length.
     pub fn subtype_mark(&mut self) -> Result<()> {
-        if self.settle_text() {
-            return Ok(());
-        }
-        let at = self.t.offset();
-        self.t.take_u8().map_err(|e| self.fix_eof(e, at))?;
-        Ok(())
+        self.source().map(|_| ())
     }
 
     /// A string: tag 0x07, 0x08 or 0x09 with its length and bytes. From text: a decimal
@@ -800,21 +846,14 @@ impl<'a> TypedReader<'a> {
     /// [`ErrorKind::IdentifierTooLong`] and a large one is read); [`ErrorKind::UnexpectedEof`];
     /// [`ErrorKind::IntegerOutOfRange`].
     pub fn string(&mut self) -> Result<Str<'a>> {
-        let stop = !self.t.problems().carry_on();
-        let check = |len: i64, at: usize| -> Result<usize> {
-            if len < 0 && !stop {
+        let check = |t: &mut Tokenizer<'a>, len: i64, at: usize| -> Result<usize> {
+            if len < 0 {
+                t.problem(false, "negative string length", at)?;
                 Err(SabError::new(ErrorKind::IdentifierTooLong, at))
-            } else if len < 0 {
-                Err(SabError::new(
-                    ErrorKind::Inconsistent("negative string length"),
-                    at,
-                ))
-            } else if stop && len > MAX_WIDE_LEN as i64 {
-                Err(SabError::new(
-                    ErrorKind::Inconsistent("string length too large"),
-                    at,
-                ))
             } else {
+                if len > MAX_WIDE_LEN as i64 {
+                    t.problem(false, "string length too large", at)?;
+                }
                 Ok(len as usize)
             }
         };
@@ -822,7 +861,9 @@ impl<'a> TypedReader<'a> {
             Source::Text => {
                 let text = self.text_mut();
                 let at = text.offset();
-                let len = check(i64::from(text.long(ErrorKind::MissingInteger)? as i32), at)?;
+                let n = text.long(ErrorKind::MissingInteger)? as i32;
+                let len = check(&mut self.t, i64::from(n), at)?;
+                let text = self.text_mut();
                 // The block's bytes plus the appended zero byte.
                 let available = text.block.len() + 1 - text.pos.min(text.block.len() + 1);
                 if len > available {
@@ -850,7 +891,7 @@ impl<'a> TypedReader<'a> {
                     ),
                     _ => (StrForm::Long, self.width_int(at)?),
                 };
-                let len = check(len, at)?;
+                let len = check(&mut self.t, len, at)?;
                 let bytes = self
                     .t
                     .take_bytes(len)

@@ -16,6 +16,9 @@ pub struct Tokenizer<'a> {
     pos: usize,
     format: Format,
     problems: Problems,
+    /// The first problem met, and whether it was recoverable (a later non-recoverable one
+    /// replaces a recoverable one).
+    first_problem: Option<bool>,
 }
 
 impl<'a> Tokenizer<'a> {
@@ -32,6 +35,7 @@ impl<'a> Tokenizer<'a> {
             pos,
             format,
             problems: Problems::Stop,
+            first_problem: None,
         }
     }
 
@@ -48,6 +52,32 @@ impl<'a> Tokenizer<'a> {
     /// How problems are treated.
     pub const fn problems(&self) -> Problems {
         self.problems
+    }
+
+    /// Whether a problem has been met (and carried on from) since the tokenizer was made.
+    pub const fn problem_found(&self) -> bool {
+        self.first_problem.is_some()
+    }
+
+    /// Reports a problem: it is recorded (the first one, or a non-recoverable one after a
+    /// recoverable one), then it is an [`ErrorKind::Inconsistent`] error when problems stop
+    /// the restore and nothing when it carries on.
+    pub(crate) fn problem(
+        &mut self,
+        recoverable: bool,
+        what: &'static str,
+        at: usize,
+    ) -> Result<()> {
+        match self.first_problem {
+            None => self.first_problem = Some(recoverable),
+            Some(true) if !recoverable => self.first_problem = Some(false),
+            Some(_) => {}
+        }
+        if self.problems.carry_on() {
+            Ok(())
+        } else {
+            Err(SabError::new(ErrorKind::Inconsistent(what), at))
+        }
     }
 
     /// The integer width and byte order in use.
@@ -229,18 +259,16 @@ impl<'a> Tokenizer<'a> {
             StrForm::Medium => i64::from(self.u16()?.cast_signed()),
             StrForm::Long | StrForm::Text { .. } => self.raw_int()?,
         };
-        let stop = !self.problems.carry_on();
         match len {
             -1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
-            ..-1 if stop => Err(SabError::new(
-                ErrorKind::Inconsistent("negative string length"),
-                at,
-            )),
-            ..-1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
-            _ if stop && len >= MAX_WIDE_LEN as i64 => Err(SabError::new(
-                ErrorKind::Inconsistent("string length too large"),
-                at,
-            )),
+            ..-1 => {
+                self.problem(false, "negative string length", at)?;
+                Err(SabError::new(ErrorKind::IdentifierTooLong, at))
+            }
+            _ if len >= MAX_WIDE_LEN as i64 => {
+                self.problem(false, "string length too large", at)?;
+                Ok(len as usize)
+            }
             // Non-negative; a 4-byte or checked 8-byte value fits `usize`.
             _ => Ok(len as usize),
         }
@@ -254,20 +282,12 @@ impl<'a> Tokenizer<'a> {
     pub(crate) fn text_len(&mut self) -> Result<usize> {
         let at = self.pos;
         let len = self.raw_int()?;
-        let stop = !self.problems.carry_on();
         if len < 0 {
-            let kind = if stop {
-                ErrorKind::Inconsistent("negative text block length")
-            } else {
-                ErrorKind::IdentifierTooLong
-            };
-            return Err(SabError::new(kind, at));
+            self.problem(false, "negative text block length", at)?;
+            return Err(SabError::new(ErrorKind::IdentifierTooLong, at));
         }
-        if stop && len > MAX_WIDE_LEN as i64 {
-            return Err(SabError::new(
-                ErrorKind::Inconsistent("text block length too large"),
-                at,
-            ));
+        if len > MAX_WIDE_LEN as i64 {
+            self.problem(false, "text block length too large", at)?;
         }
         Ok(len as usize)
     }
@@ -292,14 +312,10 @@ impl<'a> Tokenizer<'a> {
     fn finite(&mut self) -> Result<f64> {
         let at = self.pos;
         let v = self.f64()?;
-        if v.is_finite() || self.problems.carry_on() {
-            Ok(v)
-        } else {
-            Err(SabError::new(
-                ErrorKind::Inconsistent("non-finite number"),
-                at,
-            ))
+        if !v.is_finite() {
+            self.problem(true, "non-finite number", at)?;
         }
+        Ok(v)
     }
 
     /// Reads the next token as the kernel reads one whole token: `Ok(None)` at the end of the
@@ -322,14 +338,10 @@ impl<'a> Tokenizer<'a> {
             tag::FLOAT => {
                 let at = self.pos;
                 self.f32().and_then(|v| {
-                    if v.is_finite() || self.problems.carry_on() {
-                        Ok(Token::Float(v))
-                    } else {
-                        Err(SabError::new(
-                            ErrorKind::Inconsistent("non-finite number"),
-                            at,
-                        ))
+                    if !v.is_finite() {
+                        self.problem(true, "non-finite number", at)?;
                     }
+                    Ok(Token::Float(v))
                 })
             }
             tag::DOUBLE => self.finite().map(Token::Double),

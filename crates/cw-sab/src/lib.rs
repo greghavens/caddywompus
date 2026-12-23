@@ -59,5 +59,5 @@ pub use record::{
 };
 pub use restore::{Problems, Restore};
 pub use token::{Str, StrForm, Token};
-pub use typed::{Transform, TypedReader};
+pub use typed::{Transform, TypedReader, UNDEFINED_ENUM};
 pub use write::{Writer, encode_token};

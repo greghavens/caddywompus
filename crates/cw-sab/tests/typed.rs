@@ -282,6 +282,16 @@ fn subtype_marks_consume_one_byte_of_any_value() {
         assert_eq!(r.offset(), 1);
     }
     assert_eq!(code(stop(&[]).subtype_mark()), 75003);
+    // A text block in its place is opened: with text in it, nothing more is consumed; a blank
+    // one is dropped and the next tag consumed.
+    let opened = [block(b" 7"), vec![tag::SUBTYPE_CLOSE]].concat();
+    let mut r = stop(&opened);
+    r.subtype_mark().unwrap();
+    assert_eq!(r.integer().unwrap(), 7);
+    let blank = [block(b"  "), vec![tag::SUBTYPE_CLOSE, tag::INT, 2, 0, 0, 0]].concat();
+    let mut r = stop(&blank);
+    r.subtype_mark().unwrap();
+    assert_eq!(r.integer().unwrap(), 2);
     // With text pending nothing is consumed.
     let bytes = [block(b"5"), vec![tag::SUBTYPE_CLOSE]].concat();
     let mut r = stop(&bytes);

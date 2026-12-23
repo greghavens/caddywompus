@@ -82,6 +82,14 @@ pub enum ErrorKind {
     /// it (an end-of-record token among a record's fields, a text-block string, a record of
     /// another format).
     Misplaced(&'static str),
+    /// A failure inside a subtype's data that stops the restore whatever it does with
+    /// problems, with the code the kernel reports and what was wrong.
+    Subtype {
+        /// The kernel's code.
+        code: u32,
+        /// What was wrong.
+        what: &'static str,
+    },
     /// The underlying writer failed.
     Io(io::ErrorKind),
 }
@@ -109,6 +117,7 @@ impl ErrorKind {
             Self::PointerOutOfRange(_) => 65000,
             Self::BadBulletinName | Self::BrokenHistory => 81004,
             Self::WrongEntityType(_) => 65000,
+            Self::Subtype { code, .. } => code,
             Self::UnsupportedVersion(_)
             | Self::BadKernelVersion
             | Self::StringTooLong { .. }
@@ -173,6 +182,7 @@ impl fmt::Display for SabError {
                 write!(f, "length {len} too long for token tag 0x{tag:02x}")?;
             }
             ErrorKind::Misplaced(what) => write!(f, "misplaced token: {what}")?,
+            ErrorKind::Subtype { code, what } => write!(f, "subtype data: {what} ({code})")?,
             ErrorKind::Io(kind) => write!(f, "I/O error: {kind}")?,
         }
         write!(f, " at byte offset {}", self.offset)
