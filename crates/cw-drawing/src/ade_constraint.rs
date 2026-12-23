@@ -289,6 +289,8 @@ pub struct RecipeSettings {
     pub offset_twins: bool,
     /// Whether holes and threads get notes (their circles then get no circular dimension).
     pub hole_notes: bool,
+    /// Whether dimensions that lost their geometry are removed after the run.
+    pub remove_disassociated: bool,
     /// Whether an overall dimension spanning the whole view takes the overall step's
     /// extent priority.
     pub overall_extent_priority: bool,
@@ -308,6 +310,7 @@ impl Default for RecipeSettings {
             limit: 1000,
             offset_twins: false,
             hole_notes: true,
+            remove_disassociated: true,
             overall_extent_priority: false,
         }
     }
