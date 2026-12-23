@@ -1243,7 +1243,7 @@ fn blend_computed(volume: f64) -> Computed {
 /// along the edge is then on the left of the edge.
 fn blend_edge(topo: &Topology, edge: cw_topology::EdgeId, ccw_outward: bool) -> Option<BlendEdge> {
     let e = topo.edge(edge)?;
-    if !matches!(e.curve, cw_geom::Curve3D::Line(_)) {
+    if !matches!(e.curve, Some(cw_geom::Curve3D::Line(_))) {
         return None;
     }
     let p0 = topo.vertex(e.start)?.point;
@@ -1271,7 +1271,7 @@ fn blend_edge(topo: &Topology, edge: cw_topology::EdgeId, ccw_outward: bool) -> 
         }
         let forward = topo.edge_coedges(edge).iter().find_map(|c| {
             let coedge = topo.coedge(*c)?;
-            (topo.loop_(coedge.in_loop)?.face == face).then_some(coedge.forward)
+            (topo.loop_(coedge.in_loop()?)?.face == face).then_some(coedge.forward)
         })?;
         Some((normal, outer, forward == ccw_outward))
     };
