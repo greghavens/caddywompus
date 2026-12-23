@@ -7818,89 +7818,90 @@ fn custom_parameter_is_an_owned_model_parameter() {
     assert_eq!(model.expression(), "5.00 cm");
 }
 
-/// CF-184: the provisional default-name key (`FeatureTrim` / "Trim", Revolve
-/// precedent) — the instantiated name is "Trim1" and `itemByName` finds it.
+/// A trim feature is named `SurfaceTrim` plus the running number.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn trim_default_name_key_provisional() {
+fn trim_default_name() {
+    use cw_features::trim::{TrimFeatures, TrimTool};
+
     let mut comp = Component::new();
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
-    );
-    input.b_rep_cells().set_selected(0, true).unwrap();
-    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
-    assert_eq!(comp.feature(id).unwrap().name(), "Trim1");
-    assert!(
-        cw_features::trim::TrimFeatures::new(&comp)
-            .item_by_name("Trim1")
-            .is_some()
-    );
-    assert!(
-        cw_features::trim::TrimFeatures::new(&comp)
-            .item_by_name("Trim2")
-            .is_none()
-    );
+    for _ in 0..2 {
+        let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+        input.b_rep_cells().set_selected(0, true).unwrap();
+        TrimFeatures::add(&mut comp, &mut input).unwrap();
+    }
+    let trims = TrimFeatures::new(&comp);
+    assert_eq!(trims.item(0).unwrap().id(), trims.item_by_name("SurfaceTrim1").unwrap().id());
+    assert!(trims.item_by_name("Trim1").is_none());
+    assert!(trims.item_by_name("SurfaceTrim2").is_some());
 }
 
-/// CF-185: the candidate-cell placeholder — `createInput` computes one cell
-/// bounded by the tool, unselected; a tool change re-runs the computation and
-/// resets the selection.
+/// `createInput` stores the tool; the first cell read opens the request; a
+/// null tool is refused.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn trim_candidate_cell_placeholder() {
-    let tool = cw_features::trim::TrimTool::BRepFace(cw_topology::FaceId::new(7));
-    let mut input = cw_features::trim::TrimFeatures::create_input(tool);
-    assert_eq!(input.request(), cw_features::trim::TrimRequest::Open);
-    let mut cells = input.b_rep_cells();
-    assert_eq!(cells.count(), 1);
-    let cell = cells.item(0).unwrap();
-    assert_eq!(cell.source_tools(), &[tool][..]);
-    assert!(!cell.is_selected());
-    // A tool change re-runs the computation: fresh unselected cells.
-    cells.set_selected(0, true).unwrap();
-    let new_tool = cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(2));
-    input.set_trim_tool(Some(new_tool)).unwrap();
+fn trim_cells_are_computed_on_the_first_read() {
+    use cw_features::trim::{TrimFeatures, TrimRequest, TrimTool};
+
+    let tool = TrimTool::BRepFace(cw_topology::FaceId::new(7));
+    let mut input = TrimFeatures::create_input(tool);
+    assert_eq!(input.request(), TrimRequest::None);
     let mut cells = input.b_rep_cells();
     assert_eq!(cells.count(), 1);
     assert!(!cells.item(0).unwrap().is_selected());
-}
-
-/// CF-186: `applyCellChanges` with nothing pending commits and returns true
-/// (boundary fill fails with code 3 instead).
-#[test]
-#[ignore = "needs differential confirmation"]
-fn trim_apply_cell_changes_nothing_pending() {
-    let mut comp = Component::new();
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
-    );
-    input.b_rep_cells().set_selected(0, true).unwrap();
-    let id = cw_features::trim::TrimFeatures::add(&mut comp, &mut input).unwrap();
-    // No selection edits since the commit: nothing pending.
-    assert!(!comp.trim_state(id).unwrap().selections_pending());
-    comp.roll_to(id).unwrap();
-    assert!(cw_features::trim::TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
-    assert!(!comp.trim_state(id).unwrap().selections_pending());
-}
-
-/// CF-187: `cancel()` discards the open transaction — the return is true even
-/// without a live transaction, the cell readback reports zero cells afterwards,
-/// and a selection edit on the discarded preview fails with code 3.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn trim_cancel_transaction_aftermath() {
-    let mut input = cw_features::trim::TrimFeatures::create_input(
-        cw_features::trim::TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)),
-    );
-    assert!(input.cancel());
-    assert_eq!(input.request(), cw_features::trim::TrimRequest::None);
-    assert!(input.cells().is_none());
-    assert_eq!(input.b_rep_cells().count(), 0);
-    // A second cancel still returns true (§22.1: two successive cancels).
-    assert!(input.cancel());
-    // Editing the discarded preview fails with code 3 (no live preview).
-    let err = input.b_rep_cells().set_selected(0, true).unwrap_err();
+    assert_eq!(input.request(), TrimRequest::Open);
+    let err = input.set_trim_tool(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// `applyCellChanges` needs an open cell-edit session, opened by the gated
+/// feature-side cell read, and a selected cell.
+#[test]
+fn trim_apply_cell_changes_needs_a_session() {
+    use cw_features::trim::{TrimFeature, TrimFeatures, TrimTool};
+
+    let mut comp = Component::new();
+    let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    let id = TrimFeatures::add(&mut comp, &mut input).unwrap();
+
+    let err = TrimFeature::b_rep_cells(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    comp.roll_to(id).unwrap();
+    let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    TrimFeature::b_rep_cells(&mut comp, id).unwrap();
+    assert!(TrimFeature::apply_cell_changes(&mut comp, id).unwrap());
+    assert!(comp.trim_state(id).unwrap().cells()[0].is_selected());
+
+    TrimFeature::b_rep_cells(&mut comp, id).unwrap();
+    TrimFeature::set_cell_selected(&mut comp, id, 0, false).unwrap();
+    let err = TrimFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// `cancel()` always returns true and leaves a usable input whose next read
+/// computes a fresh unselected set.
+#[test]
+fn trim_cancel_leaves_a_usable_input() {
+    use cw_features::trim::{TrimFeatures, TrimRequest, TrimTool};
+
+    let mut comp = Component::new();
+    let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    input.b_rep_cells().set_selected(0, true).unwrap();
+    assert!(input.cancel());
+    assert!(input.cancel());
+    assert_eq!(input.request(), TrimRequest::None);
+    assert!(input.cells().is_none());
+
+    let err = TrimFeatures::add(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let mut cells = input.b_rep_cells();
+    assert_eq!(cells.count(), 1);
+    assert!(!cells.item(0).unwrap().is_selected());
+    cells.set_selected(0, true).unwrap();
+    let id = TrimFeatures::add(&mut comp, &mut input).unwrap();
+    assert_eq!(comp.feature(id).unwrap().name(), "SurfaceTrim1");
 }
 
 /// CF-188: the chain expansion is plain adjacency — a kernel property; the
