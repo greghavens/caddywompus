@@ -45,13 +45,13 @@ pub(crate) struct KernelSurfaceDerivs {
 }
 
 /// Side the evaluation looks from: `+1` from above, `−1` from below.
-fn side_towards_middle(t: f64, lo: f64, hi: f64) -> i8 {
+pub(super) fn side_towards_middle(t: f64, lo: f64, hi: f64) -> i8 {
     let mid = 0.5 * (lo + hi);
     if t < mid { 1 } else { -1 }
 }
 
 /// The span index `i` (`T[i] ≤ t < T[i+1]`, `p ≤ i < n`) the kernel evaluates in.
-fn kernel_span(knots: &[f64], p: usize, n: usize, t: f64, side: i8) -> usize {
+pub(super) fn kernel_span(knots: &[f64], p: usize, n: usize, t: f64, side: i8) -> usize {
     // The search: the last span starting at or below `t`, clamped to the valid spans; a
     // parameter exactly on an interior knot lands in the span starting there.
     let mut i = p;
@@ -84,7 +84,7 @@ fn kernel_span(knots: &[f64], p: usize, n: usize, t: f64, side: i8) -> usize {
     i
 }
 
-fn binomial(n: usize, k: usize) -> f64 {
+pub(super) fn binomial(n: usize, k: usize) -> f64 {
     let mut r: u64 = 1;
     for q in 1..=k {
         r = r * (n - q + 1) as u64 / q as u64;
