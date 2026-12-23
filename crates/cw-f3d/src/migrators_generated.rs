@@ -40,7 +40,7 @@ pub static GENERATED: &[Rule] = &[
     Rule {
         id: "4C835764-5BAB-4421-B5D2-06015BEF6EB2",
         versions: (0, 3),
-        action: Action::Set(Field::Slot(5), I::U8(1)),
+        action: Action::Set(Field::Name("creation_state"), I::U8(1)),
     },
     // PCBSyncSetting: eBXmlVersion
     Rule {
@@ -66,17 +66,23 @@ pub static GENERATED: &[Rule] = &[
         versions: (0, 1),
         action: Action::Set(Field::Slot(10), I::Bool(1)),
     },
+    // AngularDimensionInfo: initAngleQuadrant from angleQuadrant
+    Rule {
+        id: "76E0BCA2-2B9B-46D4-8A3B-C618C262EB8F",
+        versions: (0, 1),
+        action: Action::Copy(Field::Slot(1), Field::Slot(9)),
+    },
     // Body: facetVersion
     Rule {
         id: "D3937028-C20C-4E65-B010-94AD418A5C20",
         versions: (0, 3),
-        action: Action::Set(Field::Slot(23), I::I32(2230100)),
+        action: Action::Set(Field::Slot(24), I::I32(2230100)),
     },
     // Body: facetVersion
     Rule {
         id: "D3937028-C20C-4E65-B010-94AD418A5C20",
         versions: (13, 15),
-        action: Action::Set(Field::Slot(23), I::I32(2230100)),
+        action: Action::Set(Field::Slot(24), I::I32(2230100)),
     },
     // PMISettings: defaultTolerance
     Rule {
