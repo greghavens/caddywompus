@@ -1,7 +1,8 @@
 //! Creating programs: `ScriptInput`, `Scripts.createScriptInput` and `Scripts.addNew`.
 //!
 //! **`createScriptInput(name, language, isAddIn)`** rejects an empty name, then
-//! `PromptForLanguage` or an unknown language, then a session without a UI (all code 3).
+//! `PromptForLanguage` or an unknown language, both with the raw API's
+//! `InternalValidationError : input` (code 2), then a session without a UI (code 3).
 //! The input starts with an empty description, author and version, the target text
 //! `windows|mac`, run-on-startup off, and the target folder
 //! `<defaultPathForScriptsAndAddIns>/Scripts` or `/AddIns` (created when missing).
@@ -87,9 +88,16 @@ impl ScriptInput {
         api(|| {
             let name = match name {
                 Some(name) if !name.is_empty() => name,
-                _ => return Err(AddinError::bad_call("the program name is empty")),
+                // The raw API raises its input-validation error (code 2) when the
+                // input cannot be made.
+                _ => return Err(AddinError::internal("InternalValidationError : input")),
             };
-            let language = checked_language(programming_language)?;
+            let language = match checked_language(programming_language) {
+                Ok(language) => language,
+                Err(_) => {
+                    return Err(AddinError::internal("InternalValidationError : input"));
+                }
+            };
             if !manager.ui_available() {
                 return Err(AddinError::bad_call(
                     "a new program needs a user interface session",
@@ -724,11 +732,26 @@ mod tests {
             ScriptInput::create(&fixture.manager, Some(""), 1, false)
                 .unwrap_err()
                 .code(),
-            ErrorCode::BadApiCall
+            ErrorCode::InternalValidation
         );
-        assert!(ScriptInput::create(&fixture.manager, None, 1, false).is_err());
-        assert!(ScriptInput::create(&fixture.manager, Some("A"), 0, false).is_err());
-        assert!(ScriptInput::create(&fixture.manager, Some("A"), 4, false).is_err());
+        assert_eq!(
+            ScriptInput::create(&fixture.manager, None, 1, false)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InternalValidation
+        );
+        assert_eq!(
+            ScriptInput::create(&fixture.manager, Some("A"), 0, false)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InternalValidation
+        );
+        assert_eq!(
+            ScriptInput::create(&fixture.manager, Some("A"), 4, false)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InternalValidation
+        );
         let script = input(&fixture, "Tool", ProgrammingLanguage::Python, false);
         assert_eq!(script.name(), "Tool");
         assert_eq!(script.description(), "");

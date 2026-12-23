@@ -16,7 +16,11 @@
 //! content size and no dictionary). [`archive_method_for_extension`] gives zstd for `.f3d`,
 //! `.f2d` and `.f2t` files and Deflate for every other package, while the process-wide switch
 //! [`set_zstd_for_design_files`] is on (the default); with it off every package is Deflate.
-//! The central directory follows the last member and the end record has no comment.
+//! The central directory follows the last member and the end record has no comment. An archive
+//! whose entry count reaches 65,535, or whose central directory no longer fits its 32-bit size
+//! and offset fields, is written as ZIP64: a ZIP64 end record and its locator are written
+//! between the central directory and the end record, whose fields are clamped to their maxima,
+//! as Fusion's writer does. Individual members must still fit the classic fields.
 
 use std::borrow::Cow;
 use std::io::Write;
@@ -29,7 +33,8 @@ use crate::format::{
     CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE,
     DOS_DIRECTORY_ATTRIBUTE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
     END_OF_CENTRAL_DIRECTORY_SIGNATURE, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, Method,
-    VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+    VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE, ZIP64_END_LEN,
+    ZIP64_END_SIGNATURE, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIGNATURE,
 };
 use crate::names::{UNICODE_PATH_OVERHEAD, unicode_path_extra};
 use crate::zstd::{ZstdDeflater, ZstdOptions};
@@ -45,10 +50,6 @@ pub const STORED_MAX_SIZE: u64 = 4;
 /// outside ASCII get a Unicode Path extra field instead), there is no encryption, no data
 /// descriptor and no deflate option bit.
 pub const FLAGS: u16 = 0;
-
-/// Most entries one archive can hold: an entry count of 65,535 in the end record marks a ZIP64
-/// archive, which this crate neither writes nor reads.
-pub const MAX_ENTRIES: usize = u16::MAX as usize - 1;
 
 /// File extensions (lower case) whose packages Fusion compresses with zstd.
 pub const ZSTD_EXTENSIONS: [&str; 3] = ["f3d", "f2d", "f2t"];
@@ -228,7 +229,7 @@ pub struct ZipWriter<W: Write> {
     zstd_deflater: Option<ZstdDeflater>,
     method: Method,
     offset: u64,
-    entries: u16,
+    entries: u64,
     central: Vec<u8>,
     deflater: Deflater,
     scratch: Vec<u8>,
@@ -306,10 +307,9 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// # Errors
     ///
-    /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] (sizes, offsets, or more than
-    /// [`MAX_ENTRIES`] entries), or [`ZipError::Io`].
+    /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] (a size or offset), or
+    /// [`ZipError::Io`].
     pub fn add_directory(&mut self, name: &str) -> Result<()> {
-        self.check_room()?;
         let name = entry_name(name, true)?;
         let name = &*name;
         let header = Header {
@@ -342,7 +342,6 @@ impl<W: Write> ZipWriter<W> {
         if method == Method::Bzip2 {
             return Err(ZipError::Unsupported("writing bzip2 members"));
         }
-        self.check_room()?;
         let name = entry_name(name, false)?;
         self.write_file(&name, data, method)
     }
@@ -400,7 +399,6 @@ impl<W: Write> ZipWriter<W> {
         size: u64,
         raw: &[u8],
     ) -> Result<()> {
-        self.check_room()?;
         let name = entry_name(name, false)?;
         let name = &*name;
         let header = Header {
@@ -422,7 +420,6 @@ impl<W: Write> ZipWriter<W> {
         kind: PackageEntry<'_>,
         modified: DosDateTime,
     ) -> Result<()> {
-        self.check_room()?;
         if name.len() + UNICODE_PATH_OVERHEAD > usize::from(u16::MAX) {
             return Err(ZipError::InvalidName(format!("{name:?}: too long")));
         }
@@ -450,16 +447,6 @@ impl<W: Write> ZipWriter<W> {
         };
         self.options.clock = clock;
         result
-    }
-
-    /// Check, before anything is compressed or written, that one more entry fits.
-    fn check_room(&self) -> Result<()> {
-        if usize::from(self.entries) >= MAX_ENTRIES {
-            return Err(ZipError::TooLarge(
-                "more than 65,534 entries (65,535 marks ZIP64)",
-            ));
-        }
-        Ok(())
     }
 
     fn write_entry(&mut self, name: &str, h: &Header, data: &[u8]) -> Result<()> {
@@ -510,19 +497,54 @@ impl<W: Write> ZipWriter<W> {
 
     /// Write the central directory and the end record, flush, and return the destination.
     ///
+    /// An archive whose entry count reaches 65,535, or whose central directory no longer fits
+    /// the 32-bit size and offset fields, is written as ZIP64 (the checks Fusion makes are
+    /// against the counts and sizes themselves reaching their maxima, and the disk-number
+    /// fields they check are always 0 here): a ZIP64 end record and its locator are written
+    /// between the central directory and the end record, whose 16- and 32-bit fields are
+    /// clamped to their maxima.
+    ///
     /// # Errors
     ///
     /// [`ZipError::TooLarge`] or [`ZipError::Io`].
     pub fn finish(mut self) -> Result<W> {
-        let cd_offset = to_u32(self.offset, "central directory offset")?;
-        let cd_size = to_u32(self.central.len() as u64, "central directory size")?;
+        let cd_offset = self.offset;
+        let cd_size = self.central.len() as u64;
+        let zip64 = self.entries >= u64::from(u16::MAX)
+            || cd_size >= u32::MAX as u64
+            || cd_offset >= u32::MAX as u64;
+        self.out.write_all(&self.central)?;
+        if zip64 {
+            let zip64_offset = cd_offset
+                .checked_add(cd_size)
+                .ok_or(ZipError::TooLarge("archive size"))?;
+            // The version fields are 4.5 with host code 0, as the product writes them; the
+            // disk-number fields stay 0 for a single-stream archive.
+            let mut end64 = [0u8; ZIP64_END_LEN];
+            put32(&mut end64, 0, ZIP64_END_SIGNATURE);
+            put64(&mut end64, 4, ZIP64_END_LEN as u64 - 12);
+            put32(&mut end64, 12, 0x002D_002D);
+            put64(&mut end64, 24, self.entries);
+            put64(&mut end64, 32, self.entries);
+            put64(&mut end64, 40, cd_size);
+            put64(&mut end64, 48, cd_offset);
+            let mut locator = [0u8; ZIP64_LOCATOR_LEN];
+            put32(&mut locator, 0, ZIP64_LOCATOR_SIGNATURE);
+            put64(&mut locator, 8, zip64_offset);
+            put32(&mut locator, 16, 1);
+            self.out.write_all(&end64)?;
+            self.out.write_all(&locator)?;
+        }
         let mut end = [0u8; END_OF_CENTRAL_DIRECTORY_LEN];
         put32(&mut end, 0, END_OF_CENTRAL_DIRECTORY_SIGNATURE);
-        put16(&mut end, 8, self.entries);
-        put16(&mut end, 10, self.entries);
-        put32(&mut end, 12, cd_size);
-        put32(&mut end, 16, cd_offset);
-        self.out.write_all(&self.central)?;
+        put16(&mut end, 8, u16::try_from(self.entries).unwrap_or(u16::MAX));
+        put16(
+            &mut end,
+            10,
+            u16::try_from(self.entries).unwrap_or(u16::MAX),
+        );
+        put32(&mut end, 12, u32::try_from(cd_size).unwrap_or(u32::MAX));
+        put32(&mut end, 16, u32::try_from(cd_offset).unwrap_or(u32::MAX));
         self.out.write_all(&end)?;
         self.out.flush()?;
         Ok(self.out)
@@ -591,4 +613,9 @@ fn put16(buf: &mut [u8], at: usize, value: u16) {
 #[inline]
 fn put32(buf: &mut [u8], at: usize, value: u32) {
     buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[inline]
+fn put64(buf: &mut [u8], at: usize, value: u64) {
+    buf[at..at + 8].copy_from_slice(&value.to_le_bytes());
 }

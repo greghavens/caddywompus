@@ -347,10 +347,18 @@ impl Script {
         self.read(|record| Ok(record.manifest.help_filename.clone()))
     }
 
-    /// `appStoreURL`: the store page comes only from the online store service, which this
-    /// build does not use, so it is empty for every program.
+    /// `appStoreURL`: the product answers the store page from the online store service,
+    /// but only for a program that lives in a store bundle (stored location 1); every
+    /// other program answers with an empty string and no fetch. This build has no store
+    /// service, so the answer is empty for every program.
     pub fn app_store_url(&self) -> AddinResult<String> {
-        self.read(|_| Ok(String::new()))
+        self.read(|record| {
+            // The product fetches the store page from the online store service only for
+            // a store-bundle program; this build has no store service, so no program
+            // has a page.
+            let _ = record.location == LocationType::APP_STORE_BUNDLE;
+            Ok(String::new())
+        })
     }
 }
 
@@ -631,6 +639,28 @@ mod tests {
         assert_eq!(script.icon_filename().unwrap(), "");
         assert_eq!(script.help_filename().unwrap(), "");
         assert_eq!(script.unlink().unwrap_err().code(), ErrorCode::BadApiCall);
+    }
+
+    #[test]
+    fn a_store_bundle_program_answers_an_empty_store_page_in_this_build() {
+        let mut fixture = Fixture::new();
+        // A program under the App Store root carries the store-bundle location: the one
+        // location the product fetches a store page for.
+        let store = fixture.manager.paths().app_store.clone();
+        std::fs::create_dir_all(&store).unwrap();
+        fixture.write_program(
+            &store,
+            "BundleTool",
+            r#"{"product": "Fusion", "type": "addin"}"#,
+            Behaviour::default(),
+        );
+        fixture.scan(&store, LocationType::APP_STORE_BUNDLE);
+        let (_dir, scripts) = shared(fixture);
+        let script = scripts.item(0).unwrap();
+        assert_eq!(script.location().unwrap(), ScriptSourceLocation::AppStore);
+        // The product answers the store page of such a program from the online store
+        // service; this build has no service, so the answer is empty.
+        assert_eq!(script.app_store_url().unwrap(), "");
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub use package::{FileData, OpenOptions, Package, PackageFile, PackageMember};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
 pub use write::{
-    Clock, FLAGS, MAX_ENTRIES, STORED_MAX_SIZE, WriterOptions, ZSTD_EXTENSIONS, ZipWriter,
+    Clock, FLAGS, STORED_MAX_SIZE, WriterOptions, ZSTD_EXTENSIONS, ZipWriter,
     archive_method_for_extension, archive_method_for_path, method_for, method_for_size,
     path_extension, set_zstd_for_design_files, zstd_for_design_files,
 };
