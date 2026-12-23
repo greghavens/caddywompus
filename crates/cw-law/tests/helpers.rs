@@ -121,3 +121,13 @@ fn twist_turns_a_vector_about_the_tangent() {
     let v = at("TWIST(VEC(1,0,0),VEC(0,0,X),X)", &[0.0]);
     assert!(close(&v, &[1.0, 0.0, 0.0]), "{v:?}");
 }
+
+#[test]
+fn d_is_the_numeric_derivative() {
+    let v = at("D(X^3,X)", &[2.0]);
+    assert!((v[0] - 12.0).abs() <= 1e-6, "{v:?}");
+    let v = at("D(X^3,X,2)", &[2.0]);
+    assert!((v[0] - 12.0).abs() <= 1e-4, "{v:?}");
+    let v = at("D(X*Y,Y)", &[5.0, 1.0]);
+    assert!((v[0] - 5.0).abs() <= 1e-6, "{v:?}");
+}
