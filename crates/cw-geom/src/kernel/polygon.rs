@@ -18,7 +18,7 @@ const RESABS: f64 = 1e-6;
 
 /// One point of the ring: its parameters, the coedge parameter it came from and its kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PsLoc {
+pub struct PsLoc {
     pub uv: [f64; 2],
     pub t: f64,
     pub kind: i32,
@@ -26,7 +26,7 @@ pub(crate) struct PsLoc {
 
 /// The polygon's view of its surface: which directions close and repeat, and the ranges.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PsFrame {
+pub struct PsFrame {
     pub closed_u: bool,
     pub closed_v: bool,
     pub periodic_u: bool,
@@ -38,7 +38,7 @@ pub(crate) struct PsFrame {
 
 impl PsFrame {
     /// Takes a parameter pair into the surface's range in each closed direction.
-    pub(crate) fn adjust_closed_param(&self, uv: &mut [f64; 2]) {
+    pub fn adjust_closed_param(&self, uv: &mut [f64; 2]) {
         if self.closed_u {
             let l = self.u_range.length();
             map_into_interval(self.u_range.lo, self.u_range.hi, &mut uv[0], l);
@@ -56,7 +56,7 @@ impl PsFrame {
     }
 
     /// As [`Self::adjust_closed_param`] in each periodic direction.
-    pub(crate) fn adjust_for_period(&self, uv: [f64; 2]) -> [f64; 2] {
+    pub fn adjust_for_period(&self, uv: [f64; 2]) -> [f64; 2] {
         let mut r = uv;
         if self.periodic_u {
             let l = self.u_range.length();
@@ -77,7 +77,7 @@ impl PsFrame {
 
     /// Makes the ring continuous across closed directions (`along`), or takes every point back
     /// into the surface's range (not `along`).
-    pub(crate) fn adjust_ring(&self, ring: &mut [PsLoc], along: bool) {
+    pub fn adjust_ring(&self, ring: &mut [PsLoc], along: bool) {
         if ring.is_empty() {
             return;
         }
@@ -169,7 +169,7 @@ fn snap_angle(a: f64, tol: f64) -> f64 {
 
 /// The signed turn from the unit direction `a` to `b`: negative when `a × b` is below
 /// `−tol`, snapped to π and 0 within `tol`.
-pub(crate) fn turn_angle(a: [f64; 3], b: [f64; 3], tol: f64) -> f64 {
+pub fn turn_angle(a: [f64; 3], b: [f64; 3], tol: f64) -> f64 {
     let cross = a[0] * b[1] - b[0] * a[1];
     let dot = b[0] * a[0] + b[1] * a[1] + a[2] * b[2];
     let c = if -1.0 <= dot { dot } else { -1.0 };
@@ -195,7 +195,7 @@ pub(crate) fn turn_angle(a: [f64; 3], b: [f64; 3], tol: f64) -> f64 {
 /// the sign is the cross product's (negative below `−1e-11`); `straight` is set when the turn
 /// is a half-turn (past `π − 1e-11`) with the cross product under `1e-11`. Snapped as
 /// [`turn_angle`] within `tol`.
-pub(crate) fn turn_angle_of_kind(
+pub fn turn_angle_of_kind(
     a: [f64; 3],
     b: [f64; 3],
     follow: bool,
@@ -243,7 +243,7 @@ pub(crate) fn turn_angle_of_kind(
 }
 
 /// Twice-halved shoelace area of the closed ring of `x` and `y`, summed four terms at a time.
-pub(crate) fn shoelace(x: &[f64], y: &[f64]) -> f64 {
+pub fn shoelace(x: &[f64], y: &[f64]) -> f64 {
     let n = x.len();
     let next = |i: usize| if i + 1 == n { 0 } else { i + 1 };
     let term = |i: usize| x[i] * y[next(i)] - y[i] * x[next(i)];
@@ -262,7 +262,7 @@ pub(crate) fn shoelace(x: &[f64], y: &[f64]) -> f64 {
 
 /// The signed area of the ring in parameter space, the ring made continuous first and, when
 /// `restore`, taken back into the surface's range after.
-pub(crate) fn area_of_polygon(frame: &PsFrame, ring: &mut [PsLoc], restore: bool) -> f64 {
+pub fn area_of_polygon(frame: &PsFrame, ring: &mut [PsLoc], restore: bool) -> f64 {
     if ring.len() < 2 {
         return 0.0;
     }
@@ -280,7 +280,7 @@ pub(crate) fn area_of_polygon(frame: &PsFrame, ring: &mut [PsLoc], restore: bool
 /// ring's edge there, and how: 0 inside the edge, 1 at its end, 2 at its start, 3 an end of
 /// an edge lying along the line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PsIntersect {
+pub struct PsIntersect {
     pub uv: [f64; 2],
     pub d: [f64; 2],
     pub kind: i32,
@@ -293,7 +293,7 @@ pub(crate) struct PsIntersect {
 /// first taken into the surface's range and each edge made shorter than half a period in
 /// closed directions (moving the ring's points), the other parameter of a crossing taken
 /// back into range, and the ring taken back into range at the end.
-pub(crate) fn iso_intersect(
+pub fn iso_intersect(
     frame: &PsFrame,
     ring: &mut [PsLoc],
     k: usize,
@@ -426,7 +426,7 @@ const RESNOR: f64 = 1e-10;
 /// the edge before it went and enters the inside after it if the edge after it goes the same
 /// way, or if it was inside before. Two edges along the line meeting inside, a step too small
 /// to tell the way, or anything else stops the walk.
-pub(crate) fn find_interior_point_on_ray(
+pub fn find_interior_point_on_ray(
     frame: &PsFrame,
     ring: &mut [PsLoc],
     along_u: bool,
@@ -572,7 +572,7 @@ pub(crate) fn find_interior_point_on_ray(
 }
 
 /// The fit resolution.
-pub(crate) const RESFIT: f64 = 1e-3;
+pub const RESFIT: f64 = 1e-3;
 
 /// A point well inside the ring: the middle of the longest inside stretch along iso lines
 /// spread evenly across the ring's box (3 lines, or 10 for a self-intersecting ring), along
@@ -583,7 +583,7 @@ pub(crate) const RESFIT: f64 = 1e-3;
 /// box's v size is taken at once; otherwise v lines are tried too and their point taken
 /// unless the u lines' stretch was good (at least `resabs`, and `resfit` or a hundredth of
 /// the v size) and no shorter. `dist` is always the u lines' length then.
-pub(crate) fn find_root_point(
+pub fn find_root_point(
     frame: &PsFrame,
     ring: &mut [PsLoc],
     self_intersecting: bool,
@@ -653,7 +653,7 @@ pub(crate) fn find_root_point(
 /// The polygon's own state beside its ring: the winding number once found (0 until then),
 /// the step it was sampled at and whether its ring crosses itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct PsState {
+pub struct PsState {
     pub winding: f64,
     pub sample_tol: f64,
     pub self_intersecting: bool,
@@ -674,7 +674,7 @@ fn uv_vec(a: [f64; 2], b: [f64; 2]) -> [f64; 3] {
 /// The total turn of the direction from a root point inside the ring to each point in turn,
 /// the ring made continuous meanwhile. False when the ring has under two points, no root
 /// point is found, or the turn passes 3π.
-pub(crate) fn winding_angle(
+pub fn winding_angle(
     frame: &PsFrame,
     state: &PsState,
     ring: &mut [PsLoc],
@@ -714,7 +714,7 @@ pub(crate) fn winding_angle(
 /// longer than it. An edge along an iso line, a half-turn, or a turn past π after a skipped
 /// edge, or a total of at most π, gives way to the turn about the middle of the ring's box,
 /// nudged off it by a fraction of `resfit`.
-pub(crate) fn winding_number(
+pub fn winding_number(
     frame: &PsFrame,
     state: &mut PsState,
     ring: &mut [PsLoc],
@@ -841,7 +841,7 @@ pub(crate) fn winding_number(
 
 /// The ring's crossings with the iso line a little over a quarter (0.27) of the way along
 /// the range of parameter `k`, the ring made continuous meanwhile.
-pub(crate) fn seam_intersect(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> Vec<PsIntersect> {
+pub fn seam_intersect(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> Vec<PsIntersect> {
     let r = if k == 0 { frame.u_range } else { frame.v_range };
     let c = r.length() * 0.27 + r.lo;
     iso_intersect(frame, ring, k, c, false, true)
@@ -849,7 +849,7 @@ pub(crate) fn seam_intersect(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> V
 
 /// Whether a loop that goes round two singular points is always taken to bound the face
 /// from outside (the kernel's option, on unless changed).
-pub(crate) const TWO_SING_LOOP_ALWAYS_PERIPHERY: bool = true;
+pub const TWO_SING_LOOP_ALWAYS_PERIPHERY: bool = true;
 
 /// How many times the ring crosses the seam line of parameter `k`: crossings inside an
 /// edge and at either end, except an edge end followed by the next edge's start going the
@@ -888,7 +888,7 @@ fn seam_crossings(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> i32 {
 /// self-intersecting ring's area having to agree. `by_area` first (or, for `area_if_open`,
 /// when the winding number does not decide) takes the sign of the ring's area. A loop
 /// through two singular points of a periodic surface bounds the face from outside.
-pub(crate) fn get_type(
+pub fn get_type(
     frame: &PsFrame,
     state: &mut PsState,
     ring: &mut [PsLoc],
@@ -1064,7 +1064,7 @@ fn same_within_1e11(a: [f64; 2], b: [f64; 2]) -> bool {
 /// edges back to its start, and (on a periodic surface) edges that are a point in the
 /// surface's range. The ring is made continuous first when `adjust`, and taken back after
 /// (except for a ring of under three points).
-pub(crate) fn self_intersects(frame: &PsFrame, ring: &mut [PsLoc], adjust: bool) -> bool {
+pub fn self_intersects(frame: &PsFrame, ring: &mut [PsLoc], adjust: bool) -> bool {
     if adjust {
         frame.adjust_ring(ring, true);
     }
