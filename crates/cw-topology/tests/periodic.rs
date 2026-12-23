@@ -120,6 +120,26 @@ fn clockwise_hole_in_a_cylinder_side_is_valid() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+/// A cylinder stored with its normals toward its axis reads its face's sense
+/// over again: a forward face on it is parameter-reversed, the loops wound
+/// as a hole about the outward cylinder read as an outer loop, and turning
+/// the face over brings the hole back.
+#[test]
+fn an_inward_cylinder_turns_the_face_over() {
+    let (mut topo, patch) = cylinder_side_with_patch(true);
+    let face = topo.loop_(patch).unwrap().face;
+    let Surface::Cylinder(mut c) = unit_cylinder() else {
+        unreachable!()
+    };
+    c.set_inward(true);
+    topo.parts_mut().faces[face.index() as usize].surface = Surface::Cylinder(c);
+    assert!(topo.face(face).unwrap().is_param_reversed());
+    assert_eq!(loops::loop_type(&topo, patch), LoopType::Outer);
+    topo.set_face_reversed(face, true).unwrap();
+    assert!(!topo.face(face).unwrap().is_param_reversed());
+    assert_eq!(loops::loop_type(&topo, patch), LoopType::Hole);
+}
+
 #[test]
 fn anticlockwise_patch_beside_the_rims_is_rejected() {
     // an outer loop cannot sit beside loops that separate the face: the
