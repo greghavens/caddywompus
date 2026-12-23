@@ -7,7 +7,7 @@
 
 use super::cubic::solve_cubic;
 use super::cvec::{NULL_VALUE, RESABS, RESMCH, RESNOR};
-use super::fval::{FVAL_TANGENT, Fval, Root};
+use super::fval::{FVAL_BOUND, FVAL_ROOT, FVAL_TANGENT, Fval, Root, RootType};
 
 /// The functions the root finder solves. The default methods are the kernel's base versions.
 pub(crate) trait RootFunction {
@@ -58,6 +58,24 @@ pub(crate) trait RootFunction {
     /// Makes the root at `at`, with `coi_end` the far end of a coincident stretch.
     fn new_root(&mut self, at: Fval, coi_end: Option<Fval>) -> Root {
         Root::new(at, coi_end)
+    }
+
+    /// Whether a bound root is preferred over a plain root at the same place when two
+    /// roots are merged (the kernel's base answer is yes).
+    fn prefer_bound(&self, _a: &Root, _b: &Root) -> bool {
+        true
+    }
+
+    /// Whether the coincident stretch at `coi` absorbs the root `other` when the two are
+    /// merged (the kernel's base answer is yes).
+    fn coi_absorbs(&self, _coi: &Root, _other: &Root) -> bool {
+        true
+    }
+
+    /// Merges the root at `i` in the finder's list with the one after it, whose leaving
+    /// side was not classified; returns the index the merge walk continues from.
+    fn merge_roots(&mut self, i: usize) -> usize {
+        merge_roots(self, i)
     }
 }
 
@@ -918,6 +936,499 @@ pub(crate) fn extreme<F: RootFunction + ?Sized>(
     }
 }
 
+/// Whether the function's quadratic from the root sample `r` changes sign towards `x`
+/// differently from `x`'s own value: a crossing the root search would otherwise miss.
+fn crossing(x: &Fval, r: &Fval) -> bool {
+    if x.f[2] == NULL_VALUE && r.f[2] == NULL_VALUE {
+        return false;
+    }
+    let h = x.t - r.t;
+    if RESMCH > h.abs() {
+        return false;
+    }
+    let v = ((r.f[2] * 0.5) * h) * h + h * r.f[1];
+    let sv = if 0.0 > v { -1.0 } else { 1.0 };
+    let sx = if 0.0 > x.f[0] { -1.0 } else { 1.0 };
+    sv != sx
+}
+
+/// Searches `[a, b]`, where the function's derivative changes sign, through the point where
+/// the derivative vanishes.
+pub(crate) fn process_extreme<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    count: &mut i32,
+) {
+    let old = *count;
+    *count -= 1;
+    if old < 0 {
+        return;
+    }
+    let e = extreme(f, a, b, true);
+    if f.state().abort != 0 {
+        return;
+    }
+    let Some(e) = e else { return };
+    if f.fvals_equal(a, b) {
+        if f.zero(&e) {
+            store_root(f, e, None);
+        }
+        return;
+    }
+    if f.zero(&e) {
+        process_monotonic(f, a, &e, count);
+        store_root(f, e, None);
+        process_monotonic(f, &e, b, count);
+        return;
+    }
+    if a.f[0] * e.f[0] >= 0.0 {
+        process_monotonic(f, a, &e, count);
+    } else {
+        process_root(f, a, &e, count);
+    }
+    f.state().store_non_zero_fval(e);
+    if b.f[0] * e.f[0] >= 0.0 {
+        process_monotonic(f, &e, b, count);
+    } else {
+        process_root(f, &e, b, count);
+    }
+}
+
+/// Searches `[a, b]`, where the function is monotonic, splitting it where its derivative
+/// would change sign.
+pub(crate) fn process_monotonic<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    count: &mut i32,
+) {
+    let old = *count;
+    *count -= 1;
+    if old < 0 || f.fvals_equal(a, b) {
+        return;
+    }
+    let m = monotonic(f, a, b, None, 0);
+    if f.state().abort != 0 {
+        return;
+    }
+    let Some(m) = m else { return };
+    if a.kind & FVAL_ROOT != 0 {
+        process_extreme(f, a, &m, count);
+    } else {
+        process_interval(f, a, &m, count, false);
+    }
+    if f.zero(&m) {
+        store_root(f, m, None);
+    } else {
+        f.state().store_non_zero_fval(m);
+    }
+    if b.kind & FVAL_ROOT != 0 {
+        process_extreme(f, &m, b, count);
+    } else {
+        process_interval(f, &m, b, count, false);
+    }
+}
+
+/// Searches `[a, b]` for roots. `halved` is set on the halves of an interval split at its
+/// middle, which are not split again.
+pub(crate) fn process_interval<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    count: &mut i32,
+    halved: bool,
+) {
+    let old = *count;
+    *count -= 1;
+    if old < 0 {
+        return;
+    }
+    let p = b.f[0] * a.f[0];
+    if !(0.0 < p || p.is_nan()) {
+        process_root(f, a, b, count);
+        return;
+    }
+    if a.f[1] == NULL_VALUE || b.f[1] == NULL_VALUE {
+        return;
+    }
+    if f.zero(a) && f.zero(b) && 0.0 > a.f[1] * b.f[1] {
+        process_extreme(f, a, b, count);
+        return;
+    }
+    if a.f[2] != NULL_VALUE && b.f[2] != NULL_VALUE {
+        let eps = f.epsilon();
+        let h = b.t - a.t;
+        // Whether `v`, a Taylor estimate of the function, stays on the side of zero `base`
+        // is on, by more than the tolerance.
+        let keeps = |base: f64, v: f64| -> bool {
+            if 0.0 >= base && v > -eps {
+                return false;
+            }
+            if base >= 0.0 && eps > v {
+                return false;
+            }
+            true
+        };
+        let fa = a.f[0];
+        let mut v = h * a.f[1] + fa;
+        let q = (h * 0.5) * h;
+        let mut same = keeps(fa, v);
+        if same {
+            v += q * a.f[2];
+            same = keeps(fa, v);
+        }
+        if same {
+            let fb = b.f[0];
+            let mut w = fb - h * b.f[1];
+            same = keeps(fb, w);
+            if same {
+                w += q * b.f[2];
+                same = keeps(fb, w);
+            }
+        }
+        if same && f.cubic_like(a, b) {
+            return;
+        }
+    }
+    if f.zero(a) || f.zero(b) {
+        if 0.0 > a.f[1] * b.f[1] {
+            process_extreme(f, a, b, count);
+        } else {
+            process_monotonic(f, a, b, count);
+        }
+        return;
+    }
+    let b_away = b.f[1] * b.f[0] > 0.0;
+    if 0.0 > a.f[1] * a.f[0] {
+        if b_away {
+            process_extreme(f, a, b, count);
+        } else {
+            process_monotonic(f, a, b, count);
+        }
+        return;
+    }
+    if b_away || f.flat(a) || f.flat(b) {
+        process_monotonic(f, a, b, count);
+        return;
+    }
+    if halved {
+        return;
+    }
+    let Some(m) = sample(f, (a.t + b.t) * 0.5) else {
+        return;
+    };
+    if f.state().abort != 0 {
+        return;
+    }
+    process_interval(f, a, &m, count, true);
+    if !f.zero(&m) {
+        f.state().store_non_zero_fval(m);
+    }
+    process_interval(f, &m, b, count, true);
+}
+
+/// Searches `[a, b]`, across which the function changes sign: finds the root between them
+/// and searches the stretches on either side of it.
+pub(crate) fn process_root<F: RootFunction + ?Sized>(
+    f: &mut F,
+    a: &Fval,
+    b: &Fval,
+    count: &mut i32,
+) {
+    let old = *count;
+    *count -= 1;
+    if old < 0 {
+        return;
+    }
+    let r = get_root(f, a, b);
+    if f.state().abort != 0 {
+        return;
+    }
+    if f.state().existence_only {
+        f.state().abort = 3;
+        return;
+    }
+    let Some(rc) = r else { return };
+    let rise = b.f[0] - a.f[0];
+    if a.f[1] != NULL_VALUE && rc.f[1] != NULL_VALUE && rc.t > a.t {
+        if rise * rc.f[1] < 0.0 {
+            if 0.0 <= a.f[1] * rc.f[1] {
+                process_monotonic(f, a, &rc, count);
+            } else {
+                process_extreme(f, a, &rc, count);
+            }
+        } else if a.f[1] * a.f[0] < 0.0 || a.kind & FVAL_TANGENT != 0 {
+            process_monotonic(f, a, &rc, count);
+        } else if f.zero(a) || f.flat(&rc) || crossing(a, &rc) {
+            process_extreme(f, a, &rc, count);
+        }
+    }
+    if a.t < rc.t && rc.t < b.t {
+        store_root(f, rc, None);
+    }
+    if b.f[1] != NULL_VALUE && rc.f[1] != NULL_VALUE && rc.t < b.t {
+        if rise * rc.f[1] < 0.0 {
+            if 0.0 <= b.f[1] * rc.f[1] {
+                process_monotonic(f, &rc, b, count);
+            } else {
+                process_extreme(f, &rc, b, count);
+            }
+        } else if 0.0 < b.f[1] * b.f[0] || b.kind & FVAL_TANGENT != 0 {
+            process_monotonic(f, &rc, b, count);
+        } else if f.zero(b) || f.flat(&rc) || crossing(b, &rc) {
+            process_extreme(f, &rc, b, count);
+        }
+    }
+}
+
+/// The kernel's root search of `[lo, hi]`: the roots found are added to the finder's list.
+pub(crate) fn find_roots<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval) {
+    f.prepare_interval(lo, hi);
+    {
+        let s = f.state();
+        s.calls += 1;
+        s.first_new = None;
+        s.pending = None;
+    }
+    if f.coincident_region(lo, hi) {
+        if f.state().existence_only {
+            f.state().abort = 3;
+        } else {
+            store_root(f, *lo, Some(*hi));
+        }
+        return;
+    }
+    let split = f.state().split.take();
+    if let Some(s) = split
+        && s.t > RESMCH + lo.t
+        && hi.t - RESMCH > s.t
+    {
+        find_roots_internal(f, lo, &s);
+        find_roots_internal(f, &s, hi);
+    } else {
+        find_roots_internal(f, lo, hi);
+    }
+    f.state().split = None;
+}
+
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn find_roots_internal<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval) {
+    if f.zero(lo) {
+        store_root(f, *lo, None);
+    } else {
+        f.state().store_non_zero_fval(*lo);
+    }
+    let mut count = 100;
+    let constant = !(RESMCH > lo.f[0].abs())
+        && !(RESMCH > hi.f[0].abs())
+        && !((lo.f[0] - hi.f[0]).abs() > RESMCH)
+        && !(lo.f[1].abs() > RESMCH)
+        && !(hi.f[1].abs() > RESMCH)
+        && !(lo.f[2].abs() > RESMCH);
+    if !constant && ((hi.f[0] > 0.0) != (lo.f[0] > 0.0) || !f.fvals_equal(lo, hi)) {
+        process_interval(f, lo, hi, &mut count, false);
+    }
+    if f.zero(hi) {
+        store_root(f, *hi, None);
+    } else if f.state().first_new.is_some() {
+        if f.state().existence_only {
+            f.state().abort = 3;
+            return;
+        }
+        if let Some(last) = f.state().roots.last_mut() {
+            last.classify_leave(hi);
+        }
+    }
+    let Some(mut i) = f.state().first_new else {
+        return;
+    };
+    while i + 1 < f.state().roots.len() {
+        if f.state().roots[i].leave == RootType::Unknown {
+            let m = f.merge_roots(i);
+            if f.state().first_new == Some(i) {
+                f.state().first_new = Some(m);
+            }
+            i = m;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Fills the unclassified sides of `into` from `from`.
+fn fill_types(into: &mut Root, from: &Root) {
+    if into.entry == RootType::Unknown {
+        into.entry = from.entry;
+    }
+    if into.leave == RootType::Unknown {
+        into.leave = from.leave;
+    }
+}
+
+/// Keeps the root at `i`, dropping the one after it.
+fn keep_first(s: &mut Finder, i: usize) -> usize {
+    let b = s.roots.remove(i + 1);
+    fill_types(&mut s.roots[i], &b);
+    i
+}
+
+/// Keeps the root after `i`, dropping the one at `i`.
+fn keep_second(s: &mut Finder, i: usize) -> usize {
+    let a = s.roots.remove(i);
+    fill_types(&mut s.roots[i], &a);
+    i
+}
+
+/// The kernel's base merge of the root at `i` with the one after it.
+pub(crate) fn merge_roots<F: RootFunction + ?Sized>(f: &mut F, i: usize) -> usize {
+    let a = f.state().roots[i].clone();
+    let b = f.state().roots[i + 1].clone();
+    let a_bound = a.at.kind & FVAL_BOUND != 0 && f.prefer_bound(&a, &b);
+    let b_bound = b.at.kind & FVAL_BOUND != 0 && f.prefer_bound(&a, &b);
+    let a_tan = a.at.kind & FVAL_TANGENT != 0;
+    let b_tan = b.at.kind & FVAL_TANGENT != 0;
+    if let Some(ac) = a.coi_region {
+        if let Some(bc) = b.coi_region {
+            // Two coincident stretches: the first reaches to the further end.
+            let s = f.state();
+            if bc.t > ac.t {
+                s.roots[i].coi_region = Some(bc);
+            }
+            return keep_first(s, i);
+        }
+        if b_bound {
+            let s = f.state();
+            if b.at.t > ac.t {
+                s.roots[i].coi_region = Some(b.at);
+            }
+            return keep_first(s, i);
+        }
+        if !b_tan && !f.flat(&b.at) {
+            if f.coi_absorbs(&a, &b) && b.at.t > ac.t {
+                f.state().roots[i].coi_region = Some(b.at);
+            }
+            return keep_first(f.state(), i);
+        }
+        if f.coi_absorbs(&a, &b) && b.at.t > ac.t {
+            f.state().roots[i].coi_region = Some(b.at);
+        }
+        return keep_first(f.state(), i);
+    }
+    if a_bound {
+        if b.coi_region.is_some() {
+            let s = f.state();
+            s.roots[i].coi_region = s.roots[i + 1].coi_region.take();
+            return keep_first(s, i);
+        }
+        if b.at.kind & FVAL_BOUND != 0 {
+            if !f.fvals_equal(&a.at, &b.at) {
+                f.state().roots[i].coi_region = Some(b.at);
+            }
+            return keep_first(f.state(), i);
+        }
+        if !b_tan || !a_tan {
+            let s = f.state();
+            if b.at.kind & FVAL_ROOT != 0 {
+                s.roots[i].at.set_root();
+            }
+            if b_tan {
+                s.roots[i].at.set_tangent();
+            }
+            return keep_first(s, i);
+        }
+        return merge_tan_tan(f, i);
+    }
+    let a_root = !a_tan && !f.flat(&a.at);
+    if b.coi_region.is_some() {
+        // A root or tangency merged with a coincident stretch after it.
+        if f.coi_absorbs(&b, &a) {
+            let s = f.state();
+            s.roots[i].coi_region = s.roots[i + 1].coi_region.take();
+            return keep_first(s, i);
+        }
+        return keep_second(f.state(), i);
+    }
+    if b_bound {
+        let s = f.state();
+        if a.at.kind & FVAL_ROOT != 0 {
+            s.roots[i + 1].at.set_root();
+        }
+        if a_tan {
+            s.roots[i + 1].at.set_tangent();
+        }
+        return keep_second(s, i);
+    }
+    let b_root = !b_tan && !f.flat(&b.at);
+    match (a_root, b_root) {
+        (true, true) => merge_root_root(f, i),
+        (true, false) => keep_second(f.state(), i),
+        (false, true) => keep_first(f.state(), i),
+        (false, false) => merge_tan_tan(f, i),
+    }
+}
+
+fn merge_root_root<F: RootFunction + ?Sized>(f: &mut F, i: usize) -> usize {
+    let a = f.state().roots[i].at;
+    let b = f.state().roots[i + 1].at;
+    if a.f[1] != NULL_VALUE && b.f[1] != NULL_VALUE && 0.0 >= a.f[1] * b.f[1] {
+        f.prepare_interval(&a, &b);
+        let e = extreme(f, &a, &b, false);
+        if f.state().abort == 0 {
+            if let Some(e) = e
+                && f.zero(&e)
+            {
+                let mut n = f.new_root(e, None);
+                let s = f.state();
+                n.entry = s.roots[i].entry;
+                n.leave = s.roots[i + 1].leave;
+                s.roots.insert(i + 1, n);
+                let j = keep_second(s, i);
+                return keep_first(s, j);
+            }
+            // Both roots stay; the walk goes on from the second.
+            return i + 1;
+        }
+        f.state().abort = 0;
+    }
+    if a.f[0].abs() <= b.f[0].abs() {
+        keep_first(f.state(), i)
+    } else {
+        keep_second(f.state(), i)
+    }
+}
+
+fn merge_tan_tan<F: RootFunction + ?Sized>(f: &mut F, i: usize) -> usize {
+    let a = f.state().roots[i].at;
+    let b = f.state().roots[i + 1].at;
+    let ta = a.kind & FVAL_TANGENT != 0;
+    let tb = b.kind & FVAL_TANGENT != 0;
+    if ta {
+        if !tb {
+            return keep_first(f.state(), i);
+        }
+        if f.coincident_region(&a, &b) {
+            f.state().roots[i].set_coi_region(Some(b));
+            return keep_first(f.state(), i);
+        }
+    } else if tb {
+        return keep_second(f.state(), i);
+    }
+    let (da, db) = (a.f[1], b.f[1]);
+    let s = f.state();
+    if da.abs() <= db.abs() {
+        if tb || da * db <= 0.0 {
+            s.roots[i].at.set_tangent();
+        }
+        keep_first(s, i)
+    } else {
+        if ta || da * db <= 0.0 {
+            s.roots[i + 1].at.set_tangent();
+        }
+        keep_second(s, i)
+    }
+}
+
 /// [`monotonic`] where both ends are flat: `df` is the change in value across the stretch.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn monotonic_flat_ends<F: RootFunction + ?Sized>(
@@ -1272,5 +1783,39 @@ mod tests {
         assert_eq!(r.entry, super::super::fval::RootType::NonPositive);
         assert_eq!(r.leave, super::super::fval::RootType::Positive);
         assert_eq!(l.state.first_new, Some(0));
+    }
+
+    #[test]
+    fn the_search_finds_every_root_of_a_cubic() {
+        let mut p = Parabola {
+            state: Finder::default(),
+        };
+        // u³ − 0.05u vanishes at u = 0 and u = ±√0.05.
+        let a = p.fval(0.0, 0).unwrap();
+        let b = p.fval(1.0, 0).unwrap();
+        find_roots(&mut p, &a, &b);
+        let ts: Vec<f64> = p.state.roots.iter().map(Root::t).collect();
+        let h = 0.05f64.sqrt();
+        assert_eq!(ts.len(), 3, "{ts:?}");
+        for (t, want) in ts.iter().zip([0.5 - h, 0.5, 0.5 + h]) {
+            assert!((t - want).abs() < 1e-12, "{ts:?}");
+        }
+        let types: Vec<_> = p.state.roots.iter().map(|r| (r.entry, r.leave)).collect();
+        use super::super::fval::RootType::{NonPositive as N, Positive as P};
+        assert_eq!(types, [(N, P), (P, N), (N, P)]);
+    }
+
+    #[test]
+    fn a_line_has_one_root() {
+        let mut l = Line {
+            a: 0.25,
+            state: Finder::default(),
+        };
+        let a = l.fval(0.0, 0).unwrap();
+        let b = l.fval(1.0, 0).unwrap();
+        find_roots(&mut l, &a, &b);
+        assert_eq!(l.state.roots.len(), 1);
+        assert_eq!(l.state.roots[0].t(), 0.25);
+        assert_eq!(l.state.calls, 1);
     }
 }
