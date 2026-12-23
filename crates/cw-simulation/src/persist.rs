@@ -1866,20 +1866,9 @@ mod tests {
         assert_eq!(err.code(), ErrorCode::Unexpected);
     }
 
-    static SCRATCH_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
     /// A unique scratch directory under the temp dir for the file tests.
-    fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        use std::sync::atomic::Ordering;
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "cw-simulation-persist-{}-{}-{}",
-            tag,
-            std::process::id(),
-            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch_dir(tag: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("persist-{tag}"))
     }
 
     /// The file wrappers: a saved document reloads from disk byte-identically
@@ -1896,7 +1885,5 @@ mod tests {
 
         let err = load_from_file(dir.join("missing.cwsim")).unwrap_err();
         assert_eq!(err.code(), ErrorCode::OperationFailed);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
