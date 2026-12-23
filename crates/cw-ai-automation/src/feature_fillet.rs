@@ -9,12 +9,12 @@ use crate::fr_feature::FrFeature;
 use crate::recognition::flags;
 use crate::recognition_geometry::Kernel;
 use crate::recognition_geometry::{
-    biparallel, circular_edge_definition, curve_type, cylinder_radius, distance, dot,
-    elliptical_arc_radius, equivalent_double_values, is_exterior_cylinder_face,
-    is_exterior_sphere_face, is_exterior_torus_face, is_perpendicular_to, line_of_edge, next_face,
-    normalize, plane_of, points_equal, sub, surface_type, two_arcs_co_circle, two_edges_co_line,
-    two_fr_line_intersection, two_fr_plane_intersection, two_line_intersection,
-    two_plane_intersection, Line, Plane, EQUAL_POINT, EQUAL_VECTOR,
+    EQUAL_POINT, EQUAL_VECTOR, Line, Plane, biparallel, circular_edge_definition, curve_type,
+    cylinder_radius, distance, dot, elliptical_arc_radius, equivalent_double_values,
+    is_exterior_cylinder_face, is_exterior_sphere_face, is_exterior_torus_face,
+    is_perpendicular_to, line_of_edge, next_face, normalize, plane_of, points_equal, sub,
+    surface_type, two_arcs_co_circle, two_edges_co_line, two_fr_line_intersection,
+    two_fr_plane_intersection, two_line_intersection, two_plane_intersection,
 };
 
 /// The role of a fillet face on a cylinder, cone or spline.
@@ -315,7 +315,7 @@ impl FeatureFillet {
         let (Some(a), Some(b)) = (a, b) else {
             return (None, None);
         };
-        let across = |e: usize| k.edge_faces(e).into_iter().filter(|f| *f != face).last();
+        let across = |e: usize| k.edge_faces(e).into_iter().rfind(|f| *f != face);
         (across(a), across(b))
     }
 
@@ -432,8 +432,7 @@ impl FeatureFillet {
                 continue;
             }
             let faces = k.edge_faces(e);
-            if faces.len() != 2 || (self.base.contains(faces[0]) && self.base.contains(faces[1]))
-            {
+            if faces.len() != 2 || (self.base.contains(faces[0]) && self.base.contains(faces[1])) {
                 continue;
             }
             if a.is_some() {
@@ -594,10 +593,11 @@ fn representative_face(k: &dyn Kernel, face: usize, list: &mut Vec<usize>) -> Op
     }
     for e in edges {
         for g in k.edge_faces(e) {
-            if g != face && list.contains(&g) {
-                if let Some(r) = representative_face(k, g, list) {
-                    return Some(r);
-                }
+            if g != face
+                && list.contains(&g)
+                && let Some(r) = representative_face(k, g, list)
+            {
+                return Some(r);
             }
         }
     }
@@ -606,7 +606,12 @@ fn representative_face(k: &dyn Kernel, face: usize, list: &mut Vec<usize>) -> Op
 
 /// `getNonSplineFaceRadius`: the signed radius of a cylinder, sphere or torus face,
 /// negative when the face is not exterior.
-pub fn get_non_spline_face_radius(k: &dyn Kernel, face: usize, r1: &mut f64, _r2: &mut f64) -> bool {
+pub fn get_non_spline_face_radius(
+    k: &dyn Kernel,
+    face: usize,
+    r1: &mut f64,
+    _r2: &mut f64,
+) -> bool {
     let (radius, exterior) = if k.is_face_cylindrical(face) {
         (
             cylinder_radius(k, face).unwrap_or(0.0),
@@ -797,11 +802,7 @@ fn variable_radius_side(
     } else {
         let v1 = normalize(sub(k.edge_end(ea), k.edge_start(ea)));
         let v2 = normalize(sub(qb, qa));
-        if dot(v1, v2) <= 0.0 {
-            qa
-        } else {
-            qb
-        }
+        if dot(v1, v2) <= 0.0 { qa } else { qb }
     };
     let cross = Plane {
         normal: dir,
@@ -895,9 +896,7 @@ pub fn compute_variable_radius(k: &dyn Kernel, face: usize, r1: &mut f64, r2: &m
         return false;
     };
     *r2 = second;
-    second >= 1e-6
-        && !equivalent_double_values(*r1, 0.0)
-        && !equivalent_double_values(*r2, 0.0)
+    second >= 1e-6 && !equivalent_double_values(*r1, 0.0) && !equivalent_double_values(*r2, 0.0)
 }
 
 /// `getSetBackFaceRadius`: the radius of the face across `edge` from `face`; 0
