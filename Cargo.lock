@@ -2004,6 +2004,7 @@ dependencies = [
  "cw-geom",
  "cw-materials",
  "cw-math",
+ "cw-render",
  "cw-topology",
  "cw-units",
  "earcutr",
