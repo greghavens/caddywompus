@@ -38,7 +38,8 @@
 //! one process-wide identity the host claims once (`claim_ui_thread`).
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, ThreadId};
 
@@ -63,12 +64,11 @@ struct DefinitionRecord {
     /// The instance base name; new instances are named `defaultName` plus a
     /// running number (`Gear1`, `Gear2`, ... for `Gear`).
     default_name: String,
-    /// The icon location: an absolute path or a path relative to the add-in,
-    /// holding `16x16.png` and `32x32.png`. `None` is the unset state (the
-    /// setter's null semantics are unsettled, CF-177).
-    icon_folder: Option<String>,
-    /// The id of the add-in's CommandDefinition that runs when the user edits
-    /// the feature (§22.2). `None` is the unset state (CF-178).
+    /// The icon location, resolved to an absolute path that exists, holding
+    /// `16x16.png` and `32x32.png`.
+    icon_folder: String,
+    /// The id of the add-in's command definition that runs when the user
+    /// edits the feature; `None` is the unset state, read back as "".
     edit_command_id: Option<String>,
     /// The handlers added to `customFeatureCompute` (§23.1); raw, non-owning
     /// in the original, matched by identity on `remove`. The compute-time
@@ -103,6 +103,72 @@ fn definitions_lock() -> MutexGuard<'static, HashMap<String, DefinitionRecord>> 
     definitions()
         .lock()
         .expect("the custom-feature-definition registry is not poisoned")
+}
+
+/// The folder of the running add-in: a relative icon folder is joined to it.
+/// Unset, the process's current directory stands in.
+static ADD_IN_FOLDER: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+/// The command definitions the add-ins have registered: an edit command id
+/// must name one of them.
+static COMMAND_DEFINITIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn add_in_folder_lock() -> MutexGuard<'static, Option<PathBuf>> {
+    ADD_IN_FOLDER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("the add-in folder is not poisoned")
+}
+
+fn command_definitions_lock() -> MutexGuard<'static, HashSet<String>> {
+    COMMAND_DEFINITIONS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("the command-definition registry is not poisoned")
+}
+
+/// Sets the folder of the running add-in, the base a relative icon folder is
+/// resolved against.
+pub fn set_add_in_folder(folder: &Path) {
+    *add_in_folder_lock() = Some(folder.to_path_buf());
+}
+
+/// Registers a command definition id, so an edit command id can name it.
+/// Reports whether the id was new.
+pub fn register_command_definition(id: &str) -> bool {
+    command_definitions_lock().insert(id.to_owned())
+}
+
+/// Removes a registered command definition id. Reports whether it was
+/// registered.
+pub fn unregister_command_definition(id: &str) -> bool {
+    command_definitions_lock().remove(id)
+}
+
+/// The icon-folder check `create` and the setter share: a null or empty value
+/// is a bad argument; a relative path is joined to the add-in's folder; the
+/// resolved path must exist.
+fn resolve_icon_folder(value: Option<&str>) -> Result<String, FeatureError> {
+    let Some(value) = value else {
+        return Err(FeatureError::NullArgument("iconFolder"));
+    };
+    if value.is_empty() {
+        return Err(FeatureError::InvalidArgument("iconFolder"));
+    }
+    let path = Path::new(value);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let base = add_in_folder_lock()
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        base.join(path)
+    };
+    if !resolved.exists() {
+        return Err(FeatureError::InvalidArgument("iconFolder"));
+    }
+    Ok(resolved.to_string_lossy().into_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -486,18 +552,13 @@ impl CustomFeatureDefinition {
         if default_name.is_empty() {
             return Err(FeatureError::InvalidArgument("defaultName"));
         }
-        let Some(icon_folder) = icon_folder else {
-            return Err(FeatureError::NullArgument("iconFolder"));
-        };
-        if icon_folder.is_empty() {
-            return Err(FeatureError::InvalidArgument("iconFolder"));
-        }
+        let icon_folder = resolve_icon_folder(icon_folder)?;
 
         registry.insert(
             id.to_owned(),
             DefinitionRecord {
                 default_name: default_name.to_owned(),
-                icon_folder: Some(icon_folder.to_owned()),
+                icon_folder,
                 edit_command_id: None,
                 compute_handlers: Vec::new(),
             },
@@ -522,20 +583,17 @@ impl CustomFeatureDefinition {
             .unwrap_or_default()
     }
 
-    /// `iconFolder() -> string` (§22.2): the icon location (an absolute path
-    /// or a path relative to the add-in, holding `16x16.png` and `32x32.png`);
-    /// `None` when unset (CF-177).
+    /// `iconFolder() -> string` (§22.2): the resolved icon location.
     #[must_use]
-    pub fn icon_folder(&self) -> Option<String> {
+    pub fn icon_folder(&self) -> String {
         definitions_lock()
             .get(&self.id)
-            .and_then(|record| record.icon_folder.clone())
+            .map(|record| record.icon_folder.clone())
+            .unwrap_or_default()
     }
 
-    /// `editCommandId() -> string` (§22.2): the id of the add-in's
-    /// CommandDefinition that runs when the user edits the feature. The
-    /// original's signature returns a string; the model reports the unset
-    /// state as the empty string (CF-178).
+    /// `editCommandId() -> string` (§22.2): the id of the add-in's command
+    /// definition that runs when the user edits the feature; "" when unset.
     #[must_use]
     pub fn edit_command_id(&self) -> String {
         definitions_lock()
@@ -560,25 +618,35 @@ impl CustomFeatureDefinition {
         Ok(())
     }
 
-    /// `iconFolder(value) -> bool` (§22.2): replaces the icon location. No
-    /// failure mode is listed for this setter (§24.7 lists none); the null
-    /// semantics are unsettled — the model treats a null value as clearing
-    /// the stored folder (CF-177).
-    pub fn set_icon_folder(&self, value: Option<&str>) -> bool {
+    /// `iconFolder(value) -> bool` (§22.2): replaces the icon location after
+    /// the same check `create` runs. A failure keeps the old value.
+    ///
+    /// # Errors
+    /// Code 3 for a null or empty value, or a path that does not exist.
+    pub fn set_icon_folder(&self, value: Option<&str>) -> Result<bool, FeatureError> {
+        let resolved = resolve_icon_folder(value)?;
         if let Some(record) = definitions_lock().get_mut(&self.id) {
-            record.icon_folder = value.map(str::to_owned);
+            record.icon_folder = resolved;
         }
-        true
+        Ok(true)
     }
 
-    /// `editCommandId(value) -> bool` (§22.2): sets the add-in command id. No
-    /// failure mode is listed (§24.7 lists none); a null value stores the
-    /// unset state (CF-178).
-    pub fn set_edit_command_id(&self, value: Option<&str>) -> bool {
+    /// `editCommandId(value) -> bool` (§22.2): sets the add-in command id. A
+    /// null value clears it; any other value, the empty string included, must
+    /// name a registered command definition. A failure keeps the old value.
+    ///
+    /// # Errors
+    /// Code 3 for a value that names no registered command definition.
+    pub fn set_edit_command_id(&self, value: Option<&str>) -> Result<bool, FeatureError> {
+        if let Some(value) = value
+            && !command_definitions_lock().contains(value)
+        {
+            return Err(FeatureError::InvalidArgument("editCommandId"));
+        }
         if let Some(record) = definitions_lock().get_mut(&self.id) {
             record.edit_command_id = value.map(str::to_owned);
         }
-        true
+        Ok(true)
     }
 
     /// `customFeatureCompute -> CustomFeatureEvent` (§22.2): fires when the
@@ -1835,11 +1903,17 @@ mod tests {
     #[test]
     fn create_registers_new_definition() {
         // §22.2: a new id constructs the record and stores both values.
-        let def = CustomFeatureDefinition::create("acme.GearTest1", "Gear", "/icons/gear").unwrap();
+        let folder = std::env::temp_dir();
+        let def = CustomFeatureDefinition::create(
+            "acme.GearTest1",
+            "Gear",
+            folder.to_str().unwrap(),
+        )
+        .unwrap();
         assert_eq!(def.id(), "acme.GearTest1");
         assert_eq!(def.default_name(), "Gear");
-        assert_eq!(def.icon_folder().as_deref(), Some("/icons/gear"));
-        // The edit command id starts unset (CF-178).
+        assert_eq!(def.icon_folder(), folder.to_string_lossy());
+        // The edit command id starts unset.
         assert_eq!(def.edit_command_id(), "");
     }
 
@@ -1847,7 +1921,7 @@ mod tests {
     fn create_null_id_fails_code_3() {
         // §24.7: a null id fails with code 3 (§22.2, U-CU3).
         let err =
-            CustomFeatureDefinition::create_raw(None, Some("Gear"), Some("/icons")).unwrap_err();
+            CustomFeatureDefinition::create_raw(None, Some("Gear"), Some(".")).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(matches!(err, FeatureError::NullArgument("id")));
     }
@@ -1879,11 +1953,11 @@ mod tests {
         // Finding D: after an invalid empty-name creation, retrying the same
         // id with a valid name and directory succeeded with that new name.
         let err =
-            CustomFeatureDefinition::create_raw(Some("acme.GearTest3"), Some(""), Some("/icons"))
+            CustomFeatureDefinition::create_raw(Some("acme.GearTest3"), Some(""), Some("."))
                 .unwrap_err();
         assert!(matches!(err, FeatureError::InvalidArgument("defaultName")));
 
-        let def = CustomFeatureDefinition::create("acme.GearTest3", "Retry", "/icons").unwrap();
+        let def = CustomFeatureDefinition::create("acme.GearTest3", "Retry", ".").unwrap();
         assert_eq!(def.default_name(), "Retry");
     }
 
@@ -1892,18 +1966,18 @@ mod tests {
         // §22.2 (U-CU3): an existing id is returned unchanged — the second
         // call's default name and icon folder are not applied, and no error
         // is recorded.
-        let first = CustomFeatureDefinition::create("acme.GearTest4", "First", "/one").unwrap();
+        let first = CustomFeatureDefinition::create("acme.GearTest4", "First", ".").unwrap();
         let second = CustomFeatureDefinition::create("acme.GearTest4", "Second", "/two").unwrap();
         assert_eq!(first, second);
         assert_eq!(second.default_name(), "First");
-        assert_eq!(second.icon_folder().as_deref(), Some("/one"));
+        assert_eq!(second.icon_folder().as_deref(), Some("."));
     }
 
     #[test]
     fn default_name_setter_null_fails_code_3() {
         // §24.7: the `defaultName` setter null. An empty value is not
         // listed and stores as given.
-        let def = CustomFeatureDefinition::create("acme.GearTest5", "Gear", "/icons").unwrap();
+        let def = CustomFeatureDefinition::create("acme.GearTest5", "Gear", ".").unwrap();
         let err = def.set_default_name(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         def.set_default_name(Some("Cog")).unwrap();
@@ -1914,17 +1988,21 @@ mod tests {
 
     #[test]
     fn icon_folder_and_edit_command_setters() {
-        // The setters succeed with no failure mode listed (§24.7); null
-        // semantics are the unsettled CF-177/CF-178 model.
-        let def = CustomFeatureDefinition::create("acme.GearTest6", "Gear", "/icons").unwrap();
-        assert!(def.set_icon_folder(Some("/new/icons")));
-        assert_eq!(def.icon_folder().as_deref(), Some("/new/icons"));
-        assert!(def.set_icon_folder(None));
-        assert_eq!(def.icon_folder(), None);
+        let def = CustomFeatureDefinition::create("acme.GearTest6", "Gear", ".").unwrap();
+        let folder = std::env::temp_dir();
+        assert_eq!(def.set_icon_folder(folder.to_str()), Ok(true));
+        assert_eq!(def.icon_folder(), folder.to_string_lossy());
+        for bad in [None, Some(""), Some("/no/such/icon/folder")] {
+            let err = def.set_icon_folder(bad).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(def.icon_folder(), folder.to_string_lossy());
+        }
 
-        assert!(def.set_edit_command_id(Some("acme.GearEdit")));
-        assert_eq!(def.edit_command_id(), "acme.GearEdit");
-        assert!(def.set_edit_command_id(None));
+        assert!(def.set_edit_command_id(Some("acme.GearEditUnit")).is_err());
+        register_command_definition("acme.GearEditUnit");
+        assert_eq!(def.set_edit_command_id(Some("acme.GearEditUnit")), Ok(true));
+        assert_eq!(def.edit_command_id(), "acme.GearEditUnit");
+        assert_eq!(def.set_edit_command_id(None), Ok(true));
         assert_eq!(def.edit_command_id(), "");
     }
 
@@ -1939,7 +2017,7 @@ mod tests {
     fn compute_event_add_remove_always_true() {
         // U-CU4 (settled): duplicate add and unmatched removal both returned
         // true; the model matches handlers by identity and drops every match.
-        let def = CustomFeatureDefinition::create("acme.GearTest7", "Gear", "/icons").unwrap();
+        let def = CustomFeatureDefinition::create("acme.GearTest7", "Gear", ".").unwrap();
         let event = def.custom_feature_compute();
         let handler: Arc<dyn CustomFeatureEventHandler> = Arc::new(NoopHandler);
 
@@ -1961,7 +2039,7 @@ mod tests {
 
     /// Registers a definition with the given id and default name.
     fn def(id: &str, default_name: &str) -> CustomFeatureDefinition {
-        CustomFeatureDefinition::create(id, default_name, "/icons").unwrap()
+        CustomFeatureDefinition::create(id, default_name, ".").unwrap()
     }
 
     #[test]
