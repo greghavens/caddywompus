@@ -64,6 +64,43 @@ pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool
     extent
 }
 
+/// The exact extent of one face: its edges and the interior extremes of its surface
+/// inside its loops. `None` for a face whose geometry has no extent (no loops on an
+/// unbounded surface).
+pub(crate) fn face_extent(
+    topo: &Topology,
+    face_id: FaceId,
+    reversed: bool,
+) -> Option<BoundingBox3> {
+    let mut extent: Option<BoundingBox3> = None;
+    let mut add = |b: BoundingBox3| match &mut extent {
+        Some(e) => e.combine(&b),
+        None => extent = Some(b),
+    };
+    for &loop_id in topo.face_loops(face_id) {
+        for &c in topo.loop_coedges(loop_id) {
+            let Some(edge) = topo.coedge(c).and_then(|c| topo.edge(c.edge)) else {
+                continue;
+            };
+            for v in [edge.start, edge.end] {
+                if let Some(vertex) = topo.vertex(v) {
+                    add(BoundingBox3 {
+                        min: vertex.point,
+                        max: vertex.point,
+                    });
+                }
+            }
+            if !edge.is_degenerate() {
+                add(curve_extent(&edge.curve));
+            }
+        }
+    }
+    if let Some(b) = BoundingBox3::from_points(&face_interior_extremes(topo, face_id, reversed)) {
+        add(b);
+    }
+    extent
+}
+
 /// The interior critical points of a face in the six axis directions that lie within
 /// the face, plus the domain-boundary extremes of a loop-less open NURBS face.
 fn face_interior_extremes(topo: &Topology, face_id: FaceId, reversed: bool) -> Vec<Point3> {
