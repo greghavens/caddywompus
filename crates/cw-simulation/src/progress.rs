@@ -19,7 +19,7 @@ use crate::error::{ErrorCode, SimError};
 /// The payload shape of a message id (ext §6.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadShape {
-    /// No payload (`FEACSTrivialMsg`).
+    /// No payload.
     None,
     /// One `bool`.
     Bool,
