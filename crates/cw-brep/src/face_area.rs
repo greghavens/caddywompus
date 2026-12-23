@@ -485,3 +485,109 @@ fn surface_normal(surface: &Surface, p: Point3) -> Result<Vector3, EvalError> {
     use cw_math::eval::SurfaceEvaluator;
     surface.normal_at_point(p)
 }
+
+/// The most panels of the inner (across-u) Simpson rule of a spline face.
+const SPLINE_INNER_MAX_PANELS: usize = 256;
+
+/// Samples per co-edge when following a spline face's boundary in its parameter plane.
+const SPLINE_TRACE_SAMPLES: usize = 64;
+
+/// ∫ from `from` to `to` of `f` by the kernel's inner Simpson rule of a spline face:
+/// panels doubled from 2 to 256, accepted from 8 panels once a seventh of the change is
+/// below `tol`.
+fn inner_simpson(
+    from: f64,
+    to: f64,
+    tol: f64,
+    f: &mut dyn FnMut(f64) -> Result<f64, EvalError>,
+) -> Result<f64, EvalError> {
+    let mut h = to - from;
+    let mut ends = f(from)? + f(to)?;
+    let mut panels = 2usize;
+    let mut previous = 0.0;
+    let mut value = 0.0;
+    while panels <= SPLINE_INNER_MAX_PANELS {
+        h *= 0.5;
+        let mut odd = 0.0;
+        let mut i = 1;
+        while i < panels {
+            odd += f(i as f64 * h + from)?;
+            i += 2;
+        }
+        value = (ends + odd * 4.0) * (h / 3.0);
+        if panels >= SIMPSON_MIN_PANELS && (value - previous).abs() / 7.0 < tol {
+            return Ok(value);
+        }
+        ends += odd * 2.0;
+        previous = value;
+        panels *= 2;
+    }
+    Ok(value)
+}
+
+/// The area of a spline face: ∮ P(u, v) dv over the boundary in the surface's
+/// parameter plane, P the area from the middle of the u range across to u at fixed v,
+/// negated on a reversed face. The boundary follows each co-edge's curve projected onto
+/// the surface, continuous across the surface's periods. A face without loops adds
+/// nothing.
+pub(crate) fn spline_area(
+    topo: &Topology,
+    face: FaceId,
+    surface: &Surface,
+    reversed: bool,
+) -> Result<f64, EvalError> {
+    use cw_math::eval::SurfaceEvaluator;
+    let (_, tol) = face_box(topo, face, reversed);
+    let ur = surface.u_range();
+    let u_mid = crate::extent::finite_mid(ur.start, ur.end);
+    let (pu, pv) = (surface.period_u(), surface.period_v());
+    let lift = |q: cw_math::Point2, near: cw_math::Point2| {
+        cw_math::Point2::new(
+            crate::extent::unwrap_near(q.x, near.x, pu),
+            crate::extent::unwrap_near(q.y, near.y, pv),
+        )
+    };
+    let area_element = |u: f64, v: f64| -> Result<f64, EvalError> {
+        let d = surface.evaluate(cw_math::Point2::new(u, v), 1)?;
+        Ok(d.du.cross(d.dv).length())
+    };
+    let mut area = 0.0;
+    let mut previous: Option<cw_math::Point2> = None;
+    for tr in face_traversals(topo, face) {
+        // The co-edge's parameters at evenly spaced samples, continuous with the last.
+        let mut trace = Vec::with_capacity(SPLINE_TRACE_SAMPLES + 1);
+        for k in 0..=SPLINE_TRACE_SAMPLES {
+            let s = tr.lo + (tr.hi - tr.lo) * k as f64 / SPLINE_TRACE_SAMPLES as f64;
+            let (p, _) = tr.at(s)?;
+            let mut q = surface.parameter_at_point(p)?;
+            if let Some(near) = trace.last().copied().or(previous) {
+                q = lift(q, near);
+            }
+            trace.push(q);
+        }
+        previous = trace.last().copied();
+        let span = tr.hi - tr.lo;
+        area += simpson(tr.lo, tr.hi, tol, &mut |s| {
+            let (p, t) = tr.at(s)?;
+            let k = if span == 0.0 {
+                0
+            } else {
+                (((s - tr.lo) / span) * SPLINE_TRACE_SAMPLES as f64)
+                    .round()
+                    .clamp(0.0, SPLINE_TRACE_SAMPLES as f64) as usize
+            };
+            let q = lift(surface.parameter_at_point(p)?, trace[k]);
+            let d = surface.evaluate(q, 1)?;
+            let (e, f, g) = (d.du.dot(d.du), d.du.dot(d.dv), d.dv.dot(d.dv));
+            let det = e * g - f * f;
+            if det <= f64::EPSILON * (e * g).max(f64::MIN_POSITIVE) {
+                return Ok(0.0);
+            }
+            let (a, b) = (d.du.dot(t), d.dv.dot(t));
+            let dv_ds = (e * b - f * a) / det;
+            let across = inner_simpson(u_mid, q.x, tol, &mut |u| area_element(u, q.y))?;
+            Ok(across * dv_ds)
+        })?;
+    }
+    Ok(if reversed { -area } else { area })
+}
