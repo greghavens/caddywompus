@@ -29,13 +29,13 @@ const KNOT_DIFFERENCE_TOLERANCE: f64 = 1e-11;
 /// Evaluates a non-periodic curve at `t`: the point and derivatives up to `order`, in the
 /// kernel's arithmetic, looking from the side facing the middle of the range. `None` for a
 /// periodic curve.
-pub(crate) fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
+pub fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
     evaluate_sided(c, t, order, 0)
 }
 
 /// As [`evaluate`], looking from above (`side` `1`), from below (`-1`) or, for `0`, from the
 /// side facing the middle of the range.
-pub(crate) fn evaluate_sided(
+pub fn evaluate_sided(
     c: &NurbsCurve<Point3>,
     t: f64,
     order: usize,
