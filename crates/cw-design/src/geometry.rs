@@ -610,8 +610,8 @@ impl ToolSource {
                 edge: BlendEdge {
                     start: point(edge.start),
                     end: point(edge.end),
-                    normals: edge.normals.map(|n| vector(n)),
-                    inside: edge.inside.map(|q| point(q)),
+                    normals: edge.normals.map(vector),
+                    inside: edge.inside.map(point),
                 },
                 size: *size,
                 chamfer: *chamfer,
