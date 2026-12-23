@@ -890,6 +890,27 @@ impl ScopeContext {
     }
 }
 
+/// The net classes a scope names when it is a class scope: exactly one term, testing
+/// one class (19) or a list of classes (20).
+///
+/// A single class of 0 or more gives that class; a non-empty list gives the list;
+/// any other value of such a term gives an empty list. A negative class, an empty
+/// list, or any other scope is not a class scope.
+#[must_use]
+pub fn class_scope(terms: &[Term]) -> Option<Vec<i32>> {
+    let [t] = terms else {
+        return None;
+    };
+    if !matches!(t.predicate.0, 19 | 20) {
+        return None;
+    }
+    match &t.value {
+        ScopeValue::Int(n) => (*n >= 0).then(|| vec![*n]),
+        ScopeValue::Ints(v) => (!v.is_empty()).then(|| v.clone()),
+        _ => Some(Vec::new()),
+    }
+}
+
 /// Whether a term counts: a term naming a class, signal, component or layer the
 /// document does not have is left out of the scope.
 #[must_use]
