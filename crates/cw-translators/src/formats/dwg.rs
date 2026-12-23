@@ -26,6 +26,7 @@ use super::cad::{
     STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, from_ocs, standard_table_style,
 };
 use super::export2d::rgb_to_aci;
+use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES, StyleValue};
 use crate::error::{Result, TranslatorError};
 
 /// Writes a database as a DWG file of a release.
@@ -2499,10 +2500,10 @@ fn material_object(p: &Plan, h: u64, name: &str) -> Rec {
     rec(h, ty::MATERIAL, s)
 }
 
-/// A visual style. Release 2007 writes the plain property list; 2010 and later write each
-/// property followed by its operation (1: set), with the lighting model and the
-/// internal-use flag in front, and 2013 adds the further properties of its format (all
-/// left at their neutral values).
+/// A visual style. Release 2007 writes its face, edge and display properties in groups
+/// (opacity and specular amount negative when their face modifier bit is clear); later
+/// releases write the lighting model, the internal-use flag and then each recorded
+/// property followed by its operation: the first 28 for 2010, 58 from 2013.
 fn visual_style_object(p: &Plan, h: u64, v: &VisualStyleDef) -> Rec {
     let mut s = object(
         p,
@@ -2513,146 +2514,65 @@ fn visual_style_object(p: &Plan, h: u64, v: &VisualStyleDef) -> Rec {
     );
     s.tv(v.name);
     s.d.bl(v.style_type);
-    let white = index_color(7);
+    let pr = &v.props;
     if p.ver == CadVersion::R2007 {
-        s.d.bl(v.face_lighting_model);
-        s.d.bl(v.face_lighting_quality);
-        s.d.bl(v.face_color_mode);
-        s.d.bd(v.face_opacity);
-        s.d.bd(v.face_specular);
-        s.d.cmc(white); // face mono colour
-        s.d.bl(0); // face modifier
-        s.d.bl(v.edge_model);
-        s.d.bl(v.edge_style);
-        s.d.cmc(white); // intersection colour
-        s.d.cmc(white); // obscured colour
-        s.d.bl(0); // obscured linetype
-        s.d.bd(v.edge_crease_angle);
-        s.d.bl(0); // edge modifier
-        s.d.cmc(white); // edge colour
-        s.d.bd(v.edge_opacity);
-        s.d.bs(v.edge_width as i16);
-        s.d.bs(v.edge_overhang as i16);
-        s.d.bl(v.edge_jitter);
-        s.d.cmc(white); // silhouette colour
-        s.d.bs(v.silhouette_width as i16);
-        s.d.rc(0); // halo gap
-        s.d.bs(0); // isolines
-        s.d.bit(false); // hide precision
-        s.d.bs(0); // edge style apply
-        s.d.bs(0); // intersection linetype
-        s.d.bl(v.display_settings);
-        s.d.bl(0); // brightness
-        s.d.bl(0); // shadow type
+        let modifiers = pr[3].int();
+        let sign = |bit: i32| if modifiers & bit == 0 { -1.0 } else { 1.0 };
+        s.d.bl(pr[0].int());
+        s.d.bl(pr[1].int().min(2));
+        s.d.bl(pr[2].int());
+        s.d.bd(sign(1) * pr[4].real());
+        s.d.bd(sign(2) * pr[5].real());
+        s.d.cmc(pr[6].color().value());
+        s.d.bl(modifiers);
+        s.d.bl(pr[7].int());
+        s.d.bl(pr[8].int());
+        s.d.cmc(pr[9].color().value());
+        s.d.cmc(pr[10].color().value());
+        s.d.bl(pr[11].int());
+        s.d.bd(pr[13].real());
+        s.d.bl(pr[14].int() & 0xff);
+        s.d.cmc(pr[15].color().value());
+        s.d.bd(pr[16].real());
+        s.d.bs(pr[17].int() as i16);
+        s.d.bs(pr[18].int() as i16);
+        s.d.bl(pr[19].int());
+        s.d.cmc(pr[20].color().value());
+        s.d.bs(pr[21].int() as i16);
+        s.d.rc(pr[22].int() as u8);
+        s.d.bs(pr[23].int() as i16);
+        s.d.bit(pr[24].flag());
+        s.d.bs(0);
+        s.d.bs(pr[12].int() as i16);
+        s.d.bl(pr[25].int());
+        s.d.bl(pr[26].real() as i32);
+        s.d.bl(pr[27].int());
         s.d.bd(0.0);
-        s.d.bit(false); // internal use only
+        s.d.bit(v.internal_use);
         return rec(h, ty::VISUALSTYLE, s);
     }
     s.d.bs(2); // lighting model
-    s.d.bit(false); // internal use only
-    let set = |s: &mut Streams| s.d.bs(1);
-    for x in [
-        v.face_lighting_model,
-        v.face_lighting_quality,
-        v.face_color_mode,
-    ] {
-        s.d.bl(x);
-        set(&mut s);
-    }
-    s.d.bs(0); // face modifier
-    set(&mut s);
-    s.d.bd(v.face_opacity);
-    set(&mut s);
-    s.d.bd(v.face_specular);
-    set(&mut s);
-    s.d.cmc(white); // face mono colour
-    set(&mut s);
-    s.d.bl(v.edge_model);
-    set(&mut s);
-    s.d.bl(v.edge_style);
-    set(&mut s);
-    s.d.cmc(white); // intersection colour
-    set(&mut s);
-    s.d.cmc(white); // obscured colour
-    set(&mut s);
-    s.d.bl(0); // obscured linetype
-    set(&mut s);
-    s.d.bl(0); // intersection linetype
-    set(&mut s);
-    s.d.bd(v.edge_crease_angle);
-    set(&mut s);
-    s.d.bl(0); // edge modifier
-    set(&mut s);
-    s.d.cmc(white); // edge colour
-    set(&mut s);
-    s.d.bd(v.edge_opacity);
-    set(&mut s);
-    for x in [v.edge_width, v.edge_overhang, v.edge_jitter] {
-        s.d.bl(x);
-        set(&mut s);
-    }
-    s.d.cmc(white); // silhouette colour
-    set(&mut s);
-    for x in [v.silhouette_width, 0, 0] {
-        // silhouette width, halo gap, isolines
-        s.d.bl(x);
-        set(&mut s);
-    }
-    s.d.bit(false); // hide precision
-    set(&mut s);
-    s.d.bl(v.display_settings);
-    set(&mut s);
-    s.d.bd(0.0); // brightness
-    set(&mut s);
-    s.d.bl(0); // shadow type
-    set(&mut s);
-    if at_least(p.ver, CadVersion::R2013) {
-        // Nine flags, a long, two reals, a long, a colour, two longs, a colour, a flag,
-        // three longs, a flag, a long, a colour, a real, a long, a text, a flag, two reals.
-        for _ in 0..9 {
-            s.d.bit(false);
-            set(&mut s);
+    s.d.bit(v.internal_use);
+    let count = if p.ver == CadVersion::R2010 {
+        PROPERTIES_2010
+    } else {
+        RECORDED_PROPERTIES
+    };
+    for (i, value) in pr.iter().take(count).enumerate() {
+        match *value {
+            StyleValue::Bool(b) => s.d.bit(b),
+            StyleValue::Int(n) => {
+                s.d.bl(if i == 14 && p.ver == CadVersion::R2010 {
+                    n & 0xff
+                } else {
+                    n
+                });
+            }
+            StyleValue::Real(x) => s.d.bd(x),
+            StyleValue::Color(c) => s.d.cmc(c.value()),
+            StyleValue::Text(t) => s.tv(t),
         }
-        s.d.bl(0);
-        set(&mut s);
-        for _ in 0..2 {
-            s.d.bd(0.0);
-            set(&mut s);
-        }
-        s.d.bl(0);
-        set(&mut s);
-        s.d.cmc(white);
-        set(&mut s);
-        for _ in 0..2 {
-            s.d.bl(0);
-            set(&mut s);
-        }
-        s.d.cmc(white);
-        set(&mut s);
-        s.d.bit(false);
-        set(&mut s);
-        for _ in 0..3 {
-            s.d.bl(0);
-            set(&mut s);
-        }
-        s.d.bit(false);
-        set(&mut s);
-        s.d.bl(0);
-        set(&mut s);
-        s.d.cmc(white);
-        set(&mut s);
-        s.d.bd(0.0);
-        set(&mut s);
-        s.d.bl(0); // edge wiggle
-        set(&mut s);
-        s.tv(""); // strokes
-        set(&mut s);
-        s.d.bit(false);
-        set(&mut s);
-        for _ in 0..2 {
-            s.d.bd(0.0);
-            set(&mut s);
-        }
+        s.d.bs(v.ops[i]);
     }
     rec(h, ty::VISUALSTYLE, s)
 }
@@ -5624,7 +5544,10 @@ mod tests {
             assert_eq!(names(&objs, v, tables), ["Standard"]);
             entry(&objs, v, tables, "Standard", ty::TABLESTYLE);
             let visual = entry(&objs, v, nod, "ACAD_VISUALSTYLE", ty::DICTIONARY);
-            assert_eq!(names(&objs, v, visual), ["2dWireframe"]);
+            assert_eq!(
+                names(&objs, v, visual),
+                crate::formats::visual_styles::SORTED_KEYS
+            );
             entry(&objs, v, visual, "2dWireframe", ty::VISUALSTYLE);
             let vars = entry(&objs, v, nod, "AcDbVariableDictionary", ty::DICTIONARY);
             assert_eq!(
