@@ -1562,3 +1562,59 @@ fn a_variable_takes_the_value_of_a_duplicate_distance() {
     assert!((s.equations().value(a).unwrap() - 6.0).abs() < 1e-12);
     assert!((s.equations().value(b).unwrap() - 4.0).abs() < 1e-12);
 }
+
+/// Two distances from the grounded origin, to body 1 (at 5) and to body 2 (at 2), both
+/// driven by one variable starting at `start`, the first with an at-most bound of 4.
+fn bounded_pair(
+    start: f64,
+    constant: bool,
+) -> (ConstraintSystem, usize, cw_solver::equations::VarId) {
+    let mut s = anchored_pair();
+    s.add_body(RigidBody::new(2, 0.0, 2.0, 0.0));
+    let d1 = point_distance(&mut s, 4.0);
+    s.set_distance_mode(d1, DistanceMode::AtMost).unwrap();
+    let d2 = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(0, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
+    let (a, _) = s.equations_mut().create_variable("a", start);
+    s.equations_mut().set_constant(a, constant);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(a)).unwrap();
+    (s, d1, a)
+}
+
+#[test]
+fn a_free_variable_keeps_to_the_bound_of_its_at_most_distance() {
+    let (mut s, _, a) = bounded_pair(10.0, false);
+    s.solve().unwrap();
+    // The distance is solved as an equal one at the variable, and the variable keeps to
+    // the bound.
+    let v = s.equations().value(a).unwrap();
+    assert!(v <= 4.0 + 1e-9, "variable {v}");
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!((x.hypot(y) - v).abs() < 1e-9, "body {b}");
+    }
+}
+
+#[test]
+fn a_constant_variable_past_its_bound_fails_the_solve() {
+    let (mut s, _, a) = bounded_pair(6.0, true);
+    assert!(s.solve().is_err());
+    assert_eq!(s.equations().value(a), Some(6.0));
+    // Inside the bound the distances simply take the variable's value.
+    let (mut s, _, _) = bounded_pair(3.0, true);
+    s.solve().unwrap();
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!((x.hypot(y) - 3.0).abs() < 1e-9, "body {b}");
+    }
+}
