@@ -439,10 +439,11 @@ impl JointGeometry {
     }
 
     /// `createByBetweenTwoPlanes(planeOne, planeTwo, entityOne, entityTwo, keyPointType)`.
-    /// The key point is not checked here.
+    /// The key point is range-checked but not checked against the entity, and the planes
+    /// are not checked here.
     ///
     /// # Errors
-    /// Code 3 for a missing plane or entity, a plane that is not planar, or an entity
+    /// Code 3 for a key point above 3, a missing plane or entity, or an entity
     /// combination that is not allowed; code 2 when the entity and planes are not in the
     /// same occurrence path.
     pub fn create_by_between_two_planes(
@@ -459,21 +460,11 @@ impl JointGeometry {
             null(plane_one, "planeOne")?;
             null(plane_two, "planeTwo")?;
             null(entity_one, "entityOne")?;
-            let is_plane = |e: &ConstructionEntity| {
-                e.is_construction(ConstructionKind::Plane)
-                    || face_kind(e) == Some(SurfaceKind::Plane)
-                    || matches!(e, ConstructionEntity::Plane(_))
-            };
             let (p1, p2, e1) = (
                 plane_one.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
                 plane_two.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
                 entity_one.unwrap_or(&ConstructionEntity::Point([0.0; 3])),
             );
-            if !is_plane(p1) || !is_plane(p2) {
-                return Err(bad(
-                    "the planes must be planar faces or construction planes",
-                ));
-            }
             let stored = match (e1, entity_two) {
                 (ConstructionEntity::Construction(k), None)
                     if k.kind() == ConstructionKind::Point =>
@@ -491,12 +482,9 @@ impl JointGeometry {
                     JointGeometryType::PlanarBRepFace
                 }
                 (ConstructionEntity::Face(_), None) => JointGeometryType::NonPlanarBRepFace,
-                (ConstructionEntity::Profile(_), two) => {
-                    if two.is_some_and(|t| !is_sketch_curve(t)) {
-                        return Err(bad("the second entity of a profile must be a sketch curve"));
-                    }
-                    JointGeometryType::Profile
-                }
+                // A profile takes no second entity: the check meant for its curve looks at
+                // the profile itself, so any second entity is refused.
+                (ConstructionEntity::Profile(_), None) => JointGeometryType::Profile,
                 _ => return Err(bad("the entity cannot define a joint between two planes")),
             };
             let ctx = |e: &ConstructionEntity| entity_context(e);
