@@ -1387,16 +1387,68 @@ impl NodeRing {
     /// The ring at the far end of the current spoke, turned to the spoke
     /// straight on; `None` (stop) where that ring is not four spokes.
     fn across(&self, mesh: &PatchMesh) -> Option<NodeRing> {
+        let (far, end) = self.across_full(mesh);
+        if end { None } else { Some(far) }
+    }
+
+    /// [`NodeRing::across`], keeping the far ring (turned to the spoke
+    /// back) where it is not four spokes; the flag says whether it stops.
+    fn across_full(&self, mesh: &PatchMesh) -> (NodeRing, bool) {
         let t = PatchMesh::twin(self.cur);
         let mut far = NodeRing::new(mesh, mesh.node_of(t));
         far.seek(mesh, t);
         if far.total() != 4 {
-            return None;
+            return (far, true);
         }
         far.back(mesh);
         far.back(mesh);
         far.k = far.idx;
-        Some(far)
+        (far, false)
+    }
+
+    /// One spoke forward round the ring (the other way from
+    /// [`NodeRing::back`]); whether the ring is back where it started.
+    fn forward(&mut self, mesh: &PatchMesh) -> bool {
+        self.idx += 1;
+        if self.idx >= self.total() {
+            self.idx = 0;
+        }
+        if mesh.face_of(self.cur) == NONE && self.sub < self.pad {
+            self.sub += 1;
+        } else {
+            let p = mesh.prev(self.cur);
+            self.cur = if p == NONE { NONE } else { PatchMesh::twin(p) };
+            self.sub = 0;
+        }
+        self.idx == self.k
+    }
+
+    /// The edges either side of the current spoke at the node: the one
+    /// before (where the spoke is empty, the spoke's own edge) and the
+    /// one after; each `-1` where that side is an empty spoke.
+    fn sides(&self, mesh: &PatchMesh) -> (i32, i32) {
+        let (a, sa) = if self.sub > 0 {
+            (self.cur, self.sub - 1)
+        } else {
+            let a = mesh.next(PatchMesh::twin(self.cur));
+            (
+                a,
+                if mesh.face_of(a) == NONE {
+                    self.pad
+                } else {
+                    self.sub
+                },
+            )
+        };
+        let (b, sb) = if mesh.face_of(self.cur) == NONE && self.sub < self.pad {
+            (self.cur, self.sub + 1)
+        } else {
+            let p = mesh.prev(self.cur);
+            (if p == NONE { NONE } else { PatchMesh::twin(p) }, 0)
+        };
+        let pa = if sa == 0 && a != NONE { a >> 1 } else { NONE };
+        let pb = if sb == 0 && b != NONE { b >> 1 } else { NONE };
+        (pa, pb)
     }
 }
 
@@ -2025,4 +2077,183 @@ pub(crate) fn build(
     assign_knots(&mut mesh, &maps, &strips, groups, kv);
     mark_nodes(&mut mesh, &maps, groups, irregular.iter().copied(), kv);
     Some(mesh)
+}
+
+impl PatchMesh {
+    fn pair_flags(&self, pair: i32) -> Option<u32> {
+        usize::try_from(pair)
+            .ok()
+            .and_then(|p| self.edges.get(p))
+            .map(|e| e.flags)
+    }
+
+    fn pair_creased(&self, pair: i32) -> bool {
+        self.pair_flags(pair).is_some_and(|f| f & EDGE_CREASED != 0)
+    }
+
+    /// The knot interval a pair's low (`high` false) or high index names,
+    /// `-1` for none.
+    fn pair_knot(&self, pair: i32, high: bool) -> f64 {
+        let flags = self.pair_flags(pair).unwrap_or(0x7fff_7fff);
+        let index = if high {
+            (flags >> 16) & 0x7fff
+        } else {
+            flags & 0x7fff
+        };
+        if index == u32::from(NO_INTERVAL) {
+            -1.0
+        } else {
+            self.knots.get(index as usize).copied().unwrap_or(-1.0)
+        }
+    }
+
+    fn pair_length(&self, pair: i32) -> f64 {
+        usize::try_from(pair)
+            .ok()
+            .and_then(|p| self.edges.get(p))
+            .map_or(0.0, |e| e.length)
+    }
+
+    /// Whether a ring of four spokes has a crease along its current spoke
+    /// (on the edge before or after it), unless the spoke's own edge is a
+    /// crease ending at a node with a crease record.
+    fn crease_at(&self, ring: &NodeRing) -> bool {
+        if ring.total() != 4 {
+            return false;
+        }
+        if ring.sub == 0 && ring.cur != NONE {
+            let pair = ring.cur >> 1;
+            if self.pair_creased(pair) && self.creases.contains_key(&self.node_of(ring.cur)) {
+                return false;
+            }
+        }
+        let (pa, pb) = ring.sides(self);
+        (pb != NONE && self.pair_creased(pb)) || (pa != NONE && self.pair_creased(pa))
+    }
+
+    /// `0` where every edge round a ring from its current spoke on has no
+    /// length and, on the border, no knot interval beyond; `-1` otherwise.
+    fn zero_ring(&self, mut ring: NodeRing) -> f64 {
+        let padded = ring.total() != ring.count;
+        if ring.start == NONE {
+            return 0.0;
+        }
+        loop {
+            if ring.sub == 0 && ring.cur != NONE {
+                let pair = ring.cur >> 1;
+                let length = self.pair_length(pair);
+                let mut beyond = 0.0;
+                if padded {
+                    let e = &self.edges[pair as usize];
+                    if e.face[0] == NONE || e.face[1] == NONE {
+                        beyond = self.pair_knot(pair, false);
+                    }
+                }
+                if length != 0.0 || beyond != 0.0 {
+                    return -1.0;
+                }
+            }
+            if ring.forward(self) {
+                return 0.0;
+            }
+        }
+    }
+
+    /// The two spans along a ring's current spoke and whether the knot
+    /// each ends at is marked: the spoke's edge and the one straight on,
+    /// or past the border the knot intervals the edges beside it carry.
+    fn spoke_spans(&self, ring: &NodeRing) -> ([f64; 2], [bool; 2]) {
+        let mut spans = [-1.0; 2];
+        let mut marks = [false; 2];
+        if ring.cur == NONE {
+            return (spans, marks);
+        }
+        marks[0] = self.crease_at(ring);
+        let mut it = *ring;
+        let mut first = false;
+        if it.sub == 0 {
+            first = true;
+            spans[0] = self.pair_length(it.cur >> 1);
+            let (far, end) = it.across_full(self);
+            if end {
+                spans[1] = self.zero_ring(far);
+                return (spans, marks);
+            }
+            if far.sub == 0 && far.cur != NONE {
+                spans[1] = self.pair_length(far.cur >> 1);
+                marks[1] = self.crease_at(&far);
+                return (spans, marks);
+            }
+            it = far;
+        }
+        let (pa, pb) = it.sides(self);
+        let p = if pb != NONE { pb } else { pa };
+        let edge_mark = |pair: i32, high: bool| -> bool {
+            self.pair_flags(pair).is_some_and(|f| {
+                if high {
+                    f >> 31 != 0
+                } else {
+                    f & EDGE_CREASED != 0
+                }
+            })
+        };
+        if first {
+            spans[1] = self.pair_knot(p, false);
+            if pb != NONE {
+                marks[1] = edge_mark(pb, false);
+            }
+            if !marks[1] && pa != NONE {
+                marks[1] = edge_mark(pa, false);
+            }
+        } else {
+            spans[0] = self.pair_knot(p, false);
+            if pb != NONE {
+                marks[0] = edge_mark(pb, false);
+            }
+            if !marks[0] && pa != NONE {
+                marks[0] = edge_mark(pa, false);
+            }
+            spans[1] = self.pair_knot(p, true);
+            if pb != NONE {
+                marks[1] = edge_mark(pb, true);
+            }
+            if !marks[1] && pa != NONE {
+                marks[1] = edge_mark(pa, true);
+            }
+        }
+        (spans, marks)
+    }
+
+    /// The spans and marks along every spoke round the home node, from
+    /// its first half-edge `h` taken as spoke `slot`: two per spoke, in
+    /// spoke order.
+    pub(crate) fn home_spans(&self, h: i32, slot: i32) -> (Vec<f64>, Vec<bool>) {
+        let mut ring = NodeRing::new(self, self.home);
+        if ring.start == NONE {
+            return (Vec::new(), Vec::new());
+        }
+        ring.seek(self, h);
+        let total = ring.total();
+        if total == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        ring.k = (ring.k + slot - ring.idx).rem_euclid(total);
+        ring.idx = slot;
+        let mut spans = vec![-1.0; 2 * total as usize];
+        let mut marks = vec![false; 2 * total as usize];
+        loop {
+            let (s, m) = self.spoke_spans(&ring);
+            let i = 2 * ring.idx as usize;
+            if i + 1 < spans.len() {
+                spans[i] = s[0];
+                spans[i + 1] = s[1];
+                marks[i] = m[0];
+                marks[i + 1] = m[1];
+            }
+            if ring.forward(self) {
+                break;
+            }
+        }
+        (spans, marks)
+    }
 }
