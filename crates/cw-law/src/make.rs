@@ -264,6 +264,59 @@ pub(crate) fn constant_class(class: Class) -> Law {
     })
 }
 
+/// A binary node over operands that may be missing, as the kernel's constructors take them.
+fn bin_opt(class: Class, left: Option<Law>, right: Option<Law>) -> Law {
+    Law::new(Kind::Binary { class, left, right })
+}
+
+/// The piecewise law a two-argument `ARCTAN(A, B)` builds, which its derivative goes through:
+/// `atan(A/B)` where `0 < B`, less or more `PI` where `B < 0` and `A` is negative or not, and
+/// `-PI/2` or `PI/2` where `B = 0` and `A` is negative or positive.
+fn arctan_pieces(a: Option<Law>, b: Option<Law>) -> Result<Law> {
+    use Class as C;
+    let zero = build::konst(0.0);
+    let b_positive = bin_opt(C::LessThan, Some(zero.clone()), b.clone());
+    if let Some(b) = &b
+        && b.return_dim()? > 1
+    {
+        return Err(LawError::Hard(0x1771b));
+    }
+    let ratio = bin_opt(C::Division, a.clone(), b.clone());
+    let atan = Law::new(Kind::Multiple {
+        class: C::Arctan,
+        subs: Some(vec![Some(ratio)]),
+    });
+    let b_negative = bin_opt(C::LessThan, b.clone(), Some(zero.clone()));
+    let a_negative = bin_opt(C::LessThan, a.clone(), Some(zero.clone()));
+    let third = build::bin(C::And, b_negative.clone(), a_negative.clone());
+    let pi = constant_class(C::Pi);
+    let less_pi = build::bin(C::Minus, atan.clone(), pi.clone());
+    let a_positive = bin_opt(C::LessThan, Some(zero.clone()), a.clone());
+    let a_not_negative = bin_opt(C::LessThanOrEqual, Some(zero.clone()), a);
+    let fourth = build::bin(C::And, b_negative, a_not_negative);
+    let more_pi = build::bin(C::Plus, atan.clone(), pi);
+    let b_zero = bin_opt(C::Equal, b, Some(zero));
+    let fifth = build::bin(C::And, b_zero.clone(), a_negative);
+    let sixth = build::bin(C::And, b_zero, a_positive);
+    let half = std::f64::consts::FRAC_PI_2;
+    let pieces = vec![
+        b_positive,
+        atan,
+        third,
+        less_pi,
+        fourth,
+        more_pi,
+        fifth,
+        build::konst(-half),
+        sixth,
+        build::konst(half),
+    ];
+    Ok(Law::new(Kind::Multiple {
+        class: C::Piecewise,
+        subs: Some(pieces.into_iter().map(Some).collect()),
+    }))
+}
+
 fn multiple_node(class: Class, laws: Vec<Option<Law>>) -> Option<Law> {
     Some(Law::new(Kind::Multiple {
         class,
@@ -351,7 +404,18 @@ pub(crate) fn multiple(
                     crd(p, l.as_ref(), 1)?;
                 }
             }
-            unported("the pieces an ARCTAN builds for itself")
+            let helper = if n < 2 {
+                None
+            } else {
+                Some(arctan_pieces(laws[0].clone(), laws[1].clone())?)
+            };
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                helper,
+            )))
         }
         C::Bend => {
             if n != 4 {
