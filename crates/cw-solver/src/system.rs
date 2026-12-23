@@ -3149,6 +3149,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnLine { geom, .. }
         | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::SymmetricCircles { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3200,6 +3201,7 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
             *line1_body = f(*line1_body);
             *line2_body = f(*line2_body);
         }
+        Constraint2D::SymmetricCircles { line_body, .. } => *line_body = f(*line_body),
         _ => {}
     }
 }
@@ -3363,6 +3365,12 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Body(*line1_body));
             args.push(JournalArg::Body(*line2_body));
+        }
+        Constraint2D::SymmetricCircles {
+            geom, line_body, ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*line_body));
         }
         Constraint2D::CircleDistance { geom, value, swap }
         | Constraint2D::OffsetCircles { geom, value, swap } => {
@@ -3936,6 +3944,7 @@ impl AttemptProblem for SystemProblem<'_> {
         // The final check reads every active constraint: one built as never met fails it.
         equations_met
             && !self.system.has_never_met()
+            && self.system.own_rows_met(ctx)
             && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
                 c.residuals(0, ctx, &mut rows);
