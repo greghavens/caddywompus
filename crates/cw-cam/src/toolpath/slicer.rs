@@ -78,7 +78,10 @@ impl SliceSet {
                 }
             }
         }
-        let at = kept.iter().position(|&(l, _)| l >= lo).unwrap_or(kept.len());
+        let at = kept
+            .iter()
+            .position(|&(l, _)| l >= lo)
+            .unwrap_or(kept.len());
         kept.insert(at, (lo, hi));
         self.intervals = kept;
     }
