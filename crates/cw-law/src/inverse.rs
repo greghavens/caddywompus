@@ -74,7 +74,11 @@ fn sub_inverse(p: &mut dyn Problems, law: &Law) -> Result<Option<Law>> {
                     subs: Some(args),
                 })))
             }
-            C::MultipleCurve => Err(LawError::Unported("the inverse of a MULTI_CUR")),
+            C::MultipleCurve => Ok(Some(crate::multicur::inverse_of(
+                p,
+                subs.as_deref()
+                    .ok_or(LawError::Crash("a missing law is used"))?,
+            )?)),
             C::PermanentDomain => {
                 let first = subs
                     .as_deref()
