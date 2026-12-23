@@ -23,7 +23,7 @@ use cw_nurbs::NurbsCurve;
 
 use super::bbox::Bbox;
 use super::curve_function::{minsd, vlen};
-use super::cvec::{RESABS, RESNOR};
+use super::cvec::{RESABS, RESMCH, RESNOR, normalise};
 use super::interval::Interval;
 use super::periodic::{MapSetting, map_into_range};
 use super::spline_surface::{binomial, kernel_span, side_towards_middle};
@@ -462,7 +462,18 @@ impl Bs3 {
             let n = c.points.len();
             let old = c.points[n - 1];
             c.points[n - 1] = pos;
-            if c.degree > 1 && n > 1 {
+            let mut tangent = c.degree > 1;
+            while c.points.len() > c.degree + 1 && c.end_point_removable(pos) {
+                let m = c.points.len();
+                c.points.remove(m - 2);
+                if let Some(w) = c.weights.as_mut() {
+                    w.remove(m - 2);
+                }
+                c.knots.remove(m - 1);
+                tangent = false;
+            }
+            let n = c.points.len();
+            if tangent && n > 1 {
                 let q = c.points[n - 2];
                 let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
                 c.points[n - 2] = [
@@ -488,6 +499,64 @@ impl Bs3 {
             c
         });
         (lo, hi)
+    }
+
+    /// Whether the kernel drops the control point before the end of a piece whose end has
+    /// been set to `pos`, with the last interior knot: that point lies within
+    /// `resabs/degree` of `pos`, the last interior knot within `0.001` of the end knot, and
+    /// the deviation the removal causes, as the kernel accumulates it over the `degree`
+    /// control points before, below the absolute resolution.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn end_point_removable(&self, pos: [f64; 3]) -> bool {
+        let p = self.degree;
+        let nc = self.points.len();
+        let u = &self.knots;
+        let tol = RESABS / p as f64;
+        let q = self.points[nc - 2];
+        let d = [pos[0] - q[0], pos[1] - q[1], pos[2] - q[2]];
+        for c in d {
+            if !(tol >= c) || !(c >= -tol) {
+                return false;
+            }
+        }
+        if !(tol * tol >= (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2]) {
+            return false;
+        }
+        let end = u[nc + p - 1];
+        if end - u[nc - 1] > 0.001 {
+            return false;
+        }
+        // The kernel's removal test on node `k`, the last whose knot is not the end knot.
+        let k = nc - 1 - p;
+        let a = u[k + 1 + p];
+        let span = u[k + p] - a;
+        let mut prev = self.points[k - 1];
+        let dir = {
+            let n = self.points[k + 1];
+            normalise([n[0] - prev[0], n[1] - prev[1], n[2] - prev[2]])
+        };
+        let mut worst = 0.0_f64;
+        let mut acc = 0.0;
+        for i in 1..=p {
+            let cur = self.points[k + i];
+            let w = [prev[0] - cur[0], prev[1] - cur[1], prev[2] - cur[2]];
+            let dot = (w[1] * dir[1] + w[0] * dir[0]) + w[2] * dir[2];
+            let r = [
+                w[0] - dot * dir[0],
+                w[1] - dot * dir[1],
+                w[2] - dot * dir[2],
+            ];
+            let l = vlen(r);
+            worst = if l > worst { l } else { worst };
+            let dt = u[k + i - 1] - a;
+            acc += if RESMCH > dt.abs() {
+                worst
+            } else {
+                worst * span / dt
+            };
+            prev = cur;
+        }
+        RESABS > acc.abs()
     }
 
     /// The cut itself, before any end point is imposed.
@@ -794,6 +863,27 @@ mod tests {
         );
         assert_eq!(ml.points[..n - 2], fl.points[..n - 2]);
         assert_eq!(mh.points[2..], fh.points[2..]);
+        // A piece whose control point before the end already sits on the meeting point, with
+        // its last interior knot close to the end, loses that point and knot.
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0005, 1.0005, 1.0005, 1.0005];
+        let q = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = Bs3 {
+            degree: 3,
+            knots: k.to_vec(),
+            points: q.to_vec(),
+            weights: None,
+        };
+        assert!(c.end_point_removable([3.0, 0.0, 0.0]));
+        assert!(!c.end_point_removable([3.0, 1e-6, 0.0]));
+        let mut bent = c.clone();
+        bent.points[2] = [2.0, 1.0, 0.0];
+        assert!(!bent.end_point_removable([3.0, 0.0, 0.0]));
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
