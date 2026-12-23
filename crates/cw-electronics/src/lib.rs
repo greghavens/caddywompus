@@ -50,6 +50,7 @@ pub mod names;
 pub mod net;
 pub mod outline;
 pub mod primitives;
+pub mod ring;
 pub mod rule;
 pub mod rules;
 pub mod schematic;
