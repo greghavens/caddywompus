@@ -1,0 +1,460 @@
+//! The sketch's solver context: the sketch's geometry, geometric constraints and driving
+//! dimensions put into one solver system through the sketch's solver interface, the
+//! least-motion solve of a new or changed dimension, and the solved geometry written back.
+//!
+//! Every point is a body; points tied by a point-point coincident constraint share one
+//! body. A line is a body along its direction whose end points are held on it (a distance
+//! of zero from the line). A circle is a body with a variable radius; its centre point is
+//! the circle's own body. The sketch axes are grounded bodies, made once per direction;
+//! a horizontal or vertical constraint keeps a line parallel to one. A horizontal or
+//! vertical distance measures from a point to the line through the other point along the
+//! other axis: that line is carried by a helper body through the point, kept parallel to
+//! the axis.
+//!
+//! A sketch holding geometry, constraints or dimensions the context cannot put into the
+//! system has no context ([`Sketch::solver_context`] returns `None`).
+
+use std::collections::BTreeMap;
+
+use cw_math::{Matrix4, Point3, Vector3};
+use cw_solver::interface::{AngleKind, SketchVcsInterface, SolveOutcome};
+
+use crate::constraints::GeometricConstraint;
+use crate::dimensions::{DimensionId, DimensionKind, DimensionOrientations};
+use crate::edit_plan::EditPlan;
+use crate::entity::{CurveGeometry, EntityId, SketchEntity, SketchLine};
+use crate::error::SketchError;
+use crate::sketch::{Sketch, scale_about_point, transform_curve};
+
+type Xy = (f64, f64);
+
+fn xy(p: Point3) -> Xy {
+    (p.x, p.y)
+}
+
+/// What a sketch entity is in the solver.
+#[derive(Clone, Copy, Debug)]
+enum Solver {
+    /// A point: its body and its offset in that body's frame.
+    Point { body: usize, local: Xy },
+    /// A line body.
+    Line { body: usize },
+    /// A circle body.
+    Circle { body: usize },
+}
+
+/// The sketch put into a solver system.
+pub(crate) struct SolverContext {
+    iface: SketchVcsInterface,
+    geometry: BTreeMap<EntityId, Solver>,
+    /// Grounded axis bodies by direction.
+    axes: Vec<(Xy, usize)>,
+    /// Axis helper bodies by point and axis (0 along X, 1 along Y).
+    helpers: BTreeMap<(EntityId, u8), usize>,
+    /// The constraint handle of each driving dimension in the system.
+    dimensions: BTreeMap<DimensionId, usize>,
+}
+
+/// The error of a solve outcome, `None` when solved.
+fn outcome_error(outcome: SolveOutcome) -> Option<SketchError> {
+    match outcome {
+        SolveOutcome::Solved => None,
+        SolveOutcome::OverConstrained => Some(SketchError::InvalidGeometry("over_constrained")),
+        SolveOutcome::Failed(_) => Some(SketchError::InvalidGeometry("failed_to_solve")),
+    }
+}
+
+impl SolverContext {
+    fn point(&self, id: EntityId) -> Option<(usize, Xy)> {
+        match self.geometry.get(&id)? {
+            Solver::Point { body, local } => Some((*body, *local)),
+            _ => None,
+        }
+    }
+
+    fn body(&self, id: EntityId) -> Option<usize> {
+        match self.geometry.get(&id)? {
+            Solver::Line { body } | Solver::Circle { body } => Some(*body),
+            Solver::Point { body, .. } => Some(*body),
+        }
+    }
+
+    /// The point `id` where the system has it now.
+    fn point_now(&self, id: EntityId) -> Option<Xy> {
+        let (body, local) = self.point(id)?;
+        self.iface.global_point(body, local).ok()
+    }
+
+    /// The grounded axis body along `dir`, made on first use.
+    fn axis(&mut self, dir: Xy) -> Option<usize> {
+        if let Some((_, b)) = self
+            .axes
+            .iter()
+            .find(|(d, _)| (d.0 - dir.0).abs() <= 1e-12 && (d.1 - dir.1).abs() <= 1e-12)
+        {
+            return Some(*b);
+        }
+        let b = self.iface.create_rbody((0.0, 0.0), 0.0);
+        self.iface.ground(b).ok()?;
+        self.axes.push((dir, b));
+        Some(b)
+    }
+
+    /// The helper body of point `id` along axis `axis` (0: X, 1: Y): a line through the
+    /// point kept parallel to that axis, made on first use.
+    fn helper(&mut self, id: EntityId, axis: u8) -> Option<usize> {
+        if let Some(b) = self.helpers.get(&(id, axis)) {
+            return Some(*b);
+        }
+        let at = self.point_now(id)?;
+        let (pb, _) = self.point(id)?;
+        let dir = if axis == 0 { (1.0, 0.0) } else { (0.0, 1.0) };
+        let h = self.iface.create_rbody(at, 0.0);
+        let a = self.axis(dir)?;
+        self.iface
+            .ang_vec_vec(h, dir, a, dir, AngleKind::Parallel, 0.0)
+            .ok()?;
+        self.iface.dist_pt_ln(pb, at, h, at, dir, 0.0).ok()?;
+        self.helpers.insert((id, axis), h);
+        Some(h)
+    }
+
+    /// Line `id` as a point on it and its direction, where the system has it now.
+    fn line_now(&self, sketch: &Sketch, id: EntityId) -> Option<(Xy, Xy)> {
+        let body = self.body(id)?;
+        let Some(SketchEntity::Curve(curve)) = sketch.entity_by_id(id) else {
+            return None;
+        };
+        let start = self.point_now(*curve.point_refs().first()?)?;
+        let (_, _, a) = self.iface.body_pose(body).ok()?;
+        Some((start, (a.cos(), a.sin())))
+    }
+
+    /// Add the constraint of the driving dimension `kind` (value `value`) to the system.
+    /// Returns the handle, or `None` when the context cannot express the dimension.
+    fn add_dimension(
+        &mut self,
+        sketch: &Sketch,
+        kind: &DimensionKind,
+        value: f64,
+    ) -> Option<usize> {
+        match kind {
+            DimensionKind::Linear {
+                entity_one,
+                entity_two,
+                orientation,
+            } => {
+                let (b1, _) = self.point(*entity_one)?;
+                let p1 = self.point_now(*entity_one)?;
+                let p2 = self.point_now(*entity_two)?;
+                match orientation {
+                    DimensionOrientations::Aligned => {
+                        let (b2, _) = self.point(*entity_two)?;
+                        self.iface.dist_pt_pt(b1, p1, b2, p2, value, false).ok()
+                    }
+                    DimensionOrientations::Horizontal => {
+                        let h = self.helper(*entity_two, 1)?;
+                        self.iface.dist_pt_ln(b1, p1, h, p2, (0.0, 1.0), value).ok()
+                    }
+                    DimensionOrientations::Vertical => {
+                        let h = self.helper(*entity_two, 0)?;
+                        self.iface.dist_pt_ln(b1, p1, h, p2, (1.0, 0.0), value).ok()
+                    }
+                }
+            }
+            DimensionKind::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            } => {
+                let (_, d1) = self.line_now(sketch, *line_one)?;
+                let (_, d2) = self.line_now(sketch, *line_two)?;
+                let b1 = self.body(*line_one)?;
+                let b2 = self.body(*line_two)?;
+                let d1 = if *supplementary { (-d1.0, -d1.1) } else { d1 };
+                self.iface
+                    .ang_vec_vec(b1, d1, b2, d2, AngleKind::Angle, value)
+                    .ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// Add the geometric constraint `c` (other than a point-point coincidence, which
+    /// shares a body). `None` when the context cannot express it.
+    fn add_constraint(&mut self, sketch: &Sketch, c: &GeometricConstraint) -> Option<()> {
+        match c {
+            GeometricConstraint::Horizontal { line } | GeometricConstraint::Vertical { line } => {
+                let dir = if matches!(c, GeometricConstraint::Horizontal { .. }) {
+                    (1.0, 0.0)
+                } else {
+                    (0.0, 1.0)
+                };
+                let (_, d) = self.line_now(sketch, *line)?;
+                let b = self.body(*line)?;
+                let a = self.axis(dir)?;
+                self.iface
+                    .ang_vec_vec(b, d, a, dir, AngleKind::Parallel, 0.0)
+                    .ok()?;
+            }
+            GeometricConstraint::Parallel { first, second }
+            | GeometricConstraint::Perpendicular { first, second } => {
+                let (_, d1) = self.line_now(sketch, *first)?;
+                let (_, d2) = self.line_now(sketch, *second)?;
+                let kind = if matches!(c, GeometricConstraint::Parallel { .. }) {
+                    AngleKind::Parallel
+                } else {
+                    AngleKind::Perpendicular
+                };
+                let (b1, b2) = (self.body(*first)?, self.body(*second)?);
+                self.iface.ang_vec_vec(b1, d1, b2, d2, kind, 0.0).ok()?;
+            }
+            GeometricConstraint::Coincident { first, second } => match self.geometry.get(second)? {
+                Solver::Point { .. } => {}
+                Solver::Line { .. } => {
+                    let (pb, _) = self.point(*first)?;
+                    let p = self.point_now(*first)?;
+                    let (on, d) = self.line_now(sketch, *second)?;
+                    let lb = self.body(*second)?;
+                    self.iface.dist_pt_ln(pb, p, lb, on, d, 0.0).ok()?;
+                }
+                Solver::Circle { .. } => return None,
+            },
+            GeometricConstraint::Equal { first, second } => {
+                match (self.geometry.get(first)?, self.geometry.get(second)?) {
+                    (Solver::Circle { body: a }, Solver::Circle { body: b }) => {
+                        let (a, b) = (*a, *b);
+                        self.iface.equal_cir_cir(a, b).ok()?;
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// Move the new or changed constraint `handle` in. On success the solved geometry is
+    /// written back to `sketch`.
+    fn solve(&mut self, sketch: &mut Sketch, handle: usize) -> Result<(), SketchError> {
+        let outcome = self
+            .iface
+            .solve_new(handle)
+            .map_err(|_| SketchError::InvalidGeometry("failed_to_solve"))?;
+        if let Some(e) = outcome_error(outcome) {
+            return Err(e);
+        }
+        self.write_back(sketch)
+    }
+
+    /// Write the system's geometry back to the sketch.
+    fn write_back(&self, sketch: &mut Sketch) -> Result<(), SketchError> {
+        let mut plan = EditPlan::default();
+        let z = |id: EntityId, s: &Sketch| match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p.geometry().z,
+            _ => 0.0,
+        };
+        let mut points: Vec<(EntityId, Point3)> = Vec::new();
+        for (id, g) in &self.geometry {
+            if let Solver::Point { .. } = g {
+                let (x, y) = self
+                    .point_now(*id)
+                    .ok_or(SketchError::InvalidGeometry("failed_to_solve"))?;
+                points.push((*id, Point3::new(x, y, z(*id, sketch))));
+            }
+        }
+        for (id, at) in &points {
+            if let Some(SketchEntity::Point(p)) = sketch.entity_by_id(*id)
+                && p.geometry().distance_to(*at) > 0.0
+            {
+                plan.move_point(sketch, *id, *at)?;
+            }
+        }
+        let at = |id: EntityId| points.iter().find(|(p, _)| *p == id).map(|(_, q)| *q);
+        for (id, g) in &self.geometry {
+            let Some(SketchEntity::Curve(curve)) = sketch.entity_by_id(*id) else {
+                continue;
+            };
+            let mut c = curve.clone();
+            match g {
+                Solver::Line { .. } => {
+                    let [s, e] = curve.point_refs() else {
+                        continue;
+                    };
+                    let (Some(s), Some(e)) = (at(*s), at(*e)) else {
+                        continue;
+                    };
+                    c.curve = CurveGeometry::Line(SketchLine::new(s, e));
+                }
+                Solver::Circle { body } => {
+                    let CurveGeometry::Circle(k) = &curve.curve else {
+                        continue;
+                    };
+                    let (x, y, _) = self
+                        .iface
+                        .body_pose(*body)
+                        .map_err(|_| SketchError::InvalidGeometry("failed_to_solve"))?;
+                    let r = self.iface.radius(*body).unwrap_or(k.radius());
+                    let old = k.center();
+                    let scaled = scale_about_point(old, r / k.radius());
+                    let moved = Matrix4::from_translation(Vector3::new(x - old.x, y - old.y, 0.0));
+                    c.curve = transform_curve(&curve.curve, &(moved * scaled))?;
+                }
+                Solver::Point { .. } => continue,
+            }
+            plan.set(SketchEntity::Curve(c));
+        }
+        sketch.commit_plan(plan);
+        Ok(())
+    }
+}
+
+impl Sketch {
+    /// The sketch in a solver system, without the driving dimension `except`; `None` when
+    /// it holds something the context cannot express.
+    pub(crate) fn solver_context(&self, except: Option<DimensionId>) -> Option<SolverContext> {
+        let mut ctx = SolverContext {
+            iface: SketchVcsInterface::new(),
+            geometry: BTreeMap::new(),
+            axes: Vec::new(),
+            helpers: BTreeMap::new(),
+            dimensions: BTreeMap::new(),
+        };
+        // Points tied by a point-point coincidence share a body.
+        let mut share: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+        fn root(share: &BTreeMap<EntityId, EntityId>, mut id: EntityId) -> EntityId {
+            while let Some(n) = share.get(&id) {
+                id = *n;
+            }
+            id
+        }
+        let is_point = |id: EntityId| matches!(self.entity_by_id(id), Some(SketchEntity::Point(_)));
+        for c in &self.constraints {
+            if let GeometricConstraint::Coincident { first, second } = c
+                && is_point(*first)
+                && is_point(*second)
+            {
+                let (a, b) = (root(&share, *first), root(&share, *second));
+                if a != b {
+                    share.insert(b, a);
+                }
+            }
+        }
+        // Circles first: their centre points are the circle bodies.
+        for e in &self.entities {
+            if let SketchEntity::Curve(c) = e {
+                match &c.curve {
+                    CurveGeometry::Line(_) => {}
+                    CurveGeometry::Circle(k) => {
+                        let body = ctx.iface.variable_circle(xy(k.center()), k.radius()).ok()?;
+                        if c.is_fixed() {
+                            ctx.iface.ground(body).ok()?;
+                            ctx.iface.set_invariable(body, true).ok()?;
+                        }
+                        ctx.geometry.insert(c.id(), Solver::Circle { body });
+                        if let Some(centre) = c.point_refs().first() {
+                            ctx.geometry.insert(
+                                *centre,
+                                Solver::Point {
+                                    body,
+                                    local: (0.0, 0.0),
+                                },
+                            );
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        let mut shared_bodies: BTreeMap<EntityId, usize> = BTreeMap::new();
+        for e in &self.entities {
+            let SketchEntity::Point(p) = e else {
+                continue;
+            };
+            if ctx.geometry.contains_key(&p.id()) {
+                continue;
+            }
+            let r = root(&share, p.id());
+            let body = match shared_bodies.get(&r) {
+                Some(b) => *b,
+                None => {
+                    let b = ctx.iface.create_rbody(xy(p.geometry()), 0.0);
+                    shared_bodies.insert(r, b);
+                    b
+                }
+            };
+            if p.is_fixed() {
+                ctx.iface.ground(body).ok()?;
+            }
+            let local = {
+                let (x, y, _) = ctx.iface.body_pose(body).ok()?;
+                (p.geometry().x - x, p.geometry().y - y)
+            };
+            ctx.geometry.insert(p.id(), Solver::Point { body, local });
+        }
+        for e in &self.entities {
+            if let SketchEntity::Curve(c) = e
+                && let CurveGeometry::Line(l) = &c.curve
+            {
+                let d = l.direction();
+                let body = ctx.iface.create_rbody(xy(l.start()), d.y.atan2(d.x));
+                if c.is_fixed() {
+                    ctx.iface.ground(body).ok()?;
+                }
+                ctx.geometry.insert(c.id(), Solver::Line { body });
+                let dir = (d.x, d.y);
+                for r in c.point_refs() {
+                    let (pb, _) = ctx.point(*r)?;
+                    if pb != body {
+                        let at = ctx.point_now(*r)?;
+                        ctx.iface
+                            .dist_pt_ln(pb, at, body, xy(l.start()), dir, 0.0)
+                            .ok()?;
+                    }
+                }
+            } else if let SketchEntity::Text(_) = e {
+                return None;
+            }
+        }
+        for c in &self.constraints {
+            ctx.add_constraint(self, c)?;
+        }
+        for d in &self.dimensions {
+            if !d.is_driving || Some(d.id) == except {
+                continue;
+            }
+            let h = ctx.add_dimension(self, &d.kind, d.value)?;
+            ctx.dimensions.insert(d.id, h);
+        }
+        Some(ctx)
+    }
+
+    /// A new driving dimension `kind` at `value` solved into the sketch. `None` when the
+    /// sketch has no solver context; otherwise the solve's outcome (the geometry moves on
+    /// success, nothing changes on failure).
+    pub(crate) fn solve_new_dimension(
+        &mut self,
+        except: Option<DimensionId>,
+        kind: &DimensionKind,
+        value: f64,
+    ) -> Option<Result<(), SketchError>> {
+        let mut ctx = self.solver_context(except)?;
+        let h = ctx.add_dimension(self, kind, value)?;
+        Some(ctx.solve(self, h))
+    }
+
+    /// The driving dimension `id` driven to `value` through the solver. `None` when the
+    /// sketch has no solver context.
+    pub(crate) fn solve_dimension_value(
+        &mut self,
+        id: DimensionId,
+        value: f64,
+    ) -> Option<Result<(), SketchError>> {
+        let mut ctx = self.solver_context(None)?;
+        let h = *ctx.dimensions.get(&id)?;
+        if ctx.iface.change_value(h, value).is_err() {
+            return Some(Err(SketchError::InvalidGeometry("failed_to_solve")));
+        }
+        Some(ctx.solve(self, h))
+    }
+}
