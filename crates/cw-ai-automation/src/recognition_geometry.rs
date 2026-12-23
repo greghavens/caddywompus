@@ -1,5 +1,6 @@
-//! The recogniser's geometry layer (§11.3, §11.4): the kernel queries it asks of a
-//! body, the vector tests it uses and the geometry helpers built on them.
+//! The geometry layer of the feature validation library (§11.3, §11.4), which the
+//! recogniser and the recognised features share: the kernel queries they ask of a
+//! body, the vector tests they use and the geometry helpers built on them.
 //!
 //! Faces, edges and loops are indices into the caller's lists. The kernel queries
 //! are a trait so a B-rep can answer them; the helpers are free functions over it.
@@ -746,6 +747,71 @@ fn plane_meets(k: &dyn Kernel, plane: usize, other: usize) -> bool {
             r.abs() <= 1e-6 || r <= 0.0
         }
         _ => true,
+    }
+}
+
+/// `getConeBasePointAndAxis`: the base point and axis of a cylinder or cone.
+#[must_use]
+pub fn cone_base_point_and_axis(k: &dyn Kernel, face: usize) -> Option<(V3, V3)> {
+    k.cone_info(face).map(|c| (c.base, c.axis))
+}
+
+/// `getCylinderRadius`: the base radius of a cylinder or cone.
+#[must_use]
+pub fn cylinder_radius(k: &dyn Kernel, face: usize) -> Option<f64> {
+    k.cone_info(face).map(|c| length(c.major_axis))
+}
+
+/// `getConeHalfAngle`: the half angle of a cone, from the sine of its half angle.
+#[must_use]
+pub fn cone_half_angle(k: &dyn Kernel, face: usize) -> Option<f64> {
+    k.cone_info(face).map(|c| c.sine.asin())
+}
+
+/// `getExtremePointsProjectToAxis`: the lowest and highest points of the faces' edges
+/// along the axis through `origin` along `axis`, projected onto it.
+#[must_use]
+pub fn extreme_points_project_to_axis(
+    k: &dyn Kernel,
+    faces: &[usize],
+    origin: V3,
+    axis: V3,
+) -> (V3, V3) {
+    let mut low = [0.0; 3];
+    let mut high = [0.0; 3];
+    let mut first = true;
+    for f in faces {
+        for e in k.face_edges(*f) {
+            let top = k.entity_extrema(e, axis);
+            let bottom = k.entity_extrema(e, scale(axis, -1.0));
+            let top = project_point_on_line(top, origin, axis);
+            let bottom = project_point_on_line(bottom, origin, axis);
+            if first {
+                low = bottom;
+                high = top;
+                first = false;
+            } else {
+                if dot(sub(low, bottom), axis) > 1e-6 {
+                    low = bottom;
+                }
+                if dot(sub(high, top), axis) < -1e-6 {
+                    high = top;
+                }
+            }
+        }
+    }
+    (low, high)
+}
+
+/// `isTwoConesCoAxis`: whether two cylinders or cones share their axis line.
+#[must_use]
+pub fn is_two_cones_co_axis(k: &dyn Kernel, a: usize, b: usize) -> bool {
+    let (pa, da) = cone_base_point_and_axis(k, a).unwrap_or_default();
+    let (pb, db) = cone_base_point_and_axis(k, b).unwrap_or_default();
+    if points_equal(pa, pb, EQUAL_POINT) {
+        is_parallel_to(da, db, EQUAL_VECTOR)
+    } else {
+        is_parallel_to(da, db, EQUAL_VECTOR) && is_parallel_to(sub(pa, pb), db, EQUAL_VECTOR)
     }
 }
 
