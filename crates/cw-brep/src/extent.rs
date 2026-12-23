@@ -90,8 +90,8 @@ pub(crate) fn face_extent(
                     });
                 }
             }
-            if !edge.is_degenerate() {
-                add(curve_extent(&edge.curve));
+            if let Some(curve) = &edge.curve {
+                add(curve_extent(curve));
             }
         }
     }
