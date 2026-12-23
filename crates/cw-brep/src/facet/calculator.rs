@@ -62,7 +62,7 @@ impl TriangleMeshCalculator {
     /// # Errors
     /// A negative value (code 3, "Invalid tolerance value").
     pub fn set_surface_tolerance(&mut self, value: f64) -> Result<(), BRepError> {
-        if !(0.0 <= value) {
+        if value < 0.0 || value.is_nan() {
             return Err(invalid_tolerance());
         }
         self.surface_tolerance = value;
@@ -80,7 +80,7 @@ impl TriangleMeshCalculator {
     /// # Errors
     /// A negative value (code 3, "Invalid tolerance value").
     pub fn set_max_normal_deviation(&mut self, value: f64) -> Result<(), BRepError> {
-        if !(0.0 <= value) {
+        if value < 0.0 || value.is_nan() {
             return Err(invalid_tolerance());
         }
         self.normal_deviation = value;
@@ -116,7 +116,7 @@ impl TriangleMeshCalculator {
     }
 
     fn set_shared(&mut self, value: f64) -> Result<(), BRepError> {
-        if !(1e-6 < value.abs()) {
+        if value.abs() <= 1e-6 || value.is_nan() {
             return Err(invalid_tolerance());
         }
         self.side_or_aspect = value;
