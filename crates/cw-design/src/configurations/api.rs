@@ -932,8 +932,9 @@ impl Design {
 
     // ------------------------------------------------------------------ columns
 
-    /// Adds a column for a target to a table, or returns the column that already
-    /// controls the target (in the top table or any custom theme table).
+    /// Adds a column for a target to a table of any kind, or returns the column that
+    /// already controls the target (in any table). Only property columns are limited to
+    /// the top table, by their own adder.
     fn add_config_column(
         &mut self,
         k: &ConfigTableKey,
@@ -950,10 +951,7 @@ impl Design {
         target: Target,
         original: Option<String>,
     ) -> DesignResult<ConfigColumnKey> {
-        let t = self.config_table(k)?;
-        if !matches!(t.kind, TableKind::Top | TableKind::CustomTheme) {
-            return Err(invalid("the column does not belong in this table"));
-        }
+        self.config_table(k)?;
         if let Some((ti, ci)) = self.configs().column_for(&target) {
             let table = &self.configs().tables[ti];
             return Ok(self.column_key(&table.id, &table.columns[ci].id));
