@@ -100,3 +100,28 @@ fn embedded_native_catalog_loads() {
     let info = &catalog.store("advancedphysical").unwrap().info;
     assert_eq!((info.master.len(), info.detail.len()), (327, 90));
 }
+
+#[test]
+fn library_packages_decode() {
+    use cw_materials::libpackage::PackageLibrary;
+    use cw_materials::matlib::MatLib;
+    let Some(dir) = std::env::var_os("CW_TEST_LIBRARY_PACKAGES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for (file, id, assets) in [
+        ("Additive", "37F4D96F-FA9A-42A9-B954-B4E6A53A2515", 100),
+        (
+            "Nonlinear Material Library",
+            "3C7662D2-1441-4D2C-8CF9-1EC6E8BBF2FB",
+            49,
+        ),
+    ] {
+        let zip = MatLib::parse(&std::fs::read(dir.join(file)).unwrap()).unwrap();
+        let lib = PackageLibrary::decode(id, |name| {
+            zip.member(&format!("{id}/{name}")).map(<[u8]>::to_vec)
+        })
+        .unwrap();
+        assert_eq!(lib.assets.len(), assets, "{file}");
+    }
+}
