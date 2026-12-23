@@ -726,6 +726,18 @@ impl<'a> KernelSurface<'a> {
                 pos,
                 guess,
             )),
+            Self::Cone {
+                centre,
+                normal,
+                major,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } if *ratio == 1.0 => {
+                let foot = circular_cone_foot(*centre, *normal, *major, *sine, *cosine, pos, guess)?;
+                Some((foot, self.point_normal(foot)))
+            }
             Self::Cone { .. } | Self::Spline { .. } => None,
         }
     }
@@ -819,6 +831,135 @@ impl<'a> KernelSurface<'a> {
 /// facing the guess when the guess is given). On a lemon or apple torus the tube angle is kept
 /// within the surface's range, moved to its nearer end when it falls outside.
 #[allow(clippy::too_many_arguments)]
+/// The point of the base ellipse (centre `c`, unit normal `n`, major vector `m`, radius ratio
+/// `ratio`) at the angle `t`: `M·cos t + C + (N × M)·ratio·sin t` per component.
+fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
+    let w = [
+        (m[2] * n[1] - m[1] * n[2]) * ratio,
+        (m[0] * n[2] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - m[0] * n[1]) * ratio,
+    ];
+    let (st, ct) = (t.sin(), t.cos());
+    [
+        m[0] * ct + c[0] + w[0] * st,
+        m[1] * ct + c[1] + w[1] * st,
+        m[2] * ct + c[2] + w[2] * st,
+    ]
+}
+
+/// The kernel's central angle of `pos` about an unbounded ellipse, near the angle `guess`
+/// when given. `None` where the kernel reports an error: the point on the axis with the
+/// major and minor directions both perpendicular to it.
+fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64>) -> Option<f64> {
+    let mut d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+    d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - n[2] * h];
+    if is_zero(d, ANGLE_END_TOLERANCE) {
+        d = match guess {
+            None => [
+                m[2] * n[1] - m[1] * n[2],
+                m[0] * n[2] - n[0] * m[2],
+                n[0] * m[1] - m[0] * n[1],
+            ],
+            Some(g) => {
+                let q = ellipse_point(c, n, m, ratio, g);
+                [q[0] - c[0], q[1] - c[1], q[2] - c[2]]
+            }
+        };
+    }
+    let x = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let y = ((n[1] * m[2] - n[2] * m[1]) * d[0]
+        + (n[2] * m[0] - n[0] * m[2]) * d[1]
+        + (n[0] * m[1] - n[1] * m[0]) * d[2])
+        / ratio;
+    if y == 0.0 && x == 0.0 {
+        return None;
+    }
+    let mut t = y.atan2(x);
+    match guess {
+        None => {
+            map_into_range(-PI - RESNOR, PI - RESNOR, &mut t, TAU, MapSetting::OutsideHiOpen);
+        }
+        Some(g) => {
+            map_into_interval(g - PI, g + PI, &mut t, TAU);
+        }
+    }
+    Some(t)
+}
+
+/// The kernel's foot of the perpendicular from `pos` to a circular cone or cylinder (base
+/// centre `c`, unit axis `n`, major vector `m`, half-angle sine and cosine).
+///
+/// On a cylinder the point is moved radially onto the circle through its own height (onto
+/// the circle's quarter point when it lies on the axis). On a cone the foot lies on the ruling
+/// at the point's angle, near the guessed angle when given (turned half a turn when the angle
+/// found is more than a quarter turn from it); a foot past the apex is tried again without the
+/// guess and otherwise falls on the apex.
+fn circular_cone_foot(
+    c: V,
+    n: V,
+    m: V,
+    sine: f64,
+    cosine: f64,
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> Option<V> {
+    if sine.abs() < RESNOR {
+        let h = (pos[1] - c[1]) * n[1] + (pos[0] - c[0]) * n[0] + (pos[2] - c[2]) * n[2];
+        let cc = [h * n[0] + c[0], h * n[1] + c[1], h * n[2] + c[2]];
+        let mut d = [pos[0] - cc[0], pos[1] - cc[1], pos[2] - cc[2]];
+        let k = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+        d = [d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k];
+        if is_zero(d, RESABS) {
+            let mut t = FRAC_PI_2;
+            map_into_range(-PI - RESNOR, PI - RESNOR, &mut t, TAU, MapSetting::OutsideHiOpen);
+            return Some(ellipse_point(cc, n, m, 1.0, t));
+        }
+        let mm = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+        let dd = d[1] * d[1] + d[0] * d[0] + d[2] * d[2];
+        let f = (mm / dd).sqrt();
+        return Some([
+            d[0] * f + cc[0],
+            d[1] * f + cc[1],
+            d[2] * f + cc[2],
+        ]);
+    }
+    let l = len(m);
+    let a = (l * cosine) / sine;
+    let apex = [c[0] - n[0] * a, c[1] - n[1] * a, c[2] - n[2] * a];
+    let ruling_foot = |g: Option<[f64; 2]>| -> Option<Option<V>> {
+        let mut t = ellipse_param_central(c, n, m, 1.0, pos, g.map(|g| g[1]))?;
+        if let Some(g) = g {
+            let gv = g[1];
+            map_into_interval(gv, gv + TAU, &mut t, TAU);
+            if gv + FRAC_PI_2 < t && t < gv + 3.0 * FRAC_PI_2 {
+                t += PI;
+            }
+        }
+        let e = ellipse_point(c, n, m, 1.0, t);
+        let g = normalise([
+            l * n[0] * cosine + (e[0] - c[0]) * sine,
+            (e[1] - c[1]) * sine + l * n[1] * cosine,
+            (e[2] - c[2]) * sine + l * n[2] * cosine,
+        ]);
+        let s = (pos[1] - e[1]) * g[1] + (pos[0] - e[0]) * g[0] + (pos[2] - e[2]) * g[2];
+        let at = (apex[1] - e[1]) * g[1] + (apex[0] - e[0]) * g[0] + (apex[2] - e[2]) * g[2];
+        if (at < 0.0 && s < at) || (0.0 < at && at < s) {
+            return Some(None);
+        }
+        Some(Some([g[0] * s + e[0], g[1] * s + e[1], g[2] * s + e[2]]))
+    };
+    if let Some(f) = ruling_foot(guess)? {
+        return Some(f);
+    }
+    if guess.is_some()
+        && let Some(f) = ruling_foot(None)?
+    {
+        return Some(f);
+    }
+    Some(apex)
+}
+
 fn torus_point_perp(
     c: V,
     n: V,
