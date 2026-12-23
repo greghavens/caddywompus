@@ -1,44 +1,69 @@
-//! The Scalaris data model (ext §4.1–§4.3 and Appendix B).
+//! The Scalaris data model (ext §4 and Appendices A and B).
 //!
 //! Scalaris is the neutral, solver-independent simulation data model: a
-//! folder of JSON documents (plus binary sidecar data) describing a
+//! folder of JSON documents (plus binary sidecar files) describing a
 //! simulation project, its geometry references, materials, loads,
 //! constraints, meshes, solver settings, solver outputs and results. The
-//! settled reader behaviour: a folder without `project.json` is rejected
-//! ("folder does not contain project.json"); a relationships document has a
-//! `relationships` member whose `data` is an array of `{ "id", "type" }`
-//! entries, and a missing member or a non-array is a syntax error; the
-//! external file reader uses `attributes.extension` to form a
-//! `.file.<extension>` suffix and also handles a bare `.file`; ids are
-//! strings even when filenames have numeric stems.
+//! simulation side writes it, the local solver reads it and the export
+//! command writes it for other tools.
 //!
-//! The library version is 14.160.6. A `Version` string splits at dots into
-//! exactly three fields, each passing through signed base-10 conversion; a
-//! field count other than three sets all components to −1, negative
-//! components fail the format check (−9991), a decimal prefix suffices even
-//! with trailing text, a field without digits raises `invalid_argument` and
-//! signed 32-bit overflow raises `out_of_range`. The comparison checks major
-//! first: a higher major fails (−9992), a lower one bypasses the
-//! newer-version check, an equal major with a higher minor generates a
-//! warning (2), and a higher patch alone does not issue that warning.
+//! # Folder layout (§4.2)
 //!
-//! An object whose type is unknown to this library version is a "future
-//! object": it is skipped (`ReadingFutureObject`), carried forward for
-//! re-saving when a known base class can be created (`FutureObjectLoaded`),
-//! and skipped with a warning when no base class can be created. An object
-//! whose JSON type does not match the expected object type is skipped with a
-//! warning, not an error. A `BinarySerializer` can be loaded and saved
-//! directly, not only through a project.
+//! * `project.json`: the project root document. A folder without it is
+//!   rejected ("folder does not contain project.json").
+//! * `modelMapping.json`: the mapping between design entities and Scalaris
+//!   geometry ids, kept as JSON.
+//! * `<id>.json`: one object document per object. Ids are strings even when
+//!   the file stems are numeric.
+//! * `<owner>.relationships.json`: the related objects of one owner, as a
+//!   `relationships` member whose `data` is an array of `{ "id", "type" }`
+//!   entries. A missing member or a non-array is a syntax error. The owner
+//!   stem is the owning object's id, or `project` for the root (port
+//!   convention: the spec fixes the document shape, not the stem).
+//! * `<id>.file.<extension>` or `<id>.file`: an object's external file.
+//!   The reader uses `attributes.extension` to form the `.file.<extension>`
+//!   suffix and also handles a bare `.file`.
 //!
-//! Appendix B separates the default object names and field descriptors
-//! recovered from the type methods: 241 default types with 771 named field
-//! entries. Two native names end in one ASCII space (`Attributes ` and
-//! `Magnitude `); the space before the equals sign is preserved. The kind
-//! numbers after each equals sign are native kind numbers, never part of a
-//! JSON key. Reader acceptance, requiredness and value encoding questions,
-//! the exceptions the reader instantiates, inherited/omitted members, enum
-//! spelling, external encodings and future-type preservation are open spec
-//! question U-11.
+//! Each object document holds a `data` member with the quoted `type` and
+//! `id`, then `attributes`; file-backed data can add `datafileattributes`.
+//! The single-file form ([`Project::to_single_document`]) holds the root
+//! under `data` and the objects under `included`, each with its
+//! relationships inline.
+//!
+//! # Reading rules (§4.2)
+//!
+//! * The `Version` attribute of the root splits at dots into exactly three
+//!   fields, each through signed base-10 conversion ([`parse_version`]).
+//!   A field count other than three gives all components −1; negative
+//!   components fail the format check (−9991); a higher major fails
+//!   (−9992); an equal major with a higher minor is a warning (2); a higher
+//!   patch alone is not.
+//! * An object whose type is unknown to this library version is a future
+//!   object: it is reported ([`ReaderKind::ReadingFutureObject`]); when a
+//!   known base type can be created for it the data is carried forward
+//!   unchanged for re-saving ([`ReaderKind::FutureObjectLoaded`]),
+//!   otherwise it is skipped with a warning. A base type can be created
+//!   when the type name ends with the family stem of a known `*Base` type
+//!   (port rule: `ThermalShockLoad` has the base `LoadBase`).
+//! * A related object whose type does not match the type the relationship
+//!   names is skipped with a warning, not an error.
+//! * Attribute values of a known type are checked against the kinds of its
+//!   field table; a mismatch is a warning and the value is kept as read.
+//! * A binary serializer object can be loaded and saved directly, not only
+//!   through a project ([`read_object_document`],
+//!   [`write_object_document`]).
+//!
+//! Port choices where the spec leaves the reader open: JSON syntax errors
+//! and unreadable files are fatal for any document; a missing root
+//! `Version` is accepted; a version field that fails conversion is a format
+//! failure (−9991); the other reader failures carry code −1.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use crate::json::{self, Json};
 
 /// The reader error and status kinds (§4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,93 +91,6 @@ pub enum ReaderKind {
     /// `PathNotDirectory`.
     PathNotDirectory,
 }
-
-/// The project root document (§4.2); a folder without it is rejected.
-pub const PROJECT_FILE: &str = "project.json";
-
-/// The error meaning of a folder without the project root document (§4.2).
-pub const MISSING_PROJECT_MESSAGE: &str = "folder does not contain project.json";
-
-/// The entity mapping document (§4.2).
-pub const MODEL_MAPPING_FILE: &str = "modelMapping.json";
-
-/// The relationship document suffix (§4.2).
-pub const RELATIONSHIPS_SUFFIX: &str = ".relationships.json";
-
-/// The relationship document member (§4.2).
-pub const RELATIONSHIPS_MEMBER: &str = "relationships";
-
-/// The relationships member's data member (§4.2).
-pub const RELATIONSHIPS_DATA_MEMBER: &str = "data";
-
-/// Whether a folder holds the project root document (§4.2); a folder without
-/// it is rejected.
-#[must_use]
-pub const fn folder_has_project(has_project_json: bool) -> bool {
-    has_project_json
-}
-
-/// One object document name (§4.2): `<n>.json` for a numbered object.
-#[must_use]
-pub fn object_document_name(n: u32) -> String {
-    format!("{n}.json")
-}
-
-/// One relationship document name (§4.2): `<name>.relationships.json`.
-#[must_use]
-pub fn relationships_document_name(name: &str) -> String {
-    format!("{name}{RELATIONSHIPS_SUFFIX}")
-}
-
-/// Whether a relationships member is valid (§4.2): the member is present and
-/// its `data` is an array of `{ "id", "type" }` entries. A missing member or
-/// a non-array `data` is a syntax error.
-#[must_use]
-pub const fn relationships_member_ok(has_member: bool, data_is_array: bool) -> bool {
-    has_member && data_is_array
-}
-
-/// The external file reader suffix (§4.2): `attributes.extension` forms a
-/// `.file.<extension>` suffix; a bare `.file` is also handled.
-#[must_use]
-pub fn external_file_name(extension: Option<&str>) -> String {
-    match extension {
-        Some(ext) => format!(".file.{ext}"),
-        None => ".file".to_owned(),
-    }
-}
-
-/// The id rendering (§4.2): ids are strings even when filenames have numeric
-/// stems, so a numeric stem is kept as the string id.
-#[must_use]
-pub fn id_from_stem(stem: &str) -> String {
-    stem.to_owned()
-}
-
-/// The reference styles (§4.2).
-pub const REFERENCE_STYLES: [&str; 3] = [
-    "JsonWithCachedReferences",
-    "JsonWithLightReferences",
-    "JsonWithMixedReferences",
-];
-
-/// The binary serializer objects (§4.2).
-pub const BINARY_SERIALIZERS: [&str; 2] = ["BinarySerializer", "ExternalSerializer"];
-
-/// The mesh encodings (§4.2).
-pub const MESH_ENCODINGS: [&str; 4] = [
-    "MeshRunLengthEncoding",
-    "MeshSparseEncoding",
-    "MeshBlock",
-    "MultiBlockMesh",
-];
-
-/// The separated writer member names (§4.2): an object is emitted under
-/// `data`, with quoted `type` and `id`, then `attributes`; file-backed data
-/// can add `datafileattributes`. The single-file writer can emit
-/// `relationships` inline.
-pub const SEPARATED_WRITER_MEMBERS: [&str; 5] =
-    ["data", "type", "id", "attributes", "datafileattributes"];
 
 /// The library version (§4.2).
 pub const LIBRARY_VERSION: &str = "14.160.6";
@@ -257,63 +195,77 @@ pub fn check_version(file: [i64; 3], library: [i64; 3]) -> VersionCheck {
     }
 }
 
-/// The future-object outcome (§4.2).
+/// The value kind of one field (Appendix B). The nine named kinds are
+/// checked by the reader; the other kinds are accepted as any JSON value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FutureObjectOutcome {
-    /// The type is known: not a future object.
-    KnownType,
-    /// An unknown type is skipped (`ReadingFutureObject`).
-    Skipped,
-    /// The unknown data is carried forward for re-saving
-    /// (`FutureObjectLoaded`): a known base class can be created.
-    CarriedForward,
-    /// Skipped with a warning: no base class can be created.
-    SkippedWithWarning,
+pub enum FieldKind {
+    /// A string.
+    String,
+    /// A nested value (an object).
+    Nested,
+    /// A collection (an array).
+    Collection,
+    /// An enumerated value, written as a string.
+    Enum,
+    /// A Boolean flag.
+    Boolean,
+    /// A double.
+    Double,
+    /// An object pointer: an id string, an inline object or null.
+    ObjectPointer,
+    /// An id string.
+    Id,
+    /// A version string.
+    Version,
+    /// Any other kind, by its table number.
+    Other(u32),
 }
 
-/// The future-object handling (§4.2): an object whose type is unknown to
-/// this library version is a future object; when a known base class can be
-/// created the unknown data is carried forward, otherwise the object is
-/// skipped with a warning.
-#[must_use]
-pub const fn future_object_outcome(
-    type_known: bool,
-    base_class_creatable: bool,
-) -> FutureObjectOutcome {
-    if type_known {
-        FutureObjectOutcome::KnownType
-    } else if base_class_creatable {
-        FutureObjectOutcome::CarriedForward
-    } else {
-        FutureObjectOutcome::SkippedWithWarning
+impl FieldKind {
+    /// The kind of a table number.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::String,
+            2 => Self::Nested,
+            3 => Self::Collection,
+            4 => Self::Enum,
+            5 => Self::Boolean,
+            15 => Self::Double,
+            16 => Self::ObjectPointer,
+            21 => Self::Id,
+            22 => Self::Version,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Whether `value` has this kind.
+    #[must_use]
+    pub const fn accepts(self, value: &Json) -> bool {
+        match self {
+            Self::String | Self::Enum | Self::Id | Self::Version => {
+                matches!(value, Json::StringLit(_))
+            }
+            Self::Nested => matches!(value, Json::Object(_)),
+            Self::Collection => matches!(value, Json::Array(_)),
+            Self::Boolean => matches!(value, Json::Bool(_)),
+            Self::Double => matches!(value, Json::Number(_)),
+            Self::ObjectPointer => {
+                matches!(value, Json::StringLit(_) | Json::Object(_) | Json::Null)
+            }
+            Self::Other(_) => true,
+        }
     }
 }
 
-/// Whether a JSON/object type mismatch is an error (§4.2): it is not — the
-/// object is skipped with a warning.
-pub const TYPE_MISMATCH_IS_ERROR: bool = false;
-
-/// The native kind numbers of the named field kinds (Appendix B): the suffix
-/// after each equals sign in the tables is the native kind number, never
-/// part of a JSON key.
-pub const KIND_STRING: u32 = 1;
-pub const KIND_NESTED: u32 = 2;
-pub const KIND_COLLECTION: u32 = 3;
-pub const KIND_ENUM: u32 = 4;
-pub const KIND_BOOLEAN: u32 = 5;
-pub const KIND_DOUBLE: u32 = 15;
-pub const KIND_OBJECT_POINTER: u32 = 16;
-pub const KIND_ID: u32 = 21;
-pub const KIND_VERSION: u32 = 22;
-
 /// One field descriptor of a default type (Appendix B): the JSON key and the
-/// native kind number. Two native names end in one ASCII space (`Attributes `
-/// and `Magnitude `); the space is preserved.
+/// kind number ([`FieldKind::from_code`]). Two keys end in one ASCII space
+/// (`Attributes ` and `Magnitude `); the space is preserved.
 pub type FieldDescriptor = (&'static str, u32);
 
-/// One default type and its field table (Appendix B). A dash in the source
-/// table means no static names recovered there, so the field list is empty.
-/// Base fields can be supplied separately.
+/// One default type and its local field table (Appendix B). An empty field
+/// list means no local fields are named for the type; base fields come from
+/// the base type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultType {
     /// The default type name.
@@ -1917,6 +1869,1389 @@ pub const DEFAULT_TYPES: &[DefaultType] = &[
     },
 ];
 
+/// The object types this library version knows besides the default types
+/// (Appendix A): the remaining type and value names of the format's
+/// vocabulary.
+pub const EXTRA_KNOWN_TYPES: &[&str] = &[
+    "Acceleration",
+    "Additive",
+    "Advice",
+    "AllIterationsSolved",
+    "AlternativeOutcomes",
+    "Angle",
+    "AppliedForce",
+    "AppliedMoment",
+    "Area",
+    "Assembly",
+    "AssemblyIds",
+    "Attributes",
+    "Automatic",
+    "Axial",
+    "Band",
+    "Bearing",
+    "Bitmap",
+    "Bodies",
+    "Body",
+    "BodyIds",
+    "Bonded",
+    "Bool",
+    "Buckling",
+    "CalculatedThickness",
+    "Canceled",
+    "Cancelled",
+    "Center",
+    "CFDAnalysisType",
+    "ColorMap",
+    "Colors",
+    "CombinedIsotropicKinematic",
+    "Complete",
+    "Conductivity",
+    "Connector",
+    "Constants",
+    "ContactForce",
+    "ContactPressure",
+    "Convection",
+    "Cool",
+    "CoolIntermediateResultsNumber",
+    "Created",
+    "Curvature",
+    "Curves",
+    "Cutting",
+    "Data",
+    "Density",
+    "DerivedKeepIn",
+    "DerivedKeepOut",
+    "Description",
+    "DesignSpace",
+    "DieCasting",
+    "Displacement",
+    "Displacements",
+    "Done",
+    "DruckerPrager",
+    "Ecooling",
+    "Edge",
+    "EdgeIds",
+    "EdgeLoop",
+    "EffectiveStrain",
+    "ElasticModulus",
+    "ElectricalCurrentDensity",
+    "Element",
+    "ElementIds",
+    "ElementThickness",
+    "ElementTypes",
+    "Energy",
+    "EnvironmentTemperature",
+    "EquivalentPlasticStrain",
+    "EquivalentStrain",
+    "Error",
+    "Explicit",
+    "ExplicitQuasiStatic",
+    "ExtensionRate",
+    "ExternalData",
+    "Factor",
+    "Failed",
+    "FAME",
+    "FEACSBulkResults",
+    "FEACSStdOutStdErr",
+    "FEACSStructuredMessageJson",
+    "FiberLengthWeightedDistribution",
+    "FiberOrientationTensor",
+    "Filename",
+    "Fill",
+    "FillComplete",
+    "FillFlowVsShotProfile",
+    "FillInjectionFlowRate",
+    "FillInjectionTime",
+    "FillIntermediateResultsNumber",
+    "FillPack",
+    "FillPackWarp",
+    "FillRegion",
+    "FillSpeedVsStrokeProfile",
+    "FirstPrincipalStrain",
+    "FirstPrincipalStress",
+    "FiveAxis",
+    "Fixed",
+    "Float32",
+    "Float64",
+    "Flow",
+    "FlowAndTemperature",
+    "FlowFieldScalarsConverged",
+    "FlowVelocity",
+    "FluctuationsConverged",
+    "Fluid",
+    "Force",
+    "FourAxis",
+    "Frame",
+    "Free",
+    "Frequency",
+    "Frictionless",
+    "FrozenLayerFraction",
+    "FrozenLayerPercentage",
+    "GenerativeDesign",
+    "GenerativeDesignGeometry",
+    "GenerativeDesignGeometryFluid",
+    "Generic",
+    "GeometryIds",
+    "Global",
+    "GlobalMaximumTemperatureConverged",
+    "Glyph",
+    "Gravity",
+    "HeatFlux",
+    "HeatPower",
+    "HeatSource",
+    "Hexahedron",
+    "Hybrid",
+    "HydrostaticPressure",
+    "InertialRelief",
+    "Information",
+    "InjectionMolding",
+    "InjectionMoldingAnalysis",
+    "InjectionMoldingBase",
+    "InjectionMoldingEnd",
+    "InjectionMoldingFatal",
+    "InjectionMoldingFlow",
+    "InjectionMoldingGenerate",
+    "InjectionMoldingGeometry",
+    "InjectionMoldingInjectionLocation",
+    "InjectionMoldingMaterial",
+    "InjectionMoldingMesh",
+    "InjectionMoldingParameter",
+    "InjectionMoldingPrePipeline",
+    "InjectionMoldingSimplify",
+    "InjectionMoldingWarp",
+    "Inlet",
+    "Int32",
+    "InternalHeat",
+    "Interpolated",
+    "Isotropic",
+    "JsonWithCachedReferences",
+    "JsonWithLightReferences",
+    "JsonWithMixedReferences",
+    "KeepIn",
+    "KeepOut",
+    "Kinematic",
+    "Labels",
+    "Lattice",
+    "Length",
+    "LevelSet",
+    "Line",
+    "Linear",
+    "LinearStress",
+    "Load",
+    "Local",
+    "LocalCylindrical",
+    "LS3WorkflowType",
+    "MagneticVectorPotential",
+    "Manual",
+    "Mass",
+    "MassFlowRate",
+    "MaterialId",
+    "MaterialReductionOnly",
+    "MaxAllowedTemperature",
+    "MaximumElementLength",
+    "MaximumTemperaturesConverged",
+    "MaxPrincipalStrain",
+    "MaxPrincipalStress",
+    "MeltTemperature",
+    "Mesh",
+    "Meshes",
+    "MeshingScaleFactor",
+    "MeshLayers",
+    "Milling",
+    "MinPrincipalStrain",
+    "MinPrincipalStress",
+    "Mixed",
+    "Modal",
+    "MohrCoulomb",
+    "MoldTemperature",
+    "Moment",
+    "MultiBlock",
+    "Name",
+    "NanoscopicLength",
+    "Nastran",
+    "NegativeVolume",
+    "Node",
+    "Node2D",
+    "Node3D",
+    "NodeIds",
+    "NodeLayerNumber",
+    "NodesDensity",
+    "None",
+    "Nonlinear",
+    "NormalizedThickness",
+    "Normals",
+    "NormalXXStrain",
+    "NormalXXStress",
+    "NormalYYStrain",
+    "NormalYYStress",
+    "NormalZZStrain",
+    "NormalZZStress",
+    "NucleiNumberDensity",
+    "Number",
+    "NumberOfIterations",
+    "OffsetBonded",
+    "OptimizationLimit",
+    "OriginalIds",
+    "Outlet",
+    "Pack",
+    "PackComplete",
+    "PackingPercentage",
+    "PackIntermediateResultsNumber",
+    "Parabolic",
+    "Part",
+    "PartIds",
+    "Pending",
+    "Percentage",
+    "PercentageVsTimePackingProfile",
+    "Persistent",
+    "PlasticStrain",
+    "PoissonRatio",
+    "PolyEdge",
+    "Polygon",
+    "PolyLine",
+    "Power",
+    "PowerDensity",
+    "PrescribedRotation",
+    "PrescribedTranslation",
+    "Preserve",
+    "PreserveType",
+    "PreserveVoxelCount",
+    "PreserveVoxelSize",
+    "Pressure",
+    "PressureVsTimePackingProfile",
+    "PrincipalStrain",
+    "Pyramid",
+    "Quadrangle",
+    "QuadraticEdge",
+    "QuadraticHexahedron",
+    "QuadraticQuadrangle",
+    "QuadraticTetrahedron",
+    "QuadraticTriangle",
+    "Radiation",
+    "Ratio",
+    "Rayleigh",
+    "ReactionForce",
+    "ReactionMoment",
+    "ReferencePoint",
+    "Release",
+    "Remote",
+    "RemoteForce",
+    "RemoteMoment",
+    "Resolution",
+    "Rotation",
+    "RotationalAcceleration",
+    "RotationalVelocity",
+    "Rough",
+    "RunLength",
+    "Running",
+    "SafetyFactor",
+    "ScalarisUniqueId",
+    "SectionDiameters",
+    "SectionType",
+    "Seed",
+    "Segmented",
+    "SensitivityFiltering",
+    "Separation",
+    "SERA",
+    "SetEdgeIds",
+    "SetElementIds",
+    "SetFaceIds",
+    "SetNodeIds",
+    "ShapeSensitivity",
+    "ShearModulus",
+    "ShearRate",
+    "ShearStressWall",
+    "ShearXYStrain",
+    "ShearXYStress",
+    "ShearXZStrain",
+    "ShearXZStress",
+    "ShearYZStrain",
+    "ShearYZStress",
+    "ShrinkageCompensationFactor",
+    "SignedDistance",
+    "Simulation",
+    "SimulationGeometry",
+    "SimulationParameter",
+    "SingleColor",
+    "Sliding",
+    "Smooth",
+    "SmoothedGlobalMaximumTemperatureConverged",
+    "SolidAngle",
+    "SolutionParameters",
+    "SolverFreezerType",
+    "SolverWorkerLog",
+    "SourceIds",
+    "SourceIdsMap",
+    "SpecificHeat",
+    "Specified",
+    "StableFluid",
+    "Standard",
+    "Status",
+    "SteadyState",
+    "Stiffness",
+    "Strain",
+    "StrainEnergy",
+    "Stress",
+    "StressTensor",
+    "Structural",
+    "Structured",
+    "Surface",
+    "SurfaceIds",
+    "Symmetric",
+    "SymmetryPlane",
+    "System",
+    "SystemIds",
+    "Table",
+    "Target",
+    "Tcodes",
+    "Tesla",
+    "Tetrahedron",
+    "Texture",
+    "Thermal",
+    "ThermalDiffusivity",
+    "ThermalExpansion",
+    "ThermalGradient",
+    "ThirdPrincipalStrain",
+    "ThirdPrincipalStress",
+    "ThreadedHole",
+    "ThreeAxis",
+    "Time",
+    "TopoOpt",
+    "Torque",
+    "TotalHeatGeneration",
+    "Traction",
+    "Transformation",
+    "Transient",
+    "TransientForce",
+    "TransientPressure",
+    "Tresca",
+    "Triangle",
+    "TriangleStrip",
+    "Tube",
+    "TwoAxis",
+    "TwoPointFiveAxis",
+    "Type",
+    "UInt64",
+    "Undefined",
+    "UndercutDepth",
+    "UndercutLength",
+    "Units",
+    "Unknown",
+    "Unresolved",
+    "Unrestricted",
+    "Unstructured",
+    "Unsymmetric",
+    "Values",
+    "Velocity",
+    "VelocityToPressureTransfer",
+    "Version",
+    "Vertex",
+    "VESA",
+    "Viscosity",
+    "VMStress",
+    "Voltage",
+    "Volume",
+    "VolumeConcentration",
+    "VolumeFlowRate",
+    "VolumeMap",
+    "VolumetricFlowRate",
+    "VolumetricShrinkage",
+    "VolumetricStrain",
+    "VonMises",
+    "Voxel",
+    "Warning",
+    "Warp",
+    "WarpComplete",
+    "Wedge",
+    "WeldLineDirection",
+    "WithNut",
+];
+
+/// The default type of a type name.
+#[must_use]
+pub fn default_type(name: &str) -> Option<&'static DefaultType> {
+    DEFAULT_TYPES.iter().find(|t| t.name == name)
+}
+
+/// Whether a type name is known to this library version.
+#[must_use]
+pub fn is_known_type(name: &str) -> bool {
+    default_type(name).is_some() || EXTRA_KNOWN_TYPES.contains(&name)
+}
+
+/// The known base type a future type can be created as (port rule): the
+/// longest `*Base` default type whose family stem ends the type name.
+#[must_use]
+pub fn base_type_for(name: &str) -> Option<&'static str> {
+    DEFAULT_TYPES
+        .iter()
+        .filter_map(|t| {
+            let stem = t.name.strip_suffix("Base")?;
+            (!stem.is_empty() && name.ends_with(stem) && name != stem).then_some((t.name, stem))
+        })
+        .max_by_key(|(_, stem)| stem.len())
+        .map(|(base, _)| base)
+}
+
+// ---------------------------------------------------------------------------
+// the object model
+// ---------------------------------------------------------------------------
+
+/// The file stem of the root's relationships document.
+pub const ROOT_RELATIONSHIPS_STEM: &str = "project";
+/// The project root document.
+pub const PROJECT_FILE: &str = "project.json";
+/// The model-mapping document.
+pub const MODEL_MAPPING_FILE: &str = "modelMapping.json";
+/// The relationships document suffix.
+pub const RELATIONSHIPS_SUFFIX: &str = ".relationships.json";
+/// The message of a folder without the root document.
+pub const MISSING_PROJECT_MESSAGE: &str = "folder does not contain project.json";
+
+/// One related object: its id and the type the relationship names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationshipEntry {
+    /// The related object's id.
+    pub id: String,
+    /// The type the relationship names.
+    pub type_name: String,
+}
+
+/// An object's external file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalFile {
+    /// The extension after `.file.`, or `None` for a bare `.file`.
+    pub extension: Option<String>,
+    /// The file bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl ExternalFile {
+    /// The file name of this external file for the object `id`.
+    #[must_use]
+    pub fn file_name(&self, id: &str) -> String {
+        match &self.extension {
+            Some(ext) => format!("{id}.file.{ext}"),
+            None => format!("{id}.file"),
+        }
+    }
+}
+
+/// One Scalaris object: the `data` member of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScalarisObject {
+    /// The id.
+    pub id: String,
+    /// The type name.
+    pub type_name: String,
+    /// The `attributes` object.
+    pub attributes: Json,
+    /// The `datafileattributes` object of file-backed data.
+    pub data_file_attributes: Option<Json>,
+    /// The related objects, in document order.
+    pub relationships: Vec<RelationshipEntry>,
+    /// The other members of `data`, kept for re-saving.
+    pub extra: Vec<(String, Json)>,
+    /// The type is unknown to this library version; the data was carried
+    /// forward unchanged.
+    pub future: bool,
+    /// The external file, when the object has one.
+    pub external: Option<ExternalFile>,
+}
+
+impl ScalarisObject {
+    /// A new object with empty attributes.
+    #[must_use]
+    pub fn new(id: &str, type_name: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            type_name: type_name.to_owned(),
+            attributes: Json::Object(Vec::new()),
+            data_file_attributes: None,
+            relationships: Vec::new(),
+            extra: Vec::new(),
+            future: false,
+            external: None,
+        }
+    }
+
+    /// One attribute.
+    #[must_use]
+    pub fn attribute(&self, key: &str) -> Option<&Json> {
+        self.attributes.get(key)
+    }
+
+    /// Sets one attribute, in place when it exists.
+    pub fn set_attribute(&mut self, key: &str, value: Json) {
+        self.attributes.set(key, value);
+    }
+
+    /// Adds a related object.
+    pub fn relate(&mut self, id: &str, type_name: &str) {
+        self.relationships.push(RelationshipEntry {
+            id: id.to_owned(),
+            type_name: type_name.to_owned(),
+        });
+    }
+
+    /// The `data` member: `type`, `id`, `attributes`, then
+    /// `datafileattributes`, the kept members and, with `inline`, the
+    /// relationships.
+    #[must_use]
+    pub fn data_member(&self, inline_relationships: bool) -> Json {
+        let mut members = vec![
+            ("type".to_owned(), Json::string(&self.type_name)),
+            ("id".to_owned(), Json::string(&self.id)),
+            ("attributes".to_owned(), self.attributes.clone()),
+        ];
+        if let Some(dfa) = &self.data_file_attributes {
+            members.push(("datafileattributes".to_owned(), dfa.clone()));
+        }
+        members.extend(self.extra.iter().cloned());
+        if inline_relationships && !self.relationships.is_empty() {
+            members.push((
+                "relationships".to_owned(),
+                relationships_member(&self.relationships),
+            ));
+        }
+        Json::Object(members)
+    }
+
+    /// The object document text: `{"data": ...}`.
+    #[must_use]
+    pub fn document_text(&self) -> String {
+        json::to_text(&Json::Object(vec![(
+            "data".to_owned(),
+            self.data_member(false),
+        )]))
+    }
+}
+
+/// The `{"data": [{id, type}, ...]}` relationships member.
+fn relationships_member(entries: &[RelationshipEntry]) -> Json {
+    Json::Object(vec![(
+        "data".to_owned(),
+        Json::Array(
+            entries
+                .iter()
+                .map(|e| {
+                    Json::Object(vec![
+                        ("id".to_owned(), Json::string(&e.id)),
+                        ("type".to_owned(), Json::string(&e.type_name)),
+                    ])
+                })
+                .collect(),
+        ),
+    )])
+}
+
+/// A Scalaris project: the root object and every other object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// The root object (`project.json`).
+    pub root: ScalarisObject,
+    /// The other objects, in id order (numeric ids by value first).
+    pub objects: Vec<ScalarisObject>,
+    /// The model-mapping document.
+    pub model_mapping: Option<Json>,
+}
+
+impl Project {
+    /// A new project with a `Project` root of this id, stamped with the
+    /// library version.
+    #[must_use]
+    pub fn new(root_id: &str) -> Self {
+        let mut root = ScalarisObject::new(root_id, "Project");
+        root.set_attribute("Version", Json::string(LIBRARY_VERSION));
+        Self {
+            root,
+            objects: Vec::new(),
+            model_mapping: None,
+        }
+    }
+
+    /// The object with an id (the root included).
+    #[must_use]
+    pub fn object(&self, id: &str) -> Option<&ScalarisObject> {
+        if self.root.id == id {
+            return Some(&self.root);
+        }
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// Adds an object, keeping the id order. A repeated id fails.
+    ///
+    /// # Errors
+    /// [`ReadError`] with [`ReaderKind::ReadingObject`] for a repeated or
+    /// unusable id.
+    pub fn add(&mut self, object: ScalarisObject) -> Result<(), ReadError> {
+        check_id(&object.id)?;
+        if self.object(&object.id).is_some() {
+            return Err(ReadError::new(
+                ReaderKind::ReadingObject,
+                format!("duplicate object id {}", object.id),
+            ));
+        }
+        let pos = self
+            .objects
+            .partition_point(|o| id_order(&o.id, &object.id).is_lt());
+        self.objects.insert(pos, object);
+        Ok(())
+    }
+
+    /// The single-file form: the root under `data`, the objects under
+    /// `included` with their relationships inline, and the model mapping
+    /// under `modelMapping`. External files are not part of it.
+    #[must_use]
+    pub fn to_single_document(&self) -> String {
+        let mut members = vec![
+            ("data".to_owned(), self.root.data_member(true)),
+            (
+                "included".to_owned(),
+                Json::Array(self.objects.iter().map(|o| o.data_member(true)).collect()),
+            ),
+        ];
+        if let Some(mapping) = &self.model_mapping {
+            members.push(("modelMapping".to_owned(), mapping.clone()));
+        }
+        json::to_text(&Json::Object(members))
+    }
+
+    /// Reads the single-file form, with the reading rules of the folder
+    /// reader.
+    ///
+    /// # Errors
+    /// [`ReadError`] for a syntax error or a rejected version.
+    pub fn from_single_document(text: &str) -> Result<ReadOutcome, ReadError> {
+        let doc = parse_json(text, "the single document")?;
+        let mut diags = Vec::new();
+        let root_data = doc
+            .get("data")
+            .ok_or_else(|| syntax("the single document has no data member"))?;
+        let mut root = object_from_data(root_data, None, "the single document")?;
+        root.relationships = inline_relationships(root_data)?;
+        check_root_version(&root, &mut diags)?;
+        let mut project = Project {
+            root,
+            objects: Vec::new(),
+            model_mapping: doc.get("modelMapping").cloned(),
+        };
+        if let Some(included) = doc.get("included") {
+            let items = included
+                .as_array()
+                .ok_or_else(|| syntax("included is not an array"))?;
+            for item in items {
+                let mut object = object_from_data(item, None, "the single document")?;
+                object.relationships = inline_relationships(item)?;
+                if let Some(object) = admit(object, &mut diags) {
+                    project.add(object)?;
+                }
+            }
+        }
+        check_relationship_types(&mut project, &mut diags);
+        Ok(ReadOutcome {
+            project,
+            diagnostics: diags,
+        })
+    }
+}
+
+/// The id order: numeric ids by value first, then the others by text.
+fn id_order(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+/// An id must be a usable file stem: non-empty, without path separators,
+/// not `.`/`..`, not the root relationships stem and not ending in a
+/// reserved suffix.
+fn check_id(id: &str) -> Result<(), ReadError> {
+    let bad = id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', '\0'])
+        || id == ROOT_RELATIONSHIPS_STEM
+        || id == "modelMapping"
+        || id.ends_with(".relationships")
+        || id.contains(".file");
+    if bad {
+        return Err(ReadError::new(
+            ReaderKind::ReadingObject,
+            format!("the id {id:?} cannot name an object document"),
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// diagnostics and errors
+// ---------------------------------------------------------------------------
+
+/// How serious a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Informational: the read went on as specified.
+    Information,
+    /// A warning: something was skipped or kept as read.
+    Warning,
+}
+
+/// One reader diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The kind.
+    pub kind: ReaderKind,
+    /// The severity.
+    pub severity: Severity,
+    /// The code (2 for the higher-minor warning, −1 otherwise).
+    pub code: i32,
+    /// The message.
+    pub message: String,
+}
+
+impl Diagnostic {
+    fn warning(kind: ReaderKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            severity: Severity::Warning,
+            code: -1,
+            message: message.into(),
+        }
+    }
+}
+
+/// A fatal reader or writer failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadError {
+    /// The kind.
+    pub kind: ReaderKind,
+    /// The code (−9991 format, −9992 higher major, −1 otherwise).
+    pub code: i32,
+    /// The message.
+    pub message: String,
+}
+
+impl ReadError {
+    fn new(kind: ReaderKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            code: -1,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} ({}): {}", self.kind, self.code, self.message)
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+fn syntax(message: impl Into<String>) -> ReadError {
+    ReadError::new(ReaderKind::JsonSyntax, message)
+}
+
+/// A read project and the diagnostics of the read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOutcome {
+    /// The project.
+    pub project: Project,
+    /// The diagnostics, in reading order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+// ---------------------------------------------------------------------------
+// the reader
+// ---------------------------------------------------------------------------
+
+fn parse_json(text: &str, document: &str) -> Result<Json, ReadError> {
+    json::parse(text).map_err(|e| syntax(format!("{document}: {}", e.message())))
+}
+
+fn read_text(path: &Path) -> Result<String, ReadError> {
+    let bytes = fs::read(path)
+        .map_err(|e| ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", path.display())))?;
+    String::from_utf8(bytes).map_err(|_| {
+        ReadError::new(
+            ReaderKind::ReadingJson,
+            format!("{} is not UTF-8 text", path.display()),
+        )
+    })
+}
+
+/// Builds an object from a `data` member. `stem` is the document's file
+/// stem, used as the id when `data` carries none.
+fn object_from_data(
+    data: &Json,
+    stem: Option<&str>,
+    document: &str,
+) -> Result<ScalarisObject, ReadError> {
+    let members = data
+        .as_object()
+        .ok_or_else(|| syntax(format!("{document}: data is not an object")))?;
+    let type_name = data
+        .get("type")
+        .and_then(Json::text)
+        .ok_or_else(|| syntax(format!("{document}: data has no type")))?;
+    let id = match data.get("id") {
+        Some(Json::Number(n)) => n.clone(),
+        Some(value) => value
+            .text()
+            .ok_or_else(|| syntax(format!("{document}: the id is not a string")))?,
+        None => stem
+            .map(str::to_owned)
+            .ok_or_else(|| syntax(format!("{document}: data has no id")))?,
+    };
+    let attributes = match data.get("attributes") {
+        Some(a @ Json::Object(_)) => a.clone(),
+        Some(_) => return Err(syntax(format!("{document}: attributes is not an object"))),
+        None => Json::Object(Vec::new()),
+    };
+    let extra = members
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "type" | "id" | "attributes" | "datafileattributes" | "relationships"
+            )
+        })
+        .cloned()
+        .collect();
+    Ok(ScalarisObject {
+        id,
+        type_name,
+        attributes,
+        data_file_attributes: data.get("datafileattributes").cloned(),
+        relationships: Vec::new(),
+        extra,
+        future: false,
+        external: None,
+    })
+}
+
+/// The entries of a `{"data": [...]}` relationships member.
+fn relationship_entries(
+    member: &Json,
+    document: &str,
+) -> Result<Vec<RelationshipEntry>, ReadError> {
+    let items = member
+        .get("data")
+        .and_then(Json::as_array)
+        .ok_or_else(|| syntax(format!("{document}: relationships data is not an array")))?;
+    items
+        .iter()
+        .map(|item| {
+            let id = item.get("id").and_then(Json::text);
+            let type_name = item.get("type").and_then(Json::text);
+            match (id, type_name) {
+                (Some(id), Some(type_name)) => Ok(RelationshipEntry { id, type_name }),
+                _ => Err(syntax(format!(
+                    "{document}: a relationship entry lacks its id or type"
+                ))),
+            }
+        })
+        .collect()
+}
+
+fn inline_relationships(data: &Json) -> Result<Vec<RelationshipEntry>, ReadError> {
+    match data.get("relationships") {
+        Some(member) => relationship_entries(member, "the inline relationships"),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The version rules on the root's `Version` attribute.
+fn check_root_version(root: &ScalarisObject, diags: &mut Vec<Diagnostic>) -> Result<(), ReadError> {
+    let Some(value) = root.attribute("Version") else {
+        return Ok(());
+    };
+    let text = value.text().ok_or_else(|| ReadError {
+        kind: ReaderKind::BadVersionFormat,
+        code: NEGATIVE_COMPONENT_CODE,
+        message: "the Version attribute is not a string".to_owned(),
+    })?;
+    let bad_format = |message: String| ReadError {
+        kind: ReaderKind::BadVersionFormat,
+        code: NEGATIVE_COMPONENT_CODE,
+        message,
+    };
+    let components =
+        parse_version(&text).map_err(|e| bad_format(format!("Version {text:?}: {e:?}")))?;
+    if !version_format_ok(components) {
+        return Err(bad_format(format!(
+            "Version {text:?} is not a valid version"
+        )));
+    }
+    let library = parse_version(LIBRARY_VERSION).unwrap_or([0, 0, 0]);
+    match check_version(components, library) {
+        VersionCheck::MajorFailure => Err(ReadError {
+            kind: ReaderKind::HigherVersion,
+            code: HIGHER_MAJOR_CODE,
+            message: format!("Version {text} is newer than {LIBRARY_VERSION}"),
+        }),
+        VersionCheck::MinorWarning => {
+            diags.push(Diagnostic {
+                kind: ReaderKind::HigherVersion,
+                severity: Severity::Warning,
+                code: HIGHER_MINOR_WARNING,
+                message: format!("Version {text} has a newer minor than {LIBRARY_VERSION}"),
+            });
+            Ok(())
+        }
+        VersionCheck::Ok | VersionCheck::Bypassed => Ok(()),
+    }
+}
+
+/// The future-object outcome (§4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FutureObjectOutcome {
+    /// The type is known: not a future object.
+    KnownType,
+    /// The unknown data is carried forward for re-saving: a known base
+    /// type can be created.
+    CarriedForward,
+    /// Skipped with a warning: no base type can be created.
+    SkippedWithWarning,
+}
+
+/// The future-object handling of a type name (§4.2).
+#[must_use]
+pub fn future_object_outcome(type_name: &str) -> FutureObjectOutcome {
+    if is_known_type(type_name) {
+        FutureObjectOutcome::KnownType
+    } else if base_type_for(type_name).is_some() {
+        FutureObjectOutcome::CarriedForward
+    } else {
+        FutureObjectOutcome::SkippedWithWarning
+    }
+}
+
+/// Applies the future-object and field-kind rules; `None` when the object
+/// is skipped.
+fn admit(mut object: ScalarisObject, diags: &mut Vec<Diagnostic>) -> Option<ScalarisObject> {
+    match future_object_outcome(&object.type_name) {
+        FutureObjectOutcome::KnownType => {
+            check_field_kinds(&object, diags);
+            Some(object)
+        }
+        FutureObjectOutcome::CarriedForward => {
+            diags.push(Diagnostic {
+                kind: ReaderKind::ReadingFutureObject,
+                severity: Severity::Information,
+                code: -1,
+                message: format!(
+                    "object {} has the unknown type {}",
+                    object.id, object.type_name
+                ),
+            });
+            diags.push(Diagnostic {
+                kind: ReaderKind::FutureObjectLoaded,
+                severity: Severity::Information,
+                code: -1,
+                message: format!(
+                    "object {} is carried forward as {}",
+                    object.id,
+                    base_type_for(&object.type_name).unwrap_or_default()
+                ),
+            });
+            object.future = true;
+            Some(object)
+        }
+        FutureObjectOutcome::SkippedWithWarning => {
+            diags.push(Diagnostic::warning(
+                ReaderKind::ReadingFutureObject,
+                format!(
+                    "object {} has the unknown type {} and no known base type; skipped",
+                    object.id, object.type_name
+                ),
+            ));
+            None
+        }
+    }
+}
+
+/// Checks the attributes of a known type against its field table.
+fn check_field_kinds(object: &ScalarisObject, diags: &mut Vec<Diagnostic>) {
+    let Some(table) = default_type(&object.type_name) else {
+        return;
+    };
+    for (key, code) in table.fields {
+        let Some(value) = object.attribute(key) else {
+            continue;
+        };
+        let kind = FieldKind::from_code(*code);
+        if kind == FieldKind::Double {
+            if let Json::Number(_) = value {
+                if value.as_f64().is_none_or(|v| !v.is_finite()) {
+                    diags.push(Diagnostic::warning(
+                        ReaderKind::JsonValueOutOfRange,
+                        format!("{}.{key} is out of range for a double", object.id),
+                    ));
+                }
+                continue;
+            }
+            diags.push(Diagnostic::warning(
+                ReaderKind::JsonValueNotConvertibleToReal,
+                format!("{}.{key} is not convertible to a real", object.id),
+            ));
+            continue;
+        }
+        if !kind.accepts(value) {
+            diags.push(Diagnostic::warning(
+                ReaderKind::ReadingObject,
+                format!("{}.{key} does not have the kind {kind:?}", object.id),
+            ));
+        }
+    }
+}
+
+/// Drops the relationship entries whose type does not match the related
+/// object's type, with a warning each.
+fn check_relationship_types(project: &mut Project, diags: &mut Vec<Diagnostic>) {
+    let types: BTreeMap<String, String> = std::iter::once(&project.root)
+        .chain(project.objects.iter())
+        .map(|o| (o.id.clone(), o.type_name.clone()))
+        .collect();
+    for owner in std::iter::once(&mut project.root).chain(project.objects.iter_mut()) {
+        let owner_id = owner.id.clone();
+        owner
+            .relationships
+            .retain(|entry| match types.get(&entry.id) {
+                Some(actual) if *actual != entry.type_name => {
+                    diags.push(Diagnostic::warning(
+                        ReaderKind::ReadingObject,
+                        format!(
+                            "{owner_id} relates {} as {}, but it is a {actual}; skipped",
+                            entry.id, entry.type_name
+                        ),
+                    ));
+                    false
+                }
+                _ => true,
+            });
+    }
+}
+
+/// The document kinds of a folder entry name.
+enum Entry {
+    Project,
+    ModelMapping,
+    Relationships(String),
+    External {
+        stem: String,
+        extension: Option<String>,
+    },
+    Object(String),
+    Other,
+}
+
+fn classify(name: &str) -> Entry {
+    if name == PROJECT_FILE {
+        return Entry::Project;
+    }
+    if name == MODEL_MAPPING_FILE {
+        return Entry::ModelMapping;
+    }
+    if let Some(stem) = name.strip_suffix(RELATIONSHIPS_SUFFIX) {
+        return Entry::Relationships(stem.to_owned());
+    }
+    if let Some(stem) = name.strip_suffix(".file") {
+        return Entry::External {
+            stem: stem.to_owned(),
+            extension: None,
+        };
+    }
+    if let Some((stem, ext)) = name.split_once(".file.") {
+        return Entry::External {
+            stem: stem.to_owned(),
+            extension: Some(ext.to_owned()),
+        };
+    }
+    if let Some(stem) = name.strip_suffix(".json") {
+        return Entry::Object(stem.to_owned());
+    }
+    Entry::Other
+}
+
+/// Reads one object document and its external file directly (the direct
+/// load of a binary serializer). The id defaults to the file stem; the
+/// external file is `<id>.file.<attributes.extension>`, else `<id>.file`,
+/// next to the document. No future-object handling applies: the object is
+/// returned as read.
+///
+/// # Errors
+/// [`ReadError`] for an unreadable file or a syntax error.
+pub fn read_object_document(path: &Path) -> Result<ScalarisObject, ReadError> {
+    let text = read_text(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    let doc = parse_json(&text, name)?;
+    let data = doc
+        .get("data")
+        .ok_or_else(|| syntax(format!("{name}: no data member")))?;
+    let mut object = object_from_data(data, Some(stem), name)?;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let extension = object.attribute("extension").and_then(Json::text);
+    let candidates = [
+        extension.clone().map(|ext| ExternalFile {
+            extension: Some(ext),
+            bytes: Vec::new(),
+        }),
+        Some(ExternalFile {
+            extension: None,
+            bytes: Vec::new(),
+        }),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let file = dir.join(candidate.file_name(&object.id));
+        if file.is_file() {
+            let bytes = fs::read(&file).map_err(|e| {
+                ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", file.display()))
+            })?;
+            object.external = Some(ExternalFile {
+                extension: candidate.extension,
+                bytes,
+            });
+            break;
+        }
+    }
+    Ok(object)
+}
+
+/// Writes one object document and its external file directly into `dir`
+/// (the direct save of a binary serializer).
+///
+/// # Errors
+/// [`ReadError`] for an unusable id or a write failure.
+pub fn write_object_document(dir: &Path, object: &ScalarisObject) -> Result<(), ReadError> {
+    check_id(&object.id)?;
+    write_file(
+        &dir.join(format!("{}.json", object.id)),
+        object.document_text().as_bytes(),
+    )?;
+    if let Some(external) = &object.external {
+        write_file(&dir.join(external.file_name(&object.id)), &external.bytes)?;
+    }
+    Ok(())
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), ReadError> {
+    fs::write(path, bytes)
+        .map_err(|e| ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", path.display())))
+}
+
+/// Reads a project folder (§4.2).
+///
+/// # Errors
+/// [`ReadError`]: [`ReaderKind::PathNotDirectory`] when `dir` is not a
+/// directory, [`ReaderKind::ReadingFile`] when `project.json` is missing
+/// or a file cannot be read, [`ReaderKind::JsonSyntax`] for a syntax error
+/// or a malformed relationships document, and the version failures.
+pub fn read_project(dir: &Path) -> Result<ReadOutcome, ReadError> {
+    if !dir.is_dir() {
+        return Err(ReadError::new(
+            ReaderKind::PathNotDirectory,
+            format!("{} is not a directory", dir.display()),
+        ));
+    }
+    let project_path = dir.join(PROJECT_FILE);
+    if !project_path.is_file() {
+        return Err(ReadError::new(
+            ReaderKind::ReadingFile,
+            MISSING_PROJECT_MESSAGE,
+        ));
+    }
+    let mut diags = Vec::new();
+    let root_doc = parse_json(&read_text(&project_path)?, PROJECT_FILE)?;
+    let root_data = root_doc
+        .get("data")
+        .ok_or_else(|| syntax("project.json has no data member"))?;
+    let root = object_from_data(root_data, None, PROJECT_FILE)?;
+    check_root_version(&root, &mut diags)?;
+    let mut project = Project {
+        root,
+        objects: Vec::new(),
+        model_mapping: None,
+    };
+
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map_err(|e| ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", dir.display())))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+
+    let mut relationships = Vec::new();
+    let mut externals = Vec::new();
+    for name in &names {
+        let path = dir.join(name);
+        match classify(name) {
+            Entry::Project | Entry::Other => {}
+            Entry::ModelMapping => {
+                project.model_mapping = Some(parse_json(&read_text(&path)?, name)?);
+            }
+            Entry::Relationships(owner) => relationships.push((owner, path)),
+            Entry::External { stem, extension } => externals.push((stem, extension, path)),
+            Entry::Object(stem) => {
+                let doc = parse_json(&read_text(&path)?, name)?;
+                let Some(data) = doc.get("data") else {
+                    diags.push(Diagnostic::warning(
+                        ReaderKind::ReadingObject,
+                        format!("{name} has no data member; skipped"),
+                    ));
+                    continue;
+                };
+                let object = object_from_data(data, Some(&stem), name)?;
+                if object.id != stem {
+                    diags.push(Diagnostic::warning(
+                        ReaderKind::ReadingObject,
+                        format!("{name} holds the id {}; read under that id", object.id),
+                    ));
+                }
+                if let Some(object) = admit(object, &mut diags) {
+                    if project.object(&object.id).is_some() {
+                        diags.push(Diagnostic::warning(
+                            ReaderKind::ReadingObject,
+                            format!("{name} repeats the id {}; skipped", object.id),
+                        ));
+                        continue;
+                    }
+                    let pos = project
+                        .objects
+                        .partition_point(|o| id_order(&o.id, &object.id).is_lt());
+                    project.objects.insert(pos, object);
+                }
+            }
+        }
+    }
+
+    for (owner, path) in relationships {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let doc = parse_json(&read_text(&path)?, &name)?;
+        let member = doc
+            .get("relationships")
+            .ok_or_else(|| syntax(format!("{name} has no relationships member")))?;
+        let entries = relationship_entries(member, &name)?;
+        let target = if owner == ROOT_RELATIONSHIPS_STEM {
+            Some(&mut project.root)
+        } else {
+            project.objects.iter_mut().find(|o| o.id == owner)
+        };
+        match target {
+            Some(object) => object.relationships.extend(entries),
+            None => diags.push(Diagnostic::warning(
+                ReaderKind::ReadingObject,
+                format!("{name} names no object of this project; skipped"),
+            )),
+        }
+    }
+
+    for (stem, extension, path) in externals {
+        let Some(object) = project.objects.iter_mut().find(|o| o.id == stem) else {
+            diags.push(Diagnostic::warning(
+                ReaderKind::ReadingFile,
+                format!("{} belongs to no object; skipped", path.display()),
+            ));
+            continue;
+        };
+        let wanted = object.attribute("extension").and_then(Json::text);
+        if wanted.is_some() && wanted != extension {
+            diags.push(Diagnostic::warning(
+                ReaderKind::ReadingFile,
+                format!(
+                    "{} does not match the extension of object {stem}; skipped",
+                    path.display()
+                ),
+            ));
+            continue;
+        }
+        if object.external.is_some() {
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| {
+            ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", path.display()))
+        })?;
+        object.external = Some(ExternalFile { extension, bytes });
+    }
+
+    for object in &project.objects {
+        if object.data_file_attributes.is_some() && object.external.is_none() {
+            diags.push(Diagnostic::warning(
+                ReaderKind::ReadingFile,
+                format!(
+                    "object {} is file-backed but its file is missing",
+                    object.id
+                ),
+            ));
+        }
+    }
+
+    check_relationship_types(&mut project, &mut diags);
+    Ok(ReadOutcome {
+        project,
+        diagnostics: diags,
+    })
+}
+
+/// Writes a project folder in the separated form (§4.2): `project.json`,
+/// one `<id>.json` per object, one `<owner>.relationships.json` per owner
+/// with relationships, the external files and `modelMapping.json`. The
+/// folder is created when missing; existing files of the same names are
+/// replaced.
+///
+/// # Errors
+/// [`ReadError`] for an unusable id or a write failure.
+pub fn write_project(project: &Project, dir: &Path) -> Result<(), ReadError> {
+    fs::create_dir_all(dir)
+        .map_err(|e| ReadError::new(ReaderKind::ReadingFile, format!("{}: {e}", dir.display())))?;
+    write_file(
+        &dir.join(PROJECT_FILE),
+        project.root.document_text().as_bytes(),
+    )?;
+    let relationships_doc = |entries: &[RelationshipEntry]| {
+        json::to_text(&Json::Object(vec![(
+            "relationships".to_owned(),
+            relationships_member(entries),
+        )]))
+    };
+    if !project.root.relationships.is_empty() {
+        write_file(
+            &dir.join(format!("{ROOT_RELATIONSHIPS_STEM}{RELATIONSHIPS_SUFFIX}")),
+            relationships_doc(&project.root.relationships).as_bytes(),
+        )?;
+    }
+    for object in &project.objects {
+        write_object_document(dir, object)?;
+        if !object.relationships.is_empty() {
+            write_file(
+                &dir.join(format!("{}{RELATIONSHIPS_SUFFIX}", object.id)),
+                relationships_doc(&object.relationships).as_bytes(),
+            )?;
+        }
+    }
+    if let Some(mapping) = &project.model_mapping {
+        write_file(
+            &dir.join(MODEL_MAPPING_FILE),
+            json::to_text(mapping).as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1934,7 +3269,7 @@ mod tests {
     }
 
     #[test]
-    fn space_ending_native_names_are_preserved() {
+    fn space_ending_keys_are_preserved() {
         // ProblemDefinitionStudyBase carries `Attributes ` (kind 3) with its
         // trailing space before the equals sign.
         let pdb = find("ProblemDefinitionStudyBase");
@@ -1976,36 +3311,11 @@ mod tests {
         // Vector3d: X, Y and Z share the Magnitude kind (doubles).
         let v3 = find("Vector3d");
         assert_eq!(v3.fields, &[("X", 15), ("Y", 15), ("Z", 15)]);
-        // A dash means no static names recovered: the field list is empty.
+        // A type without local fields has an empty list.
         assert!(find("GeometryIdealizationBase").fields.is_empty());
         assert!(find("Project").fields.is_empty());
         assert!(find("ProjectSimulation").fields.is_empty());
         assert!(find("RigidBody").fields.is_empty());
-    }
-
-    #[test]
-    fn kind_constants_are_the_native_numbers() {
-        assert_eq!(KIND_STRING, 1);
-        assert_eq!(KIND_NESTED, 2);
-        assert_eq!(KIND_COLLECTION, 3);
-        assert_eq!(KIND_ENUM, 4);
-        assert_eq!(KIND_BOOLEAN, 5);
-        assert_eq!(KIND_DOUBLE, 15);
-        assert_eq!(KIND_OBJECT_POINTER, 16);
-        assert_eq!(KIND_ID, 21);
-        assert_eq!(KIND_VERSION, 22);
-        // The table uses the settled kinds for the named examples.
-        assert!(find("LoadCase").fields.contains(&("Name", KIND_STRING)));
-        assert!(
-            find("ConstraintBase")
-                .fields
-                .contains(&("LoadCaseId", KIND_ID))
-        );
-        assert!(
-            find("SolverStudyBase")
-                .fields
-                .contains(&("Version", KIND_VERSION))
-        );
     }
 
     #[test]
@@ -2075,66 +3385,268 @@ mod tests {
         assert_eq!(check_version([14, 160, 6], library), VersionCheck::Ok);
     }
 
+    /// A fresh, empty scratch folder for one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cw-simulation-scalaris-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_project() -> Project {
+        let mut project = Project::new("p");
+        let mut load = ScalarisObject::new("0", "ForceLoad");
+        load.set_attribute("Magnitude", Json::number(12.5));
+        load.set_attribute("ActAlongNormal", Json::Bool(false));
+        let mut geometry = ScalarisObject::new("1", "Geometry");
+        geometry.set_attribute("extension", Json::string("smt"));
+        geometry.data_file_attributes =
+            Some(Json::Object(vec![("size".to_owned(), Json::integer(5))]));
+        geometry.external = Some(ExternalFile {
+            extension: Some("smt".to_owned()),
+            bytes: b"solid".to_vec(),
+        });
+        let lc = ScalarisObject::new("lc", "LoadCase");
+        project.root.relate("lc", "LoadCase");
+        project.add(lc).unwrap();
+        project.add(geometry).unwrap();
+        project.add(load).unwrap();
+        project.objects[2].relate("0", "ForceLoad");
+        project.model_mapping = Some(json::parse(r#"{"body1":"1"}"#).unwrap());
+        project
+    }
+
     #[test]
-    fn folder_layout_rules() {
-        // A folder without project.json is rejected.
-        assert!(!folder_has_project(false));
+    fn field_kinds_check_values() {
+        assert_eq!(FieldKind::from_code(15), FieldKind::Double);
+        assert_eq!(FieldKind::from_code(13), FieldKind::Other(13));
+        assert!(FieldKind::Double.accepts(&Json::number(1.0)));
+        assert!(!FieldKind::Double.accepts(&Json::string("1")));
+        assert!(FieldKind::ObjectPointer.accepts(&Json::Null));
+        assert!(FieldKind::Other(13).accepts(&Json::string("x")));
+        assert!(!FieldKind::Boolean.accepts(&Json::integer(1)));
+    }
+
+    #[test]
+    fn known_types_and_base_types() {
+        assert!(is_known_type("ForceLoad"));
+        assert!(is_known_type("Body"));
+        assert!(!is_known_type("ThermalShockLoad"));
+        assert_eq!(base_type_for("ThermalShockLoad"), Some("LoadBase"));
+        // The longest family stem wins.
+        assert_eq!(base_type_for("FancySolverStudy"), Some("SolverStudyBase"));
+        assert_eq!(base_type_for("Gizmo"), None);
         assert_eq!(
-            MISSING_PROJECT_MESSAGE,
-            "folder does not contain project.json"
+            future_object_outcome("ThermalShockLoad"),
+            FutureObjectOutcome::CarriedForward
         );
-        // Numbered object documents and relationship documents.
-        assert_eq!(object_document_name(0), "0.json");
         assert_eq!(
-            relationships_document_name("materials"),
-            "materials.relationships.json"
+            future_object_outcome("Gizmo"),
+            FutureObjectOutcome::SkippedWithWarning
         );
-        // A relationships member is valid only with an array `data`.
-        assert!(relationships_member_ok(true, true));
-        assert!(!relationships_member_ok(false, true));
-        assert!(!relationships_member_ok(true, false));
+        assert_eq!(
+            future_object_outcome("Body"),
+            FutureObjectOutcome::KnownType
+        );
+    }
+
+    #[test]
+    fn folder_round_trip() {
+        let dir = scratch("round-trip");
+        let project = sample_project();
+        write_project(&project, &dir).unwrap();
+        for name in [
+            "project.json",
+            "project.relationships.json",
+            "0.json",
+            "1.json",
+            "1.file.smt",
+            "lc.json",
+            "lc.relationships.json",
+            "modelMapping.json",
+        ] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.join("0.json")).unwrap(),
+            r#"{"data":{"type":"ForceLoad","id":"0","attributes":{"Magnitude":12.5,"ActAlongNormal":false}}}"#
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("lc.relationships.json")).unwrap(),
+            r#"{"relationships":{"data":[{"id":"0","type":"ForceLoad"}]}}"#
+        );
+        let outcome = read_project(&dir).unwrap();
+        assert_eq!(outcome.diagnostics, []);
+        assert_eq!(outcome.project, project);
+        // Numeric ids come first, by value.
+        let ids: Vec<&str> = outcome
+            .project
+            .objects
+            .iter()
+            .map(|o| o.id.as_str())
+            .collect();
+        assert_eq!(ids, ["0", "1", "lc"]);
+    }
+
+    #[test]
+    fn single_document_round_trip() {
+        let mut project = sample_project();
+        let text = project.to_single_document();
+        assert!(text.starts_with(r#"{"data":{"type":"Project","id":"p","attributes":{"Version":"14.160.6"},"relationships":"#));
+        let outcome = Project::from_single_document(&text).unwrap();
+        // External files are not part of the single-file form.
+        project.objects[1].external = None;
+        assert_eq!(outcome.project, project);
+    }
+
+    #[test]
+    fn folder_rejections() {
+        let dir = scratch("rejections");
+        let err = read_project(&dir.join("absent")).unwrap_err();
+        assert_eq!(err.kind, ReaderKind::PathNotDirectory);
+        let err = read_project(&dir).unwrap_err();
+        assert_eq!(err.kind, ReaderKind::ReadingFile);
+        assert_eq!(err.message, MISSING_PROJECT_MESSAGE);
+        fs::write(dir.join("project.json"), "{\"data\":").unwrap();
+        assert_eq!(read_project(&dir).unwrap_err().kind, ReaderKind::JsonSyntax);
+        fs::write(
+            dir.join("project.json"),
+            r#"{"data":{"type":"Project","id":"p","attributes":{}}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("project.relationships.json"), r#"{"other":1}"#).unwrap();
+        assert_eq!(read_project(&dir).unwrap_err().kind, ReaderKind::JsonSyntax);
+        fs::write(
+            dir.join("project.relationships.json"),
+            r#"{"relationships":{"data":{"id":"0"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(read_project(&dir).unwrap_err().kind, ReaderKind::JsonSyntax);
+    }
+
+    #[test]
+    fn version_rules_on_read() {
+        let doc = |version: &str| {
+            format!(
+                r#"{{"data":{{"type":"Project","id":"p","attributes":{{"Version":"{version}"}}}}}}"#
+            )
+        };
+        let err = Project::from_single_document(&doc("15.0.0")).unwrap_err();
+        assert_eq!((err.kind, err.code), (ReaderKind::HigherVersion, -9992));
+        let err = Project::from_single_document(&doc("14.1")).unwrap_err();
+        assert_eq!((err.kind, err.code), (ReaderKind::BadVersionFormat, -9991));
+        let err = Project::from_single_document(&doc("14.x.0")).unwrap_err();
+        assert_eq!(err.kind, ReaderKind::BadVersionFormat);
+        let warn = Project::from_single_document(&doc("14.161.0")).unwrap();
+        assert_eq!(warn.diagnostics.len(), 1);
+        assert_eq!(warn.diagnostics[0].code, 2);
+        assert_eq!(warn.diagnostics[0].severity, Severity::Warning);
+        for fine in ["14.160.9", "13.999.0", "14.0.0"] {
+            assert_eq!(
+                Project::from_single_document(&doc(fine))
+                    .unwrap()
+                    .diagnostics,
+                []
+            );
+        }
+    }
+
+    #[test]
+    fn future_objects_and_type_mismatches() {
+        let text = r#"{"data":{"type":"Project","id":"p","attributes":{},
+            "relationships":{"data":[{"id":"0","type":"PressureLoad"},{"id":"2","type":"ThermalShockLoad"}]}},
+          "included":[
+            {"type":"ForceLoad","id":"0","attributes":{"Magnitude":"heavy","ActAlongNormal":1}},
+            {"type":"Gizmo","id":"1","attributes":{}},
+            {"type":"ThermalShockLoad","id":"2","attributes":{"Peak":3},"extraMember":[1]}
+          ]}"#;
+        let outcome = Project::from_single_document(text).unwrap();
+        let kinds: Vec<ReaderKind> = outcome.diagnostics.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ReaderKind::JsonValueNotConvertibleToReal,
+                ReaderKind::ReadingObject,
+                ReaderKind::ReadingFutureObject,
+                ReaderKind::ReadingFutureObject,
+                ReaderKind::FutureObjectLoaded,
+                ReaderKind::ReadingObject,
+            ]
+        );
+        let p = &outcome.project;
+        // The unknown type without a base is skipped.
+        assert!(p.object("1").is_none());
+        // The future object is carried forward unchanged.
+        let future = p.object("2").unwrap();
+        assert!(future.future);
+        assert_eq!(
+            future.extra,
+            [("extraMember".to_owned(), json::parse("[1]").unwrap())]
+        );
+        // The mismatched relationship entry is dropped, the other kept.
+        assert_eq!(
+            p.root.relationships,
+            [RelationshipEntry {
+                id: "2".to_owned(),
+                type_name: "ThermalShockLoad".to_owned()
+            }]
+        );
+        // A mismatched value is kept as read.
+        assert_eq!(
+            p.object("0").unwrap().attribute("Magnitude"),
+            Some(&Json::string("heavy"))
+        );
     }
 
     #[test]
     fn external_file_suffix_rules() {
-        // attributes.extension forms a .file.<extension> suffix.
-        assert_eq!(external_file_name(Some("smt")), ".file.smt");
-        // A bare .file is also handled.
-        assert_eq!(external_file_name(None), ".file");
-        // Ids are strings even when filenames have numeric stems.
-        assert_eq!(id_from_stem("0"), "0");
-        assert_eq!(id_from_stem("42"), "42");
+        let dir = scratch("external");
+        fs::write(
+            dir.join("7.json"),
+            r#"{"data":{"type":"BinarySerializer","attributes":{}}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("7.file"), b"raw").unwrap();
+        let object = read_object_document(&dir.join("7.json")).unwrap();
+        // The id defaults to the numeric stem, as a string.
+        assert_eq!(object.id, "7");
+        assert_eq!(
+            object.external,
+            Some(ExternalFile {
+                extension: None,
+                bytes: b"raw".to_vec()
+            })
+        );
+        let out = scratch("external-out");
+        write_object_document(&out, &object).unwrap();
+        assert_eq!(fs::read(out.join("7.file")).unwrap(), b"raw");
+        let again = read_object_document(&out.join("7.json")).unwrap();
+        assert_eq!(again, object);
+        // attributes.extension picks the .file.<extension> suffix.
+        fs::write(
+            dir.join("8.json"),
+            r#"{"data":{"type":"Geometry","id":"8","attributes":{"extension":"smt"}}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("8.file.smt"), b"smt").unwrap();
+        fs::write(dir.join("8.file"), b"bare").unwrap();
+        let geometry = read_object_document(&dir.join("8.json")).unwrap();
+        assert_eq!(geometry.external.unwrap().bytes, b"smt");
     }
 
     #[test]
-    fn future_object_handling() {
-        // Known types are not future objects.
-        assert_eq!(
-            future_object_outcome(true, true),
-            FutureObjectOutcome::KnownType
-        );
-        // An unknown type with a creatable base class is carried forward.
-        assert_eq!(
-            future_object_outcome(false, true),
-            FutureObjectOutcome::CarriedForward
-        );
-        // An unknown type without a base class is skipped with a warning.
-        assert_eq!(
-            future_object_outcome(false, false),
-            FutureObjectOutcome::SkippedWithWarning
-        );
-        // A JSON/object type mismatch is skipped with a warning, not an error.
-        const { assert!(!TYPE_MISMATCH_IS_ERROR) };
-    }
-
-    #[test]
-    fn name_level_inventories() {
-        assert_eq!(REFERENCE_STYLES.len(), 3);
-        assert_eq!(BINARY_SERIALIZERS.len(), 2);
-        assert_eq!(MESH_ENCODINGS.len(), 4);
-        assert!(MESH_ENCODINGS.contains(&"MeshRunLengthEncoding"));
-        assert!(MESH_ENCODINGS.contains(&"MultiBlockMesh"));
-        assert_eq!(SEPARATED_WRITER_MEMBERS.len(), 5);
-        assert!(SEPARATED_WRITER_MEMBERS.contains(&"datafileattributes"));
+    fn unusable_ids_are_refused() {
+        let mut project = Project::new("p");
+        for id in ["", "a/b", "..", "project", "x.relationships", "y.file"] {
+            assert!(
+                project.add(ScalarisObject::new(id, "Body")).is_err(),
+                "{id:?}"
+            );
+        }
+        project.add(ScalarisObject::new("a", "Body")).unwrap();
+        assert!(project.add(ScalarisObject::new("a", "Body")).is_err());
     }
 }
