@@ -146,8 +146,10 @@ pub use custom_feature::{
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
-    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState, LineageId,
-    LinkStatus, add_derive, bind_design_lineage, design_lineage, record_source_version,
+    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState,
+    DocumentReference, LineageId, LinkStatus, add_derive, bind_design_lineage,
+    derive_would_close_cycle, design_lineage, record_source_version, register_source_design,
+    register_source_entity, set_source_design_available,
 };
 pub use direct_edit::{
     MergeFacesFeatureInput, MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatureInput,
