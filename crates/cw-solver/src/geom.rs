@@ -72,7 +72,9 @@ impl<R: Real> V2<R> {
         if l.v() == 0.0 {
             self
         } else {
-            Self::new(self.x / l, self.y / l)
+            // Each coordinate times the reciprocal length (rounded once).
+            let k = R::c(1.0) / l;
+            Self::new(self.x * k, self.y * k)
         }
     }
     /// The plain values.
