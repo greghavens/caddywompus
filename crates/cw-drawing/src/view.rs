@@ -26,12 +26,13 @@ use crate::projection::{
 };
 use crate::settings::{CenterLineOptions, CenterMarkOptions};
 
-/// The scales an automatic scale snaps to on ISO sheets.
+/// The scales an automatic scale snaps to on the A0..A4 sheets.
 pub const ISO_SCALES: [f64; 13] = [
     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
 ];
 
-/// The extra scales offered on ANSI sheets (A..E).
+/// The extra scales offered on every other sheet (A..E and custom sizes), whatever the
+/// drawing standard.
 pub const ANSI_EXTRA_SCALES: [f64; 8] = [
     1.0 / 40.0,
     1.0 / 30.0,
@@ -44,8 +45,8 @@ pub const ANSI_EXTRA_SCALES: [f64; 8] = [
 ];
 
 /// The sheet reach `R` of the automatic scale: a model whose bounding-box diagonal is `R`
-/// centimetres is drawn at 1:1. Portrait and landscape differ; a custom sheet uses its
-/// shorter side.
+/// centimetres is drawn at 1:1. Portrait and landscape differ; a custom sheet takes its
+/// shorter side in whole millimetres converted to inches.
 #[must_use]
 pub fn auto_scale_reach(
     size: SheetSizes,
@@ -58,16 +59,13 @@ pub fn auto_scale_reach(
         SheetSizes::A2Iso => (16.54, 17.65),
         SheetSizes::A3Iso => (11.69, 11.5),
         SheetSizes::A4Iso => (9.0, 7.15),
-        SheetSizes::AAsme => (9.83, 6.65),
+        SheetSizes::AAsme => (9.8298, 6.65),
         SheetSizes::BAsme => (11.0, 9.28),
         SheetSizes::CAsme => (17.0, 16.51),
         SheetSizes::DAsme => (22.0, 23.5),
         SheetSizes::EAsme => (34.0, 37.46),
         SheetSizes::Custom => {
-            // Scaled like an A3 landscape sheet by the shorter side.
-            let short = paper_mm.0.min(paper_mm.1);
-            let r = short * 11.5 / 297.0;
-            return r;
+            return paper_mm.0.min(paper_mm.1).trunc() * CUSTOM_REACH_PER_MM;
         }
     };
     if orientation == SheetOrientationTypes::Portrait {
@@ -77,13 +75,55 @@ pub fn auto_scale_reach(
     }
 }
 
+/// The reach (per whole millimetre of the shorter side) of a custom sheet.
+pub const CUSTOM_REACH_PER_MM: f64 = 0.039_370_1;
+
+/// What a base view shows, as far as the automatic scale is concerned: the reach is
+/// multiplied by [`AutoScaleSource::reach_factor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoScaleSource {
+    /// A design (factor 1).
+    Design,
+    /// A sheet-metal flat pattern (factor 2).
+    FlatPattern,
+    /// An animation storyboard (factor 2.5).
+    Animation,
+}
+
+impl AutoScaleSource {
+    /// The reach multiplier.
+    #[must_use]
+    pub fn reach_factor(self) -> f64 {
+        match self {
+            Self::Design => 1.0,
+            Self::FlatPattern => 2.0,
+            Self::Animation => 2.5,
+        }
+    }
+}
+
+/// Whether a sheet size snaps automatic scales to the longer list ([`ANSI_EXTRA_SCALES`]
+/// added): every size but A0..A4.
+#[must_use]
+pub fn auto_scale_uses_ansi_list(size: SheetSizes) -> bool {
+    !matches!(
+        size,
+        SheetSizes::A0Iso
+            | SheetSizes::A1Iso
+            | SheetSizes::A2Iso
+            | SheetSizes::A3Iso
+            | SheetSizes::A4Iso
+    )
+}
+
 /// The automatic scale for a model whose bounding-box diagonal is `diag_cm`, with the sheet
 /// reach `reach` ([`auto_scale_reach`]): the raw ratio `reach / diag` is rounded (below 1 up
-/// to the next hundredth, from 1 down to a whole number) and snapped to the largest offered
-/// scale not above it; a ratio below every offered scale is kept.
+/// to the next hundredth, from 1 down to a whole number, only between 0.007 and 130) and
+/// snapped to the largest offered scale not above it. A ratio below every offered scale is
+/// kept, rounded to six decimals. A zero reach or an empty model gives 1:1.
 #[must_use]
 pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
-    if diag_cm <= 0.0 || !diag_cm.is_finite() {
+    if diag_cm <= 0.0 || !diag_cm.is_finite() || reach <= 0.0 || !reach.is_finite() {
         return 1.0;
     }
     let mut s = reach / diag_cm;
@@ -104,7 +144,7 @@ pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
         .fold(None, |best: Option<f64>, c| {
             Some(best.map_or(c, |b| b.max(c)))
         })
-        .unwrap_or(s)
+        .unwrap_or_else(|| (s * 1e6).round() / 1e6)
 }
 
 /// A reference to one view curve: the view and the curve's handle.
@@ -522,6 +562,11 @@ pub struct View {
     /// The design components the view shows (all visible bodies when unset).
     #[serde(default)]
     pub(crate) components: Option<Vec<String>>,
+    /// The kind of design a root view shows, recorded when the view is made or limited to
+    /// components (dependent views show what their root shows). Templates read it to decide
+    /// what each of their sheets is for.
+    #[serde(default)]
+    pub(crate) source: Option<crate::auto_dimension::AutoDimensionModelType>,
     pub(crate) label: String,
 }
 
@@ -693,7 +738,7 @@ fn classify_round(
     let e = topo.edge(edge)?;
     let mut c3 = e.curve.clone()?;
     if *m != Matrix4::IDENTITY {
-        c3.transform_by(m).ok()?;
+        c3.transform_proper(m).ok()?;
     }
     let (full, radius) = match &c3 {
         Curve3D::Circle(c) => (true, c.radius()),
@@ -713,7 +758,7 @@ fn classify_round(
             continue;
         };
         let mut surface = face.surface.clone();
-        if *m != Matrix4::IDENTITY && surface.transform_by(m).is_err() {
+        if *m != Matrix4::IDENTITY && surface.transform_proper(m).is_err() {
             continue;
         }
         let (origin, axis) = match &surface {
@@ -746,7 +791,7 @@ fn classify_round(
                 let Some(mut k) = e2.curve.clone() else {
                     continue;
                 };
-                if *m != Matrix4::IDENTITY && k.transform_by(m).is_err() {
+                if *m != Matrix4::IDENTITY && k.transform_proper(m).is_err() {
                     continue;
                 }
                 let kr = cw_math::eval::CurveEvaluator::parameter_range(&k);
@@ -793,8 +838,9 @@ pub const PROJECTION_BOX_MARGIN_MM: f64 = 3.25;
 
 /// The side of a box a projected view goes to, `(sx, sy)` with each -1, 0 or 1. Outside the
 /// box (edges count as inside), the point's position gives one of eight directions. Inside,
-/// the box's diagonals split it into four triangles and the triangle holding the point gives
-/// top, bottom, left or right; the exact centre gives none.
+/// the box's diagonals split it: above both diagonals is top, above only the rising one is
+/// left, above only the falling one is right, otherwise bottom (so a point on a diagonal
+/// falls to the side below it); the exact centre gives none.
 fn projection_side(p: Point2, lo: Point2, hi: Point2) -> Option<(i32, i32)> {
     let sx = if p.x > hi.x {
         1
@@ -814,17 +860,18 @@ fn projection_side(p: Point2, lo: Point2, hi: Point2) -> Option<(i32, i32)> {
         return Some((sx, sy));
     }
     let c = lo.midpoint(hi);
-    let (w, h) = ((hi.x - lo.x).max(1e-12), (hi.y - lo.y).max(1e-12));
-    // Normalised offsets: the diagonals are |u| = |v|.
-    let u = (p.x - c.x) / w;
-    let v = (p.y - c.y) / h;
-    if u == 0.0 && v == 0.0 {
+    let k = (hi.y - lo.y) / (hi.x - lo.x).max(1e-12);
+    let (dx, dy) = (p.x - c.x, p.y - c.y);
+    if dx == 0.0 && dy == 0.0 {
         return None;
     }
-    Some(if u.abs() > v.abs() {
-        (if u > 0.0 { 1 } else { -1 }, 0)
-    } else {
-        (0, if v > 0.0 { 1 } else { -1 })
+    let over_rising = dy > k * dx;
+    let over_falling = dy > -k * dx;
+    Some(match (over_rising, over_falling) {
+        (true, true) => (0, 1),
+        (true, false) => (-1, 0),
+        (false, true) => (1, 0),
+        (false, false) => (0, -1),
     })
 }
 
@@ -997,6 +1044,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "base view creation")
@@ -1037,6 +1085,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "perspective view creation")
@@ -1076,6 +1125,40 @@ impl Drawing {
             return check_status(EngineStatus::InvalidInput, "projected view creation")
                 .map(|()| ViewId(0));
         };
+        self.insert_projected(sheet, &parent, (sx, sy), at)
+    }
+
+    /// Adds a view projected from `parent` toward a known sheet side `(sx, sy)` (automatic
+    /// creation, which knows the zone of each view): placed at the paper point `at_mm`,
+    /// snapped into line with the parent for an orthographic side. A flat-pattern view may
+    /// be the parent here.
+    pub(crate) fn add_projected_view_toward(
+        &mut self,
+        sheet: SheetId,
+        parent: ViewId,
+        side: (i32, i32),
+        at_mm: Point2,
+    ) -> DrawingResult<ViewId> {
+        let parent = self.view(parent)?.clone();
+        if !matches!(
+            parent.kind,
+            ViewTypes::Base | ViewTypes::Projected | ViewTypes::FlatPattern
+        ) {
+            return Err(DrawingError::bad_call(
+                "the parent must be a base, projected or flat-pattern view",
+            ));
+        }
+        self.sheet(sheet)?;
+        self.insert_projected(sheet, &parent, side, at_mm)
+    }
+
+    fn insert_projected(
+        &mut self,
+        sheet: SheetId,
+        parent: &View,
+        (sx, sy): (i32, i32),
+        at: Point2,
+    ) -> DrawingResult<ViewId> {
         let frame = parent
             .frame
             .projected(sx, sy, self.third_angle())
@@ -1114,6 +1197,7 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "projected view creation")
@@ -1186,19 +1270,22 @@ impl Drawing {
             breaks: Vec::new(),
             break_gap: 0.0,
             components: None,
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "auxiliary view creation")
     }
 
-    /// Adds the flat pattern of a sheet-metal design as a view (automatic creation).
+    /// Adds the flat pattern of a sheet-metal design (or, with `component`, of one
+    /// sheet-metal component of it) as a view (automatic creation), drawn with a sheet
+    /// kind's view preferences.
     pub(crate) fn add_flat_pattern_view(
         &mut self,
         sheet: SheetId,
         center_mm: Point2,
         scale: f64,
-        style: DrawingViewStyleTypes,
-        tangent: TangentEdgeDisplayTypes,
+        prefs: &crate::preferences::DrawingViewPreferences,
+        component: Option<String>,
     ) -> DrawingResult<ViewId> {
         let frame =
             ViewFrame::for_orientation(ViewOrientationTypes::Top).ok_or_else(rejected_value)?;
@@ -1212,12 +1299,12 @@ impl Drawing {
             center: center_mm,
             scale,
             effective_scale: scale,
-            style,
-            tangent,
+            style: prefs.style(),
+            tangent: prefs.tangent_edges_type(),
             interference: false,
             thread: false,
-            center_marks: CenterMarkOptions::with_flag(true),
-            center_lines: CenterLineOptions::default(),
+            center_marks: prefs.center_mark_options,
+            center_lines: prefs.center_line_options,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
             edges: Vec::new(),
@@ -1225,24 +1312,105 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            components: None,
+            components: component.map(|c| vec![c]),
+            source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
+    }
+
+    /// Removes a view with every view that depends on it, and their dimensions and center
+    /// marks (automatic creation drops repeated projections this way).
+    pub(crate) fn remove_view_chain(&mut self, id: ViewId) -> DrawingResult<()> {
+        let sheet = self.view_sheet(id)?;
+        let mut ids = vec![id];
+        let mut i = 0;
+        while i < ids.len() {
+            let parent = ids[i];
+            ids.extend(
+                self.sheet(sheet)?
+                    .content
+                    .views
+                    .iter()
+                    .filter(|v| v.parent == Some(parent))
+                    .map(|v| v.id),
+            );
+            i += 1;
+        }
+        let content = &mut self.sheet_mut(sheet)?.content;
+        content.views.retain(|v| !ids.contains(&v.id));
+        content.dimensions.retain(|d| !ids.contains(&d.view));
+        content
+            .center_marks
+            .retain(|m| !ids.contains(&m.curve.view));
+        Ok(())
+    }
+
+    /// The root of a view's chain (the view itself when it has no parent).
+    pub(crate) fn root_of<'a>(&'a self, view: &'a View) -> &'a View {
+        let mut root = view;
+        let mut guard = 0;
+        while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
+            root = parent;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        root
+    }
+
+    /// The flat pattern a view's chain shows: that of the root's single component when the
+    /// root is limited to one, otherwise the design's. `None` when the chain's root is not a
+    /// flat-pattern view or there is no such flat pattern.
+    pub(crate) fn view_flat_pattern(&self, view: &View) -> Option<crate::model::ModelFlatPattern> {
+        let root = self.root_of(view);
+        if root.kind != ViewTypes::FlatPattern {
+            return None;
+        }
+        let r = self.reference.as_ref()?;
+        match root.components.as_deref() {
+            Some([one]) => r.model.component_flat_pattern(one),
+            _ => r.model.flat_pattern(),
+        }
+    }
+
+    /// The kind of design a root view of a kind shows when limited to some components (all
+    /// of them with `None`): a flat-pattern view shows a flat pattern; one component is a
+    /// folded model when it is sheet metal and otherwise a component; several are a
+    /// sub-assembly; the whole design is the folded model of a sheet-metal design, the main
+    /// assembly of a design with components, and otherwise a component.
+    pub(crate) fn design_kind_of(
+        &self,
+        kind: ViewTypes,
+        components: Option<&[String]>,
+    ) -> crate::auto_dimension::AutoDimensionModelType {
+        use crate::auto_dimension::AutoDimensionModelType as K;
+        if kind == ViewTypes::FlatPattern {
+            return K::FlatPattern;
+        }
+        let Some(r) = &self.reference else {
+            return K::Component;
+        };
+        match components {
+            Some([one]) if r.model.component_flat_pattern(one).is_some() => K::FoldedModel,
+            Some(list) if list.len() > 1 => K::SubAssembly,
+            Some(_) => K::Component,
+            None if r.model.flat_pattern().is_some() => K::FoldedModel,
+            None if !r.model.components(r.configuration.as_deref()).is_empty() => K::MainAssembly,
+            None => K::Component,
+        }
     }
 
     fn insert_view(&mut self, sheet: SheetId, mut view: View, op: &str) -> DrawingResult<ViewId> {
         if self.reference.is_none() {
             check_status(EngineStatus::DocumentRejected, op)?;
         }
-        if view.kind == ViewTypes::FlatPattern {
-            let has_flat = self
-                .reference
-                .as_ref()
-                .is_some_and(|r| r.model.flat_pattern().is_some());
-            if !has_flat {
-                check_status(EngineStatus::InvalidInput, op)?;
-            }
+        if view.kind == ViewTypes::FlatPattern && self.view_flat_pattern(&view).is_none() {
+            check_status(EngineStatus::InvalidInput, op)?;
+        }
+        if view.parent.is_none() {
+            view.source = Some(self.design_kind_of(view.kind, view.components.as_deref()));
         }
         view.id = ViewId(self.next());
         // Auxiliary views take the next letter not used by another auxiliary view; other
@@ -1304,19 +1472,14 @@ impl Drawing {
         Ok(self.effective_style(v))
     }
 
-    fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
-        if view.kind == ViewTypes::FlatPattern {
+    pub(crate) fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
+        // Dependent views show what their root view shows.
+        let root = self.root_of(view);
+        if root.kind == ViewTypes::FlatPattern {
             return self
-                .reference
-                .as_ref()
-                .and_then(|r| r.model.flat_pattern())
+                .view_flat_pattern(view)
                 .map(|f| vec![(f.body.body, f.body.transform)])
                 .unwrap_or_default();
-        }
-        // Dependent views show what their root view shows.
-        let mut root = view;
-        while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
-            root = parent;
         }
         let components = root.components.clone();
         self.model_bodies()
@@ -1327,13 +1490,22 @@ impl Drawing {
     }
 
     /// Restricts a view (and the views projected from it) to some design components, then
-    /// recomputes it.
+    /// recomputes it. A root view records the kind of design it now shows.
     pub(crate) fn set_view_components(
         &mut self,
         id: ViewId,
         components: Option<Vec<String>>,
     ) -> DrawingResult<()> {
-        self.view_mut(id)?.components = components;
+        let (kind, root) = {
+            let v = self.view(id)?;
+            (v.kind, v.parent.is_none())
+        };
+        let source = root.then(|| self.design_kind_of(kind, components.as_deref()));
+        let v = self.view_mut(id)?;
+        v.components = components;
+        if root {
+            v.source = source;
+        }
         self.regenerate_view(id)
     }
 
@@ -1398,14 +1570,13 @@ impl Drawing {
             s
         } else {
             let diag = bodies_extent(&bodies).map_or(0.0, |(a, b)| a.distance_to(b));
-            let mut reach = auto_scale_reach(size, orientation, paper);
-            if view.kind == ViewTypes::FlatPattern {
-                reach *= 2.0;
-            }
-            let ansi = size.is_asme()
-                || (size == SheetSizes::Custom
-                    && self.standard() == crate::enums::DrawingStandardTypes::Asme);
-            auto_scale(diag, reach, ansi)
+            let source = if view.kind == ViewTypes::FlatPattern {
+                AutoScaleSource::FlatPattern
+            } else {
+                AutoScaleSource::Design
+            };
+            let reach = auto_scale_reach(size, orientation, paper) * source.reach_factor();
+            auto_scale(diag, reach, auto_scale_uses_ansi_list(size))
         };
         // Stable handles: reuse the handle of the same source piece.
         let mut previous: HashMap<PieceKey, u64> = HashMap::new();
@@ -1539,7 +1710,16 @@ impl Drawing {
     /// inherited) scale. [`view_effective_scale`](Self::view_effective_scale) gives the scale
     /// the view is drawn at.
     pub fn view_scale(&self, id: ViewId) -> DrawingResult<f64> {
-        Ok(self.view(id)?.scale)
+        let v = self.view(id)?;
+        // Base views report 0 while automatically scaled; views that inherit their
+        // parent's scale report the scale in use.
+        Ok(
+            if v.scale <= 0.0 && matches!(v.kind, ViewTypes::Projected | ViewTypes::Auxiliary) {
+                v.effective_scale
+            } else {
+                v.scale
+            },
+        )
     }
 
     /// The scale the view is drawn at (an automatic or inherited scale resolved).
@@ -1846,7 +2026,7 @@ fn axis_lines(
         for fid in body.faces() {
             let Some(face) = topo.face(fid) else { continue };
             let mut s = face.surface.clone();
-            if *m != Matrix4::IDENTITY && s.transform_by(m).is_err() {
+            if *m != Matrix4::IDENTITY && s.transform_proper(m).is_err() {
                 continue;
             }
             let (origin, axis) = match &s {
@@ -1872,7 +2052,7 @@ fn axis_lines(
                     let Some(mut curve) = e.curve.clone() else {
                         continue;
                     };
-                    if *m != Matrix4::IDENTITY && curve.transform_by(m).is_err() {
+                    if *m != Matrix4::IDENTITY && curve.transform_proper(m).is_err() {
                         continue;
                     }
                     let r = cw_math::eval::CurveEvaluator::parameter_range(&curve);
@@ -2006,8 +2186,35 @@ mod tests {
         assert_eq!(auto_scale(1.0, 11.5, false), 10.0);
         assert_eq!(auto_scale(1.0, 9.28, true), 8.0);
         assert_eq!(auto_scale(3.0, 9.28, true), 2.0);
-        assert!((auto_scale(10_000.0, 11.5, false) - 0.00115).abs() < 1e-12);
+        assert_eq!(auto_scale(10_000.0, 11.5, false), 0.00115);
+        assert_eq!(auto_scale(30_000.0, 11.5, false), 0.000383);
         assert_eq!(auto_scale(0.0, 11.5, false), 1.0);
+        assert_eq!(auto_scale(10.0, 0.0, false), 1.0);
+        assert_eq!(auto_scale(0.05, 11.5, false), 100.0);
+        // A 0.2625 ratio rounds up to 0.27 and snaps to 1:4 on the longer list.
+        assert_eq!(auto_scale(30.0, 7.875, true), 0.25);
+        assert_eq!(auto_scale(30.0, 7.875, false), 0.2);
+        assert_eq!(
+            auto_scale_reach(
+                SheetSizes::Custom,
+                SheetOrientationTypes::Landscape,
+                (300.0, 200.7)
+            ),
+            200.0 * CUSTOM_REACH_PER_MM
+        );
+        assert_eq!(
+            auto_scale_reach(
+                SheetSizes::AAsme,
+                SheetOrientationTypes::Portrait,
+                (215.9, 279.4)
+            ),
+            9.8298
+        );
+        assert!(auto_scale_uses_ansi_list(SheetSizes::Custom));
+        assert!(auto_scale_uses_ansi_list(SheetSizes::BAsme));
+        assert!(!auto_scale_uses_ansi_list(SheetSizes::A4Iso));
+        assert_eq!(AutoScaleSource::Animation.reach_factor(), 2.5);
+        assert_eq!(AutoScaleSource::FlatPattern.reach_factor(), 2.0);
         assert_eq!(
             auto_scale_reach(
                 SheetSizes::A3Iso,
@@ -2142,7 +2349,8 @@ mod tests {
                 O::Front,
                 0.1,
             ),
-            // Custom 200 x 150 mm: reach 150 * 11.5 / 297 = 5.81; / 12.33 = 0.47 -> 0.48 -> 1:5.
+            // Custom 200 x 150 mm: reach 150 * 0.0393701 = 5.906; / 12.33 = 0.479 -> 0.48 ->
+            // custom sheets take the longer list, which offers 1:4.
             (
                 iso_mm,
                 (10.0, 6.0, 4.0),
@@ -2153,7 +2361,7 @@ mod tests {
                     d.set_sheet_custom_size(s, &c).unwrap();
                 }),
                 O::Front,
-                0.2,
+                0.25,
             ),
         ];
         for (i, ((std, units), (l, w, h), sheet, o, expected)) in cases.into_iter().enumerate() {
@@ -2225,6 +2433,24 @@ mod tests {
                 Point2::new(153.25, 153.25)
             ),
             Some((1, 1))
+        );
+        // A point on a diagonal of the box falls to the side below that diagonal.
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(20.0, 10.0));
+        assert_eq!(
+            projection_side(Point2::new(14.0, 7.0), lo, hi),
+            Some((1, 0))
+        );
+        assert_eq!(
+            projection_side(Point2::new(6.0, 7.0), lo, hi),
+            Some((-1, 0))
+        );
+        assert_eq!(
+            projection_side(Point2::new(6.0, 3.0), lo, hi),
+            Some((0, -1))
+        );
+        assert_eq!(
+            projection_side(Point2::new(10.0, 9.0), lo, hi),
+            Some((0, 1))
         );
         // Diagonal: an isometric view.
         input.placement_point = Some(DrawingPoint::create(Point2::new(250.0, 250.0)));
@@ -2303,7 +2529,8 @@ mod tests {
         let (lo, hi) = av.extent_mm().unwrap();
         assert!(((hi.x - lo.x) - 100.0).abs() < 1e-6, "{lo:?} {hi:?}");
         assert!(((hi.y - lo.y) - 40.0).abs() < 1e-6);
-        assert_eq!(d.view_scale(aux).unwrap(), 0.0);
+        // An inherited scale reports the scale in use.
+        assert_eq!(d.view_scale(aux).unwrap(), 1.0);
         assert_eq!(d.view_effective_scale(aux).unwrap(), 1.0);
         assert_eq!(av.label(), "A");
         assert_eq!(d.view(v).unwrap().label(), "");
@@ -2344,7 +2571,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 3.0),
                 2.0,
             )
-            .unwrap()
             .unwrap();
         let body = (cyl, Matrix4::IDENTITY);
         let on_edge = Point3::new(2.0, 0.0, 0.0);
@@ -2377,7 +2603,6 @@ mod tests {
                 Point3::new(0.0, 0.0, 3.0),
                 1.0,
             )
-            .unwrap()
             .unwrap();
         let model = StaticModel::new("Pin")
             .with_body(ModelBody::new("Body1", "Pin", cyl))
