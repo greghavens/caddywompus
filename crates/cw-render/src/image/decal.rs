@@ -90,7 +90,11 @@ fn ortho_vector(n: Vector3) -> Vector3 {
     }
     let b = Vector3::new(n.z, 0.0, -n.x);
     let (bx, bz) = (n.z - 0.0, -n.x - 0.0);
-    if bx * bx + 0.0 + bz * bz <= 1e-24 { a } else { b }
+    if bx * bx + 0.0 + bz * bz <= 1e-24 {
+        a
+    } else {
+        b
+    }
 }
 
 /// The placement a decal gets from a point on a face, in order:
@@ -521,8 +525,12 @@ mod tests {
         assert_eq!(i.opacity(), 0.0);
         assert!(i.set_opacity(f64::NAN));
         assert_eq!(i.opacity(), 1.0);
-        let skew =
-            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1.0, 0.0), Vector3::Z);
+        let skew = Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+        );
         assert!(i.set_transform(skew));
         assert_eq!(i.transform(), skew);
         assert!(i.set_faces(&GEO, None).is_err());
@@ -553,13 +561,22 @@ mod tests {
 
     #[test]
     fn aspect_and_plane_axes() {
-        let frame = FaceFrame { normal: Vector3::Z, u_direction: Vector3::X };
+        let frame = FaceFrame {
+            normal: Vector3::Z,
+            u_direction: Vector3::X,
+        };
         let tall = default_decal_transform(Point3::ORIGIN, frame, None, (100, 400));
         let (_, x, y, _) = tall.get_as_coordinate_system();
         assert_eq!(x, Vector3::new((1.0 / 4.0) * SQRT_2, 0.0, 0.0));
         assert_eq!(y, Vector3::new(0.0, SQRT_2, 0.0));
-        assert_eq!(ortho_vector(Vector3::new(0.01, 0.01, 1.0)), Vector3::new(1.0, 0.0, -0.01));
-        assert_eq!(ortho_vector(Vector3::new(0.0, 0.02, 1.0)), Vector3::new(-0.02, 0.0, 0.0));
+        assert_eq!(
+            ortho_vector(Vector3::new(0.01, 0.01, 1.0)),
+            Vector3::new(1.0, 0.0, -0.01)
+        );
+        assert_eq!(
+            ortho_vector(Vector3::new(0.0, 0.02, 1.0)),
+            Vector3::new(-0.02, 0.0, 0.0)
+        );
         assert_eq!(ortho_vector(Vector3::ZERO), Vector3::new(-0.0, 0.0, 0.0));
     }
 
@@ -572,10 +589,19 @@ mod tests {
         assert!(validate_decal_axes(&zero).is_ok());
         let tilted = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Z, -Vector3::Y);
         assert!(validate_decal_axes(&tilted).is_ok());
-        let skew =
-            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1e-11, 0.0), Vector3::Z);
+        let skew = Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1e-11, 0.0),
+            Vector3::Z,
+        );
         assert!(validate_decal_axes(&skew).is_err());
-        let nan = Matrix4::from_coordinate_system(on, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::Y, Vector3::Z);
+        let nan = Matrix4::from_coordinate_system(
+            on,
+            Vector3::new(f64::NAN, 0.0, 0.0),
+            Vector3::Y,
+            Vector3::Z,
+        );
         assert!(validate_decal_axes(&nan).is_err());
         assert!(is_perpendicular(Vector3::X, Vector3::new(1e-13, 1.0, 0.0)));
         assert!(!is_perpendicular(Vector3::X, Vector3::new(1e-11, 1.0, 0.0)));
@@ -614,10 +640,17 @@ mod tests {
         let face1 = [EntityRef::Face(1)];
         assert!(d.redefine(&GEO, true, moved, None, true).is_err());
         assert!(d.redefine(&GEO, false, moved, Some(&face1), true).is_err());
-        let skew =
-            Matrix4::from_coordinate_system(on, Vector3::X, Vector3::new(1.0, 1.0, 0.0), Vector3::Z);
+        let skew = Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+        );
         assert!(d.redefine(&GEO, true, skew, Some(&face1), true).is_err());
-        assert!(d.redefine(&GEO, true, moved, Some(&[EntityRef::Edge(1)]), true).is_err());
+        assert!(
+            d.redefine(&GEO, true, moved, Some(&[EntityRef::Edge(1)]), true)
+                .is_err()
+        );
         let off =
             Matrix4::from_coordinate_system(Point3::ORIGIN, Vector3::Y, -Vector3::X, Vector3::Z);
         assert!(d.redefine(&GEO, true, off, Some(&face1), true).is_err());
@@ -627,7 +660,10 @@ mod tests {
         assert!(!d.is_chain_faces());
         assert_eq!(d.transform(), tilted);
         let direct = Geo { parametric: false };
-        assert!(d.redefine(&direct, false, moved, Some(&face1), true).unwrap());
+        assert!(
+            d.redefine(&direct, false, moved, Some(&face1), true)
+                .unwrap()
+        );
         assert_eq!(d.faces(), &face1);
         assert!(d.set_opacity(f64::NAN));
         assert_eq!(d.opacity(), 1.0);
