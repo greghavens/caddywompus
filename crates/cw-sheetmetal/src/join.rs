@@ -159,11 +159,12 @@ impl Default for JoinBendComputeValues {
     }
 }
 
-/// §11 the modelable radius pass of `Na::JoinByBendComputeUtil::compute`
+/// (§11) the modelable radius pass of `Na::JoinByBendComputeUtil::compute`
 /// (`1810f78a0`): the effective radius (the override when active, otherwise the
 /// component rule's `bendRadius`) fails when it is below **0.001 cm** (0.01 mm)
-/// or not finite. Returns the first failing failure identifier, or `None` when
-/// the radius passes.
+/// or above `DBL_MAX` — the comparison shape `r < 0.001 || DBL_MAX < r` lets NaN
+/// through (both comparisons are false), while +∞ fails. Returns the first
+/// failing failure identifier, or `None` when the radius passes.
 ///
 /// The passes the compute runs before and after this one (the tag manager, the
 /// two selected edges via `set_selections`, the face-extension choice via
@@ -175,7 +176,8 @@ impl Default for JoinBendComputeValues {
 /// (UNCERTAIN SM-39).
 #[must_use]
 pub fn join_bend_compute_check(values: &JoinBendComputeValues) -> Option<&'static str> {
-    if !values.bend_radius.is_finite() || values.bend_radius < MIN_JOIN_BEND_RADIUS_CM {
+    let r = values.bend_radius;
+    if r < MIN_JOIN_BEND_RADIUS_CM || f64::MAX < r {
         return Some(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
     }
     None
@@ -193,18 +195,20 @@ pub const fn join_toolkit_relief_depth(shape: BendReliefShapes, depth: f64) -> f
     }
 }
 
-/// The SMTK relief check (`FUN_180028680`, reported with code 99): rejects any
-/// negative width, depth or remnant and any relief kind outside 0 to 3; for
-/// toolkit kind 0 it also needs width ≠ 0 and depth ≥ width/2, and for kind 1
-/// width ≠ 0 and depth ≠ 0 (which the fixed Tear depth satisfies). Kinds 2 and 3
-/// carry no further requirement. Returns true when the check passes.
+/// The SMTK relief check (`FUN_180028680`, reported with code 99): the gate is
+/// `0.0 <= width && 0.0 <= depth && 0.0 <= remnant`, so any negative value — and
+/// NaN, for which `0.0 <= x` is false — is rejected, as is any relief kind
+/// outside 0 to 3; for toolkit kind 0 it also needs width ≠ 0 and
+/// `width * 0.5 <= depth`, and for kind 1 width ≠ 0 and depth ≠ 0 (which the
+/// fixed Tear depth satisfies). Kinds 2 and 3 carry no further requirement.
+/// Returns true when the check passes.
 #[must_use]
 pub const fn join_toolkit_relief_check(kind: i32, width: f64, depth: f64, remnant: f64) -> bool {
-    if width < 0.0 || depth < 0.0 || remnant < 0.0 {
+    if !(0.0 <= width && 0.0 <= depth && 0.0 <= remnant) {
         return false;
     }
     match kind {
-        0 => width != 0.0 && depth >= width / 2.0,
+        0 => width != 0.0 && width * 0.5 <= depth,
         1 => width != 0.0 && depth != 0.0,
         2 | 3 => true,
         _ => false,
@@ -603,8 +607,9 @@ mod tests {
 
     #[test]
     fn radius_check_boundaries() {
-        // §11: below 0.001 cm or non-finite fails with
-        // JoinByBendComputeUtil.InvalidBendRadius; 0.001 itself passes.
+        // §11: below 0.001 cm or above DBL_MAX fails with
+        // JoinByBendComputeUtil.InvalidBendRadius (`r < 0.001 || DBL_MAX < r`);
+        // 0.001 itself and NaN (both comparisons false) pass.
         let values = JoinBendComputeValues {
             bend_radius: 0.0,
             ..Default::default()
@@ -630,10 +635,7 @@ mod tests {
             bend_radius: f64::NAN,
             ..Default::default()
         };
-        assert_eq!(
-            join_bend_compute_check(&values),
-            Some("JoinByBendComputeUtil.InvalidBendRadius")
-        );
+        assert_eq!(join_bend_compute_check(&values), None);
         let values = JoinBendComputeValues {
             bend_radius: f64::INFINITY,
             ..Default::default()
@@ -661,14 +663,18 @@ mod tests {
 
     #[test]
     fn toolkit_relief_check_boundaries() {
-        // SMTK FUN_180028680: negative width/depth/remnant and kinds outside
-        // 0..3 fail; kind 0 needs width ≠ 0 and depth ≥ width/2; kind 1 needs
-        // width ≠ 0 and depth ≠ 0.
+        // SMTK FUN_180028680: the `0.0 <= x` gate rejects negative values and
+        // NaN, kinds outside 0..3 fail; kind 0 needs width ≠ 0 and
+        // width*0.5 ≤ depth; kind 1 needs width ≠ 0 and depth ≠ 0.
         assert!(!join_toolkit_relief_check(0, -1.0, 1.0, 0.0));
         assert!(!join_toolkit_relief_check(0, 1.0, -1.0, 0.0));
         assert!(!join_toolkit_relief_check(0, 1.0, 1.0, -0.1));
         assert!(!join_toolkit_relief_check(4, 1.0, 1.0, 0.0));
         assert!(!join_toolkit_relief_check(-1, 1.0, 1.0, 0.0));
+        // NaN fails the `0.0 <= x` gate.
+        assert!(!join_toolkit_relief_check(0, f64::NAN, 1.0, 0.0));
+        assert!(!join_toolkit_relief_check(2, 1.0, f64::NAN, 0.0));
+        assert!(!join_toolkit_relief_check(3, 1.0, 1.0, f64::NAN));
         // Kind 0: width ≠ 0 and depth ≥ width/2.
         assert!(!join_toolkit_relief_check(0, 0.0, 1.0, 0.0));
         assert!(!join_toolkit_relief_check(0, 1.0, 0.49, 0.0));
