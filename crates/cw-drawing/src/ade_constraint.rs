@@ -328,6 +328,8 @@ pub struct DimensionRecipe {
     pub is_baseline: bool,
     /// Whether the recipe gives ordinate dimensions.
     pub is_ordinate: bool,
+    /// Copies of the dimensions the user deleted, kept with no group.
+    pub user_deleted: Vec<FungibleConstraint>,
 }
 
 /// The position of a sheet point.
@@ -549,7 +551,28 @@ impl DimensionRecipe {
             fixed_points: Vec::new(),
             is_baseline: false,
             is_ordinate: false,
+            user_deleted: Vec::new(),
         }
+    }
+
+    /// Remember a dimension the user deleted (its copy keeps no group).
+    pub fn record_user_deleted(&mut self, c: &FungibleConstraint) {
+        let mut copy = c.clone();
+        copy.group = None;
+        self.user_deleted.push(copy);
+    }
+
+    /// The proposed dimensions equal to one the user deleted, each once, in creation order.
+    #[must_use]
+    pub fn user_deleted_constraints(&self, views: &[EngineViewData]) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .user_deleted
+            .iter()
+            .filter_map(|c| self.find_equivalent(views, c))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The fixed point (dimension point) of a view entry, if set.
