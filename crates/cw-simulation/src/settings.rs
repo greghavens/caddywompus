@@ -106,6 +106,9 @@ pub fn refinements_range() -> IntRange {
 #[allow(clippy::approx_constant)]
 pub const MAX_TURN_ANGLE_DEFAULT: f64 = 1.0471975512;
 
+/// The largest mode count a modal study can have (§6.2, range [1, 300]).
+pub const MAX_MODE_COUNT: i32 = 300;
+
 /// Study types with adaptive mesh refinement settings (§6.4).
 ///
 /// Structural buckling, electronics cooling and injection molding have no adaptive
@@ -732,13 +735,13 @@ impl AdaptiveMeshRefinementSettings {
     }
 
     /// The upper bound of `frequencyMode`: the study's mode-count setting while that
-    /// option is switched on (default 8), and 300 otherwise (§6.4).
+    /// option is switched on (default 8), and the maximum mode count otherwise (§6.4).
     #[must_use]
     pub fn frequency_mode_upper_bound(&self) -> i32 {
         if self.mode_count_option_enabled {
-            self.mode_count
+            self.mode_count.min(MAX_MODE_COUNT)
         } else {
-            300
+            MAX_MODE_COUNT
         }
     }
 
@@ -877,13 +880,19 @@ impl AdaptiveMeshRefinementSettings {
                 "frequencyMode is valid only on modal frequency studies",
             ));
         }
+        // Three checks in order, each with its own message (§6.4).
         if value < 1 {
-            return Err(bad_api("frequencyMode must be at least 1"));
+            return Err(bad_api("frequencyMode must be 1 or more"));
         }
-        let upper = self.frequency_mode_upper_bound();
-        if value > upper {
+        if value > MAX_MODE_COUNT {
             return Err(bad_api(format!(
-                "frequencyMode must not exceed the study's mode count setting ({upper})"
+                "frequencyMode is above the largest mode count a study can have ({MAX_MODE_COUNT})"
+            )));
+        }
+        if self.mode_count_option_enabled && value > self.mode_count {
+            return Err(bad_api(format!(
+                "frequencyMode is above the mode count set for this study ({})",
+                self.mode_count
             )));
         }
         self.frequency_mode = value;
@@ -1520,6 +1529,23 @@ mod tests {
         assert_eq!(modal.frequency_mode_upper_bound(), 300);
         assert!(modal.set_frequency_mode(300).is_ok());
         assert!(modal.set_frequency_mode(301).is_err());
+        // Three checks, three distinct messages: below 1, above the maximum mode
+        // count, above the configured mode count.
+        modal.set_mode_count_option(true, 8);
+        let messages: Vec<String> = [0, 301, 9]
+            .into_iter()
+            .map(|v| {
+                modal
+                    .set_frequency_mode(v)
+                    .unwrap_err()
+                    .message()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(messages.len(), 3);
+        assert_ne!(messages[0], messages[1]);
+        assert_ne!(messages[1], messages[2]);
+        assert_ne!(messages[0], messages[2]);
         // frequencyMode is independent of the preset/custom rule.
         assert_eq!(
             modal.refinement_control(),
