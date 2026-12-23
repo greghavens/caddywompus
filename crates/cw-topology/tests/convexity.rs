@@ -1,0 +1,92 @@
+//! Edge convexity from the triple product of the edge tangent and the two
+//! faces' outward normals.
+
+mod common;
+
+use common::{line, p3, v3};
+use cw_geom::{Plane, Surface};
+use cw_math::{Point3, Vector3};
+use cw_topology::convexity::TripleProduct;
+use cw_topology::{EdgeId, Topology};
+
+/// Two planar faces sharing the edge from (0,0,0) to (1,0,0): the top face
+/// over y in [0, 1] with normal +z, and a second face through the edge
+/// whose far side is `far` (two points, in loop order after the shared edge
+/// runs backwards) with outward normal `normal`.
+fn two_faces(far: [Point3; 2], normal: Vector3) -> (Topology, EdgeId) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let v: Vec<_> = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        far[0],
+        far[1],
+    ]
+    .iter()
+    .map(|&p| topo.add_vertex(p))
+    .collect();
+    let pt = |topo: &Topology, i: usize| topo.vertex(v[i]).unwrap().point;
+    let mut edge = |topo: &mut Topology, a: usize, b: usize| {
+        let curve = line(pt(topo, a), pt(topo, b));
+        topo.add_edge(curve, v[a], v[b]).unwrap()
+    };
+    let shared = edge(&mut topo, 0, 1);
+    let top_edges = [
+        shared,
+        edge(&mut topo, 1, 2),
+        edge(&mut topo, 2, 3),
+        edge(&mut topo, 3, 0),
+    ];
+    let top = topo
+        .add_face(
+            Surface::Plane(Plane::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0)).unwrap()),
+            shell,
+        )
+        .unwrap();
+    let l = topo.add_loop(top).unwrap();
+    for e in top_edges {
+        topo.add_coedge(e, l, true).unwrap();
+    }
+    // The second face: the shared edge backwards, then 0 -> far[0] -> far[1] -> 1.
+    let a = edge(&mut topo, 0, 4);
+    let b = edge(&mut topo, 4, 5);
+    let c = edge(&mut topo, 5, 1);
+    let wall = topo
+        .add_face(
+            Surface::Plane(Plane::create(p3(0.0, 0.0, 0.0), normal).unwrap()),
+            shell,
+        )
+        .unwrap();
+    let l = topo.add_loop(wall).unwrap();
+    for (e, fwd) in [(shared, false), (a, true), (b, true), (c, true)] {
+        topo.add_coedge(e, l, fwd).unwrap();
+    }
+    (topo, shared)
+}
+
+#[test]
+fn a_wall_falling_away_meets_the_top_convexly() {
+    let (topo, e) = two_faces([p3(0.0, 0.0, -1.0), p3(1.0, 0.0, -1.0)], v3(0.0, -1.0, 0.0));
+    let f = TripleProduct::of_edge(&topo, e).unwrap().evaluate(0.5);
+    assert!((f.f - 1.0).abs() < 1e-12, "{f:?}");
+    assert!(f.df.abs() < 1e-12 && f.d2f.abs() < 1e-12);
+}
+
+#[test]
+fn a_wall_rising_above_meets_the_top_concavely() {
+    let (topo, e) = two_faces([p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)], v3(0.0, 1.0, 0.0));
+    let f = TripleProduct::of_edge(&topo, e).unwrap().evaluate(0.5);
+    assert!((f.f + 1.0).abs() < 1e-12, "{f:?}");
+}
+
+#[test]
+fn a_coplanar_continuation_is_tangent() {
+    let (topo, e) = two_faces([p3(0.0, -1.0, 0.0), p3(1.0, -1.0, 0.0)], v3(0.0, 0.0, 1.0));
+    let f = TripleProduct::of_edge(&topo, e).unwrap().evaluate(0.5);
+    assert!(f.f.abs() < 1e-12, "{f:?}");
+    assert!(f.point.cvty.has(cw_topology::convexity::Cvty::TANGENT));
+}
