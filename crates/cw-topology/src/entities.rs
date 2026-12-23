@@ -28,6 +28,11 @@ pub struct Vertex {
     /// Empty in parts built by hand; the topology then takes the first edge
     /// in arena order.
     pub edges: Vec<EdgeId>,
+    /// The tolerance the vertex stores: the radius of the ball around its
+    /// point inside which the ends of its edges and its faces' surfaces are
+    /// taken to meet it. `None` for an exact vertex, whose working tolerance
+    /// is the modelling resolution.
+    pub tolerance: Option<f64>,
 }
 
 impl Vertex {
@@ -37,6 +42,7 @@ impl Vertex {
         Self {
             point,
             edges: Vec::new(),
+            tolerance: None,
         }
     }
 }
@@ -75,6 +81,11 @@ pub struct Edge {
     /// The convexity class the edge stores; [`EdgeConvexity::Unknown`]
     /// until one is set, when queries compute it from the faces.
     pub convexity: EdgeConvexity,
+    /// The tolerance the edge stores: the radius of the tube around its
+    /// curve inside which the curve and its faces' surfaces are taken to agree.
+    /// `None` for an exact edge, whose working tolerance is the modelling
+    /// resolution.
+    pub tolerance: Option<f64>,
 }
 
 impl Edge {
@@ -90,6 +101,7 @@ impl Edge {
             range: None,
             coedge: None,
             convexity: EdgeConvexity::Unknown,
+            tolerance: None,
         }
     }
 
@@ -104,6 +116,7 @@ impl Edge {
             range: None,
             coedge: None,
             convexity: EdgeConvexity::Unknown,
+            tolerance: None,
         }
     }
 
