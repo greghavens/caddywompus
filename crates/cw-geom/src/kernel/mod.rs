@@ -3,4 +3,6 @@
 
 // Wired into the intersection code as each kernel routine lands.
 #[allow(dead_code)]
+pub(crate) mod spline_curve;
+#[allow(dead_code)]
 pub(crate) mod spline_surface;
