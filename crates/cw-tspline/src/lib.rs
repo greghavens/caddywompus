@@ -39,6 +39,8 @@ pub mod limit;
 pub mod manager;
 pub mod ops;
 #[allow(dead_code)]
+pub(crate) mod patch;
+#[allow(dead_code)]
 pub(crate) mod refine;
 pub(crate) mod refiner;
 pub mod relations;
