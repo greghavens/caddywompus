@@ -81,6 +81,13 @@ impl SketchVcsInterface {
         self.system.set_grounded(body, true)
     }
 
+    /// Gives every body its geometry kind from the constraints on it (see
+    /// [`ConstraintSystem::initialize`]); call it once the system is built, before
+    /// solving.
+    pub fn initialize(&mut self) {
+        self.system.initialize();
+    }
+
     /// Removes `body`'s rotation freedom: it only translates in every solve.
     ///
     /// # Errors
@@ -203,6 +210,31 @@ impl SketchVcsInterface {
                 line2_body: line_body,
                 value,
             }
+        };
+        self.add(c)
+    }
+
+    /// Signed distance `value` from point `p` of `point_body` to the line through `on`
+    /// along `dir` carried by `line_body`: positive on the left of `dir`. Returns the
+    /// constraint handle.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown body.
+    pub fn signed_dist_pt_ln(
+        &mut self,
+        point_body: usize,
+        p: Xy,
+        line_body: usize,
+        on: Xy,
+        dir: Xy,
+        value: f64,
+    ) -> Result<usize, SolverError> {
+        let c = Constraint2D::SignedPointLineDistance {
+            geom: Self::pair(point_body, line_body),
+            point: self.local_point(point_body, p)?,
+            line1: self.local_point(line_body, on)?,
+            line2: self.local_point(line_body, (on.0 + dir.0, on.1 + dir.1))?,
+            value,
         };
         self.add(c)
     }

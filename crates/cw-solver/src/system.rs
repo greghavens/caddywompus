@@ -17,6 +17,7 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+pub mod body_kinds;
 pub mod body_tree;
 mod compound;
 mod dimensions;
@@ -511,6 +512,8 @@ pub struct ConstraintSystem {
     dim_order: Vec<DimVar>,
     /// The reference distances of the current solve (see [`dimensions`]), by handle id.
     dim_reference: std::collections::BTreeSet<usize>,
+    /// The geometry kind each body was given by [`Self::initialize`], by body index.
+    body_kinds: HashMap<usize, body_kinds::BodyKind>,
 }
 
 impl Default for ConstraintSystem {
@@ -583,6 +586,7 @@ impl ConstraintSystem {
             dim_order: Vec::new(),
             dims_saved: None,
             dim_reference: std::collections::BTreeSet::new(),
+            body_kinds: HashMap::new(),
         }
     }
 

@@ -32,8 +32,13 @@
 //! marks the new (or perturbed) constraints [`ConstraintStatus::Redundant`]; nothing else
 //! changes a status.
 
+use super::body_kinds::{self, BodyKind, code};
 use super::{ConstraintStatus, ConstraintSystem, JournalArg, SolverError, sorted_unique};
 use crate::constraints::Constraint2D;
+
+/// The fewest bodies a side must have for the rank to decide whether a met constraint is
+/// redundant when one of its bodies is neither a point body nor a line body.
+pub(super) const RANK_VERDICT_MIN_SIDE: usize = 200;
 
 /// The outcome of a least-motion solve: the status and, when the caller asked for them,
 /// the constraints the disturbance test perturbed.
@@ -545,6 +550,8 @@ impl ConstraintSystem {
         tol: f64,
         restore: bool,
     ) -> Result<Option<LeastMotionOutcome>, SolverError> {
+        // The compounds' pieces and helper bodies exist before any check reads them.
+        self.prepare();
         let all: Vec<Constraint2D> = self.active_constraints();
         let without = |sys: &Self, drop: &[usize]| -> Vec<Constraint2D> {
             sys.active_iter(drop).map(|(_, c)| c.clone()).collect()
@@ -635,10 +642,9 @@ impl ConstraintSystem {
     /// the constraint; when its two bodies lie on different sides (each body's related
     /// bodies without the constraint, see [`Self::related_bodies`], must hold the other
     /// and be as many); when a constraint touching the side involves an ellipse, a
-    /// B-spline or a host curve; when the side has fewer than 40
-    /// bodies and one of them is neither a point (a translation-only body) nor a line (a
-    /// rigid body without radius) — a compound's moving helper counts as such a body;
-    /// and when the rank of the active equations is zero.
+    /// B-spline or a host curve; when the side has fewer than [`RANK_VERDICT_MIN_SIDE`]
+    /// bodies and one of them is neither a point body nor a line body (see
+    /// [`BodyKind`]); and when the rank of the active equations is zero.
     fn rank_verdict(&self, new: usize, full_rank: usize) -> Result<Option<bool>, SolverError> {
         if self.dimension_variable(new).is_some() {
             return Ok(None);
@@ -656,34 +662,15 @@ impl ConstraintSystem {
         if side1.len() != side2.len() || !side2.contains(&b1) || !side1.contains(&b2) {
             return Ok(None);
         }
-        let mut simple = true;
-        for &b in &side1 {
-            if self.bodies[b].grounded {
-                continue;
-            }
-            let state = self.bodies[b].state();
-            let point = state.rotation_dof == 0 && state.translation_dof == 2;
-            let line = !point && self.radii[b] == 0.0 && !self.radius_variable[b];
-            if !point && !line {
-                simple = false;
-            }
-        }
-        for (h, k) in self.active_iter(&[new]) {
-            if !k.bodies().iter().any(|b| side1.contains(b)) {
-                continue;
-            }
-            if on_curve(k) {
+        for (_, k) in self.active_iter(&[new]) {
+            if k.bodies().iter().any(|b| side1.contains(b)) && on_curve(k) {
                 return Ok(None);
             }
-            if self
-                .helpers
-                .iter()
-                .any(|hp| hp.owner == h.id && !hp.body.grounded)
-            {
-                simple = false;
-            }
         }
-        if !simple && side1.len() < 40 {
+        let simple = side1
+            .iter()
+            .all(|&b| matches!(self.body_kind(b), BodyKind::Point | BodyKind::Line));
+        if !simple && side1.len() < RANK_VERDICT_MIN_SIDE {
             return Ok(None);
         }
         if full_rank == 0 {
@@ -1048,23 +1035,24 @@ impl ConstraintSystem {
         picked
     }
 
-    /// The bodies related to `seed` for the minimum-movement solve: the body graph (one
-    /// vertex per body, one edge per active constraint other than `new`) is split into its
-    /// biconnected blocks; the walk starts at the blocks holding `seed` (when it is not
+    /// The bodies related to `seed` for the minimum-movement solve: the solve-level body
+    /// graph (one vertex per body, helper bodies included; one edge per pair of bodies of
+    /// each piece of every active constraint and of every group child, see
+    /// [`Self::side_pieces`]) is split into its biconnected blocks; the walk starts at the blocks holding `seed` (when it is not
     /// grounded) and passes from a block to the other blocks of an articulation body
-    /// unless that body is grounded, or is a point held on the next block by exactly one
-    /// zero point-on-line constraint. The side is every body of the blocks reached.
+    /// unless that body is grounded, or is a line body (see [`BodyKind`]) held on the
+    /// block it comes from by a single piece of a zero point-line distance or of an angle,
+    /// or on the block it goes into by a single piece of a zero point-line distance. The
+    /// side is `seed` and every body of the blocks reached that is not grounded.
     fn related_bodies(&self, seed: usize, new: usize) -> Vec<usize> {
-        let n = self.bodies.len();
+        let n = self.bodies.len() + self.helpers.len();
+        let pieces = self.side_pieces(new);
         let mut edges: Vec<(usize, usize, usize)> = Vec::new();
-        for (h, c) in self.active_iter(&[]) {
-            if h.id == new {
-                continue;
-            }
-            let bs = sorted_unique(c.bodies().into_iter().filter(|&b| b < n).collect());
+        for (k, (_, p)) in pieces.iter().enumerate() {
+            let bs = sorted_unique(p.bodies().into_iter().filter(|&b| b < n).collect());
             for i in 0..bs.len() {
                 for j in i + 1..bs.len() {
-                    edges.push((bs[i], bs[j], h.id));
+                    edges.push((bs[i], bs[j], k));
                 }
             }
         }
@@ -1078,7 +1066,6 @@ impl ConstraintSystem {
         let mut low = vec![0usize; n];
         let mut time = 0usize;
         let mut stack: Vec<usize> = Vec::new();
-        let mut block_of = vec![usize::MAX; edges.len()];
         let mut blocks: Vec<Vec<usize>> = Vec::new();
         for root in 0..n {
             if disc[root] != 0 {
@@ -1113,10 +1100,8 @@ impl ConstraintSystem {
                     if let Some(&(u, _, _)) = dfs.last() {
                         low[u] = low[u].min(low[v]);
                         if low[v] >= disc[u] {
-                            let id = blocks.len();
                             let mut members: Vec<usize> = Vec::new();
                             while let Some(k) = stack.pop() {
-                                block_of[k] = id;
                                 members.push(edges[k].0);
                                 members.push(edges[k].1);
                                 if k == via {
@@ -1135,23 +1120,54 @@ impl ConstraintSystem {
                 blocks.push(vec![b]);
             }
         }
-        let grounded = |b: usize| !self.movable_body(b);
-        // Whether `v` may carry the walk into block `to`.
-        let passes = |v: usize, to: usize| -> bool {
+        let users = self.bodies.len();
+        let grounded = |b: usize| {
+            if b < users {
+                !self.movable_body(b)
+            } else {
+                self.helpers[b - users].body.grounded
+            }
+        };
+        let lin = self.linear_tolerance();
+        // The constraint owning the one piece joining `v` to block `blk`, if there is
+        // exactly one such piece and it belongs to a constraint rather than a group.
+        let single_into = |v: usize, blk: &[usize]| -> Option<usize> {
+            let joins: Vec<Option<usize>> = pieces
+                .iter()
+                .filter(|(_, p)| {
+                    p.bodies().contains(&v)
+                        && Self::other_body(p, v).is_some_and(|o| blk.contains(&o))
+                })
+                .map(|&(owner, _)| owner)
+                .collect();
+            if joins.len() == 1 { joins[0] } else { None }
+        };
+        let plain = |id: usize, code: u16| {
+            self.constraint(id).is_some_and(|c| {
+                body_kinds::type_code(c) == Some(code)
+                    && self.constraint_mode(id, c) == 0
+                    && !self.driven_by_variable(id, c)
+            })
+        };
+        let zero_on_line =
+            |id: usize| plain(id, code::POINT_LINE) && self.value_or_zero(id).abs() < lin;
+        // Whether the walk passes through articulation body `v` from block `from` into
+        // block `to`: never through a grounded body; a line body stops it when a single
+        // zero point-line distance or a single angle joins it to `from`, or a single zero
+        // point-line distance joins it to `to`.
+        let passes = |v: usize, from: usize, to: usize| -> bool {
             if grounded(v) {
                 return false;
             }
-            let into: Vec<usize> = adj[v]
-                .iter()
-                .copied()
-                .filter(|&k| block_of[k] == to)
-                .map(|k| edges[k].2)
-                .collect();
-            let into = sorted_unique(into);
-            if into.len() != 1 {
+            if self.body_kind(v) != BodyKind::Line {
                 return true;
             }
-            !matches!(self.constraint(into[0]), Some(c) if is_zero_point_on_line(c, v))
+            if let Some(id) = single_into(v, &blocks[from])
+                && (zero_on_line(id) || plain(id, code::ANGLE))
+            {
+                return false;
+            }
+            !single_into(v, &blocks[to]).is_some_and(zero_on_line)
         };
         let mut reached = vec![false; blocks.len()];
         let mut queue: Vec<usize> = Vec::new();
@@ -1166,7 +1182,7 @@ impl ConstraintSystem {
         while let Some(i) = queue.pop() {
             for &v in &blocks[i] {
                 for (j, blk) in blocks.iter().enumerate() {
-                    if !reached[j] && blk.contains(&v) && passes(v, j) {
+                    if !reached[j] && blk.contains(&v) && passes(v, i, j) {
                         reached[j] = true;
                         queue.push(j);
                     }
@@ -1176,11 +1192,49 @@ impl ConstraintSystem {
         let mut out: Vec<usize> = vec![seed];
         for (i, blk) in blocks.iter().enumerate() {
             if reached[i] {
-                out.extend(blk.iter().copied());
+                out.extend(blk.iter().copied().filter(|&b| !grounded(b)));
             }
         }
         sorted_unique(out)
     }
+    /// The pieces the side walk of [`Self::related_bodies`] builds its graph from, each
+    /// with the constraint owning it (`None` for a group child): the solve list of every
+    /// active constraint (helper bodies at their global index), then the group children.
+    /// The new constraint `new` is left out unless it is a symmetry, or a tangency of a
+    /// line or an ellipse to a circle with a tangent point.
+    fn side_pieces(&self, new: usize) -> Vec<(Option<usize>, Constraint2D)> {
+        use Constraint2D as C;
+        let keep_new = self.constraint(new).is_some_and(|c| {
+            matches!(
+                c,
+                C::MirroredPoints { .. }
+                    | C::SymmetricDirections { .. }
+                    | C::SymmetricLines { .. }
+                    | C::SymmetricCircles { .. }
+                    | C::SymmetricEllipses { .. }
+                    | C::TangentLineCircle {
+                        tangent_point: Some(_),
+                        ..
+                    }
+                    | C::TangentCircleEllipse {
+                        tangent_point: Some(_),
+                        ..
+                    }
+            )
+        });
+        let mut out: Vec<(Option<usize>, Constraint2D)> = Vec::new();
+        for (h, c) in self.active_iter(&[]) {
+            if h.id == new && !keep_new {
+                continue;
+            }
+            for (_, p) in self.expand([(h.id, c)]) {
+                out.push((Some(h.id), p));
+            }
+        }
+        out.extend(self.group_children().into_iter().map(|(_, p)| (None, p)));
+        out
+    }
+
     /// The number of constraints, active or not, that act on `body`.
     fn constraint_count(&self, body: usize) -> usize {
         self.constraints
@@ -1282,7 +1336,7 @@ impl ConstraintSystem {
             let freeable: Vec<usize> = self
                 .related_bodies(from, new)
                 .into_iter()
-                .filter(|&b| Some(b) != held)
+                .filter(|&b| b < self.bodies.len() && Some(b) != held)
                 .collect();
             let mut free: Vec<usize> = vec![from];
             for _ in 0..=max_rings {
@@ -1377,16 +1431,5 @@ fn slot(wanted: bool) -> JournalArg {
         JournalArg::Output
     } else {
         JournalArg::Null
-    }
-}
-
-/// Whether `c` holds the point body `point` on a line with a zero distance.
-fn is_zero_point_on_line(c: &Constraint2D, point: usize) -> bool {
-    match c {
-        Constraint2D::PointOnLine { geom, .. } => geom.body_a == Some(point),
-        Constraint2D::PointLineDistance {
-            point_body, value, ..
-        } => *point_body == point && *value == 0.0,
-        _ => false,
     }
 }
