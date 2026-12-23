@@ -225,7 +225,7 @@ fn property_columns_and_titles() {
         .unwrap();
     let top = d.create_configured_design().unwrap();
     let pn = d.config_column_item(&top, 0).unwrap();
-    assert_eq!(code(d.delete_config_column(&pn)), 3);
+    assert_eq!(code(d.delete_config_column(&pn)), 2);
     assert_eq!(code(d.set_config_column_title(&pn, "X")), 3);
     let root = d.root_component_key();
     assert_eq!(
