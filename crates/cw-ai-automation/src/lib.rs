@@ -41,6 +41,7 @@ pub mod found_feature;
 pub mod fr_data;
 pub mod fr_feature;
 pub mod fr_feature_manager;
+pub mod fr_recognizer;
 pub mod geometry;
 pub mod primitives;
 pub mod read;
