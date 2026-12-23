@@ -13,6 +13,7 @@ use crate::interval::{Bound, Interval};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, safe_int, truncate};
 use crate::registry::Class;
+use crate::transf::Transf;
 
 const NO_LAW: LawError = LawError::Crash("a missing law is used");
 
@@ -1153,7 +1154,8 @@ pub(crate) fn multiple_data(
                     cdt(p, d(1), 7)?;
                 }
             }
-            return unported("the transform a ROTATE or TRANSFORM works out for itself");
+            let data = transform_items(class, data);
+            return Ok(Some(Law::new(Kind::MultipleData { class, data })));
         }
         _ => unreachable!("not a multiple data class"),
     }
@@ -1190,4 +1192,48 @@ pub(crate) fn min_rotation(p: &mut dyn Problems, mut laws: Vec<Option<Law>>) -> 
         corrected: false,
     });
     Ok(law)
+}
+
+/// What a ROTATE or TRANSFORM keeps: given only a transform, it moves its input point
+/// (`VEC(X0,X1,X2)`); over a ROTATE (or, for a TRANSFORM, over a TRANSFORM), it takes that
+/// law's vector and the two transforms composed, the inner one first.
+pub(crate) fn transform_items(class: Class, data: Vec<LawData>) -> Vec<LawData> {
+    let mut data = data;
+    if data.len() == 1 {
+        let input = build::multi(
+            Class::Vector,
+            vec![
+                Law::identity(0, b'X'),
+                Law::identity(1, b'X'),
+                Law::identity(2, b'X'),
+            ],
+        );
+        data.insert(0, LawData::law(Some(input)));
+    }
+    if data.len() != 2 {
+        return data;
+    }
+    let Some(inner) = data[0].held_law().cloned() else {
+        return data;
+    };
+    let merge = match inner.class() {
+        Some(Class::Rotate) => true,
+        Some(Class::Transform) => class == Class::Transform,
+        _ => false,
+    };
+    if !merge {
+        return data;
+    }
+    let Kind::MultipleData { data: own, .. } = inner.kind() else {
+        return data;
+    };
+    let (Some(vector), Some(first)) = (own.first(), own.get(1)) else {
+        return data;
+    };
+    let before = first.transf().copied().unwrap_or(Transf::IDENTITY);
+    let t = match data[1].transf() {
+        Some(after) => before.then(after),
+        None => before,
+    };
+    vec![vector.clone(), LawData::transform(t)]
 }
