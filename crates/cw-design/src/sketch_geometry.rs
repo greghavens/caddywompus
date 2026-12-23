@@ -334,14 +334,16 @@ impl State {
             } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
                 let id = g.curve_id(*curve)?;
-                g.sketch.set_construction_state(
-                    &[id],
-                    if *construction {
-                        cw_sketch::sketch::SketchCurveConstructionState::Construction
-                    } else {
-                        cw_sketch::sketch::SketchCurveConstructionState::Normal
-                    },
-                );
+                g.sketch
+                    .set_construction_state(
+                        &[id],
+                        if *construction {
+                            cw_sketch::sketch::SketchCurveConstructionState::Construction
+                        } else {
+                            cw_sketch::sketch::SketchCurveConstructionState::Normal
+                        },
+                    )
+                    .map_err(|e| sketch_failure(&e))?;
             }
             SketchOp::DeleteCurves { sketch, curves } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
