@@ -14,6 +14,17 @@
 //! as such; only the encoded region is atom-resolved. Encoded references use the 64-symbol
 //! alphabet, which contains no `<` or `/`, so a literal skeleton close tag can never be
 //! confused with encoded content.
+//!
+//! Empty values are not symmetric: an element with no
+//! text run has empty text (no lookup), while an empty quoted attribute value is a
+//! zero-digit reference and so resolves to atom 0 — except a property's `type`, which
+//! stays empty, and an asset's `name`, which must be present and non-empty (the whole
+//! document fails otherwise). The reference value [`atom::NO_STRING`] resolves to empty
+//! text. A reference to any other index outside the table is an error
+//! ([`DocumentError::AtomOutOfRange`]).
+//!
+//! [`encode`] is the writer: it serialises element trees through an [`AtomTable`] with the
+//! shipped layout, so a parsed shipped segment re-encodes byte for byte.
 
 use crate::atom;
 use crate::model::{Asset, Library, Property, Unit, ValueType};
@@ -185,8 +196,8 @@ pub enum DocumentError {
     Missing(&'static str),
     /// An element or close tag is malformed (unquoted attribute, missing `>`, …).
     Malformed(&'static str),
-    /// An atom reference decodes to an index outside the table. The shipped documents never
-    /// do; how Fusion reacts is unsettled (U-AL-28), so the reader fails the document.
+    /// An atom reference decodes to an index outside the table (other than
+    /// [`atom::NO_STRING`]).
     AtomOutOfRange {
         /// The decoded index.
         index: u32,
@@ -201,6 +212,11 @@ pub enum DocumentError {
     ResolvedTooLarge,
     /// The document is not valid UTF-8 (the shipped ones are).
     NotUtf8,
+    /// A top-level `<spd>` record has no `name` attribute, or its name resolves to empty
+    /// text: the whole document fails.
+    AssetWithoutName,
+    /// A numeric character reference in the atom table names no Unicode scalar value.
+    BadCharacterReference(String),
 }
 
 impl std::fmt::Display for DocumentError {
@@ -219,6 +235,10 @@ impl std::fmt::Display for DocumentError {
             }
             Self::ResolvedTooLarge => f.write_str("SPD document resolved text exceeds the budget"),
             Self::NotUtf8 => f.write_str("SPD document is not UTF-8"),
+            Self::AssetWithoutName => f.write_str("SPD asset record without a name"),
+            Self::BadCharacterReference(r) => {
+                write!(f, "atom table character reference {r} is not a character")
+            }
         }
     }
 }
@@ -248,39 +268,48 @@ pub fn parse_with_budget(
 ) -> Result<AtomDocument, DocumentError> {
     let text = std::str::from_utf8(payload).map_err(|_| DocumentError::NotUtf8)?;
 
-    // Split at <atom_table> … </atom_table> (§3.7 step 4). The table comes last; the encoded
-    // sections are all before it.
-    let table_start = text
-        .find("<atom_table>")
-        .ok_or(DocumentError::Missing("<atom_table>"))?;
-    let table_end = text[table_start..]
-        .find("</atom_table>")
-        .ok_or(DocumentError::Missing("</atom_table>"))?
-        + table_start;
-    let atoms = parse_atom_table(&text[table_start + "<atom_table>".len()..table_end])?;
+    // Split at the atom table (§3.7 step 4). The table comes last; the encoded sections are
+    // all before it. An empty table is written self-closing.
+    let (atoms, table_start) = if let Some(start) = text.find("<atom_table>") {
+        let end = text[start..]
+            .find("</atom_table>")
+            .ok_or(DocumentError::Missing("</atom_table>"))?
+            + start;
+        (
+            parse_atom_table(&text[start + "<atom_table>".len()..end])?,
+            start,
+        )
+    } else if let Some(start) = text.find("<atom_table/>") {
+        (Vec::new(), start)
+    } else {
+        return Err(DocumentError::Missing("<atom_table>"));
+    };
     let sections = &text[..table_start];
 
-    // Skip the literal prologue up to and including <spd>. ("<spdfile" does not match: the
-    // search string includes the closing '>'.)
-    let spd_open = sections
-        .find("<spd>")
-        .ok_or(DocumentError::Missing("<spd>"))?;
+    // The `<spd>` section, possibly self-closing when empty. ("<spdfile" matches neither
+    // form: both search strings include the character after the name.)
     let mut budget = max_resolved_bytes;
-    let (spd, next) = tokenise_section(
-        sections,
-        spd_open + "<spd>".len(),
-        "</spd>",
-        &atoms,
-        &mut budget,
-    )?;
-
-    // Optional <metaspd> … </metaspd> between </spd> and <atom_table>.
-    let mut metaspd = Vec::new();
-    if let Some(metaspd_open) = sections[next..].find("<metaspd>") {
-        let start = next + metaspd_open + "<metaspd>".len();
-        let (elements, _) = tokenise_section(sections, start, "</metaspd>", &atoms, &mut budget)?;
-        metaspd = elements;
+    let (spd, next) = match open_section(sections, 0, "spd") {
+        Some(Section::Open(start)) => {
+            tokenise_section(sections, start, "</spd>", &atoms, &mut budget)?
+        }
+        Some(Section::Empty(next)) => (Vec::new(), next),
+        None => return Err(DocumentError::Missing("<spd>")),
+    };
+    for asset in &spd {
+        if asset.attr("name").is_none_or(str::is_empty) {
+            return Err(DocumentError::AssetWithoutName);
+        }
     }
+
+    // Optional `<metaspd>` between `</spd>` and the atom table (the writer always emits it,
+    // self-closing when empty).
+    let metaspd = match open_section(sections, next, "metaspd") {
+        Some(Section::Open(start)) => {
+            tokenise_section(sections, start, "</metaspd>", &atoms, &mut budget)?.0
+        }
+        Some(Section::Empty(_)) | None => Vec::new(),
+    };
 
     Ok(AtomDocument {
         atoms,
@@ -289,19 +318,85 @@ pub fn parse_with_budget(
     })
 }
 
-/// Parse the `<a>text</a>` entries between the atom_table markers, unescaping XML entities.
+/// Where a literal skeleton section starts.
+enum Section {
+    /// `<name>` found; the encoded content starts at this position.
+    Open(usize),
+    /// `<name/>` found; the section is empty and the text continues at this position.
+    Empty(usize),
+}
+
+/// Find the literal `<name>` or `<name/>` at or after `from`, whichever comes first.
+fn open_section(text: &str, from: usize, name: &str) -> Option<Section> {
+    let open = format!("<{name}>");
+    let empty = format!("<{name}/>");
+    let rest = &text[from..];
+    match (rest.find(&open), rest.find(&empty)) {
+        (Some(o), Some(e)) if e < o => Some(Section::Empty(from + e + empty.len())),
+        (Some(o), _) => Some(Section::Open(from + o + open.len())),
+        (None, Some(e)) => Some(Section::Empty(from + e + empty.len())),
+        (None, None) => None,
+    }
+}
+
+/// Parse the entries between the atom_table markers. Every child element counts as one
+/// entry whatever its tag (`<a>text</a>` as written, `<a/>` for the empty string); the
+/// five named entities and numeric character references are decoded.
 fn parse_atom_table(region: &str) -> Result<Vec<String>, DocumentError> {
     let mut atoms = Vec::new();
     let mut rest = region;
-    while let Some(open) = rest.find("<a>") {
-        let after = &rest[open + "<a>".len()..];
-        let close = after
-            .find("</a>")
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let tag_end = after
+            .find('>')
+            .ok_or(DocumentError::Malformed("atom entry without '>'"))?;
+        let tag = &after[..tag_end];
+        if tag.ends_with('/') {
+            atoms.push(String::new());
+            rest = &after[tag_end + 1..];
+            continue;
+        }
+        let name = tag.split_ascii_whitespace().next().unwrap_or_default();
+        let body = &after[tag_end + 1..];
+        let close = format!("</{name}>");
+        let close_at = body
+            .find(&close)
             .ok_or(DocumentError::Malformed("atom entry without close tag"))?;
-        atoms.push(atom::xml_unescape(&after[..close]));
-        rest = &after[close + "</a>".len()..];
+        atoms.push(unescape_atom(&body[..close_at])?);
+        rest = &body[close_at + close.len()..];
     }
     Ok(atoms)
+}
+
+/// Decode atom-table text: the five named entities and decimal / hexadecimal numeric
+/// character references. A numeric reference beyond U+10FFFF (or a surrogate) is an error.
+fn unescape_atom(text: &str) -> Result<String, DocumentError> {
+    if !text.contains("&#") {
+        return Ok(atom::xml_unescape(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("&#") {
+        out.push_str(&atom::xml_unescape(&rest[..pos]));
+        let after = &rest[pos + 2..];
+        let Some(semi) = after.find(';') else {
+            out.push_str(&atom::xml_unescape(&rest[pos..]));
+            return Ok(out);
+        };
+        let digits = &after[..semi];
+        let value = match digits.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => digits.parse::<u32>(),
+        };
+        let ch = value
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| DocumentError::BadCharacterReference(format!("&#{digits};")))?;
+        out.push(ch);
+        rest = &after[semi + 1..];
+    }
+    out.push_str(&atom::xml_unescape(rest));
+    Ok(out)
 }
 
 /// Tokenise encoded elements from `pos` until the literal close tag `close_tag`; returns the
@@ -346,17 +441,25 @@ fn tokenise_element(
         return Err(DocumentError::Malformed("element does not start with '<'"));
     }
     i += 1;
+    if bytes.get(i) == Some(&b'/') {
+        return Err(DocumentError::Malformed(
+            "close tag without a matching element",
+        ));
+    }
     // Element name: atom reference bytes only, up to whitespace, '>' or '/'.
     let name_start = i;
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
     {
         i += 1;
     }
-    if name_start == i {
-        return Err(DocumentError::Malformed("element without a name"));
-    }
     let name_bytes = &text[name_start..i];
-    let name = resolve(name_bytes.as_bytes(), atoms, budget)?;
+    // An empty record name is a zero-digit reference (atom 0); an empty property name is
+    // an empty identifier.
+    let name = if name_bytes.is_empty() && depth > 1 {
+        String::new()
+    } else {
+        resolve(name_bytes.as_bytes(), atoms, budget)?
+    };
 
     // Attributes.
     let mut attrs = Vec::new();
@@ -389,9 +492,10 @@ fn tokenise_element(
         while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if key_start == i {
+        if key_start == i && bytes.get(i) != Some(&b'=') {
             return Err(DocumentError::Malformed("attribute without a name"));
         }
+        // An empty key is a zero-digit reference (atom 0).
         let key = resolve(&text.as_bytes()[key_start..i], atoms, budget)?;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -417,7 +521,16 @@ fn tokenise_element(
         if i >= bytes.len() {
             return Err(DocumentError::Malformed("unterminated attribute value"));
         }
-        let value = resolve(&text.as_bytes()[value_start..i], atoms, budget)?;
+        let raw = &text.as_bytes()[value_start..i];
+        // An empty value is a zero-digit reference (atom 0), except a property's `type`,
+        // which stays empty, and a record's `name`, which stays empty so the section check
+        // can reject it.
+        let value =
+            if raw.is_empty() && ((depth > 1 && key == "type") || (depth == 1 && key == "name")) {
+                String::new()
+            } else {
+                resolve(raw, atoms, budget)?
+            };
         i += 1; // closing quote
         attrs.push((key, value));
     }
@@ -476,12 +589,14 @@ fn tokenise_element(
 /// Resolve encoded bytes through the atom table, charging the resolved text against the
 /// remaining budget. Every resolved token clones its atom text, so the charge is the atom's
 /// own length; a document that resolves past the budget yields [`DocumentError::ResolvedTooLarge`].
+///
+/// An empty reference is atom 0; [`atom::NO_STRING`] resolves to empty text.
 fn resolve(encoded: &[u8], atoms: &[String], budget: &mut usize) -> Result<String, DocumentError> {
-    if encoded.is_empty() {
-        return Ok(String::new());
-    }
     let index =
         atom::decode(encoded).map_err(|_| DocumentError::BadAtomReference(encoded.to_vec()))?;
+    if index == atom::NO_STRING {
+        return Ok(String::new());
+    }
     let text = atoms
         .get(index as usize)
         .cloned()
@@ -493,6 +608,193 @@ fn resolve(encoded: &[u8], atoms: &[String], budget: &mut usize) -> Result<Strin
         .checked_sub(text.len())
         .ok_or(DocumentError::ResolvedTooLarge)?;
     Ok(text)
+}
+
+/// The four strings every atom table holds, in the order a new table starts with them.
+pub const BUILTIN_ATOMS: [&str; 4] = ["name", "unit", "type", "tag"];
+
+/// The writer's string table: atom *n* is the *n*-th string interned. Strings are assigned
+/// an index when they first enter the table, never re-ordered or pruned, and the whole
+/// table is written. The empty string is never interned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomTable {
+    atoms: Vec<String>,
+    index: std::collections::HashMap<String, u32>,
+}
+
+impl Default for AtomTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomTable {
+    /// A new table holding `name`, `unit`, `type`, `tag` (atoms 0–3).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_loaded(Vec::new())
+    }
+
+    /// A table continuing a loaded document's: its entries in stored order (a duplicate
+    /// text keeps its index, and lookups find its first occurrence), then whichever of
+    /// `name`, `unit`, `type`, `tag` it lacks, appended in that order. Strings interned
+    /// later are appended after them.
+    #[must_use]
+    pub fn from_loaded(atoms: Vec<String>) -> Self {
+        let mut index = std::collections::HashMap::with_capacity(atoms.len());
+        for (i, text) in atoms.iter().enumerate() {
+            index.entry(text.clone()).or_insert(i as u32);
+        }
+        let mut table = Self { atoms, index };
+        for builtin in BUILTIN_ATOMS {
+            table.intern(builtin);
+        }
+        table
+    }
+
+    /// The index of `text`, appending it when it is not yet in the table. `None` for the
+    /// empty string, which is never interned (it is written as nothing).
+    pub fn intern(&mut self, text: &str) -> Option<u32> {
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(&i) = self.index.get(text) {
+            return Some(i);
+        }
+        let i = self.atoms.len() as u32;
+        self.atoms.push(text.to_string());
+        self.index.insert(text.to_string(), i);
+        Some(i)
+    }
+
+    /// The table entries, atom 0 first.
+    #[must_use]
+    pub fn atoms(&self) -> &[String] {
+        &self.atoms
+    }
+}
+
+impl AtomDocument {
+    /// Re-encode the document through a table continuing its own ([`AtomTable::from_loaded`]):
+    /// a parsed shipped segment re-encodes byte for byte.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut table = AtomTable::from_loaded(self.atoms.clone());
+        encode(&self.spd, &self.metaspd, &mut table)
+    }
+}
+
+/// Serialise an atom document (the inflated segment payload, trailing NUL included).
+///
+/// Before the sections are built, `name`, `type`, `unit` and `tag` are looked up (and
+/// interned when missing) in that order. Every element name, attribute key, attribute
+/// value and text is then interned in document order and written as its atom reference,
+/// with no whitespace anywhere:
+///
+/// - an element with child elements writes only the children (any text is dropped);
+/// - an element with neither text nor children is self-closing (`<code/>`), so is an
+///   empty section (`<spd/>`, `<metaspd/>`) and an empty table entry (`<a/>`);
+/// - every attribute is written as `key="value"`; an empty value writes `key=""`;
+/// - the empty string is never interned and writes nothing.
+///
+/// The skeleton is literal: the XML declaration, `<spdfile version="0.1">`, the `<spd>`
+/// and `<metaspd>` sections (both always present), the atom table with one `<a>` entry per
+/// atom in index order (`&`, `<`, `>`, `"`, `'` escaped; every other byte, control
+/// characters and non-ASCII included, copied as is), `</spdfile>` and one NUL byte.
+pub fn encode(spd: &[Element], metaspd: &[Element], table: &mut AtomTable) -> Vec<u8> {
+    for builtin in ["name", "type", "unit", "tag"] {
+        table.intern(builtin);
+    }
+    let mut spd_bytes = Vec::new();
+    for element in spd {
+        encode_element(element, table, &mut spd_bytes);
+    }
+    let mut metaspd_bytes = Vec::new();
+    for element in metaspd {
+        encode_element(element, table, &mut metaspd_bytes);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"utf-8\"?><spdfile version=\"0.1\">");
+    write_section(&mut out, "spd", &spd_bytes);
+    write_section(&mut out, "metaspd", &metaspd_bytes);
+    let mut table_bytes = Vec::new();
+    for text in table.atoms() {
+        if text.is_empty() {
+            table_bytes.extend_from_slice(b"<a/>");
+        } else {
+            table_bytes.extend_from_slice(b"<a>");
+            escape_into(text, &mut table_bytes);
+            table_bytes.extend_from_slice(b"</a>");
+        }
+    }
+    write_section(&mut out, "atom_table", &table_bytes);
+    out.extend_from_slice(b"</spdfile>\0");
+    out
+}
+
+/// `<name>content</name>`, or `<name/>` when the content is empty.
+fn write_section(out: &mut Vec<u8>, name: &str, content: &[u8]) {
+    out.push(b'<');
+    out.extend_from_slice(name.as_bytes());
+    if content.is_empty() {
+        out.extend_from_slice(b"/>");
+        return;
+    }
+    out.push(b'>');
+    out.extend_from_slice(content);
+    out.extend_from_slice(b"</");
+    out.extend_from_slice(name.as_bytes());
+    out.push(b'>');
+}
+
+/// The reference of `text`, or nothing for the empty string.
+fn write_ref(text: &str, table: &mut AtomTable, out: &mut Vec<u8>) {
+    if let Some(i) = table.intern(text) {
+        out.extend_from_slice(&atom::encode(i));
+    }
+}
+
+fn encode_element(element: &Element, table: &mut AtomTable, out: &mut Vec<u8>) {
+    let mut name = Vec::new();
+    write_ref(&element.name, table, &mut name);
+    out.push(b'<');
+    out.extend_from_slice(&name);
+    for (key, value) in &element.attrs {
+        out.push(b' ');
+        write_ref(key, table, out);
+        out.extend_from_slice(b"=\"");
+        write_ref(value, table, out);
+        out.push(b'"');
+    }
+    if element.children.is_empty() && element.text.is_empty() {
+        out.extend_from_slice(b"/>");
+        return;
+    }
+    out.push(b'>');
+    if element.children.is_empty() {
+        write_ref(&element.text, table, out);
+    } else {
+        for child in &element.children {
+            encode_element(child, table, out);
+        }
+    }
+    out.extend_from_slice(b"</");
+    out.extend_from_slice(&name);
+    out.push(b'>');
+}
+
+/// Escape `&`, `<`, `>`, `"` and `'` as named entities; every other byte is copied.
+fn escape_into(text: &str, out: &mut Vec<u8>) {
+    for &byte in text.as_bytes() {
+        match byte {
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b'"' => out.extend_from_slice(b"&quot;"),
+            b'\'' => out.extend_from_slice(b"&apos;"),
+            _ => out.push(byte),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -603,7 +905,7 @@ mod tests {
         for _ in 0..MAX_DEPTH - 1 {
             at_bound.push_str(&format!("</{}>", enc(4)));
         }
-        parse(&document(&at_bound, None)).expect("parse at the bound");
+        parse(&document("", Some(&at_bound))).expect("parse at the bound");
 
         let mut over_bound = String::new();
         for _ in 0..MAX_DEPTH {
@@ -614,7 +916,7 @@ mod tests {
             over_bound.push_str(&format!("</{}>", enc(4)));
         }
         assert!(matches!(
-            parse(&document(&over_bound, None)),
+            parse(&document("", Some(&over_bound))),
             Err(DocumentError::Malformed(_))
         ));
     }
@@ -679,28 +981,251 @@ mod tests {
 
     #[test]
     fn bad_atom_symbol_errors() {
-        let mut doc = String::new();
-        doc.push_str("<spd><");
-        doc.push_str("zz!");
-        doc.push_str("></zz!></spd><atom_table><a>only</a></atom_table>");
+        // An ASCII byte outside the alphabet is digit 255: `zz!` decodes far past the
+        // one-entry table.
+        let doc = "<spd/><metaspd><zz!></zz!></metaspd><atom_table><a>only</a></atom_table>";
+        assert!(matches!(
+            parse(doc.as_bytes()),
+            Err(DocumentError::AtomOutOfRange {
+                index: 1_048_575,
+                count: 1
+            })
+        ));
+        // A non-ASCII byte has no value at all.
+        let doc =
+            "<spd/><metaspd><z\u{e9}></z\u{e9}></metaspd><atom_table><a>only</a></atom_table>";
         assert!(matches!(
             parse(doc.as_bytes()),
             Err(DocumentError::BadAtomReference(_))
         ));
     }
 
+    /// The document skeleton around raw section bytes and table entries.
+    fn raw_doc(spd: &str, table: &[&str]) -> Vec<u8> {
+        let mut doc = String::from("<spd>");
+        doc.push_str(spd);
+        doc.push_str("</spd><atom_table>");
+        for a in table {
+            doc.push_str(&format!("<a>{a}</a>"));
+        }
+        doc.push_str("</atom_table>");
+        doc.into_bytes()
+    }
+
+    #[test]
+    fn empty_values_follow_the_reader_rules() {
+        // Atoms: 0 name, 1 unit, 2 type, 3 tag, 4 Generic, 5 A, 6 p, 7 float, 8 x.
+        let table = [
+            "name", "unit", "type", "tag", "Generic", "A", "p", "float", "x",
+        ];
+        // Property with empty text, empty unit, empty tag and empty type.
+        let spd = format!(
+            "<{g} {n}=\"{a}\" {x}=\"\"><{p} {t}=\"\" {u}=\"\" {tag}=\"\"></{p}></{g}>",
+            g = enc(4),
+            n = enc(0),
+            a = enc(5),
+            x = enc(8),
+            p = enc(6),
+            t = enc(2),
+            u = enc(1),
+            tag = enc(3)
+        );
+        let parsed = parse(&raw_doc(&spd, &table)).expect("parse");
+        let asset = &parsed.spd[0];
+        // An empty extra record attribute is atom 0.
+        assert_eq!(asset.attr("x"), Some("name"));
+        let prop = &asset.children[0];
+        // Empty text: no lookup. Empty type: empty. Empty unit / tag: atom 0.
+        assert_eq!(prop.text, "");
+        assert_eq!(prop.attr("type"), Some(""));
+        assert_eq!(prop.attr("unit"), Some("name"));
+        assert_eq!(prop.attr("tag"), Some("name"));
+
+        // An empty property name is an empty identifier; an empty record name is atom 0.
+        let spd = format!("< {n}=\"{a}\"><></></>", n = enc(0), a = enc(5));
+        let parsed = parse(&raw_doc(&spd, &table)).expect("parse");
+        assert_eq!(parsed.spd[0].name, "name");
+        assert_eq!(parsed.spd[0].children[0].name, "");
+
+        // The no-string reference resolves to empty text wherever it appears.
+        let spd = format!(
+            "<{g} {n}=\"{a}\"><{p} {t}=\"{f}\">zzzzzz</{p}></{g}>",
+            g = enc(4),
+            n = enc(0),
+            a = enc(5),
+            p = enc(6),
+            t = enc(2),
+            f = enc(7)
+        );
+        let parsed = parse(&raw_doc(&spd, &table)).expect("parse");
+        assert_eq!(parsed.spd[0].children[0].text, "");
+        // An index equal to the table length is out of range.
+        let spd = format!(
+            "<{g} {n}=\"{a}\">{o}</{g}>",
+            g = enc(4),
+            n = enc(0),
+            a = enc(5),
+            o = enc(9)
+        );
+        assert!(matches!(
+            parse(&raw_doc(&spd, &table)),
+            Err(DocumentError::AtomOutOfRange { index: 9, count: 9 })
+        ));
+    }
+
+    #[test]
+    fn asset_records_need_a_non_empty_name() {
+        let table = ["name", "unit", "type", "tag", "Generic", "A"];
+        // Missing name attribute.
+        let spd = format!("<{}/>", enc(4));
+        assert!(matches!(
+            parse(&raw_doc(&spd, &table)),
+            Err(DocumentError::AssetWithoutName)
+        ));
+        // Present but empty.
+        let spd = format!("<{} {}=\"\"/>", enc(4), enc(0));
+        assert!(matches!(
+            parse(&raw_doc(&spd, &table)),
+            Err(DocumentError::AssetWithoutName)
+        ));
+        // Present, resolving to empty text through the no-string reference.
+        let spd = format!("<{} {}=\"zzzzzz\"/>", enc(4), enc(0));
+        assert!(matches!(
+            parse(&raw_doc(&spd, &table)),
+            Err(DocumentError::AssetWithoutName)
+        ));
+        // Named: fine.
+        let spd = format!("<{} {}=\"{}\"/>", enc(4), enc(0), enc(5));
+        assert!(parse(&raw_doc(&spd, &table)).is_ok());
+    }
+
+    #[test]
+    fn atom_table_entries_of_any_tag_and_character_references() {
+        let doc =
+            "<spd/><atom_table><a>x</a><b/><a/><c>&#65;&#x42;&amp;</c><a>\u{e9}</a></atom_table>";
+        let parsed = parse(doc.as_bytes()).expect("parse");
+        assert_eq!(parsed.atoms, vec!["x", "", "", "AB&", "\u{e9}"]);
+        assert!(parsed.spd.is_empty() && parsed.metaspd.is_empty());
+        let bad = "<spd/><atom_table><a>&#x110000;</a></atom_table>";
+        assert!(matches!(
+            parse(bad.as_bytes()),
+            Err(DocumentError::BadCharacterReference(_))
+        ));
+        // An empty table may be self-closing.
+        let parsed = parse(b"<spd/><atom_table/>").expect("parse");
+        assert!(parsed.atoms.is_empty());
+    }
+
+    fn el(name: &str, attrs: &[(&str, &str)], text: &str, children: Vec<Element>) -> Element {
+        Element {
+            name: name.to_string(),
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            text: text.to_string(),
+            children,
+        }
+    }
+
+    #[test]
+    fn a_new_table_starts_with_the_four_builtins() {
+        let mut table = AtomTable::new();
+        assert_eq!(table.atoms(), ["name", "unit", "type", "tag"]);
+        assert_eq!(table.intern("Generic"), Some(4));
+        assert_eq!(table.intern("type"), Some(2));
+        assert_eq!(table.intern(""), None);
+        assert_eq!(table.atoms().len(), 5);
+        // A loaded table keeps its order and gains the builtins it lacks, in order.
+        let loaded = AtomTable::from_loaded(vec!["tag".into(), "x".into(), "name".into()]);
+        assert_eq!(loaded.atoms(), ["tag", "x", "name", "unit", "type"]);
+    }
+
+    #[test]
+    fn encoder_writes_the_reference_layout() {
+        let spd = vec![el(
+            "Generic",
+            &[("name", "A&B")],
+            "",
+            vec![
+                el("p", &[("type", "float"), ("unit", "mm")], "1.5", vec![]),
+                el("q", &[("type", "string")], "", vec![]),
+            ],
+        )];
+        let mut table = AtomTable::new();
+        let bytes = encode(&spd, &[], &mut table);
+        // Atoms in first-use order after the builtins: Generic 4, A&B 5, p 6, float 7,
+        // mm 8, 1.5 9, q 10, string 11.
+        let expected = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><spdfile version=\"0.1\"><spd>\
+             <{g} {n}=\"{ab}\"><{p} {t}=\"{f}\" {u}=\"{mm}\">{v}</{p}><{q} {t}=\"{s}\"/></{g}>\
+             </spd><metaspd/><atom_table><a>name</a><a>unit</a><a>type</a><a>tag</a>\
+             <a>Generic</a><a>A&amp;B</a><a>p</a><a>float</a><a>mm</a><a>1.5</a><a>q</a>\
+             <a>string</a></atom_table></spdfile>\0",
+            g = enc(4),
+            n = enc(0),
+            ab = enc(5),
+            p = enc(6),
+            t = enc(2),
+            f = enc(7),
+            u = enc(1),
+            mm = enc(8),
+            v = enc(9),
+            q = enc(10),
+            s = enc(11)
+        );
+        assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+        // And it reads back to the same trees.
+        let parsed = parse(&bytes).expect("parse");
+        assert_eq!(parsed.spd, spd);
+        assert_eq!(parsed.encode(), bytes);
+    }
+
+    #[test]
+    fn encoder_edge_cases() {
+        // Empty sections are self-closing; empty attribute values write key="".
+        let mut table = AtomTable::new();
+        let bytes = encode(&[], &[], &mut table);
+        assert!(
+            String::from_utf8(bytes)
+                .unwrap()
+                .contains("<spd/><metaspd/><atom_table><a>name</a>")
+        );
+        let meta = vec![el("m", &[("k", "")], "", vec![])];
+        let mut table = AtomTable::new();
+        let bytes = String::from_utf8(encode(&[], &meta, &mut table)).unwrap();
+        assert!(bytes.contains(&format!("<metaspd><{} {}=\"\"/></metaspd>", enc(4), enc(5))));
+        // Text beside children is dropped; all five specials are escaped, other bytes kept.
+        let meta = vec![el(
+            "m",
+            &[],
+            "dropped",
+            vec![el("c", &[], "<'\">\t", vec![])],
+        )];
+        let mut table = AtomTable::new();
+        let bytes = String::from_utf8(encode(&[], &meta, &mut table)).unwrap();
+        assert!(!bytes.contains("dropped"));
+        assert!(bytes.contains("<a>&lt;&apos;&quot;&gt;\t</a>"));
+        // An empty loaded table entry is written as <a/>.
+        let mut table = AtomTable::from_loaded(vec!["name".into(), String::new()]);
+        let bytes = String::from_utf8(encode(&[], &[], &mut table)).unwrap();
+        assert!(bytes.contains("<atom_table><a>name</a><a/><a>unit</a>"));
+    }
+
     #[test]
     fn self_closing_element() {
-        // encode(1) is "0" (alphabet '.0123…': '0' is digit value 1).
+        // encode(1) is "0" (alphabet '.0123…': '0' is digit value 1). The metadata section
+        // holds records without the asset `name` requirement.
         let mut doc = String::new();
-        doc.push_str("<spd><");
+        doc.push_str("<spd/><metaspd><");
         doc.push_str(&enc(1));
-        doc.push_str("/></spd><atom_table><a>zero</a><a>one</a></atom_table>");
+        doc.push_str("/></metaspd><atom_table><a>zero</a><a>one</a></atom_table>");
         let parsed = parse(doc.as_bytes()).expect("parse");
-        assert_eq!(parsed.spd.len(), 1);
-        assert_eq!(parsed.spd[0].name, "one");
-        assert!(parsed.spd[0].children.is_empty());
-        assert_eq!(parsed.spd[0].text, "");
+        assert!(parsed.spd.is_empty());
+        assert_eq!(parsed.metaspd.len(), 1);
+        assert_eq!(parsed.metaspd[0].name, "one");
+        assert!(parsed.metaspd[0].children.is_empty());
+        assert_eq!(parsed.metaspd[0].text, "");
     }
 
     #[test]
@@ -745,22 +1270,27 @@ mod tests {
             parse(doc.as_bytes()),
             Err(DocumentError::Malformed(_))
         ));
-        // An element without a name is rejected during grammar validation.
+        // A nameless tag whose attribute has no '=' is rejected (the key scan runs to the
+        // end of the sections and its reference falls outside the table).
         let doc = "<spd>< x></spd><atom_table><a>zero</a></atom_table>";
+        assert!(parse(doc.as_bytes()).is_err());
+        // A stray close tag where an element should start is malformed.
+        let doc = "<spd></x></spd><atom_table><a>zero</a></atom_table>";
         assert!(matches!(
             parse(doc.as_bytes()),
             Err(DocumentError::Malformed(_))
         ));
-        // An attribute without a key is rejected as well.
+        // An attribute with an empty key is a zero-digit reference: it resolves to atom 0.
         let doc = format!(
-            "<spd><{} =\"v\"></{}></spd><atom_table><a>zero</a></atom_table>",
+            "<spd/><metaspd><{} =\"{}\"/></metaspd><atom_table><a>zero</a><a>one</a></atom_table>",
             enc(0),
-            enc(0)
+            enc(1)
         );
-        assert!(matches!(
-            parse(doc.as_bytes()),
-            Err(DocumentError::Malformed(_))
-        ));
+        let parsed = parse(doc.as_bytes()).expect("empty key parses");
+        assert_eq!(
+            parsed.metaspd[0].attrs,
+            vec![("zero".to_string(), "one".to_string())]
+        );
     }
 
     #[test]
@@ -772,14 +1302,14 @@ mod tests {
         for _ in 0..100 {
             section.push_str(&format!("<{}/>", enc(4)));
         }
-        let doc = document(&section, None);
+        let doc = document("", Some(&section));
         assert!(matches!(
             parse_with_budget(&doc, 500),
             Err(DocumentError::ResolvedTooLarge)
         ));
         // Exactly the resolved total is allowed.
         let parsed = parse_with_budget(&doc, 700).expect("exact budget parses");
-        assert_eq!(parsed.spd.len(), 100);
+        assert_eq!(parsed.metaspd.len(), 100);
         // A budget at or above the default leaves real documents untouched.
         assert!(parse_with_budget(&doc, DEFAULT_MAX_RESOLVED_BYTES).is_ok());
         assert!(parse(&doc).is_ok());
