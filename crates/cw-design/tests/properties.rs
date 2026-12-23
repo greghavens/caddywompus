@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::{close, feature};
+use common::{close, feature, scratch_dir};
 use cw_design::properties::interference::InterferenceEntity;
 use cw_design::properties::physical::{CalculationAccuracy, MassInput};
 use cw_design::properties::solid::BodySolid;
 use cw_design::recompute::{ComputeInput, ComputeOutput, FeatureComputer};
-use cw_design::{Design, EntryKind};
+use cw_design::{Design, DesignType, Document, EntryKind};
 use cw_features::FeatureClass;
 
 /// Reports the n-th box entry it sees as the n-th cuboid, one body each.
@@ -400,4 +400,52 @@ fn a_box_and_a_cylinder_interfere_by_the_kernel_intersection() {
         results[0].volume
     );
     assert!(results[0].kernel_body.is_some());
+}
+
+#[test]
+fn create_bodies_keeps_a_curved_overlap_through_save_and_reopen() {
+    let mut d = Design::new_parametric();
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let c = feature(&mut d, FeatureClass::Cylinder, &["1 cm", "2 cm"]);
+    let entity = |d: &Design, e| InterferenceEntity::Body {
+        body: d.feature_bodies(e).unwrap()[0],
+        context: None,
+    };
+    let input = d
+        .create_interference_input(vec![entity(&d, b), entity(&d, c)])
+        .unwrap();
+    let results = d.analyze_interference(&input).unwrap();
+    // Bodies are created only in a direct design.
+    d.set_design_type(DesignType::Direct).unwrap();
+    let created = d.create_interference_bodies(&results, true).unwrap();
+    assert_eq!(created.len(), 1);
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let volume = |d: &Design, body| {
+        d.physical_properties(
+            &[MassInput::Body {
+                body,
+                context: None,
+            }],
+            CalculationAccuracy::VeryHigh,
+        )
+        .unwrap()
+        .volume()
+    };
+    assert!((volume(&d, created[0]) - quarter).abs() < 1e-4);
+
+    let dir = scratch_dir("curved-overlap");
+    let path = dir.join("o.c3d");
+    let mut doc = Document::new(d);
+    doc.save_as(&path, "s").unwrap();
+    drop(doc);
+    let doc = Document::open(&path).unwrap();
+    let d = doc.design();
+    let made = d.all_components();
+    let held = made
+        .iter()
+        .find(|k| d.component_name(**k).unwrap() == "Intersections1")
+        .unwrap();
+    let body = d.component_bodies(*held).unwrap()[0];
+    assert!((volume(d, body) - quarter).abs() < 1e-4);
+    let _ = std::fs::remove_dir_all(&dir);
 }
