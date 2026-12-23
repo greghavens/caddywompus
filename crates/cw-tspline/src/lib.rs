@@ -30,7 +30,7 @@ pub(crate) mod face_frame;
 pub mod fbx;
 #[allow(dead_code)]
 pub(crate) mod grip_walker;
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
