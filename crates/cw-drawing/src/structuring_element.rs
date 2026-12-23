@@ -82,6 +82,12 @@ pub struct StructuringElementOperation {
     pub accumulate: AccumulateOp,
 }
 
+impl std::fmt::Debug for StructuringElementOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StructuringElementOperation").field("element", &self.element).finish()
+    }
+}
+
 impl StructuringElementOperation {
     /// An operation.
     pub fn new(element: StructuringElement, cell_op: CellOp, accumulate: AccumulateOp) -> Self {
