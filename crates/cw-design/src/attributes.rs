@@ -244,7 +244,7 @@ fn naming_tag(body: BodyKey, id: u32, kind: i32) -> DesignResult<Vec<u8>> {
         ..cw_pim::tags::TagData::default()
     };
     let mut tag = cw_pim::tags::GenericTagAttribDef {
-        tag_info: vec![entry],
+        tag_info: vec![entry].into(),
         ..cw_pim::tags::GenericTagAttribDef::default()
     };
     tag.generate_shared_string();
