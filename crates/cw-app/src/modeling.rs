@@ -840,8 +840,21 @@ pub fn paint_bodies(
     selected: &[String],
     hovered: Option<&str>,
     edge: egui::Color32,
+    base: Option<[f32; 3]>,
 ) {
     use crate::theme::highlight;
+    // A linear colour shaded by `light` and brought to display values.
+    let shade = |light: f64| {
+        let [r, g, b] = base.unwrap_or([0.6, 0.6, 0.6]);
+        #[allow(clippy::cast_possible_truncation)]
+        let k = (0.35 + 0.65 * light) as f32;
+        let c = |v: f32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let b = ((v * k).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+            b
+        };
+        egui::Color32::from_rgb(c(r), c(g), c(b))
+    };
     let (_, _, back) = camera.basis();
     #[allow(clippy::cast_possible_truncation)]
     let to_screen = |p: Point3| {
@@ -865,9 +878,7 @@ pub fn paint_bodies(
             };
             let n = (t[1] - t[0]).cross(t[2] - t[0]).try_normalized();
             let light = n.map_or(0.5, |n| n.dot(back).abs());
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let g = (120.0 + 110.0 * light) as u8;
-            let mut color = egui::Color32::from_gray(g);
+            let mut color = shade(light);
             if let Some(o) = overlay {
                 color = blend(color, o);
             }
