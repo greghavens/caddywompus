@@ -1129,8 +1129,9 @@ impl ConstraintSystem {
         self.validate_poses(None)?;
         let start = self.poses();
         let cons = self.active_solve_list();
-        let first = bodies.first().copied();
-        let second = bodies.last().copied();
+        // The newer body (the later one created) moves first; the older one is held.
+        let first = bodies.iter().copied().min();
+        let second = bodies.iter().copied().max();
         let max_rings = if self.bodies.len() > 249 { 5 } else { 20 };
         let mut trials: Vec<(usize, Option<usize>)> = Vec::new();
         if let Some(b) = second {
