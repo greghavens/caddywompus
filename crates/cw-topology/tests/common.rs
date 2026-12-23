@@ -248,6 +248,7 @@ pub fn parts_from(
                 range: None,
                 coedge: None,
                 convexity: cw_topology::convexity::EdgeConvexity::Unknown,
+                tolerance: None,
             })
             .collect(),
         coedges: coedges
