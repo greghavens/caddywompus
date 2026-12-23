@@ -70,6 +70,24 @@ impl KnotVectors {
         self.marks[p][k]
     }
 
+    /// The knot vectors read off the four spokes of a regular patch node:
+    /// two spans and two marks per spoke, in spoke order (spoke `j` is
+    /// direction `WALK_DIRECTION[j]`). `None` unless there are four
+    /// spokes.
+    pub(crate) fn from_spokes(spans: &[f64], marks: &[bool]) -> Option<Self> {
+        if spans.len() != 8 || marks.len() != 8 {
+            return None;
+        }
+        let mut kv = Self::new();
+        for (j, &d) in WALK_DIRECTION.iter().enumerate() {
+            for i in 0..2 {
+                kv.spans[d][i] = spans[2 * j + i];
+                kv.set_mark(d, i, marks[2 * j + i]);
+            }
+        }
+        Some(kv)
+    }
+
     fn set_mark(&mut self, d: usize, i: usize, on: bool) {
         let (p, k) = Self::knot(d, i);
         self.marks[p][k] = on;
