@@ -44,6 +44,7 @@ pub mod fr_feature;
 pub mod fr_feature_manager;
 pub mod fr_recognizer;
 pub mod geometry;
+pub mod kernel_fillet_finder;
 pub mod primitives;
 pub mod read;
 pub mod recognition;
