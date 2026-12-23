@@ -330,6 +330,8 @@ pub struct DimensionRecipe {
     pub is_ordinate: bool,
     /// Copies of the dimensions the user deleted, kept with no group.
     pub user_deleted: Vec<FungibleConstraint>,
+    /// The regions of each view entry that has them.
+    pub regions: crate::ade_region::RecipeRegions,
 }
 
 /// The position of a sheet point.
@@ -552,7 +554,17 @@ impl DimensionRecipe {
             is_baseline: false,
             is_ordinate: false,
             user_deleted: Vec::new(),
+            regions: crate::ade_region::RecipeRegions::new(),
         }
+    }
+
+    /// Set the regions of a view entry.
+    pub fn set_inclusion_exclusion_regions(
+        &mut self,
+        view: usize,
+        regions: crate::ade_region::InclusionExclusionRegion,
+    ) {
+        self.regions.insert(view, regions);
     }
 
     /// Remember a dimension the user deleted (its copy keeps no group).
