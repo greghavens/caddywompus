@@ -883,6 +883,24 @@ impl Study {
         &self.state.precheck_messages
     }
 
+    /// `precheckState` as the API reads it (§5.1): the pre-check is evaluated
+    /// against the current setup, committed as the new snapshot, and its
+    /// state returned.
+    pub fn evaluate_precheck_state(&mut self, registry: &EntityRegistry) -> PrecheckStates {
+        let (state, messages) = crate::precheck::run_study_precheck(self, registry);
+        self.run_precheck(state, messages);
+        self.state.precheck_state
+    }
+
+    /// `precheckMessages` as the API reads it (§5.1): every read takes a new
+    /// snapshot of the current errors and warnings; the snapshot does not
+    /// follow later changes until it is read again.
+    pub fn evaluate_precheck_messages(&mut self, registry: &EntityRegistry) -> &[PrecheckMessage] {
+        let (state, messages) = crate::precheck::run_study_precheck(self, registry);
+        self.run_precheck(state, messages);
+        &self.state.precheck_messages
+    }
+
     /// Runs the precheck (§5.5) and replaces the snapshot and state.
     pub fn run_precheck(&mut self, state: PrecheckStates, messages: Vec<PrecheckMessage>) {
         self.state.precheck_state = state;
