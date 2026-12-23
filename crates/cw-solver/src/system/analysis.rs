@@ -484,6 +484,8 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
+        // The signed form is a point on a line: one translation.
+        Constraint2D::SignedPointLineDistance { .. } => slide(rot, trans),
         Constraint2D::PointLineDistance { value, .. } => {
             if value.abs() < lin {
                 slide(rot, trans);
