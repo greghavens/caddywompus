@@ -735,7 +735,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tangency_tests {
+pub(crate) mod tangency_tests {
     use super::*;
     use crate::ade::{CurveShape, DimensionPoint, EngineView, PointRole, ViewCurve, ViewPoint};
     use crate::ade_constraint::RecipeSettings;
@@ -764,7 +764,7 @@ mod tangency_tests {
 
     /// A corner at x = 0, a line running into a quarter arc at x = 5, and the arc ending
     /// on a vertical line at x = 10.
-    fn view() -> EngineViewData {
+    pub(crate) fn view() -> EngineViewData {
         let arc = ViewCurve {
             origin: CurveOrigin::Silhouette {
                 body: 0,
