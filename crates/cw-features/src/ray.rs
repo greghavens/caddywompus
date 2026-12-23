@@ -36,7 +36,10 @@ pub(crate) fn ray_hits(
         let Some(f) = topo.face(face) else {
             continue;
         };
-        for hit in &line.intersect_with_surface(&f.surface) {
+        let Ok(hits) = line.intersect_with_surface(&f.surface) else {
+            continue;
+        };
+        for hit in hits.as_slice() {
             let t = (*hit - origin).dot(dir);
             if t > min_distance && point_in_face(topo, face, &f.surface, *hit) {
                 out.push(t);
