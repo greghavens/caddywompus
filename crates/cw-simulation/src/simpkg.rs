@@ -48,7 +48,7 @@ pub struct ExecutionSetup {
     pub study_uuid: Option<String>,
     /// `argcArgv`.
     pub argc_argv: Vec<String>,
-    /// `addFEACSEnvironmentVariable` entries, in insertion order.
+    /// solver environment entries, in insertion order.
     pub feacs_environment_variables: Vec<(String, String)>,
     /// `feacsEvents`.
     pub solver_events: Option<SolverEvents>,
@@ -144,7 +144,7 @@ impl ExecutionSetup {
         self
     }
 
-    /// `addFEACSEnvironmentVariable(key, value)`.
+    /// Adds one solver environment entry.
     #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.feacs_environment_variables
@@ -212,7 +212,7 @@ pub const fn extraction_allowed(study_in_manifest: bool, pid_scheme_global: bool
 /// The environment entries the controller assembles for the package solver:
 /// it forwards its environment entries and adds `AllowMfMesher=1`, then
 /// `DebugFullReturn=1` only while the test manager is testing, then
-/// `SCAResults=1` when the study overrule's `view-results-in-new-viewer flag` is true;
+/// `SCAResults=1` when the study's view-results-in-new-viewer flag is true;
 /// elsewhere it sets `FEACS_SCAResults=1` and `FEACS_AllowMfMesher=1`
 /// directly.
 #[must_use]
