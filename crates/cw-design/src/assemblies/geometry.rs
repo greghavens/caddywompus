@@ -539,18 +539,23 @@ impl JointGeometry {
         })
     }
 
+    /// A tangent-face geometry: the face is checked first, then the two enum values
+    /// (`params`), in argument order.
     fn tangent(
         face: Option<&ConstructionEntity>,
         kinds: &[SurfaceKind],
         tangent: TangentFaceType,
-        one: f64,
-        two: f64,
+        params: impl FnOnce() -> DesignResult<(f64, f64)>,
     ) -> DesignResult<Self> {
         null(face, "face")?;
         let face = face.unwrap_or(&ConstructionEntity::Point([0.0; 3]));
+        if !matches!(face, ConstructionEntity::Face(_)) {
+            return Err(bad("the face must be a BRep face"));
+        }
         if !face_kind(face).is_some_and(|k| kinds.contains(&k)) {
             return Err(bad("the face is not of the required surface kind"));
         }
+        let (one, two) = params()?;
         let mut g = Self::new(
             JointGeometryType::TangentBRepFace,
             KeyPoint::Center,
@@ -565,21 +570,19 @@ impl JointGeometry {
     /// `createByCylinderOrConeFace(face, angle, height)`.
     ///
     /// # Errors
-    /// Code 3 for another face kind, a quadrant above 3 or a height above 2.
+    /// Code 3, in this order, for another face kind, a quadrant above 3 or a height above
+    /// 2.
     pub fn create_by_cylinder_or_cone_face(
         face: Option<&ConstructionEntity>,
         angle: i32,
         height: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(angle, "angle")?;
-            let h = fraction(height, "height")?;
             Self::tangent(
                 face,
                 &[SurfaceKind::Cylinder, SurfaceKind::Cone],
                 TangentFaceType::CylinderOrCone,
-                a,
-                h,
+                || Ok((quadrant(angle, "angle")?, fraction(height, "height")?)),
             )
         })
     }
@@ -595,14 +598,16 @@ impl JointGeometry {
         polar: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(azimuth, "azimuthAngle")?;
-            let p = match polar {
-                0 => std::f64::consts::FRAC_PI_2,
-                1 => 0.0,
-                2 => 3.0 * std::f64::consts::FRAC_PI_2,
-                _ => return Err(bad("invalid parameter polarAngle")),
-            };
-            Self::tangent(face, &[SurfaceKind::Sphere], TangentFaceType::Sphere, a, p)
+            Self::tangent(face, &[SurfaceKind::Sphere], TangentFaceType::Sphere, || {
+                let a = quadrant(azimuth, "azimuthAngle")?;
+                let p = match polar {
+                    0 => std::f64::consts::FRAC_PI_2,
+                    1 => 0.0,
+                    2 => 3.0 * std::f64::consts::FRAC_PI_2,
+                    _ => return Err(bad("invalid parameter polarAngle")),
+                };
+                Ok((a, p))
+            })
         })
     }
 
@@ -616,9 +621,12 @@ impl JointGeometry {
         section: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let a = quadrant(azimuth, "azimuthAngle")?;
-            let s = quadrant(section, "sectionAngle")?;
-            Self::tangent(face, &[SurfaceKind::Torus], TangentFaceType::Torus, a, s)
+            Self::tangent(face, &[SurfaceKind::Torus], TangentFaceType::Torus, || {
+                Ok((
+                    quadrant(azimuth, "azimuthAngle")?,
+                    quadrant(section, "sectionAngle")?,
+                ))
+            })
         })
     }
 
@@ -632,9 +640,9 @@ impl JointGeometry {
         v: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            let u = fraction(u, "paramU")?;
-            let v = fraction(v, "paramV")?;
-            Self::tangent(face, &[SurfaceKind::Nurbs], TangentFaceType::Spline, u, v)
+            Self::tangent(face, &[SurfaceKind::Nurbs], TangentFaceType::Spline, || {
+                Ok((fraction(u, "paramU")?, fraction(v, "paramV")?))
+            })
         })
     }
 
@@ -652,13 +660,13 @@ impl JointGeometry {
     ) -> DesignResult<Self> {
         api(|| {
             null(face, "face")?;
-            null(edge, "edge")?;
             let Some(ConstructionEntity::Face(f)) = face else {
                 return Err(bad("the face is not a BRepFace"));
             };
             if f.surface.kind() == SurfaceKind::Plane {
                 return Err(bad("the face must be curved"));
             }
+            null(edge, "edge")?;
             let Some(ConstructionEntity::Edge(e)) = edge else {
                 return Err(bad("the edge is not a BRepEdge"));
             };
