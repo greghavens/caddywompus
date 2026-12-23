@@ -1976,3 +1976,53 @@ pub(crate) fn mark_nodes(
         }
     }
 }
+
+/// Builds the local patch of non-tensor control point `g`: the patch
+/// faces round the irregular vertices `irregular` and the other vertices
+/// `other` near it, their control points and grip lines, the strips along
+/// the surface edges, the faces, the closed border, the knot intervals
+/// and the node flags. `None` where the patch cannot be closed.
+pub(crate) fn build(
+    groups: &Groups<'_>,
+    g: i32,
+    irregular: &BTreeSet<i32>,
+    other: &BTreeSet<i32>,
+    kv: Option<&KnotVectors>,
+) -> Option<PatchMesh> {
+    let links = groups.links();
+    let mut mesh = PatchMesh::new(g);
+    let v = groups.owner(g);
+    if v != NONE {
+        mesh.positions = links.positions(v);
+    }
+    let sets = collect(groups, g, irregular, other);
+    let mut maps = PatchMaps::default();
+    let mut strips = std::collections::BTreeMap::new();
+    let mut face_map = std::collections::BTreeMap::new();
+    if sets.faces.is_empty() {
+        mesh.push_node(&mut maps, g);
+    } else {
+        // The vertices whose patch faces are all ones added to close a
+        // ring.
+        let interior: BTreeSet<i32> = sets
+            .vertices
+            .iter()
+            .copied()
+            .filter(|&w| {
+                links.ring(w).into_iter().all(|(link, _)| {
+                    let f = links.face(link);
+                    !sets.faces.contains(&f) || sets.filled.contains(&f)
+                })
+            })
+            .collect();
+        add_vertices(&mut mesh, &mut maps, groups, &sets, &interior);
+        add_strips(&mut mesh, &mut maps, &mut strips, groups, &sets, &interior);
+        add_faces(&mut mesh, &mut maps, &strips, &mut face_map, groups, &sets);
+    }
+    if !mesh.close_border() {
+        return None;
+    }
+    assign_knots(&mut mesh, &maps, &strips, groups, kv);
+    mark_nodes(&mut mesh, &maps, groups, irregular.iter().copied(), kv);
+    Some(mesh)
+}
