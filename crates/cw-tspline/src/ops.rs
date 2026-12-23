@@ -1552,6 +1552,27 @@ pub(crate) fn snap(
     point
 }
 
+/// Orients a face's corners the way a face built from points orients
+/// them, skipping the vertices in `oriented` and adding the rest to it:
+/// for test grids put together face by face.
+#[cfg(test)]
+pub(crate) fn orient_built_face(cage: &mut Cage, corners: &[u32], oriented: &mut HashSet<u32>) {
+    let n = corners.len();
+    let edges: Vec<u32> = (0..n)
+        .map(|i| {
+            cage.find_edge(corners[i], corners[(i + 1) % n])
+                .expect("a side edge")
+        })
+        .collect();
+    let fresh: HashSet<u32> = corners
+        .iter()
+        .copied()
+        .filter(|v| !oriented.contains(v))
+        .collect();
+    orient_face_corners(cage, corners, &edges, &fresh);
+    oriented.extend(fresh);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2135,25 +2156,4 @@ mod tests {
         let p = snap(&[&own, &brep], None, Point3::ORIGIN, 0.0);
         assert_eq!(p, Point3::new(0.0, 0.0, 0.1));
     }
-}
-
-/// Orients a face's corners the way a face built from points orients
-/// them, skipping the vertices in `oriented` and adding the rest to it:
-/// for test grids put together face by face.
-#[cfg(test)]
-pub(crate) fn orient_built_face(cage: &mut Cage, corners: &[u32], oriented: &mut HashSet<u32>) {
-    let n = corners.len();
-    let edges: Vec<u32> = (0..n)
-        .map(|i| {
-            cage.find_edge(corners[i], corners[(i + 1) % n])
-                .expect("a side edge")
-        })
-        .collect();
-    let fresh: HashSet<u32> = corners
-        .iter()
-        .copied()
-        .filter(|v| !oriented.contains(v))
-        .collect();
-    orient_face_corners(cage, corners, &edges, &fresh);
-    oriented.extend(fresh);
 }
