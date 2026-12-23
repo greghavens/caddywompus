@@ -12,6 +12,7 @@ pub const MIN_DIST: f64 = 1.0000000000000002e-06;
 /// Its square.
 pub const MIN_DIST_SQ: f64 = MIN_DIST * MIN_DIST;
 
+pub mod filter;
 pub mod subdivision;
 
 type V3 = [f64; 3];
@@ -125,6 +126,8 @@ pub struct SpunProfile {
     /// Keep a straight chord where the turned edge stays within the tolerance of it.
     pub avoid_hyperbolas: bool,
     segments: Vec<RawSegment>,
+    /// The arrangement the filtered segments go into, once a bounding box is set.
+    pub subdivision: Option<subdivision::PlanarSubdivision>,
 }
 
 impl SpunProfile {
@@ -138,7 +141,104 @@ impl SpunProfile {
             mirror,
             avoid_hyperbolas,
             segments: Vec::new(),
+            subdivision: None,
         }
+    }
+
+    /// Start a new arrangement covering the profile of the box `min`..`max`: the region
+    /// spanned by the projected corners (reaching down to the mirrored top when mirroring,
+    /// else to the axis), made square and widened by one on every side.
+    pub fn set_bounding_box(&mut self, min: V3, max: V3) {
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for i in 0..8 {
+            let c = [
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            ];
+            let p = self.projected(c);
+            for k in 0..2 {
+                if p[k] < lo[k] {
+                    lo[k] = p[k];
+                }
+                if hi[k] < p[k] {
+                    hi[k] = p[k];
+                }
+            }
+        }
+        lo[1] = if self.mirror { -hi[1] } else { 0.0 };
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        if w <= h {
+            hi[0] = h + lo[0];
+        } else {
+            hi[1] = w + lo[1];
+        }
+        self.subdivision = Some(subdivision::PlanarSubdivision::new(
+            [lo[0] - 1.0, lo[1] - 1.0],
+            [hi[0] + 1.0, hi[1] + 1.0],
+            self.tolerance,
+            true,
+        ));
+    }
+
+    /// Pass the raw segments that can be seen from outside into the arrangement, then
+    /// forget all raw segments.
+    pub fn add_segments_to_add(&mut self) {
+        let Some(first) = self.segments.first() else {
+            return;
+        };
+        let (mut minx, mut maxx, mut miny, mut maxy) =
+            (first.a[0], first.a[0], first.a[1], first.a[1]);
+        for s in &self.segments {
+            for p in [s.a, s.b] {
+                minx = minx.min(p[0]);
+                maxx = maxx.max(p[0]);
+                miny = miny.min(p[1]);
+                maxy = maxy.max(p[1]);
+            }
+        }
+        let mut f = filter::OutsideFilter::new(minx, maxx, miny, maxy);
+        for s in &self.segments {
+            f.insert(s.a, s.b);
+        }
+        let keep = f.process();
+        if let Some(ps) = self.subdivision.as_mut() {
+            for k in keep {
+                let (a, b) = f.pieces[k];
+                let mut line = subdivision::InputCurve {
+                    start: a,
+                    end: b,
+                    center: [0.0, 0.0],
+                    is_arc: false,
+                };
+                ps.add_segment(&mut line, None, 0, true);
+            }
+        }
+        self.segments.clear();
+    }
+
+    /// Finish the arrangement: add its mirror image when mirroring, then thin it. False
+    /// without an arrangement.
+    pub fn on_close(&mut self) -> bool {
+        let mirror = self.mirror;
+        let Some(ps) = self.subdivision.as_mut() else {
+            return false;
+        };
+        if mirror {
+            ps.add_mirrored_segments();
+        }
+        ps.thin_components(MIN_DIST);
+        true
+    }
+
+    /// The closed outer profiles of the arrangement.
+    #[must_use]
+    pub fn profiles(&self) -> Vec<Vec<subdivision::ProfileEntity>> {
+        self.subdivision
+            .as_ref()
+            .map(subdivision::PlanarSubdivision::get_profiles)
+            .unwrap_or_default()
     }
 
     /// The raw segments collected so far.
@@ -397,6 +497,44 @@ pub fn spun_profile_segments(
     sp.segments
 }
 
+/// The closed spun profiles of a triangulated body about an axis: the outline in the
+/// (axial position, radius) plane, mirrored about the axis, each profile counter-clockwise.
+#[must_use]
+pub fn spun_profile(
+    triangles: &[[V3; 3]],
+    axis_point: V3,
+    axis_direction: V3,
+    tolerance: f64,
+) -> Vec<Vec<subdivision::ProfileEntity>> {
+    let mut sp = SpunProfile::new(
+        axis_point,
+        normalized(axis_direction),
+        tolerance,
+        true,
+        true,
+    );
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for t in triangles {
+        for p in t {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+    }
+    if triangles.is_empty() {
+        return Vec::new();
+    }
+    sp.set_bounding_box(min, max);
+    for t in triangles {
+        sp.add_triangle(t[0], t[1], t[2]);
+    }
+    sp.add_segments_to_add();
+    sp.on_close();
+    sp.profiles()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +589,43 @@ mod tests {
         );
         assert!(!segs.is_empty());
         assert!(segs.iter().all(|s| s.a[1] >= 0.0 && s.b[1] >= 0.0));
+    }
+
+    #[test]
+    fn a_faceted_cylinder_spins_into_one_rectangle_about_its_axis() {
+        let n = 16;
+        let ring = |x: f64| -> Vec<V3> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    [x, a.cos(), a.sin()]
+                })
+                .collect()
+        };
+        let (r0, r1) = (ring(0.0), ring(2.0));
+        let mut tris = Vec::new();
+        for i in 0..n as usize {
+            let j = (i + 1) % n as usize;
+            tris.push([r0[i], r0[j], r1[j]]);
+            tris.push([r0[i], r1[j], r1[i]]);
+            tris.push([[0.0, 0.0, 0.0], r0[j], r0[i]]);
+            tris.push([[2.0, 0.0, 0.0], r1[i], r1[j]]);
+        }
+        let profiles = spun_profile(&tris, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.001);
+        assert_eq!(profiles.len(), 1);
+        let p = &profiles[0];
+        assert!(subdivision::profile_signed_area(p) > 0.0);
+        let mut corners: Vec<V2> = p.iter().map(subdivision::ProfileEntity::end).collect();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(corners.len(), 4, "{corners:?}");
+        for (c, e) in corners
+            .iter()
+            .zip([[0.0, -1.0], [0.0, 1.0], [2.0, -1.0], [2.0, 1.0]])
+        {
+            assert!(
+                (c[0] - e[0]).abs() < 1e-9 && (c[1] - e[1]).abs() < 1e-9,
+                "{corners:?}"
+            );
+        }
     }
 }
