@@ -660,6 +660,8 @@ struct Ctx<'u> {
     /// Whether semantic PMI is written (AP242 with the option on).
     semantic_pmi: bool,
     pmi: pmi::Counters,
+    /// The faces of the products written so far that PMI may name.
+    pmi_faces: Vec<pmi::FaceRef>,
 }
 
 impl Ctx<'_> {
@@ -996,25 +998,28 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
             r(rep)
         ));
     }
-    // Semantic PMI of the part (AP242).
+    // The faces PMI may name, kept for this product and every product written later:
+    // an aspect's usage names the representation that holds its face, which may be a
+    // product below the one carrying the PMI.
+    c.pmi_faces
+        .extend(pmi_faces.iter().filter_map(|(key, sub, face, solid)| {
+            let rep = if *solid { solid_rep } else { sheet_rep }?;
+            Some(pmi::FaceRef {
+                key: key.clone(),
+                sub: sub.clone(),
+                face: *face,
+                rep,
+            })
+        }));
+    // Semantic PMI of the product (AP242): its aspects are of this product's shape.
     if c.semantic_pmi
         && let Some(ext) = node.extension(crate::ext::pmi::SemanticExtensionData::TYPE_ID)
     {
         match crate::ext::pmi::SemanticExtensionData::from_bytes(&ext.data) {
             Ok(data) => {
-                let faces: Vec<pmi::FaceRef> = pmi_faces
-                    .iter()
-                    .filter_map(|(key, sub, face, solid)| {
-                        let rep = if *solid { solid_rep } else { sheet_rep }?;
-                        Some(pmi::FaceRef {
-                            key: key.clone(),
-                            sub: sub.clone(),
-                            face: *face,
-                            rep,
-                        })
-                    })
-                    .collect();
+                let faces = std::mem::take(&mut c.pmi_faces);
                 pmi::write(o, &mut c.pmi, &data, pd, pds, &faces);
+                c.pmi_faces = faces;
             }
             Err(e) => o
                 .events
@@ -1193,6 +1198,7 @@ pub fn write_admitted(
         done: HashMap::new(),
         semantic_pmi: protocol == StepProtocol::Ap242 && options.want_semantic_pmi,
         pmi: pmi::Counters::default(),
+        pmi_faces: Vec::new(),
     };
     product(&mut o, &mut c, u.root())?;
     if !c.styled.is_empty() {
@@ -1290,6 +1296,111 @@ pub(crate) mod tests {
             u.add_child(u.root(), n);
         }
         u
+    }
+
+    /// PMI on an assembly naming a face of a body in a part below it: the aspect is of
+    /// the assembly's shape and its usage names the part's representation that holds the
+    /// face.
+    #[test]
+    fn assembly_pmi_names_the_representation_holding_the_face() {
+        use crate::atf::extension::{ExtensionData, ExtensionDataContent};
+        use crate::ext::pmi::{PmiObject, PmiObjectKind, SemanticExtensionData, SubEntityRef};
+        let mut prims = primitives();
+        prims.truncate(1);
+        let (_, b) = prims.remove(0);
+        let walk = face_walk(&b);
+        let mut u = Universe::new("Asm", Some(AtfUnit::Millimeter), true);
+        let part = u.add(AtfNode::new(
+            "Part",
+            AtfData::Part {
+                children: Vec::new(),
+            },
+        ));
+        let mut body = AtfNode::new(
+            "Body",
+            AtfData::Brep {
+                body: Box::new(b),
+                solid: true,
+            },
+        );
+        body.persistent_id = Some("b1".into());
+        body.sub_entities.push((walk[0], "s0".into()));
+        u.add_child(part, body);
+        u.add_child(
+            u.root(),
+            AtfNode::new(
+                "Part:1",
+                AtfData::Instance {
+                    target: part,
+                    transform: Matrix4::IDENTITY,
+                },
+            ),
+        );
+        let mut d = SemanticExtensionData::default();
+        d.add_object(PmiObject {
+            id: "sa1".into(),
+            name: "Face".into(),
+            description: String::new(),
+            attributes: Vec::new(),
+            kind: PmiObjectKind::ShapeAspect {
+                items: vec![SubEntityRef {
+                    path: vec!["occ".into(), "b1".into()],
+                    sub_entity_id: "s0".into(),
+                }],
+                whole_component: false,
+            },
+        });
+        let root = u.root();
+        u.node_mut(root).extensions.push(ExtensionDataContent::new(
+            SemanticExtensionData::TYPE_ID,
+            d.to_bytes(),
+        ));
+        let options = StepConsumerOptions {
+            application_protocol: 3,
+            want_semantic_pmi: true,
+            ..StepConsumerOptions::default()
+        };
+        let mut ev = EventManager::default();
+        let text = write(
+            &u,
+            "a.stp",
+            &options,
+            Some(AtfUnit::Millimeter),
+            "t",
+            &mut ev,
+        )
+        .unwrap();
+        let line = |needle: &str| -> String {
+            text.lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}"))
+                .to_string()
+        };
+        let id = |l: &str| l.split('=').next().unwrap().trim().to_string();
+        let args = |l: &str| {
+            let a = &l[l.find('(').unwrap() + 1..l.rfind(')').unwrap()];
+            a.split(',')
+                .map(|x| x.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        let pd_asm = id(&line("PRODUCT_DEFINITION('Asm'"));
+        let pds_asm = id(&line(&format!("PRODUCT_DEFINITION_SHAPE('','',{pd_asm})")));
+        let aspect = line("SHAPE_ASPECT('Face'");
+        assert_eq!(args(&aspect)[2], pds_asm);
+        let usage = args(&line("GEOMETRIC_ITEM_SPECIFIC_USAGE("));
+        assert_eq!(usage[2], id(&aspect));
+        let rep = line(&format!("{}=ADVANCED_BREP_SHAPE_REPRESENTATION(", usage[3]));
+        // The representation is the part's, related to the part's shape representation.
+        let pd_part = id(&line("PRODUCT_DEFINITION('Part'"));
+        let pds_part = id(&line(&format!("PRODUCT_DEFINITION_SHAPE('','',{pd_part})")));
+        let sdr = args(&line(&format!(
+            "SHAPE_DEFINITION_REPRESENTATION({pds_part},"
+        )));
+        assert!(text.contains(&format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',{},{})",
+            sdr[1],
+            id(&rep)
+        )));
     }
 
     #[test]
