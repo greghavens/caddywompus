@@ -5,7 +5,24 @@
 //! Every point is a body; points tied by a point-point coincident constraint share one
 //! body. A line is a body along its direction whose end points are held on it (a distance
 //! of zero from the line). A circle is a body with a variable radius; its centre point is
-//! the circle's own body. The sketch axes are grounded bodies, made once per direction;
+//! the circle's own body. A rim point body, which only translates, is held on the circle
+//! at least 1e-5 from its centre; it starts at the centre plus the radius along X. A
+//! diameter or radius dimension is the distance from the rim point to the centre.
+//!
+//! Before the system is built, the circles whose radius is already decided are found
+//! (they are constant): a circle with a driving diameter or radius dimension (the new
+//! dimension aside) takes the dimension's radius, and a circle equal to a constant circle
+//! takes that circle's radius, and so on through every equality. A radius that has to
+//! change but cannot (the circle is fixed, or the step already changed it) makes the
+//! sketch fail to solve. A constant circle is a body without a variable radius or rim
+//! point; an equality between constant circles and a dimension on one put nothing into
+//! the system, and a new dimension on one fails to solve. The radii the step sets are
+//! written back with the solved geometry. The point tolerance of the step is the global
+//! equal-point tolerance. The step also knows a circle whose radius a point on it and
+//! a linear dimension decide; the context declines a point held on a circle, so that
+//! case does not arise here.
+//!
+//! The sketch axes are grounded bodies, made once per direction;
 //! a horizontal or vertical constraint keeps a line parallel to one. A horizontal or
 //! vertical distance measures from a point to the line through the other point along the
 //! other axis: that line is carried by a helper body through the point, kept parallel to
@@ -16,7 +33,8 @@
 
 use std::collections::BTreeMap;
 
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::{Matrix4, Point3, Tolerance, Vector3};
+use cw_solver::constraints::DistanceMode;
 use cw_solver::interface::{AngleKind, SketchVcsInterface, SolveOutcome};
 
 use crate::constraints::GeometricConstraint;
@@ -39,8 +57,16 @@ enum Solver {
     Point { body: usize, local: Xy },
     /// A line body and the line's direction in that body's frame.
     Line { body: usize, dir: Xy },
-    /// A circle body.
-    Circle { body: usize },
+    /// A circle body, with its rim point body when the radius is variable.
+    Circle { body: usize, rim: Option<usize> },
+}
+
+/// The least distance of a circle's rim point from its centre.
+const RIM_GAP: f64 = 1e-5;
+
+/// Why the context's step on constant circles cannot go on.
+fn failed() -> SketchError {
+    SketchError::InvalidGeometry("failed_to_solve")
 }
 
 /// The sketch put into a solver system.
@@ -53,6 +79,8 @@ pub(crate) struct SolverContext {
     helpers: BTreeMap<(EntityId, u8), usize>,
     /// The constraint handle of each driving dimension in the system.
     dimensions: BTreeMap<DimensionId, usize>,
+    /// The constant circles and their radii.
+    constant: BTreeMap<EntityId, f64>,
 }
 
 /// The error of a solve outcome, `None` when solved.
@@ -74,7 +102,7 @@ impl SolverContext {
 
     fn body(&self, id: EntityId) -> Option<usize> {
         match self.geometry.get(&id)? {
-            Solver::Line { body, .. } | Solver::Circle { body } => Some(*body),
+            Solver::Line { body, .. } | Solver::Circle { body, .. } => Some(*body),
             Solver::Point { body, .. } => Some(*body),
         }
     }
@@ -135,8 +163,39 @@ impl SolverContext {
     }
 
     /// Add the constraint of the driving dimension `kind` (value `value`) to the system.
-    /// Returns the handle, or `None` when the context cannot express the dimension.
+    /// Returns the handle (`Some(None)` for a dimension on a constant circle, which puts
+    /// nothing into the system), or `None` when the context cannot express the dimension.
     fn add_dimension(
+        &mut self,
+        sketch: &Sketch,
+        kind: &DimensionKind,
+        value: f64,
+    ) -> Option<Option<usize>> {
+        if let DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } = kind {
+            let Some(Solver::Circle { body, rim }) = self.geometry.get(entity).copied() else {
+                return None;
+            };
+            let Some(rim) = rim else {
+                return Some(None);
+            };
+            let radius = if matches!(kind, DimensionKind::Diameter { .. }) {
+                value.abs() * 0.5
+            } else {
+                value.abs()
+            };
+            let at = self.iface.global_point(rim, (0.0, 0.0)).ok()?;
+            let centre = self.iface.global_point(body, (0.0, 0.0)).ok()?;
+            return self
+                .iface
+                .dist_pt_pt(rim, at, body, centre, radius, false)
+                .ok()
+                .map(Some);
+        }
+        self.add_plain_dimension(sketch, kind, value).map(Some)
+    }
+
+    /// [`Self::add_dimension`] for the dimensions other than diameters and radii.
+    fn add_plain_dimension(
         &mut self,
         sketch: &Sketch,
         kind: &DimensionKind,
@@ -226,9 +285,12 @@ impl SolverContext {
             },
             GeometricConstraint::Equal { first, second } => {
                 match (self.geometry.get(first)?, self.geometry.get(second)?) {
-                    (Solver::Circle { body: a }, Solver::Circle { body: b }) => {
-                        let (a, b) = (*a, *b);
-                        self.iface.equal_cir_cir(a, b).ok()?;
+                    (Solver::Circle { body: a, rim: ra }, Solver::Circle { body: b, rim: rb }) => {
+                        // Equal constant circles already share their radius.
+                        if ra.is_some() || rb.is_some() {
+                            let (a, b) = (*a, *b);
+                            self.iface.equal_cir_cir(a, b).ok()?;
+                        }
                     }
                     _ => return None,
                 }
@@ -290,7 +352,7 @@ impl SolverContext {
                     };
                     c.curve = CurveGeometry::Line(SketchLine::new(s, e));
                 }
-                Solver::Circle { body } => {
+                Solver::Circle { body, .. } => {
                     let CurveGeometry::Circle(k) = &curve.curve else {
                         continue;
                     };
@@ -298,7 +360,10 @@ impl SolverContext {
                         .iface
                         .body_pose(*body)
                         .map_err(|_| SketchError::InvalidGeometry("failed_to_solve"))?;
-                    let r = self.iface.radius(*body).unwrap_or(k.radius());
+                    let r = match self.constant.get(id) {
+                        Some(r) => *r,
+                        None => self.iface.radius(*body).unwrap_or(k.radius()),
+                    };
                     let old = k.center();
                     let scaled = scale_about_point(old, r / k.radius());
                     let moved = Matrix4::from_translation(Vector3::new(x - old.x, y - old.y, 0.0));
@@ -314,15 +379,143 @@ impl SolverContext {
 }
 
 impl Sketch {
-    /// The sketch in a solver system, without the driving dimension `except`; `None` when
-    /// it holds something the context cannot express.
-    pub(crate) fn solver_context(&self, except: Option<DimensionId>) -> Option<SolverContext> {
+    /// The radius of circle `id`, `None` when it is not a circle.
+    fn circle_radius(&self, id: EntityId) -> Option<(f64, bool)> {
+        match self.entity_by_id(id)? {
+            SketchEntity::Curve(c) => match &c.curve {
+                CurveGeometry::Circle(k) => Some((k.radius(), c.is_fixed())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The constant circles and their radii (see the module docs), leaving the driving
+    /// dimension `except` out and reading dimension `value.0` at `value.1`. Fails to
+    /// solve when a radius that has to change cannot.
+    fn constant_circles(
+        &self,
+        except: Option<DimensionId>,
+        value: Option<(DimensionId, f64)>,
+    ) -> Result<BTreeMap<EntityId, f64>, SketchError> {
+        let tol = Tolerance::GLOBAL.equal_point;
+        let mut radius: BTreeMap<EntityId, f64> = BTreeMap::new();
+        let mut changed: Vec<EntityId> = Vec::new();
+        let mut constant: Vec<EntityId> = Vec::new();
+        // The radius circle `id` has now (after the changes so far) and whether it is fixed.
+        let now = |radius: &BTreeMap<EntityId, f64>, id: EntityId| {
+            self.circle_radius(id)
+                .map(|(r, fixed)| (radius.get(&id).copied().unwrap_or(r), fixed))
+        };
+        // Set circle `id` to `target`: an error when it must change but cannot.
+        let mut set = |radius: &mut BTreeMap<EntityId, f64>,
+                       id: EntityId,
+                       target: f64|
+         -> Result<(), SketchError> {
+            let Some((r, fixed)) = now(radius, id) else {
+                return Ok(());
+            };
+            if (r - target).abs() >= tol {
+                if fixed || changed.contains(&id) {
+                    return Err(failed());
+                }
+                changed.push(id);
+                radius.insert(id, target);
+            }
+            Ok(())
+        };
+        for d in &self.dimensions {
+            if !d.is_driving || Some(d.id) == except {
+                continue;
+            }
+            let (DimensionKind::Diameter { entity } | DimensionKind::Radial { entity }) = &d.kind
+            else {
+                continue;
+            };
+            if self.circle_radius(*entity).is_none() {
+                continue;
+            }
+            let v = match value {
+                Some((id, v)) if id == d.id => v,
+                _ => d.value,
+            };
+            let target = if matches!(d.kind, DimensionKind::Diameter { .. }) {
+                v.abs() * 0.5
+            } else {
+                v.abs()
+            };
+            set(&mut radius, *entity, target)?;
+            if !constant.contains(entity) {
+                constant.push(*entity);
+            }
+        }
+        // Through every equality: a group of equal circles with a constant member takes
+        // that member's radius.
+        loop {
+            let mut grew = false;
+            for c in &self.constraints {
+                let GeometricConstraint::Equal { first, second } = c else {
+                    continue;
+                };
+                let group = [*first, *second];
+                if group.iter().any(|g| self.circle_radius(*g).is_none())
+                    || group.iter().all(|g| constant.contains(g))
+                {
+                    continue;
+                }
+                let Some(lead) = group.iter().find(|g| constant.contains(g)) else {
+                    continue;
+                };
+                let Some((target, _)) = now(&radius, *lead) else {
+                    continue;
+                };
+                for g in group {
+                    set(&mut radius, g, target)?;
+                    if !constant.contains(&g) {
+                        constant.push(g);
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Ok(constant
+            .into_iter()
+            .filter_map(|id| now(&radius, id).map(|(r, _)| (id, r)))
+            .collect())
+    }
+
+    /// The sketch in a solver system, without the driving dimension `except` and with
+    /// dimension `value.0` read at `value.1`; `None` when it holds something the context
+    /// cannot express, an error when the sketch fails to solve before the system is
+    /// built.
+    pub(crate) fn solver_context(
+        &self,
+        except: Option<DimensionId>,
+        value: Option<(DimensionId, f64)>,
+    ) -> Option<Result<SolverContext, SketchError>> {
+        let constant = match self.constant_circles(except, value) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        self.build_context(except, constant).map(Ok)
+    }
+
+    /// [`Self::solver_context`] once the constant circles are known.
+    fn build_context(
+        &self,
+        except: Option<DimensionId>,
+        constant: BTreeMap<EntityId, f64>,
+    ) -> Option<SolverContext> {
         let mut ctx = SolverContext {
             iface: SketchVcsInterface::new(),
             geometry: BTreeMap::new(),
             axes: Vec::new(),
             helpers: BTreeMap::new(),
             dimensions: BTreeMap::new(),
+            constant,
         };
         // Points tied by a point-point coincidence share a body.
         let mut share: BTreeMap<EntityId, EntityId> = BTreeMap::new();
@@ -350,12 +543,33 @@ impl Sketch {
                 match &c.curve {
                     CurveGeometry::Line(_) => {}
                     CurveGeometry::Circle(k) => {
-                        let body = ctx.iface.variable_circle(xy(k.center()), k.radius()).ok()?;
-                        if c.is_fixed() {
-                            ctx.iface.ground(body).ok()?;
-                            ctx.iface.set_invariable(body, true).ok()?;
-                        }
-                        ctx.geometry.insert(c.id(), Solver::Circle { body });
+                        let centre = xy(k.center());
+                        let (body, rim) = if ctx.constant.contains_key(&c.id()) {
+                            let body = ctx.iface.create_rbody(centre, 0.0);
+                            if c.is_fixed() {
+                                ctx.iface.ground(body).ok()?;
+                            }
+                            (body, None)
+                        } else {
+                            let body = ctx.iface.variable_circle(centre, k.radius()).ok()?;
+                            if c.is_fixed() {
+                                ctx.iface.ground(body).ok()?;
+                                ctx.iface.set_invariable(body, true).ok()?;
+                            }
+                            let at = (centre.0 + k.radius(), centre.1);
+                            let rim = ctx.iface.create_rbody(at, 0.0);
+                            ctx.iface.remove_rotation_freedom(rim).ok()?;
+                            ctx.iface.mate_pt_cir(rim, at, body).ok()?;
+                            let gap = ctx
+                                .iface
+                                .dist_pt_pt(rim, at, body, centre, RIM_GAP, false)
+                                .ok()?;
+                            ctx.iface
+                                .set_distance_mode(gap, DistanceMode::AtLeast)
+                                .ok()?;
+                            (body, Some(rim))
+                        };
+                        ctx.geometry.insert(c.id(), Solver::Circle { body, rim });
                         if let Some(centre) = c.point_refs().first() {
                             ctx.geometry.insert(
                                 *centre,
@@ -427,8 +641,9 @@ impl Sketch {
             if !d.is_driving || Some(d.id) == except {
                 continue;
             }
-            let h = ctx.add_dimension(self, &d.kind, d.value)?;
-            ctx.dimensions.insert(d.id, h);
+            if let Some(h) = ctx.add_dimension(self, &d.kind, d.value)? {
+                ctx.dimensions.insert(d.id, h);
+            }
         }
         // A point body only translates.
         for body in shared_bodies.values() {
@@ -446,8 +661,14 @@ impl Sketch {
         kind: &DimensionKind,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = self.solver_context(except)?;
-        let h = ctx.add_dimension(self, kind, value)?;
+        let mut ctx = match self.solver_context(except, None)? {
+            Ok(ctx) => ctx,
+            Err(e) => return Some(Err(e)),
+        };
+        // A new dimension on a constant circle puts nothing into the system.
+        let Some(h) = ctx.add_dimension(self, kind, value)? else {
+            return Some(Err(failed()));
+        };
         Some(ctx.solve(self, h))
     }
 
@@ -489,7 +710,22 @@ impl Sketch {
         id: DimensionId,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = self.solver_context(None)?;
+        let mut ctx = match self.solver_context(None, Some((id, value)))? {
+            Ok(ctx) => ctx,
+            Err(e) => return Some(Err(e)),
+        };
+        // A dimension on a constant circle is met by the radii the context set.
+        let on_constant = self.dimensions.iter().any(|d| {
+            d.id == id
+                && matches!(
+                    &d.kind,
+                    DimensionKind::Diameter { entity } | DimensionKind::Radial { entity }
+                        if ctx.constant.contains_key(entity)
+                )
+        });
+        if on_constant {
+            return Some(ctx.write_back(self));
+        }
         let h = *ctx.dimensions.get(&id)?;
         if let Some(vertex) = self
             .dimensions

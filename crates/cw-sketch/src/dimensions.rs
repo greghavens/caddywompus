@@ -1394,7 +1394,13 @@ mod tests {
         let c = push_circle(&mut s, ORIGIN, 2.0);
         let dia = s.add_diameter_dimension(c, ORIGIN, true).expect("diameter");
         assert_eq!(dia.value(), 4.0);
-        let rad = s.add_radial_dimension(c, ORIGIN, true).expect("radial");
+        // The driving diameter decides the radius: a driving radius on the same circle
+        // fails to solve, a driven one measures it.
+        assert_eq!(
+            s.add_radial_dimension(c, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("failed_to_solve"))
+        );
+        let rad = s.add_radial_dimension(c, ORIGIN, false).expect("radial");
         assert_eq!(rad.value(), 2.0);
         assert_eq!(dia.entity(), Some(c));
         // An ellipse or a line is not a circle or arc: code 2.
