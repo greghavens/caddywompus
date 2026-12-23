@@ -35,17 +35,22 @@ use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local};
 use crate::geom::V2;
 use crate::rigid::RigidBody;
 
-/// Body indices at or above this value in a stored piece name the owner's helper bodies
-/// (`HELPER_BASE + ordinal`).
+/// Body indices at or above this value in a stored piece name helper bodies by their key
+/// (`HELPER_BASE + key`).
 pub(super) const HELPER_BASE: usize = usize::MAX / 2;
+
+/// The ids of nested compounds (a compound built as a piece of another) start here, above
+/// every handle id.
+pub(super) const SUB_BASE: usize = usize::MAX / 4;
 
 /// The cached value of a constraint that was never built.
 pub(super) const UNBUILT: f64 = 999_999_999.0;
 
-/// An internal helper body and the constraint that owns it.
+/// An internal helper body, the constraint that owns it and its key.
 #[derive(Clone, Debug)]
 pub(super) struct Helper {
     pub owner: usize,
+    pub key: usize,
     pub body: RigidBody,
 }
 
@@ -63,6 +68,9 @@ pub(super) struct Prepared {
     /// The pieces with their attach order; empty for a constraint solved as itself.
     pub pieces: Vec<(u64, Constraint2D)>,
     pub shape: Shape,
+    /// The pieces that are compounds themselves: piece index and the nested id they are
+    /// prepared under.
+    pub nested: Vec<(usize, usize)>,
 }
 
 /// Which piece layout a build made (the re-projection reads it).
@@ -135,19 +143,55 @@ fn lp(v: V2<f64>) -> Local {
 impl ConstraintSystem {
     /// The world position of a local point on a user body or a helper (by global index).
     fn world_point(&self, body: usize, l: Local) -> V2<f64> {
-        if body >= HELPER_BASE {
-            // A helper the running build made: it sits at the identity pose.
+        let Some(g) = self.global_body(body) else {
             return V2::new(l.x, l.y);
-        }
-        self.state().ctx().pose(body).point(l)
+        };
+        self.state().ctx().pose(g).point(l)
     }
 
-    /// The pose unknowns of a body or helper (by global index).
+    /// The pose unknowns of a body or helper (a helper by key; a helper just made sits at
+    /// the identity pose).
     fn pose_of(&self, body: usize) -> [f64; 4] {
-        if body >= HELPER_BASE {
+        let Some(g) = self.global_body(body) else {
             return [1.0, 0.0, 0.0, 0.0];
+        };
+        self.state().poses[g]
+    }
+
+    /// The global index of a stored body reference: a user body as is, a helper
+    /// (`HELPER_BASE + key`) by its key.
+    fn global_body(&self, body: usize) -> Option<usize> {
+        if body < HELPER_BASE {
+            return Some(body);
         }
-        self.state().poses[body]
+        self.helpers
+            .iter()
+            .position(|h| h.key == body - HELPER_BASE)
+            .map(|i| self.bodies.len() + i)
+    }
+
+    /// A stored piece with its helper references turned into global indices (none when a
+    /// helper it names is gone).
+    fn resolved(&self, c: &Constraint2D) -> Option<Constraint2D> {
+        let mut c = c.clone();
+        let ok = std::cell::Cell::new(true);
+        c.map_bodies(|b| {
+            self.global_body(b).unwrap_or_else(|| {
+                ok.set(false);
+                0
+            })
+        });
+        ok.get().then_some(c)
+    }
+
+    /// The body a stored reference names (a helper by key; a missing helper reads as a
+    /// fresh moving body).
+    fn stored_body(&self, body: usize) -> &RigidBody {
+        static FRESH: std::sync::OnceLock<RigidBody> = std::sync::OnceLock::new();
+        match self.global_body(body) {
+            Some(g) => self.any_body(g),
+            None => FRESH.get_or_init(|| RigidBody::new(usize::MAX, 0.0, 0.0, 0.0)),
+        }
     }
 
     /// The global index of an owner's helper ordinal.
@@ -160,13 +204,14 @@ impl ConstraintSystem {
             .map(|(i, _)| self.bodies.len() + i)
     }
 
-    /// Appends a helper body for `owner` at the identity pose; returns its ordinal.
+    /// Appends a helper body for `owner` at the identity pose; returns its key.
     fn new_helper(&mut self, owner: usize, grounded: bool) -> usize {
-        let ordinal = self.helpers.iter().filter(|h| h.owner == owner).count();
+        let key = self.next_helper_key;
+        self.next_helper_key += 1;
         let mut body = RigidBody::new(usize::MAX, 0.0, 0.0, 0.0);
         body.set_grounded(grounded);
-        self.helpers.push(Helper { owner, body });
-        ordinal
+        self.helpers.push(Helper { owner, key, body });
+        key
     }
 
     /// The next attach order.
@@ -175,17 +220,21 @@ impl ConstraintSystem {
         self.next_seq
     }
 
-    /// Drops every helper body and the pieces of constraint `id`.
+    /// Drops every helper body and the pieces of constraint `id`, and every compound
+    /// nested in it.
     pub(super) fn drop_compound(&mut self, id: usize) {
         self.helpers.retain(|h| h.owner != id);
-        self.prepared.remove(&id);
+        if let Some(p) = self.prepared.remove(&id) {
+            for (_, sub) in p.nested {
+                self.drop_compound(sub);
+            }
+        }
     }
 
     /// The preparation pass at the start of a solve call: build what changed, then
     /// re-project every constraint.
     pub(super) fn prepare(&mut self) {
         self.prepare_dimensions();
-        let lin = self.tol.linear_tolerance();
         // An at-most distance whose value is zero is an equal distance from now on.
         let zeroed: Vec<usize> = self
             .modes
@@ -204,41 +253,80 @@ impl ConstraintSystem {
             .map(|(h, c)| (h.id, c.clone(), h.sense))
             .collect();
         for (id, c, sense) in items {
-            let fixed = self.radii_fixed(&c);
-            let base = self.effective(&c);
-            let c = match self.dimensioned(id, &base) {
-                Some(d) => d,
-                None => self.moded(id, base),
-            };
-            let value = c.value().unwrap_or(0.0);
-            let kind = c.kind_name();
-            // A constraint never built compares against the sentinel value.
-            let rebuild = match self.prepared.get(&id) {
-                None => (UNBUILT - value).abs() >= lin,
-                Some(p) => {
-                    (p.value - value).abs() >= lin
-                        || p.sense != sense
-                        || p.kind != kind
-                        || p.fixed != fixed
-                }
-            };
-            if rebuild {
-                self.helpers.retain(|h| h.owner != id);
-                let (shape, pieces) = self.build(id, &c);
-                self.prepared.insert(
-                    id,
-                    Prepared {
-                        value,
-                        sense,
-                        kind,
-                        fixed,
-                        pieces,
-                        shape,
-                    },
-                );
+            self.prepare_one(id, &c, sense);
+        }
+    }
+
+    /// Prepares one constraint (a handle, or a compound nested in another under its
+    /// nested id): rebuilds it when its value, sense, kind or radii state changed since the
+    /// last build, re-projects its pieces, then prepares the compounds among its pieces in
+    /// piece order.
+    fn prepare_one(&mut self, id: usize, c: &Constraint2D, sense: bool) {
+        let lin = self.tol.linear_tolerance();
+        let fixed = self.radii_fixed(c);
+        let base = self.effective(c);
+        let c = match self.dimensioned(id, &base) {
+            Some(d) => d,
+            None => self.moded(id, base),
+        };
+        let value = c.value().unwrap_or(0.0);
+        let kind = c.kind_name();
+        // A constraint never built compares against the sentinel value.
+        let rebuild = match self.prepared.get(&id) {
+            None => (UNBUILT - value).abs() >= lin,
+            Some(p) => {
+                (p.value - value).abs() >= lin
+                    || p.sense != sense
+                    || p.kind != kind
+                    || p.fixed != fixed
             }
-            self.reproject(id, &c);
-            self.resnap_param(&c);
+        };
+        if rebuild {
+            let kept = self.prepared.get(&id).cloned();
+            self.helpers.retain(|h| h.owner != id);
+            if let Some(old) = &kept {
+                for (_, sub) in &old.nested {
+                    self.drop_compound(*sub);
+                }
+            }
+            let (shape, pieces) = self.build(id, &c);
+            let nested = pieces
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, p))| nests(p))
+                .map(|(i, _)| {
+                    let sub = self.next_sub_id;
+                    self.next_sub_id += 1;
+                    (i, sub)
+                })
+                .collect();
+            self.prepared.insert(
+                id,
+                Prepared {
+                    value,
+                    sense,
+                    kind,
+                    fixed,
+                    pieces,
+                    shape,
+                    nested,
+                },
+            );
+        }
+        self.reproject(id, &c);
+        self.resnap_param(&c);
+        let subs: Vec<(usize, Constraint2D)> = self
+            .prepared
+            .get(&id)
+            .map(|p| {
+                p.nested
+                    .iter()
+                    .map(|&(i, sub)| (sub, p.pieces[i].1.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (sub, piece) in subs {
+            self.prepare_one(sub, &piece, false);
         }
     }
 
@@ -666,7 +754,7 @@ impl ConstraintSystem {
                     let c2 = pb1.plus(pb2).scale(0.5);
                     (c1, pb1.plus(db.scale(c2.minus(pb1).dot(db) / db.dot(db))))
                 };
-                let piece = if self.bodies[bb].grounded {
+                let piece = if self.stored_body(bb).grounded {
                     // Line b cannot move: line a's point is measured from line b turned to
                     // face against line a, so the sign stays that of line b on line a's left.
                     let foot = pa1.plus(da.scale(p1.minus(pa1).dot(da) / da.dot(da)));
@@ -1228,7 +1316,7 @@ impl ConstraintSystem {
                 let foot = q.plus(d.scale(ps.minus(q).dot(d) / d.dot(d)));
                 let left = V2::new(-d.y, d.x).scale(1.0 / d.len());
                 let line_free = {
-                    let b = &self.bodies[lb];
+                    let b = self.stored_body(lb);
                     !b.grounded && !b.externally_driven
                 };
                 let Some(prep) = self.prepared.get_mut(&id) else {
@@ -1272,31 +1360,33 @@ impl ConstraintSystem {
             if self.dimension_disabled(id) {
                 continue;
             }
-            match self.prepared.get(&id) {
-                Some(p) if p.shape == Shape::Empty => {}
-                Some(p) if !p.pieces.is_empty() => {
-                    for (seq, piece) in &p.pieces {
-                        let mut piece = piece.clone();
-                        let ok = std::cell::Cell::new(true);
-                        piece.map_bodies(|b| {
-                            if b >= HELPER_BASE {
-                                self.helper_index(id, b - HELPER_BASE).unwrap_or_else(|| {
-                                    ok.set(false);
-                                    0
-                                })
-                            } else {
-                                b
-                            }
-                        });
-                        if ok.get() {
-                            out.push((*seq, piece));
-                        }
-                    }
-                }
-                _ => out.push((self.seq_of(id), c.clone())),
-            }
+            self.expand_one(id, c, self.seq_of(id), &mut out);
         }
         out
+    }
+
+    /// Appends what the solver works on for constraint `id` (a handle or a nested
+    /// compound) with attach order `seq` when it is solved as itself: its pieces, each
+    /// nested compound among them expanded in its place.
+    fn expand_one(&self, id: usize, c: &Constraint2D, seq: u64, out: &mut Vec<(u64, Constraint2D)>) {
+        let resolve = |piece: &Constraint2D| self.resolved(piece);
+        match self.prepared.get(&id) {
+            Some(p) if p.shape == Shape::Empty => {}
+            Some(p) if !p.pieces.is_empty() => {
+                for (i, (piece_seq, piece)) in p.pieces.iter().enumerate() {
+                    if let Some(&(_, sub)) = p.nested.iter().find(|(k, _)| *k == i) {
+                        self.expand_one(sub, piece, *piece_seq, out);
+                    } else if let Some(piece) = resolve(piece) {
+                        out.push((*piece_seq, piece));
+                    }
+                }
+            }
+            _ => {
+                if let Some(c) = resolve(c) {
+                    out.push((seq, c));
+                }
+            }
+        }
     }
 
     /// The symmetry of point `l1` on `b1` and point `l2` on `b2` about line `a → b` on
@@ -1420,7 +1510,7 @@ impl ConstraintSystem {
             .collect();
         let (p1, n1) = geo[0];
         let (q2, n2) = geo[1];
-        let (pa, pb, d1, d2) = if self.bodies[lines[1].0].grounded {
+        let (pa, pb, d1, d2) = if self.stored_body(lines[1].0).grounded {
             (mirror_pt(q2), q2, mirror_dir(n2), n2)
         } else {
             (p1, mirror_pt(p1), n1, mirror_dir(n1))
@@ -1641,6 +1731,7 @@ impl ConstraintSystem {
                 fixed: self.radii_fixed(c),
                 pieces,
                 shape: Shape::Kept,
+                nested: Vec::new(),
             },
         );
     }
@@ -1739,15 +1830,18 @@ impl ConstraintSystem {
         self.seqs.get(&id).copied().unwrap_or(u64::MAX)
     }
 
-    /// Whether an active constraint was built as never met (see [`Shape::Empty`]).
+    /// Whether an active constraint was built as never met (see [`Shape::Empty`]), itself
+    /// or in a compound nested in it.
     pub(super) fn has_never_met(&self) -> bool {
-        self.constraints.iter().any(|(h, c)| {
-            h.active
-                && !self.own_met_applies(h.id, c)
-                && self
-                    .prepared
-                    .get(&h.id)
-                    .is_some_and(|p| p.shape == Shape::Empty)
+        self.constraints
+            .iter()
+            .any(|(h, c)| h.active && !self.own_met_applies(h.id, c) && self.never_met(h.id))
+    }
+
+    /// Whether constraint `id` or a compound nested in it was built as never met.
+    fn never_met(&self, id: usize) -> bool {
+        self.prepared.get(&id).is_some_and(|p| {
+            p.shape == Shape::Empty || p.nested.iter().any(|&(_, sub)| self.never_met(sub))
         })
     }
 
@@ -1773,22 +1867,34 @@ impl ConstraintSystem {
     /// Whether the constraint behind handle `id` is met: every piece of a compound, or the
     /// constraint itself; never for one built as never met.
     pub(super) fn handle_met(&self, id: usize, c: &Constraint2D) -> bool {
-        if self.own_met_applies(id, c) {
+        self.met_of(id, c)
+    }
+
+    /// Whether constraint `id` (a handle or a nested compound) is met: by its own row when
+    /// that applies, never when built as never met, else every piece (each nested compound
+    /// by the same rule), or the constraint itself.
+    fn met_of(&self, id: usize, c: &Constraint2D) -> bool {
+        let Some(resolved) = self.resolved(c) else {
+            return false;
+        };
+        if self.own_met_applies(id, &resolved) {
             let mut rows = Vec::new();
-            c.residuals(0, self.state().ctx(), &mut rows);
+            resolved.residuals(0, self.state().ctx(), &mut rows);
             let lin = self.tol.linear_tolerance();
             return rows[0] < lin && -lin < rows[0];
         }
-        if self
-            .prepared
-            .get(&id)
-            .is_some_and(|p| p.shape == Shape::Empty)
-        {
-            return false;
+        match self.prepared.get(&id) {
+            Some(p) if p.shape == Shape::Empty => false,
+            Some(p) if !p.pieces.is_empty() => {
+                p.pieces.iter().enumerate().all(|(i, (_, piece))| {
+                    match p.nested.iter().find(|(k, _)| *k == i) {
+                        Some(&(_, sub)) => self.met_of(sub, piece),
+                        None => self.resolved(piece).is_some_and(|q| self.constraint_met(&q)),
+                    }
+                })
+            }
+            _ => self.constraint_met(&resolved),
         }
-        self.expand([(id, c)])
-            .iter()
-            .all(|(_, p)| self.constraint_met(p))
     }
 
     /// The helper poses, for the snapshot.
@@ -1818,6 +1924,28 @@ impl ConstraintSystem {
 /// pairs the nearest is taken, an earlier pair winning a tie within `lin`.
 /// Whether two directions are parallel either way: their unit vectors (the second
 /// flipped onto the first's side) within `tol` of each other.
+/// Whether a piece of that kind is a compound itself, prepared (built, re-projected) on
+/// its own after its parent.
+fn nests(c: &Constraint2D) -> bool {
+    matches!(
+        c,
+        Constraint2D::PointPointDistance { .. }
+            | Constraint2D::PointLineDistance { .. }
+            | Constraint2D::LineLineDistance { .. }
+            | Constraint2D::SignedLineLineDistance { .. }
+            | Constraint2D::PointOnCircle { .. }
+            | Constraint2D::PointOnEllipse { .. }
+            | Constraint2D::MirroredPoints { .. }
+            | Constraint2D::SymmetricCircles { .. }
+            | Constraint2D::SymmetricLines { .. }
+            | Constraint2D::SymmetricDirections { .. }
+            | Constraint2D::TangentCircles { .. }
+            | Constraint2D::TangentLineCircle { .. }
+            | Constraint2D::OffsetCircles { .. }
+            | Constraint2D::OffsetCirclesVar { .. }
+    )
+}
+
 fn parallel(u: V2<f64>, v: V2<f64>, tol: f64) -> bool {
     let (u, mut v) = (u.unit(), v.unit());
     if u.dot(v) < 0.0 {
