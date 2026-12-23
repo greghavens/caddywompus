@@ -1633,6 +1633,85 @@ pub fn smd_outline(smd: &SmdGeometry, layer: ContactLayer, offset: i32, flags: u
     ))]
 }
 
+/// The outline of a rectangle with corners `a` and `b` turned by `flags`
+/// ([`Transform`] flags) about its centre, grown by `offset`: centred halfway
+/// between the corners (truncated), as wide and high as their distances.
+#[must_use]
+pub fn rectangle_outline(
+    a: (i32, i32),
+    b: (i32, i32),
+    rotation: u16,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let t = Transform::new(rotation, (0, 0), None);
+    let centre = (b.0.wrapping_add(a.0) / 2, b.1.wrapping_add(a.1) / 2);
+    let w = b.0.wrapping_sub(a.0).wrapping_abs();
+    let h = b.1.wrapping_sub(a.1).wrapping_abs();
+    vec![Piece::Contour(rect_shape(
+        centre,
+        w,
+        h,
+        offset,
+        0,
+        &t,
+        flag_code(flags),
+    ))]
+}
+
+/// The outline of a circle of `radius` and line `width` at `centre`, grown by
+/// `offset`: a filled circle when the half width is 0, otherwise a ring of
+/// segments from the radius less half the width and the offset to the radius plus
+/// them.
+#[must_use]
+pub fn circle_outline(
+    centre: (i32, i32),
+    radius: i32,
+    width: i32,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let hw = width / 2;
+    let outer = radius.wrapping_add(hw).wrapping_add(offset);
+    let code = flag_code(flags);
+    if hw == 0 {
+        return vec![Piece::Contour(circle(
+            centre.0,
+            centre.1,
+            outer.wrapping_mul(2),
+            code,
+            0.0,
+            0,
+        ))];
+    }
+    let inner = radius.wrapping_sub(hw).wrapping_sub(offset);
+    annulus(centre.0, centre.1, inner, inner, outer, outer, true, code)
+        .into_iter()
+        .map(Piece::Contour)
+        .collect()
+}
+
+/// The outline of a hole of `drill` at `at`, grown by `offset`: its circle, or with
+/// `flags` bit 1 an exact disc.
+#[must_use]
+pub fn hole_outline(at: (i32, i32), drill: i32, offset: i32, flags: u32) -> Vec<Piece> {
+    let d = drill.wrapping_add(offset.wrapping_mul(2));
+    if flags & 1 != 0 {
+        return vec![Piece::Disc {
+            centre: at,
+            radius: d / 2,
+        }];
+    }
+    vec![Piece::Contour(circle(
+        at.0,
+        at.1,
+        d,
+        flag_code(flags),
+        0.0,
+        0,
+    ))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2264,6 +2343,35 @@ mod tests {
                 &t,
                 -2
             ))]
+        );
+    }
+
+    #[test]
+    fn rectangles_circles_and_holes() {
+        let t = Transform::new(0x400, (0, 0), None);
+        assert_eq!(
+            rectangle_outline((30, 0), (-11, 10), 0x400, 2, 4),
+            vec![Piece::Contour(rect_shape((9, 5), 41, 10, 2, 0, &t, -2))]
+        );
+        assert_eq!(
+            circle_outline((5, 5), 100, 1, 3, 0),
+            vec![Piece::Contour(circle(5, 5, 206, -1, 0.0, 0))]
+        );
+        let ring: Vec<Piece> = annulus(5, 5, 87, 87, 113, 113, true, -1)
+            .into_iter()
+            .map(Piece::Contour)
+            .collect();
+        assert_eq!(circle_outline((5, 5), 100, 20, 3, 0), ring);
+        assert_eq!(
+            hole_outline((1, 2), 100, 5, 1),
+            vec![Piece::Disc {
+                centre: (1, 2),
+                radius: 55
+            }]
+        );
+        assert_eq!(
+            hole_outline((1, 2), 100, 5, 0),
+            vec![Piece::Contour(circle(1, 2, 110, -1, 0.0, 0))]
         );
     }
 }
