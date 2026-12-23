@@ -8191,7 +8191,11 @@ fn web_parameters_follow_the_extent() {
     };
     assert_eq!(
         web_roles(&comp, id),
-        roles(&[("Thickness", "cm"), ("DraftAngle", "rad"), ("FilletRadius", "cm")])
+        roles(&[
+            ("Thickness", "cm"),
+            ("DraftAngle", "rad"),
+            ("FilletRadius", "cm")
+        ])
     );
     let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
     assert_eq!(view.thickness().unwrap().role(), "Thickness");
@@ -8219,7 +8223,11 @@ fn web_parameters_follow_the_extent() {
 fn web_curves_group_into_chains() {
     let mut comp = Component::new();
     let p = |comp: &mut Component, x: f64, y: f64| comp.add_sketch_point(Point3::new(x, y, 0.0));
-    let (a, b, c) = (p(&mut comp, 0.0, 0.0), p(&mut comp, 1.0, 0.0), p(&mut comp, 2.0, 0.0));
+    let (a, b, c) = (
+        p(&mut comp, 0.0, 0.0),
+        p(&mut comp, 1.0, 0.0),
+        p(&mut comp, 2.0, 0.0),
+    );
     let (d, e) = (p(&mut comp, 0.0, 5.0), p(&mut comp, 1.0, 5.0));
     // B on the second curve is a separate point joined by a coincident
     // constraint.
@@ -8260,8 +8268,7 @@ fn web_curves_group_into_chains() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let err = cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![])).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    let err =
-        cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![ab])).unwrap_err();
+    let err = cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![ab])).unwrap_err();
     assert!(matches!(err, FeatureError::NotRolledBack));
 }
 
@@ -8300,11 +8307,15 @@ fn web_draft_and_fillet_read_null_near_zero() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let err = input.set_fillet_radius(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    input.set_distance_extent(Some(ValueInput::Real(2.0))).unwrap();
+    input
+        .set_distance_extent(Some(ValueInput::Real(2.0)))
+        .unwrap();
     assert!(input.set_to_next_extent());
     assert_eq!(input.depth(), &ValueInput::Real(2.0));
 
-    input.set_fillet_radius(Some(ValueInput::Real(1e-9))).unwrap();
+    input
+        .set_fillet_radius(Some(ValueInput::Real(1e-9)))
+        .unwrap();
     let id = cw_features::web::add_web(&mut comp, &input).unwrap();
     let view = web_view(&comp, id);
     assert!(view.draft_angle().is_none());
@@ -8312,7 +8323,9 @@ fn web_draft_and_fillet_read_null_near_zero() {
     assert_eq!(web_roles(&comp, id).len(), 3);
 
     input.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
-    input.set_fillet_radius(Some(ValueInput::Real(1e-8))).unwrap();
+    input
+        .set_fillet_radius(Some(ValueInput::Real(1e-8)))
+        .unwrap();
     let id = cw_features::web::add_web(&mut comp, &input).unwrap();
     let view = web_view(&comp, id);
     assert!(view.draft_angle().is_some());
@@ -8326,11 +8339,17 @@ fn web_argument_checks() {
     let mut comp = Component::new();
     let base = web_input(&mut comp);
     let curves = base.curves().to_vec();
-    let body = Some(cw_topology::BodyId::new(1));
+    let body_id = cw_topology::BodyId::new(1);
+    let body = Some(body_id);
     for (c, t, b, name) in [
         (None, Some(ValueInput::Real(0.5)), body, "curves"),
         (Some(curves.clone()), None, body, "thickness"),
-        (Some(curves.clone()), Some(ValueInput::Real(0.5)), None, "targetBody"),
+        (
+            Some(curves.clone()),
+            Some(ValueInput::Real(0.5)),
+            None,
+            "targetBody",
+        ),
     ] {
         let err = WebFeatures::create_input_raw(c, t, b).unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument(n) if n == name));
@@ -8339,12 +8358,13 @@ fn web_argument_checks() {
     let err = input.set_distance_extent(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-    let zero = WebFeatures::create_input(curves.clone(), ValueInput::Real(0.0), body.unwrap())
-        .unwrap();
+    let zero = WebFeatures::create_input(curves.clone(), ValueInput::Real(0.0), body_id).unwrap();
     let err = cw_features::web::add_web(&mut comp, &zero).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     let mut zero_depth = base.clone();
-    zero_depth.set_distance_extent(Some(ValueInput::Real(0.0))).unwrap();
+    zero_depth
+        .set_distance_extent(Some(ValueInput::Real(0.0)))
+        .unwrap();
     let err = cw_features::web::add_web(&mut comp, &zero_depth).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
@@ -8394,7 +8414,11 @@ fn prism_element_size(refinement: i32, custom: Option<ValueInput>) -> f64 {
     let id = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
     comp.roll_to(id).unwrap();
     let feature = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
-    feature.element_size().unwrap().value(comp.document_units()).unwrap()
+    feature
+        .element_size()
+        .unwrap()
+        .value(comp.document_units())
+        .unwrap()
 }
 
 /// The three volumetric families are named by their own display strings.
@@ -8407,7 +8431,11 @@ fn volumetric_default_names() {
     let mut comp = Component::new();
     let (model_id, model) = prism_model(&mut comp);
     assert_eq!(comp.feature(model_id).unwrap().name(), "Volumetric Model1");
-    let body = *VolumetricModelFeatures::new(&comp).item(0).unwrap().boundary_body().unwrap();
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
     let input =
         VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::BoundaryBody(body));
     let custom = add_volumetric_custom(&mut comp, &input).unwrap();
@@ -8417,7 +8445,10 @@ fn volumetric_default_names() {
     );
     let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
     let mesh = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
-    assert_eq!(comp.feature(mesh).unwrap().name(), "Volumetric Model To Mesh1");
+    assert_eq!(
+        comp.feature(mesh).unwrap().name(),
+        "Volumetric Model To Mesh1"
+    );
 
     let other = cw_topology::BodyId::new(2);
     comp.register_body_geometry(other, z_box(0.0, 1.0));
@@ -8495,7 +8526,11 @@ fn volumetric_creation_checks() {
     assert_eq!(code(err), FeatureErrorCode::BadApiCallError);
 
     let (_, model) = prism_model(&mut comp);
-    let body = *VolumetricModelFeatures::new(&comp).item(0).unwrap().boundary_body().unwrap();
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
     // The body already has a model: code 3.
     let input = VolumetricModelFeatures::create_input(&comp, body).unwrap();
     assert_eq!(
@@ -8549,8 +8584,10 @@ fn volumetric_creation_checks() {
         code(add_volumetric_custom(&mut comp, &input).unwrap_err()),
         FeatureErrorCode::BadApiCallError
     );
-    let input =
-        VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::VolumetricModel(model));
+    let input = VolumetricCustomFeatures::create_input(
+        &comp,
+        VolumetricCustomEntity::VolumetricModel(model),
+    );
     assert_eq!(input.boundary_body(), Some(&body));
     add_volumetric_custom(&mut comp, &input).unwrap();
     assert_eq!(
@@ -8560,7 +8597,11 @@ fn volumetric_creation_checks() {
 
     let mut direct = Component::new_direct();
     let (_, _) = prism_model(&mut direct);
-    let body = *VolumetricModelFeatures::new(&direct).item(0).unwrap().boundary_body().unwrap();
+    let body = *VolumetricModelFeatures::new(&direct)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
     let input =
         VolumetricCustomFeatures::create_input(&direct, VolumetricCustomEntity::BoundaryBody(body));
     assert_eq!(
@@ -8589,9 +8630,18 @@ fn volumetric_element_size_on_the_prism() {
     assert!(close(prism_element_size(2, None), 0.04960628));
     assert!(close(prism_element_size(1, None), 0.02480314));
     assert!(close(prism_element_size(0, None), 0.01240157));
-    assert!(close(prism_element_size(3, Some(ValueInput::Real(0.1))), 0.1));
-    assert!(close(prism_element_size(3, Some(ValueInput::Real(0.2))), 0.09921257));
-    assert!(close(prism_element_size(3, Some(ValueInput::Real(0.001))), 0.00310039));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.1))),
+        0.1
+    ));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.2))),
+        0.09921257
+    ));
+    assert!(close(
+        prism_element_size(3, Some(ValueInput::Real(0.001))),
+        0.00310039
+    ));
     // A text size reads by its leading number with the unit ignored.
     assert!(close(
         prism_element_size(3, Some(ValueInput::Expression("0.1 mm".into()))),
@@ -8604,8 +8654,7 @@ fn volumetric_element_size_on_the_prism() {
 #[test]
 fn volumetric_refinement_type_reads_from_the_size() {
     use cw_features::volumetric::{
-        VolumetricMeshRefinementTypes, VolumetricModelToMeshFeatures,
-        add_volumetric_model_to_mesh,
+        VolumetricMeshRefinementTypes, VolumetricModelToMeshFeatures, add_volumetric_model_to_mesh,
     };
     for (raw, size, expected) in [
         (0, None, VolumetricMeshRefinementTypes::High),
@@ -8618,7 +8667,9 @@ fn volumetric_refinement_type_reads_from_the_size() {
         let mut input = VolumetricModelToMeshFeatures::create_input(&comp, model);
         input.set_refinement_type(raw).unwrap();
         if let Some(size) = size {
-            input.set_element_size(Some(ValueInput::Real(size))).unwrap();
+            input
+                .set_element_size(Some(ValueInput::Real(size)))
+                .unwrap();
         }
         let mut kept = input.clone();
         kept.set_is_volumetric_model_removed(false);
@@ -8627,7 +8678,10 @@ fn volumetric_refinement_type_reads_from_the_size() {
         let features = VolumetricModelToMeshFeatures::new(&comp);
         let err = features.item(0).unwrap().refinement_type().unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(features.item(1).unwrap().refinement_type().unwrap(), expected);
+        assert_eq!(
+            features.item(1).unwrap().refinement_type().unwrap(),
+            expected
+        );
     }
 }
 
@@ -8654,7 +8708,13 @@ fn volumetric_outputs_and_rollback_reads() {
     let mesh = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
     assert_eq!(mesh.volumetric_model().unwrap(), model);
     assert_eq!(mesh.mesh_body().unwrap_err().code(), code3);
-    assert!(VolumetricModelFeatures::new(&comp).item(0).unwrap().volumetric_model().is_ok());
+    assert!(
+        VolumetricModelFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .volumetric_model()
+            .is_ok()
+    );
 
     comp.roll_to(model_id).unwrap();
     let err = VolumetricModelFeatures::new(&comp)
@@ -8675,13 +8735,25 @@ fn volumetric_custom_item_by_name() {
     };
     let mut comp = Component::new();
     prism_model(&mut comp);
-    let body = *VolumetricModelFeatures::new(&comp).item(0).unwrap().boundary_body().unwrap();
+    let body = *VolumetricModelFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .boundary_body()
+        .unwrap();
     let input =
         VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::BoundaryBody(body));
     add_volumetric_custom(&mut comp, &input).unwrap();
     let customs = VolumetricCustomFeatures::new(&comp);
-    assert!(customs.item_by_name("Custom Volumetric Model Feature1").is_some());
-    assert!(customs.item_by_name("custom volumetric model feature1").is_none());
+    assert!(
+        customs
+            .item_by_name("Custom Volumetric Model Feature1")
+            .is_some()
+    );
+    assert!(
+        customs
+            .item_by_name("custom volumetric model feature1")
+            .is_none()
+    );
     let err = customs.item_by_name_raw(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
@@ -8700,7 +8772,8 @@ fn volumetric_parameter_edits_are_not_gated() {
     ));
     let pid = comp.feature(id).unwrap().parameters()[0];
     let units = *comp.document_units();
-    comp.set_parameter_expression(pid, "1.5 mm", &units).unwrap();
+    comp.set_parameter_expression(pid, "1.5 mm", &units)
+        .unwrap();
     assert_eq!(comp.param(pid).unwrap().expression(), "1.5 mm");
 }
 
@@ -8717,10 +8790,28 @@ fn volumetric_null_rejection_codes() {
     ));
     let internal = FeatureErrorCode::InternalValidationError;
     let mut model_input = VolumetricModelFeatureInput::new();
-    assert_eq!(model_input.set_boundary_body(&comp, None).unwrap_err().code(), internal);
+    assert_eq!(
+        model_input
+            .set_boundary_body(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
+    );
     let mut custom_input = VolumetricCustomFeatureInput::new();
-    assert_eq!(custom_input.set_volumetric_model(&comp, None).unwrap_err().code(), internal);
-    assert_eq!(custom_input.set_boundary_body(&comp, None).unwrap_err().code(), internal);
+    assert_eq!(
+        custom_input
+            .set_volumetric_model(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
+    );
+    assert_eq!(
+        custom_input
+            .set_boundary_body(&comp, None)
+            .unwrap_err()
+            .code(),
+        internal
+    );
 }
 
 /// The three families are always available.
@@ -8732,8 +8823,10 @@ fn volumetric_families_are_always_available() {
     };
     let mut comp = Component::new();
     let (model_id, model) = prism_model(&mut comp);
-    let input =
-        VolumetricCustomFeatures::create_input(&comp, VolumetricCustomEntity::VolumetricModel(model));
+    let input = VolumetricCustomFeatures::create_input(
+        &comp,
+        VolumetricCustomEntity::VolumetricModel(model),
+    );
     let custom = add_volumetric_custom(&mut comp, &input).unwrap();
     let input = VolumetricModelToMeshFeatures::create_input(&comp, model);
     let mesh = add_volumetric_model_to_mesh(&mut comp, &input).unwrap();
@@ -8779,8 +8872,8 @@ fn a_foreign_body_with_a_local_index_is_refused() {
 #[test]
 fn direct_edit_default_names() {
     use cw_features::direct_edit::{
-        OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget,
-        add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
+        OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget, add_offset_faces,
+        add_remove, add_replace_face, add_reverse_normal,
     };
     let face = cw_topology::FaceId::new;
     let mut comp = Component::new();
@@ -8800,7 +8893,11 @@ fn direct_edit_default_names() {
         .unwrap();
     let occurrence = comp.allocate_occurrence();
     let instance = add_remove(&mut comp, Some(RemoveItem::Occurrence(occurrence))).unwrap();
-    let body = add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(4)))).unwrap();
+    let body = add_remove(
+        &mut comp,
+        Some(RemoveItem::Body(cw_topology::BodyId::new(4))),
+    )
+    .unwrap();
     let names: Vec<&str> = [offset, replace, reverse, instance, body]
         .iter()
         .map(|id| comp.feature(*id).unwrap().name())
@@ -8881,8 +8978,8 @@ fn merge_faces_environment_and_face_set() {
     // body are dropped, repeats are kept once.
     let body = cw_topology::BodyId::new(1);
     direct.register_body_geometry(body, z_box(0.0, 2.0));
-    let input = MergeFacesFeatures::create_input(vec![face(2), face(99), face(3), face(2)], true)
-        .unwrap();
+    let input =
+        MergeFacesFeatures::create_input(vec![face(2), face(99), face(3), face(2)], true).unwrap();
     assert_eq!(
         MergeFacesFeatures::new(&direct).merge_set(&input),
         vec![face(2), face(3)]
@@ -8911,7 +9008,11 @@ fn reverse_normal_takes_surface_bodies_only() {
     let view = ReverseNormalFeatures::new(&comp).item(0).unwrap();
     assert_eq!(view.id(), id);
     assert_eq!(view.surfaces(), Some(&[sheet][..]));
-    assert!(add_reverse_normal_raw(&mut comp, Some(vec![])).unwrap().is_some());
+    assert!(
+        add_reverse_normal_raw(&mut comp, Some(vec![]))
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// Remove refuses a direct design before the null check; a body or an
@@ -8928,13 +9029,23 @@ fn remove_check_order() {
         Err(FeatureError::NullArgument("itemToRemove"))
     ));
     comp.register_body(cw_topology::BodyId::new(1));
-    let err = add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(7)))).unwrap_err();
+    let err = add_remove(
+        &mut comp,
+        Some(RemoveItem::Body(cw_topology::BodyId::new(7))),
+    )
+    .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     let mut other = Component::new();
     let foreign = other.allocate_occurrence();
     let err = add_remove(&mut comp, Some(RemoveItem::Occurrence(foreign))).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
-    assert!(add_remove(&mut comp, Some(RemoveItem::Body(cw_topology::BodyId::new(1)))).is_ok());
+    assert!(
+        add_remove(
+            &mut comp,
+            Some(RemoveItem::Body(cw_topology::BodyId::new(1)))
+        )
+        .is_ok()
+    );
 }
 
 /// The direct-edit input checks: null, empty and null-element lists, a
@@ -8949,7 +9060,9 @@ fn direct_edit_input_checks() {
     let bad = FeatureErrorCode::BadApiCallError;
     for faces in [None, Some(vec![])] {
         assert_eq!(
-            MergeFacesFeatures::create_input_raw(faces, false).unwrap_err().code(),
+            MergeFacesFeatures::create_input_raw(faces, false)
+                .unwrap_err()
+                .code(),
             bad
         );
     }
@@ -8965,17 +9078,29 @@ fn direct_edit_input_checks() {
         (Some(vec![]), Some(ValueInput::Real(1.0))),
         (Some(vec![face(1)]), None),
         (Some(vec![face(1)]), Some(ValueInput::Real(0.0))),
-        (Some(vec![face(1)]), Some(ValueInput::Expression("0 mm".into()))),
+        (
+            Some(vec![face(1)]),
+            Some(ValueInput::Expression("0 mm".into())),
+        ),
     ] {
         assert_eq!(
-            OffsetFacesFeatures::create_input_raw(faces, distance).unwrap_err().code(),
+            OffsetFacesFeatures::create_input_raw(faces, distance)
+                .unwrap_err()
+                .code(),
             bad
         );
     }
-    let mut offset = OffsetFacesFeatures::create_input(vec![face(2)], ValueInput::Real(1.0)).unwrap();
-    let err = offset.set_faces_raw(Some(vec![Some(face(3)), None])).unwrap_err();
+    let mut offset =
+        OffsetFacesFeatures::create_input(vec![face(2)], ValueInput::Real(1.0)).unwrap();
+    let err = offset
+        .set_faces_raw(Some(vec![Some(face(3)), None]))
+        .unwrap_err();
     assert_eq!(err.code(), bad);
-    assert_eq!(offset.faces(), &[face(2)], "the faces are checked before they replace the list");
+    assert_eq!(
+        offset.faces(),
+        &[face(2)],
+        "the faces are checked before they replace the list"
+    );
 
     let mut comp = Component::new();
     let id = add_offset_faces(&mut comp, &offset).unwrap().unwrap();
@@ -9007,11 +9132,19 @@ fn replace_face_entity_checks() {
     comp.register_body_geometry(solid, z_box(0.0, 2.0));
     comp.register_body_geometry(sheet, square_sheet());
     let add = |comp: &mut Component, sources: Vec<cw_topology::FaceId>, target| {
-        add_replace_face(comp, &ReplaceFaceFeatures::create_input(sources, true, target))
-            .map_err(|e| e.code())
+        add_replace_face(
+            comp,
+            &ReplaceFaceFeatures::create_input(sources, true, target),
+        )
+        .map_err(|e| e.code())
     };
     assert_eq!(
-        add(&mut comp, vec![face(99)], ReplaceFaceTarget::SurfaceBody(sheet)).unwrap_err(),
+        add(
+            &mut comp,
+            vec![face(99)],
+            ReplaceFaceTarget::SurfaceBody(sheet)
+        )
+        .unwrap_err(),
         FeatureErrorCode::InternalValidationError
     );
     assert_eq!(
@@ -9019,15 +9152,31 @@ fn replace_face_entity_checks() {
         FeatureErrorCode::BadApiCallError
     );
     assert_eq!(
-        add(&mut comp, vec![face(2)], ReplaceFaceTarget::SurfaceBody(solid)).unwrap_err(),
+        add(
+            &mut comp,
+            vec![face(2)],
+            ReplaceFaceTarget::SurfaceBody(solid)
+        )
+        .unwrap_err(),
         FeatureErrorCode::BadApiCallError
     );
     assert_eq!(
-        add(&mut comp, vec![face(2)], ReplaceFaceTarget::SurfaceBody(cw_topology::BodyId::new(5)))
-            .unwrap_err(),
+        add(
+            &mut comp,
+            vec![face(2)],
+            ReplaceFaceTarget::SurfaceBody(cw_topology::BodyId::new(5))
+        )
+        .unwrap_err(),
         FeatureErrorCode::InternalValidationError
     );
-    assert!(add(&mut comp, vec![face(2), face(3)], ReplaceFaceTarget::SurfaceBody(sheet)).is_ok());
+    assert!(
+        add(
+            &mut comp,
+            vec![face(2), face(3)],
+            ReplaceFaceTarget::SurfaceBody(sheet)
+        )
+        .is_ok()
+    );
 }
 
 /// A square profile of half-width `half` centred at the origin (the plain-prism
