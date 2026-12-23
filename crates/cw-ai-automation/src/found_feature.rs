@@ -8,7 +8,9 @@ use crate::feature_chamfer::FeatureChamfer;
 use crate::feature_extrude::FeatureExtrude;
 use crate::feature_fillet::FeatureFillet;
 use crate::feature_hole::FeatureHole;
-use crate::feature_pattern::{FeatureCircularPattern, FeatureRectangularPattern};
+use crate::feature_pattern::{
+    FeatureCircularPattern, FeatureMirrorPattern, FeatureRectangularPattern,
+};
 use crate::feature_revolve::FeatureRevolve;
 use crate::fr_feature::FrFeature;
 
@@ -29,6 +31,8 @@ pub enum FoundFeature {
     RectangularPattern(Box<FeatureRectangularPattern>),
     /// A circular pattern.
     CircularPattern(Box<FeatureCircularPattern>),
+    /// A mirror pattern.
+    MirrorPattern(Box<FeatureMirrorPattern>),
 }
 
 impl FoundFeature {
@@ -43,6 +47,7 @@ impl FoundFeature {
             Self::Fillet(f) => &f.base,
             Self::RectangularPattern(f) => &f.pattern.base,
             Self::CircularPattern(f) => &f.pattern.base,
+            Self::MirrorPattern(f) => &f.pattern.base,
         }
     }
 
@@ -56,6 +61,7 @@ impl FoundFeature {
             Self::Fillet(f) => &mut f.base,
             Self::RectangularPattern(f) => &mut f.pattern.base,
             Self::CircularPattern(f) => &mut f.pattern.base,
+            Self::MirrorPattern(f) => &mut f.pattern.base,
         }
     }
 
