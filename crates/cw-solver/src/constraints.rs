@@ -567,6 +567,26 @@ pub enum Constraint2D {
         bias: Local,
         fixed: Option<f64>,
     },
+    /// Line `line1 → line2` on body A perpendicular to ellipse `ellipse` (in body B's
+    /// frame) at the ellipse point of parameter `aux[0]`: the line's unit direction equals
+    /// `σ` times the ellipse normal at the parameter turned by `angle` (two rows, `σ` the
+    /// auxiliary variable `aux[1]`), and a third row `σ² − lin²` only while `|σ|` is below
+    /// the linear tolerance. With `mate` (a point on the line carried by another body) two
+    /// more rows come first: the mate point minus the ellipse point. Before each solve the
+    /// parameter is re-snapped (to the ellipse point closest to the mate point, else to
+    /// the point whose tangent is parallel to the line, nearer the line) and `σ` set to
+    /// `±1/|N|`, signed so that `σ·N` runs along the line. The met row is
+    /// `|d̂·rot(T̂)| + dist(line, E(t))` (`T̂` the unit tangent turned by `angle`), met at or
+    /// below the linear tolerance.
+    PerpendicularLineEllipse {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        ellipse: crate::geom::Ellipse,
+        mate: Option<(usize, Local)>,
+        angle: f64,
+        aux: [usize; 2],
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -669,6 +689,7 @@ impl Constraint2D {
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
             | Self::PointOnCurve { geom, .. }
+            | Self::PerpendicularLineEllipse { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -744,6 +765,13 @@ impl Constraint2D {
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
             | Self::PointOnCurve { .. } => 2,
+            Self::PerpendicularLineEllipse { mate, .. } => {
+                if mate.is_some() {
+                    5
+                } else {
+                    3
+                }
+            }
             _ => 1,
         }
     }
@@ -833,6 +861,7 @@ impl Constraint2D {
     pub fn aux_ids(&self) -> &[usize] {
         match self {
             Self::SignedCircleDistance { sqrt, .. } => sqrt,
+            Self::PerpendicularLineEllipse { aux, .. } => aux,
             Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
             Self::PointOnPolyline { param, .. }
             | Self::PointOnBSpline { param, .. }
@@ -907,7 +936,8 @@ impl Constraint2D {
             Self::EqualPointLineDistances { .. } => 13,
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
-            | Self::PointOnCurve { .. } => 10,
+            | Self::PointOnCurve { .. }
+            | Self::PerpendicularLineEllipse { .. } => 10,
         }
     }
 
@@ -946,6 +976,7 @@ impl Constraint2D {
             Self::PointOnPolyline { .. } => "PointOnPolyline",
             Self::PointOnBSpline { .. } => "PointOnBSpline",
             Self::PointOnCurve { .. } => "PointOnCurve",
+            Self::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -1023,6 +1054,11 @@ impl Constraint2D {
                 out.extend(geom.body_b);
                 out.extend(tangent_point.map(|(b, _)| b));
             }
+            Self::PerpendicularLineEllipse { geom, mate, .. } => {
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
+                out.extend(mate.map(|(b, _)| b));
+            }
             other => {
                 let g = other.geom();
                 out.extend(g.body_a);
@@ -1063,6 +1099,7 @@ impl Constraint2D {
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
             | Self::PointOnCurve { geom, .. }
+            | Self::PerpendicularLineEllipse { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
@@ -1125,6 +1162,9 @@ impl Constraint2D {
             Self::TangentLineCircle {
                 tangent_point: Some((b, _)),
                 ..
+            } => *b = f(*b),
+            Self::PerpendicularLineEllipse {
+                mate: Some((b, _)), ..
             } => *b = f(*b),
             _ => {}
         }
@@ -1752,6 +1792,59 @@ impl Constraint2D {
                     out[1] = d.y;
                 } else {
                     out[0] = d.len();
+                }
+            }
+            Self::PerpendicularLineEllipse {
+                geom,
+                line1,
+                line2,
+                ellipse,
+                mate,
+                angle,
+                aux,
+            } => {
+                let (lb, eb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let t = ctx.aux(aux[0]);
+                let sigma = ctx.aux(aux[1]);
+                let lpose = ctx.pose(lb);
+                let epose = ctx.pose(eb);
+                // The line's unit direction, turned with its body.
+                let local = V2::<f64>::new(line2.x - line1.x, line2.y - line1.y).unit();
+                let l1 = lpose.point(*line1);
+                let dir = lpose
+                    .point(Local::pt(line1.x + local.x, line1.y + local.y))
+                    .minus(l1);
+                let e = epose.point_r(ellipse.point(t));
+                let (c, s) = (angle.cos(), angle.sin());
+                let turn = |v: V2<R>| V2::new(v.x * c - v.y * s, v.x * s + v.y * c);
+                let world = |v: V2<R>| epose.point_r(v).minus(epose.origin());
+                if equations {
+                    let mut k = 0;
+                    if let Some((mb, mp)) = mate {
+                        let m = ctx.pose(*mb).point(*mp);
+                        out[0] = m.x - e.x;
+                        out[1] = m.y - e.y;
+                        k = 2;
+                    }
+                    let n = world(turn(ellipse.normal(t)));
+                    out[k] = dir.x - sigma * n.x;
+                    out[k + 1] = dir.y - sigma * n.y;
+                    out[k + 2] = if sigma.v().abs() < ctx.lin() {
+                        sigma * sigma - ctx.lin() * ctx.lin()
+                    } else {
+                        R::c(0.0)
+                    };
+                } else {
+                    let tan = world(turn(ellipse.tangent(t)));
+                    let tl = tan.len();
+                    let tan = if tl.v() > 1e-9 {
+                        tan.scale(R::c(1.0) / tl)
+                    } else {
+                        tan
+                    };
+                    let dl = dir.len();
+                    let du = dir.scale(R::c(1.0) / dl);
+                    out[0] = du.dot(tan).abs() + e.minus(l1).cross(du).abs();
                 }
             }
             Self::PointOnEllipse {
