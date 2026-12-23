@@ -85,6 +85,33 @@ pub enum SketchTool {
     TwoPointCircle,
     /// 3-Point Circle: three points on the circle.
     ThreePointCircle,
+    /// 3-Point Arc: the start, the end, then a point on the arc.
+    ThreePointArc,
+    /// Center Point Arc: the centre, the start, then the end.
+    CenterArc,
+    /// Tangent Arc: from the end of a curve, along it, to a point.
+    TangentArc,
+    /// Ellipse: the centre, the end of the major axis, then a point on it.
+    Ellipse,
+    /// Conic Curve: the start, the end, then the apex.
+    Conic,
+    /// Fit Point Spline: each click a fit point; a click on the last point ends it.
+    FitSpline,
+    /// Control Point Spline of a degree: each click a control point; a click on the last
+    /// point ends it.
+    ControlSpline(u32),
+    /// Center to Center Slot: the two centres, then the width.
+    CenterToCenterSlot,
+    /// Overall Slot: the two ends, then the width.
+    OverallSlot,
+    /// Center Point Slot: the centre, one end's centre, then the width.
+    CenterPointSlot,
+    /// Three Point Arc Slot: the arc's start, end and a point on it, then the width.
+    ThreePointArcSlot,
+    /// Center Point Arc Slot: the arc's centre, start and end, then the width.
+    CenterPointArcSlot,
+    /// Text: a click places the Text dialog's text.
+    Text,
 }
 
 /// The sides of a new polygon.
@@ -112,9 +139,39 @@ impl SketchTool {
     /// The clicks the tool takes (the line takes any number).
     const fn clicks(self) -> usize {
         match self {
-            Self::ThreePointRectangle | Self::ThreePointCircle => 3,
+            Self::ThreePointRectangle
+            | Self::ThreePointCircle
+            | Self::ThreePointArc
+            | Self::CenterArc
+            | Self::Ellipse
+            | Self::Conic
+            | Self::CenterToCenterSlot
+            | Self::OverallSlot
+            | Self::CenterPointSlot => 3,
+            Self::ThreePointArcSlot | Self::CenterPointArcSlot => 4,
+            Self::Text => 1,
             _ => 2,
         }
+    }
+
+    /// Whether the tool's curves come from the sketch layer's other creators.
+    const fn uses_creators(self) -> bool {
+        matches!(
+            self,
+            Self::ThreePointArc
+                | Self::CenterArc
+                | Self::TangentArc
+                | Self::Ellipse
+                | Self::Conic
+                | Self::FitSpline
+                | Self::ControlSpline(_)
+                | Self::CenterToCenterSlot
+                | Self::OverallSlot
+                | Self::CenterPointSlot
+                | Self::ThreePointArcSlot
+                | Self::CenterPointArcSlot
+                | Self::Text
+        )
     }
 }
 
@@ -693,6 +750,22 @@ impl Shell {
 
     /// The sketch tool takes a click at a screen point; returns whether it did.
     pub(crate) fn sketch_click(&mut self, rect: ViewRect, px: [f64; 2]) -> bool {
+        if self.click_edit.is_some() {
+            let at = self.sketch.as_ref().and_then(|s| {
+                let doc = self.app.documents.active()?;
+                plane_point(&s.plane, &doc.camera, rect, px)
+            });
+            return match at {
+                Some(p) => self.click_edit_at(rect, p),
+                None => true,
+            };
+        }
+        if let Some(tool) = self.sketch.as_ref().and_then(|s| s.tool)
+            && tool.uses_creators()
+        {
+            self.creator_click(tool, rect, px);
+            return true;
+        }
         let Some(session) = self.sketch.as_mut() else {
             return false;
         };
@@ -757,6 +830,89 @@ impl Shell {
         true
     }
 
+    /// A click of a tool whose curves come from the sketch layer's other creators.
+    fn creator_click(&mut self, tool: SketchTool, rect: ViewRect, px: [f64; 2]) {
+        let Some(p) = self.sketch.as_ref().and_then(|s| {
+            let doc = self.app.documents.active()?;
+            plane_point(&s.plane, &doc.camera, rect, px)
+        }) else {
+            return;
+        };
+        let camera = match self.app.documents.active() {
+            Some(d) => d.camera,
+            None => return,
+        };
+        let Some(session) = self.sketch.as_mut() else {
+            return;
+        };
+        let key = session.sketch;
+        let curves = match tool {
+            SketchTool::Text => {
+                let made = self.text_input(p);
+                if made.is_none() {
+                    self.status = "Text: type the text in the dialog first".to_owned();
+                }
+                made.map(|c| vec![c])
+            }
+            SketchTool::FitSpline | SketchTool::ControlSpline(_) => {
+                // A click on the last point ends the spline.
+                let ends = session
+                    .points
+                    .last()
+                    .is_some_and(|last| near(*last, p, &camera, rect));
+                if ends {
+                    let pts = std::mem::take(&mut session.points);
+                    let made = crate::sketch_tools::tool_curves(tool, &pts, None);
+                    if made.is_none() {
+                        self.status = "The spline needs more points".to_owned();
+                    }
+                    made
+                } else {
+                    session.points.push(p);
+                    None
+                }
+            }
+            _ => {
+                session.points.push(p);
+                if session.points.len() < tool.clicks() {
+                    None
+                } else {
+                    let pts = std::mem::take(&mut session.points);
+                    let tangent = if tool == SketchTool::TangentArc {
+                        self.tangent_for(pts[0], rect)
+                    } else {
+                        None
+                    };
+                    let made = crate::sketch_tools::tool_curves(tool, &pts, tangent);
+                    if made.is_none() {
+                        self.status = "Those points make no curve".to_owned();
+                    }
+                    made
+                }
+            }
+        };
+        let Some(curves) = curves else {
+            return;
+        };
+        let label = match tool {
+            SketchTool::Text => "create text",
+            SketchTool::FitSpline | SketchTool::ControlSpline(_) => "create spline",
+            SketchTool::Ellipse => "create ellipse",
+            SketchTool::Conic => "create conic",
+            SketchTool::CenterToCenterSlot
+            | SketchTool::OverallSlot
+            | SketchTool::CenterPointSlot
+            | SketchTool::ThreePointArcSlot
+            | SketchTool::CenterPointArcSlot => "create slot",
+            _ => "create arc",
+        };
+        if let Some(doc) = self.app.documents.active_mut()
+            && let Err(e) = doc.design_mut().add_sketch_curve_inputs(key, &curves, label)
+        {
+            self.status = e.message().to_owned();
+        }
+    }
+
     /// Draws the rubber band of the sketch tool from its last point to the pointer.
     pub(crate) fn sketch_preview(
         &self,
@@ -781,6 +937,30 @@ impl Shell {
         };
         let mut taken = session.points.clone();
         taken.push(p);
+        if tool.uses_creators() {
+            let tangent = if tool == SketchTool::TangentArc {
+                self.tangent_for(taken[0], rect)
+            } else {
+                None
+            };
+            let runs = crate::sketch_tools::tool_curves(tool, &taken, tangent)
+                .map(|c| crate::sketch_tools::preview_points(&c))
+                .unwrap_or_else(|| vec![taken.clone()]);
+            for run in runs {
+                #[allow(clippy::cast_possible_truncation)]
+                let screen: Option<Vec<egui::Pos2>> = run
+                    .iter()
+                    .map(|q| {
+                        viewport::project(&camera, rect, p3(session.plane.to_world(*q)))
+                            .map(|s| egui::pos2(origin.x + s[0] as f32, origin.y + s[1] as f32))
+                    })
+                    .collect();
+                if let Some(s) = screen {
+                    painter.add(egui::Shape::line(s, egui::Stroke::new(1.0, color)));
+                }
+            }
+            return;
+        }
         let pts: Vec<[f64; 2]> = match tool {
             SketchTool::Line => vec![*last, p],
             _ => match tool_shape(tool, &taken) {
@@ -943,7 +1123,7 @@ impl Shell {
     }
 
     /// The shapes of curves of the sketch being edited.
-    fn curve_shapes(&self, curves: &[usize]) -> Vec<(usize, SketchCurve)> {
+    pub(crate) fn curve_shapes(&self, curves: &[usize]) -> Vec<(usize, SketchCurve)> {
         let (Some(session), Some(doc)) = (&self.sketch, self.app.documents.active()) else {
             return Vec::new();
         };
