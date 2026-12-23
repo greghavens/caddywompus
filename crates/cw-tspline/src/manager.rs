@@ -918,9 +918,9 @@ impl<'a> Manager<'a> {
                 ));
             };
             let index = collection.add_blank_body();
-            return match self.bodies[index].edit_cage(transaction, |cage| {
-                Ok(ops::add_points_face(cage, &positions))
-            }) {
+            return match self.bodies[index]
+                .edit_cage(transaction, |cage| ops::add_points_face(cage, &positions))
+            {
                 Ok(face) => {
                     let cage = self.bodies[index].cage();
                     Ok(Entity::face(cage.face_id(face).expect("new face")))
