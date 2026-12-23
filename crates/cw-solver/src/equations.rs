@@ -17,7 +17,7 @@
 
 use crate::system::linsolve;
 
-/// Why an equation was refused. The codes are the product's.
+/// Why an equation was refused. The codes are stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EquationError {
     /// A word that is neither a number, a function nor a variable of the system.
