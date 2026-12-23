@@ -759,6 +759,120 @@ pub fn is_circular(
     Ok((false, percent, CircularCheckTolarance::None))
 }
 
+/// Records that labels `a` and `b` belong to the same loop. Each set holds labels; the
+/// smaller label goes with the larger one's set, and two sets are joined into the first.
+fn join_labels(sets: &mut Vec<Vec<u64>>, a: u64, b: u64) {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let lo_set = sets.iter().position(|s| s.contains(&lo));
+    let hi_set = sets.iter().position(|s| s.contains(&hi));
+    match (lo_set, hi_set) {
+        (None, None) => sets.push(vec![lo, hi]),
+        (Some(i), None) => sets[i].push(hi),
+        (None, Some(j)) => sets[j].push(lo),
+        (Some(i), Some(j)) => {
+            if i != j {
+                let moved = std::mem::take(&mut sets[j]);
+                sets[i].extend(moved);
+            }
+        }
+    }
+}
+
+/// Labels the connected loops of a map: every filled cell gets the number of the loop it
+/// belongs to (cells touching along a side or a corner are connected), empty cells get 0.
+/// Loops are numbered by the order they are first met, scanning rows upward and each row
+/// from the left; a loop takes the smallest number of the pieces it joins.
+pub fn explode_cellmap_into_connected_loops(map: &Cellmap) -> CellmapResult<Cellmap> {
+    check(map)?;
+    let (rows, cols) = (map.rows(), map.cols());
+    let mut out = Cellmap::like(map, 0);
+    let mut sets: Vec<Vec<u64>> = Vec::new();
+    let mut next = 0u64;
+    for r in 0..rows {
+        for c in 0..cols {
+            if map.get_cell(r, c).is_empty() {
+                out.get_cell_mut(r, c).0 = 0;
+                continue;
+            }
+            let up_right_ok = r != 0 && c < cols - 1;
+            let up_left_ok = r != 0 && c != 0;
+            let left = if c != 0 { out.get_cell(r, c - 1).0 } else { 0 };
+            let up = if r != 0 { out.get_cell(r - 1, c).0 } else { 0 };
+            let up_left = if up_left_ok { out.get_cell(r - 1, c - 1).0 } else { 0 };
+            let up_right = if up_right_ok { out.get_cell(r - 1, c + 1).0 } else { 0 };
+            let label = if left != 0 {
+                for other in [up, up_left, up_right] {
+                    if other != 0 && other != left {
+                        join_labels(&mut sets, left, other);
+                    }
+                }
+                left
+            } else if up != 0 {
+                up
+            } else if up_left != 0 {
+                if up_right != 0 && up_right != up_left {
+                    join_labels(&mut sets, up_left, up_right);
+                }
+                up_left
+            } else if up_right != 0 {
+                up_right
+            } else {
+                next += 1;
+                next
+            };
+            out.get_cell_mut(r, c).0 = label;
+        }
+    }
+    for set in &mut sets {
+        set.sort_unstable();
+    }
+    out.for_each_cell(|cell| {
+        if let Some(set) = sets.iter().find(|s| s.contains(&cell.0)) {
+            cell.0 = set[0];
+        }
+    });
+    Ok(out)
+}
+
+/// Splits a labelled map into one map per distinct non-zero value, smallest value first.
+/// Each piece covers just the cells holding its value, at their place on the sheet.
+pub fn split_into_unique_cellmaps(map: &Cellmap) -> CellmapResult<Vec<Cellmap>> {
+    check(map)?;
+    let mut values: Vec<u64> = map.cells().iter().map(|c| c.0).filter(|&v| v != 0).collect();
+    values.sort_unstable();
+    values.dedup();
+    let cols = map.cols();
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        let (mut r0, mut r1, mut c0, mut c1) = (u32::MAX, 0u32, u32::MAX, 0u32);
+        for (i, cell) in map.cells().iter().enumerate() {
+            if cell.0 == v {
+                let (r, c) = (i as u32 / cols, i as u32 % cols);
+                r0 = r0.min(r);
+                r1 = r1.max(r);
+                c0 = c0.min(c);
+                c1 = c1.max(c);
+            }
+        }
+        let mut piece = Cellmap::with_cells(
+            *map.res(),
+            r1 - r0 + 1,
+            c1 - c0 + 1,
+            c0 as i32 + map.min_x_loc(),
+            map.min_y_loc() + r0 as i32,
+            0,
+        );
+        for (i, cell) in map.cells().iter().enumerate() {
+            if cell.0 == v {
+                let (r, c) = (i as u32 / cols, i as u32 % cols);
+                piece.get_cell_mut(r - r0, c - c0).0 = v;
+            }
+        }
+        out.push(piece);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,5 +953,44 @@ mod tests {
         *m.get_cell_mut(0, 4) = Cell(2);
         let runs = get_consecutive_count_values_in_cellmap(&m).unwrap();
         assert_eq!(runs, vec![(2, Cell(0)), (1, Cell(2))]);
+    }
+
+    fn grid(rows: &[&str]) -> Cellmap {
+        let (h, w) = (rows.len() as u32, rows[0].len() as u32);
+        let mut m = Cellmap::with_cells(res(), h, w, 0, 0, 0);
+        for (r, line) in rows.iter().enumerate() {
+            for (c, ch) in line.chars().enumerate() {
+                if ch == '#' {
+                    *m.get_cell_mut(r as u32, c as u32) = Cell(1);
+                }
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn loops_join_through_corners_and_take_the_smallest_label() {
+        // Row 0 is the bottom. The two arms of the U get labels 1 and 2 and join at the top.
+        let m = grid(&["#..#", "#..#", "####", "....", ".#.."]);
+        let labels = explode_cellmap_into_connected_loops(&m).unwrap();
+        let mut seen: Vec<u64> = labels.cells().iter().map(|c| c.0).filter(|&v| v != 0).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, vec![1, 3]);
+        let diagonal = grid(&["#.", ".#"]);
+        let one = explode_cellmap_into_connected_loops(&diagonal).unwrap();
+        assert!(one.cells().iter().all(|c| c.0 == 0 || c.0 == 1));
+    }
+
+    #[test]
+    fn pieces_keep_their_place() {
+        let m = grid(&["##...", "##...", ".....", "...##"]);
+        let labels = explode_cellmap_into_connected_loops(&m).unwrap();
+        let pieces = split_into_unique_cellmaps(&labels).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!((pieces[0].rows(), pieces[0].cols()), (2, 2));
+        assert_eq!((pieces[0].min_x_loc(), pieces[0].min_y_loc()), (0, 0));
+        assert_eq!((pieces[1].rows(), pieces[1].cols()), (1, 2));
+        assert_eq!((pieces[1].min_x_loc(), pieces[1].min_y_loc()), (3, 3));
     }
 }
