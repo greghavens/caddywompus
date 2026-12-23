@@ -654,7 +654,10 @@ mod tests {
             InputDirection::Z
         );
         assert!(InputDirection::from_api(3, None).is_err());
-        assert!(InputDirection::from_api(4, None).is_err());
+        assert_eq!(
+            InputDirection::from_api(4, None).unwrap(),
+            InputDirection::Other(4)
+        );
         let e = ConstructionEntity::Point([0.0; 3]);
         assert_eq!(
             InputDirection::from_api(3, Some(&e)).unwrap().api_value(),
