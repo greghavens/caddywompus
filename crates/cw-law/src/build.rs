@@ -131,11 +131,17 @@ pub(crate) fn derivative_range(p: &mut dyn Problems, f: &Law) -> Result<(f64, f6
 /// `D(f, X<which>, order)`: the numeric derivative law. Building it by the first input asks
 /// `f` its range.
 pub(crate) fn dlaw(p: &mut dyn Problems, f: Law, which: i32, order: i32) -> Result<Law> {
-    if which == 0 {
-        derivative_range(p, &f)?;
-    }
-    Ok(multi(
+    let range = if which == 0 {
+        Some(derivative_range(p, &f)?)
+    } else {
+        None
+    };
+    let d = multi(
         Class::Derivative,
         vec![f, x(which), konst(f64::from(order))],
-    ))
+    );
+    if let Some((low, high)) = range {
+        d.set_state(crate::law::State::Range(low, high));
+    }
+    Ok(d)
 }

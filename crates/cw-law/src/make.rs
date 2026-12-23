@@ -5,12 +5,15 @@
 //! into a hard error or input the kernel does not survive. Most size checks are skipped once a
 //! carrying-on caller has met a problem ([`Problems::checks_skipped`]).
 
+use crate::build;
 use crate::data::LawData;
 use crate::eval;
+use crate::frame;
 use crate::interval::{Bound, Interval};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, safe_int, truncate};
 use crate::registry::Class;
+use crate::transf::Transf;
 
 const NO_LAW: LawError = LawError::Crash("a missing law is used");
 
@@ -155,7 +158,15 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
             if sub.is_none() {
                 toxic(p)?;
             }
-            return unported("the laws a NORM or SIZE builds for itself");
+            let helper = sub.as_ref().map(|f| {
+                let dot = two(Class::Dot, Some(f.clone()), Some(f.clone()));
+                if class == C::Norm {
+                    build::times(f.clone(), build::power(dot, build::konst(-0.5)))
+                } else {
+                    build::un(Class::Sqrt, dot)
+                }
+            });
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         C::Surfnorm => {
             if sub.is_none() {
@@ -167,13 +178,25 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
                 }
                 crd(p, sub.as_ref(), 3)?;
             }
-            return unported("the laws a SURFNORM builds for itself");
+            let helper = match &sub {
+                Some(f) => Some(two(
+                    Class::Cross,
+                    Some(crate::deriv::derivative(p, f, 0)?),
+                    Some(crate::deriv::derivative(p, f, 1)?),
+                )),
+                None => None,
+            };
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         C::Frenet => {
             if !p.checks_skipped() {
                 crd(p, sub.as_ref(), 3)?;
             }
-            return unported("the laws a FRENET builds for itself");
+            let helper = match &sub {
+                Some(f) => Some(frenet_helper(p, f)?),
+                None => None,
+            };
+            return Ok(Some(Law::with_helper(Kind::Unary { class, sub }, helper)));
         }
         _ => {
             if !p.checks_skipped() {
@@ -182,6 +205,51 @@ pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Res
         }
     }
     Ok(Some(Law::new(Kind::Unary { class, sub })))
+}
+
+/// The kernel's two-law constructor of a list class (`DOT`, `CROSS`): the list is `[a, b]`,
+/// or no list at all when `a` is missing.
+fn two(class: Class, a: Option<Law>, b: Option<Law>) -> Law {
+    let subs = a.map(|a| vec![Some(a), b]);
+    Law::new(Kind::Multiple { class, subs })
+}
+
+/// A NORM of `f`, carrying its helper.
+fn norm_of(f: Law) -> Law {
+    let dot = two(Class::Dot, Some(f.clone()), Some(f.clone()));
+    let helper = build::times(f.clone(), build::power(dot, build::konst(-0.5)));
+    Law::with_helper(
+        Kind::Unary {
+            class: Class::Norm,
+            sub: Some(f),
+        },
+        Some(helper),
+    )
+}
+
+/// The law a FRENET of `f` builds: the curve's own law form when `f` is a curve law whose curve
+/// has one (else `f` simplified), differentiated, normalised, simplified, differentiated again
+/// and normalised.
+fn frenet_helper(p: &mut dyn Problems, f: &Law) -> Result<Law> {
+    let form = if f.isa(Class::Curve.id())? {
+        match f.kind() {
+            Kind::UnaryData {
+                data: Some(data), ..
+            } => data.law_form()?,
+            _ => return Err(LawError::Crash("a curve law without its curve is used")),
+        }
+    } else {
+        None
+    };
+    let s = match form {
+        Some(s) => s,
+        None => crate::simplify::simplify(p, f, 1)?,
+    };
+    let a = crate::deriv::derivative(p, &s, 0)?;
+    let t = norm_of(a);
+    let t = crate::simplify::simplify(p, &t, 1)?;
+    let b = crate::deriv::derivative(p, &t, 0)?;
+    Ok(norm_of(b))
 }
 
 /// A named constant.
@@ -196,6 +264,204 @@ pub(crate) fn constant_class(class: Class) -> Law {
         class: Some(class),
         value,
     })
+}
+
+/// A binary node over operands that may be missing, as the kernel's constructors take them.
+fn bin_opt(class: Class, left: Option<Law>, right: Option<Law>) -> Law {
+    Law::new(Kind::Binary { class, left, right })
+}
+
+/// The piecewise law a two-argument `ARCTAN(A, B)` builds, which its derivative goes through:
+/// `atan(A/B)` where `0 < B`, less or more `PI` where `B < 0` and `A` is negative or not, and
+/// `-PI/2` or `PI/2` where `B = 0` and `A` is negative or positive.
+fn arctan_pieces(a: Option<Law>, b: Option<Law>) -> Result<Law> {
+    use Class as C;
+    let zero = build::konst(0.0);
+    let b_positive = bin_opt(C::LessThan, Some(zero.clone()), b.clone());
+    if let Some(b) = &b
+        && b.return_dim()? > 1
+    {
+        return Err(LawError::Hard(0x1771b));
+    }
+    let ratio = bin_opt(C::Division, a.clone(), b.clone());
+    let atan = Law::new(Kind::Multiple {
+        class: C::Arctan,
+        subs: Some(vec![Some(ratio)]),
+    });
+    let b_negative = bin_opt(C::LessThan, b.clone(), Some(zero.clone()));
+    let a_negative = bin_opt(C::LessThan, a.clone(), Some(zero.clone()));
+    let third = build::bin(C::And, b_negative.clone(), a_negative.clone());
+    let pi = constant_class(C::Pi);
+    let less_pi = build::bin(C::Minus, atan.clone(), pi.clone());
+    let a_positive = bin_opt(C::LessThan, Some(zero.clone()), a.clone());
+    let a_not_negative = bin_opt(C::LessThanOrEqual, Some(zero.clone()), a);
+    let fourth = build::bin(C::And, b_negative, a_not_negative);
+    let more_pi = build::bin(C::Plus, atan.clone(), pi);
+    let b_zero = bin_opt(C::Equal, b, Some(zero));
+    let fifth = build::bin(C::And, b_zero.clone(), a_negative);
+    let sixth = build::bin(C::And, b_zero, a_positive);
+    let half = std::f64::consts::FRAC_PI_2;
+    let pieces = vec![
+        b_positive,
+        atan,
+        third,
+        less_pi,
+        fourth,
+        more_pi,
+        fifth,
+        build::konst(-half),
+        sixth,
+        build::konst(half),
+    ];
+    Ok(Law::new(Kind::Multiple {
+        class: C::Piecewise,
+        subs: Some(pieces.into_iter().map(Some).collect()),
+    }))
+}
+
+/// The law a `BEND(C, A, B, R)` builds for itself. Its four arguments are read at `0`: the
+/// centre `C` as a position, the directions `B` and `A` as unit vectors, the radius `R` as a
+/// number. The bend starts at `P = C - R B`; `u` is `A x B` and `w` is `u x A`, both made unit.
+/// With `D = V - P` for the input point `V`, `theta = (D . u) / R` and `m = R - D . w`, the
+/// point goes to `V + (m sin theta - D . u) u + (m - m cos theta) w`.
+fn bend_helper(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<Law> {
+    use Class as C;
+    let arg = |i: usize| -> Result<&Law> {
+        match laws.get(i) {
+            Some(Some(l)) => Ok(l),
+            Some(None) => Err(LawError::Crash("a missing law is evaluated")),
+            None => Err(LawError::Crash("an argument past the ones given is read")),
+        }
+    };
+    let c = frame::position_at(p, arg(0)?, 0.0)?;
+    let b = frame::unit_at(p, arg(2)?, 0.0)?;
+    let a = frame::unit_at(p, arg(1)?, 0.0)?;
+    let r = frame::number_at(p, arg(3)?, 0.0)?;
+    let start = [c[0] - b[0] * r, c[1] - b[1] * r, c[2] - b[2] * r];
+    let u = frame::unit(frame::cross(a, b));
+    let w = frame::unit(frame::cross(u, a));
+    let vec3 = |v: [f64; 3]| build::vector(v.iter().map(|&x| build::konst(x)).collect());
+    let input = build::vector(vec![build::x(0), build::x(1), build::x(2)]);
+    let (start, w_law, u_law) = (vec3(start), vec3(w), vec3(u));
+    let radius = build::konst(r);
+    let d = build::minus(input.clone(), start);
+    let du = two(C::Dot, Some(d.clone()), Some(u_law.clone()));
+    let dw = two(C::Dot, Some(d), Some(w_law.clone()));
+    let theta = build::bin(C::Division, du.clone(), radius.clone());
+    let m = build::minus(radius, dw);
+    let cos = build::un(C::Cos, theta.clone());
+    let sin = build::un(C::Sin, theta);
+    let along_u = build::minus(build::times(m.clone(), sin), du);
+    let along_w = build::minus(m.clone(), build::times(m, cos));
+    let moved = build::plus(build::times(along_u, u_law), build::times(along_w, w_law));
+    Ok(build::plus(input, moved))
+}
+
+/// Argument `i` of a list read by a routine that does not check the list's length.
+fn arg_of(laws: &[Option<Law>], i: usize) -> Result<Law> {
+    match laws.get(i) {
+        Some(Some(l)) => Ok(l.clone()),
+        Some(None) => Err(LawError::Crash("a missing law is used")),
+        None => Err(LawError::Crash("an argument past the ones given is read")),
+    }
+}
+
+fn input_point() -> Law {
+    build::vector(vec![build::x(0), build::x(1), build::x(2)])
+}
+
+/// The law an `UNBEND(A0, A1, A2, A3[, A4])` builds for itself, simplified: the input point
+/// `V` is projected onto the axis through `A0` along `A1` (`Q = A0 + ((V - A0) . A1) A1`), moved
+/// back along `A2` by its distance from the axis, and along `A1 x A2` by `A3` times the angle
+/// `2 PI A4 + acos((-A2) . E / |E|)` (`E = V - Q`), forward or back by the side of the plane
+/// of `A1` and `A2` it is on. `A4` is `0` when not given.
+fn unbend_helper(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<Law> {
+    use Class as C;
+    let (a0, a1, a2, a3) = (
+        arg_of(laws, 0)?,
+        arg_of(laws, 1)?,
+        arg_of(laws, 2)?,
+        arg_of(laws, 3)?,
+    );
+    let a4 = if laws.len() > 4 {
+        arg_of(laws, 4)?
+    } else {
+        build::konst(0.0)
+    };
+    let v = input_point();
+    let d = build::minus(v.clone(), a0.clone());
+    let along = build::times(two(C::Dot, Some(d.clone()), Some(a1.clone())), a1.clone());
+    let q = build::plus(a0, along);
+    let e = build::minus(v.clone(), q.clone());
+    let e_len = unary(p, C::Size, Some(e.clone()))?.ok_or(NO_LAW)?;
+    let back = two(C::Dot, Some(build::neg(a2.clone())), Some(e));
+    let angle = build::un(C::Arccos, build::bin(C::Division, back, e_len));
+    let turns = build::times(build::times(build::konst(2.0), constant_class(C::Pi)), a4);
+    let swept = build::times(build::plus(turns, angle), a3);
+    let e2 = build::minus(v, q.clone());
+    let e2_len = unary(p, C::Size, Some(e2))?.ok_or(NO_LAW)?;
+    let base = build::minus(q, build::times(a2.clone(), e2_len));
+    let normal = two(C::Cross, Some(a1), Some(a2));
+    let side = two(C::Dot, Some(normal.clone()), Some(d));
+    let offset = build::times(swept, normal);
+    let pieces = vec![
+        build::bin(C::GreaterThan, side, build::konst(0.0)),
+        build::plus(base.clone(), offset.clone()),
+        build::minus(base, offset),
+    ];
+    let piecewise = Law::new(Kind::Multiple {
+        class: C::Piecewise,
+        subs: Some(pieces.into_iter().map(Some).collect()),
+    });
+    crate::simplify::simplify(p, &piecewise, 1)
+}
+
+/// The derivative an `UNBEND` sets on its law for input `i` (0, 1 or 2), as the kernel writes it.
+fn unbend_derivative(laws: &[Option<Law>], i: i32) -> Result<Law> {
+    use Class as C;
+    let (a0, a1, a2, a3) = (
+        arg_of(laws, 0)?,
+        arg_of(laws, 1)?,
+        arg_of(laws, 2)?,
+        arg_of(laws, 3)?,
+    );
+    let d = build::minus(input_point(), a0);
+    let c = two(C::Cross, Some(a1.clone()), Some(a2.clone()));
+    let d_a2 = two(C::Dot, Some(d.clone()), Some(a2.clone()));
+    let d_c = two(C::Dot, Some(d), Some(c.clone()));
+    let n = build::plus(
+        build::times(d_a2.clone(), a2.clone()),
+        build::times(d_c.clone(), c.clone()),
+    );
+    let size = Law::with_helper(
+        Kind::Unary {
+            class: C::Size,
+            sub: Some(n.clone()),
+        },
+        Some(build::un(C::Sqrt, two(C::Dot, Some(n.clone()), Some(n)))),
+    );
+    let k = i + 1;
+    let t1 = build::term(a1.clone(), k);
+    let t2 = build::term(a2.clone(), k);
+    let tc = build::term(c.clone(), k);
+    let first = build::times(a1, t1);
+    let q_a2 = build::bin(C::Division, d_a2, size.clone());
+    let q_c = build::bin(C::Division, d_c, size.clone());
+    let into_a2 = build::times(build::neg(q_a2.clone()), a2.clone());
+    let into_c = build::times(
+        build::times(
+            build::bin(C::Division, q_c.clone(), size.clone()),
+            a3.clone(),
+        ),
+        c.clone(),
+    );
+    let second = build::times(build::plus(into_a2, into_c), t2);
+    let back = build::plus(
+        build::times(q_c, a2),
+        build::times(build::bin(C::Division, build::times(q_a2, a3), size), c),
+    );
+    let third = build::neg(build::times(back, tc));
+    Ok(build::plus(build::plus(first, second), third))
 }
 
 fn multiple_node(class: Class, laws: Vec<Option<Law>>) -> Option<Law> {
@@ -285,7 +551,18 @@ pub(crate) fn multiple(
                     crd(p, l.as_ref(), 1)?;
                 }
             }
-            unported("the pieces an ARCTAN builds for itself")
+            let helper = if n < 2 {
+                None
+            } else {
+                Some(arctan_pieces(laws[0].clone(), laws[1].clone())?)
+            };
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                helper,
+            )))
         }
         C::Bend => {
             if n != 4 {
@@ -298,7 +575,18 @@ pub(crate) fn multiple(
                     toxic(p)?;
                 }
             }
-            unported("the laws a BEND builds for itself")
+            let helper = if n == 0 {
+                None
+            } else {
+                Some(bend_helper(p, &laws)?)
+            };
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                helper,
+            )))
         }
         C::ConicLine | C::ConicTroughLine => {
             conic_check(p, &laws)?;
@@ -385,7 +673,7 @@ pub(crate) fn multiple(
         }
         C::MinRotation => {
             min_rotation_check(p, &laws)?;
-            unported("the frames a MINROT works out for itself")
+            Ok(Some(min_rotation(p, laws)?))
         }
         C::Mod => {
             if n == 2 {
@@ -400,9 +688,13 @@ pub(crate) fn multiple(
             let subs = laws[0].clone().map(|first| vec![Some(first), second]);
             Ok(Some(Law::new(Kind::Multiple { class, subs })))
         }
-        C::MultipleCurve | C::MultipleCurveperp => {
+        C::MultipleCurve => {
             multiple_curve_check(p, &laws)?;
-            unported("the pieces a multiple curve works out for itself")
+            Ok(Some(crate::multicur::multiple_curve(p, &laws)?))
+        }
+        C::MultipleCurveperp => {
+            multiple_curve_check(p, &laws)?;
+            Ok(Some(crate::multicur::multiple_curveperp(p, &laws)?))
         }
         C::PermanentDomain => {
             if n.is_multiple_of(2) || at(&laws, 0).is_none() {
@@ -477,7 +769,27 @@ pub(crate) fn multiple(
                 toxic(p)?;
                 return Err(LawError::Hard(0x17710));
             }
-            unported("the frame a TWIST builds for itself")
+            // The constructor takes the first three arguments; with no first argument it keeps
+            // no list and builds nothing.
+            let Some(a0) = laws[0].clone() else {
+                return Ok(Some(Law::new(Kind::Multiple { class, subs: None })));
+            };
+            let (a1, a2) = (arg_of(&laws, 1)?, arg_of(&laws, 2)?);
+            let tangent = norm_of(crate::deriv::derivative(p, &a1, 0)?);
+            let helper = build::plus(
+                build::times(
+                    build::un(C::Sin, a2.clone()),
+                    two(C::Cross, Some(tangent), Some(a0.clone())),
+                ),
+                build::times(build::un(C::Cos, a2), a0),
+            );
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                Some(helper),
+            )))
         }
         C::Unbend => {
             if !(4..=5).contains(&n) {
@@ -494,7 +806,25 @@ pub(crate) fn multiple(
                     crd(p, at(&laws, 4), 1)?;
                 }
             }
-            unported("the laws an UNBEND builds for itself")
+            if n == 0 {
+                return Ok(Some(Law::new(Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                })));
+            }
+            let helper = unbend_helper(p, &laws)?;
+            for i in 0..3 {
+                let d = unbend_derivative(&laws, i)?;
+                let d = crate::copy::deep_copy(p, &d)?;
+                helper.set_derivative(i, d);
+            }
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                Some(helper),
+            )))
         }
         C::Draft => {
             if n != 9 {
@@ -541,17 +871,17 @@ fn derivative(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Option<Law
     }
     match n {
         2 | 3 => {
-            if n == 3 {
+            let order = if n == 3 {
                 let v = eval::eval1(p, read(&laws, 2)?.ok_or(NO_LAW)?, 1.0)?;
-                safe_int(p, v)?;
-            }
+                safe_int(p, v)?
+            } else {
+                1
+            };
             let index = read(&laws, 1)?.ok_or(NO_LAW)?.take_dim()?.wrapping_sub(1);
-            if index == 0
-                && let Some(f) = &laws[0]
-            {
-                domain_of(p, f)?;
+            match laws[0].clone() {
+                Some(f) => Ok(Some(build::dlaw(p, f, index, order)?)),
+                None => Ok(Some(build::multi(Class::Derivative, Vec::new()))),
             }
-            unported("the derivative a D works out")
         }
         _ => Err(LawError::Hard(0x1770b)),
     }
@@ -824,7 +1154,8 @@ pub(crate) fn multiple_data(
                     cdt(p, d(1), 7)?;
                 }
             }
-            return unported("the transform a ROTATE or TRANSFORM works out for itself");
+            let data = transform_items(class, data);
+            return Ok(Some(Law::new(Kind::MultipleData { class, data })));
         }
         _ => unreachable!("not a multiple data class"),
     }
@@ -836,4 +1167,73 @@ fn domain_of(p: &mut dyn Problems, law: &Law) -> Result<Interval> {
     let mut d = Interval::EMPTY;
     crate::domain::term_domain(p, law, 0, &mut d)?;
     Ok(d)
+}
+
+/// A MINROT over its arguments: given only a curve and a starting vector, it spans the curve's
+/// range, which must be bounded; it then works out its frames.
+pub(crate) fn min_rotation(p: &mut dyn Problems, mut laws: Vec<Option<Law>>) -> Result<Law> {
+    if laws.len() != 4 {
+        let mut range = Interval::EMPTY;
+        crate::domain::term_domain(p, at(&laws, 0).ok_or(NO_LAW)?, 0, &mut range)?;
+        if laws.len() == 2 && range.bound == Bound::Finite {
+            laws.push(Some(Law::constant(range.low)));
+            laws.push(Some(Law::constant(range.high)));
+        } else {
+            return Err(LawError::Hard(0x17716));
+        }
+    }
+    let frames = crate::minrot::frames(p, &laws, false)?;
+    let law = Law::new(Kind::Multiple {
+        class: Class::MinRotation,
+        subs: Some(laws),
+    });
+    law.set_state(crate::law::State::MinRotation {
+        frames,
+        corrected: false,
+    });
+    Ok(law)
+}
+
+/// What a ROTATE or TRANSFORM keeps: given only a transform, it moves its input point
+/// (`VEC(X0,X1,X2)`); over a ROTATE (or, for a TRANSFORM, over a TRANSFORM), it takes that
+/// law's vector and the two transforms composed, the inner one first.
+pub(crate) fn transform_items(class: Class, data: Vec<LawData>) -> Vec<LawData> {
+    let mut data = data;
+    if data.len() == 1 {
+        let input = build::multi(
+            Class::Vector,
+            vec![
+                Law::identity(0, b'X'),
+                Law::identity(1, b'X'),
+                Law::identity(2, b'X'),
+            ],
+        );
+        data.insert(0, LawData::law(Some(input)));
+    }
+    if data.len() != 2 {
+        return data;
+    }
+    let Some(inner) = data[0].held_law().cloned() else {
+        return data;
+    };
+    let merge = match inner.class() {
+        Some(Class::Rotate) => true,
+        Some(Class::Transform) => class == Class::Transform,
+        _ => false,
+    };
+    if !merge {
+        return data;
+    }
+    let Kind::MultipleData { data: own, .. } = inner.kind() else {
+        return data;
+    };
+    let (Some(vector), Some(first)) = (own.first(), own.get(1)) else {
+        return data;
+    };
+    let before = first.transf().copied().unwrap_or(Transf::IDENTITY);
+    let t = match data[1].transf() {
+        Some(after) => before.then(after),
+        None => before,
+    };
+    vec![vector.clone(), LawData::transform(t)]
 }

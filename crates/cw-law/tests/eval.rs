@@ -166,3 +166,61 @@ fn cyclides() {
         LawError::Hard(0x17701)
     );
 }
+
+fn with_transform(text: &str, x: &[f64]) -> Vec<f64> {
+    let t = cw_law::transf::Transf::scale(2.0)
+        .then(&cw_law::transf::Transf::translate([1.0, 2.0, 3.0]));
+    let data = [Some(cw_law::data::LawData::transform(t))];
+    let law = str_to_law(text.as_bytes(), &data, &mut { Session::STOP })
+        .expect("reads")
+        .expect("gives a law");
+    cw_law::evaluate(&law, x, None).expect("evaluates")
+}
+
+#[test]
+fn rotate_moves_a_vector_and_transform_a_point() {
+    assert_eq!(
+        with_transform("ROTATE(VEC(X,0,0),TRANS1)", &[1.5]),
+        vec![3.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        with_transform("TRANS(VEC(X,0,0),TRANS1)", &[1.5]),
+        vec![4.0, 2.0, 3.0]
+    );
+    // Given only a transform, the law moves its input point.
+    assert_eq!(
+        with_transform("TRANS(TRANS1)", &[1.0, 1.0, 1.0]),
+        vec![3.0, 4.0, 5.0]
+    );
+    // A ROTATE inside another takes both transforms, the inner first.
+    assert_eq!(
+        with_transform("ROTATE(ROTATE(VEC(X,0,0),TRANS1),TRANS1)", &[1.0]),
+        vec![4.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        with_transform("TRANS(TRANS(VEC(X,0,0),TRANS1),TRANS1)", &[1.0]),
+        vec![7.0, 6.0, 9.0]
+    );
+}
+
+#[test]
+fn a_trans_of_the_input_point_inverts() {
+    let t = cw_law::transf::Transf::scale(2.0)
+        .then(&cw_law::transf::Transf::translate([1.0, 2.0, 3.0]));
+    let data = [Some(cw_law::data::LawData::transform(t))];
+    let mut s = Session::STOP;
+    let law = str_to_law(b"TRANS(VEC(X,Y,Z),TRANS1)", &data, &mut s)
+        .expect("reads")
+        .expect("gives a law");
+    let inv = law
+        .inverse(&mut s)
+        .expect("inverts")
+        .expect("has an inverse");
+    let back = evaluate(&inv, &[3.0, 4.0, 5.0], None).expect("evaluates");
+    assert_eq!(back, vec![1.0, 1.0, 1.0]);
+    // A TRANS of anything else has none.
+    let law = str_to_law(b"TRANS(VEC(X,0,0),TRANS1)", &data, &mut s)
+        .expect("reads")
+        .expect("gives a law");
+    assert!(law.inverse(&mut s).expect("inverts").is_none());
+}

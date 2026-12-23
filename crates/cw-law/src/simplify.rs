@@ -770,12 +770,9 @@ fn own_rule(p: &mut dyn Problems, law: &Law) -> Result<Option<Law>> {
         C::Domain => Ok(Some(at(law, 0)?.clone())),
         C::Dot => dot(p, law),
         C::Exponent => exponent(p, law),
-        C::Frenet | C::Norm | C::Size => Err(LawError::Unported(
-            "the laws a FRENET, NORM or SIZE builds for itself",
-        )),
-        C::Bend | C::TwistPath | C::Unbend => Err(LawError::Unported(
-            "the laws a BEND, TWIST or UNBEND builds for itself",
-        )),
+        // The law the class built for itself (none when it was made over no law).
+        C::Frenet | C::Norm | C::Size => Ok(law.helper().cloned()),
+        C::Bend | C::TwistPath | C::Unbend => Ok(law.helper().cloned()),
         C::Minus => {
             let (a, b) = pair(law)?;
             Ok(Some(build::plus(
@@ -1342,9 +1339,12 @@ fn transform(law: &Law) -> Result<Option<Law>> {
             "a TRANS item that is not a transform is simplified",
         ));
     }
-    let t = item.transf().ok_or(LawError::Unported(
-        "a transform item made without its transform",
-    ))?;
+    // A transform item made without its transform reads as the identity.
+    let t = item
+        .transf()
+        .copied()
+        .unwrap_or(crate::transf::Transf::IDENTITY);
+    let t = &t;
     let m = t.matrix;
     let column = |k: usize| {
         build::plus(

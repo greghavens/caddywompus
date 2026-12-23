@@ -189,9 +189,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 }
                 C::Exp => times(un(C::Exp, s()?), d(p, sub, which)?),
                 C::Frenet | C::Norm | C::Size | C::Surfnorm => {
-                    return Err(LawError::Unported(
-                        "the derivative of FRENET, NORM, SIZE or SURFNORM",
-                    ));
+                    let h = law
+                        .helper()
+                        .ok_or(LawError::Crash("a missing law is differentiated"))?;
+                    derivative(p, h, which)?
                 }
                 C::NaturalLog => {
                     let du = d(p, sub, which)?;
@@ -254,9 +255,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
         Kind::Multiple { class, subs } => match class {
             C::Arctan => {
                 if list(subs)?.len() != 1 {
-                    return Err(LawError::Unported(
-                        "the derivative of a two-argument ARCTAN",
-                    ));
+                    let h = law
+                        .helper()
+                        .ok_or(LawError::Crash("a missing law is differentiated"))?;
+                    return Ok(Some(derivative(p, h, which)?));
                 }
                 let one = konst(1.0);
                 let q = div(
@@ -266,9 +268,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 times(q, d(p, &Some(at(subs, 0)?.clone()), which)?)
             }
             C::Bend | C::TwistPath | C::Unbend => {
-                return Err(LawError::Unported(
-                    "the derivative of BEND, TWIST or UNBEND",
-                ));
+                let h = law
+                    .helper()
+                    .ok_or(LawError::Crash("a missing law is differentiated"))?;
+                derivative(p, h, which)?
             }
             C::Cross | C::Dot => {
                 let (a, b) = (at(subs, 0)?, at(subs, 1)?);
@@ -347,18 +350,12 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 if which != 0 {
                     return Ok(Some(konst(0.0)));
                 }
-                return Err(LawError::Unported("the derivative of MINROT"));
+                // The kernel differentiates a MINROT made afresh from the same laws, which
+                // starts again without the correction.
+                let fresh = make::min_rotation(p, list(subs)?.to_vec())?;
+                build::dlaw(p, fresh, 0, 1)?
             }
-            C::MultipleCurve => {
-                let s = list(subs)?;
-                let n = s.len();
-                let mut out = Vec::with_capacity(n);
-                for l in &s[..n.saturating_sub(1)] {
-                    out.push(d(p, l, which)?);
-                }
-                out.push(need(s.last().ok_or(NO_LAW)?)?.clone());
-                build::multi(C::PermanentDomain, out)
-            }
+            C::MultipleCurve => crate::multicur::derivative_of(p, list(subs)?, which)?,
             C::Piecewise => {
                 let s = list(subs)?;
                 let n = s.len();
@@ -506,7 +503,11 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 let f = data_law(data, 0)?;
                 let df = derivative(p, f, which)?;
                 let rest = data.get(1).ok_or(NO_DATA)?.clone();
-                build::multi_data(C::Rotate, vec![LawData::law(Some(df)), rest])
+                let items = make::transform_items(C::Rotate, vec![LawData::law(Some(df)), rest]);
+                Law::new(Kind::MultipleData {
+                    class: C::Rotate,
+                    data: items,
+                })
             }
             _ => return Ok(None),
         },

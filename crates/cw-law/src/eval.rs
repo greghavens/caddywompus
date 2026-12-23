@@ -90,9 +90,73 @@ pub(crate) fn eval_p(
             let i = usize::try_from(*index).map_err(|_| PAST_INPUTS)?;
             Ok(vec![input(x, i)?])
         }
+        Kind::Unary {
+            class: class @ (Class::Frenet | Class::Norm | Class::Size | Class::Surfnorm),
+            ..
+        } => match law.helper() {
+            Some(h) => eval_p(p, h, x, side),
+            // FRENET and NORM leave the result untouched when they built nothing; SIZE and
+            // SURFNORM call through the missing law.
+            None if matches!(class, Class::Frenet | Class::Norm) => {
+                Err(LawError::Crash("a result that was never written is read"))
+            }
+            None => Err(LawError::Crash("a missing law is evaluated")),
+        },
         Kind::Unary { class, sub } => unary(p, *class, sub, x, side),
+        Kind::Multiple {
+            class: class @ (Class::Bend | Class::TwistPath | Class::Unbend),
+            ..
+        } => match law.helper() {
+            Some(h) => eval_p(p, h, x, side),
+            // TWIST leaves the result untouched when it built nothing; BEND and UNBEND call
+            // through the missing law.
+            None if *class == Class::TwistPath => {
+                Err(LawError::Crash("a result that was never written is read"))
+            }
+            None => Err(LawError::Crash("a missing law is evaluated")),
+        },
         Kind::Binary { class, left, right } => binary(p, law, *class, left, right, x, side),
+        Kind::Multiple {
+            class: Class::Derivative,
+            subs,
+        } => derivative(p, law, subs.as_deref(), x, side),
+        Kind::Multiple {
+            class: Class::MinRotation,
+            subs,
+        } => crate::minrot::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::MultipleCurve,
+            subs,
+        } => crate::multicur::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::MultipleCurveperp,
+            subs,
+        } => crate::multicur::evaluate_perp(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
+        Kind::MultipleData {
+            class: class @ (Class::Rotate | Class::Transform),
+            data,
+        } => {
+            let inner = data
+                .first()
+                .and_then(crate::data::LawData::held_law)
+                .ok_or(NO_LAW)?;
+            let v = eval_p(p, inner, x, side)?;
+            let first = *v
+                .first()
+                .ok_or(LawError::Crash("a result that was never written is read"))?;
+            let v = [
+                first,
+                v.get(1).copied().unwrap_or(0.0),
+                v.get(2).copied().unwrap_or(0.0),
+            ];
+            let t = data.get(1).and_then(crate::data::LawData::transf);
+            Ok(match (t, *class == Class::Rotate) {
+                (None, _) => v.to_vec(),
+                (Some(t), true) => t.vector(v).to_vec(),
+                (Some(t), false) => t.position(v).to_vec(),
+            })
+        }
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
             Err(LawError::Unported("evaluating a law over geometry"))
         }
@@ -113,11 +177,6 @@ fn unary(
             return Ok(vec![-first(p, s, x, side)?]);
         }
         return Ok(eval_p(p, s, x, side)?.into_iter().map(|v| -v).collect());
-    }
-    if matches!(class, C::Frenet | C::Norm | C::Size | C::Surfnorm) {
-        return Err(LawError::Unported(
-            "the laws a FRENET, NORM, SIZE or SURFNORM builds",
-        ));
     }
     let v = sub_first(p, sub, x, side)?;
     let small = |a: f64, t: f64| a.abs() <= t && a.abs() != t;
@@ -819,4 +878,47 @@ fn transform_law(
             }
         }
     }
+}
+
+/// `D(f, X<w>, k)`: the `k`-th numeric derivative of `f` by input `w`. By the first input it
+/// steps to the side asked for, or, with none, away from whichever end of `f`'s range the
+/// centred samples would pass; by any other input it centres its samples unless a side is
+/// asked for.
+fn derivative(
+    p: &mut dyn Problems,
+    law: &Law,
+    subs: Option<&[Option<Law>]>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    let order = truncate(eval1(p, nth(subs, 2)?, 1.0)?);
+    let which = nth(subs, 1)?.take_dim()?.wrapping_sub(1);
+    let f = nth(subs, 0)?;
+    if which != 0 {
+        return match side {
+            Some(s) if s != 0 => crate::ndiff::sided(p, f, x, which, i32::from(s != -1) + 1, order),
+            _ => crate::ndiff::centred(p, f, x, which, order),
+        };
+    }
+    let to = match side {
+        Some(-1) => 1,
+        Some(1) => 2,
+        _ => {
+            let (low, high) = match *law.state() {
+                crate::law::State::Range(low, high) => (low, high),
+                _ => return Err(LawError::Crash("a D by its first input kept no range")),
+            };
+            let x0 = *x.first().ok_or(NO_LAW)?;
+            let reach = f64::from(order) * 0.00015;
+            let mut to = 0;
+            if x0 - reach < low {
+                to = 2;
+            }
+            if high < x0 + reach {
+                to = 1;
+            }
+            to
+        }
+    };
+    crate::ndiff::sided(p, f, x, 0, to, order)
 }

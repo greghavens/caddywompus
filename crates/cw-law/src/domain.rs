@@ -71,6 +71,18 @@ pub fn term_domain(p: &mut dyn Problems, law: &Law, term: i32, out: &mut Interva
             out.intersect(&tmp);
             Ok(b && a)
         }
+        Kind::Multiple {
+            class: Class::MultipleCurve,
+            subs,
+        } => {
+            *out = crate::multicur::domain(
+                p,
+                law,
+                subs.as_deref()
+                    .ok_or(LawError::Crash("a missing law is used"))?,
+            )?;
+            Ok(true)
+        }
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), term, out),
         Kind::UnaryData { class, data } => {
             let data = data.as_ref().ok_or(NO_DATA)?;
@@ -193,7 +205,6 @@ fn multiple(
             *out = Interval::new(a, b);
             Ok(true)
         }
-        C::MultipleCurve => Err(LawError::Unported("the range of a MULTI_CUR")),
         C::Postrans | C::Scaletrans | C::Vectrans => {
             *out = Interval::INFINITE;
             Ok(true)

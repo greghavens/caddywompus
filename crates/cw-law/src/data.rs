@@ -163,9 +163,32 @@ impl LawData {
         self.kind
     }
 
+    /// A new item like this one (not a copy of it in [`same_item`](Self::same_item)'s sense),
+    /// holding `law` in place of its law.
+    pub(crate) fn fresh_copy(&self, law: Option<Law>) -> Self {
+        Self {
+            law,
+            token: Rc::new(()),
+            ..self.clone()
+        }
+    }
+
     /// Whether `self` and `other` are copies of one item.
     pub fn same_item(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.token, &other.token)
+    }
+
+    /// The item's own law form, wrapped in its domain: for a curve item, the curve written as
+    /// a law when the kernel can write it so (a straight, an ellipse, a degenerate curve and
+    /// some intersection curves).
+    ///
+    /// # Errors
+    /// The curve itself is not carried by the item yet.
+    pub fn law_form(&self) -> crate::Result<Option<Law>> {
+        match self.kind {
+            DataKind::Curve => Err(crate::LawError::Unported("the law form of a curve item")),
+            _ => Ok(None),
+        }
     }
 
     /// The law of a law item.

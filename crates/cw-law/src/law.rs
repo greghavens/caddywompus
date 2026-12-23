@@ -30,6 +30,40 @@ pub(crate) struct Node {
     pub(crate) derivatives: RefCell<Vec<Option<Law>>>,
     /// The inverse, once one has been found.
     pub(crate) inverse: RefCell<Option<Law>>,
+    /// The law a FRENET, NORM, SIZE or SURFNORM builds for itself when it is made, and
+    /// evaluates, differentiates and simplifies through.
+    pub(crate) helper: Option<Law>,
+    /// What a class works out for itself when it is made, apart from a law.
+    pub(crate) state: RefCell<State>,
+}
+
+/// What a D or a MINROT keeps from when it was made.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum State {
+    #[default]
+    None,
+    /// A D by its first input: the range of the law it differentiates, or `(MAX, -MAX)` when
+    /// that has none or is unbounded.
+    Range(f64, f64),
+    /// A MINROT: the frames worked out at evenly spaced samples, and whether it steps with the
+    /// rotation-minimising correction.
+    MinRotation {
+        frames: Vec<[f64; 3]>,
+        corrected: bool,
+    },
+    /// A MULTI_CUR: each segment's range, where each segment ends in the joined parameter,
+    /// the joined length, whether the ends meet smoothly, and the segment last found (which
+    /// work at versions before 216 starts its search from).
+    MultipleCurve {
+        starts: Vec<f64>,
+        ends: Vec<f64>,
+        joins: Vec<f64>,
+        total: f64,
+        periodic: bool,
+        last: Cell<i32>,
+    },
+    /// A MULTI_CURPERP: each segment's range.
+    MultipleCurveperp { starts: Vec<f64>, ends: Vec<f64> },
 }
 
 /// A law's simplified form: the law itself or another.
@@ -77,8 +111,14 @@ pub(crate) fn need(law: &Option<Law>) -> Result<&Law> {
 
 impl Law {
     pub(crate) fn new(kind: Kind) -> Self {
+        Self::with_helper(kind, None)
+    }
+
+    /// A law that carries the law it built for itself.
+    pub(crate) fn with_helper(kind: Kind, helper: Option<Law>) -> Self {
         Self(Rc::new(Node {
             kind,
+            helper,
             take: Cell::new(None),
             ret: Cell::new(None),
             not_level: Cell::new(0),
@@ -86,7 +126,36 @@ impl Law {
             simplified: RefCell::new(None),
             derivatives: RefCell::new(Vec::new()),
             inverse: RefCell::new(None),
+            state: RefCell::new(State::None),
         }))
+    }
+
+    /// Keeps what the class worked out for itself when it was made.
+    pub(crate) fn set_state(&self, state: State) {
+        *self.0.state.borrow_mut() = state;
+    }
+
+    /// What the class worked out for itself when it was made.
+    pub(crate) fn state(&self) -> std::cell::Ref<'_, State> {
+        self.0.state.borrow()
+    }
+
+    /// Sets the law's derivative by input `which`, as the kernel's `set_derivative` keeps one a
+    /// law made for itself.
+    pub(crate) fn set_derivative(&self, which: i32, d: Law) {
+        let Ok(slot) = usize::try_from(which) else {
+            return;
+        };
+        let mut cache = self.0.derivatives.borrow_mut();
+        if cache.len() <= slot {
+            cache.resize(slot + 1, None);
+        }
+        cache[slot] = Some(d);
+    }
+
+    /// The law the node built for itself, if any.
+    pub(crate) fn helper(&self) -> Option<&Law> {
+        self.0.helper.as_ref()
     }
 
     /// Whether `self` and `other` are the same node.
@@ -128,6 +197,11 @@ impl Law {
     /// The law's derivative by input `which` (zero-based), simplified and kept on the law.
     pub fn derivative(&self, problems: &mut dyn crate::Problems, which: i32) -> Result<Law> {
         crate::deriv::derivative(problems, self, which)
+    }
+
+    /// The law that undoes this one, where the kernel knows one; kept on the law.
+    pub fn inverse(&self, problems: &mut dyn crate::Problems) -> Result<Option<Law>> {
+        crate::inverse::inverse(problems, self)
     }
 
     /// A constant law.

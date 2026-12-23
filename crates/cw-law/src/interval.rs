@@ -87,6 +87,23 @@ impl Interval {
         matches!(self.bound, Bound::Finite | Bound::Above)
     }
 
+    /// The length, as the kernel gives it: `-2` unless bounded on both sides, `-1` when empty.
+    pub fn length(&self) -> f64 {
+        if self.bound != Bound::Finite {
+            return -2.0;
+        }
+        if self.low <= self.high {
+            self.high - self.low
+        } else {
+            -1.0
+        }
+    }
+
+    /// The point a fraction `t` of the way from the low end to the high end.
+    pub fn interpolate(&self, t: f64) -> f64 {
+        (1.0 - t) * self.low + t * self.high
+    }
+
     /// The middle of the two ends.
     pub fn mid(&self) -> f64 {
         (self.high + self.low) * 0.5

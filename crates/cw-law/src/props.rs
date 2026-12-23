@@ -167,3 +167,60 @@ pub(crate) fn eval_derivative(p: &mut dyn Problems, law: &Law, x: f64, order: i3
     }
     Ok(outputs(p, &f, x, 1)?[0])
 }
+
+/// The kernel's `law::identity`: whether the law gives back its inputs, tried at the ends and
+/// middle of each input's range (an unbounded range closed at 10000).
+pub(crate) fn is_identity(p: &mut dyn Problems, law: &Law) -> Result<bool> {
+    let take = law.take_dim()?;
+    if take != law.return_dim()? {
+        return Ok(false);
+    }
+    if take < 1 {
+        return Err(LawError::Crash(
+            "a law of no inputs is sampled for being the identity",
+        ));
+    }
+    let n = usize::try_from(take).unwrap_or(0);
+    let mut ranges = vec![Interval::EMPTY; n];
+    for (i, r) in ranges.iter_mut().enumerate() {
+        crate::domain::term_domain(p, law, i as i32, r)?;
+    }
+    for r in &mut ranges {
+        r.bound_to(10000.0);
+    }
+    let mut x: Vec<f64> = ranges.iter().map(|r| r.low).collect();
+    gives_inputs(p, law, 0, &mut x, &ranges)
+}
+
+fn gives_inputs(
+    p: &mut dyn Problems,
+    law: &Law,
+    k: usize,
+    x: &mut [f64],
+    ranges: &[Interval],
+) -> Result<bool> {
+    const SAMPLES: i32 = 3;
+    let last = x.len() - 1;
+    let mut ok = true;
+    for j in 0..SAMPLES {
+        if !ok {
+            return Ok(false);
+        }
+        x[k] = ranges[k].interpolate(f64::from(j) / f64::from(SAMPLES - 1));
+        if k == last {
+            let out = crate::eval::eval_p(p, law, x, None)?;
+            for (m, xm) in x.iter().enumerate() {
+                if !ok {
+                    break;
+                }
+                let v = *out
+                    .get(m)
+                    .ok_or(LawError::Crash("a law gives fewer values than it says"))?;
+                ok = crate::base::is_equal(*xm, v);
+            }
+        } else {
+            ok = gives_inputs(p, law, k + 1, x, ranges)?;
+        }
+    }
+    Ok(ok)
+}

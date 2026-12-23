@@ -7,23 +7,31 @@
 
 mod base;
 mod build;
+mod copy;
 mod cyclide;
 pub mod data;
 mod deriv;
 mod domain;
 mod eval;
+pub mod fit;
+mod frame;
 mod interval;
 mod inverse;
 pub mod law;
 mod make;
+mod minrot;
+mod multicur;
+mod ndiff;
 pub mod parse;
 mod poly;
 pub mod problem;
 mod props;
+mod qsort;
 pub mod registry;
 mod roots;
 mod same;
 mod simplify;
+pub mod singular;
 pub mod transf;
 
 pub use data::{DataKind, LawData};
