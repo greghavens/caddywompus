@@ -319,7 +319,7 @@ impl ConstraintSystem {
                 }
             }
             let (shape, pieces) = self.build(id, &c);
-            let nested = pieces
+            let nested: Vec<(usize, usize)> = pieces
                 .iter()
                 .enumerate()
                 .filter(|(_, (_, p))| nests(p))
@@ -329,6 +329,11 @@ impl ConstraintSystem {
                     (i, sub)
                 })
                 .collect();
+            // A nested symmetry on one body makes its pieces when it is made, as a
+            // top-level symmetry does when it is added.
+            for &(i, sub) in &nested {
+                self.build_at_creation(sub, &pieces[i].1);
+            }
             self.prepared.insert(
                 id,
                 Prepared {
@@ -1583,6 +1588,55 @@ impl ConstraintSystem {
                     (self.next_seq(), coincidence(s, lp(end), b, *local2)),
                 ];
                 (Shape::Stick { value: v }, pieces)
+            }
+            // Symmetric ellipses: equal ellipses, the major-axis lines symmetric, the
+            // centres symmetric.
+            Constraint2D::SymmetricEllipses {
+                geom,
+                ellipse1,
+                ellipse2,
+                line1,
+                line2,
+                line_body,
+            } => {
+                let c1 = lp(ellipse1.center);
+                let c2 = lp(ellipse2.center);
+                let pieces = vec![
+                    (
+                        self.next_seq(),
+                        Constraint2D::EqualEllipses {
+                            geom: *geom,
+                            ellipse1: ellipse1.clone(),
+                            ellipse2: ellipse2.clone(),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::SymmetricLines {
+                            geom: *geom,
+                            line1a: c1,
+                            line1b: lp(ellipse1.center.plus(ellipse1.major)),
+                            line2a: c2,
+                            line2b: lp(ellipse2.center.plus(ellipse2.major)),
+                            axis1: *line1,
+                            axis2: *line2,
+                            axis_body: *line_body,
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::MirroredPoints {
+                            geom: *geom,
+                            local1: c1,
+                            local2: c2,
+                            line1: *line1,
+                            line1_body: *line_body,
+                            line2: *line2,
+                            line2_body: *line_body,
+                        },
+                    ),
+                ];
+                (Shape::Single, pieces)
             }
             Constraint2D::SymmetricCircles {
                 geom,
