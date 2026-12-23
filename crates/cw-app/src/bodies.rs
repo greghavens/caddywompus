@@ -54,12 +54,15 @@ impl BodyMeshes {
                 }
             }
             for e in body.edges() {
-                if let Some(edge) = topo.edge(e) {
+                // A degenerate edge (no curve) has nothing to draw.
+                if let Some(edge) = topo.edge(e)
+                    && let Some(curve) = &edge.curve
+                {
                     let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end))
                     else {
                         continue;
                     };
-                    out.edges.push(sample_curve(&edge.curve, a.point, z.point));
+                    out.edges.push(sample_curve(curve, a.point, z.point));
                 }
             }
         }
@@ -214,7 +217,11 @@ fn loop_points(topo: &Topology, id: cw_topology::LoopId) -> Option<Vec<Point3>> 
         let co = topo.coedge(*c)?;
         let edge = topo.edge(co.edge)?;
         let (a, z) = (topo.vertex(edge.start)?.point, topo.vertex(edge.end)?.point);
-        let mut pts = sample_curve(&edge.curve, a, z);
+        // A degenerate edge (no curve) contributes its one point.
+        let mut pts = edge
+            .curve
+            .as_ref()
+            .map_or_else(|| vec![a], |curve| sample_curve(curve, a, z));
         if !co.forward {
             pts.reverse();
         }
