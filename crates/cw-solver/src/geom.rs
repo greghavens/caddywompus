@@ -353,6 +353,87 @@ impl Ellipse {
     }
 }
 
+impl Ellipse {
+    /// The parameters `(t1, t2)` of the nearest points of this ellipse and `other` (same
+    /// frame), starting from `(t1, t2)`. Fifty-one samples `s = i·2π/50` on this ellipse
+    /// pair each with its closest point on `other` (searched from zero); a pair closer than
+    /// the best so far (the start first) is taken. Then Newton steps on `½·|E₂ − E₁|²` in
+    /// both parameters, the 2 × 2 step solved by the dense linear solve (tolerances 1e-15),
+    /// each halved up to ten times until the half distance `√(|D|²/2)` drops: at most
+    /// thirty, ending when that distance falls below 1e-12, the solve fails, the step's
+    /// length falls below 1e-9, or a halved step's size does. The second-derivative term of
+    /// `other` enters as `−a·cos t·U + b·sin t·V`.
+    #[must_use]
+    pub fn closest_params_to_ellipse(&self, other: &Ellipse, t1: f64, t2: f64) -> (f64, f64) {
+        let e1 = |t: f64| self.derivs(t);
+        let mut best = e1(t1)[0].minus(other.derivs(t2)[0]).len();
+        let (mut s1, mut s2) = (t1, t2);
+        for i in 0..51 {
+            let s = f64::from(i) * 0.125_663_706_143_591_74;
+            let p = e1(s)[0];
+            let q = other.closest_param(p, 0.0);
+            let d = p.minus(other.derivs(q)[0]).len();
+            if d < best {
+                best = d;
+                s1 = s;
+                s2 = q;
+            }
+        }
+        // The system at (u1, u2): matrix, right-hand side and half distance.
+        let system = |u1: f64, u2: f64| {
+            let [p1, t1v, a1] = e1(u1);
+            let [p2, t2v, _] = other.derivs(u2);
+            let (c2, sn2) = (u2.cos(), u2.sin());
+            let b2 = V2::new(
+                -other.a * c2 * other.major.x + sn2 * other.b * other.minor.x,
+                -other.a * c2 * other.major.y + sn2 * other.b * other.minor.y,
+            );
+            let (dx, dy) = (p2.x - p1.x, p2.y - p1.y);
+            let h00 = -(-t1v.x * t1v.x + t1v.y * -t1v.y) - (a1.y * dy + a1.x * dx);
+            let h01 = -(t2v.x * t1v.x + t2v.y * t1v.y);
+            let h10 = -t1v.x * t2v.x + -t1v.y * t2v.y;
+            let h11 = t2v.x * t2v.x + t2v.y * t2v.y + b2.y * dy + b2.x * dx;
+            let r0 = dx * t1v.x + t1v.y * dy;
+            let r1 = -(dx * t2v.x + t2v.y * dy);
+            let half = ((dy * dy + dx * dx) * 0.5).sqrt();
+            ([h00, h01, h10, h11], [r0, r1], half)
+        };
+        let (mut a, mut b, mut norm) = system(s1, s2);
+        let mut iter = 0;
+        while norm >= 1e-12 {
+            let Ok(step) = crate::system::linsolve::solve_with(&a, &b, 2, 2, 1e-15, 1e-15) else {
+                break;
+            };
+            if (step[0] * step[0] + step[1] * step[1]).sqrt() < 1e-9 {
+                break;
+            }
+            let mut k = 1.0;
+            let mut tries = 0;
+            let accepted = loop {
+                let (n1, n2) = (k * step[0] + s1, k * step[1] + s2);
+                let (na, nb, nn) = system(n1, n2);
+                if nn < norm {
+                    break Some((n1, n2, na, nb, nn));
+                }
+                k *= 0.5;
+                tries += 1;
+                if (k * step[1]).abs() + (k * step[0]).abs() < 1e-9 || tries > 9 {
+                    break None;
+                }
+            };
+            let Some((n1, n2, na, nb, nn)) = accepted else {
+                break;
+            };
+            (s1, s2, a, b, norm) = (n1, n2, na, nb, nn);
+            iter += 1;
+            if iter > 29 {
+                break;
+            }
+        }
+        (s1, s2)
+    }
+}
+
 /// A root of `f` (giving the value and the derivative) in `[x1, x2]` by Newton steps
 /// safeguarded by bisection, at most a hundred: the end whose value is below `acc` in
 /// size when one is; `x1 − 1` when the ends have the same strict sign or the steps run
