@@ -407,10 +407,10 @@ pub(crate) fn nearest_on_carrier(g: &CurveGeometry, p: Point3) -> Option<Point3>
             return Some(l.start() + d * ((p - l.start()).dot(d) / len2));
         }
         Shape::Arc(a) => {
-            Shape::Circle(Circle3D::create_by_center(a.center(), a.normal(), a.radius()).ok()?)
+            Shape::Circle(Circle3D::create_proper(a.center(), a.normal(), a.radius()).ok()?)
         }
         Shape::EllipticalArc(e) => Shape::Ellipse(
-            Ellipse3D::create(
+            Ellipse3D::create_proper(
                 e.center(),
                 e.normal(),
                 e.major_axis(),
