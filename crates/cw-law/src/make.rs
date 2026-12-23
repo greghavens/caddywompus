@@ -8,6 +8,7 @@
 use crate::build;
 use crate::data::LawData;
 use crate::eval;
+use crate::frame;
 use crate::interval::{Bound, Interval};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, safe_int, truncate};
@@ -317,6 +318,44 @@ fn arctan_pieces(a: Option<Law>, b: Option<Law>) -> Result<Law> {
     }))
 }
 
+/// The law a `BEND(C, A, B, R)` builds for itself. Its four arguments are read at `0`: the
+/// centre `C` as a position, the directions `B` and `A` as unit vectors, the radius `R` as a
+/// number. The bend starts at `P = C - R B`; `u` is `A x B` and `w` is `u x A`, both made unit.
+/// With `D = V - P` for the input point `V`, `theta = (D . u) / R` and `m = R - D . w`, the
+/// point goes to `V + (m sin theta - D . u) u + (m - m cos theta) w`.
+fn bend_helper(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<Law> {
+    use Class as C;
+    let arg = |i: usize| -> Result<&Law> {
+        match laws.get(i) {
+            Some(Some(l)) => Ok(l),
+            Some(None) => Err(LawError::Crash("a missing law is evaluated")),
+            None => Err(LawError::Crash("an argument past the ones given is read")),
+        }
+    };
+    let c = frame::position_at(p, arg(0)?, 0.0)?;
+    let b = frame::unit_at(p, arg(2)?, 0.0)?;
+    let a = frame::unit_at(p, arg(1)?, 0.0)?;
+    let r = frame::number_at(p, arg(3)?, 0.0)?;
+    let start = [c[0] - b[0] * r, c[1] - b[1] * r, c[2] - b[2] * r];
+    let u = frame::unit(frame::cross(a, b));
+    let w = frame::unit(frame::cross(u, a));
+    let vec3 = |v: [f64; 3]| build::vector(v.iter().map(|&x| build::konst(x)).collect());
+    let input = build::vector(vec![build::x(0), build::x(1), build::x(2)]);
+    let (start, w_law, u_law) = (vec3(start), vec3(w), vec3(u));
+    let radius = build::konst(r);
+    let d = build::minus(input.clone(), start);
+    let du = two(C::Dot, Some(d.clone()), Some(u_law.clone()));
+    let dw = two(C::Dot, Some(d), Some(w_law.clone()));
+    let theta = build::bin(C::Division, du.clone(), radius.clone());
+    let m = build::minus(radius, dw);
+    let cos = build::un(C::Cos, theta.clone());
+    let sin = build::un(C::Sin, theta);
+    let along_u = build::minus(build::times(m.clone(), sin), du);
+    let along_w = build::minus(m.clone(), build::times(m, cos));
+    let moved = build::plus(build::times(along_u, u_law), build::times(along_w, w_law));
+    Ok(build::plus(input, moved))
+}
+
 fn multiple_node(class: Class, laws: Vec<Option<Law>>) -> Option<Law> {
     Some(Law::new(Kind::Multiple {
         class,
@@ -428,7 +467,18 @@ pub(crate) fn multiple(
                     toxic(p)?;
                 }
             }
-            unported("the laws a BEND builds for itself")
+            let helper = if n == 0 {
+                None
+            } else {
+                Some(bend_helper(p, &laws)?)
+            };
+            Ok(Some(Law::with_helper(
+                Kind::Multiple {
+                    class,
+                    subs: Some(laws),
+                },
+                helper,
+            )))
         }
         C::ConicLine | C::ConicTroughLine => {
             conic_check(p, &laws)?;
