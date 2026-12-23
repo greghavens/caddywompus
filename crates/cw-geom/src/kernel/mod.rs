@@ -11,6 +11,8 @@ pub(crate) mod curve;
 #[allow(dead_code)]
 pub(crate) mod cvec;
 #[allow(dead_code)]
+pub(crate) mod function;
+#[allow(dead_code)]
 pub(crate) mod fval;
 #[allow(dead_code)]
 pub(crate) mod interval;
