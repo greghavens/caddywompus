@@ -2074,6 +2074,7 @@ dependencies = [
  "cw-features",
  "cw-geom",
  "cw-math",
+ "cw-pim",
  "cw-sketch",
  "cw-units",
  "fancy-regex",
