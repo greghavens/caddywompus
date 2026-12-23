@@ -501,6 +501,7 @@ fn remove_freedoms(
         | Constraint2D::PointOnPolyline { .. }
         | Constraint2D::PointOnBSpline { .. }
         | Constraint2D::PatternSlot { .. }
+        | Constraint2D::PatternGridSlot { .. }
         | Constraint2D::PointOnCurve { .. }
         | Constraint2D::PerpendicularLineEllipse { .. }
         | Constraint2D::TangentLineEllipse { .. }
