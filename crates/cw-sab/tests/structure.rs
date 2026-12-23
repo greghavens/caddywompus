@@ -1136,3 +1136,34 @@ fn every_root_type_is_restored_by_its_name() {
         assert!(file.records().nth(1).unwrap().type_name().is(name));
     }
 }
+
+#[test]
+fn streams_are_copied_back_exactly_even_where_typed_reads_accept_more() {
+    // A typed integer also takes a string tag carrying only the value: here the first
+    // integer of a `delta_state` record, -5 as a 2-byte length. Read as whole tokens, those
+    // bytes would open a string that swallows what follows.
+    let bytes = history_stream_with(
+        |_| {},
+        |w, _| {
+            w.type_name([&b"delta_state"[..]]).unwrap();
+            w.raw(&[0x08, 0xfb, 0xff]);
+            w.tokens(delta_state_fields(0, 0, 1, true).into_iter().skip(1))
+                .unwrap();
+            w.token(&Token::EndRecord).unwrap();
+        },
+        |_| {},
+    );
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(file.delta_state_count(), 1);
+    assert!(file.tokens().any(|t| t.is_err()));
+    assert_eq!(file.to_vec().unwrap(), bytes);
+    // A marker spelled as one name token is copied as read too.
+    let h = header(false, 1);
+    let mut w = Writer::for_header(&h).unwrap();
+    write_asmheader(&mut w);
+    w.type_name([&b"End-of-ASM-data"[..]]).unwrap();
+    let bytes = w.into_inner();
+    let file = SabFile::parse(&bytes, STOPPING).unwrap();
+    assert!(file.end_marker_offset().is_some());
+    assert_eq!(file.to_vec().unwrap(), bytes);
+}
