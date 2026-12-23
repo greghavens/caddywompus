@@ -825,62 +825,7 @@ pub fn standard_table_style(metric: bool) -> TableStyleDef {
     }
 }
 
-/// The values of a visual style.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VisualStyleDef {
-    /// The name (the dictionary key).
-    pub name: &'static str,
-    /// The style type: 4 two-dimensional wireframe.
-    pub style_type: i32,
-    /// Face lighting model: 0 invisible faces.
-    pub face_lighting_model: i32,
-    /// Face lighting quality: 1 per vertex.
-    pub face_lighting_quality: i32,
-    /// Face colour mode: 0 none.
-    pub face_color_mode: i32,
-    /// Face opacity.
-    pub face_opacity: f64,
-    /// Face specular amount.
-    pub face_specular: f64,
-    /// Edge model: 1 isolines.
-    pub edge_model: i32,
-    /// Edge style flags.
-    pub edge_style: i32,
-    /// Crease angle (degrees).
-    pub edge_crease_angle: f64,
-    /// Edge opacity.
-    pub edge_opacity: f64,
-    /// Edge width (pixels).
-    pub edge_width: i32,
-    /// Edge overhang (pixels).
-    pub edge_overhang: i32,
-    /// Edge jitter level.
-    pub edge_jitter: i32,
-    /// Silhouette width (pixels).
-    pub silhouette_width: i32,
-    /// Display settings flags: 1 materials and textures off, lights on.
-    pub display_settings: i32,
-}
-
-/// The visual styles of a new drawing.
-pub const DEFAULT_VISUAL_STYLES: &[VisualStyleDef] = &[VisualStyleDef {
-    name: "2dWireframe",
-    style_type: 4,
-    face_lighting_model: 0,
-    face_lighting_quality: 1,
-    face_color_mode: 0,
-    face_opacity: 0.6,
-    face_specular: 30.0,
-    edge_model: 1,
-    edge_style: 0,
-    edge_crease_angle: 1.0,
-    edge_opacity: 1.0,
-    edge_width: 1,
-    edge_overhang: 6,
-    edge_jitter: 2,
-    silhouette_width: 5,
-    display_settings: 1,
-}];
+pub use super::visual_styles::{DEFAULT_VISUAL_STYLES, StyleColor, StyleValue, VisualStyleDef};
 
 #[cfg(test)]
 mod tests {
