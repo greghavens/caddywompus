@@ -401,6 +401,26 @@ impl ConstraintSystem {
                     curve.closest_param(V2::new(local.x, local.y), self.aux[*param], lin);
             }
         }
+        // A line perpendicular to a B-spline, its parameter free, moves the parameter to the
+        // curve point closest to the line's first point.
+        if let Constraint2D::PerpendicularLineBSpline {
+            geom,
+            line1,
+            curve,
+            param,
+            fixed: None,
+            ..
+        } = c
+            && let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b)
+            && *param < self.aux.len()
+        {
+            let q = to_local(self.pose_of(cb), self.world_point(lb, *line1));
+            self.aux[*param] = curve.closest_param(
+                V2::new(q.x, q.y),
+                self.aux[*param],
+                self.tol.linear_tolerance(),
+            );
+        }
         // A line perpendicular to an ellipse re-snaps its parameter and sets the normal's
         // factor so that it carries the normal onto the line's direction at unit length.
         if let Constraint2D::PerpendicularLineEllipse {
@@ -465,6 +485,89 @@ impl ConstraintSystem {
                 self.aux[*param] = polyline.closest_param(V2::new(local.x, local.y));
             }
         }
+    }
+
+    /// The point a line perpendicular to a host curve takes its parameter from. On the
+    /// line's body `lb`, the first active zero (unsigned) point distance or point-line
+    /// distance leading to a body `B` from which a met point-on-curve constraint reaches the
+    /// curve's body `cb` flags that constraint's point. Then `found` holds when `B` is
+    /// grounded or externally driven; otherwise the first zero point distance from `B` to
+    /// a grounded body other than `lb` gives its point there instead (and `found`). Returns
+    /// `(found, flagged, point)`.
+    fn curve_mate_point(&self, lb: usize, cb: usize) -> (bool, bool, V2<f64>) {
+        let lin = self.tol.linear_tolerance();
+        let zero = |id: usize| self.value(id).unwrap_or(0.0).abs() < lin;
+        // The two bodies of a joining constraint.
+        let ends = |c: &Constraint2D| -> Option<(usize, usize)> {
+            match c {
+                Constraint2D::PointPointDistance {
+                    geom,
+                    signed: false,
+                    ..
+                } => Some((geom.body_a?, geom.body_b?)),
+                Constraint2D::PointLineDistance {
+                    point_body,
+                    line1_body,
+                    ..
+                } => Some((*point_body, *line1_body)),
+                _ => None,
+            }
+        };
+        let other = |(a, b): (usize, usize), of: usize| if a == of { b } else { a };
+        let mut hit: Option<(usize, V2<f64>)> = None;
+        for (h, c) in &self.constraints {
+            if !h.active || !c.bodies().contains(&lb) || !zero(h.id) {
+                continue;
+            }
+            let Some(e) = ends(c) else { continue };
+            let b = other(e, lb);
+            let on_curve = self.constraints.iter().find_map(|(h2, c2)| match c2 {
+                Constraint2D::PointOnCurve { geom, point, .. }
+                    if h2.active
+                        && c2.bodies().contains(&b)
+                        && c2.bodies().contains(&cb)
+                        && self.handle_met(h2.id, c2) =>
+                {
+                    Some(self.world_point(geom.body_a?, *point))
+                }
+                _ => None,
+            });
+            if let Some(p) = on_curve {
+                hit = Some((b, p));
+                break;
+            }
+        }
+        let Some((b, p)) = hit else {
+            return (false, false, V2::new(0.0, 0.0));
+        };
+        let body = self.stored_body(b);
+        if body.grounded || body.externally_driven {
+            return (true, true, p);
+        }
+        for (h, c) in &self.constraints {
+            let Constraint2D::PointPointDistance {
+                geom,
+                local1,
+                local2,
+                signed: false,
+                ..
+            } = c
+            else {
+                continue;
+            };
+            let (Some(x), Some(y)) = (geom.body_a, geom.body_b) else {
+                continue;
+            };
+            if !h.active || (x != b && y != b) || !zero(h.id) {
+                continue;
+            }
+            let o = other((x, y), b);
+            if self.stored_body(o).grounded && o != lb {
+                let at = if x == o { *local1 } else { *local2 };
+                return (true, true, self.world_point(o, at));
+            }
+        }
+        (false, true, p)
     }
 
     /// The world line of a line perpendicular to an ellipse: its first point and its unit
@@ -630,6 +733,53 @@ impl ConstraintSystem {
         let ang = self.tol.angular_tolerance();
         let helper = |k: usize| HELPER_BASE + k;
         match c {
+            Constraint2D::PerpendicularLineCurve {
+                geom,
+                line1,
+                line2,
+                curve,
+                param,
+                fixed,
+                ..
+            } => {
+                let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let cpose = self.pose_of(cb);
+                let l1 = self.world_point(lb, *line1);
+                if fixed.is_none() {
+                    let q = to_local(cpose, l1);
+                    self.aux[*param] = curve.closest_param(V2::new(q.x, q.y), self.aux[*param]);
+                }
+                let (found, flagged, p) = self.curve_mate_point(lb, cb);
+                if found || (fixed.is_some() && flagged) {
+                    let q = to_local(cpose, p);
+                    self.aux[*param] = curve.closest_param(V2::new(q.x, q.y), self.aux[*param]);
+                }
+                let [c0, c1, _] = curve.eval(self.aux[*param]);
+                let local = V2::new(line2.x - line1.x, line2.y - line1.y).unit();
+                let pieces = vec![
+                    (
+                        self.next_seq(),
+                        Constraint2D::PointOnLine {
+                            geom: pair(cb, lb),
+                            point: lp(c0),
+                            line1: *line1,
+                            line2: *line2,
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::DirectionAngle {
+                            geom: pair(lb, cb),
+                            dir1: Local::dir(local.x, local.y),
+                            dir2: Local::dir(c1.x, c1.y),
+                            value: std::f64::consts::FRAC_PI_2,
+                        },
+                    ),
+                ];
+                (Shape::Single, pieces)
+            }
             // A one-sided bound, or a distance a free dimension variable drives, stands in
             // for its distance under the distance's own attach order.
             Constraint2D::PointPointLimit { .. }
