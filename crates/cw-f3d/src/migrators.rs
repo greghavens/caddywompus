@@ -104,6 +104,12 @@ pub static RULES: &[Rule] = &[
         versions: (0, 2),
         action: Action::Set(Field::Slot(3), Initial::U32(0)),
     },
+    // a rectangular pattern stored before its extent had a type measures distance
+    Rule {
+        id: "5045D5B7-C296-46B3-AE71-3F4FCF673505",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(6), Initial::Bool(1)),
+    },
     // text stored before character spacing had a factor has a factor of 1
     Rule {
         id: "559FC9CE-EF4A-47D6-B91D-7780E11E2C77",
@@ -115,6 +121,12 @@ pub static RULES: &[Rule] = &[
         id: "580DF767-EF05-44C8-A720-69E103EA9F39",
         versions: (0, 1),
         action: Action::Set(Field::Slot(2), Initial::I32(0x0022_0754)),
+    },
+    // a path pattern stored at version 1 measures distance
+    Rule {
+        id: "5C08CAD5-D9B9-4D2E-A04D-4976A646E12F",
+        versions: (1, 2),
+        action: Action::Set(Field::Slot(8), Initial::Bool(1)),
     },
     // an angular dimension stored before its initial quadrant was kept starts in its quadrant
     Rule {
@@ -134,17 +146,61 @@ pub static RULES: &[Rule] = &[
         versions: (0, 3),
         action: Action::Set(Field::Slot(9), Initial::Bool(0)),
     },
+    // a computed action stored before it kept its first birthday was first born on its birthday
+    Rule {
+        id: "E8BDB9D4-2E39-405C-B05E-E2206AD3F125",
+        versions: (0, 3),
+        action: Action::Copy(Field::Slot(0), Field::Slot(4)),
+    },
     // a component stored before assembly tracking was created before it
     Rule {
         id: "EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA",
         versions: (0, 8),
         action: Action::Set(Field::Slot(11), Initial::Bool(1)),
     },
+    // a placement stored before it had offsets has none, no turn about Z and no flip
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(9), Initial::F64(0)),
+    },
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(10), Initial::Bool(0)),
+    },
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(11), Initial::F64(0)),
+    },
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(12), Initial::F64(0)),
+    },
+    // a placement stored before version 3 infers its X and Z axes
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 3),
+        action: Action::Set(Field::Slot(13), Initial::Bool(1)),
+    },
+    Rule {
+        id: "EBE2F056-3CB7-4CA6-9BA9-3F3A8701EE36",
+        versions: (0, 3),
+        action: Action::Set(Field::Slot(14), Initial::Bool(1)),
+    },
     // a sketch projection stored before version 4 adds no centre line
     Rule {
         id: "F1451EC8-11A4-4952-84ED-5AB7C13E2E83",
         versions: (0, 4),
         action: Action::Set(Field::Slot(9), Initial::Bool(0)),
+    },
+    // a point stored before points had a type has type 0
+    Rule {
+        id: "FB4BD8F6-6C64-4DAC-A048-57D8E78BB02F",
+        versions: (0, 1),
+        action: Action::Set(Field::Slot(1), Initial::U32(0)),
     },
     // a sketch offset stored at versions 1 to 3 does not match topology
     Rule {
@@ -288,13 +344,117 @@ impl Members<'_> {
 
 /// The migrations written as code, sorted by type id (byte-wise).
 pub static FUNCTIONS: &[(&str, Migration)] = &[
+    ("170E1C54-A23B-4197-8BFE-FAB42D06D2F8", split_face_body),
+    ("26B67EF0-ACDA-4DCD-A34C-F7E2BEBE1B76", two_bend_corner),
     ("30CFC86A-0E7D-4A66-A6DF-EADABB096D3A", hole_thread_note),
+    ("3EF91258-FE47-45A5-957D-1295C3679496", pattern_data),
     (
         "43ED63CB-3F62-4D22-B8D9-58068ABFC06E",
         joint_degree_of_freedom,
     ),
     (crate::member_sets::BASE_OCCURRENCE_PATH, occurrence_path),
+    ("5988EB6C-011B-4012-B500-089A713F57BF", body_uuid_output),
+    ("D26351F0-5940-4D23-AA20-2C35475A6D9E", captured_body),
 ];
+
+/// The text a body id stored as a binary UUID is kept as from version 1: 36 lowercase
+/// characters, dashed (a malformed id reads as the all-zero UUID).
+fn uuid_text(m: &Members<'_>, stored: Field) -> Result<Value> {
+    match m.stored(stored)? {
+        Value::Uuid(t) => Ok(Value::Wide(
+            crate::meta::uuid_or_nil(&t.to_string_lossy()).into(),
+        )),
+        v => Err(m.invalid(format!("{stored:?} is {v:?}, not a UUID"))),
+    }
+}
+
+/// A split face's body id stored as a UUID (version 0) is kept as its text.
+fn split_face_body(m: &mut Members<'_>) -> Result<()> {
+    if m.from == 0 {
+        let t = uuid_text(m, Field::Slot(0))?;
+        m.set(Field::Slot(2), t)?;
+    }
+    Ok(())
+}
+
+/// A captured body's id stored as a UUID (version 0) is kept as its text.
+fn captured_body(m: &mut Members<'_>) -> Result<()> {
+    if m.from == 0 {
+        let t = uuid_text(m, Field::Slot(0))?;
+        m.set(Field::Slot(5), t)?;
+    }
+    Ok(())
+}
+
+/// A two-bend corner override stored at version 0 numbered its radius placements 6 higher.
+fn two_bend_corner(m: &mut Members<'_>) -> Result<()> {
+    if m.from == 0 {
+        let Value::U32(p) = *m.stored(Field::Slot(1))? else {
+            return Err(m.invalid("the stored placement is not a u32".into()));
+        };
+        m.set(Field::Slot(3), Value::U32(p.wrapping_sub(6)))?;
+    }
+    Ok(())
+}
+
+/// Pattern data stored before version 5 computes with option 2; its compute type is the
+/// stored one from version 2 (0 before), and before version 1 its extent is a distance.
+fn pattern_data(m: &mut Members<'_>) -> Result<()> {
+    const EXTENT_IS_DISTANCE: Field = Field::Slot(6);
+    const STORED_COMPUTE_TYPE: Field = Field::Slot(7);
+    const COMPUTE_OPTION: Field = Field::Slot(10);
+    const COMPUTE_TYPE: Field = Field::Slot(11);
+    if m.from >= 5 {
+        return Ok(());
+    }
+    if m.from == 0 {
+        m.set_flag(EXTENT_IS_DISTANCE, true)?;
+    }
+    let compute_type = if m.from < 2 {
+        Value::U32(0)
+    } else {
+        m.stored(STORED_COMPUTE_TYPE)?.clone()
+    };
+    m.set(COMPUTE_TYPE, compute_type)?;
+    m.set(COMPUTE_OPTION, Value::U32(2))
+}
+
+/// A body id progenitor stored before version 2 gets a fresh random output body id.
+fn body_uuid_output(m: &mut Members<'_>) -> Result<()> {
+    if m.from < 2 {
+        m.set(Field::Slot(2), Value::Wide(random_uuid().into()))?;
+    }
+    Ok(())
+}
+
+/// A random (version 4) UUID, 36 lowercase characters, dashed.
+fn random_uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // each `RandomState` is seeded from the system's random source
+    let draw = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    };
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&draw().to_le_bytes());
+    b[8..].copy_from_slice(&draw().to_le_bytes());
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
 
 /// A joint's degree of freedom stored before it had a home position is homed at 0: an angular
 /// one (type below 6) whose minimum or rest lies below a full negative turn is turned once.
@@ -456,6 +616,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn body_ids_stored_as_uuids_become_their_text() {
+        let id = "170E1C54-A23B-4197-8BFE-FAB42D06D2F8";
+        let u = Value::Uuid("{0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}".into());
+        let get = migrated(id, 0, &[(Field::Slot(0), u.clone())]);
+        let text = Value::Wide("0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9".into());
+        assert_eq!(get(Field::Slot(2)), text);
+        let get = migrated(
+            "D26351F0-5940-4D23-AA20-2C35475A6D9E",
+            0,
+            &[(Field::Slot(0), u)],
+        );
+        assert_eq!(get(Field::Slot(5)), text);
+        let get = migrated(id, 0, &[(Field::Slot(0), Value::Uuid("not-a-uuid".into()))]);
+        let nil = Value::Wide(crate::meta::NIL_GUID.into());
+        assert_eq!(get(Field::Slot(2)), nil);
+    }
+
+    #[test]
+    fn a_two_bend_corner_placement_is_renumbered() {
+        let id = "26B67EF0-ACDA-4DCD-A34C-F7E2BEBE1B76";
+        let get = migrated(id, 0, &[(Field::Slot(1), Value::U32(9))]);
+        assert_eq!(get(Field::Slot(3)), Value::U32(3));
+    }
+
+    #[test]
+    fn pattern_data_gains_its_compute_option_and_type() {
+        let id = "3EF91258-FE47-45A5-957D-1295C3679496";
+        let get = migrated(id, 0, &[]);
+        assert_eq!(get(Field::Slot(6)), Value::Bool(1));
+        assert_eq!(get(Field::Slot(10)), Value::U32(2));
+        assert_eq!(get(Field::Slot(11)), Value::U32(0));
+        let get = migrated(id, 3, &[(Field::Slot(7), Value::U32(1))]);
+        assert_eq!(get(Field::Slot(6)), Value::Bool(0));
+        assert_eq!(get(Field::Slot(10)), Value::U32(2));
+        assert_eq!(get(Field::Slot(11)), Value::U32(1));
+        let get = migrated(id, 5, &[(Field::Slot(10), Value::U32(1))]);
+        assert_eq!(get(Field::Slot(10)), Value::U32(1));
+    }
+
+    #[test]
+    fn a_body_id_progenitor_gets_a_random_output_id() {
+        let id = "5988EB6C-011B-4012-B500-089A713F57BF";
+        let (a, b) = (migrated(id, 1, &[]), migrated(id, 1, &[]));
+        let (Value::Wide(x), Value::Wide(y)) = (a(Field::Slot(2)), b(Field::Slot(2))) else {
+            panic!("not text");
+        };
+        let x = x.to_string_lossy();
+        assert_eq!(crate::meta::canonical_uuid(&x).as_deref(), Some(x.as_str()));
+        assert_eq!(&x[14..15], "4");
+        assert_ne!(x, y.to_string_lossy());
     }
 
     #[test]
