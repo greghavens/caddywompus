@@ -112,9 +112,8 @@ fn visual_material_at_version_zero_uses_the_older_member_set() {
     assert_eq!(o.get("name"), Some(&Value::Wide("n".into())));
     // Read at version 1, the same bytes do not fit.
     let at_one = |id: &[u8]| (id == VISUAL_MATERIAL.as_bytes()).then_some(1);
-    match RecordPrefix::parse_in(&b, G, &at_one) {
-        Ok(p) => assert_ne!(p.len, b.len()),
-        Err(_) => {}
+    if let Ok(p) = RecordPrefix::parse_in(&b, G, &at_one) {
+        assert_ne!(p.len, b.len());
     }
 }
 
