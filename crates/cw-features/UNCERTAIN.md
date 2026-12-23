@@ -2034,7 +2034,7 @@ compute wiring, item 9).
 ### CF-205 — meshBody and the volumetricModel handle are unset until the compute wiring
 §19.3's `meshBody` is the feature's output, produced by
 the to-mesh worker at compute time; the §19.1/§19.2
-`volumetricModel` is `adsk::volume::VolumetricModel` (typed
+`volumetricModel` is `volume::VolumetricModel` (typed
 `core::Base` in the headers), created at compute time. The model returns
 null for both readbacks until the compute wiring (item 9) supplies the
 handle; a mesh body is carried as a raw `u64` where a handle is needed
