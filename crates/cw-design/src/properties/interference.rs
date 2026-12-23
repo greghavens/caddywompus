@@ -356,10 +356,15 @@ impl Design {
                     "interference bodies can only be created in a direct design",
                 ));
             }
-            let solids: Vec<BodySolid> = results
+            use crate::properties::brep::{DirectSolid, InlineBrep};
+            // A kernel overlap keeps its exact body; the others keep their pieces.
+            let solids: Vec<DirectSolid> = results
                 .iter()
                 .filter(|r| (all || r.is_create_body) && r.volume > 0.0)
-                .map(|r| r.body.clone())
+                .map(|r| match &r.kernel_body {
+                    Some(b) => DirectSolid::Exact(InlineBrep(b.clone())),
+                    None => DirectSolid::Pieces(r.body.clone()),
+                })
                 .collect();
             if solids.is_empty() {
                 return Ok(Vec::new());
@@ -395,7 +400,7 @@ impl Design {
                             &crate::components::NewComponentKind::Local,
                         ),
                     },
-                    crate::journal::Op::AddSolidBodies(component, solids),
+                    crate::journal::Op::AddDirectBodies(component, solids),
                 ],
             )?;
             Ok((first_body..first_body + count)
