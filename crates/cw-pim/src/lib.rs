@@ -22,12 +22,16 @@
 
 pub mod asm_interface;
 pub mod asm_operation_context;
+pub mod attrib_edit;
 pub mod cjson;
 pub mod configuration;
+pub mod copy_callback;
+pub mod duplicate_tags;
 pub mod enums;
 pub mod export;
 pub mod json_text;
 pub mod legacy_recipe;
+pub mod match_context;
 pub mod pim_blob;
 pub mod properties;
 pub mod recipe;
@@ -38,3 +42,5 @@ pub mod tag_info;
 pub mod tagging;
 pub mod tags;
 pub mod topology;
+pub mod tracking;
+pub mod uv_data;

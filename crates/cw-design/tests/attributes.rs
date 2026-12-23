@@ -157,7 +157,7 @@ impl FeatureComputer for Tracking {
         let (mut first, mut second) = (set(naming(b"side")), set(naming(b"top")));
         let mut faces = vec![(1, first.clone()), (2, second.clone())];
         match self.0.get() {
-            1 => faces.push((7, first.split_owner(7, Duplication::Split, None))),
+            1 => faces.push((7, first.split_owner(1, 7, Duplication::Split, None))),
             2 => {
                 second.merge_owner_into(&mut first, 1, true, NamingMergeMode::Plain, None);
                 faces = vec![(1, first)];

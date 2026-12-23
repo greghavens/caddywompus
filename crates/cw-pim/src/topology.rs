@@ -33,6 +33,10 @@ pub trait TagNotifications {
     fn naming_added(&mut self, _entity: EntityId, _tag: Option<&GenericTagAttribDef>) {}
     /// An entity's naming tag was unregistered.
     fn naming_removed(&mut self, _entity: EntityId) {}
+    /// An entity's naming tag joined the duplicate-tag registry, with `tag` as it is now.
+    fn naming_registered(&mut self, _entity: EntityId, _tag: &GenericTagAttribDef) {}
+    /// An entity's naming tag left the duplicate-tag registry, with `tag` as it is now.
+    fn naming_unregistered(&mut self, _entity: EntityId, _tag: &GenericTagAttribDef) {}
     /// A tracked tag appeared; `entity` is absent on split, copy and merge.
     fn tracked_appeared(&mut self, _tag_id: i32, _entity: Option<EntityId>) {}
     /// A tracked tag went away (lose owner and roll back).
@@ -327,11 +331,13 @@ impl AttributeSet {
     /// every feature-face, pattern, material, naming, timestamp and association tag. A
     /// tracked tag is copied on a split, and on a copy only while the copy switch is on.
     ///
-    /// Reported: each copied material tag appeared (no entity); each copied naming tag is
-    /// registered for the new owner; each copied tracked tag appeared (no entity).
+    /// Reported: each copied material tag appeared (no entity); for each naming tag, the
+    /// tag on `owner` and its copy on the new owner join the duplicate-tag registry and the
+    /// copy is registered for the new owner; each copied tracked tag appeared (no entity).
     /// Unregistered attributes are not copied.
     pub fn split_owner(
         &self,
+        owner: EntityId,
         new_owner: EntityId,
         duplication: Duplication,
         mut notify: Option<&mut dyn TagNotifications>,
@@ -353,6 +359,8 @@ impl AttributeSet {
                 CustomAttribute::GenericTag(g) => {
                     copies.push(a.clone());
                     if let Some(n) = notify.as_deref_mut() {
+                        n.naming_registered(owner, g);
+                        n.naming_registered(new_owner, g);
                         n.naming_added(new_owner, Some(g));
                     }
                     // The naming tags this tag owns: the first goes onto the copy, which
@@ -585,11 +593,42 @@ impl AttributeSet {
         for a in &self.attributes {
             match a {
                 CustomAttribute::Material(m) => n.material_went_away(entity, m.guid.as_deref()),
-                CustomAttribute::GenericTag(_) => n.naming_removed(entity),
+                CustomAttribute::GenericTag(g) => {
+                    n.naming_unregistered(entity, g);
+                    n.naming_removed(entity);
+                }
                 CustomAttribute::Tracked(t) => n.tracked_gone(t.tag_id, entity),
                 _ => {}
             }
         }
+    }
+
+    /// Replacing the definition of the entity's first naming tag with `new` (an edit of the
+    /// attribute): the old tag leaves the duplicate-tag registry and is unregistered, then
+    /// the new one joins the registry and is registered. Returns whether there was a
+    /// naming tag to replace.
+    pub fn reset_def_for_edit(
+        &mut self,
+        entity: EntityId,
+        new: GenericTagAttribDef,
+        mut notify: Option<&mut (dyn TagNotifications + '_)>,
+    ) -> bool {
+        let Some(slot) = self.attributes.iter_mut().find_map(|a| match a {
+            CustomAttribute::GenericTag(g) => Some(g),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if let Some(n) = notify.as_deref_mut() {
+            n.naming_unregistered(entity, slot);
+            n.naming_removed(entity);
+        }
+        *slot = new;
+        if let Some(n) = notify {
+            n.naming_registered(entity, slot);
+            n.naming_added(entity, Some(slot));
+        }
+        true
     }
 
     /// A history roll for this entity's material and tracked tags: roll back reports them
@@ -776,20 +815,31 @@ pub fn merge_naming_entries(
     }
 }
 
-/// A history roll for an entity's naming registration: roll back unregisters it; roll
-/// forward registers it with no definition; replacement unregisters it and registers it
-/// again with the other state's tag. Any other code does nothing.
+/// A history roll for an entity's naming registration: roll back takes `own_tag` out of
+/// the duplicate-tag registry and unregisters the entity; roll forward puts
+/// `other_state_tag` (the state rolled to) into the registry and registers the entity with
+/// no definition; replacement takes `own_tag` out and unregisters it, then puts the other
+/// state's tag in and registers the entity with it. Any other code does nothing.
 pub fn naming_roll(
     entity: EntityId,
     roll_code: i32,
+    own_tag: &GenericTagAttribDef,
     other_state_tag: &GenericTagAttribDef,
     notify: &mut dyn TagNotifications,
 ) {
     match Roll::from_code(roll_code) {
-        Some(Roll::Back) => notify.naming_removed(entity),
-        Some(Roll::Forward) => notify.naming_added(entity, None),
-        Some(Roll::Replace) => {
+        Some(Roll::Back) => {
+            notify.naming_unregistered(entity, own_tag);
             notify.naming_removed(entity);
+        }
+        Some(Roll::Forward) => {
+            notify.naming_registered(entity, other_state_tag);
+            notify.naming_added(entity, None);
+        }
+        Some(Roll::Replace) => {
+            notify.naming_unregistered(entity, own_tag);
+            notify.naming_removed(entity);
+            notify.naming_registered(entity, other_state_tag);
             notify.naming_added(entity, Some(other_state_tag));
         }
         None => {}
@@ -961,7 +1011,7 @@ mod tests {
         ]);
         source.create_material(9, b"M1", None);
         let mut log = Log::default();
-        let copy = source.split_owner(20, Duplication::Split, Some(&mut log));
+        let copy = source.split_owner(0, 20, Duplication::Split, Some(&mut log));
         assert_eq!(copy.attributes.len(), 7);
         assert_eq!(copy.material_guid(), Some(&b"M1"[..]));
         assert_eq!(copy.naming(), source.naming());
@@ -974,6 +1024,7 @@ mod tests {
             tag_id: 3,
         })]);
         let off = source.split_owner(
+            0,
             1,
             Duplication::Copy {
                 copy_tracked: false,
@@ -981,7 +1032,7 @@ mod tests {
             None,
         );
         assert!(off.attributes.is_empty());
-        let on = source.split_owner(1, Duplication::Copy { copy_tracked: true }, None);
+        let on = source.split_owner(0, 1, Duplication::Copy { copy_tracked: true }, None);
         assert_eq!(on.attributes.len(), 1);
     }
 
@@ -1229,18 +1280,18 @@ mod tests {
     #[test]
     fn naming_registration_follows_rolls() {
         let mut table = NamingLookup::new();
-        naming_roll(1, 2, &naming(&["a"]), &mut table);
+        naming_roll(1, 2, &naming(&["a"]), &naming(&["a"]), &mut table);
         assert!(table.contains(1));
         assert!(table.get(1).is_none());
-        naming_roll(1, 1, &naming(&["b"]), &mut table);
+        naming_roll(1, 1, &naming(&["a"]), &naming(&["b"]), &mut table);
         assert_eq!(table.get(1).unwrap().tag_info[0].primary_id, b"b");
-        naming_roll(1, 9, &naming(&["c"]), &mut table);
+        naming_roll(1, 9, &naming(&["a"]), &naming(&["c"]), &mut table);
         assert_eq!(table.len(), 1);
-        naming_roll(1, 0, &naming(&["b"]), &mut table);
+        naming_roll(1, 0, &naming(&["a"]), &naming(&["b"]), &mut table);
         assert!(table.is_empty());
 
         let source = set(vec![CustomAttribute::GenericTag(naming(&["z"]))]);
-        source.split_owner(4, Duplication::Split, Some(&mut table));
+        source.split_owner(0, 4, Duplication::Split, Some(&mut table));
         assert!(table.get(4).is_some());
         source.lose_owner(4, Some(&mut table));
         assert!(table.is_empty());
@@ -1383,7 +1434,7 @@ mod tests {
             ]),
         );
         let mut log = Log::default();
-        let copy = source.split_owner(7, Duplication::Split, Some(&mut log));
+        let copy = source.split_owner(0, 7, Duplication::Split, Some(&mut log));
         assert_eq!(log.0, vec!["N+7:true", "N+7:true"]);
         let nested = copy.owned.get(&1).unwrap();
         assert_eq!(nested.attributes.len(), 1);

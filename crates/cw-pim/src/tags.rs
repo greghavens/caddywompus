@@ -1945,6 +1945,21 @@ impl TagData {
         )
     }
 
+    /// Appends a one-line description: the primary id's bytes, the secondary id, the
+    /// approach id and each operation id followed by a comma, ending in a line break.
+    pub fn debug_output(&self, out: &mut String) {
+        out.push_str("primary=");
+        out.push_str(&String::from_utf8_lossy(&self.primary_id));
+        out.push_str(&format!(
+            " secondary={} approach={} ops=[",
+            self.secondary_id, self.approach_id
+        ));
+        for op in &self.operation_ids {
+            out.push_str(&format!("{op},"));
+        }
+        out.push_str("]\n");
+    }
+
     /// Appends the text form: the name length, each name byte as it is, the secondary id,
     /// the operation-id count, each operation id, then the approach id, every value led
     /// by a space. Always succeeds.
@@ -2129,6 +2144,89 @@ impl Default for GenericTagAttribDef {
 }
 
 impl GenericTagAttribDef {
+    /// The definition's type name.
+    pub fn name() -> &'static str {
+        GENERIC_TAG_ATTRIB_DEF
+    }
+
+    /// The version a new or restored definition carries.
+    pub fn get_latest_version() -> i32 {
+        GENERIC_TAG_ATTRIB_DEF_VERSION
+    }
+
+    /// The check sum: the version plus the base tag id.
+    pub fn check_sum(&self) -> i32 {
+        self.version.wrapping_add(self.base_tag_id)
+    }
+
+    /// The naming information.
+    pub fn get_tag_info(&self) -> &TagInfo {
+        &self.tag_info
+    }
+
+    /// Replaces the naming information.
+    pub fn set_tag_info(&mut self, info: TagInfo) {
+        self.tag_info = info;
+    }
+
+    /// The first entry's primary id; empty without entries.
+    pub fn get_first_primary_id(&self) -> Vec<u8> {
+        self.tag_info
+            .first()
+            .map(|e| e.primary_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// The first entry's primary id, secondary id, approach id and operation ids. Without
+    /// entries only the secondary id is set, to −1; the others keep what they held.
+    pub fn get_first_ids(
+        &self,
+        primary_id: &mut Vec<u8>,
+        secondary_id: &mut i32,
+        approach_id: &mut i32,
+        operation_ids: &mut Vec<i32>,
+    ) {
+        *secondary_id = -1;
+        if let Some(e) = self.tag_info.first() {
+            primary_id.clone_from(&e.primary_id);
+            *secondary_id = e.secondary_id;
+            *approach_id = e.approach_id;
+            operation_ids.clone_from(&e.operation_ids);
+        }
+    }
+
+    /// Adds `id` (negated with `negate`) at the end of every entry's operation ids;
+    /// `false`, changing nothing, unless `id` is positive.
+    pub fn prepend_operation_id(&mut self, id: i32, negate: bool) -> bool {
+        if id < 1 {
+            return false;
+        }
+        self.tag_info
+            .prepend_operation_id(if negate { -id } else { id });
+        true
+    }
+
+    /// Whether the tag is copied when the kernel copies its owner; the installed copy
+    /// callback decides, and without one it is.
+    pub fn copyable(&self) -> bool {
+        crate::copy_callback::naming_tag_copyable()
+    }
+
+    /// Moves each of `ids` to the end of every entry's operation ids, negated first when
+    /// `negate` is set. `false` when `ids` is empty.
+    pub fn prepend_operation_ids(&mut self, ids: &[i32], negate: bool) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        if negate {
+            let negated: Vec<i32> = ids.iter().map(|id| id.wrapping_neg()).collect();
+            self.tag_info.prepend_operation_ids(&negated);
+        } else {
+            self.tag_info.prepend_operation_ids(ids);
+        }
+        true
+    }
+
     /// Sets the shared string to [`GENERIC_TAG_SHARED_STRING`] when it is missing or empty;
     /// an existing shared string is kept.
     pub fn generate_shared_string(&mut self) {
@@ -2152,11 +2250,7 @@ impl GenericTagAttribDef {
         writer.write_int(self.version);
         writer.write_int(self.base_tag_id);
         writer.write_str(self.shared_string_for_save())?;
-        writer.write_int(self.tag_info.len() as i32);
-        for tag in &self.tag_info {
-            tag.save(writer)?;
-        }
-        Ok(())
+        self.tag_info.save(writer)
     }
 
     /// Reads the base part and the entries, keeping the shared string exactly as stored
@@ -2166,11 +2260,8 @@ impl GenericTagAttribDef {
         let _stored_version = reader.read_int()?;
         let base_tag_id = reader.read_int()?;
         let shared_string = Some(reader.read_str()?);
-        let count = usize::try_from(reader.read_int()?).map_err(|_| TagError::NegativeCount)?;
         let mut tag_info = TagInfo::new();
-        for _ in 0..count {
-            tag_info.push(TagData::restore(reader, outer_version)?);
-        }
+        tag_info.restore(reader, outer_version)?;
         Ok(Self {
             version: GENERIC_TAG_ATTRIB_DEF_VERSION,
             base_tag_id,
@@ -2421,7 +2512,7 @@ impl CustomAttribute {
                 reader.read_int()?;
                 Self::Material(MaterialAttribDef::restore(reader)?)
             }
-            GENERIC_TAG_ATTRIB_DEF => {
+            _ if GenericTagAttribDefSavres::is_registered(&name) => {
                 let outer = reader.read_int()?;
                 Self::GenericTag(GenericTagAttribDef::restore(reader, outer)?)
             }
@@ -2447,6 +2538,60 @@ impl CustomAttribute {
     /// Reads one custom part from bytes in the Fusion format.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TagError> {
         Self::read(&mut TagReader::new(bytes))
+    }
+}
+
+/// The names the naming-tag reader is registered under, beyond its own type name, which
+/// the interface registers at start-up.
+static SAVRES_NAMES: std::sync::Mutex<BTreeSet<Vec<u8>>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The reader and writer of naming tags in body files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenericTagAttribDefSavres;
+
+impl GenericTagAttribDefSavres {
+    /// Registers the naming-tag reader under `name`; earlier names stay registered.
+    pub fn set_savres_def(name: &[u8]) {
+        SAVRES_NAMES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_vec());
+    }
+
+    /// Whether the naming-tag reader is registered under `name`.
+    pub fn is_registered(name: &[u8]) -> bool {
+        name == GENERIC_TAG_ATTRIB_DEF.as_bytes()
+            || SAVRES_NAMES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(name)
+    }
+
+    /// Restores a naming tag for the attribute on `owner` and reports it as added. Without
+    /// an owning attribute nothing is read and the answer is `None`.
+    pub fn restore(
+        reader: &mut TagReader<'_>,
+        outer_version: i32,
+        owner: Option<crate::topology::EntityId>,
+        notify: &mut dyn crate::topology::TagNotifications,
+    ) -> Result<Option<GenericTagAttribDef>, TagError> {
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let def = GenericTagAttribDef::restore(reader, outer_version)?;
+        notify.naming_added(owner, Some(&def));
+        Ok(Some(def))
+    }
+
+    /// Saves `attribute` when it is a naming tag; `false`, writing nothing, otherwise.
+    pub fn save(attribute: &CustomAttribute, writer: &mut TagWriter) -> Result<bool, TagError> {
+        match attribute {
+            CustomAttribute::GenericTag(def) => {
+                def.save(writer)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 }
 
@@ -3547,5 +3692,114 @@ mod tests {
         fn write_raw_ints(&mut self, values: &[i32]) {
             values.iter().for_each(|v| self.write_int(*v));
         }
+    }
+
+    #[test]
+    fn naming_definition_accessors_follow_the_first_entry() {
+        assert_eq!(GenericTagAttribDef::name(), "generic_tag_attrib_def");
+        assert_eq!(
+            GenericTagAttribDef::get_latest_version(),
+            GENERIC_TAG_ATTRIB_DEF_VERSION
+        );
+        let mut d = GenericTagAttribDef::default();
+        assert_eq!(d.check_sum(), GENERIC_TAG_ATTRIB_DEF_VERSION - 1);
+        d.base_tag_id = i32::MAX;
+        assert_eq!(
+            d.check_sum(),
+            i32::MAX.wrapping_add(GENERIC_TAG_ATTRIB_DEF_VERSION)
+        );
+        assert!(d.get_first_primary_id().is_empty());
+        let (mut p, mut s, mut a, mut o) = (b"keep".to_vec(), 5, 6, vec![7]);
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"keep"[..], -1, 6, &[7][..])
+        );
+        d.set_tag_info(TagInfo::from(vec![
+            TagData::new(b"12", 3, vec![1, 2], 4),
+            TagData::new(b"13", 9, vec![], 0),
+        ]));
+        assert_eq!(d.get_first_primary_id(), b"12");
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"12"[..], 3, 4, &[1, 2][..])
+        );
+        assert!(!d.prepend_operation_id(0, false));
+        assert!(d.prepend_operation_id(5, true));
+        assert_eq!(d.get_tag_info()[1].operation_ids, vec![-5]);
+    }
+
+    #[test]
+    fn the_naming_reader_serves_every_registered_name_and_reports_restores() {
+        let def = GenericTagAttribDef {
+            tag_info: TagInfo::from(vec![TagData::new(b"5", 1, vec![2], 0)]),
+            shared_string: Some(GENERIC_TAG_SHARED_STRING.as_bytes().to_vec()),
+            ..GenericTagAttribDef::default()
+        };
+        let bytes = CustomAttribute::GenericTag(def.clone()).to_bytes().unwrap();
+        let mut own_name = TagWriter::new();
+        own_name
+            .write_str(GENERIC_TAG_ATTRIB_DEF.as_bytes())
+            .unwrap();
+        let body = &bytes[own_name.into_bytes().len()..];
+        let alias = b"naming_alias_for_test";
+        let mut aliased = TagWriter::new();
+        aliased.write_str(alias).unwrap();
+        let mut aliased = aliased.into_bytes();
+        aliased.extend_from_slice(body);
+        assert!(matches!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::Unregistered { .. }
+        ));
+        GenericTagAttribDefSavres::set_savres_def(alias);
+        assert!(GenericTagAttribDefSavres::is_registered(alias));
+        assert_eq!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::GenericTag(def.clone())
+        );
+
+        #[derive(Default)]
+        struct Seen(Vec<(u64, bool)>);
+        impl crate::topology::TagNotifications for Seen {
+            fn naming_added(&mut self, entity: u64, tag: Option<&GenericTagAttribDef>) {
+                self.0.push((entity, tag.is_some()));
+            }
+        }
+        let mut seen = Seen::default();
+        let mut payload = TagWriter::new();
+        def.save(&mut payload).unwrap();
+        let payload = payload.into_bytes();
+        let mut r = TagReader::new(&payload);
+        assert_eq!(
+            GenericTagAttribDefSavres::restore(
+                &mut r,
+                GENERIC_TAG_ATTRIB_DEF_VERSION,
+                None,
+                &mut seen
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(r.remaining(), payload.len());
+        let mut r = TagReader::new(&payload);
+        let back = GenericTagAttribDefSavres::restore(
+            &mut r,
+            GENERIC_TAG_ATTRIB_DEF_VERSION,
+            Some(9),
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(back, Some(def.clone()));
+        assert_eq!(seen.0, vec![(9, true)]);
+
+        let mut w = TagWriter::new();
+        let material = CustomAttribute::Material(MaterialAttribDef::new(b"G"));
+        assert!(!GenericTagAttribDefSavres::save(&material, &mut w).unwrap());
+        assert!(w.as_slice().is_empty());
+        assert!(
+            GenericTagAttribDefSavres::save(&CustomAttribute::GenericTag(def), &mut w).unwrap()
+        );
+        assert_eq!(w.into_bytes(), payload);
     }
 }
