@@ -144,12 +144,13 @@ pub fn percent_decode(s: &str) -> String {
     let hex = |c: u8| char::from(c).to_digit(16);
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push(u8::try_from(h * 16 + l).unwrap_or(0));
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(u8::try_from(h * 16 + l).unwrap_or(0));
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -479,10 +480,10 @@ impl PackageTree {
         let root = t.root_identifier();
         for (path, v) in leading {
             let repeats_root = matches!(&v, Field::Uuid(s) | Field::Str(s) if *s == root);
-            if path.is_empty() || !repeats_root {
-                if let Some(f) = t.folders.get_mut(&path) {
-                    f.fields.insert("identifier".into(), v);
-                }
+            if (path.is_empty() || !repeats_root)
+                && let Some(f) = t.folders.get_mut(&path)
+            {
+                f.fields.insert("identifier".into(), v);
             }
         }
         Ok(t)
