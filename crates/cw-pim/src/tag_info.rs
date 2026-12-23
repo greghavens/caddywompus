@@ -8,9 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
+use crate::asm_interface::TextIn;
 use crate::asm_operation_context::ASMOperationContext;
 use crate::enums::OperationType;
-use crate::tags::{IRecipeStream, TagData};
+use crate::restore_context::RestoreContext;
+use crate::tags::{IRecipeStream, TagData, TagError};
 
 /// Match level bit: equal primary ids and approach ids.
 pub const MATCH_PRIMARY: u32 = 1;
@@ -419,6 +421,41 @@ impl TagInfo {
         self.match_entries(other, level, positive_only, Some(out), false);
     }
 
+    /// Appends the text form: a space and the entry count, then for each entry a space
+    /// and its text form.
+    pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
+        out.extend_from_slice(format!(" {}", self.tag_data.len()).as_bytes());
+        for t in &self.tag_data {
+            out.push(b' ');
+            if !t.save_to_string(out) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Replaces the entries with those of the text form: an unsigned count, then that
+    /// many entries. After a failed entry the rest are added empty without reading.
+    pub fn restore_from_string(
+        &mut self,
+        t: &mut TextIn<'_>,
+        version: i32,
+        ctx: &mut RestoreContext,
+    ) -> Result<bool, TagError> {
+        let mut count = 0u64;
+        t.read_u64(&mut count);
+        self.tag_data.clear();
+        let mut ok = true;
+        for _ in 0..count {
+            let mut entry = TagData::default();
+            if ok {
+                ok = entry.restore_from_string(t, version, ctx)?;
+            }
+            self.tag_data.push(entry);
+        }
+        Ok(ok)
+    }
+
     /// Writes the entry count, then each entry, to a recipe stream.
     pub fn save_recipe(&self, stream: &mut dyn IRecipeStream) {
         stream.write_int(self.tag_data.len() as i32);
@@ -566,6 +603,47 @@ mod tests {
         mine.set_partial_matching(true);
         mine[0].set_partial_matching(true);
         assert_eq!(mine.match_tag_info(&other, 0, false, false), 1);
+    }
+
+    #[test]
+    fn text_form_round_trips_and_repairs_broken_ids() {
+        let info = TagInfo::from(vec![
+            TagData::new(b"ab", 3, vec![1234, -5], 7),
+            TagData::new(b"", 0, vec![], 0),
+        ]);
+        let mut text = Vec::new();
+        assert!(info.save_to_string(&mut text));
+        assert_eq!(text, b" 2  2 a b 3 2 1234 -5 7  0 0 0 0".to_vec());
+        let mut back = TagInfo::from(entry("old", &[]));
+        let mut ctx = RestoreContext::new();
+        let mut t = TextIn::from_bytes(&text);
+        assert_eq!(back.restore_from_string(&mut t, 3, &mut ctx), Ok(true));
+        assert_eq!(back, info);
+        assert!(!ctx.detected_bad_oper_id());
+
+        let mut repaired = TagData::default();
+        let mut ctx = RestoreContext::new();
+        ctx.set_need_repair_oper_id_on_load(true);
+        let broken = b" 1 7 0 1 12,345 9";
+        assert_eq!(
+            repaired.restore_from_string(&mut TextIn::from_bytes(broken), 3, &mut ctx),
+            Ok(true)
+        );
+        assert!(ctx.detected_bad_oper_id());
+        assert_eq!(repaired.operation_ids, vec![12_345]);
+        assert_eq!(repaired.approach_id, 9);
+
+        let mut v1 = TagData::default();
+        let mut ctx = RestoreContext::new();
+        let old = b" 42 5 1 8 99";
+        assert_eq!(
+            v1.restore_from_string(&mut TextIn::from_bytes(old), 1, &mut ctx),
+            Ok(true)
+        );
+        assert_eq!(v1.primary_id, b"42");
+        assert_eq!(v1.secondary_id, 5);
+        assert_eq!(v1.operation_ids, vec![8]);
+        assert_eq!(v1.approach_id, 0);
     }
 
     #[test]
