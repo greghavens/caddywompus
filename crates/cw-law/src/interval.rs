@@ -161,6 +161,21 @@ impl Interval {
         };
     }
 
+    /// The kernel's interval equality: the same kind of bounds, and each bounded end within
+    /// the normal tolerance of the other's.
+    pub fn same_as(&self, o: &Self) -> bool {
+        if self.bound != o.bound {
+            return false;
+        }
+        let tol = crate::eval::RESNOR;
+        let low = matches!(self.bound, Bound::Finite | Bound::Below);
+        let high = matches!(self.bound, Bound::Finite | Bound::Above);
+        if low && tol < (self.low - o.low).abs() {
+            return false;
+        }
+        !high || (self.high - o.high).abs() <= tol
+    }
+
     /// The kernel's `make_bound_interval`: an unbounded side is closed at `width` from the
     /// other end, an interval unbounded on both sides becomes `[-width/2, width/2]`.
     pub fn bound_to(&mut self, width: f64) {
