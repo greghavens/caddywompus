@@ -485,6 +485,23 @@ pub(crate) fn add_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32
     result
 }
 
+/// Builds a face from points alone in a blank cage (§6.7 `addFace` with
+/// points only): one new vertex per corner, coincident corners included,
+/// then one edge per side in corner order and the face. Nothing is welded,
+/// since a blank cage has no vertex to weld to and the new points are never
+/// matched against each other.
+pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> u32 {
+    cage.set_appending(true);
+    let vertices: Vec<u32> = corners.iter().map(|&p| cage.push_vertex(p)).collect();
+    let n = vertices.len();
+    let edges: Vec<u32> = (0..n)
+        .map(|i| cage.push_edge(vertices[i], vertices[(i + 1) % n]))
+        .collect();
+    let face = cage.push_face_on(vertices, edges);
+    cage.set_appending(false);
+    face
+}
+
 /// The body of [`add_merged_face`], with the record pools appending.
 fn build_merged_face(cage: &mut Cage, corners: &[Point3]) -> Result<u32, TsplineError> {
     let existing: Vec<u32> = cage.live_vertex_indices();
