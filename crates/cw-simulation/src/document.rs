@@ -30,7 +30,7 @@ fn bad_api(message: impl Into<String>) -> SimError {
     SimError::new(ErrorCode::BadApiCall, message)
 }
 
-/// A Fusion document: the owner of one lazily created Simulations product
+/// A design document: the owner of one lazily created Simulations product
 /// (§4.1). The port's document carries nothing else the simulation product
 /// needs.
 #[derive(Debug, Default)]
