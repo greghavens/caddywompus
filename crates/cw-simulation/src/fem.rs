@@ -88,6 +88,10 @@ pub struct StaticCase {
     /// penalty stiffness [`PENALTY_SCALE`] times the largest diagonal term,
     /// after normalising its coefficients to unit length.
     pub constraints: Vec<Vec<(usize, f64)>>,
+    /// Extra stiffness blocks: a dof list and the symmetric matrix over it
+    /// (beams and springs that are not tetrahedra, such as a bolt shank).
+    /// A block whose matrix does not match its dof list is ignored.
+    pub blocks: Vec<(Vec<usize>, Vec<Vec<f64>>)>,
 }
 
 /// The penalty of a linear constraint, relative to the largest diagonal
@@ -394,6 +398,20 @@ pub fn solve_static(
             f[3 * n + a] += force[a];
         }
     }
+    // The extra stiffness blocks.
+    for (dofs, k) in &case.blocks {
+        if k.len() != dofs.len()
+            || k.iter().any(|row| row.len() != dofs.len())
+            || dofs.iter().any(|&d| d >= ndof)
+        {
+            continue;
+        }
+        for (i, &di) in dofs.iter().enumerate() {
+            for (j, &dj) in dofs.iter().enumerate() {
+                *rows[di].entry(dj).or_insert(0.0) += k[i][j];
+            }
+        }
+    }
     // Keep the unconstrained rows for the reactions.
     let full = Csr::from_rows(rows.clone());
     // The penalty constraints.
@@ -519,6 +537,122 @@ pub fn solve_static(
         reactions: reactions.into_iter().collect(),
         iterations,
     })
+}
+
+/// The section of a straight elastic beam.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeamSection {
+    /// Young's modulus.
+    pub youngs_modulus: f64,
+    /// The shear modulus.
+    pub shear_modulus: f64,
+    /// The cross-section area.
+    pub area: f64,
+    /// The second moment of area about each transverse axis.
+    pub inertia: f64,
+    /// The torsion constant.
+    pub torsion: f64,
+}
+
+impl BeamSection {
+    /// The solid round section of diameter `d`.
+    #[must_use]
+    pub fn round(d: f64, youngs_modulus: f64, poisson_ratio: f64) -> Self {
+        let r = d / 2.0;
+        let inertia = std::f64::consts::PI * r.powi(4) / 4.0;
+        Self {
+            youngs_modulus,
+            shear_modulus: youngs_modulus / (2.0 * (1.0 + poisson_ratio)),
+            area: std::f64::consts::PI * r * r,
+            inertia,
+            torsion: 2.0 * inertia,
+        }
+    }
+}
+
+/// The 12×12 stiffness of a straight Euler–Bernoulli beam from `a` to `b`
+/// in global axes, over the dofs `[u_a, θ_a, u_b, θ_b]` (three each). The
+/// section is symmetric, so the transverse axes are any pair orthogonal to
+/// the beam. Returns `None` for a beam of zero length.
+#[must_use]
+pub fn beam_stiffness(a: [f64; 3], b: [f64; 3], s: &BeamSection) -> Option<Vec<Vec<f64>>> {
+    let axis = sub(b, a);
+    let l = dot(axis, axis).sqrt();
+    if l.is_nan() || l <= 0.0 {
+        return None;
+    }
+    let ex = axis.map(|c| c / l);
+    // Any unit vector orthogonal to the axis.
+    let helper = if ex[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let ey = {
+        let c = cross(ex, helper);
+        let n = dot(c, c).sqrt();
+        c.map(|v| v / n)
+    };
+    let ez = cross(ex, ey);
+    let ea = s.youngs_modulus * s.area / l;
+    let gj = s.shear_modulus * s.torsion / l;
+    let ei = s.youngs_modulus * s.inertia;
+    let (k1, k2, k3, k4) = (12.0 * ei / l.powi(3), 6.0 * ei / (l * l), 4.0 * ei / l, 2.0 * ei / l);
+    // Local dofs: 0 ux, 1 uy, 2 uz, 3 rx, 4 ry, 5 rz at a; 6..12 at b.
+    let mut kl = [[0.0; 12]; 12];
+    let mut put = |i: usize, j: usize, v: f64| {
+        kl[i][j] += v;
+        if i != j {
+            kl[j][i] += v;
+        }
+    };
+    put(0, 0, ea);
+    put(6, 6, ea);
+    put(0, 6, -ea);
+    put(3, 3, gj);
+    put(9, 9, gj);
+    put(3, 9, -gj);
+    // Bending in the x–y plane (uy, rz).
+    put(1, 1, k1);
+    put(7, 7, k1);
+    put(1, 7, -k1);
+    put(1, 5, k2);
+    put(1, 11, k2);
+    put(5, 7, -k2);
+    put(7, 11, -k2);
+    put(5, 5, k3);
+    put(11, 11, k3);
+    put(5, 11, k4);
+    // Bending in the x–z plane (uz, ry).
+    put(2, 2, k1);
+    put(8, 8, k1);
+    put(2, 8, -k1);
+    put(2, 4, -k2);
+    put(2, 10, -k2);
+    put(4, 8, k2);
+    put(8, 10, k2);
+    put(4, 4, k3);
+    put(10, 10, k3);
+    put(4, 10, k4);
+    // Rotate to global: K = Tᵀ Kl T with T block-diagonal of R (rows ex, ey, ez).
+    let r = [ex, ey, ez];
+    let mut kg = vec![vec![0.0; 12]; 12];
+    for bi in 0..4 {
+        for bj in 0..4 {
+            for i in 0..3 {
+                for j in 0..3 {
+                    let mut v = 0.0;
+                    for p in 0..3 {
+                        for q in 0..3 {
+                            v += r[p][i] * kl[3 * bi + p][3 * bj + q] * r[q][j];
+                        }
+                    }
+                    kg[3 * bi + i][3 * bj + j] = v;
+                }
+            }
+        }
+    }
+    Some(kg)
 }
 
 /// A structured mesh of the box `[0, size]` with `div` cells per axis, each
@@ -827,6 +961,110 @@ mod tests {
             solve_static(&flat, &[STEEL], &case),
             Err(FemError::DegenerateElement(0))
         );
+    }
+
+    /// Solves the 6×6 tip system of a beam fixed at `a`.
+    fn tip_solve(k: &[Vec<f64>], load: [f64; 6]) -> [f64; 6] {
+        let mut m: Vec<Vec<f64>> = (0..6)
+            .map(|i| {
+                let mut row: Vec<f64> = (0..6).map(|j| k[6 + i][6 + j]).collect();
+                row.push(load[i]);
+                row
+            })
+            .collect();
+        for c in 0..6 {
+            let p = (c..6)
+                .max_by(|&x, &y| m[x][c].abs().total_cmp(&m[y][c].abs()))
+                .unwrap();
+            m.swap(c, p);
+            for r in 0..6 {
+                if r != c {
+                    let f = m[r][c] / m[c][c];
+                    for j in c..7 {
+                        m[r][j] -= f * m[c][j];
+                    }
+                }
+            }
+        }
+        std::array::from_fn(|i| m[i][6] / m[i][i])
+    }
+
+    #[test]
+    fn beam_stiffness_matches_closed_forms_on_a_skewed_axis() {
+        let s = BeamSection::round(0.8, 2.0e9, 0.3);
+        let l = 5.0;
+        let dir = [1.0 / 3f64.sqrt(); 3];
+        let a = [1.0, -2.0, 0.5];
+        let b = [a[0] + l * dir[0], a[1] + l * dir[1], a[2] + l * dir[2]];
+        let k = beam_stiffness(a, b, &s).unwrap();
+        // Symmetric.
+        for i in 0..12 {
+            for j in 0..12 {
+                assert!((k[i][j] - k[j][i]).abs() <= 1e-9 * k[i][i].abs().max(1.0));
+            }
+        }
+        // Rigid translation and rigid rotation give no force.
+        let omega = [0.3, -0.2, 0.7];
+        let mut rigid = [0.0; 12];
+        for i in 0..3 {
+            rigid[i] = 1.0 + i as f64;
+            rigid[6 + i] = 1.0 + i as f64;
+        }
+        let rel = sub(b, a);
+        let w = cross(omega, rel);
+        for i in 0..3 {
+            rigid[3 + i] = omega[i];
+            rigid[6 + i] += w[i];
+            rigid[9 + i] = omega[i];
+        }
+        let scale = k.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+        for row in &k {
+            let f: f64 = row.iter().zip(&rigid).map(|(a, b)| a * b).sum();
+            assert!(f.abs() < 1e-9 * scale, "{f}");
+        }
+        // Axial, transverse and torsion loads at the free end.
+        let axial = tip_solve(&k, [dir[0], dir[1], dir[2], 0.0, 0.0, 0.0]);
+        let ua = dot([axial[0], axial[1], axial[2]], dir);
+        let expected = l / (s.youngs_modulus * s.area);
+        assert!((ua - expected).abs() < 1e-9 * expected);
+        let perp = {
+            let c = cross(dir, [0.0, 0.0, 1.0]);
+            let n = dot(c, c).sqrt();
+            c.map(|v| v / n)
+        };
+        let bend = tip_solve(&k, [perp[0], perp[1], perp[2], 0.0, 0.0, 0.0]);
+        let ub = dot([bend[0], bend[1], bend[2]], perp);
+        let expected = l.powi(3) / (3.0 * s.youngs_modulus * s.inertia);
+        assert!((ub - expected).abs() < 1e-9 * expected, "{ub} {expected}");
+        let twist = tip_solve(&k, [0.0, 0.0, 0.0, dir[0], dir[1], dir[2]]);
+        let rt = dot([twist[3], twist[4], twist[5]], dir);
+        let expected = l / (s.shear_modulus * s.torsion);
+        assert!((rt - expected).abs() < 1e-9 * expected);
+        assert!(beam_stiffness(a, a, &s).is_none());
+    }
+
+    #[test]
+    fn stiffness_blocks_add_a_spring() {
+        // One cube pulled on its x = 1 face. A one-dof block is a grounded
+        // spring k·u; with stiff springs on the pulled face it moves far
+        // less than without them.
+        let mesh = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]);
+        let base = tension_case(&mesh, 1.0, 1.0e5);
+        let free = solve_static(&mesh, &[STEEL], &base).unwrap();
+        let mut sprung = base.clone();
+        let end: Vec<usize> = (0..mesh.nodes.len())
+            .filter(|&n| mesh.nodes[n][0] == 1.0)
+            .collect();
+        for &n in &end {
+            sprung.blocks.push((vec![3 * n], vec![vec![1.0e12]]));
+        }
+        // A malformed block is ignored.
+        sprung.blocks.push((vec![0, 1], vec![vec![1.0]]));
+        let held = solve_static(&mesh, &[STEEL], &sprung).unwrap();
+        let ux_free = free.displacement[end[0]][0];
+        let ux_held = held.displacement[end[0]][0];
+        assert!(ux_free > 0.0);
+        assert!(ux_held > 0.0 && ux_held < 0.1 * ux_free, "{ux_held} {ux_free}");
     }
 
     #[test]
