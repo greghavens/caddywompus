@@ -487,6 +487,21 @@ impl SketchError {
                 "end_not_on_sketch" => "the slot end point is not on this sketch",
                 "center_not_on_sketch" => "the slot center point is not on this sketch",
                 "creation_failed" => "the slot could not be created",
+                "center_start_coincident_radius" => {
+                    "the slot center and start points must differ when a radius is given"
+                }
+                "center_start_coincident_angle" => {
+                    "the slot center and start points must differ when an angle is given"
+                }
+                "center_start_coincident" => "the slot center and start points must differ",
+                "center_end_coincident" => "the slot center and end points must differ",
+                "start_end_coincident" => "the slot start and end points must differ",
+                "end_on_start_ray" => {
+                    "the slot end point lies on the ray from the center through the start point"
+                }
+                "base_arc_degenerate" => "the slot's centre arc has no radius",
+                "width_too_wide" => "the slot width must be less than twice the centre arc radius",
+                "collinear" => "the slot center, start and end points lie on one line",
                 _ => "the slot input is not usable",
             },
             Self::InternalValidation(cond) => match *cond {
