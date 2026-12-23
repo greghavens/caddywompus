@@ -12,6 +12,7 @@ mod cyclide;
 pub mod data;
 mod deriv;
 mod domain;
+mod draft;
 mod eval;
 pub mod fit;
 mod frame;
