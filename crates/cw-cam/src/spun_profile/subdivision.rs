@@ -3665,6 +3665,228 @@ impl PlanarSubdivision {
     }
 }
 
+/// One entity of an extracted profile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProfileEntity {
+    /// A straight piece.
+    Line {
+        /// Start point.
+        start: V2,
+        /// End point.
+        end: V2,
+    },
+    /// A circular piece about `center`, counter-clockwise unless `clockwise`.
+    Arc {
+        /// Start point.
+        start: V2,
+        /// End point.
+        end: V2,
+        /// Centre.
+        center: V2,
+        /// Runs clockwise.
+        clockwise: bool,
+    },
+}
+
+impl ProfileEntity {
+    /// Start point.
+    #[must_use]
+    pub fn start(&self) -> V2 {
+        match *self {
+            ProfileEntity::Line { start, .. } | ProfileEntity::Arc { start, .. } => start,
+        }
+    }
+
+    /// End point.
+    #[must_use]
+    pub fn end(&self) -> V2 {
+        match *self {
+            ProfileEntity::Line { end, .. } | ProfileEntity::Arc { end, .. } => end,
+        }
+    }
+}
+
+/// Signed area of the polygon through the profile's entity end points (counter-clockwise
+/// positive); zero with fewer than three entities.
+#[must_use]
+pub fn profile_signed_area(p: &[ProfileEntity]) -> f64 {
+    let n = p.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..n - 1 {
+        let (a, b) = (p[i].end(), p[i + 1].end());
+        sum += b[1] * a[0] - b[0] * a[1];
+    }
+    let (f, l) = (p[0].end(), p[n - 1].end());
+    ((f[1] * l[0] - l[1] * f[0]) + sum) * 0.5
+}
+
+/// Reverse a profile: entity order, each entity's ends and each arc's direction.
+pub fn reverse_profile(p: &mut [ProfileEntity]) {
+    p.reverse();
+    for e in p.iter_mut() {
+        *e = match *e {
+            ProfileEntity::Line { start, end } => ProfileEntity::Line {
+                start: end,
+                end: start,
+            },
+            ProfileEntity::Arc {
+                start,
+                end,
+                center,
+                clockwise,
+            } => ProfileEntity::Arc {
+                start: end,
+                end: start,
+                center,
+                clockwise: !clockwise,
+            },
+        };
+    }
+}
+
+impl PlanarSubdivision {
+    /// Add the mirror image about the axis of every segment listed in the leaves under `b`.
+    pub fn add_mirror_of_box(&mut self, b: BoxId) {
+        if self.boxes[b].children.is_empty() {
+            let segs = self.boxes[b].segments.clone();
+            for s in segs {
+                let (sp, ep) = (self.start_of(s), self.end_of(s));
+                let seg = &self.segments[s];
+                let mut curve = if seg.is_arc {
+                    InputCurve {
+                        start: [ep[0], -ep[1]],
+                        end: [sp[0], -sp[1]],
+                        center: [seg.center[0], -seg.center[1]],
+                        is_arc: true,
+                    }
+                } else {
+                    InputCurve {
+                        start: [sp[0], -sp[1]],
+                        end: [ep[0], -ep[1]],
+                        center: [0.0, 0.0],
+                        is_arc: false,
+                    }
+                };
+                self.add_segment(&mut curve, None, 0, true);
+            }
+        } else {
+            for i in 0..self.split_columns {
+                for j in 0..self.split_rows {
+                    let c = self.boxes[b].children[i as usize][j as usize];
+                    self.add_mirror_of_box(c);
+                }
+            }
+        }
+    }
+
+    /// Add the mirror image about the axis of the whole arrangement.
+    pub fn add_mirrored_segments(&mut self) {
+        self.add_mirror_of_box(Self::ROOT);
+    }
+
+    /// Add the mirror image about the axis of the arc from `start` to `end` about `center`;
+    /// its ends swap so the mirrored arc still runs counter-clockwise.
+    pub fn add_mirrored_arc(&mut self, start: V2, end: V2, center: V2) {
+        let mut curve = InputCurve {
+            start: [end[0], -end[1]],
+            end: [start[0], -start[1]],
+            center: [center[0], -center[1]],
+            is_arc: true,
+        };
+        self.add_segment(&mut curve, None, 0, true);
+    }
+
+    /// Walk the boundary of the component rooted at `r` and merge its redundant vertices.
+    pub fn thin_component(&mut self, r: VertId, tol: f64) {
+        let Some(&s0) = self.vertices[r].segments.first() else {
+            return;
+        };
+        let root = Some(self.root_face);
+        let seg = &self.segments[s0];
+        let left =
+            (seg.left_face != root && seg.start == r) || (seg.right_face != root && seg.end == r);
+        let mut walked = Vec::new();
+        let (mut cur, mut cv) = (s0, r);
+        loop {
+            let (next, nv) = self.get_next_segment(cur, cv, left);
+            let Some(next) = next else {
+                return;
+            };
+            walked.push(nv);
+            cur = next;
+            cv = nv;
+            if cur == s0 && cv == r {
+                break;
+            }
+        }
+        for v in walked {
+            self.check_redundant_vertex(v, tol * tol);
+        }
+    }
+
+    /// Thin every component (only without face indexing).
+    pub fn thin_components(&mut self, tol: f64) {
+        if !self.unindexed_faces {
+            return;
+        }
+        let roots: Vec<VertId> = self.components.iter().map(|c| c.root).collect();
+        for r in roots {
+            if !self.vertices[r].segments.is_empty() {
+                self.thin_component(r, tol);
+            }
+        }
+    }
+
+    /// The closed boundary of the component reached from `s0` at `v0`, walked along the
+    /// side away from the root face, counter-clockwise.
+    #[must_use]
+    pub fn profile_from_component(&self, s0: SegId, v0: VertId) -> Vec<ProfileEntity> {
+        let mut out = Vec::new();
+        let succ = self.segments[s0].right_face != Some(self.root_face);
+        let (mut cur, mut cv) = (s0, v0);
+        loop {
+            let (next, nv) = self.get_next_segment(cur, cv, succ);
+            let Some(next) = next else {
+                return out;
+            };
+            let (a, b) = (self.vertices[cv].pos, self.vertices[nv].pos);
+            let seg = &self.segments[cur];
+            out.push(if seg.is_arc {
+                ProfileEntity::Arc {
+                    start: a,
+                    end: b,
+                    center: seg.center,
+                    clockwise: cv == seg.end,
+                }
+            } else {
+                ProfileEntity::Line { start: a, end: b }
+            });
+            cur = next;
+            cv = nv;
+            if cur == s0 && cv == v0 {
+                if profile_signed_area(&out) < 0.0 {
+                    reverse_profile(&mut out);
+                }
+                return out;
+            }
+        }
+    }
+
+    /// The profiles: one per component listed in the root face, empty ones left out.
+    #[must_use]
+    pub fn get_profiles(&self) -> Vec<Vec<ProfileEntity>> {
+        self.faces[self.root_face]
+            .isolated
+            .iter()
+            .map(|&s| self.profile_from_component(s, self.segments[s].start))
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3825,5 +4047,26 @@ mod tests {
         assert_eq!(live.len(), 1);
         assert_eq!(ps.start_of(live[0]), [0.0, 1.0]);
         assert_eq!(ps.end_of(live[0]), [2.0, 1.0]);
+    }
+
+    #[test]
+    fn a_square_and_its_mirror_come_out_as_one_counter_clockwise_profile() {
+        let mut ps = PlanarSubdivision::new([-3.0, -3.0], [3.0, 3.0], 0.001, true);
+        let c = [[0.0, 0.0], [0.0, 1.0], [2.0, 1.0], [2.0, 0.0]];
+        for i in 0..3 {
+            ps.add_segment(&mut line(c[i], c[i + 1]), None, 0, false);
+        }
+        ps.add_mirrored_segments();
+        ps.thin_components(MIN_DIST);
+        let profiles = ps.get_profiles();
+        assert_eq!(profiles.len(), 1);
+        let p = &profiles[0];
+        assert!(profile_signed_area(p) > 0.0);
+        let mut corners: Vec<V2> = p.iter().map(ProfileEntity::end).collect();
+        corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            corners,
+            vec![[0.0, -1.0], [0.0, 1.0], [2.0, -1.0], [2.0, 1.0]]
+        );
     }
 }
