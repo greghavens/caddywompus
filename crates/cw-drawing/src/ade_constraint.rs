@@ -127,6 +127,8 @@ pub enum ConstraintKind {
     Circular(CircularDimension),
     /// A hole or thread note.
     HoleNote(HoleAndThreadNote),
+    /// An angle between two straight edges.
+    Angular(crate::ade_angular::AngularDimension),
 }
 
 impl ConstraintKind {
@@ -137,6 +139,7 @@ impl ConstraintKind {
             ConstraintKind::Linear(_) => 0,
             ConstraintKind::Circular(_) => 1,
             ConstraintKind::HoleNote(_) => 2,
+            ConstraintKind::Angular(_) => 3,
         }
     }
 }
@@ -248,6 +251,7 @@ impl FungibleConstraint {
             ConstraintKind::Linear(l) => l.start.view,
             ConstraintKind::Circular(c) => c.view,
             ConstraintKind::HoleNote(n) => n.view,
+            ConstraintKind::Angular(a) => a.view,
         }
     }
 }
@@ -556,6 +560,7 @@ impl DimensionRecipe {
             ConstraintKind::Linear(l) => l.is_valid(views),
             ConstraintKind::Circular(_) => true,
             ConstraintKind::HoleNote(n) => !n.curves.is_empty(),
+            ConstraintKind::Angular(_) => true,
         }
     }
 
@@ -569,6 +574,7 @@ impl DimensionRecipe {
                 x.view == y.view && x.curve == y.curve
             }
             (ConstraintKind::HoleNote(x), ConstraintKind::HoleNote(y)) => x.feature == y.feature,
+            (ConstraintKind::Angular(x), ConstraintKind::Angular(y)) => x.is_equal(y),
             _ => false,
         }
     }
@@ -682,6 +688,7 @@ impl DimensionRecipe {
             }
             (ConstraintKind::Circular(p), ConstraintKind::Circular(q)) => p.is_less_than(views, q),
             (ConstraintKind::HoleNote(p), ConstraintKind::HoleNote(q)) => p.is_less_than(views, q),
+            (ConstraintKind::Angular(p), ConstraintKind::Angular(q)) => p.is_less_than(views, q),
             _ => false,
         }
     }
