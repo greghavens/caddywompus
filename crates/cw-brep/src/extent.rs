@@ -557,6 +557,16 @@ fn winding_number(points: &[Point2], q: Point2) -> i32 {
     w
 }
 
+impl BRepBody {
+    /// The exact axis-aligned extent of the body's geometry, computed afresh
+    /// (the stored [`BRepBody::bounding_box`] is the extent an operation last
+    /// recorded).
+    #[must_use]
+    pub fn exact_extent(&self) -> BoundingBox3 {
+        body_extent(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
