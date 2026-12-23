@@ -518,6 +518,7 @@ impl Topology {
             owner,
             forward,
             pcurve: None,
+            singular_side: None,
         });
         // The edge exists (validated above), so the cache must have a slot
         // for it. A bulk edit through `parts_mut` can have grown the edge
