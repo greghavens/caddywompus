@@ -44,7 +44,6 @@ pub enum GraphRequest {
     /// order). The product `VolFieldGraphDisconnectRequest` stores the shared graph, the
     /// output node's UUID and pin offset and the input node's UUID and pin offset; its
     /// `onExecute` matches the connector record against those four values and removes it.
-    #[allow(dead_code)]
     Disconnect {
         /// The source (output) pin.
         source: crate::graph::PinRef,
