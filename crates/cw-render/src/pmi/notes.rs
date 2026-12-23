@@ -106,6 +106,9 @@ pub enum LeaderGeometryKind {
 
 /// What PMI needs from the design.
 pub trait PmiGeometryHost {
+    /// Whether the design's active unit system is imperial (it decides the inferred PMI
+    /// standard).
+    fn is_imperial_unit_system(&self) -> bool;
     /// The application's unit-value display preferences; the standard ones by default.
     fn unit_display_preferences(&self) -> UnitDisplayPreferences {
         UnitDisplayPreferences::default()
@@ -342,6 +345,7 @@ impl HoleNoteData {
         facts: HoleFacts,
         settings: &PmiSettings,
         preferences: UnitDisplayPreferences,
+        imperial: bool,
     ) -> Self {
         let mut layout = AnnotationLayout {
             plane: facts.plane,
@@ -351,7 +355,7 @@ impl HoleNoteData {
         layout.segments.clear();
         let mut d = Self {
             existing: false,
-            standard: settings.standard,
+            standard: settings.pmi_standard_type(imperial),
             faces,
             is_want_select_all_matching_holes: false,
             primary_display_settings: DisplaySettings::create(preferences),
@@ -795,6 +799,7 @@ impl HoleThreadNoteInput {
                 facts,
                 settings,
                 host.unit_display_preferences(),
+                host.is_imperial_unit_system(),
             ),
         })
     }
