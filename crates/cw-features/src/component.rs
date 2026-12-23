@@ -198,6 +198,12 @@ pub struct Component {
     /// The geometry of construction axes the geometry layer registered: a
     /// pattern direction along an axis reads it.
     axis_geometries: HashMap<crate::sweep::ConstructionAxisId, cw_geom::InfiniteLine3D>,
+    /// The registered sketch curve geometry, in model space.
+    sketch_curve_geometries: HashMap<crate::loft::SketchCurveId, cw_geom::Curve3D>,
+    /// The registered sketch point positions, in model space.
+    sketch_point_positions: HashMap<crate::loft::SketchPointId, cw_math::Point3>,
+    /// The registered construction point positions.
+    construction_point_positions: HashMap<crate::loft::ConstructionPointId, cw_math::Point3>,
     /// The plane normals of sketches the sketch layer registered: a hole on a sketch
     /// point drills against its sketch's normal.
     sketch_normals: HashMap<crate::hole::SketchRef, cw_math::Vector3>,
@@ -446,6 +452,9 @@ impl Component {
             body_geometries: HashMap::new(),
             plane_geometries: HashMap::new(),
             axis_geometries: HashMap::new(),
+            sketch_curve_geometries: HashMap::new(),
+            sketch_point_positions: HashMap::new(),
+            construction_point_positions: HashMap::new(),
             sketch_normals: HashMap::new(),
             sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
@@ -2736,6 +2745,60 @@ impl Component {
         self.axis_geometries.insert(axis, geometry);
     }
 
+    /// Registers the model-space geometry of a sketch curve.
+    pub fn register_sketch_curve_geometry(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        geometry: cw_geom::Curve3D,
+    ) {
+        self.sketch_curve_geometries.insert(curve, geometry);
+    }
+
+    /// The registered geometry of a sketch curve.
+    #[must_use]
+    pub fn sketch_curve_geometry(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<&cw_geom::Curve3D> {
+        self.sketch_curve_geometries.get(&curve)
+    }
+
+    /// Registers the model-space position of a sketch point.
+    pub fn register_sketch_point_position(
+        &mut self,
+        point: crate::loft::SketchPointId,
+        position: cw_math::Point3,
+    ) {
+        self.sketch_point_positions.insert(point, position);
+    }
+
+    /// The registered position of a sketch point.
+    #[must_use]
+    pub fn sketch_point_position(
+        &self,
+        point: crate::loft::SketchPointId,
+    ) -> Option<cw_math::Point3> {
+        self.sketch_point_positions.get(&point).copied()
+    }
+
+    /// Registers the position of a construction point.
+    pub fn register_construction_point_position(
+        &mut self,
+        point: crate::loft::ConstructionPointId,
+        position: cw_math::Point3,
+    ) {
+        self.construction_point_positions.insert(point, position);
+    }
+
+    /// The registered position of a construction point.
+    #[must_use]
+    pub fn construction_point_position(
+        &self,
+        point: crate::loft::ConstructionPointId,
+    ) -> Option<cw_math::Point3> {
+        self.construction_point_positions.get(&point).copied()
+    }
+
     /// The geometry of a registered construction axis.
     #[must_use]
     pub fn axis_geometry(
@@ -2787,6 +2850,39 @@ impl Component {
     #[must_use]
     pub fn edge_owner(&self, edge: cw_topology::EdgeId) -> Option<(BodyId, &cw_brep::BRepBody)> {
         self.unique_owner(|body| body.edge(edge).is_some())
+    }
+
+    /// The one resolved body whose geometry holds a vertex with this id.
+    #[must_use]
+    pub fn vertex_owner(
+        &self,
+        vertex: cw_topology::VertexId,
+    ) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.topology().vertex(vertex).is_some())
+    }
+
+    /// Replaces the geometry of a registered body (a feature's result).
+    pub(crate) fn replace_body_geometry(&mut self, body: BodyId, geometry: cw_brep::BRepBody) {
+        self.body_geometries.insert(body, geometry);
+    }
+
+    /// Stores a feature's compute result with its health and message.
+    pub(crate) fn store_computed(
+        &mut self,
+        id: FeatureId,
+        result: Computed,
+        health: crate::feature::FeatureHealthState,
+        message: String,
+    ) {
+        if let Some(f) = self.feature_mut(id) {
+            f.compute_health = health;
+            f.error_or_warning_message = message;
+        }
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result);
     }
 
     fn unique_owner(
