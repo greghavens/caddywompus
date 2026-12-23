@@ -64,6 +64,8 @@ pub(crate) enum State {
     },
     /// A MULTI_CURPERP: each segment's range.
     MultipleCurveperp { starts: Vec<f64>, ends: Vec<f64> },
+    /// A DRAFT: what it read from its constant arguments, and its fit.
+    Draft(Box<crate::draft::Draft>),
 }
 
 /// A law's simplified form: the law itself or another.

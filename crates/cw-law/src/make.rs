@@ -86,10 +86,6 @@ fn held(data: &LawData) -> Option<&Law> {
     data.held_law()
 }
 
-fn unported(what: &'static str) -> Result<Option<Law>> {
-    Err(LawError::Unported(what))
-}
-
 /// A binary class over `left` and `right`.
 pub(crate) fn binary(
     p: &mut dyn Problems,
@@ -837,7 +833,7 @@ pub(crate) fn multiple(
                     }
                 }
             }
-            unported("the directions a DRAFT works out for itself")
+            crate::draft::make(p, laws).map(Some)
         }
         _ => unreachable!("not a multiple class"),
     }

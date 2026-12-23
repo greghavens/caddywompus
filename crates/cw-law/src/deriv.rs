@@ -253,6 +253,12 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
             _ => return Ok(None),
         },
         Kind::Multiple { class, subs } => match class {
+            // The kernel differentiates the fit: a DCUR over the fitted spline as a curve item.
+            C::Draft => {
+                return Err(LawError::Unported(
+                    "the derivative of a DRAFT, a DCUR over its fit as a curve item",
+                ));
+            }
             C::Arctan => {
                 if list(subs)?.len() != 1 {
                     let h = law
