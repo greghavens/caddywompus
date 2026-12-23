@@ -53,6 +53,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointOnEllipse { .. } => "PointOnEllipse",
         Constraint2D::PointOnPolyline { .. } => "PointOnPolyline",
         Constraint2D::PointOnBSpline { .. } => "PointOnBSpline",
+        Constraint2D::PointOnCurve { .. } => "PointOnCurve",
     }
 }
 
@@ -356,6 +357,17 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "PointOnCurve",
+            Constraint2D::PointOnCurve {
+                geom: geom(),
+                point: Local::pt(0.0, 0.0),
+                curve: Box::new(Segment),
+                param: 0,
+                bias: Local::pt(0.0, 0.0),
+                fixed: None,
+            },
+        ),
+        (
             "PointOnPolyline",
             Constraint2D::PointOnPolyline {
                 geom: geom(),
@@ -482,10 +494,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 36);
+    assert_eq!(names.len(), 37);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 36);
+    assert_eq!(names.len(), 37);
 }
 
 #[test]
@@ -544,4 +556,21 @@ fn equal_radii_compare_one_radius_per_body() {
     assert!((out[0] - 1.0).abs() < 1e-12, "residual {}", out[0]);
     c.residuals(0, pose_fn(&bs, &[3.0, 2.0]), &mut out);
     assert!((out[0] - 1.0).abs() < 1e-12, "residual {}", out[0]);
+}
+
+/// A host curve for the inventory: the unit segment along x.
+#[derive(Clone, Debug)]
+struct Segment;
+
+impl cw_solver::geom::HostCurve for Segment {
+    fn eval(&self, t: f64) -> [cw_solver::geom::V2<f64>; 3] {
+        use cw_solver::geom::V2;
+        [V2::new(t, 0.0), V2::new(1.0, 0.0), V2::new(0.0, 0.0)]
+    }
+    fn range(&self) -> (f64, f64) {
+        (0.0, 1.0)
+    }
+    fn box_clone(&self) -> Box<dyn cw_solver::geom::HostCurve> {
+        Box::new(self.clone())
+    }
 }
