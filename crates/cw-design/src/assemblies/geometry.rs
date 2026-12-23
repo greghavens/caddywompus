@@ -598,16 +598,21 @@ impl JointGeometry {
         polar: i32,
     ) -> DesignResult<Self> {
         api(|| {
-            Self::tangent(face, &[SurfaceKind::Sphere], TangentFaceType::Sphere, || {
-                let a = quadrant(azimuth, "azimuthAngle")?;
-                let p = match polar {
-                    0 => std::f64::consts::FRAC_PI_2,
-                    1 => 0.0,
-                    2 => 3.0 * std::f64::consts::FRAC_PI_2,
-                    _ => return Err(bad("invalid parameter polarAngle")),
-                };
-                Ok((a, p))
-            })
+            Self::tangent(
+                face,
+                &[SurfaceKind::Sphere],
+                TangentFaceType::Sphere,
+                || {
+                    let a = quadrant(azimuth, "azimuthAngle")?;
+                    let p = match polar {
+                        0 => std::f64::consts::FRAC_PI_2,
+                        1 => 0.0,
+                        2 => 3.0 * std::f64::consts::FRAC_PI_2,
+                        _ => return Err(bad("invalid parameter polarAngle")),
+                    };
+                    Ok((a, p))
+                },
+            )
         })
     }
 
