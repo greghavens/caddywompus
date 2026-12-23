@@ -523,15 +523,16 @@ fn edge_dimension_end(view: &EngineViewData, line: usize, across: (f64, f64), d:
         let ep = view.view.points[en].position;
         let dist =
             ((sp[0] - at[0]).powi(2) + (sp[1] - at[1]).powi(2) + (sp[2] - at[2]).powi(2)).sqrt();
-        if dist <= 1e-10 && axis_tangent(c.tangent_on(cw_math::Point2::new(ep[0], ep[1]))) {
-            if let Some(x) = dim_of(en) {
-                return x;
-            }
+        if dist <= 1e-10
+            && axis_tangent(c.tangent_on(cw_math::Point2::new(ep[0], ep[1])))
+            && let Some(x) = dim_of(en)
+        {
+            return x;
         }
-        if axis_tangent(c.tangent_on(cw_math::Point2::new(sp[0], sp[1]))) {
-            if let Some(x) = dim_of(s) {
-                return x;
-            }
+        if axis_tangent(c.tangent_on(cw_math::Point2::new(sp[0], sp[1])))
+            && let Some(x) = dim_of(s)
+        {
+            return x;
         }
     }
     d
