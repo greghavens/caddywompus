@@ -914,13 +914,7 @@ pub fn arc_centre(w: &WireShape) -> (f64, f64) {
 /// curve) round to the other.
 #[must_use]
 pub fn wire_outline(w: &WireShape, offset: i32, flags: u32, caps: Caps) -> Vec<Piece> {
-    let code = if flags & 4 == 0 {
-        -1
-    } else if flags & 8 != 0 {
-        -4
-    } else {
-        -2
-    };
+    let code = flag_code(flags);
     if w.curve != 0 {
         let (cx, cy) = arc_centre(w);
         let centre = (trunc(cx), trunc(cy));
@@ -1244,6 +1238,87 @@ pub fn octagon_shape(
     let mut oct = regular_octagon(centre, d, &r);
     stretch(&mut oct, e);
     Contour::close(oct.to_vec())
+}
+
+/// The layer a contact's outline is taken on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactLayer {
+    /// The drill layer: the hole itself.
+    Drill,
+    /// A solder-stop layer: `Some` mask growth (per side) when the contact has a
+    /// mask opening there, `None` when it has none (no outline).
+    Stop(Option<i32>),
+    /// A copper (or any other) layer.
+    Copper,
+}
+
+/// The tolerance code the outline flags ask for: bit 4 coarse (bit 8 coarser).
+#[must_use]
+pub fn flag_code(flags: u32) -> i32 {
+    if flags & 4 == 0 {
+        -1
+    } else if flags & 8 != 0 {
+        -4
+    } else {
+        -2
+    }
+}
+
+/// The outline of a via at `at` on `layer`, grown by `offset`.
+///
+/// On the drill layer it is the circle of the drill. Elsewhere `diameter` is its
+/// diameter on that layer (the annular-ring sizing's result), widened on a stop
+/// layer by the mask on each side, and `shape` its shape there (0 square, 1
+/// round, 2 octagon; inner layers are always round). A round via with `flags`
+/// bit 1 is kept as an exact [`Piece::Disc`]. An octagon is widened by the offset
+/// rather than rounded. Any other shape, or a stop layer with no opening, has no
+/// outline.
+#[must_use]
+pub fn via_outline(
+    at: (i32, i32),
+    drill: i32,
+    layer: ContactLayer,
+    diameter: i32,
+    shape: u32,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let code = flag_code(flags);
+    let d = match layer {
+        ContactLayer::Drill => {
+            let c = circle(
+                at.0,
+                at.1,
+                drill.wrapping_add(offset.wrapping_mul(2)),
+                code,
+                0.0,
+                0,
+            );
+            return vec![Piece::Contour(c)];
+        }
+        ContactLayer::Stop(None) => return Vec::new(),
+        ContactLayer::Stop(Some(m)) => diameter.wrapping_add(m.wrapping_mul(2)),
+        ContactLayer::Copper => diameter,
+    };
+    let id = Transform::identity();
+    match shape {
+        0 => vec![Piece::Contour(rect_shape(at, d, d, offset, 0, &id, code))],
+        1 => {
+            let grown = d.wrapping_add(offset.wrapping_mul(2));
+            if flags & 1 != 0 {
+                vec![Piece::Disc {
+                    centre: at,
+                    radius: grown / 2,
+                }]
+            } else {
+                vec![Piece::Contour(circle(at.0, at.1, grown, code, 0.0, 0))]
+            }
+        }
+        2 => vec![Piece::Contour(octagon_shape(
+            at, d, offset, &id, 0, 0, true,
+        ))],
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -1653,5 +1728,50 @@ mod tests {
             octagon_shape((0, 0), 100, 10, &id, 0, 0, false).points[0],
             (60, -24)
         );
+    }
+
+    #[test]
+    fn vias_follow_their_layer_and_shape() {
+        // The drill layer: the drill's circle, grown by the offset.
+        assert_eq!(
+            via_outline((0, 0), 1000, ContactLayer::Drill, 2000, 0, 10, 0),
+            [Piece::Contour(circle(0, 0, 1020, -1, 0.0, 0))]
+        );
+        // Square, round (exact on request) and octagon on copper.
+        assert_eq!(
+            via_outline((0, 0), 1000, ContactLayer::Copper, 2000, 0, 0, 0),
+            [Piece::Contour(rect_shape(
+                (0, 0),
+                2000,
+                2000,
+                0,
+                0,
+                &Transform::identity(),
+                -1
+            ))]
+        );
+        assert_eq!(
+            via_outline((5, 5), 1000, ContactLayer::Copper, 2000, 1, 3, 1),
+            [Piece::Disc {
+                centre: (5, 5),
+                radius: 1003
+            }]
+        );
+        let Piece::Contour(o) = &via_outline((0, 0), 1000, ContactLayer::Copper, 100, 2, 10, 0)[0]
+        else {
+            panic!("a polygon")
+        };
+        assert_eq!(o.points[0], (60, -24));
+        // A stop layer widens by the mask on each side, or has nothing.
+        assert_eq!(
+            via_outline((0, 0), 1000, ContactLayer::Stop(Some(50)), 2000, 1, 0, 1),
+            [Piece::Disc {
+                centre: (0, 0),
+                radius: 1050
+            }]
+        );
+        assert!(via_outline((0, 0), 1000, ContactLayer::Stop(None), 2000, 1, 0, 1).is_empty());
+        assert!(via_outline((0, 0), 1000, ContactLayer::Copper, 2000, 7, 0, 0).is_empty());
+        assert_eq!(flag_code(4 | 8), -4);
     }
 }
