@@ -41,7 +41,7 @@ fn points_and_derivatives_are_the_law_s() {
 #[test]
 fn a_periodic_curve_wraps_at_its_ends() {
     let c = curve("VEC(COS(X),SIN(X),X*0)", 0.0, 2.0 * PI);
-    let s = &mut Session::STOP;
+    let s = &mut { Session::STOP };
     let above = c.evaluate(s, 2.0 * PI, 1, 0).unwrap().unwrap();
     let start = c.evaluate(s, 0.0, 1, 0).unwrap().unwrap();
     assert_eq!(above.point, start.point);
