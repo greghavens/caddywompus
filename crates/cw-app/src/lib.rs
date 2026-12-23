@@ -24,6 +24,7 @@ pub mod icons;
 pub mod ids;
 pub mod inputs;
 pub mod labels;
+pub mod material_dialogs;
 pub mod materials;
 pub mod menu_commands;
 pub mod modeling;
