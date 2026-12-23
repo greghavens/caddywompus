@@ -165,7 +165,9 @@ pub(crate) fn law_eq(p: &mut dyn Problems, a: &Law, b: &Law) -> Result<bool> {
         (Kind::Foreign, _) | (_, Kind::Foreign) => {
             Err(LawError::Crash("a data item without a law is used as one"))
         }
-        _ => Err(LawError::Crash("two laws of one class hold different things")),
+        _ => Err(LawError::Crash(
+            "two laws of one class hold different things",
+        )),
     }
 }
 
@@ -188,19 +190,25 @@ pub(crate) fn data_eq(p: &mut dyn Problems, a: &LawData, b: &LawData) -> Result<
             if !same_type || a.range() != b.range() {
                 return Ok(false);
             }
-            Err(LawError::Unported("comparing the curves of two curve items"))
+            Err(LawError::Unported(
+                "comparing the curves of two curve items",
+            ))
         }
         DataKind::Surface => {
             if !same_type {
                 return Ok(false);
             }
-            Err(LawError::Unported("comparing the surfaces of two surface items"))
+            Err(LawError::Unported(
+                "comparing the surfaces of two surface items",
+            ))
         }
         DataKind::Transform => {
             if !same_type {
                 return Ok(false);
             }
-            Err(LawError::Unported("comparing the transforms of two transform items"))
+            Err(LawError::Unported(
+                "comparing the transforms of two transform items",
+            ))
         }
         DataKind::Spline => {
             if !same_type {
