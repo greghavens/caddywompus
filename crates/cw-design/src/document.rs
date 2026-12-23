@@ -412,7 +412,9 @@ impl Document {
     /// returns the current version number.
     ///
     /// # Errors
-    /// Code 3 when the document was never saved (save as first) or the save fails.
+    /// Code 3 when the document was never saved (save as first), a saving handler
+    /// cancelled the save (the document stays dirty and no saved notice follows) or the
+    /// save fails.
     pub fn save(&mut self, message: &str) -> DesignResult<usize> {
         api(|| {
             let Some(c) = &self.container else {
@@ -425,6 +427,9 @@ impl Document {
                     .versions()
                     .map_err(|e| c3d_error("cannot list the versions", &e))?
                     .len());
+            }
+            if self.design.notify_saving(false) {
+                return Err(DesignError::bad_call("the save was cancelled"));
             }
             self.write(message)
         })
@@ -448,15 +453,25 @@ impl Document {
     /// statuses are dropped from the saved file and from the open design (the table
     /// stays).
     ///
+    /// The saving notice comes after the rules are dropped: a handler that cancels the
+    /// save leaves the document dirty, on its earlier file, without the dropped rules, and
+    /// no file is created.
+    ///
     /// # Errors
-    /// Code 3 when the file exists or cannot be created.
+    /// Code 3 when the file exists or cannot be created, or a handler cancelled the save.
     pub fn save_as(&mut self, path: &Path, message: &str) -> DesignResult<usize> {
         api(|| {
-            let container =
-                Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
+            if path.exists() {
+                return Err(DesignError::bad_call("the file already exists"));
+            }
             if !Self::include_config_rules() {
                 self.design.drop_config_rules()?;
             }
+            if self.design.notify_saving(true) {
+                return Err(DesignError::bad_call("the save was cancelled"));
+            }
+            let container =
+                Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
             self.container = Some(container);
             self.path = Some(path.to_path_buf());
             self.design.set_root_name_from(path);
