@@ -115,6 +115,116 @@ impl Ellipse {
             b,
         }
     }
+
+    /// The point at parameter `t`.
+    #[must_use]
+    pub fn point<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            R::c(self.center.x) + c * (self.a * self.major.x) + s * (self.b * self.minor.x),
+            R::c(self.center.y) + c * (self.a * self.major.y) + s * (self.b * self.minor.y),
+        )
+    }
+
+    /// The parameter of the point closest to `q` (same frame as the ellipse), starting
+    /// from parameter `t0`. In the ellipse's own frame the point is reduced to the first
+    /// quadrant and the parameter mirrored back (`π − t`, `π + t`, `2π − t`); only the
+    /// first quadrant starts from `t0`, the others from zero.
+    #[must_use]
+    pub fn closest_param(&self, q: V2<f64>, t0: f64) -> f64 {
+        let d = q.minus(self.center);
+        let (x, y) = (d.dot(self.major), d.dot(self.minor));
+        let pi = std::f64::consts::PI;
+        let q1 = |x: f64, y: f64, t: f64| quadrant_param(self.a, self.b, x, y, t);
+        if x >= 0.0 && y >= 0.0 {
+            q1(x, y, t0)
+        } else if x <= 0.0 && y >= 0.0 {
+            pi - q1(-x, y, 0.0)
+        } else if x <= 0.0 && y <= 0.0 {
+            q1(-x, -y, 0.0) + pi
+        } else {
+            2.0 * pi - q1(x, -y, 0.0)
+        }
+    }
+}
+
+/// The closest-point parameter on the first quadrant of the axis-aligned ellipse with
+/// radii `a`, `b` for the point `(x, y)` (both non-negative), starting from `t`.
+fn quadrant_param(a: f64, b: f64, x: f64, y: f64, t: f64) -> f64 {
+    if (a - b).abs() < 1e-9 {
+        // A circle.
+        let r = x.hypot(y);
+        return if r >= 1e-9 { (x / r).acos() } else { 0.0 };
+    }
+    if x < 1e-9 {
+        return std::f64::consts::FRAC_PI_2;
+    }
+    if y >= 1e-9 {
+        // The start's distance competes with the samples' squared distances.
+        let mut t = t;
+        let mut best = (t.cos() * a - x).hypot(t.sin() * b - y);
+        for i in 0..=50 {
+            let ti = f64::from(i) * 0.031_415_926_535_897_934;
+            let (dx, dy) = (ti.cos() * a - x, ti.sin() * b - y);
+            let d2 = dy * dy + dx * dx;
+            if d2 < best {
+                t = ti;
+                best = d2;
+            }
+        }
+        return ellipse_newton(a, b, x, y, t);
+    }
+    if x <= a - b * b / a {
+        let k = a * a * x / (a * a - b * b);
+        return (k / a).acos();
+    }
+    0.0
+}
+
+/// Newton on the foot condition `E'(t)·(E(t) − p) = 0` from `t`: at most 40 steps, each
+/// halved up to ten times until the condition's magnitude drops; it stops when the
+/// condition or its derivative falls below `1e-12`, or a halved step does.
+fn ellipse_newton(a: f64, b: f64, x: f64, y: f64, t0: f64) -> f64 {
+    let g_at = |t: f64| {
+        let (c, s) = (t.cos(), t.sin());
+        let (ex, ey) = (c * a - x, s * b - y);
+        let g = c * b * ey - s * a * ex;
+        let gp = (-a * c * ex - ey * s * b) + s * a * a * s + c * b * b * c;
+        (g, gp)
+    };
+    let mut t = t0;
+    let (mut g, mut gp) = g_at(t);
+    let mut steps = 0;
+    while g.abs() >= 1e-12 && gp.abs() >= 1e-12 {
+        let full = -g / gp;
+        let mut scale = 1.0;
+        let mut dt = full;
+        let mut halvings = 0;
+        let accepted = loop {
+            let trial = t + dt;
+            let (gn, gpn) = g_at(trial);
+            if gn.abs() < g.abs() {
+                break Some((trial, gn, gpn));
+            }
+            scale *= 0.5;
+            dt = scale * full;
+            halvings += 1;
+            if dt.abs() < 1e-12 || halvings >= 10 {
+                break None;
+            }
+        };
+        let Some((trial, gn, gpn)) = accepted else {
+            break;
+        };
+        steps += 1;
+        t = trial;
+        g = gn;
+        gp = gpn;
+        if steps >= 40 {
+            break;
+        }
+    }
+    t
 }
 
 /// A B-spline (optionally rational) curve in its body frame.
@@ -669,5 +779,30 @@ mod tests {
         assert!((t - 2.0 * PI).abs() < 1e-12, "t {t}");
         let t = UnitCircle.closest_param(v(0.0, 3.0), 0.0);
         assert!((t - PI / 2.0).abs() < 1e-9, "t {t}");
+    }
+}
+
+#[cfg(test)]
+mod ellipse_tests {
+    use super::*;
+
+    #[test]
+    fn the_closest_parameter_finds_the_foot_in_every_quadrant() {
+        let e = Ellipse::new(V2::new(1.0, -1.0), V2::new(0.0, 1.0), 3.0, 1.5);
+        for q in [
+            V2::new(4.0, 3.0),
+            V2::new(-2.0, 2.0),
+            V2::new(-1.0, -4.0),
+            V2::new(3.5, -2.5),
+        ] {
+            let t = e.closest_param(q, 0.0);
+            let p = e.point(t);
+            // At the foot the tangent is perpendicular to the offset.
+            let tangent = V2::new(
+                -t.sin() * e.a * e.major.x + t.cos() * e.b * e.minor.x,
+                -t.sin() * e.a * e.major.y + t.cos() * e.b * e.minor.y,
+            );
+            assert!(tangent.dot(q.minus(p)).abs() < 1e-9, "{q:?} {t}");
+        }
     }
 }
