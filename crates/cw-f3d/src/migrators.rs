@@ -28,7 +28,10 @@ pub struct Rule {
     pub action: Action,
 }
 
-/// The rules, sorted by type id (byte-wise).
+pub use crate::migrators_generated::GENERATED;
+
+/// The rules written by hand (those run after the whole asset has loaded), sorted by type id
+/// (byte-wise). The record-local rules of each type's own migration are in [`GENERATED`].
 pub static RULES: &[Rule] = &[
     // a revolve stored before its axis could be projected projects it
     Rule {
@@ -50,8 +53,7 @@ pub fn apply(type_id: &str, from: u32, values: &mut [Value]) -> Result<()> {
     };
     let to = registered_version(type_id.as_bytes()).unwrap_or(from);
     let layout = s.layout(to).unwrap_or(&[]);
-    let first = RULES.partition_point(|r| r.id.as_bytes() < type_id.as_bytes());
-    for r in RULES[first..].iter().take_while(|r| r.id == type_id) {
+    for r in rules_of(RULES, type_id).chain(rules_of(GENERATED, type_id)) {
         if from < r.versions.0 || from >= r.versions.1 {
             continue;
         }
@@ -65,6 +67,11 @@ pub fn apply(type_id: &str, from: u32, values: &mut [Value]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn rules_of<'a>(table: &'a [Rule], type_id: &'a str) -> impl Iterator<Item = &'a Rule> {
+    let first = table.partition_point(|r| r.id.as_bytes() < type_id.as_bytes());
+    table[first..].iter().take_while(move |r| r.id == type_id)
 }
 
 fn position(layout: &[Member], f: Field) -> Option<usize> {
