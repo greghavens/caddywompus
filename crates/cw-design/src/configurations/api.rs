@@ -1816,10 +1816,14 @@ impl Design {
     /// `ConfigurationParameterCell.textValue`.
     ///
     /// # Errors
-    /// Code 3 for another kind of cell; code 4 for a deleted row or column.
+    /// Code 2 for a numeric parameter (its cell holds no text); code 3 for another kind
+    /// of cell; code 4 for a deleted row or column.
     pub fn config_cell_text_value(&self, k: &ConfigCellKey) -> DesignResult<String> {
         api(|| {
             let (i, e) = self.param_cell(k)?;
+            if !self.is_text_param(i) {
+                return Err(DesignError::internal("the cell holds no text"));
+            }
             let probe = self
                 .probe_param(i, ParamEdit::Expression(e.clone()))
                 .ok_or_else(|| DesignError::internal("the expression does not evaluate"))?;
