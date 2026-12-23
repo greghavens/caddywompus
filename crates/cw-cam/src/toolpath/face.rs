@@ -402,6 +402,9 @@ impl Grouper {
     }
 }
 
+/// A pass before it is tagged: start, end and movement.
+type RawPass = ([f64; 3], [f64; 3], u32);
+
 struct Face<'a> {
     p: &'a FaceParams,
 }
@@ -416,7 +419,13 @@ impl Face<'_> {
         (n, distance / n as f64)
     }
 
-    fn trimmed(&self, b: &BoundarySlicer, z: f64, u: f64, offset: f64) -> Vec<([f64; 3], [f64; 3])> {
+    fn trimmed(
+        &self,
+        b: &BoundarySlicer,
+        z: f64,
+        u: f64,
+        offset: f64,
+    ) -> Vec<([f64; 3], [f64; 3])> {
         let mut set: SliceSet = if offset > 0.0 {
             b.slice_boundaries_with_offset(u, offset, true)
         } else {
@@ -440,7 +449,7 @@ impl Face<'_> {
         final_step: bool,
         last_cut_overlap: f64,
         offset: f64,
-    ) -> Vec<(([f64; 3], [f64; 3], u32), usize)> {
+    ) -> Vec<(RawPass, usize)> {
         let p = self.p;
         let (umin, umax, n, step);
         if b.maximum() - b.minimum() <= p.maximum_stepover {
@@ -600,7 +609,10 @@ pub fn generate_passes(contours: &[FaceContour], p: &FaceParams) -> Result<FaceP
         for level in levels {
             for c in level {
                 if let Some(pts) = offset_polygon(&c.points, p.stock_offset) {
-                    offset.push(FaceContour { z: c.z, points: pts });
+                    offset.push(FaceContour {
+                        z: c.z,
+                        points: pts,
+                    });
                 }
             }
         }
@@ -680,7 +692,11 @@ mod tests {
         assert!((r.passes[0].start[0] - 100.0).abs() < 1e-9);
         assert!(r.passes[0].end[0].abs() < 1e-9);
         // One level only: the final step is finish cutting.
-        assert!(r.passes.iter().all(|q| q.movement == movement::FINISH_CUTTING));
+        assert!(
+            r.passes
+                .iter()
+                .all(|q| q.movement == movement::FINISH_CUTTING)
+        );
     }
 
     #[test]
@@ -707,7 +723,10 @@ mod tests {
     fn far_contours_form_two_groups() {
         let p = FaceParams::kernel_defaults(5.0, 0.01);
         let r = generate_passes(
-            &[rect(0.0, 0.0, 20.0, 20.0, 0.0), rect(200.0, 0.0, 220.0, 20.0, 0.0)],
+            &[
+                rect(0.0, 0.0, 20.0, 20.0, 0.0),
+                rect(200.0, 0.0, 220.0, 20.0, 0.0),
+            ],
             &p,
         )
         .unwrap();
