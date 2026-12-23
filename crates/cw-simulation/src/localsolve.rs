@@ -191,16 +191,53 @@ pub(crate) fn run_local_pipeline(
         .executable()
         .to_path_buf();
     let outcome = run_pipeline(sims, pos, mesh_only, &executable);
-    let (messages, failed) = match &outcome {
-        PipelineOutcome::Success(messages) => (messages.clone(), false),
-        PipelineOutcome::Failure(messages) => (messages.clone(), true),
+    let (messages, failed) = match outcome {
+        PipelineOutcome::Success(messages) => (messages, false),
+        PipelineOutcome::Failure(messages) => (messages, true),
     };
+    finish_run(sims, pos, mesh_only, messages, failed)
+}
+
+/// Runs the study at `pos` through the in-process mesher and solver
+/// ([`crate::insolve`]), with no external executable, and returns the
+/// completed job future. The caller has run the §5.2 checks and entered the
+/// in-progress state; the outcome is committed exactly as for an external
+/// run.
+#[must_use]
+pub(crate) fn run_in_process_pipeline(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+) -> StudyFuture {
+    let outcome = crate::insolve::run(sims, pos, mesh_only);
+    finish_run(sims, pos, mesh_only, outcome.messages, outcome.failed)
+}
+
+/// Commits a run's outcome and builds its future: a failure is recorded as
+/// the document's last error with code 5, and the failed future carries the
+/// error messages joined with "; ".
+fn finish_run(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+    messages: Vec<SolveDetailsMessage>,
+    failed: bool,
+) -> StudyFuture {
     apply_outcome(sims, pos, mesh_only, &messages, failed);
     let mut future = StudyFuture::new();
     if failed {
-        let detail = messages
+        let is_error = |m: &&SolveDetailsMessage| {
+            m.severity() == SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity
+        };
+        let errors: Vec<&SolveDetailsMessage> = messages.iter().filter(is_error).collect();
+        let shown: Vec<&SolveDetailsMessage> = if errors.is_empty() {
+            messages.iter().collect()
+        } else {
+            errors
+        };
+        let detail = shown
             .iter()
-            .map(SolveDetailsMessage::message)
+            .map(|m| m.message())
             .collect::<Vec<_>>()
             .join("; ");
         sims.record_last_error(SimError::new(ErrorCode::OperationFailed, detail.clone()));
