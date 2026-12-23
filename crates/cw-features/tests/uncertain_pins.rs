@@ -8115,21 +8115,60 @@ fn unstitch_default_name() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-195: the provisional default-name key (Revolve precedent) — the
-/// instantiated timeline name carries the per-class running number.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_default_name_key_provisional() {
-    let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
-        ),
+/// A line sketch curve between two sketch points, with its ends recorded.
+fn web_line(
+    comp: &mut Component,
+    a: cw_features::loft::SketchPointId,
+    b: cw_features::loft::SketchPointId,
+) -> cw_features::loft::SketchCurveId {
+    let (pa, pb) = (
+        comp.sketch_point_position(a).unwrap(),
+        comp.sketch_point_position(b).unwrap(),
+    );
+    let curve = comp.add_sketch_curve(cw_geom::Curve3D::Line(
+        cw_geom::Line3D::create(pa, pb).unwrap(),
+    ));
+    comp.set_sketch_curve_ends(curve, a, b);
+    curve
+}
+
+/// A web input over one line curve, thickness 0.5, on body 1.
+fn web_input(comp: &mut Component) -> cw_features::web::WebFeatureInput {
+    let a = comp.add_sketch_point(Point3::new(-1.0, 0.0, 1.5));
+    let b = comp.add_sketch_point(Point3::new(1.0, 0.0, 1.5));
+    let line = web_line(comp, a, b);
+    cw_features::web::WebFeatures::create_input(
+        vec![line],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn web_view(comp: &Component, id: FeatureId) -> cw_features::web::WebFeature<'_> {
+    let webs = cw_features::web::WebFeatures::new(comp);
+    (0..webs.count())
+        .map(|i| webs.item(i).unwrap())
+        .find(|w| w.id() == id)
+        .unwrap()
+}
+
+fn web_roles(comp: &Component, id: FeatureId) -> Vec<(String, String)> {
+    comp.feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .filter_map(|pid| comp.param(*pid))
+        .map(|p| (p.role().to_owned(), p.units().to_owned()))
+        .collect()
+}
+
+/// A web feature is named `Web` plus the running number.
+#[test]
+fn web_default_name() {
+    let mut comp = Component::new();
+    let input = web_input(&mut comp);
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
     assert_eq!(comp.feature(id).unwrap().name(), "Web1");
     assert!(
         cw_features::web::WebFeatures::new(&comp)
@@ -8138,183 +8177,186 @@ fn web_default_name_key_provisional() {
     );
 }
 
-/// CF-196: the provisional roles — the add path allocates the four
-/// rib-feature-derived role parameters (thicken `rThickness`/CF-151
-/// precedent), and `initial_parameter_roles` has no Web arm.
+/// The web parameters, in order: Thickness, Depth (a distance extent only),
+/// DraftAngle and FilletRadius.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn web_parameter_roles_provisional() {
+fn web_parameters_follow_the_extent() {
     let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
-        ),
+    let input = web_input(&mut comp);
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let roles = |r: &[(&str, &str)]| {
+        r.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        web_roles(&comp, id),
+        roles(&[("Thickness", "cm"), ("DraftAngle", "rad"), ("FilletRadius", "cm")])
+    );
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.thickness().unwrap().role(), "Thickness");
+    assert!(view.depth().is_none());
+
+    comp.roll_to(id).unwrap();
+    cw_features::web::WebFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(1.0)))
+        .unwrap();
+    assert_eq!(
+        web_roles(&comp, id),
+        roles(&[
+            ("Thickness", "cm"),
+            ("Depth", "cm"),
+            ("DraftAngle", "rad"),
+            ("FilletRadius", "cm")
+        ])
+    );
+    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.depth().unwrap().role(), "Depth");
+}
+
+/// The curves are grouped into chains in input order: a curve joins only
+/// when it meets the curve immediately before it.
+#[test]
+fn web_curves_group_into_chains() {
+    let mut comp = Component::new();
+    let p = |comp: &mut Component, x: f64, y: f64| comp.add_sketch_point(Point3::new(x, y, 0.0));
+    let (a, b, c) = (p(&mut comp, 0.0, 0.0), p(&mut comp, 1.0, 0.0), p(&mut comp, 2.0, 0.0));
+    let (d, e) = (p(&mut comp, 0.0, 5.0), p(&mut comp, 1.0, 5.0));
+    // B on the second curve is a separate point joined by a coincident
+    // constraint.
+    let b2 = p(&mut comp, 1.0, 0.0);
+    comp.add_coincident_constraint(b, b2);
+    let ab = web_line(&mut comp, a, b);
+    let bc = web_line(&mut comp, b2, c);
+    let de = web_line(&mut comp, d, e);
+    let input = cw_features::web::WebFeatures::create_input(
+        vec![ab, bc, de],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
     )
     .unwrap();
-    assert!(FeatureClass::Web.initial_parameter_roles().is_empty());
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    let param = view.thickness().expect("the rThickness parameter");
-    assert_eq!(param.role(), "rThickness");
-    // The four provisional roles in the persisted rib-feature field order (§21.3
-    // lines 1883-1884): rThickness, rDepth, rDraftAngle, rFilletRadius.
-    let roles: Vec<String> = comp
-        .feature(id)
-        .unwrap()
-        .parameters()
-        .iter()
-        .filter_map(|pid| comp.param(*pid).map(|p| p.role().to_owned()))
-        .collect();
-    assert_eq!(
-        roles,
-        vec![
-            "rThickness".to_owned(),
-            "rDepth".to_owned(),
-            "rDraftAngle".to_owned(),
-            "rFilletRadius".to_owned()
-        ]
-    );
-}
-
-/// CF-197: the chain grouping is a kernel property — the model stores the
-/// curve array as given (the unstitch CF-188 precedent), no filtering or
-/// grouping at set or add. (SketchCurveId has no public constructor, so the
-/// pin exercises the empty path — the line-1840 precedent.)
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_chain_grouping_kernel_property() {
-    let mut comp = Component::new();
-    let input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    // An empty curve list is accepted: no value filter at set or add.
     let id = cw_features::web::add_web(&mut comp, &input).unwrap();
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(view.curves(), Some(&[][..]));
-    // A non-null array replaces it as given (the setter runs no grouping).
-    comp.roll_to(id).unwrap();
-    cw_features::web::WebFeature::set_curves(&mut comp, id, Some(Vec::new())).unwrap();
-    assert_eq!(
-        cw_features::web::WebFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .curves(),
-        Some(&[][..])
-    );
-}
+    let view = web_view(&comp, id);
+    assert_eq!(view.chains().unwrap(), &[vec![ab, bc], vec![de]][..]);
 
-/// CF-198: the targetBaseFeature member gap (as on RibFeatureInput) — a
-/// plain stored field with a public input getter/setter; the
-/// target-base-feature check is not modelled at add (CF-20 store-only
-/// precedent), so the add succeeds with the reference set.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_target_base_feature_member_gap() {
-    let mut comp = Component::new();
-    let mut input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
+    // A-B, D-E, B-C: B-C does not meet D-E, so three chains.
+    let input = cw_features::web::WebFeatures::create_input(
+        vec![ab, de, bc],
         ValueInput::Real(0.5),
         cw_topology::BodyId::new(1),
-    );
-    // Null is the default read-back; the setter stores the reference.
+    )
+    .unwrap();
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert_eq!(view.chains().unwrap(), &[vec![ab], vec![de], vec![bc]][..]);
+
+    // An empty list is refused by createInput and by the feature setter
+    // (before the roll-back gate).
+    let err = cw_features::web::WebFeatures::create_input(
+        vec![],
+        ValueInput::Real(0.5),
+        cw_topology::BodyId::new(1),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err =
+        cw_features::web::WebFeature::set_curves(&mut comp, id, Some(vec![ab])).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+}
+
+/// The target base feature is checked first at add.
+#[test]
+fn web_target_base_feature_is_checked() {
+    let mut comp = Component::new();
+    let mut input = web_input(&mut comp);
     assert!(input.target_base_feature().is_none());
     let first = cw_features::web::add_web(&mut comp, &input).unwrap();
-    input.set_target_base_feature(Some(first));
+    assert!(input.set_target_base_feature(Some(first)));
     assert_eq!(input.target_base_feature(), Some(first));
-    // The add succeeds with the reference set: no check at add.
-    let second = cw_features::web::add_web(&mut comp, &input).unwrap();
-    assert_ne!(first, second);
-}
-
-/// CF-199: the §22.1 line-2130 zero-to-null rule — a missing value or
-/// |value| < 1e-8 reads null; a nonzero value reads back. Exactly 1e-8 is
-/// **not** zero (the essentially-zero threshold). The code-2 wrapper path
-/// is unreachable in the model.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_draft_fillet_zero_to_null() {
-    let mut comp = Component::new();
-    let mut input = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    input.set_draft_angle(Some(ValueInput::Real(0.0))).unwrap();
-    input
-        .set_fillet_radius(Some(ValueInput::Real(1e-9)))
-        .unwrap();
-    cw_features::web::add_web(&mut comp, &input).unwrap();
-    let view = cw_features::web::WebFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(view.draft_angle(), None);
-    assert_eq!(view.fillet_radius(), None);
-
-    let mut comp2 = Component::new();
-    let mut input2 = cw_features::web::WebFeatures::create_input(
-        Vec::new(),
-        ValueInput::Real(0.5),
-        cw_topology::BodyId::new(1),
-    );
-    input2.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
-    input2
-        .set_fillet_radius(Some(ValueInput::Real(1e-8)))
-        .unwrap();
-    cw_features::web::add_web(&mut comp2, &input2).unwrap();
-    let view2 = cw_features::web::WebFeatures::new(&comp2).item(0).unwrap();
-    assert_eq!(view2.draft_angle(), Some(ValueInput::Real(5.0)));
-    assert_eq!(view2.fillet_radius(), Some(ValueInput::Real(1e-8)));
-}
-
-/// CF-200: the modelled readings — `createInput` null-checks in argument
-/// order (curves, thickness, targetBody, code 3 each), the gated extent
-/// methods reject a null distance with code 3 before the roll-back gate, and
-/// both return `Result<(), FeatureError>`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn web_null_rejections_and_extent_returns() {
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            None,
-            Some(ValueInput::Real(0.5)),
-            Some(cw_topology::BodyId::new(1))
-        ),
-        Err(FeatureError::NullArgument("curves"))
-    ));
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            Some(Vec::new()),
-            None,
-            Some(cw_topology::BodyId::new(1))
-        ),
-        Err(FeatureError::NullArgument("thickness"))
-    ));
-    assert!(matches!(
-        cw_features::web::WebFeatures::create_input_raw(
-            Some(Vec::new()),
-            Some(ValueInput::Real(0.5)),
-            None
-        ),
-        Err(FeatureError::NullArgument("targetBody"))
-    ));
-
-    let mut comp = Component::new();
-    let id = cw_features::web::add_web(
-        &mut comp,
-        &cw_features::web::WebFeatures::create_input(
-            Vec::new(),
-            ValueInput::Real(0.5),
-            cw_topology::BodyId::new(1),
-        ),
-    )
-    .unwrap();
-    // The null check runs before the roll-back gate (§1.6 precedent): code 3
-    // either way, NullArgument first.
-    let err = cw_features::web::WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
-    assert!(matches!(err, FeatureError::NullArgument("distance")));
+    let err = cw_features::web::add_web(&mut comp, &input).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let base = cw_features::add_base_feature(&mut comp).unwrap();
+    input.set_target_base_feature(Some(base));
+    let err = cw_features::web::add_web(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    cw_features::BaseFeature::start_edit(&mut comp, base);
+    cw_features::web::add_web(&mut comp, &input).unwrap();
+    input.set_target_base_feature(None);
+    assert!(input.target_base_feature().is_none());
+}
+
+/// The input stores 0 for depth, draft and fillet; the feature reads draft
+/// and fillet as null below 1e-8 while the parameters stay.
+#[test]
+fn web_draft_and_fillet_read_null_near_zero() {
+    let mut comp = Component::new();
+    let mut input = web_input(&mut comp);
+    assert_eq!(input.depth(), &ValueInput::Real(0.0));
+    assert_eq!(input.draft_angle(), &ValueInput::Real(0.0));
+    assert_eq!(input.fillet_radius(), &ValueInput::Real(0.0));
+    let err = input.set_draft_angle(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = input.set_fillet_radius(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    input.set_distance_extent(Some(ValueInput::Real(2.0))).unwrap();
+    assert!(input.set_to_next_extent());
+    assert_eq!(input.depth(), &ValueInput::Real(2.0));
+
+    input.set_fillet_radius(Some(ValueInput::Real(1e-9))).unwrap();
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert!(view.draft_angle().is_none());
+    assert!(view.fillet_radius().is_none());
+    assert_eq!(web_roles(&comp, id).len(), 3);
+
+    input.set_draft_angle(Some(ValueInput::Real(5.0))).unwrap();
+    input.set_fillet_radius(Some(ValueInput::Real(1e-8))).unwrap();
+    let id = cw_features::web::add_web(&mut comp, &input).unwrap();
+    let view = web_view(&comp, id);
+    assert!(view.draft_angle().is_some());
+    assert!(view.fillet_radius().is_some());
+}
+
+/// The argument checks of createInput, the extent methods and add.
+#[test]
+fn web_argument_checks() {
+    use cw_features::web::{WebFeature, WebFeatures};
+    let mut comp = Component::new();
+    let base = web_input(&mut comp);
+    let curves = base.curves().to_vec();
+    let body = Some(cw_topology::BodyId::new(1));
+    for (c, t, b, name) in [
+        (None, Some(ValueInput::Real(0.5)), body, "curves"),
+        (Some(curves.clone()), None, body, "thickness"),
+        (Some(curves.clone()), Some(ValueInput::Real(0.5)), None, "targetBody"),
+    ] {
+        let err = WebFeatures::create_input_raw(c, t, b).unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument(n) if n == name));
+    }
+    let mut input = base.clone();
+    let err = input.set_distance_extent(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let zero = WebFeatures::create_input(curves.clone(), ValueInput::Real(0.0), body.unwrap())
+        .unwrap();
+    let err = cw_features::web::add_web(&mut comp, &zero).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let mut zero_depth = base.clone();
+    zero_depth.set_distance_extent(Some(ValueInput::Real(0.0))).unwrap();
+    let err = cw_features::web::add_web(&mut comp, &zero_depth).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let id = cw_features::web::add_web(&mut comp, &base).unwrap();
+    // A null distance fails before the roll-back gate; ToNext on a ToNext
+    // feature returns at once without the gate.
+    let err = WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("distance")));
+    let err =
+        WebFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(1.0))).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    assert!(WebFeature::set_to_next_extent(&mut comp, id).unwrap());
 }
 
 // Fresh registered bodies and models for the pins (finding 4: ownership
@@ -9225,7 +9267,7 @@ fn web_have_no_compute() {
     let mut comp = Component::new();
     // The web creation has no argument checks at this layer; the curve list
     // may be empty.
-    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7));
+    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7)).unwrap();
     let id = add_web(&mut comp, &web).unwrap();
 
     comp.roll_to(id).unwrap();
