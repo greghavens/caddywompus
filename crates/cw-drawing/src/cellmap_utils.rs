@@ -1,7 +1,7 @@
 //! Operations on whole cell maps: lining two maps up, comparing, merging, filling, isolating
 //! outlines, projecting, and polar wrapping.
 
-use crate::cellmap::{side, AliveCell, Cell, Cellmap, Extents};
+use crate::cellmap::{AliveCell, Cell, Cellmap, Extents, side};
 
 /// Why an operation on cell maps did not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +32,8 @@ pub fn add_alive_cell(cells: &mut Vec<AliveCell>, x: f64, y: f64, value: u64) {
 /// compared by position).
 fn same_span(a: &Cellmap, b: &Cellmap) -> bool {
     a.min_x_loc() == b.min_x_loc()
-        && a.min_x_loc().wrapping_add(a.cols() as i32) == b.min_x_loc().wrapping_add(b.cols() as i32)
+        && a.min_x_loc().wrapping_add(a.cols() as i32)
+            == b.min_x_loc().wrapping_add(b.cols() as i32)
         && a.rows() == b.rows()
         && a.cols() == b.cols()
 }
@@ -45,7 +46,10 @@ pub fn is_overlapping(a: &Cellmap, b: &Cellmap) -> CellmapResult<bool> {
     if !same_span(a, b) {
         return Err(CellmapError::Empty);
     }
-    Ok(a.cells().iter().zip(b.cells()).any(|(x, y)| x.0 != 0 && y.0 != 0))
+    Ok(a.cells()
+        .iter()
+        .zip(b.cells())
+        .any(|(x, y)| x.0 != 0 && y.0 != 0))
 }
 
 /// Moves `b` so its middle cell lies on the middle cell of `a`.
@@ -64,8 +68,16 @@ pub fn make_center_same(a: &Cellmap, b: &mut Cellmap) -> CellmapResult<()> {
 pub fn make_origin_same(a: &mut Cellmap, b: &mut Cellmap) -> CellmapResult<()> {
     check(a)?;
     check(b)?;
-    let min_x = if a.d_min_x_loc() <= b.d_min_x_loc() { a.d_min_x_loc() } else { b.d_min_x_loc() };
-    let min_y = if a.d_min_y_loc() <= b.d_min_y_loc() { a.d_min_y_loc() } else { b.d_min_y_loc() };
+    let min_x = if a.d_min_x_loc() <= b.d_min_x_loc() {
+        a.d_min_x_loc()
+    } else {
+        b.d_min_x_loc()
+    };
+    let min_y = if a.d_min_y_loc() <= b.d_min_y_loc() {
+        a.d_min_y_loc()
+    } else {
+        b.d_min_y_loc()
+    };
     let a_max_x = a.d_min_x_loc() + a.x_length();
     let a_max_y = a.d_min_y_loc() + a.y_length();
     let mut max_x = b.d_min_x_loc() + b.x_length();
@@ -210,7 +222,11 @@ pub fn isolate_edge_cells_of_convex_cellmap(map: &mut Cellmap) -> CellmapResult<
 /// of the lined-up `a` with bit 63 set on each cell whose filled state differs from `b` and
 /// from every neighbour of it in `b`. With `first_only` the comparison stops at the first
 /// such cell.
-pub fn is_same_with_diff(a: &Cellmap, b: &Cellmap, first_only: bool) -> CellmapResult<(bool, Cellmap)> {
+pub fn is_same_with_diff(
+    a: &Cellmap,
+    b: &Cellmap,
+    first_only: bool,
+) -> CellmapResult<(bool, Cellmap)> {
     check(a)?;
     check(b)?;
     let mut a = a.clone();
@@ -279,7 +295,9 @@ pub fn contains(a: &Cellmap, b: &Cellmap) -> CellmapResult<(bool, bool)> {
 pub fn is_fungible(a: &Cellmap, b: &Cellmap) -> CellmapResult<(bool, bool)> {
     check(a)?;
     check(b)?;
-    if (a.rows() as i32 - b.rows() as i32).abs() > 5 || (a.cols() as i32 - b.cols() as i32).abs() > 5 {
+    if (a.rows() as i32 - b.rows() as i32).abs() > 5
+        || (a.cols() as i32 - b.cols() as i32).abs() > 5
+    {
         return Ok((false, false));
     }
     if let Ok((true, inner)) = contains(a, b) {
@@ -365,7 +383,10 @@ pub fn get_cellmap_for_area(map: &Cellmap, area: &Extents) -> Option<Cellmap> {
     if map.is_empty() {
         return None;
     }
-    let corners = [AliveCell::new(area[0][0], area[0][1], 0), AliveCell::new(area[1][0], area[1][1], 0)];
+    let corners = [
+        AliveCell::new(area[0][0], area[0][1], 0),
+        AliveCell::new(area[1][0], area[1][1], 0),
+    ];
     let mut out = Cellmap::from_alive_cells(*map.res(), &corners, false);
     for r in 0..out.rows() {
         let sr = out.min_y_loc() + r as i32;
@@ -375,7 +396,8 @@ pub fn get_cellmap_for_area(map: &Cellmap, area: &Extents) -> Option<Cellmap> {
         for c in 0..out.cols() {
             let sc = out.min_x_loc() + c as i32;
             if map.min_x_loc() <= sc && sc < map.cols() as i32 + map.min_x_loc() {
-                let i = (sc + (map.cols() as i32 * (sr - map.min_y_loc()) - map.min_x_loc())) as u32;
+                let i =
+                    (sc + (map.cols() as i32 * (sr - map.min_y_loc()) - map.min_x_loc())) as u32;
                 let v = map.cell(i);
                 *out.get_cell_mut(r, c) = v;
             }
@@ -451,7 +473,11 @@ pub fn unwrap(map: &Cellmap, square: bool) -> CellmapResult<Cellmap> {
     let rows = map.rows();
     let cols = map.cols();
     let diag = ((rows * rows + cols * cols) as f64).sqrt();
-    let size = if square { rows.max(cols) as u64 } else { diag as u64 };
+    let size = if square {
+        rows.max(cols) as u64
+    } else {
+        diag as u64
+    };
     let radius = ((size as u32) as f64 * 0.5).ceil();
     let out_rows = radius as i64 as u32;
     let out_cols = (((radius as i64) as u32) as f64 * std::f64::consts::TAU) as i64 as u32;
@@ -469,7 +495,11 @@ pub fn unwrap(map: &Cellmap, square: bool) -> CellmapResult<Cellmap> {
             let dist = ((dy * dy + dx * dx) as f32).sqrt().round() as i32;
             let ring = dist.min(n_rows - 1);
             let start = ((dy as f64).atan2(dx as f64) * n_rows as f64) as i32;
-            let span = if ring == 0 { n_cols } else { (n_rows as f64 / ring as f64).round() as i32 };
+            let span = if ring == 0 {
+                n_cols
+            } else {
+                (n_rows as f64 / ring as f64).round() as i32
+            };
             let wrap = |mut i: i32| {
                 while i < 0 {
                     i += n_cols;
@@ -509,7 +539,11 @@ pub fn wrap(map: &Cellmap) -> CellmapResult<Cellmap> {
             let x = t.cos() * r as f64;
             let y = t.sin() * r as f64;
             let value = map.get_cell(r, c);
-            for (px, py) in [(x.ceil(), y.ceil()), (x.floor(), y.floor()), (x.round(), y.round())] {
+            for (px, py) in [
+                (x.ceil(), y.ceil()),
+                (x.floor(), y.floor()),
+                (x.round(), y.round()),
+            ] {
                 let i = ((px as i32 + mid_c) + (py as i32 + mid_r) * oc) as u32 as usize;
                 if let Some(cell) = out.cells_mut().get_mut(i) {
                     *cell = value;
@@ -642,14 +676,19 @@ pub fn make_circular_structural_element(
                 }
             } else {
                 match kind {
-                    CircularStructuralElementType::Flat | CircularStructuralElementType::FlatSigned => value,
+                    CircularStructuralElementType::Flat
+                    | CircularStructuralElementType::FlatSigned => value,
                     _ => diff as u64,
                 }
             };
             *map.get_cell_mut(r, c) = Cell(v);
         }
     }
-    Ok(crate::structuring_element::StructuringElement::new(map, rows >> 1, cols >> 1))
+    Ok(crate::structuring_element::StructuringElement::new(
+        map,
+        rows >> 1,
+        cols >> 1,
+    ))
 }
 
 /// A square circular element of `size` cells.
@@ -712,7 +751,10 @@ fn circle_score(map: &Cellmap, logic: CircularCheckLogic) -> f64 {
             let Some(steep) = circle_cone(map, 3.65) else {
                 return 0.0;
             };
-            cone.iter().zip(&steep).map(|(&a, &b)| if a < 1 { b } else { a }).collect()
+            cone.iter()
+                .zip(&steep)
+                .map(|(&a, &b)| if a < 1 { b } else { a })
+                .collect()
         }
         CircularCheckLogic::Counted => cone.iter().map(|&a| if a > 0 { 1 } else { a }).collect(),
         CircularCheckLogic::Weighted => cone.clone(),
@@ -798,8 +840,16 @@ pub fn explode_cellmap_into_connected_loops(map: &Cellmap) -> CellmapResult<Cell
             let up_left_ok = r != 0 && c != 0;
             let left = if c != 0 { out.get_cell(r, c - 1).0 } else { 0 };
             let up = if r != 0 { out.get_cell(r - 1, c).0 } else { 0 };
-            let up_left = if up_left_ok { out.get_cell(r - 1, c - 1).0 } else { 0 };
-            let up_right = if up_right_ok { out.get_cell(r - 1, c + 1).0 } else { 0 };
+            let up_left = if up_left_ok {
+                out.get_cell(r - 1, c - 1).0
+            } else {
+                0
+            };
+            let up_right = if up_right_ok {
+                out.get_cell(r - 1, c + 1).0
+            } else {
+                0
+            };
             let label = if left != 0 {
                 for other in [up, up_left, up_right] {
                     if other != 0 && other != left {
@@ -838,7 +888,12 @@ pub fn explode_cellmap_into_connected_loops(map: &Cellmap) -> CellmapResult<Cell
 /// Each piece covers just the cells holding its value, at their place on the sheet.
 pub fn split_into_unique_cellmaps(map: &Cellmap) -> CellmapResult<Vec<Cellmap>> {
     check(map)?;
-    let mut values: Vec<u64> = map.cells().iter().map(|c| c.0).filter(|&v| v != 0).collect();
+    let mut values: Vec<u64> = map
+        .cells()
+        .iter()
+        .map(|c| c.0)
+        .filter(|&v| v != 0)
+        .collect();
     values.sort_unstable();
     values.dedup();
     let cols = map.cols();
@@ -873,6 +928,143 @@ pub fn split_into_unique_cellmaps(map: &Cellmap) -> CellmapResult<Vec<Cellmap>> 
     Ok(out)
 }
 
+/// A repeating horizontal section found in a map: the section width in columns, the map
+/// with bit 63 set where a column differs from the one a section width to its left, that
+/// map reduced to one row, and the runs of that row.
+#[derive(Clone, Debug)]
+pub struct UniqueSection {
+    /// Section width in columns.
+    pub width: u32,
+    /// The map marking the differences.
+    pub marked: Cellmap,
+    /// `marked` reduced to one row.
+    pub reduced: Cellmap,
+    /// Run lengths of `reduced`.
+    pub runs: Vec<(u32, Cell)>,
+}
+
+fn largest_empty_run(runs: &[(u32, Cell)]) -> u32 {
+    runs.iter()
+        .filter(|r| r.1.is_empty())
+        .map(|r| r.0)
+        .max()
+        .unwrap_or(0)
+}
+
+const MARK: u64 = 1 << 63;
+
+/// Looks for the width at which the map repeats horizontally. Every width from 1 up to
+/// `max_width` (or a quarter of the columns when `max_width` is negative or more than half
+/// of them) is tried: each column is compared with the one a width to its left, and a
+/// difference counts unless a neighbour within `depth` cells (0 below 20 rows or columns,
+/// at most 2 from a width of 11) of that left cell matches. The width whose reduced row has
+/// the longest stretch without differences wins, the narrower on a tie; it is returned when
+/// that stretch is longer than 30% of the columns.
+pub fn find_unique_section_hz(
+    map: &Cellmap,
+    max_width: i32,
+    depth: i32,
+) -> CellmapResult<Option<UniqueSection>> {
+    check(map)?;
+    let (rows, cols) = (map.rows(), map.cols());
+    let limit = if max_width < 0 || ((cols >> 1) as i32) < max_width {
+        cols >> 2
+    } else {
+        max_width as u32
+    };
+    if limit == 0 {
+        return Ok(None);
+    }
+    let depth = if cols < 20 || rows < 20 { 0 } else { depth };
+    // Whether any cell is empty: then cells compare by being filled, otherwise by value.
+    let by_fill = map.cells().iter().any(|c| c.is_empty());
+    let differs = |a: Cell, b: Cell| {
+        if by_fill {
+            a.is_empty() != b.is_empty()
+        } else {
+            a.0 ^ b.0 != 0
+        }
+    };
+    let mut found: Vec<UniqueSection> = Vec::new();
+    for w in 1..limit {
+        let mut marked = Cellmap::like(map, 0);
+        for c in 0..w {
+            for r in 0..rows {
+                marked.get_cell_mut(r, c).0 |= MARK;
+            }
+        }
+        let mut start = w;
+        while start < cols {
+            let next;
+            if start == w {
+                for c in 0..w {
+                    for r in 0..rows {
+                        *marked.get_cell_mut(r, c) = map.get_cell(r, c);
+                    }
+                }
+                next = w + start;
+            } else {
+                next = start + w;
+                if next < cols {
+                    for r in 0..rows {
+                        for c in start..next {
+                            let cur = map.get_cell(r, c);
+                            if !differs(map.get_cell(r, c - w), cur) {
+                                continue;
+                            }
+                            if start != 0 && w > 2 {
+                                let d = if depth > 1 && w > 10 { 2 } else { depth };
+                                let near = map.get_adjecent_cells(r, c - w, d);
+                                if !near.is_empty()
+                                    && near
+                                        .iter()
+                                        .any(|&i| map.cells()[i].is_empty() == cur.is_empty())
+                                {
+                                    continue;
+                                }
+                            }
+                            marked.get_cell_mut(r, c).0 |= MARK;
+                        }
+                    }
+                } else {
+                    for c in start..cols {
+                        for r in 0..rows {
+                            *marked.get_cell_mut(r, c) = map.get_cell(r, c);
+                        }
+                    }
+                }
+            }
+            start = next;
+        }
+        let Ok(reduced) = get_hz_reduced_cellmap(&marked) else {
+            continue;
+        };
+        let runs = get_consecutive_count_values_in_cellmap(&reduced).unwrap_or_default();
+        found.push(UniqueSection {
+            width: w,
+            marked,
+            reduced,
+            runs,
+        });
+    }
+    found.sort_by(|a, b| {
+        let (ea, eb) = (largest_empty_run(&a.runs), largest_empty_run(&b.runs));
+        eb.cmp(&ea).then(a.width.cmp(&b.width))
+    });
+    Ok(found
+        .into_iter()
+        .next()
+        .filter(|best| cols as f64 * 0.3 < largest_empty_run(&best.runs) as f64))
+}
+
+/// A map over the same region with every cell marked (bit 63). The product reads the long
+/// empty stretches of the map's reduced row here but leaves the result untouched by them.
+pub fn get_unique_section_filled_cellmap(map: &Cellmap) -> CellmapResult<Cellmap> {
+    check(map)?;
+    let out = Cellmap::like(map, MARK);
+    get_hz_reduced_cellmap(map)?;
+    Ok(out)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,7 +1165,12 @@ mod tests {
         // Row 0 is the bottom. The two arms of the U get labels 1 and 2 and join at the top.
         let m = grid(&["#..#", "#..#", "####", "....", ".#.."]);
         let labels = explode_cellmap_into_connected_loops(&m).unwrap();
-        let mut seen: Vec<u64> = labels.cells().iter().map(|c| c.0).filter(|&v| v != 0).collect();
+        let mut seen: Vec<u64> = labels
+            .cells()
+            .iter()
+            .map(|c| c.0)
+            .filter(|&v| v != 0)
+            .collect();
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen, vec![1, 3]);
@@ -992,5 +1189,26 @@ mod tests {
         assert_eq!((pieces[0].min_x_loc(), pieces[0].min_y_loc()), (0, 0));
         assert_eq!((pieces[1].rows(), pieces[1].cols()), (1, 2));
         assert_eq!((pieces[1].min_x_loc(), pieces[1].min_y_loc()), (3, 3));
+    }
+
+    #[test]
+    fn a_comb_repeats_every_four_columns() {
+        // 24 rows by 40 columns: a tooth two columns wide every four columns. With no
+        // neighbour tolerance only whole periods match; the narrowest one wins.
+        let mut m = Cellmap::with_cells(res(), 24, 40, 0, 0, 0);
+        for r in 0..24 {
+            for c in 0..40 {
+                if c % 4 < 2 {
+                    *m.get_cell_mut(r, c) = Cell(1);
+                }
+            }
+        }
+        let found = find_unique_section_hz(&m, -1, 0)
+            .unwrap()
+            .expect("a repeat");
+        assert_eq!(found.width, 4);
+        let solid = Cellmap::with_cells(res(), 24, 40, 0, 0, 1);
+        let all = get_unique_section_filled_cellmap(&solid).unwrap();
+        assert!(all.cells().iter().all(|c| c.0 == MARK));
     }
 }
