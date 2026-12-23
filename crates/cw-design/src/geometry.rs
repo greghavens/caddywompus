@@ -162,8 +162,9 @@ pub struct SketchProfile {
     pub voids: Vec<ProfileLoop>,
 }
 
-/// The profiles of a sketch, in the sketch layer's enumeration order. A profile with a
-/// loop of other curve kinds (an arc or a spline) is left out.
+/// The profiles of a sketch, in the sketch layer's enumeration order; arc and elliptical
+/// arc spans go in as points along them. A profile with a loop of other curve kinds (a
+/// spline) is left out.
 #[must_use]
 pub(crate) fn profiles_of(sketch: &Sketch) -> Vec<SketchProfile> {
     let profiles = sketch.profiles();
@@ -275,6 +276,9 @@ impl BodyOperation {
     }
 }
 
+/// The points an arc span of a profile loop goes in as.
+const ARC_SPAN_POINTS: usize = 16;
+
 /// The shape of one profile loop from its curve spans.
 fn loop_shape<'a>(
     curves: impl Iterator<Item = &'a cw_sketch::ProfileCurve>,
@@ -291,12 +295,32 @@ fn loop_shape<'a>(
     }
     let mut points = Vec::with_capacity(curves.len());
     for span in &curves {
-        let CurveGeometry::Line(line) = span.geometry() else {
-            return None;
+        // An arc or ellipse span goes in as points along it, from its start up to (not
+        // including) its end, which the next span starts at.
+        let (a, b) = (span.start_parameter(), span.end_parameter());
+        let along = |at: &dyn Fn(f64) -> Option<Point3>| -> Option<Vec<[f64; 2]>> {
+            (0..ARC_SPAN_POINTS)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let t = a + (b - a) * i as f64 / ARC_SPAN_POINTS as f64;
+                    at(t).map(|p| [p.x, p.y])
+                })
+                .collect()
         };
-        let carrier = Line3D::create_proper(line.start(), line.end()).ok()?;
-        let p = carrier.point_at(span.start_parameter()).ok()?;
-        points.push([p.x, p.y]);
+        match span.geometry() {
+            CurveGeometry::Line(line) => {
+                let carrier = Line3D::create_proper(line.start(), line.end()).ok()?;
+                let p = carrier.point_at(a).ok()?;
+                points.push([p.x, p.y]);
+            }
+            CurveGeometry::Arc(arc) => {
+                points.extend(along(&|t| arc.evaluate(t, 0).ok().map(|e| e.point))?);
+            }
+            CurveGeometry::EllipticalArc(arc) => {
+                points.extend(along(&|t| arc.evaluate(t, 0).ok().map(|e| e.point))?);
+            }
+            _ => return None,
+        }
     }
     (points.len() >= 3).then_some(ProfileLoop::Polygon(points))
 }
