@@ -358,11 +358,14 @@ pub enum Constraint2D {
     /// (see the compound build); with a variable radius its one row is the distance from
     /// the centre to the line minus the radius. A `gap` beyond the linear tolerance brings
     /// the centre that much closer to the line than the radius (a negative gap farther).
+    /// A `tangent_point` (a point on another body) is where the circle touches the line
+    /// (without a gap).
     TangentLineCircle {
         geom: BodyPair,
         line1: Local,
         line2: Local,
         gap: f64,
+        tangent_point: Option<(usize, Local)>,
     },
     /// A point of body a lies on the circle carried by body b (centred on its origin). With
     /// a fixed radius it is solved through the pieces of the point-centre distance `r`;
@@ -942,6 +945,15 @@ impl Constraint2D {
                 out.extend(geom.body_b);
                 out.push(*line_body);
             }
+            Self::TangentLineCircle {
+                geom,
+                tangent_point,
+                ..
+            } => {
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
+                out.extend(tangent_point.map(|(b, _)| b));
+            }
             other => {
                 let g = other.geom();
                 out.extend(g.body_a);
@@ -1038,6 +1050,10 @@ impl Constraint2D {
             Self::SymmetricCircles { line_body, .. }
             | Self::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
             Self::SymmetricLines { axis_body, .. } => *axis_body = f(*axis_body),
+            Self::TangentLineCircle {
+                tangent_point: Some((b, _)),
+                ..
+            } => *b = f(*b),
             _ => {}
         }
     }
