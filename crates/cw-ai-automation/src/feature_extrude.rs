@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use crate::fr_feature::{FrFeature, types};
 use crate::recognition_geometry::{
-    EQUAL_VECTOR, Kernel, V3, dot, edge_middle_position, is_codirectional_to, sub,
+    EQUAL_VECTOR, Kernel, V3, dot, edge_middle_position, is_codirectional_to, is_parallel_to, sub,
 };
 
 /// Extrude operations.
@@ -52,6 +52,18 @@ impl Default for FeatureExtrude {
 }
 
 impl FeatureExtrude {
+    /// `isMirrorToFeature`: whether `other` is an extrude along a parallel direction
+    /// with the same distance, operation, taper and number of profile objects.
+    #[must_use]
+    pub fn is_mirror_to_feature(&self, other: &Self) -> bool {
+        self.base.feature_type == other.base.feature_type
+            && is_parallel_to(self.direction, other.direction, EQUAL_VECTOR)
+            && (self.distance - other.distance).abs() <= 1e-6
+            && self.operation == other.operation
+            && (self.taper_angle - other.taper_angle).abs() <= 1e-6
+            && self.profile.len() == other.profile.len()
+    }
+
     /// `compare`: by type code; then, for extrudes along the same direction at
     /// different heights, by the direction's Z, and for extrudes along different
     /// directions, by profile face; then by distance, operation, taper and the number
