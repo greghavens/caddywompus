@@ -4,6 +4,7 @@
 pub mod design;
 pub mod dimension;
 pub mod fillet;
+pub mod group_signature;
 pub mod filters;
 pub mod hole_signature;
 pub mod operation;
