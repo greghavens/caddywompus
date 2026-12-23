@@ -119,16 +119,24 @@ impl Surface {
 
     /// The parametric range as the reference reports it: none for a surface unbounded and
     /// non-periodic in both directions (the plane), otherwise the
-    /// [`SurfaceEvaluator::parametric_range`] box.
+    /// [`SurfaceEvaluator::parametric_range`] box, except that a direction whose bounds are
+    /// NaN (a cone with a zero major radius) reads NaN at both ends.
     #[must_use]
     pub fn reported_parametric_range(&self) -> Option<BoundingBox2> {
         let unbounded = |r: Interval, p: Option<f64>| p.is_none() && !r.is_bounded();
-        if unbounded(self.u_range(), self.period_u()) && unbounded(self.v_range(), self.period_v())
-        {
-            None
-        } else {
-            Some(self.parametric_range())
+        let (u, v) = (self.u_range(), self.v_range());
+        if unbounded(u, self.period_u()) && unbounded(v, self.period_v()) {
+            return None;
         }
+        let mut b = self.parametric_range();
+        let nan = |r: Interval| r.start.is_nan() || r.end.is_nan();
+        if nan(u) {
+            (b.min.x, b.max.x) = (f64::NAN, f64::NAN);
+        }
+        if nan(v) {
+            (b.min.y, b.max.y) = (f64::NAN, f64::NAN);
+        }
+        Some(b)
     }
 
     /// Distance from `point` to the (untrimmed) surface (for a NURBS surface, to its closest

@@ -6,6 +6,7 @@ use cw_math::{Point3, Tolerance, Vector3};
 use crate::conic::Conic;
 use crate::conventions::INTERSECTION_TOLERANCE;
 use crate::curve3d::{Curve3D, InfiniteLine3D, Line3D};
+use crate::error::GeomError;
 use crate::intersect::hits::PointHits;
 use crate::intersect::solve::{
     Cand, Cands, Params, accept, polynomial_candidates, quadratic_candidates,
@@ -359,21 +360,20 @@ fn analytic_overlap(line: &LineRef, surface: &Surface) -> Option<(f64, f64)> {
 /// Hits of `line` on a ruled surface whose major radius is zero.
 ///
 /// A cylinder (sine of the half-angle below the normal tolerance) is never met: its
-/// on-surface test divides by the zero major radius. A cone whose radius ratio is 0/0 (both
-/// radii zero) is met only by a line through its apex (the origin), at the apex: the line
-/// passes within the point tolerance of it, or the sine times its distance from the line is
-/// below the normal tolerance. The NaN ratio makes the line's direction NaN in the generator
-/// test, so a generator gives the same single point. Any other zero-major-radius cone gives
-/// nothing.
-fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> PointHits {
+/// on-surface test divides by the zero major radius. A cone (whichever its minor radius) is
+/// met by a line through its apex (the origin), at the apex: the line passes within the point
+/// tolerance of it, or the sine times its distance from the line is below the normal
+/// tolerance. A generator gives the same single point. Any other line fails: the
+/// intersection runs on the cone's zero-size cross-section and reports an error.
+fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> Result<PointHits, GeomError> {
     let core = match surface {
         Surface::Cone(c) => c.core(),
         Surface::EllipticalCone(c) => c.core(),
-        _ => return PointHits::new(),
+        _ => return Ok(PointHits::new()),
     };
     let resnor = cw_math::tolerance::kernel::resnor();
-    if core.b != 0.0 || core.sin_h.is_nan() || core.sin_h.abs() < resnor {
-        return PointHits::new();
+    if core.sin_h.is_nan() || core.sin_h.abs() < resnor {
+        return Ok(PointHits::new());
     }
     let apex = core.frame.origin;
     let len2 = line.dir.dot(line.dir);
@@ -381,13 +381,27 @@ fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> PointHits {
     let dist = (line.origin + line.dir * t).distance_to(apex);
     let through_apex = dist <= INTERSECTION_TOLERANCE || core.sin_h.abs() * dist < resnor;
     if !through_apex {
-        return PointHits::new();
+        return Err(GeomError::InternalValidation(
+            "line intersection with a zero-radius cone failed",
+        ));
     }
     let mut out = PointHits::new();
     if line.point_in_range(t).is_some() {
         out.push(apex);
     }
-    out
+    Ok(out)
+}
+
+/// [`line_surface`] with its failure: a line that misses the apex of a cone whose major
+/// radius is zero.
+pub(crate) fn line_surface_checked(
+    line: &LineRef,
+    surface: &Surface,
+) -> Result<PointHits, GeomError> {
+    if surface.is_degenerate_ruled() {
+        return degenerate_cone_apex_hit(line, surface);
+    }
+    Ok(line_surface(line, surface))
 }
 
 /// Points where `line` meets the (untrimmed) surface, in ascending line parameter.
@@ -401,7 +415,7 @@ fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> PointHits {
 /// only below starts 20000 cm before its high end.
 pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
     if surface.is_degenerate_ruled() {
-        return degenerate_cone_apex_hit(line, surface);
+        return degenerate_cone_apex_hit(line, surface).unwrap_or_default();
     }
     if let Some((a, b)) = analytic_overlap(line, surface) {
         let (lo, hi) = (a.max(line.lo), b.min(line.hi));
@@ -562,9 +576,12 @@ impl Line3D {
     }
 
     /// Points where this segment meets `surface`, in ascending order along the segment.
-    #[must_use]
-    pub fn intersect_with_surface(&self, surface: &Surface) -> PointHits {
-        line_surface(&LineRef::segment(self), surface)
+    ///
+    /// # Errors
+    /// [`GeomError::InternalValidation`] for a cone whose major radius is zero, when the line
+    /// misses its apex.
+    pub fn intersect_with_surface(&self, surface: &Surface) -> Result<PointHits, GeomError> {
+        line_surface_checked(&LineRef::segment(self), surface)
     }
 }
 
@@ -577,9 +594,12 @@ impl InfiniteLine3D {
     }
 
     /// Points where this line meets `surface`, in ascending parameter order.
-    #[must_use]
-    pub fn intersect_with_surface(&self, surface: &Surface) -> PointHits {
-        line_surface(&LineRef::infinite(self), surface)
+    ///
+    /// # Errors
+    /// [`GeomError::InternalValidation`] for a cone whose major radius is zero, when the line
+    /// misses its apex.
+    pub fn intersect_with_surface(&self, surface: &Surface) -> Result<PointHits, GeomError> {
+        line_surface_checked(&LineRef::infinite(self), surface)
     }
 }
 
@@ -699,53 +719,53 @@ mod tests {
     fn line_surfaces() {
         let l = InfiniteLine3D::create(p(-5.0, 0.0, 0.0), Vector3::X).unwrap();
         let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
-        let h = l.intersect_with_surface(&s);
+        let h = l.intersect_with_surface(&s).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-2.0, 0.0, 0.0)) && close(h[1], p(2.0, 0.0, 0.0)));
         let c = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
-        let h = l.intersect_with_surface(&c);
+        let h = l.intersect_with_surface(&c).unwrap();
         assert!(close(h[0], p(-1.0, 0.0, 0.0)) && close(h[1], p(1.0, 0.0, 0.0)));
         // Along a generator, unbounded both ways: 10000 behind the line's origin.
         let ax = InfiniteLine3D::create(p(1.0, 0.0, 3.0), Vector3::Z).unwrap();
         assert_eq!(
-            ax.intersect_with_surface(&c).as_slice(),
+            ax.intersect_with_surface(&c).unwrap().as_slice(),
             &[p(1.0, 0.0, 3.0 - 10000.0)]
         );
         // In a plane: the low end in line order.
         let xy = Surface::Plane(Plane::create(Point3::ORIGIN, Vector3::Z).unwrap());
         let seg = Line3D::create(p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
         assert_eq!(
-            seg.intersect_with_surface(&xy).as_slice(),
+            seg.intersect_with_surface(&xy).unwrap().as_slice(),
             &[p(0.0, 0.0, 0.0)]
         );
         let rev = Line3D::create(p(2.0, 0.0, 0.0), p(0.0, 0.0, 0.0)).unwrap();
         assert_eq!(
-            rev.intersect_with_surface(&xy).as_slice(),
+            rev.intersect_with_surface(&xy).unwrap().as_slice(),
             &[p(2.0, 0.0, 0.0)]
         );
         let pl = Surface::Plane(Plane::create(p(3.0, 0.0, 0.0), Vector3::X).unwrap());
         assert_eq!(
-            l.intersect_with_surface(&pl).as_slice(),
+            l.intersect_with_surface(&pl).unwrap().as_slice(),
             &[p(3.0, 0.0, 0.0)]
         );
         // Cone widening along +Z from radius 1 at z = 0: the line z = 1 meets it at |x| = 2.
         let k = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
         let l1 = InfiniteLine3D::create(p(-5.0, 0.0, 1.0), Vector3::X).unwrap();
-        let h = l1.intersect_with_surface(&k);
+        let h = l1.intersect_with_surface(&k).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-2.0, 0.0, 1.0)) && close(h[1], p(2.0, 0.0, 1.0)));
         // Below the apex (z = −3) the other nappe does not count.
         let l2 = InfiniteLine3D::create(p(-5.0, 0.0, -3.0), Vector3::X).unwrap();
-        assert!(l2.intersect_with_surface(&k).is_empty());
+        assert!(l2.intersect_with_surface(&k).unwrap().is_empty());
         let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
-        let h = l.intersect_with_surface(&t);
+        let h = l.intersect_with_surface(&t).unwrap();
         assert_eq!(h.len(), 4);
         for (got, want) in h.iter().zip([-4.0, -2.0, 2.0, 4.0]) {
             assert!(close(*got, p(want, 0.0, 0.0)), "{got:?}");
         }
         // Tangent to the top of the torus: one circle of contact, the line touches at two points.
         let top = InfiniteLine3D::create(p(-5.0, 0.0, 1.0), Vector3::X).unwrap();
-        let h = top.intersect_with_surface(&t);
+        let h = top.intersect_with_surface(&t).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-3.0, 0.0, 1.0)) && close(h[1], p(3.0, 0.0, 1.0)));
     }

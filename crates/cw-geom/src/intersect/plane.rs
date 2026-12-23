@@ -326,15 +326,86 @@ fn plane_cylinder(plane: &Plane, n: Vector3, surface: &Surface, core: &RuledCore
     out
 }
 
+/// Sections of a ruled surface whose major radius is zero (its minor axis, built from the
+/// zero major axis, is zero too, and its radius ratio is NaN).
+///
+/// - Cylinder: the base circle has no size, so it lies in every plane; a plane through the
+///   origin meets it in a coincident run, which comes back as two infinite lines whose origin
+///   and direction are NaN. Any other plane gives nothing.
+/// - Cone, with `d` the signed distance of the apex (the origin) from the plane:
+///   - `|d|` within the point tolerance: the intersection fails.
+///   - `d` above it: no closed section is tried; the plane is cut by the end planes of the
+///     ±1e4 box, which gives nothing when they are parallel to it, and otherwise lines that
+///     miss the apex, whose intersection with the cone fails.
+///   - `d` below it: a closed section is tried. On a plane perpendicular to the axis it is an
+///     elliptical arc centred where the axis meets the plane, with NaN axes and radii over
+///     `[−π, π]`, when the minor radius is not zero; any other closed attempt gives nothing.
+fn degenerate_ruled_section(
+    plane: &Plane,
+    n: Vector3,
+    surface: &Surface,
+) -> Result<SurfaceHits, GeomError> {
+    let (core, elliptical) = match surface {
+        Surface::Cylinder(c) => (c.core(), false),
+        Surface::EllipticalCylinder(c) => (c.core(), false),
+        Surface::Cone(c) => (c.core(), false),
+        Surface::EllipticalCone(c) => (c.core(), true),
+        _ => return Ok(SurfaceHits::new()),
+    };
+    let origin = core.frame.origin;
+    let d = n.dot(origin - plane.origin());
+    let mut out = SurfaceHits::new();
+    let nan3 = Vector3::new(f64::NAN, f64::NAN, f64::NAN);
+    if !core.is_cone() {
+        if d.abs() <= INTERSECTION_TOLERANCE {
+            let nan_point = Point3::new(f64::NAN, f64::NAN, f64::NAN);
+            for _ in 0..2 {
+                out.push(SurfaceIntersection::Curve(Curve3D::InfiniteLine(
+                    InfiniteLine3D::create(nan_point, nan3)?,
+                )));
+            }
+        }
+        return Ok(out);
+    }
+    let fail = || {
+        Err(GeomError::InternalValidation(
+            "plane intersection with a zero-radius cone failed",
+        ))
+    };
+    let axis = core.frame.z;
+    let perpendicular = n.is_parallel_to_with(axis, Tolerance::GLOBAL);
+    if d.abs() <= INTERSECTION_TOLERANCE {
+        return fail();
+    }
+    if d > 0.0 {
+        return if perpendicular { Ok(out) } else { fail() };
+    }
+    if perpendicular && elliptical && core.b != 0.0 {
+        let centre = origin + axis * (-d / n.dot(axis));
+        out.push(SurfaceIntersection::Curve(Curve3D::EllipticalArc(
+            crate::curve3d::EllipticalArc3D::create(
+                centre,
+                nan3,
+                nan3,
+                f64::NAN,
+                f64::NAN,
+                -PI,
+                PI,
+            )?,
+        )));
+    }
+    Ok(out)
+}
+
 /// Plane × cone.
 ///
 /// With `C` the origin, `a` the axis, `R` the radius, `s`, `c` the half-angle's sine and cosine,
 /// `p0` the plane origin and `n` its unit normal:
 ///
 /// 1. A cone with `|c| < 1e-10` is the plane through `C` perpendicular to `a`.
-/// 2. A plane through the apex (within `max(1e-10, |s|·tol)` of it, scaled by `s`) gives
-///    nothing when it cuts no generator; generators are half-lines, which have no curve
-///    type, so a plane containing one fails with [`GeomError::NullCollectionItem`].
+/// 2. A plane through the apex (within `max(1e-10, |s|·tol)` of it, scaled by `s`) gives the
+///    generators it contains as infinite lines, computed step for step as the reference does
+///    (see `kernel_cone`), and nothing when it touches only the apex.
 /// 3. A closed section is attempted when `s·((C − p0)·n) < R·c·(n·a)` (both sides negated
 ///    when the right one is negative). Perpendicular to the axis it is the exact
 ///    cross-section (parameter 0 along the reference direction); otherwise it is accepted
@@ -708,7 +779,7 @@ impl Plane {
             return Ok(SurfaceHits::new());
         }
         if surface.is_degenerate_ruled() {
-            return Ok(SurfaceHits::new());
+            return degenerate_ruled_section(self, n, surface);
         }
         let hits = match surface {
             Surface::Sphere(s) => plane_sphere(self, n, s),

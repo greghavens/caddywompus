@@ -862,7 +862,11 @@ impl Scene {
             let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
-            for h in line.intersect_with_surface(&f.surface).as_slice() {
+            for h in line
+                .intersect_with_surface(&f.surface)
+                .unwrap_or_default()
+                .as_slice()
+            {
                 let t = (*h - p).dot(dir);
                 if t > min_t && t <= far && f.contains(*h, boundary_tol) {
                     return true;
@@ -903,7 +907,11 @@ impl Scene {
             let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
-            for h in line.intersect_with_surface(&f.surface).as_slice() {
+            for h in line
+                .intersect_with_surface(&f.surface)
+                .unwrap_or_default()
+                .as_slice()
+            {
                 let t = (*h - p).dot(dir);
                 if t > self.eps && t <= far && f.contains(*h, self.strict_tol) {
                     hits.push(t);
