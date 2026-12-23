@@ -47,6 +47,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::CircleVarDistance { .. } => "CircleVarDistance",
         Constraint2D::OffsetCirclesVar { .. } => "OffsetCirclesVar",
         Constraint2D::EqualPointLineDistances { .. } => "EqualPointLineDistances",
+        Constraint2D::SymmetricCircles { .. } => "SymmetricCircles",
     }
 }
 
@@ -324,6 +325,15 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         ("EqualPointLineDistances", equal_point_line(false)),
+        (
+            "SymmetricCircles",
+            Constraint2D::SymmetricCircles {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+                line_body: 0,
+            },
+        ),
     ]
 }
 
@@ -387,10 +397,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 31);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 31);
 }
 
 #[test]
