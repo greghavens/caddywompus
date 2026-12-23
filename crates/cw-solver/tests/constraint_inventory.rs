@@ -3,7 +3,7 @@
 //! [`modelled_variant_name`] fails to compile when a variant is added without updating
 //! this file.
 
-use cw_solver::constraints::{BodyPair, Constraint2D, Local, pose_fn};
+use cw_solver::constraints::{BodyPair, Constraint2D, DimVar, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
 
 fn geom() -> BodyPair {
@@ -44,6 +44,8 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointPointVarDistance { .. } => "PointPointVarDistance",
         Constraint2D::PointLineVarDistance { .. } => "PointLineVarDistance",
         Constraint2D::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
+        Constraint2D::CircleVarDistance { .. } => "CircleVarDistance",
+        Constraint2D::OffsetCirclesVar { .. } => "OffsetCirclesVar",
     }
 }
 
@@ -278,7 +280,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 geom: geom(),
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
-                var: 0,
+                var: DimVar::Host(0),
             },
         ),
         (
@@ -291,7 +293,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1_body: 1,
                 line2: Local::pt(1.0, 0.0),
                 line2_body: 1,
-                var: 0,
+                var: DimVar::Host(0),
             },
         ),
         (
@@ -301,7 +303,23 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 point: Local::pt(0.0, 1.0),
                 line1: Local::pt(0.0, 0.0),
                 line2: Local::pt(1.0, 0.0),
-                var: 0,
+                var: DimVar::Host(0),
+            },
+        ),
+        (
+            "CircleVarDistance",
+            Constraint2D::CircleVarDistance {
+                geom: geom(),
+                swap: false,
+                var: DimVar::Own(0),
+            },
+        ),
+        (
+            "OffsetCirclesVar",
+            Constraint2D::OffsetCirclesVar {
+                geom: geom(),
+                swap: false,
+                var: DimVar::Own(0),
             },
         ),
     ]
@@ -318,10 +336,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 29);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 29);
 }
 
 #[test]
@@ -330,7 +348,11 @@ fn row_counts_and_bodies() {
     // coincidence is measured as one distance row).
     for (name, c) in modelled_reps() {
         let rows = match name {
-            "MirroredPoints" | "LineLineDistance" | "SignedLineLineDistance" | "OffsetCircles" => 2,
+            "MirroredPoints"
+            | "LineLineDistance"
+            | "SignedLineLineDistance"
+            | "OffsetCircles"
+            | "OffsetCirclesVar" => 2,
             _ => 1,
         };
         assert_eq!(c.rows(), rows, "{name} row count");
