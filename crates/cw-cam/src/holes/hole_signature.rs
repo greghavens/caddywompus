@@ -3,7 +3,11 @@
 
 use super::dimension::DimensionConstraint as Dc;
 use super::segment::{HoleFaceType, RadialChange, TemplateError};
-use super::segment_signature::{SegmentKind, SegmentSignature};
+use super::pmi::BadOptionalAccess;
+use super::segment::{extract_double_attribute, stoi, FilletType};
+use super::segment_signature::{SegmentKind, SegmentMatchingOptions, SegmentSignature};
+use crate::additive::fea::format_f;
+use crate::xml::Element;
 
 /// The template version this code writes (`HoleSignature::getTemplateVersion`).
 pub const CURRENT_TEMPLATE_VERSION: i32 = 19;
@@ -1218,5 +1222,454 @@ impl HoleSignature {
             }
         }
         out
+    }
+
+    // ----- comparison -----
+
+    /// `isEqual` (and `operator==`): the same hole type and segment for segment equal.
+    pub fn is_equal(&self, o: &Self) -> Result<bool, BadOptionalAccess> {
+        if self.len() != o.len() || self.hole_type != o.hole_type {
+            return Ok(false);
+        }
+        for (a, b) in self.segments.iter().zip(&o.segments) {
+            if !a.is_equal(b)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// `holeTypeMatches` of a template against a found hole: a blind template needs a blind
+    /// hole of the same display length that ends in a point (a last segment that is not a
+    /// cylinder and closes to a zero radius); a through template needs a through hole of the
+    /// same length; `either` only the same length; a legacy template allows the found hole
+    /// one optional bottom more.
+    #[must_use]
+    pub fn hole_type_matches_signature(&self, o: &HoleSignature) -> bool {
+        let last = o.segments.last().expect("a found hole has segments");
+        match self.hole_type {
+            HoleType::Blind => {
+                if o.hole_type != HoleType::Blind
+                    || o.segment_display_count() != self.segment_display_count()
+                    || last.base.face_type == HoleFaceType::Cylinder
+                {
+                    return false;
+                }
+                let v = last.bottom_radius().exact_or_nominal_value();
+                -EPS < v && v < EPS
+            }
+            HoleType::Through => {
+                o.hole_type == HoleType::Through && o.segment_display_count() == self.segment_display_count()
+            }
+            HoleType::Either => self.segment_display_count() == o.segment_display_count(),
+            HoleType::Legacy => {
+                let extra = o.has_optional_bottom() && last.base.face_type != HoleFaceType::Flat;
+                let want = if extra { self.segment_display_count() + 1 } else { self.segment_display_count() };
+                want == o.segment_display_count()
+            }
+        }
+    }
+
+    /// `matches`: both signatures valid and free of errors, the hole types match, and each
+    /// display segment matches its counterpart (with the flat below it when that flat
+    /// decides the step). The tolerance is the options' own when given, else this
+    /// signature's.
+    pub fn matches_view(
+        this: &dyn HoleSignatureView,
+        o: &dyn HoleSignatureView,
+        opts: &HoleMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
+        let (a, b) = (this.signature(), o.signature());
+        if std::ptr::eq(a, b) {
+            return Ok(true);
+        }
+        if !a.valid_flag || a.segments.is_empty() || this.has_errors() {
+            return Ok(false);
+        }
+        if !b.valid_flag || b.segments.is_empty() || o.has_errors() {
+            return Ok(false);
+        }
+        if !this.hole_type_matches(o) {
+            return Ok(false);
+        }
+        let seg = SegmentMatchingOptions {
+            operations: opts.operations,
+            color: opts.color,
+            symmetric: opts.symmetric,
+            geometry_only: opts.geometry_only,
+            check_split_face: opts.check_split_face,
+            tolerance: opts.tolerance.unwrap_or(a.tolerance),
+        };
+        let n = a.segment_display_count().min(b.segment_display_count());
+        for d in 0..n {
+            let i = a.segment_index_from_display_segment_index(d).expect("display index in range");
+            let j = b.segment_index_from_display_segment_index(d).expect("display index in range");
+            if !a.segments[i].matches(&b.segments[j], &seg)? {
+                return Ok(false);
+            }
+            if a.below_flat_must_match(i) {
+                let other_flat = b.segments.get(j + 1).filter(|s| s.base.face_type == HoleFaceType::Flat);
+                if a.is_flat(i + 1) {
+                    match other_flat {
+                        Some(f) if a.segments[i + 1].matches(f, &seg)? => {}
+                        _ => return Ok(false),
+                    }
+                } else if other_flat.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// `matches` of this signature against another plain signature.
+    pub fn matches(&self, o: &HoleSignature, opts: &HoleMatchingOptions) -> Result<bool, BadOptionalAccess> {
+        Self::matches_view(self, o, opts)
+    }
+
+    /// `matchesReverse`: a found hole that is not blind, with its fillets that have no
+    /// source geometry dropped, turned round, then matched.
+    pub fn matches_reverse(
+        this: &dyn HoleSignatureView,
+        found: &dyn HoleSignatureView,
+        reversed: &mut dyn HoleSignatureViewMut,
+        opts: &HoleMatchingOptions,
+    ) -> Result<bool, BadOptionalAccess> {
+        if found.signature().hole_type == HoleType::Blind {
+            return Ok(false);
+        }
+        {
+            let s = reversed.signature_mut();
+            for i in (0..s.len()).rev() {
+                let seg = &s.segments[i];
+                if seg.base.face_type == HoleFaceType::Torus && !seg.base.has_source_geometry() {
+                    s.remove_segments(i, i + 1);
+                }
+            }
+        }
+        reversed.reverse_hole();
+        Self::matches_view(this, reversed.as_view(), opts)
+    }
+
+    // ----- validation -----
+
+    /// `validate`: the first problem found is written to `message` and the signature stays
+    /// invalid; with none the valid flag is set.
+    pub fn validate(&mut self, message: &mut String) {
+        if self.segments.is_empty() {
+            *message = "Hole signature cannot have 0 segments.".into();
+            return;
+        }
+        if self.has_contracts_to_zero_error() {
+            *message =
+                "One of the segments contracts to 0 despite not being at the bottom of the signature.".into();
+            return;
+        }
+        if let Some(s) = self.segments.iter().find(|s| !s.is_valid()) {
+            *message = format!("Invalid segment definition for {} segment.", s.base.face_type.as_str());
+            return;
+        }
+        if self.is_flat(0) {
+            *message = "The first segment of a hole signature cannot be a flat.".into();
+            return;
+        }
+        let n = self.len();
+        if self.is_flat(n - 1) && self.segments[n - 1].is_expanding() {
+            *message = "The last segment of a hole signature cannot be an expanding flat.".into();
+            return;
+        }
+        if let Some(s) = self.segments.iter().find(|s| s.radial_change() == RadialChange::Undefined) {
+            *message = format!("{} segment has an undefined radial change.", s.base.face_type.as_str());
+            return;
+        }
+        if (1..n).any(|i| self.is_flat(i) && self.is_flat(i - 1)) {
+            *message = "A valid hole signature cannot have two consecutive flat segments.".into();
+            return;
+        }
+        for i in 0..n {
+            let s = &self.segments[i];
+            let what = if s.base.face_type == HoleFaceType::Cone { "chamfer" } else { "fillet" };
+            if s.is_upper_fillet() && (i + 1 >= n || self.face(i + 1) != HoleFaceType::Cylinder) {
+                *message = format!("Upper {what} does not have an attached cylinder segment.");
+                return;
+            }
+            if s.is_lower_fillet() && (i == 0 || self.face(i - 1) != HoleFaceType::Cylinder) {
+                *message = format!("Lower {what} does not have an attached cylinder segment.");
+                return;
+            }
+        }
+        if self.has_invalid_segment() {
+            *message = "Unable to construct a valid signature based on the segment definitions.".into();
+            return;
+        }
+        self.valid_flag = true;
+    }
+
+    // ----- XML -----
+
+    /// The signature read from a `holeSignature` element. A missing `version` reads as 0
+    /// and one newer than this code is refused. Templates before version 16 get their full
+    /// cylinder heights worked out, those before 4 lose a flat optional bottom, and those
+    /// before 13 (or without `holeType`) take their hole type from the last segment: legacy
+    /// when it closes to a point, blind otherwise. The result must validate.
+    pub fn from_xml(e: &Element) -> Result<Self, TemplateError> {
+        let mut s = Self::new();
+        let version = match e.get("version") {
+            Some(v) => stoi(v)?,
+            None => 0,
+        };
+        if version > CURRENT_TEMPLATE_VERSION {
+            return Err(TemplateError::VersionTooNew(version));
+        }
+        for c in &e.children {
+            s.add_segment_from_xml(c, version)?;
+        }
+        if e.get("tolerance").is_some() {
+            s.tolerance = extract_double_attribute(e, "tolerance")?;
+        }
+        if s.tolerance < 0.0 {
+            return Err(TemplateError::AttributeNegative("tolerance".into()));
+        }
+        if version < 16 {
+            s.update_cylinder_full_heights();
+        }
+        if version < 4 {
+            s.remove_flat_optional_bottom();
+        }
+        match e.get("holeType").filter(|_| version > 12) {
+            Some(t) => s.hole_type = HoleType::from_name(t)?,
+            None => {
+                if let Some(last) = s.segments.last() {
+                    let b = last.bottom_radius();
+                    let point = !b.is_undefined() && {
+                        let v = b.exact_or_nominal_value();
+                        -EPS < v && v < EPS
+                    };
+                    s.hole_type = if point { HoleType::Legacy } else { HoleType::Blind };
+                }
+            }
+        }
+        s.repair_threaded_through();
+        let mut message = String::new();
+        s.validate(&mut message);
+        if !s.is_valid() {
+            return Err(TemplateError::Invalid(format!(
+                "The hole signature specified in the XML template does not represent a valid hole.\n{message}"
+            )));
+        }
+        Ok(s)
+    }
+
+    /// `addSegment(Element, version)`: one `segment` child. From version 15 the
+    /// `segmentId` attribute is required and not negative (the next id moves past it);
+    /// before that the next id is used. From version 12 an optional `filletType` turns a
+    /// cone into a chamfer and a torus into a fillet. Unsupported faces are skipped.
+    fn add_segment_from_xml(&mut self, c: &Element, version: i32) -> Result<(), TemplateError> {
+        let ty = c.get("type").ok_or_else(|| TemplateError::AttributeMissing("type".into()))?;
+        let face = HoleFaceType::from_name(ty)?;
+        let fillet = match c.get("filletType").filter(|_| version >= 12) {
+            Some(f) => FilletType::from_name(f)?,
+            None => FilletType::None,
+        };
+        let id = if version < 15 {
+            self.next_available_segment_id()
+        } else {
+            let v = c.get("segmentId").ok_or_else(|| TemplateError::AttributeMissing("segmentId".into()))?;
+            if v.contains('-') {
+                return Err(TemplateError::AttributeNegative("segmentId".into()));
+            }
+            let id = stoi(v)? as u64;
+            if self.next_segment_id <= id {
+                self.next_segment_id = id + 1;
+            }
+            id
+        };
+        let seg = match (face, fillet) {
+            (HoleFaceType::Unsupported, _) => return Ok(()),
+            (HoleFaceType::Cylinder, _) => SegmentSignature::cylinder_from_xml(id, c, version)?,
+            (HoleFaceType::Cone, FilletType::None) => SegmentSignature::cone_from_xml(id, c, version)?,
+            (HoleFaceType::Cone, f) => SegmentSignature::chamfer_from_xml(id, f == FilletType::Upper, c, version)?,
+            (HoleFaceType::Flat, _) => SegmentSignature::flat_from_xml(id, c, version)?,
+            (HoleFaceType::Torus, FilletType::None) => SegmentSignature::torus_from_xml(id, c, version)?,
+            (HoleFaceType::Torus, _) => SegmentSignature::fillet_from_xml(id, c, version)?,
+        };
+        self.segments.push(seg);
+        Ok(())
+    }
+
+    /// `getAsXmlFragment`: a `holeSignature` element at the current version with the
+    /// tolerance (`%f`), the hole type and each segment.
+    pub fn to_xml(&self) -> Result<Element, BadOptionalAccess> {
+        let mut e = Element::new("holeSignature")
+            .attr("version", CURRENT_TEMPLATE_VERSION.to_string())
+            .attr("tolerance", format_f(self.tolerance))
+            .attr("holeType", self.hole_type.as_str());
+        for s in &self.segments {
+            e = e.child(s.to_xml(CURRENT_TEMPLATE_VERSION)?);
+        }
+        Ok(e)
+    }
+}
+
+/// The comparison switches of `HoleSignature::matches` (`HoleSignature::MatchingOptions`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HoleMatchingOptions {
+    /// Compare the operations that machine the segments.
+    pub operations: bool,
+    /// Compare the colours.
+    pub color: bool,
+    /// Compare the hole orientations (group signatures only).
+    pub orientation: bool,
+    /// Compare value against value, as when neither side is a template.
+    pub symmetric: bool,
+    /// Compare geometric values only.
+    pub geometry_only: bool,
+    /// Compare the split-face warnings as well as the large-face ones.
+    pub check_split_face: bool,
+    /// The tolerance; `None` takes the template signature's own.
+    pub tolerance: Option<f64>,
+}
+
+/// What `matches` asks of either side: its signature and the checks a group signature
+/// answers in its own way.
+pub trait HoleSignatureView {
+    /// The plain signature.
+    fn signature(&self) -> &HoleSignature;
+    /// `hasErrors`.
+    fn has_errors(&self) -> bool;
+    /// `holeTypeMatches` with this side as the template.
+    fn hole_type_matches(&self, o: &dyn HoleSignatureView) -> bool;
+}
+
+/// A copy that `matchesReverse` may edit and turn round.
+pub trait HoleSignatureViewMut {
+    /// The plain signature.
+    fn signature_mut(&mut self) -> &mut HoleSignature;
+    /// `reverseHole` as this kind of signature does it.
+    fn reverse_hole(&mut self);
+    /// The same object for matching.
+    fn as_view(&self) -> &dyn HoleSignatureView;
+}
+
+impl HoleSignatureView for HoleSignature {
+    fn signature(&self) -> &HoleSignature {
+        self
+    }
+
+    fn has_errors(&self) -> bool {
+        HoleSignature::has_errors(self)
+    }
+
+    fn hole_type_matches(&self, o: &dyn HoleSignatureView) -> bool {
+        self.hole_type_matches_signature(o.signature())
+    }
+}
+
+impl HoleSignatureViewMut for HoleSignature {
+    fn signature_mut(&mut self) -> &mut HoleSignature {
+        self
+    }
+
+    fn reverse_hole(&mut self) {
+        HoleSignature::reverse_hole(self);
+    }
+
+    fn as_view(&self) -> &dyn HoleSignatureView {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cylinder(s: &mut HoleSignature, r: f64, h: f64) {
+        let mut c = s.create_default_segment(HoleFaceType::Cylinder).unwrap();
+        if let SegmentKind::Cylinder(d) = &mut c.kind {
+            d.radius = Dc::exact(r);
+            d.height = Dc::exact(h);
+        }
+        s.segments.push(c);
+    }
+
+    fn one_cylinder() -> HoleSignature {
+        let mut s = HoleSignature::new();
+        cylinder(&mut s, 5.0, 10.0);
+        let mut m = String::new();
+        s.validate(&mut m);
+        s
+    }
+
+    #[test]
+    fn an_empty_signature_does_not_validate() {
+        let mut s = HoleSignature::new();
+        let mut m = String::new();
+        s.validate(&mut m);
+        assert_eq!(m, "Hole signature cannot have 0 segments.");
+        assert!(!s.is_valid());
+    }
+
+    #[test]
+    fn a_plain_cylinder_validates_and_writes_its_header() {
+        let s = one_cylinder();
+        assert!(s.is_valid());
+        let e = s.to_xml().unwrap();
+        assert_eq!(e.name, "holeSignature");
+        assert_eq!(e.get("version"), Some("19"));
+        assert_eq!(e.get("tolerance"), Some("0.005000"));
+        assert_eq!(e.get("holeType"), Some("either"));
+        assert_eq!(e.children.len(), 1);
+    }
+
+    #[test]
+    fn a_signature_reads_back_equal() {
+        let s = one_cylinder();
+        let back = HoleSignature::from_xml(&s.to_xml().unwrap()).unwrap();
+        assert!(back.is_equal(&s).unwrap());
+        assert!(back.matches(&s, &HoleMatchingOptions::default()).unwrap());
+    }
+
+    #[test]
+    fn a_newer_template_is_refused() {
+        let mut e = one_cylinder().to_xml().unwrap();
+        e.set_attr("version", "20");
+        assert_eq!(HoleSignature::from_xml(&e), Err(TemplateError::VersionTooNew(20)));
+    }
+
+    #[test]
+    fn an_old_template_takes_its_type_from_the_last_segment() {
+        let mut e = one_cylinder().to_xml().unwrap();
+        e.set_attr("version", "12");
+        // A cylinder does not close to a point, so the hole reads as blind.
+        assert_eq!(HoleSignature::from_xml(&e).unwrap().hole_type, HoleType::Blind);
+        e.set_attr("version", "13");
+        assert_eq!(HoleSignature::from_xml(&e).unwrap().hole_type, HoleType::Either);
+    }
+
+    #[test]
+    fn hole_types_match_by_kind_and_length() {
+        let mut t = one_cylinder();
+        let mut f = one_cylinder();
+        f.hole_type = HoleType::Through;
+        t.hole_type = HoleType::Blind;
+        assert!(!t.hole_type_matches_signature(&f));
+        t.hole_type = HoleType::Through;
+        assert!(t.hole_type_matches_signature(&f));
+        t.hole_type = HoleType::Either;
+        assert!(t.hole_type_matches_signature(&f));
+        // A blind found hole that ends in a cylinder never matches a blind template.
+        t.hole_type = HoleType::Blind;
+        f.hole_type = HoleType::Blind;
+        assert!(!t.hole_type_matches_signature(&f));
+    }
+
+    #[test]
+    fn a_blind_found_hole_never_matches_reversed() {
+        let t = one_cylinder();
+        let mut f = one_cylinder();
+        f.hole_type = HoleType::Blind;
+        let mut copy = f.clone();
+        let r = HoleSignature::matches_reverse(&t, &f, &mut copy, &HoleMatchingOptions::default());
+        assert_eq!(r, Ok(false));
     }
 }
