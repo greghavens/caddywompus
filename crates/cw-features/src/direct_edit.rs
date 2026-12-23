@@ -324,7 +324,10 @@ impl OffsetFacesFeatureInput {
     ///
     /// # Errors
     /// Code 3 for a null or empty list or a null element.
-    pub fn set_faces_raw(&mut self, faces: Option<Vec<Option<FaceId>>>) -> Result<(), FeatureError> {
+    pub fn set_faces_raw(
+        &mut self,
+        faces: Option<Vec<Option<FaceId>>>,
+    ) -> Result<(), FeatureError> {
         let mut checked = Vec::new();
         fill_elements(&mut checked, faces, "faces")?;
         self.faces = checked;
@@ -785,7 +788,11 @@ impl<'a> ReplaceFaceFeatures<'a> {
         let Some(target_faces) = target_faces else {
             return recorded(Err(FeatureError::NullArgument("targetFaces")));
         };
-        Ok(Self::create_input(source_faces, is_tangent_chain, target_faces))
+        Ok(Self::create_input(
+            source_faces,
+            is_tangent_chain,
+            target_faces,
+        ))
     }
 }
 
@@ -804,7 +811,9 @@ fn check_replace_entities(
     let mut source_body = None;
     for face in sources {
         let Some((body, _)) = comp.face_owner(*face) else {
-            return Err(FeatureError::InternalValidation("a source face does not resolve"));
+            return Err(FeatureError::InternalValidation(
+                "a source face does not resolve",
+            ));
         };
         match source_body {
             None => source_body = Some(body),
@@ -819,7 +828,9 @@ fn check_replace_entities(
     match target {
         Some(ReplaceFaceTarget::Face(face)) => {
             let Some((body, _)) = comp.face_owner(face) else {
-                return Err(FeatureError::InternalValidation("the target face does not resolve"));
+                return Err(FeatureError::InternalValidation(
+                    "the target face does not resolve",
+                ));
             };
             if body_is_solid(comp, body) == Some(true) {
                 return Err(FeatureError::RequestFailed(
@@ -829,7 +840,9 @@ fn check_replace_entities(
         }
         Some(ReplaceFaceTarget::SurfaceBody(body)) => match body_is_solid(comp, body) {
             None => {
-                return Err(FeatureError::InternalValidation("the target body does not resolve"));
+                return Err(FeatureError::InternalValidation(
+                    "the target body does not resolve",
+                ));
             }
             Some(true) => {
                 return Err(FeatureError::RequestFailed("the target body is a solid"));
@@ -933,7 +946,9 @@ impl<'a> ReplaceFaceFeature<'a> {
         let Some(source_faces) = source_faces else {
             return Err(FeatureError::NullArgument("sourceFaces"));
         };
-        let target = comp.replace_face_state(feature).and_then(ReplaceFaceState::target_faces);
+        let target = comp
+            .replace_face_state(feature)
+            .and_then(ReplaceFaceState::target_faces);
         check_replace_entities(comp, &source_faces, target)?;
         if let Some(s) = comp.replace_face_state_mut(feature) {
             s.source_faces = source_faces;
@@ -988,10 +1003,14 @@ fn check_surfaces(comp: &Component, surfaces: &[BodyId]) -> Result<(), FeatureEr
     comp.check_body_inputs(surfaces)?;
     for body in surfaces {
         if body_unresolvable(comp, *body) {
-            return Err(FeatureError::InternalValidation("a surface body does not resolve"));
+            return Err(FeatureError::InternalValidation(
+                "a surface body does not resolve",
+            ));
         }
         if body_is_solid(comp, *body) == Some(true) {
-            return Err(FeatureError::RequestFailed("only surface bodies are allowed"));
+            return Err(FeatureError::RequestFailed(
+                "only surface bodies are allowed",
+            ));
         }
     }
     Ok(())
@@ -1184,12 +1203,17 @@ fn create_remove(
     };
     match item {
         RemoveItem::Body(body) if body_unresolvable(comp, body) => {
-            return Err(FeatureError::InternalValidation("the body does not resolve"));
+            return Err(FeatureError::InternalValidation(
+                "the body does not resolve",
+            ));
         }
         RemoveItem::Occurrence(occurrence)
-            if comp.resolve_occurrence(occurrence).is_none() && !comp.is_occurrence_removed(occurrence) =>
+            if comp.resolve_occurrence(occurrence).is_none()
+                && !comp.is_occurrence_removed(occurrence) =>
         {
-            return Err(FeatureError::InternalValidation("the occurrence does not resolve"));
+            return Err(FeatureError::InternalValidation(
+                "the occurrence does not resolve",
+            ));
         }
         _ => {}
     }
@@ -1322,9 +1346,13 @@ mod tests {
         let base = add_base_feature(&mut comp).unwrap();
         let outside = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
         assert_eq!(outside.code(), FeatureErrorCode::InternalValidationError);
-        assert!(crate::base_feature::BaseFeature::start_edit(&mut comp, base));
+        assert!(crate::base_feature::BaseFeature::start_edit(
+            &mut comp, base
+        ));
         assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
-        assert!(crate::base_feature::BaseFeature::finish_edit(&mut comp, base));
+        assert!(crate::base_feature::BaseFeature::finish_edit(
+            &mut comp, base
+        ));
         let after = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
         assert_eq!(after.code(), FeatureErrorCode::InternalValidationError);
         let err = add_merge_faces(&mut direct, None).unwrap_err();
@@ -1338,7 +1366,9 @@ mod tests {
         let live = comp.allocate_occurrence();
         add_remove(&mut comp, Some(RemoveItem::Occurrence(gone))).unwrap();
         let base = add_base_feature(&mut comp).unwrap();
-        assert!(crate::base_feature::BaseFeature::start_edit(&mut comp, base));
+        assert!(crate::base_feature::BaseFeature::start_edit(
+            &mut comp, base
+        ));
         let mut input = MergeFacesFeatures::create_input(vec![face(1)], false).unwrap();
         input.set_creation_occurrence(Some(gone));
         let err = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
@@ -1370,7 +1400,8 @@ mod tests {
     #[test]
     fn offset_faces_set_input_faces_checks_then_gates() {
         let mut comp = Component::new();
-        let input = OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap();
+        let input =
+            OffsetFacesFeatures::create_input(vec![face(1)], ValueInput::Real(1.0)).unwrap();
         let id = add_offset_faces(&mut comp, &input).unwrap().unwrap();
         let err = OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![])).unwrap_err();
         assert!(matches!(err, FeatureError::InvalidArgument("inputFaces")));
@@ -1380,7 +1411,10 @@ mod tests {
         comp.roll_to(id).unwrap();
         OffsetFacesFeature::set_input_faces(&mut comp, id, Some(vec![face(9)])).unwrap();
         assert_eq!(
-            OffsetFacesFeatures::new(&comp).item(0).unwrap().input_faces(),
+            OffsetFacesFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .input_faces(),
             Some(&[face(9)][..])
         );
     }
@@ -1392,8 +1426,11 @@ mod tests {
     #[test]
     fn replace_face_setters_gate_before_the_null_check() {
         let mut comp = Component::new();
-        let input =
-            ReplaceFaceFeatures::create_input(vec![face(1)], true, ReplaceFaceTarget::Face(face(7)));
+        let input = ReplaceFaceFeatures::create_input(
+            vec![face(1)],
+            true,
+            ReplaceFaceTarget::Face(face(7)),
+        );
         let id = add_replace_face(&mut comp, &input).unwrap();
         let err = ReplaceFaceFeature::set_target_faces(&mut comp, id, None).unwrap_err();
         assert!(matches!(err, FeatureError::NotRolledBack));
@@ -1437,11 +1474,13 @@ mod tests {
         comp.roll_to(id).unwrap();
         ReverseNormalFeature::set_surfaces(&mut comp, id, Some(vec![body(5)])).unwrap();
         assert_eq!(
-            ReverseNormalFeatures::new(&comp).item(0).unwrap().surfaces(),
+            ReverseNormalFeatures::new(&comp)
+                .item(0)
+                .unwrap()
+                .surfaces(),
             Some(&[body(5)][..])
         );
     }
-
 
     // -----------------------------------------------------------------------
     // §3.5 Remove
@@ -1689,7 +1728,9 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         // The gated setters refuse it on a feature that passes the gate.
-        let normal = add_reverse_normal(&mut comp, Some(vec![body(42)])).unwrap().unwrap();
+        let normal = add_reverse_normal(&mut comp, Some(vec![body(42)]))
+            .unwrap()
+            .unwrap();
         let replace = add_replace_face(
             &mut comp,
             &ReplaceFaceFeatures::create_input(
