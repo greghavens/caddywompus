@@ -32,6 +32,7 @@ pub mod matlib;
 pub mod migrator;
 pub mod model;
 pub mod native;
+pub mod package_meta;
 pub mod physical;
 pub mod schema;
 pub mod spd;
