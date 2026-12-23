@@ -131,3 +131,36 @@ fn d_is_the_numeric_derivative() {
     let v = at("D(X*Y,Y)", &[5.0, 1.0]);
     assert!((v[0] - 5.0).abs() <= 1e-6, "{v:?}");
 }
+
+#[test]
+fn minrot_carries_a_vector_along_a_curve() {
+    // The normal of a planar circle is carried unchanged.
+    let v = at("MINROT(VEC(COS(X),SIN(X),0),VEC(0,0,1),0,3)", &[1.5]);
+    assert!(close(&v, &[0.0, 0.0, 1.0]), "{v:?}");
+    // On a line, the starting vector loses its part along the line.
+    let v = at("MINROT(VEC(X,0,0),VEC(1,1,0),0,1)", &[0.25]);
+    assert!(close(&v, &[0.0, 1.0, 0.0]), "{v:?}");
+    // Given a curve with a bounded range, it spans that range.
+    let v = at("MINROT(DOMAIN(VEC(X,0,0),0,1),VEC(0,1,0))", &[0.5]);
+    assert!(close(&v, &[0.0, 1.0, 0.0]), "{v:?}");
+}
+
+#[test]
+fn minrot_with_the_correction_stays_perpendicular() {
+    let l = law("MINROT(VEC(COS(X),SIN(X),X),VEC(0,0,1),0,2)");
+    l.set_alt_eval(&mut { Session::STOP }, true).expect("steps");
+    let v = evaluate(&l, &[1.0], None).expect("evaluates");
+    let t = [-(1.0f64).sin(), (1.0f64).cos(), 1.0];
+    let along = v[0] * t[0] + v[1] * t[1] + v[2] * t[2];
+    assert!(along.abs() <= 1e-6, "{v:?}");
+}
+
+#[test]
+fn minrot_differentiates_numerically() {
+    let l = law("MINROT(VEC(X,0,0),VEC(0,1,0),0,1)");
+    let d = l
+        .derivative(&mut { Session::STOP }, 0)
+        .expect("differentiates");
+    let v = evaluate(&d, &[0.5], None).expect("evaluates");
+    assert!(close(&v, &[0.0, 0.0, 0.0]), "{v:?}");
+}
