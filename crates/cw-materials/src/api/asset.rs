@@ -250,6 +250,10 @@ pub struct ApiAsset {
     pub library_id: String,
     /// Thumbnail image bytes.
     pub thumbnail: Option<Vec<u8>>,
+    /// The stored thumbnail paths, in stored order.
+    pub thumbnail_paths: Vec<String>,
+    /// The stored hidden flag.
+    pub hidden: bool,
     /// Properties in table order.
     pub properties: Vec<ApiProperty>,
     /// For a material: the linked Structural, Thermal and Fatigue sub-assets, in that order
@@ -288,6 +292,8 @@ impl ApiAsset {
             revision: 1,
             library_id: String::new(),
             thumbnail: None,
+            thumbnail_paths: Vec::new(),
+            hidden: false,
             properties: Vec::new(),
             parts: Vec::new(),
             appearance: None,
