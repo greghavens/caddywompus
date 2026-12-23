@@ -360,8 +360,8 @@ impl ConstraintSystem {
         }
     }
 
-    /// The re-snap of a curve parameter before the solve: a point on an ellipse (not at
-    /// its vertex, the radii fixed) moves its parameter to the closest point, searching
+    /// The re-snap of a curve parameter before the solve: a point on an ellipse (its
+    /// parameter not fixed, the radii fixed) moves its parameter to the closest point, searching
     /// from the current parameter.
     fn resnap_param(&mut self, c: &Constraint2D) {
         if let Constraint2D::PointOnEllipse {
@@ -369,7 +369,7 @@ impl ConstraintSystem {
             point,
             ellipse,
             param,
-            at_vertex: false,
+            fixed: false,
         } = c
             && self.radii_fixed(c)
             && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
@@ -1046,14 +1046,14 @@ impl ConstraintSystem {
                 geom,
                 point,
                 ellipse,
-                at_vertex: true,
-                ..
+                param,
+                fixed: true,
             } if self.radii_fixed(c) => {
                 let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
                 };
-                // The major vertex, fixed on the ellipse's body.
-                let v = ellipse.point(0.0);
+                // The ellipse point at the parameter, held on the ellipse's body.
+                let v = ellipse.point(self.aux.get(*param).copied().unwrap_or(0.0));
                 let piece = coincidence(a, *point, b, Local::pt(v.x, v.y));
                 (Shape::Single, vec![(self.next_seq(), piece)])
             }
