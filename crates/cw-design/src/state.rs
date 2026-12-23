@@ -238,6 +238,8 @@ pub(crate) struct EntryResult {
     pub solids: Vec<crate::properties::solid::BodySolid>,
     /// The exact B-Rep body of each body, when the compute reported one.
     pub breps: Vec<Option<cw_brep::BRepBody>>,
+    /// The naming tags of the faces and edges of each body, when the compute reported them.
+    pub naming: Vec<Vec<crate::recompute::EntityNaming>>,
     /// How many times the entry was computed.
     pub computations: u64,
     /// The wall-clock seconds the last compute of the entry took.
