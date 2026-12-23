@@ -575,17 +575,20 @@ The raw setter (`XLayerRipFeatureInput.cpp`) null-checks point one
 `0xf2`) but has **no** null check for point two — it dereferences the pointer directly,
 and no "Invalid pointTwoEntity argument" string exists in the binary. A null point two
 would crash the raw host; the typed model must reject it somehow.
-**Modeled:** a null point two is rejected with the verified second type literal
-("Invalid pointTwoEntity type", `0x115`).
-**Checked (2026-12-21, decompiled):** the string-table asymmetry is confirmed —
-`"Invalid pointOneEntity argument"` and `"Invalid gapDistance argument"` exist, `"Invalid pointTwoEntity type"` exists, but
-no
-`"Invalid pointTwoEntity argument"` string exists anywhere in the dumped tables; the
-definition-side redefine call sites pass point one/two entities by
-direct dereference. Whether a scripted null point two fails at the binding or crashes the
-raw host stays unsettled.
-**Needs:** oracle behavior of a scripted null point two (binding-level null vs crash).
-**Pin:** `rip_null_point_two_rejection`.
+**Settled (2026-12-22, decompiled): a scripted null point two fails at the binding, it
+does not crash.** The TypeScript binding (`RipFeatureInput::setBetweenPoints`) extracts
+each entity through its unwrap helper, which runs `v8::Value::ToObject` on the argument;
+for null or undefined that returns an empty handle, the unwrap yields null, and the
+binding throws `std::runtime_error("could not get Object Argument.")` before the raw
+vtable function is ever called (a missing argument uses the isolate's undefined
+sentinel — same path). The raw-host null dereference is therefore only reachable from a
+direct C++ call passing a null pointer.
+**Modeled (kept):** a null point two is rejected with the verified second type literal
+("Invalid pointTwoEntity type", `0x115`) — what the raw type check would throw for a
+pointer that is neither a vertex nor an edge. This matches the crate's convention of
+using the raw-surface literal for null arguments (point one, gap, edge, face).
+**Needs:** nothing further.
+**Pin:** `rip_null_point_two_rejection` (active regression test, no longer ignored).
 
 ### SM-34 — between-points offset lifecycle across endpoint switches (map U-38)
 The §9.4 header does not say whether switching an endpoint from vertex to edge creates
