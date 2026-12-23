@@ -789,6 +789,8 @@ pub fn asset_product_type(asset: &str) -> &'static str {
         "CAMAssetType" | "MachineBuilderToolbar" => "CAMProductType",
         "FusionDrawingAssetType" => "FusionDrawingProductType",
         "FlatPatternAssetType" => "FlatPatternProductType",
+        "AnimationAssetType" => "AnimationProductType",
+        "SimulationToolbar" => "SimStudiesProductType",
         _ => "DesignProductType",
     }
 }
