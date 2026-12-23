@@ -774,19 +774,16 @@ impl<'a> TypedReader<'a> {
         }
     }
 
-    /// The byte that opens or closes a subtype where a typed restore expects one: one byte of
-    /// any value, consumed. With text pending in the active block nothing is consumed (a
-    /// block holding only whitespace is dropped first).
+    /// The byte that opens or closes a subtype where a typed restore expects one: the next
+    /// tag, of any value, consumed. It is found as every typed value is: with text pending in
+    /// the active block nothing is consumed, and a text block (tag 0x12) is opened (one that
+    /// holds only whitespace is dropped and the next tag read instead).
     ///
     /// # Errors
-    /// [`ErrorKind::UnexpectedEof`] at the end of the data.
+    /// [`ErrorKind::UnexpectedEof`] at the end of the data; the errors of a text block's
+    /// length.
     pub fn subtype_mark(&mut self) -> Result<()> {
-        if self.settle_text() {
-            return Ok(());
-        }
-        let at = self.t.offset();
-        self.t.take_u8().map_err(|e| self.fix_eof(e, at))?;
-        Ok(())
+        self.source().map(|_| ())
     }
 
     /// A string: tag 0x07, 0x08 or 0x09 with its length and bytes. From text: a decimal
