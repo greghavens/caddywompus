@@ -1400,7 +1400,7 @@ mod tests {
         assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::Derive.class_type(),
-            "cw::features::DeriveFeature"
+            "cw::fusion::DeriveFeature"
         );
         assert!(FeatureClass::Derive.is_proxyable());
         assert_eq!(
