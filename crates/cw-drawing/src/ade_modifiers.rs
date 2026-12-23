@@ -1369,7 +1369,7 @@ fn are_axis_aligned(views: &[EngineViewData], a: &LinearDimension, b: &LinearDim
 
 /// A linear dimension and the other linear dimensions of its group spanning the same stretch
 /// of the same axis.
-fn axis_aligned_dimensions(
+pub(crate) fn axis_aligned_dimensions(
     views: &[EngineViewData],
     recipe: &DimensionRecipe,
     m: usize,
