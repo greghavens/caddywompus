@@ -309,9 +309,9 @@ mod tests {
         assert_eq!(feature.id(), id);
         assert_eq!(feature.input_faces().unwrap(), &faces[..]);
         assert_eq!(feature.is_chain_selection(), Some(true));
-        assert_eq!(comp.feature(id).unwrap().name(), "Unstitch1");
-        assert!(features.item_by_name("Unstitch1").is_some());
-        assert!(features.item_by_name("Unstitch2").is_none());
+        assert_eq!(comp.feature(id).unwrap().name(), "UnStitch1");
+        assert!(features.item_by_name("UnStitch1").is_some());
+        assert!(features.item_by_name("UnStitch2").is_none());
     }
 
     /// §6.3: a direct feature carries no state — the state readbacks return
