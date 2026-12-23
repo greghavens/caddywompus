@@ -12,7 +12,7 @@
 use crate::codec::{NarrowString, WideString};
 use crate::error::{F3dError, Result};
 use crate::member_defaults::DEFAULTS;
-use crate::members::{schema, Encoding, Member, Object, Value, NAMED};
+use crate::members::{Encoding, Member, NAMED, Object, Value, schema};
 use crate::prefix::Reference;
 use crate::registry::registered_version;
 
@@ -117,9 +117,11 @@ pub fn migrate_part(
     let s = schema(type_id.as_bytes())
         .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
     let to = registered_version(type_id.as_bytes()).unwrap_or(from);
-    let old = s
-        .layout(from)
-        .ok_or_else(|| invalid(format!("type {type_id} has no member set at version {from}")))?;
+    let old = s.layout(from).ok_or_else(|| {
+        invalid(format!(
+            "type {type_id} has no member set at version {from}"
+        ))
+    })?;
     let new = s
         .layout(to)
         .ok_or_else(|| invalid(format!("type {type_id} has no member set at version {to}")))?;
@@ -163,7 +165,13 @@ pub fn migrate_part(
 pub fn migrate_object(object: &Object, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Object> {
     let values: Vec<Value> = object.members.iter().map(|(_, v)| v.clone()).collect();
     let m = migrate_part(object.type_id, object.version, &values, versions)?;
-    object_from(object.type_id, m.version, m.values, object.base.as_deref(), versions)
+    object_from(
+        object.type_id,
+        m.version,
+        m.values,
+        object.base.as_deref(),
+        versions,
+    )
 }
 
 fn object_from(
@@ -230,12 +238,16 @@ fn carry(
         }
     }
     match (from, to, v) {
-        (Encoding::Strong | Encoding::Passive, Encoding::Strong, Value::Strong(r) | Value::Passive(r)) => {
-            Ok(Value::Strong(r.clone()))
-        }
-        (Encoding::Strong | Encoding::Passive, Encoding::Passive, Value::Strong(r) | Value::Passive(r)) => {
-            Ok(Value::Passive(r.clone()))
-        }
+        (
+            Encoding::Strong | Encoding::Passive,
+            Encoding::Strong,
+            Value::Strong(r) | Value::Passive(r),
+        ) => Ok(Value::Strong(r.clone())),
+        (
+            Encoding::Strong | Encoding::Passive,
+            Encoding::Passive,
+            Value::Strong(r) | Value::Passive(r),
+        ) => Ok(Value::Passive(r.clone())),
         _ => Err(invalid(format!(
             "a field changed from {from:?} to {to:?}, which a stored value cannot be carried across"
         ))),
@@ -336,7 +348,7 @@ pub fn zero(encoding: &Encoding) -> Result<Value> {
         other => {
             return Err(invalid(format!(
                 "{other:?} has no empty state defined by its layout"
-            )))
+            )));
         }
     })
 }
