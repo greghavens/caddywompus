@@ -811,17 +811,64 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
-    /// The unit normal at the parameters `uv`: the cross product of the first derivatives,
-    /// reversed on a left-handed surface.
+    /// The kernel's unit normal at the parameters `uv`. The plane gives its normal, the sphere
+    /// its radial direction and the torus the normal at its point. The other surfaces take the
+    /// cross product of the first derivatives (of the unit first derivatives where that
+    /// vanishes), reversed on a left-handed surface.
     pub(crate) fn eval_normal(&self, uv: [f64; 2]) -> Option<V> {
-        let (d, _) = self.evaluate(uv, 1)?;
-        let (pu, pv) = (d.derivs[0][0], d.derivs[0][1]);
-        let c = normalise([
-            pu[1] * pv[2] - pu[2] * pv[1],
-            pu[2] * pv[0] - pu[0] * pv[2],
-            pu[0] * pv[1] - pu[1] * pv[0],
-        ]);
-        Some(if self.left_handed_uv() { neg(c) } else { c })
+        match self {
+            Self::Plane { normal, .. } => Some(*normal),
+            Self::Sphere {
+                radius,
+                uv_oridir: o,
+                pole_dir: z,
+                reverse_v,
+                ..
+            } => {
+                let mut w = [
+                    o[2] * z[1] - o[1] * z[2],
+                    o[0] * z[2] - z[0] * o[2],
+                    z[0] * o[1] - o[0] * z[1],
+                ];
+                if *reverse_v {
+                    w = neg(w);
+                }
+                let (mut su, mut cu) = (uv[0].sin(), uv[0].cos());
+                if *radius < 0.0 {
+                    su = -su;
+                    cu = -cu;
+                }
+                let (sv, cv) = (uv[1].sin(), uv[1].cos());
+                Some(normalise([
+                    (sv * w[0] + cv * o[0]) * cu + z[0] * su,
+                    (sv * w[1] + cv * o[1]) * cu + z[1] * su,
+                    (sv * w[2] + cv * o[2]) * cu + z[2] * su,
+                ]))
+            }
+            Self::Torus { .. } => {
+                let (d, _) = self.evaluate(uv, 0)?;
+                Some(self.point_normal(d.point))
+            }
+            Self::Cone { .. } | Self::Spline { .. } => {
+                let (d, _) = self.evaluate(uv, 1)?;
+                let (pu, pv) = (d.derivs[0][0], d.derivs[0][1]);
+                let mut c = normalise([
+                    pu[1] * pv[2] - pu[2] * pv[1],
+                    pu[2] * pv[0] - pu[0] * pv[2],
+                    pu[0] * pv[1] - pu[1] * pv[0],
+                ]);
+                if c == [0.0; 3] {
+                    let a = normalise(pv);
+                    let b = normalise(pu);
+                    c = normalise([
+                        a[2] * b[1] - b[2] * a[1],
+                        b[2] * a[0] - a[2] * b[0],
+                        b[0] * a[1] - a[0] * b[1],
+                    ]);
+                }
+                Some(if self.left_handed_uv() { neg(c) } else { c })
+            }
+        }
     }
 
     /// The point and its first `nd` orders of derivatives at `(u, v)`; returns the number of
