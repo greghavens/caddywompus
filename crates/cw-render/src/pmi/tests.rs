@@ -905,18 +905,45 @@ fn hole_note_inputs_follow_the_resolved_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_iso286_cells() {
-    // U-PMI-14: sample cells of the fit database (mm).
-    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
-    assert!(close(iso286::hole_lower_tolerance("H7", 25.0), 0.0));
-    assert!(close(iso286::hole_upper_tolerance("H7", 25.0), 0.021));
-    assert!(close(iso286::shaft_upper_tolerance("g6", 25.0), -0.007));
-    assert!(close(iso286::shaft_lower_tolerance("g6", 25.0), -0.020));
-    assert!(close(iso286::shaft_upper_tolerance("h6", 6.0), 0.0));
-    assert!(close(iso286::shaft_lower_tolerance("h6", 6.0), -0.008));
-    assert!(iso286::is_valid_hole_tolerance("H7", 25.0));
-    assert!(!iso286::is_valid_hole_tolerance("Q7", 25.0));
+fn iso286_cells_match_the_product_database() {
+    // (hole?, code, size in mm, lower, upper), compared within 1e-4 mm as the product's
+    // own database check does.
+    let cells: [(bool, &str, f64, f64, f64); 14] = [
+        (true, "H7", 10.0, 0.0, 0.015),
+        (false, "h6", 10.0, -0.009, 0.0),
+        (true, "H7", 50.0, 0.0, 0.025),
+        (false, "h6", 50.0, -0.016, 0.0),
+        (true, "H7", 1280.0, 0.0, 0.125),
+        (false, "h6", 1280.0, -0.078, 0.0),
+        (true, "H18", 2400.0, 0.0, 28.0),
+        (false, "h18", 2400.0, -28.0, 0.0),
+        (true, "G6", 387.0, 0.018, 0.054),
+        (false, "h7", 387.0, -0.057, 0.0),
+        (true, "K4", 2400.0, -0.055, 0.0),
+        (false, "f16", 2400.0, -11.13, -0.13),
+        (true, "P6", 48.0, -0.037, -0.021),
+        (false, "p1", 48.0, 0.026, 0.0275),
+    ];
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-4;
+    for (hole, code, size, lower, upper) in cells {
+        let (lo, up) = if hole {
+            (
+                iso286::hole_lower_tolerance(code, size),
+                iso286::hole_upper_tolerance(code, size),
+            )
+        } else {
+            (
+                iso286::shaft_lower_tolerance(code, size),
+                iso286::shaft_upper_tolerance(code, size),
+            )
+        };
+        assert!(near(lo, lower) && near(up, upper), "{code} {size}: {lo} {up}");
+    }
+    assert!(iso286::is_over_max_support_size(10000.1));
+    assert!(!iso286::is_over_max_support_size(10000.0));
+    assert!(!iso286::is_valid_hole_tolerance("nan", 24.0));
+    assert!(!iso286::is_valid_shaft_tolerance("nan", 24.0));
+    assert!(iso286::is_valid_shaft_tolerance("k16", 14.0));
 }
 
 fn snapshot(all: &PmiAnnotations) -> Vec<(PmiId, String)> {
