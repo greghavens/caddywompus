@@ -46,14 +46,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::document::Simulations;
 use crate::enums::{SolveDetailsMessageSeverities, StudyMeshStates, StudyResultStates};
-use crate::errfile::ErrorEntry;
 pub use crate::errfile::ERROR_FILE;
+use crate::errfile::ErrorEntry;
 use crate::error::{ErrorCode, SimError};
 use crate::jobxml;
 use crate::progress::{self, Frame};
 use crate::study::{SolveDetails, SolveDetailsMessage, StudyFuture};
-
-/// The error file name (ext §6.3/§6.4).
 
 /// The local solver configuration (§6.1): the executable the local solve
 /// pipeline spawns. A document without one refuses [`Studies::solve`] and
@@ -87,6 +85,9 @@ fn create_solve_folder() -> std::io::Result<PathBuf> {
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let folder =
         std::env::temp_dir().join(format!("cw-simulation-solve-{}-{seq}", std::process::id()));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder)?;
+    }
     std::fs::create_dir_all(&folder)?;
     Ok(folder)
 }
@@ -236,7 +237,7 @@ fn apply_outcome(
         study.set_last_solve_time_to_now();
     }
     study.set_solve_details(SolveDetails::new(
-        &timestamp_label(chrono::Local::now().naive_local()),
+        timestamp_label(chrono::Local::now().naive_local()),
         messages.to_vec(),
     ));
 }
