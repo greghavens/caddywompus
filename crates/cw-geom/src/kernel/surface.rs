@@ -667,6 +667,82 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
+    /// choosing among several feet the one near `guess` when given. `None` for the surfaces
+    /// whose feet are found through the point cache instead.
+    pub(crate) fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
+        match self {
+            Self::Plane { root, normal: n, .. } => {
+                let s = (root[1] - pos[1]) * n[1]
+                    + (root[0] - pos[0]) * n[0]
+                    + (root[2] - pos[2]) * n[2];
+                Some((
+                    [s * n[0] + pos[0], s * n[1] + pos[1], s * n[2] + pos[2]],
+                    *n,
+                ))
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                if is_zero(d, RESABS) {
+                    d = match guess {
+                        Some(g) => {
+                            let (e, _) = self.evaluate(g, 0)?;
+                            let q = e.point;
+                            [q[0] - centre[0], q[1] - centre[1], q[2] - centre[2]]
+                        }
+                        None => [1.0, 0.0, 0.0],
+                    };
+                }
+                let mut n = normalise(d);
+                if *radius < 0.0 {
+                    n = neg(n);
+                }
+                if let Some(g) = guess {
+                    let gn = self.eval_normal(g)?;
+                    if n[1] * gn[1] + n[0] * gn[0] + n[2] * gn[2] < 0.0 {
+                        n = neg(n);
+                    }
+                }
+                let r = *radius;
+                Some((
+                    [r * n[0] + centre[0], r * n[1] + centre[1], r * n[2] + centre[2]],
+                    n,
+                ))
+            }
+            Self::Torus {
+                centre,
+                normal: nn,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => Some(torus_point_perp(
+                *centre,
+                *nn,
+                *major_radius,
+                *minor_radius,
+                *uv_oridir,
+                *reverse_v,
+                pos,
+                guess,
+            )),
+            Self::Cone { .. } | Self::Spline { .. } => None,
+        }
+    }
+
+    /// The unit normal at the parameters `uv`: the cross product of the first derivatives,
+    /// reversed on a left-handed surface.
+    pub(crate) fn eval_normal(&self, uv: [f64; 2]) -> Option<V> {
+        let (d, _) = self.evaluate(uv, 1)?;
+        let (pu, pv) = (d.derivs[0][0], d.derivs[0][1]);
+        let c = normalise([
+            pu[1] * pv[2] - pu[2] * pv[1],
+            pu[2] * pv[0] - pu[0] * pv[2],
+            pu[0] * pv[1] - pu[1] * pv[0],
+        ]);
+        Some(if self.left_handed_uv() { neg(c) } else { c })
+    }
+
     /// The point and its first `nd` orders of derivatives at `(u, v)`; returns the number of
     /// orders evaluated, `None` when the surface cannot be evaluated.
     pub(crate) fn evaluate(&self, uv: [f64; 2], nd: usize) -> Option<(SurfaceDerivs, usize)> {
@@ -735,6 +811,133 @@ impl<'a> KernelSurface<'a> {
             }
         }
     }
+}
+
+/// The torus's foot of the perpendicular from `pos` and the unit normal there.
+///
+/// The foot lies on the tube circle through the nearest point of the core circle (the one
+/// facing the guess when the guess is given). On a lemon or apple torus the tube angle is kept
+/// within the surface's range, moved to its nearer end when it falls outside.
+#[allow(clippy::too_many_arguments)]
+fn torus_point_perp(
+    c: V,
+    n: V,
+    major: f64,
+    minor: f64,
+    ori: V,
+    reverse_v: bool,
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> (V, V) {
+    let (dx, dy, dz) = (pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]);
+    let h = n[1] * dy + n[0] * dx + n[2] * dz;
+    let mut ring = [dx - n[0] * h, dy - n[1] * h, dz - n[2] * h];
+    let ring_len_sq = ring[0] * ring[0] + ring[1] * ring[1] + ring[2] * ring[2];
+    let guess_v = |g: [f64; 2]| if reverse_v { -g[1] } else { g[1] };
+    if RESABS * RESABS <= ring_len_sq {
+        if let Some(g) = guess {
+            let o = normalise(ori);
+            let w = normalise([
+                n[1] * o[2] - n[2] * o[1],
+                n[2] * o[0] - n[0] * o[2],
+                n[0] * o[1] - n[1] * o[0],
+            ]);
+            let v = atan2_or_zero(
+                w[1] * ring[1] + w[0] * ring[0] + w[2] * ring[2],
+                o[1] * ring[1] + o[0] * ring[0] + o[2] * ring[2],
+            );
+            let mut gv = guess_v(g);
+            map_into_interval(v, v + TAU, &mut gv, TAU);
+            if v + FRAC_PI_2 < gv && gv < v + 3.0 * FRAC_PI_2 {
+                ring = neg(ring);
+            }
+        }
+    } else if let Some(g) = guess {
+        let o = normalise(ori);
+        let w = normalise([
+            o[2] * n[1] - n[2] * o[1],
+            n[2] * o[0] - n[0] * o[2],
+            n[0] * o[1] - o[0] * n[1],
+        ]);
+        let gv = guess_v(g);
+        let (s, cs) = (gv.sin(), gv.cos());
+        ring = [
+            o[0] * cs + w[0] * s,
+            o[1] * cs + w[1] * s,
+            o[2] * cs + w[2] * s,
+        ];
+    } else {
+        ring = normalise(ori);
+    }
+    let k = major / len(ring);
+    ring = [ring[0] * k, ring[1] * k, ring[2] * k];
+    let mut dd = [dx - ring[0], dy - ring[1], dz - ring[2]];
+    let mut rh = normalise(ring);
+    if minor < 0.0 {
+        rh = neg(rh);
+    }
+    let mut recompute;
+    let mut a;
+    if is_zero(dd, RESABS) {
+        recompute = guess.is_some();
+        match guess {
+            Some(g) => a = g[0],
+            None => {
+                dd = ring;
+                a = 0.0;
+            }
+        }
+    } else {
+        recompute = false;
+        a = atan2_or_zero(
+            n[1] * dd[1] + n[0] * dd[0] + n[2] * dd[2],
+            rh[1] * dd[1] + rh[0] * dd[0] + rh[2] * dd[2],
+        );
+        if let (true, Some(g)) = (0.0 < major, guess) {
+            let mut gu = g[0];
+            map_into_interval(a, a + TAU, &mut gu, TAU);
+            if a + FRAC_PI_2 < gu && gu < a + 3.0 * FRAC_PI_2 {
+                a += PI;
+                recompute = true;
+            }
+        }
+    }
+    if minor.abs() + RESABS > major {
+        let mut lim = atan2_or_zero(KernelSurface::torus_apex_dist(major, minor), -major);
+        if (major - minor.abs()).abs() < RESABS {
+            lim = PI;
+        }
+        map_into_interval(-lim, lim, &mut a, TAU);
+        let tol = RESABS / minor.abs().max(RESABS);
+        if !Interval::new(-lim, lim).contains(a, tol) {
+            let apple = 0.0 < major && major <= minor.abs() - RESABS;
+            if apple || !map_into_interval(-lim, lim, &mut a, PI) {
+                let up = 0.0 <= dd[1] * n[1] + dd[0] * n[0] + dd[2] * n[2];
+                a = if up { lim } else { -lim };
+            }
+            recompute = true;
+        }
+    }
+    if recompute {
+        let (s, cs) = (a.sin(), a.cos());
+        dd = [
+            rh[0] * cs + s * n[0],
+            s * n[1] + rh[1] * cs,
+            s * n[2] + rh[2] * cs,
+        ];
+    }
+    let mut nrm = normalise(dd);
+    if minor < 0.0 {
+        nrm = neg(nrm);
+    }
+    (
+        [
+            minor * nrm[0] + ring[0] + c[0],
+            ring[1] + c[1] + minor * nrm[1],
+            ring[2] + c[2] + minor * nrm[2],
+        ],
+        nrm,
+    )
 }
 
 fn plane_eval(
@@ -1065,6 +1268,38 @@ mod tests {
                         && (n[2] - c[2]).abs() < 1e-12,
                     "{s:?}: normal {n:?} vs {c:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn perpendicular_feet_lie_on_the_surface_along_the_normal() {
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let surfaces = [
+            Surface::Sphere(Sphere::create(o, 3.0).unwrap()),
+            Surface::Torus(Torus::create(o, ax, 5.0, 1.5).unwrap()),
+            Surface::Plane(crate::surface::Plane::create(o, Vector3::new(0.0, 1.0, 1.0)).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let nrm = k.point_normal(d.point);
+                let off = [
+                    d.point[0] + 0.25 * nrm[0],
+                    d.point[1] + 0.25 * nrm[1],
+                    d.point[2] + 0.25 * nrm[2],
+                ];
+                for g in [None, Some(uv)] {
+                    let (foot, n) = k.point_perp(off, g).unwrap();
+                    assert!(
+                        (0..3).all(|i| (foot[i] - d.point[i]).abs() < 1e-12),
+                        "{s:?} {uv:?} {g:?}: {foot:?} vs {:?}",
+                        d.point
+                    );
+                    assert!((0..3).all(|i| (n[i] - nrm[i]).abs() < 1e-12));
+                }
             }
         }
     }
