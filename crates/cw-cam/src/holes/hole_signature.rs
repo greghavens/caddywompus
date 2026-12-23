@@ -1,6 +1,8 @@
 //! Hole signatures (`HoleSignature`): the ordered segments of one hole from top to bottom, its
 //! hole type, and the editing rules that keep the flats between segments consistent.
 
+use std::collections::BTreeSet;
+
 use super::dimension::DimensionConstraint as Dc;
 use super::segment::{HoleFaceType, RadialChange, TemplateError};
 use super::operation::{GeometryType, HoleGeometryIndex, HoleOperationData, HoleOperationType, ToolSelectionMethod, ToolSelectionOptions};
@@ -1604,6 +1606,133 @@ impl HoleSignature {
     pub fn can_simple_drill(&self) -> bool {
         !self.decompose_into_simple_drill_operation_groups().is_empty()
     }
+
+    // ----- geometry indices -----
+
+    /// `getAvailableGeometryIndices`: one index of `kind` for each component that can carry
+    /// it (`includeComponentIndexInGeometryIndices`), with the bottom of a hole that is not
+    /// blind for chains; the bottom's segment id is -1.
+    #[must_use]
+    pub fn available_geometry_indices(&self, kind: GeometryType) -> Vec<HoleGeometryIndex> {
+        let n = self.len();
+        let mut count = n;
+        if n != 0 && kind == GeometryType::Chain && self.hole_type != HoleType::Blind {
+            count += 1;
+        }
+        (0..count)
+            .filter(|&i| self.include_component_index_in_geometry_indices(kind as u32, i))
+            .map(|i| {
+                let sid = if i == n { -1 } else { segment_id_i32(&self.segments[i]) };
+                HoleGeometryIndex::new(index_i32(i), sid, kind)
+            })
+            .collect()
+    }
+
+    /// `remapGeometryIndices`: each index moved to where its segment id now sits (-1 is the
+    /// bottom of the hole, an id that is gone gives index -1).
+    #[must_use]
+    pub fn remap_geometry_indices(&self, mapping: &BTreeSet<HoleGeometryIndex>) -> BTreeSet<HoleGeometryIndex> {
+        mapping
+            .iter()
+            .map(|g| {
+                let index = if g.segment_id == -1 {
+                    index_i32(self.len())
+                } else {
+                    self.segments
+                        .iter()
+                        .position(|s| segment_id_i32(s) == g.segment_id)
+                        .map_or(-1, index_i32)
+                };
+                HoleGeometryIndex::new(index, g.segment_id, g.kind)
+            })
+            .collect()
+    }
+
+    /// `getEquivalentGeometryMapping`: a mapping written against `template` carried over to
+    /// this signature by display position. The bottom stays the bottom; a flat goes to the
+    /// segment after the display segment matching the one above it; any other segment to
+    /// the display segment at its position. Positions this signature does not have drop out.
+    #[must_use]
+    pub fn equivalent_geometry_mapping(
+        &self,
+        template: &HoleSignature,
+        mapping: &BTreeSet<HoleGeometryIndex>,
+    ) -> BTreeSet<HoleGeometryIndex> {
+        let shown = self.segment_display_count();
+        let mut out = BTreeSet::new();
+        for g in mapping {
+            let k = g.index;
+            if usize::try_from(k).ok() == Some(template.len()) {
+                out.insert(HoleGeometryIndex::new(index_i32(self.len()), -1, g.kind));
+                continue;
+            }
+            let Ok(ku) = usize::try_from(k) else {
+                continue;
+            };
+            let flat = !template.segments[ku].is_display_segment();
+            let d = if flat { ku.checked_sub(1).and_then(|a| template.display_segment_index(Some(a))) } else {
+                template.display_segment_index(Some(ku))
+            };
+            let Some(d) = d.filter(|&d| d < shown) else {
+                continue;
+            };
+            let Some(j) = self.segment_index_from_display_segment_index(d) else {
+                continue;
+            };
+            let j = if flat { j + 1 } else { j };
+            if let Some(s) = self.segments.get(j) {
+                out.insert(HoleGeometryIndex::new(index_i32(j), segment_id_i32(s), g.kind));
+            }
+        }
+        out
+    }
+
+    /// `unpackSegmentForEditing`: segment `i` with its neighbours. For a primary segment that
+    /// is the primary segments either side, the fillet or chamfer on each edge, the flat
+    /// above and below, and the nearest other segment above and below.
+    #[must_use]
+    pub fn unpack_segment(&self, i: usize) -> UnpackedSegment {
+        let mut u = UnpackedSegment { index: i, ..UnpackedSegment::default() };
+        if !self.segments[i].is_primary_segment() {
+            return u;
+        }
+        let p = self.primary_segment_index(Some(i)).expect("index given");
+        if p > 0 {
+            u.previous_primary = self.segment_index_from_primary_segment_index(Some(p - 1)).map(|s| (p - 1, s));
+        }
+        if p + 1 < self.primary_segment_count() {
+            u.next_primary = self.segment_index_from_primary_segment_index(Some(p + 1)).map(|s| (p + 1, s));
+        }
+        for j in (0..i).rev() {
+            let s = &self.segments[j];
+            if j == i - 1 && s.is_upper_fillet() {
+                u.upper_edge = Some(j);
+            } else if s.base.face_type != HoleFaceType::Flat {
+                u.above = Some(j);
+                break;
+            } else {
+                u.above_flat = Some(j);
+            }
+        }
+        for j in i + 1..self.len() {
+            let s = &self.segments[j];
+            if j == i + 1 && s.is_lower_fillet() {
+                u.lower_edge = Some(j);
+            } else if s.base.face_type != HoleFaceType::Flat {
+                u.below = Some(j);
+                break;
+            } else {
+                u.below_flat = Some(j);
+            }
+        }
+        u
+    }
+
+    /// `unpackPrimarySegment`: `unpackSegment` of the `p`-th primary segment.
+    #[must_use]
+    pub fn unpack_primary_segment(&self, p: usize) -> Option<UnpackedSegment> {
+        self.segment_index_from_primary_segment_index(Some(p)).map(|i| self.unpack_segment(i))
+    }
     // ----- validation -----
 
     /// `validate`: the first problem found is written to `message` and the signature stays
@@ -1762,6 +1891,33 @@ impl HoleSignature {
         }
         Ok(e)
     }
+}
+
+/// A segment with its neighbours (`HoleSignature::EditableUnpackedSegment`), as indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UnpackedSegment {
+    pub index: usize,
+    /// The primary segment before, as (primary index, segment index).
+    pub previous_primary: Option<(usize, usize)>,
+    pub next_primary: Option<(usize, usize)>,
+    /// The fillet or chamfer on the top edge.
+    pub upper_edge: Option<usize>,
+    /// The fillet or chamfer on the bottom edge.
+    pub lower_edge: Option<usize>,
+    pub above_flat: Option<usize>,
+    pub below_flat: Option<usize>,
+    /// The nearest segment above that is not a flat (or the top edge round).
+    pub above: Option<usize>,
+    pub below: Option<usize>,
+}
+
+fn index_i32(i: usize) -> i32 {
+    i32::try_from(i).expect("segment index fits")
+}
+
+/// A segment id as the geometry indices hold it.
+fn segment_id_i32(s: &SegmentSignature) -> i32 {
+    s.base.segment_id as i32
 }
 
 /// `CylinderSegmentSignature::hasPMICounterboreRadius`: the PMI counterbore radius has a
@@ -1977,6 +2133,77 @@ mod tests {
         assert!(s.can_simple_drill());
         s.valid_flag = false;
         assert!(!s.can_simple_drill());
+    }
+
+    fn counterbore() -> HoleSignature {
+        let mut s = HoleSignature::new();
+        cylinder(&mut s, 5.0, 3.0);
+        cylinder(&mut s, 3.0, 10.0);
+        let f = SegmentSignature::flat_between(9, &s.segments[0], &s.segments[1], RadialChange::Decreasing);
+        s.segments.insert(1, f);
+        s
+    }
+
+    #[test]
+    fn chains_reach_the_bottom_of_a_hole_that_is_not_blind() {
+        let mut s = counterbore();
+        let ids: Vec<i32> = s.segments.iter().map(|g| g.base.segment_id as i32).collect();
+        let chains = s.available_geometry_indices(GeometryType::Chain);
+        assert_eq!(chains.len(), 4);
+        assert_eq!(chains[3], HoleGeometryIndex::new(3, -1, GeometryType::Chain));
+        assert_eq!(chains[1].segment_id, ids[1]);
+        s.hole_type = HoleType::Blind;
+        assert_eq!(s.available_geometry_indices(GeometryType::Chain).len(), 3);
+        // Faces exist for the cylinders only.
+        let faces = s.available_geometry_indices(GeometryType::CircularFace);
+        assert_eq!(faces.iter().map(|g| g.index).collect::<Vec<_>>(), vec![0, 2]);
+    }
+
+    #[test]
+    fn indices_follow_their_segment_ids() {
+        let s = counterbore();
+        let id2 = s.segments[2].base.segment_id as i32;
+        let m: BTreeSet<_> = [
+            HoleGeometryIndex::new(0, id2, GeometryType::CircularFace),
+            HoleGeometryIndex::new(5, -1, GeometryType::Chain),
+            HoleGeometryIndex::new(1, 999, GeometryType::Pocket),
+        ]
+        .into_iter()
+        .collect();
+        let r = s.remap_geometry_indices(&m);
+        assert!(r.contains(&HoleGeometryIndex::new(2, id2, GeometryType::CircularFace)));
+        assert!(r.contains(&HoleGeometryIndex::new(3, -1, GeometryType::Chain)));
+        assert!(r.contains(&HoleGeometryIndex::new(-1, 999, GeometryType::Pocket)));
+    }
+
+    #[test]
+    fn a_mapping_carries_over_by_display_position() {
+        let t = counterbore();
+        let mut s = counterbore();
+        s.segments[2].base.segment_id = 40;
+        let m: BTreeSet<_> = [
+            HoleGeometryIndex::new(1, 0, GeometryType::Chain),
+            HoleGeometryIndex::new(2, 0, GeometryType::CircularFace),
+            HoleGeometryIndex::new(3, 0, GeometryType::Chain),
+        ]
+        .into_iter()
+        .collect();
+        let e = s.equivalent_geometry_mapping(&t, &m);
+        assert!(e.contains(&HoleGeometryIndex::new(1, s.segments[1].base.segment_id as i32, GeometryType::Chain)));
+        assert!(e.contains(&HoleGeometryIndex::new(2, 40, GeometryType::CircularFace)));
+        assert!(e.contains(&HoleGeometryIndex::new(3, -1, GeometryType::Chain)));
+    }
+
+    #[test]
+    fn a_segment_unpacks_with_its_neighbours() {
+        let s = counterbore();
+        let u = s.unpack_segment(2);
+        assert_eq!(u.previous_primary, Some((0, 0)));
+        assert_eq!(u.next_primary, None);
+        assert_eq!((u.above_flat, u.above), (Some(1), Some(0)));
+        assert_eq!((u.below_flat, u.below), (None, None));
+        assert_eq!(s.unpack_primary_segment(0).unwrap().next_primary, Some((1, 2)));
+        assert_eq!(s.unpack_segment(1).above, None);
     }
 
     #[test]
