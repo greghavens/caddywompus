@@ -751,9 +751,9 @@ mod tests {
         let state = comp.trim_state(id).unwrap();
         assert_eq!(state.cells().len(), 1);
         assert!(state.cells()[0].is_selected());
-        assert_eq!(comp.feature(id).unwrap().name(), "Trim1");
-        assert!(features.item_by_name("Trim1").is_some());
-        assert!(features.item_by_name("Trim2").is_none());
+        assert_eq!(comp.feature(id).unwrap().name(), "SurfaceTrim1");
+        assert!(features.item_by_name("SurfaceTrim1").is_some());
+        assert!(features.item_by_name("SurfaceTrim2").is_none());
     }
 
     /// §6.3: a direct feature carries no state — the state readbacks return
