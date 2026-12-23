@@ -2157,10 +2157,10 @@ impl ConstraintSystem {
                     }
                 }
             }
-            // A point on an ellipse off its vertex brings its curve parameter.
+            // A point on an ellipse with a free parameter brings it.
             if let Constraint2D::PointOnEllipse {
                 param,
-                at_vertex: false,
+                fixed: false,
                 ..
             } = &cons[i]
                 && *param < self.aux.len()
@@ -3696,7 +3696,7 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         Constraint2D::PointOnEllipse {
             geom,
             ellipse,
-            at_vertex,
+            fixed,
             ..
         } => {
             push_geom(*geom);
@@ -3710,7 +3710,7 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             ] {
                 args.push(JournalArg::Number(v));
             }
-            args.push(JournalArg::Flag(*at_vertex));
+            args.push(JournalArg::Flag(*fixed));
         }
         Constraint2D::CircleDistance { geom, value, swap }
         | Constraint2D::OffsetCircles { geom, value, swap } => {
