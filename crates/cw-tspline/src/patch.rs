@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use crate::face_frame::FaceFrame;
-use crate::grip_walker::{GripLine, Groups};
+use crate::grip_walker::{GripLine, Groups, sector_form};
 use crate::repair::{has_many_knot_edges, is_creased, is_fully_clamped, is_sharp};
 use crate::walker::Links;
 
@@ -1014,6 +1014,134 @@ fn close_strip(
         }
         if on_edge == 2 {
             mesh.edges[h0 as usize].flags |= EDGE_CREASED;
+        }
+    }
+}
+
+/// The highest line index below `count` at which a surface edge's strip
+/// has a joining edge, `-1` for none.
+fn top_line(strips: &std::collections::BTreeMap<(i32, i32), i32>, edge: i32, count: i32) -> i32 {
+    let mut k = count - 1;
+    while k >= 0 {
+        if strips.contains_key(&(edge, k)) {
+            return k;
+        }
+        k -= 1;
+    }
+    k
+}
+
+/// Adds one patch face per patch surface face, through the grip nearest
+/// each corner, its sides the strip edges at the face's own side of each
+/// surface edge. Returns early, adding no more faces, at a face that is
+/// gone, has a T-junction or misses a strip edge or corner grip.
+pub(crate) fn add_faces(
+    mesh: &mut PatchMesh,
+    maps: &mut PatchMaps,
+    strips: &std::collections::BTreeMap<(i32, i32), i32>,
+    face_map: &mut std::collections::BTreeMap<i32, i32>,
+    groups: &Groups<'_>,
+    sets: &PatchSets,
+) {
+    let links = groups.links();
+    let surface = links.surface();
+    for &f in &sets.faces {
+        if !matches!(surface.faces.get(f as usize), Some(Some(_))) {
+            return;
+        }
+        let pf = mesh.faces.len() as i32;
+        mesh.faces.push(NONE);
+        face_map.insert(f, pf);
+        let Some(mut frame) = FaceFrame::new(surface, f as usize) else {
+            return;
+        };
+        let count = frame.links;
+        let mut first_h = NONE;
+        let mut prev = NONE;
+        let mut last = NONE;
+        for i in 0..count {
+            frame.seek_index(i);
+            let link = frame.link as i32;
+            if links.turn_flags(link) != 0 {
+                return;
+            }
+            let edge = links.edge(link);
+            let c = links.vertex(link);
+            let m = min_grips_along(groups, edge);
+            let first = first_link(links, edge);
+            let mut k = 0;
+            if links.face(first) != f && m - 1 >= 0 {
+                k = m - 1;
+                while k >= 0 && !strips.contains_key(&(edge, k)) {
+                    k -= 1;
+                }
+            }
+            let Some(&pe) = strips.get(&(edge, k)) else {
+                return;
+            };
+            let h = if mesh.face_of(2 * pe) != NONE {
+                2 * pe + 1
+            } else {
+                2 * pe
+            };
+            let np = links.positions(c);
+            let u = links.ring_position(links.edge_leaving(edge, c));
+            let mut cols = groups.cross_count(c, u) - 1;
+            let rows = groups.line_count(c, u) - 1;
+            let (mut s, mut a, mut b) = (u, rows, cols);
+            if np == 4 {
+                let standing = standing_links(links, c);
+                let held = |p: i32| -> i32 {
+                    let e = edge_at(links, &standing, p);
+                    if e == NONE {
+                        return 0;
+                    }
+                    let g = min_grips_along(groups, e);
+                    if top_line(strips, e, g) >= 0 { g } else { 0 }
+                };
+                let p1 = (u + 1) & 3;
+                let p2 = (u + 2) & 3;
+                let p3 = (u + 3) & 3;
+                let wide = (held(p3) as u32).max(held(p1) as u32) >> 1;
+                let z = held(p2) as u32;
+                let w = held(u) as u32;
+                let q1 = grips_along(groups, c, p1) as u32;
+                let a2 = rows.wrapping_add((wide.wrapping_sub(q1 >> 1)) as i32);
+                let q0 = grips_along(groups, c, u) as u32;
+                let tall = w.max(z) >> 1;
+                cols = ((tall.wrapping_sub(q0 >> 1)) as i32).wrapping_add(cols);
+                (s, a, b) = sector_form(u, a2, cols, np);
+            }
+            let grip = groups.grip_at(c, s, a, b);
+            let Some(&node) = maps.nodes.get(&grip) else {
+                return;
+            };
+            let (p, side) = ((h >> 1) as usize, (h & 1) as usize);
+            mesh.edges[p].node[side] = node;
+            mesh.nodes[node as usize].half_edge = h;
+            mesh.edges[p].face[side] = pf;
+            if prev == NONE {
+                mesh.faces[pf as usize] = h;
+                first_h = h;
+            } else {
+                mesh.set_next(prev, h);
+            }
+            let value = if m == 1 {
+                let beyond = other_face(links, edge, f);
+                if beyond == NONE {
+                    links.end_condition(edge)
+                } else {
+                    next_interval_in(links, beyond, edge)
+                }
+            } else {
+                0.0
+            };
+            maps.intervals.insert(PatchMesh::twin(h), value);
+            prev = h;
+            last = h;
+        }
+        if last != NONE {
+            mesh.set_next(last, first_h);
         }
     }
 }
