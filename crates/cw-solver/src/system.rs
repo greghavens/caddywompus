@@ -1195,6 +1195,13 @@ impl ConstraintSystem {
             bias,
             fixed,
             ..
+        }
+        | Constraint2D::TangentLineCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
         } = &mut c
         {
             // A pinned parameter takes its value; a free one starts at the curve's closest
@@ -3455,6 +3462,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::TangentEllipseCurve { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
+        | Constraint2D::TangentLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3884,6 +3892,9 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             geom, bias, fixed, ..
         }
         | Constraint2D::PerpendicularLineCurve {
+            geom, bias, fixed, ..
+        }
+        | Constraint2D::TangentLineCurve {
             geom, bias, fixed, ..
         } => {
             push_geom(*geom);
