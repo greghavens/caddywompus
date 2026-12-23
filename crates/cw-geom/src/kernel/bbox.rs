@@ -12,14 +12,16 @@ const UNBOUNDED_HALF_WIDTH: f64 = f64::from_bits(0x43AB_C16D_674E_C800);
 
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Bbox {
+pub struct Bbox {
+    /// The lowest corner.
     pub lo: [f64; 3],
+    /// The highest corner.
     pub hi: [f64; 3],
 }
 
 impl Bbox {
     /// The empty box.
-    pub(crate) fn empty_box() -> Self {
+    pub fn empty_box() -> Self {
         Self {
             lo: [1.0; 3],
             hi: [0.0; 3],
@@ -27,12 +29,12 @@ impl Bbox {
     }
 
     /// Whether the x range has `hi < lo`.
-    pub(crate) fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.hi[0] < self.lo[0]
     }
 
     /// The box with corners `a` and `b`.
-    pub(crate) fn from_points(a: [f64; 3], b: [f64; 3]) -> Self {
+    pub fn from_points(a: [f64; 3], b: [f64; 3]) -> Self {
         let mut r = Self::empty_box();
         for i in 0..3 {
             if b[i] <= a[i] {
@@ -48,7 +50,7 @@ impl Bbox {
 
     /// The box with the given ranges; an unbounded range spans `±1e18`, and any empty range
     /// makes the box empty.
-    pub(crate) fn from_intervals(x: &Interval, y: &Interval, z: &Interval) -> Self {
+    pub fn from_intervals(x: &Interval, y: &Interval, z: &Interval) -> Self {
         let mut r = Self {
             lo: [x.lo, y.lo, z.lo],
             hi: [x.hi, y.hi, z.hi],
@@ -67,7 +69,7 @@ impl Bbox {
 
     /// The smallest box holding `a` and `b`; an empty `a` gives `b`, else an empty `b` gives
     /// `a`. Each range is the lowest `lo` to the highest `hi`, the two swapped should they cross.
-    pub(crate) fn union(a: &Self, b: &Self) -> Self {
+    pub fn union(a: &Self, b: &Self) -> Self {
         if !(a.lo[0] <= a.hi[0]) {
             return *b;
         }
@@ -90,7 +92,7 @@ impl Bbox {
     }
 
     /// Grows the box to hold `o`; an empty `o` changes nothing, and an empty box becomes `o`.
-    pub(crate) fn include_box(&mut self, o: &Self) {
+    pub fn include_box(&mut self, o: &Self) {
         if !(o.lo[0] <= o.hi[0]) {
             return;
         }
@@ -109,7 +111,7 @@ impl Bbox {
     }
 
     /// Grows the box to hold the point `p`; an empty box becomes the point.
-    pub(crate) fn include_point(&mut self, p: [f64; 3]) {
+    pub fn include_point(&mut self, p: [f64; 3]) {
         if self.hi[0] < self.lo[0] {
             self.lo = p;
             self.hi = p;
