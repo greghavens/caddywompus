@@ -216,7 +216,11 @@ pub(crate) fn nmin_quick(
     }
     let mut g = |p: &mut dyn Problems, x: &[f64]| f(p, x[0]);
     let mut domain = |_: &mut dyn Problems, x: &[f64]| -> Result<f64> {
-        Ok(if !(x[0] < lo) && !(hi < x[0]) { 1.0 } else { 0.0 })
+        Ok(if !(x[0] < lo) && !(hi < x[0]) {
+            1.0
+        } else {
+            0.0
+        })
     };
     let m = nmin_nd(p, &mut g, &mut domain, &[best_t], &[step], stop)?;
     Ok(m.x[0])
