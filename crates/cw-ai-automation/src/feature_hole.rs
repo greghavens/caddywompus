@@ -3,7 +3,12 @@
 
 use crate::feature_fillet::is_valid_face as is_valid_fillet_face;
 use crate::fr_feature::{FrFeature, types};
-use crate::recognition_geometry::{EQUAL_POINT, Kernel, V3, distance, points_equal, scale};
+use std::cmp::Ordering;
+
+use crate::recognition_geometry::{
+    EQUAL_POINT, EQUAL_VECTOR, Kernel, V3, add, distance, dot, is_codirectional_to, points_equal,
+    scale, sub,
+};
 use crate::recognition_geometry::{
     cone_base_point_and_axis, cone_half_angle, cylinder_radius, extreme_points_project_to_axis,
 };
@@ -120,6 +125,67 @@ impl FeatureHole {
             self.tip_angle_parameterized = true;
         }
         true
+    }
+
+    /// `isThroughAll`: whether no face of the hole is a flat bottom or a cone tip.
+    #[must_use]
+    pub fn is_through_all(&self) -> bool {
+        self.base.faces.iter().all(|f| {
+            let role = self.base.face_roles.get(f).copied().unwrap_or(0);
+            role != roles::HOLE_FLAT_BOTTOM && role != roles::HOLE_CONE_TIP
+        })
+    }
+
+    /// `compare`: by type code, hole type and tap type; then, when the holes sit at
+    /// different heights along this hole's direction, by the direction's Z; then by
+    /// diameter, depth, tip angle and the head's diameter and depth.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> Ordering {
+        let by_type = self.base.feature_type.cmp(&other.base.feature_type);
+        if by_type != Ordering::Equal {
+            return by_type;
+        }
+        let by_kind = self
+            .hole_type
+            .cmp(&other.hole_type)
+            .then(self.tap_type.cmp(&other.tap_type));
+        if by_kind != Ordering::Equal {
+            return by_kind;
+        }
+        let mut p = self.base.profile_center;
+        if !is_codirectional_to(self.direction, other.direction, EQUAL_VECTOR)
+            && self.hole_type == hole_types::SIMPLE
+            && self.is_through_all()
+            && is_codirectional_to(self.direction, scale(other.direction, -1.0), EQUAL_VECTOR)
+        {
+            p = add(p, scale(self.direction, self.depth));
+        }
+        let height = dot(sub(p, other.base.profile_center), self.direction);
+        if height.abs() > 1e-6 {
+            let e = self.direction[2] - other.direction[2];
+            if e < -1e-6 {
+                return Ordering::Less;
+            }
+            if e > 1e-6 {
+                return Ordering::Greater;
+            }
+        }
+        for (a, b) in [
+            (self.diameter, other.diameter),
+            (self.depth, other.depth),
+            (self.tip_angle, other.tip_angle),
+            (self.head_diameter, other.head_diameter),
+            (self.head_depth, other.head_depth),
+        ] {
+            let d = a - b;
+            if d < -1e-6 {
+                return Ordering::Less;
+            }
+            if d > 1e-6 {
+                return Ordering::Greater;
+            }
+        }
+        Ordering::Equal
     }
 
     /// `isInClosedRegion`: whether, over all edges of the hole's faces, at most one

@@ -30,12 +30,21 @@ pub struct FrFeatureManager {
     pub target_faces: Vec<usize>,
     /// Feature types to filter, in the order added.
     pub filter_features: Vec<i32>,
+    /// The faces of the source body, keyed by tag; a working-copy face shares its
+    /// source face's tag.
+    pub source_faces: BTreeSet<usize>,
 }
 
 impl FrFeatureManager {
     /// `addFilterFeature`.
     pub fn add_filter_feature(&mut self, feature_type: i32) {
         self.filter_features.push(feature_type);
+    }
+
+    /// `findSourceFace`: the source-body face with the tag of working-copy `face`.
+    #[must_use]
+    pub fn find_source_face(&self, face: usize) -> Option<usize> {
+        self.source_faces.contains(&face).then_some(face)
     }
 
     /// `addNonRemovedFace`: adds `face` unless it is already listed.
