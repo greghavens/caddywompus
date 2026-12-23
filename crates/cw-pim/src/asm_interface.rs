@@ -77,6 +77,31 @@ impl<'a> TextIn<'a> {
         }
     }
 
+    /// A reader over raw bytes.
+    pub fn from_bytes(text: &'a [u8]) -> Self {
+        Self {
+            text,
+            pos: 0,
+            failed: false,
+        }
+    }
+
+    /// Extracts one byte after skipping whitespace; nothing left fails the stream and
+    /// leaves the target unchanged.
+    pub fn read_char(&mut self, target: &mut u8) {
+        if self.failed {
+            return;
+        }
+        self.skip_ws();
+        match self.text.get(self.pos) {
+            Some(&b) => {
+                *target = b;
+                self.pos += 1;
+            }
+            None => self.failed = true,
+        }
+    }
+
     /// Whether an extraction has failed.
     pub fn failed(&self) -> bool {
         self.failed
