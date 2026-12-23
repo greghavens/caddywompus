@@ -467,6 +467,131 @@ pub fn run_tangency_step(views: &[EngineViewData], recipe: &mut DimensionRecipe,
     }
 }
 
+/// The edge step's footprint bit.
+pub const EDGE_FOOTPRINT: u64 = 0x8000;
+
+fn parallel_within(a: cw_math::Vector2, b: (f64, f64), tol: f64) -> bool {
+    let l = a.length();
+    let lb = (b.0 * b.0 + b.1 * b.1).sqrt();
+    l > 0.0 && lb > 0.0 && ((a.x * b.1 - a.y * b.0) / (l * lb)).abs() <= tol
+}
+
+/// The view point at one end of a curve.
+fn curve_end_point(
+    view: &EngineViewData,
+    curve: usize,
+    role: crate::ade::PointRole,
+) -> Option<usize> {
+    view.view
+        .points
+        .iter()
+        .position(|p| p.curve == curve && p.role == role)
+}
+
+/// Where an edge dimension ends at one end of a straight edge: at the end's dimension
+/// point, unless that is a tangency point whose tangent does not run across the edge; then
+/// at the far end of an adjoining open arc whose tangent there is horizontal or vertical.
+fn edge_dimension_end(view: &EngineViewData, line: usize, across: (f64, f64), d: usize) -> usize {
+    let Some(t) = tangency_point(view, d) else {
+        return d;
+    };
+    if parallel_within(t, across, 1e-10) {
+        return d;
+    }
+    let at = view.dims[d].position;
+    let axis_tangent = |v: Option<cw_math::Vector2>| {
+        v.is_some_and(|v| {
+            parallel_within(v, (1.0, 0.0), 1e-10) || parallel_within(v, (0.0, 1.0), 1e-10)
+        })
+    };
+    let dim_of = |p: usize| view.dims.iter().position(|q| q.points.contains(&p));
+    for e in dimension_point_edges(view, d) {
+        if e == line {
+            continue;
+        }
+        let c = &view.view.curves[e];
+        if !matches!(c.shape, crate::ade::CurveShape::CircArc { .. }) || c.is_closed() {
+            continue;
+        }
+        let (Some(s), Some(en)) = (
+            curve_end_point(view, e, crate::ade::PointRole::Start),
+            curve_end_point(view, e, crate::ade::PointRole::End),
+        ) else {
+            continue;
+        };
+        let sp = view.view.points[s].position;
+        let ep = view.view.points[en].position;
+        let dist =
+            ((sp[0] - at[0]).powi(2) + (sp[1] - at[1]).powi(2) + (sp[2] - at[2]).powi(2)).sqrt();
+        if dist <= 1e-10 && axis_tangent(c.tangent_on(cw_math::Point2::new(ep[0], ep[1]))) {
+            if let Some(x) = dim_of(en) {
+                return x;
+            }
+        }
+        if axis_tangent(c.tangent_on(cw_math::Point2::new(sp[0], sp[1]))) {
+            if let Some(x) = dim_of(s) {
+                return x;
+            }
+        }
+    }
+    d
+}
+
+/// Run the edge step: the length of every horizontal or vertical straight edge of every
+/// loop, loop group by loop group, view by view.
+pub fn run_edge_step(views: &[EngineViewData], recipe: &mut DimensionRecipe, priority: i64) {
+    for v in 0..views.len() {
+        if recipe.is_limit_reached() {
+            break;
+        }
+        let horizontal = AxisAlignedHelper::new(views, v, 0, [EDGE_FOOTPRINT, 0, 0, 0], priority);
+        let vertical = AxisAlignedHelper::new(views, v, 1, [EDGE_FOOTPRINT, 0, 0, 0], priority);
+        let view = &views[v];
+        let Some(loops) = &view.loops else {
+            continue;
+        };
+        if loops.loops.is_empty() {
+            continue;
+        }
+        for group in &loops.same_loops {
+            for &l in group {
+                let Some(lp) = loops.loops.get(l) else {
+                    continue;
+                };
+                for &c in &lp.curves {
+                    let curve = &view.view.curves[c];
+                    let crate::ade::CurveShape::Line { start, end } = curve.shape else {
+                        continue;
+                    };
+                    let dir = end - start;
+                    let is_h = parallel_within(dir, (1.0, 0.0), 1e-8);
+                    let is_v = parallel_within(dir, (0.0, 1.0), 1e-8);
+                    if !is_h && !is_v {
+                        continue;
+                    }
+                    let across = if is_h { (0.0, -1.0) } else { (1.0, 0.0) };
+                    let dim_at = |role| {
+                        curve_end_point(view, c, role)
+                            .and_then(|p| view.dims.iter().position(|q| q.points.contains(&p)))
+                    };
+                    let (Some(a), Some(b)) = (
+                        dim_at(crate::ade::PointRole::Start),
+                        dim_at(crate::ade::PointRole::End),
+                    ) else {
+                        continue;
+                    };
+                    let a = edge_dimension_end(view, c, across, a);
+                    let b = edge_dimension_end(view, c, across, b);
+                    let helper = if is_h { &horizontal } else { &vertical };
+                    let la = helper.points_at_coordinate(views, a);
+                    let lb = helper.points_at_coordinate(views, b);
+                    helper.create_between(views, recipe, &la, &lb);
+                }
+            }
+        }
+    }
+}
+
 /// Run one axis step over every view until the recipe is full. A baseline starts at the
 /// recipe's fixed point of the view, a chain at the origin.
 pub fn run_axis_step(
@@ -574,6 +699,19 @@ mod tests {
             panic!("not linear");
         };
         assert!((l.measuring_distance(&e.views) - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_edge_step_measures_each_straight_edge_once_per_coordinate_pair() {
+        let e = block_engine();
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        run_edge_step(&e.views, &mut r, 1200);
+        assert_eq!(r.groups.len(), 2);
+        assert!(
+            r.constraints
+                .iter()
+                .all(|c| c.footprint == [EDGE_FOOTPRINT, 0, 0, 0] && c.priority == 1200)
+        );
     }
 
     #[test]
@@ -701,6 +839,25 @@ mod tangency_tests {
         let t = tangency_point(&v, at(10.0, 5.0)).unwrap();
         assert!(t.x.abs() < 1e-9);
         assert!(tangency_point(&v, at(0.0, 8.0)).is_none());
+    }
+
+    #[test]
+    fn an_edge_running_into_an_arc_is_measured_to_the_arc_s_far_end() {
+        let v = view();
+        let at = |x: f64, y: f64| {
+            v.dims
+                .iter()
+                .position(|d| (d.position[0] - x).abs() < 1e-9 && (d.position[1] - y).abs() < 1e-9)
+                .unwrap()
+        };
+        assert_eq!(
+            edge_dimension_end(&v, 1, (0.0, -1.0), at(5.0, 0.0)),
+            at(10.0, 5.0)
+        );
+        assert_eq!(
+            edge_dimension_end(&v, 1, (0.0, -1.0), at(0.0, 0.0)),
+            at(0.0, 0.0)
+        );
     }
 
     #[test]
