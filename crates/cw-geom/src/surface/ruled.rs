@@ -34,6 +34,18 @@ use crate::surface::frame::{Frame, angle_range, refine_closest_uv, wrap};
 use crate::types::SurfaceType;
 use crate::util::similarity4;
 
+/// A ruled surface in the reference kernel's stored form (see `RuledCore::kernel_form`).
+struct KernelCone {
+    centre: Point3,
+    normal: Vector3,
+    major: Vector3,
+    ratio: f64,
+    sin: f64,
+    cos: f64,
+    scale: f64,
+    reflected: bool,
+}
+
 /// The shared shape of the four surfaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RuledCore {
@@ -132,40 +144,118 @@ impl RuledCore {
         self.a == 0.0
     }
 
-    pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+    /// The surface in the form the reference's kernel stores it: the base ellipse's centre,
+    /// unit normal `n` and major vector `M` (the unit major axis times the major radius), the
+    /// radius ratio, the sine and cosine of the half-angle, the length scale of `u` (the major
+    /// radius) and a reflection flag. A mirror maps the ellipse, then negates `n` and the sine
+    /// and sets the flag; a second mirror clears it. The flag also reverses the normal.
+    fn kernel_form(&self) -> KernelCone {
         let f = &self.frame;
-        let (sv, cv) = uv.y.sin_cos();
-        let (s, c) = (self.sin_h, self.cos_h);
-        let w = 1.0 + uv.x * s;
-        let b = if self.is_degenerate() { 0.0 } else { self.b };
-        let e = f.x * (self.a * cv) + f.y * (b * sv);
-        let ep = f.y * (b * cv) - f.x * (self.a * sv);
-        let mut d = SurfaceDerivatives::at(f.origin + e * w + f.z * (uv.x * self.a * c));
+        let reflected = f.handedness() < 0.0;
+        KernelCone {
+            centre: f.origin,
+            normal: if reflected { -f.z } else { f.z },
+            major: f.x * self.a,
+            ratio: self.b / self.a,
+            sin: if reflected { -self.sin_h } else { self.sin_h },
+            cos: self.cos_h,
+            scale: self.a,
+            reflected,
+        }
+    }
+
+    /// Point and derivatives, computed step for step as the reference's kernel evaluates its
+    /// cone (`u` along the axis in units of the major radius, `v` the angle): with `P` and
+    /// `T` the base ellipse's radial vector and its tangent at `v`, `w = 1 + u·s·k`,
+    /// `S = P·w + C + (u·L·|c|)·n`, `∂S/∂u = P·(s·k) + (|c|·L)·n`, `∂S/∂v = T·w`. A zero major
+    /// radius gives the origin with zero derivatives.
+    pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+        if self.is_degenerate() {
+            return Ok(SurfaceDerivatives::at(self.frame.origin));
+        }
+        let kc = self.kernel_form();
+        let (n, m, ratio) = (kc.normal, kc.major, kc.ratio);
+        let (sv, cv) = (uv.y.sin(), uv.y.cos());
+        let minor = Vector3::new(
+            (n.y * m.z - n.z * m.y) * ratio,
+            (m.x * n.z - n.x * m.z) * ratio,
+            (n.x * m.y - m.x * n.y) * ratio,
+        );
+        let k = kc.scale / m.length();
+        let mut sp = kc.sin;
+        let mut cabs = kc.cos;
+        if cabs < 0.0 {
+            sp = -sp;
+            cabs = -cabs;
+        }
+        let mut scale = kc.scale;
+        if kc.reflected {
+            scale = -scale;
+            sp = -sp;
+        }
+        let p = Vector3::new(
+            minor.x * sv + m.x * cv,
+            minor.y * sv + m.y * cv,
+            minor.z * sv + m.z * cv,
+        );
+        let t = Vector3::new(
+            minor.x * cv + (-sv) * m.x,
+            minor.y * cv + (-sv) * m.y,
+            minor.z * cv + (-sv) * m.z,
+        );
+        let w = uv.x * sp * k + 1.0;
+        let along = uv.x * scale * cabs;
+        let c = kc.centre;
+        let mut d = SurfaceDerivatives::at(Point3::new(
+            p.x * w + c.x + along * n.x,
+            p.y * w + c.y + along * n.y,
+            p.z * w + c.z + along * n.z,
+        ));
         if order >= 1 {
-            d.du = e * s + f.z * (self.a * c);
-            d.dv = ep * w;
+            let (rate, axial) = (sp * k, cabs * scale);
+            d.du = Vector3::new(
+                p.x * rate + axial * n.x,
+                p.y * rate + axial * n.y,
+                p.z * rate + axial * n.z,
+            );
+            d.dv = t * w;
             if order >= 2 {
-                d.duv = ep * s;
-                d.dvv = -e * w;
+                d.duv = t * rate;
+                d.dvv = p * -w;
                 if order >= 3 {
-                    d.duvv = -e * s;
-                    d.dvvv = -ep * w;
+                    d.duvv = p * -rate;
+                    d.dvvv = t * -w;
                 }
             }
         }
         Ok(d)
     }
 
-    /// The unit normal: `∂S/∂v × ∂S/∂u` divided by its length (the general normal rule, never
-    /// an error), carried through any mirror of the frame. NaN when the major radius is zero.
+    /// The unit normal as the reference's kernel computes it: `∂S/∂u × ∂S/∂v` component by
+    /// component (`x = v_z·u_y − v_y·u_z`, `y = v_x·u_z − u_x·v_z`, `z = u_x·v_y − v_x·u_y`),
+    /// each divided by the length, then negated unless the surface is reflected (the kernel
+    /// stores these surfaces with their normal reversed so that it points outward); a negative
+    /// cosine swaps that choice, so its normals point inward, as the reference reports. At the
+    /// apex, where that product vanishes, the general rule's limit gives the direction. NaN
+    /// when the major radius is zero.
     pub fn normal(&self, uv: Point2) -> Result<Vector3, EvalError> {
         if self.is_degenerate() {
             return Ok(Vector3::new(f64::NAN, f64::NAN, f64::NAN));
         }
         let f = &self.frame;
-        // `∂S/∂v × ∂S/∂u` is the negated general normal of `∂S/∂u × ∂S/∂v`, limit cases
-        // included (the general rule picks its branch from where `uv` lies in each range).
         let d = self.evaluate(uv, 2)?;
+        let (a, b) = (d.du, d.dv);
+        let n = Vector3::new(
+            b.z * a.y - b.y * a.z,
+            b.x * a.z - a.x * b.z,
+            a.x * b.y - b.x * a.y,
+        );
+        let l = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+        if l * l >= 1e-20 {
+            let unit = Vector3::new(n.x / l, n.y / l, n.z / l);
+            let keep = (f.handedness() < 0.0) ^ (self.cos_h < 0.0);
+            return Ok(if keep { unit } else { -unit });
+        }
         let mid = |r: Interval| (r.start + r.end) * 0.5;
         let n = surface_normal(&d, uv.x > mid(self.u_range()), uv.y > mid(angle_range()));
         Ok(-n * f.handedness())
