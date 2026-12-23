@@ -166,9 +166,9 @@ impl BendReliefOverride {
         Self {
             temporary: true,
             overridden: false,
-            // The never-activated state is a placeholder: the first enum value (§3), pinned
-            // in UNCERTAIN.md.
-            shape: BendReliefShapes::Straight,
+            // The never-activated shape is the constructor default (Tear), not the first
+            // enum value (UNCERTAIN.md SM-19).
+            shape: BendReliefShapes::Tear,
             width: None,
             depth: None,
             remnant: None,
@@ -348,15 +348,16 @@ pub struct TwoBendCornerOverride {
 
 impl TwoBendCornerOverride {
     /// An override attached to an input object (§1.6). The never-activated shape and
-    /// placement are placeholders (the first enum values, §3), pinned in UNCERTAIN.md.
+    /// placement are the constructor defaults (Tear and Intersection), not the first enum
+    /// values (UNCERTAIN.md SM-19).
     #[must_use]
     pub fn input() -> Self {
         Self {
             temporary: true,
             overridden: false,
-            shape: TwoBendReliefShapes::Round,
+            shape: TwoBendReliefShapes::Tear,
             size: None,
-            placement: TwoBendCornerOverridePlacements::Tangent,
+            placement: TwoBendCornerOverridePlacements::Intersection,
         }
     }
 
@@ -434,18 +435,15 @@ impl TwoBendCornerOverride {
         self.placement
     }
 
-    /// `placement` setter (§5.4): the setter has an effect only while the override is active
-    /// and the shape is Round or Square; otherwise it does nothing (the U-20 return-true
-    /// pattern; the exact return for the ineffective case is pinned in UNCERTAIN.md).
+    /// `placement` setter (§5.4): same rules as the shape setter — an input stores the
+    /// placement unconditionally and returns true; a feature stores it only while the
+    /// override is on and otherwise does nothing (UNCERTAIN.md SM-19). There is no shape
+    /// gate: the placement is stored even for shapes that do not use it.
     pub fn set_placement(&mut self, placement: TwoBendCornerOverridePlacements) -> bool {
-        if self.overridden
-            && matches!(
-                self.shape,
-                TwoBendReliefShapes::Round | TwoBendReliefShapes::Square
-            )
-        {
-            self.placement = placement;
+        if !self.overridden && !self.temporary {
+            return true;
         }
+        self.placement = placement;
         true
     }
 
@@ -496,8 +494,8 @@ pub struct ThreeBendCornerOverride {
 }
 
 impl ThreeBendCornerOverride {
-    /// An override attached to an input object (§1.6). The never-activated shape is a
-    /// placeholder (the first enum value, §3), pinned in UNCERTAIN.md.
+    /// An override attached to an input object (§1.6). The never-activated shape is the
+    /// constructor default (NoReplacement), pinned in UNCERTAIN.md SM-19.
     #[must_use]
     pub fn input() -> Self {
         Self {
@@ -727,9 +725,9 @@ mod tests {
         assert_eq!(input.width_value(), Some(&ValueInput::Real(0.1)));
         // U-20: while off, a feature's shape setter does nothing; an input's stores.
         let mut feature = BendReliefOverride::feature();
-        assert_eq!(feature.shape(), BendReliefShapes::Straight);
+        assert_eq!(feature.shape(), BendReliefShapes::Tear);
         assert!(feature.set_shape(BendReliefShapes::Round));
-        assert_eq!(feature.shape(), BendReliefShapes::Straight);
+        assert_eq!(feature.shape(), BendReliefShapes::Tear);
         let mut fresh = BendReliefOverride::input();
         assert!(fresh.set_shape(BendReliefShapes::Round));
         assert_eq!(fresh.shape(), BendReliefShapes::Round);
@@ -777,9 +775,12 @@ mod tests {
     #[test]
     fn two_bend_corner_override_rules() {
         let mut input = TwoBendCornerOverride::input();
-        // Never-activated placeholders (§3 first values), pinned.
-        assert_eq!(input.shape(), TwoBendReliefShapes::Round);
-        assert_eq!(input.placement(), TwoBendCornerOverridePlacements::Tangent);
+        // Never-activated placeholders (the constructor defaults), pinned.
+        assert_eq!(input.shape(), TwoBendReliefShapes::Tear);
+        assert_eq!(
+            input.placement(),
+            TwoBendCornerOverridePlacements::Intersection
+        );
         // Round needs the size; Tear does not.
         assert!(!input.set_override(
             TwoBendReliefShapes::Round,
@@ -797,12 +798,12 @@ mod tests {
         // are gated by the shape.
         assert_eq!(input.placement(), TwoBendCornerOverridePlacements::Vertex);
         assert!(input.size_value().is_none());
-        // The placement setter has an effect only while active and Round/Square.
+        // The placement setter stores unconditionally in the input context — no shape gate.
         assert!(input.set_placement(TwoBendCornerOverridePlacements::Intersection));
         assert_eq!(
             input.placement(),
-            TwoBendCornerOverridePlacements::Vertex,
-            "Tear shape: the setter does nothing"
+            TwoBendCornerOverridePlacements::Intersection,
+            "Tear shape: the setter still stores"
         );
         input.set_override(
             TwoBendReliefShapes::Round,
