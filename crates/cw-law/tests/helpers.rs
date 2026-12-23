@@ -112,3 +112,12 @@ fn unbend_unrolls_a_circle_onto_a_line() {
         );
     }
 }
+
+#[test]
+fn twist_turns_a_vector_about_the_tangent() {
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let v = at("TWIST(VEC(1,0,0),VEC(0,0,X),X)", &[half_pi]);
+    assert!(close(&v, &[0.0, 1.0, 0.0]), "{v:?}");
+    let v = at("TWIST(VEC(1,0,0),VEC(0,0,X),X)", &[0.0]);
+    assert!(close(&v, &[1.0, 0.0, 0.0]), "{v:?}");
+}
