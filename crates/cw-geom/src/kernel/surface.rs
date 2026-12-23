@@ -25,7 +25,77 @@
 
 use cw_nurbs::NurbsSurface;
 
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use super::cvec::{RESABS, RESNOR, normalise};
+use super::interval::{Bounds, Interval};
+use super::periodic::{MapSetting, map_into_range};
 use crate::surface::Surface;
+
+/// The kernel's tolerance for an angle at the end of its range.
+const ANGLE_END_TOLERANCE: f64 = 1e-11;
+/// The kernel's tolerance for a parameter at a cone's apex.
+const APEX_TOLERANCE: f64 = 2e-11;
+
+/// The kernel's interval mapping: `x` moved by whole periods `p` into `[lo, hi]` when outside
+/// it. Moved up past `hi` by more than it was below `lo` (or down likewise), it goes back one
+/// period (to where it was, after a single period) and the mapping reports `false`.
+pub(crate) fn map_into_interval(lo: f64, hi: f64, x: &mut f64, p: f64) -> bool {
+    let x0 = *x;
+    if lo <= x0 && x0 <= hi {
+        return true;
+    }
+    // Below `lo` it moves up, above `hi` down.
+    let moved = map_into_range(lo, hi, x, p, MapSetting::Outside).unwrap_or(0.0);
+    if moved == 0.0 {
+        *x = x0;
+    }
+    if moved > 0.0 {
+        let x1 = *x;
+        if x1 - hi <= (lo - x1) + p {
+            return x1 <= hi;
+        }
+        *x = if moved != 1.0 { x1 - p } else { x0 };
+        return false;
+    }
+    if moved >= 0.0 {
+        return true;
+    }
+    let x1 = *x;
+    if lo - x1 <= (x1 + p) - hi {
+        return lo <= x1;
+    }
+    *x = if moved != -1.0 { x1 + p } else { x0 };
+    false
+}
+
+/// `atan2(y, x)`, 0 when both are zero (the kernel reports that as an error and goes on with 0).
+fn atan2_or_zero(y: f64, x: f64) -> f64 {
+    if y == 0.0 && x == 0.0 {
+        0.0
+    } else {
+        y.atan2(x)
+    }
+}
+
+/// Whether every component of `a` is within `tol` of zero and `|a|² ≤ tol²`.
+fn is_zero(a: V, tol: f64) -> bool {
+    super::cvec::is_zero(a, tol)
+}
+
+/// `|a|` from the squares summed `x, y, z`.
+fn len(a: V) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// An interval bounded on one side at `t`: below when `below`, else above.
+fn half_line(t: f64, below: bool) -> Interval {
+    Interval {
+        lo: t,
+        hi: t,
+        bounds: if below { Bounds::Below } else { Bounds::Above },
+    }
+}
 
 /// A vector of three components.
 type V = [f64; 3];
@@ -166,6 +236,435 @@ impl<'a> KernelSurface<'a> {
     /// Whether the surface is parametric (only the spline); analytic surfaces are implicit.
     pub(crate) fn parametric(&self) -> bool {
         matches!(self, Self::Spline { .. })
+    }
+
+    /// Whether the surface's u and v directions form a left-handed pair with its normal.
+    pub(crate) fn left_handed_uv(&self) -> bool {
+        match self {
+            Self::Plane { reverse_v, .. } => *reverse_v,
+            Self::Cone {
+                cosine, reverse_u, ..
+            } => (*cosine <= 0.0 && *cosine != 0.0) == *reverse_u,
+            Self::Sphere {
+                radius, reverse_v, ..
+            } => (*radius <= 0.0 && *radius != 0.0) == *reverse_v,
+            Self::Torus {
+                minor_radius,
+                reverse_v,
+                ..
+            } => (*minor_radius <= 0.0 && *minor_radius != 0.0) == *reverse_v,
+            Self::Spline { .. } => false,
+        }
+    }
+
+    /// The distance from a lemon or apple torus's axis to its apexes; 0 on a doughnut or
+    /// vortex torus.
+    fn torus_apex_dist(major: f64, minor: f64) -> f64 {
+        if minor.abs() - RESABS < major {
+            return 0.0;
+        }
+        let d2 = minor * minor - major * major;
+        if d2 >= 1e-11 { d2.sqrt() } else { 0.0 }
+    }
+
+    /// Whether the torus is closed around its tube with no subset (doughnut and vortex).
+    fn torus_closed_u_unsubsetted(major: f64, minor: f64) -> bool {
+        !(major < RESABS + minor.abs() && (major - minor.abs()).abs() >= RESABS)
+    }
+
+    /// Whether `u` is periodic.
+    pub(crate) fn periodic_u(&self) -> bool {
+        match self {
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => RESABS + minor_radius.abs() <= *major_radius,
+            Self::Spline { surface } => surface.is_periodic_u(),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is periodic.
+    pub(crate) fn periodic_v(&self) -> bool {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
+            Self::Spline { surface } => surface.is_periodic_v(),
+            Self::Plane { .. } => false,
+        }
+    }
+
+    /// The period in `u`, 0 when not periodic.
+    pub(crate) fn param_period_u(&self) -> f64 {
+        match self {
+            Self::Torus { .. } => {
+                if self.periodic_u() {
+                    TAU
+                } else {
+                    0.0
+                }
+            }
+            Self::Spline { surface } => surface.period_u().unwrap_or(0.0),
+            _ => 0.0,
+        }
+    }
+
+    /// The period in `v`, 0 when not periodic.
+    pub(crate) fn param_period_v(&self) -> f64 {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => TAU,
+            Self::Spline { surface } => surface.period_v().unwrap_or(0.0),
+            Self::Plane { .. } => 0.0,
+        }
+    }
+
+    /// Whether `u` is closed.
+    pub(crate) fn closed_u(&self) -> bool {
+        match self {
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => Self::torus_closed_u_unsubsetted(*major_radius, *minor_radius),
+            Self::Spline { surface } => surface.is_closed_u(),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is closed.
+    pub(crate) fn closed_v(&self) -> bool {
+        match self {
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
+            Self::Spline { surface } => surface.is_closed_v(),
+            Self::Plane { .. } => false,
+        }
+    }
+
+    /// The `u` range (with no bounding box).
+    pub(crate) fn param_range_u(&self) -> Interval {
+        match self {
+            Self::Plane { .. } => Interval::unbounded(),
+            Self::Cone {
+                major,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+                ..
+            } => {
+                if sine.abs() < RESNOR {
+                    return Interval::unbounded();
+                }
+                let sp = if *cosine < 0.0 { -sine } else { *sine };
+                let mut apex = -len(*major) / (sp * scale);
+                if *reverse_u {
+                    apex = -apex;
+                }
+                let above = ((0.0 <= *cosine) != (*sine < 0.0)) == *reverse_u;
+                half_line(apex, !above)
+            }
+            Self::Sphere { .. } => Interval::new(-FRAC_PI_2, FRAC_PI_2),
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let a = atan2_or_zero(
+                    Self::torus_apex_dist(*major_radius, *minor_radius),
+                    -major_radius,
+                );
+                Interval::new(-a, a)
+            }
+            Self::Spline { surface } => {
+                let r = surface.u_range();
+                Interval::new(r.start, r.end)
+            }
+        }
+    }
+
+    /// The `v` range (with no bounding box).
+    pub(crate) fn param_range_v(&self) -> Interval {
+        match self {
+            Self::Plane { .. } => Interval::unbounded(),
+            Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => Interval::new(-PI, PI),
+            Self::Spline { surface } => {
+                let r = surface.v_range();
+                Interval::new(r.start, r.end)
+            }
+        }
+    }
+
+    /// Whether the surface degenerates to a point along the whole `u = t` line.
+    pub(crate) fn singular_u(&self, t: f64) -> bool {
+        match self {
+            Self::Cone {
+                major,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+                ..
+            } => {
+                if sine.abs() < RESNOR {
+                    return false;
+                }
+                let mut apex = -len(*major) / (scale * sine);
+                if *reverse_u != (*cosine <= 0.0 && *cosine != 0.0) {
+                    apex = -apex;
+                }
+                (t - apex).abs() < APEX_TOLERANCE
+            }
+            Self::Sphere { .. } => {
+                (t - FRAC_PI_2).abs() < ANGLE_END_TOLERANCE
+                    || (t + FRAC_PI_2).abs() < ANGLE_END_TOLERANCE
+            }
+            Self::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let (big, r) = (*major_radius, *minor_radius);
+                if RESABS + r.abs() <= big {
+                    return false;
+                }
+                let d = if (big - r.abs()).abs() >= RESABS {
+                    let a = atan2_or_zero(Self::torus_apex_dist(big, r), -big);
+                    a.abs() - t.abs()
+                } else {
+                    PI - t.abs()
+                };
+                d.abs() < ANGLE_END_TOLERANCE
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the surface degenerates along the whole `v = t` line.
+    pub(crate) fn singular_v(&self, _t: f64) -> bool {
+        false
+    }
+
+    /// The parameters of `pos` (a point on or near the surface), near `guess` when given.
+    pub(crate) fn param(&self, pos: V, guess: Option<[f64; 2]>) -> [f64; 2] {
+        match self {
+            Self::Plane {
+                root,
+                normal: n,
+                u_deriv: u,
+                reverse_v,
+            } => {
+                let mut v = [
+                    n[1] * u[2] - n[2] * u[1],
+                    n[2] * u[0] - n[0] * u[2],
+                    n[0] * u[1] - n[1] * u[0],
+                ];
+                if *reverse_v {
+                    v = neg(v);
+                }
+                let d = [pos[0] - root[0], pos[1] - root[1], pos[2] - root[2]];
+                let l2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+                [
+                    (d[1] * u[1] + d[0] * u[0] + d[2] * u[2]) / l2,
+                    (d[1] * v[1] + d[0] * v[0] + d[2] * v[2]) / l2,
+                ]
+            }
+            Self::Cone {
+                centre,
+                normal: n,
+                major,
+                ratio,
+                sine,
+                cosine,
+                scale,
+                reverse_u,
+            } => {
+                let mh = normalise(*major);
+                let dy = pos[1] - centre[1];
+                let dx = pos[0] - centre[0];
+                let dz = pos[2] - centre[2];
+                let x = dy * mh[1] + dx * mh[0] + dz * mh[2];
+                let y = ((n[2] * mh[0] - n[0] * mh[2]) * dy
+                    + (n[1] * mh[2] - n[2] * mh[1]) * dx
+                    + (n[0] * mh[1] - n[1] * mh[0]) * dz)
+                    / ratio;
+                let rho = (y * y + x * x).sqrt();
+                let mut v = if RESABS <= rho {
+                    atan2_or_zero(y, x)
+                } else if let Some(g) = guess {
+                    g[1]
+                } else if rho < RESNOR {
+                    -PI
+                } else {
+                    atan2_or_zero(y, x)
+                };
+                if let Some(g) = guess {
+                    map_into_interval(g[1] - PI, g[1] + PI, &mut v, TAU);
+                } else if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                    v = -PI;
+                }
+                let mut u = cosine * (dx * n[0] + dy * n[1] + dz * n[2]) - (len(*major) - rho) * sine;
+                if (*cosine < 0.0) != *reverse_u {
+                    u = -u;
+                }
+                [u / scale, v]
+            }
+            Self::Sphere {
+                centre,
+                uv_oridir: o,
+                pole_dir: p,
+                reverse_v,
+                ..
+            } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                if is_zero(d, RESABS) {
+                    return guess.unwrap_or([0.0, 0.0]);
+                }
+                let h = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                d = [d[0] - p[0] * h, d[1] - p[1] * h, d[2] - h * p[2]];
+                let l = len(d);
+                let u = atan2_or_zero(h, l);
+                let mut v = if RESABS <= l {
+                    let x = o[0] * d[0] + o[1] * d[1] + o[2] * d[2];
+                    let mut y = (p[2] * o[0] - p[0] * o[2]) * d[1]
+                        + (p[1] * o[2] - p[2] * o[1]) * d[0]
+                        + (p[0] * o[1] - p[1] * o[0]) * d[2];
+                    if *reverse_v {
+                        y = -y;
+                    }
+                    atan2_or_zero(y, x)
+                } else if let Some(g) = guess {
+                    g[1]
+                } else {
+                    -PI
+                };
+                if let Some(g) = guess {
+                    let _ = map_into_range(g[1] - PI, g[1] + PI, &mut v, TAU, MapSetting::Closed);
+                } else if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                    v = -PI;
+                }
+                [u, v]
+            }
+            Self::Torus {
+                centre,
+                normal: n,
+                major_radius,
+                minor_radius,
+                uv_oridir,
+                reverse_v,
+            } => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                let f = [n[0] * h, n[1] * h, n[2] * h];
+                d = [d[0] - f[0], d[1] - f[1], d[2] - f[2]];
+                let r = len(d) - major_radius;
+                let o = normalise(*uv_oridir);
+                let x = o[1] * d[1] + o[0] * d[0] + o[2] * d[2];
+                let mut y = (o[0] * n[2] - o[2] * n[0]) * d[1]
+                    + (o[2] * n[1] - o[1] * n[2]) * d[0]
+                    + (o[1] * n[0] - o[0] * n[1]) * d[2];
+                if *reverse_v {
+                    y = -y;
+                }
+                let tol2 = RESABS * RESABS;
+                let mut u = if tol2 <= r * r + h * h {
+                    atan2_or_zero(h, r)
+                } else if let Some(g) = guess {
+                    g[0]
+                } else {
+                    -PI
+                };
+                let mut v = if tol2 <= y * y + x * x || guess.is_none() {
+                    if y == 0.0 && x == 0.0 { -PI } else { y.atan2(x) }
+                } else {
+                    guess.map_or(0.0, |g| g[1])
+                };
+                let cu = Self::torus_closed_u_unsubsetted(*major_radius, *minor_radius);
+                if let Some(g) = guess {
+                    if cu {
+                        let _ =
+                            map_into_range(g[0] - PI, g[0] + PI, &mut u, TAU, MapSetting::Closed);
+                    }
+                    let _ = map_into_range(g[1] - PI, g[1] + PI, &mut v, TAU, MapSetting::Closed);
+                } else {
+                    if cu && (u - PI).abs() < ANGLE_END_TOLERANCE {
+                        u = -PI;
+                    }
+                    if (v - PI).abs() < ANGLE_END_TOLERANCE {
+                        v = -PI;
+                    }
+                }
+                [u, v]
+            }
+            Self::Spline { .. } => guess.unwrap_or([0.0, 0.0]),
+        }
+    }
+
+    /// The unit normal at `pos`, a point on the surface; zero where it is not defined.
+    pub(crate) fn point_normal(&self, pos: V) -> V {
+        match self {
+            Self::Plane { normal, .. } => *normal,
+            Self::Cone {
+                centre,
+                normal: n,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } if *ratio == 1.0 => {
+                let mut d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - h * n[2]];
+                if sine.abs() < RESNOR {
+                    if *cosine <= 0.0 && *cosine != 0.0 {
+                        d = neg(d);
+                    }
+                    return normalise(d);
+                }
+                let l = len(d);
+                if l < RESABS {
+                    return [0.0; 3];
+                }
+                d = [d[0] / l, d[1] / l, d[2] / l];
+                normalise([
+                    cosine * d[0] - sine * n[0],
+                    cosine * d[1] - sine * n[1],
+                    cosine * d[2] - sine * n[2],
+                ])
+            }
+            Self::Sphere { centre, radius, .. } => {
+                let n = normalise([pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]]);
+                if *radius <= 0.0 && *radius != 0.0 {
+                    neg(n)
+                } else {
+                    n
+                }
+            }
+            Self::Torus {
+                centre,
+                normal: n,
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+                let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
+                let mut q = [d[0] - h * n[0], d[1] - h * n[1], d[2] - h * n[2]];
+                let l = len(q);
+                if l < RESABS {
+                    return [0.0; 3];
+                }
+                let k = major_radius / l;
+                q = [k * q[0], k * q[1], k * q[2]];
+                let nn = normalise([d[0] - q[0], d[1] - q[1], d[2] - q[2]]);
+                if *minor_radius <= 0.0 && *minor_radius != 0.0 {
+                    neg(nn)
+                } else {
+                    nn
+                }
+            }
+            // The elliptical cone and the spline take their normal from the derivatives.
+            Self::Cone { .. } | Self::Spline { .. } => [0.0; 3],
+        }
     }
 
     /// The point and its first `nd` orders of derivatives at `(u, v)`; returns the number of
@@ -525,6 +1024,48 @@ mod tests {
             assert!(close(d.derivs[1][0], g.duu), "{s:?} duu");
             assert!(close(d.derivs[1][1], g.duv), "{s:?} duv");
             assert!(close(d.derivs[1][2], g.dvv), "{s:?} dvv");
+        }
+    }
+
+    #[test]
+    fn param_inverts_evaluation() {
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let surfaces = [
+            Surface::Cylinder(Cylinder::create(o, ax, 2.0).unwrap()),
+            Surface::Cone(Cone::create(o, ax, 2.0, 0.4).unwrap()),
+            Surface::Sphere(Sphere::create(o, 3.0).unwrap()),
+            Surface::Torus(Torus::create(o, ax, 5.0, 1.5).unwrap()),
+            Surface::Plane(crate::surface::Plane::create(o, Vector3::new(0.0, 1.0, 1.0)).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let back = k.param(d.point, None);
+                assert!(
+                    (back[0] - uv[0]).abs() < 1e-12 && (back[1] - uv[1]).abs() < 1e-12,
+                    "{s:?}: {uv:?} -> {back:?}"
+                );
+                let n = k.point_normal(d.point);
+                let (d1, _) = k.evaluate(uv, 1).unwrap();
+                let (pu, pv) = (d1.derivs[0][0], d1.derivs[0][1]);
+                let c = [
+                    pu[1] * pv[2] - pu[2] * pv[1],
+                    pu[2] * pv[0] - pu[0] * pv[2],
+                    pu[0] * pv[1] - pu[1] * pv[0],
+                ];
+                let mut c = normalise(c);
+                if k.left_handed_uv() {
+                    c = neg(c);
+                }
+                assert!(
+                    (n[0] - c[0]).abs() < 1e-12
+                        && (n[1] - c[1]).abs() < 1e-12
+                        && (n[2] - c[2]).abs() < 1e-12,
+                    "{s:?}: normal {n:?} vs {c:?}"
+                );
+            }
         }
     }
 
