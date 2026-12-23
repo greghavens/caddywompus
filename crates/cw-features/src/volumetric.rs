@@ -1006,7 +1006,9 @@ fn create_volumetric_model(
         comp.check_target_base_feature(target)?;
     }
     let Some(body) = input.boundary_body else {
-        return Err(FeatureError::RequestFailed("the boundary body was never set"));
+        return Err(FeatureError::RequestFailed(
+            "the boundary body was never set",
+        ));
     };
     if !body_resolves(comp, body) {
         return Err(FeatureError::RequestFailed(
@@ -1039,7 +1041,7 @@ fn create_volumetric_model(
     } else {
         comp.add_feature_without_timeline(FeatureClass::VolumetricModel, &[])
     };
-    let model = id.index() as u64;
+    let model = id.index();
     comp.register_volumetric_model(model);
     comp.set_volumetric_model_state(
         id,
@@ -1079,7 +1081,9 @@ fn create_volumetric_custom(
         ));
     }
     let Some(body) = input.boundary_body else {
-        return Err(FeatureError::RequestFailed("the boundary body was never set"));
+        return Err(FeatureError::RequestFailed(
+            "the boundary body was never set",
+        ));
     };
     if input.origin != Some(comp.id()) {
         return Err(FeatureError::InternalValidation(
@@ -1149,9 +1153,11 @@ fn create_volumetric_model_to_mesh(
         .ok_or(FeatureError::InternalValidation(
             "the input carries no volumetric model of this component",
         ))?;
-    let model_state = comp
-        .volumetric_model_state(model_feature)
-        .ok_or(FeatureError::InternalValidation("the volumetric model has no state"))?;
+    let model_state =
+        comp.volumetric_model_state(model_feature)
+            .ok_or(FeatureError::InternalValidation(
+                "the volumetric model has no state",
+            ))?;
     let model = model_state.model;
     let extents = model_state.extents.unwrap_or([0.0; 3]);
     let size = element_size_for(extents, input.refinement_type, input.element_size.as_ref())?;
@@ -1180,7 +1186,7 @@ fn create_volumetric_model_to_mesh(
     if let Some(f) = comp.feature_mut(id) {
         f.param_ids = vec![size_param, threshold_param];
     }
-    let mesh_body = id.index() as u64;
+    let mesh_body = id.index();
     comp.register_mesh_body(mesh_body);
     comp.set_volumetric_model_to_mesh_state(
         id,
@@ -1254,7 +1260,9 @@ impl<'a> VolumetricModelFeature<'a> {
         }
         self.state()
             .map(VolumetricModelState::model)
-            .ok_or(FeatureError::InternalValidation("the volumetric model does not resolve"))
+            .ok_or(FeatureError::InternalValidation(
+                "the volumetric model does not resolve",
+            ))
     }
 
     /// The boundary body (§19.1).
@@ -1425,7 +1433,9 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     pub fn element_size(&self) -> Result<&'a ModelParameter, FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
         self.param_by_role(ELEMENT_SIZE_ROLE)
-            .ok_or(FeatureError::InternalValidation("the element size parameter is gone"))
+            .ok_or(FeatureError::InternalValidation(
+                "the element size parameter is gone",
+            ))
     }
 
     /// `smallShellThreshold` (§19.3): the `Small Mesh Threshold` parameter,
@@ -1435,9 +1445,10 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     /// Code 3 when the feature is not rolled back to.
     pub fn small_shell_threshold(&self) -> Result<&'a ModelParameter, FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
-        self.param_by_role(SMALL_MESH_THRESHOLD_ROLE).ok_or(
-            FeatureError::InternalValidation("the small shell threshold parameter is gone"),
-        )
+        self.param_by_role(SMALL_MESH_THRESHOLD_ROLE)
+            .ok_or(FeatureError::InternalValidation(
+                "the small shell threshold parameter is gone",
+            ))
     }
 
     /// The feature's parameters in order, without the roll-back read gate.
@@ -1468,7 +1479,9 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         self.state()
             .map(VolumetricModelToMeshState::mesh_body)
             .filter(|m| self.comp.owns_mesh_body(*m))
-            .ok_or(FeatureError::InternalValidation("the mesh body does not resolve"))
+            .ok_or(FeatureError::InternalValidation(
+                "the mesh body does not resolve",
+            ))
     }
 
     // -----------------------------------------------------------------------
