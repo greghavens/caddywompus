@@ -1,7 +1,9 @@
-//! The drawn form of an ISO 13715:2017 edge symbol.
+//! The drawn form of an edge symbol, in the two editions of ISO 13715 ([`EdgeRevision`]).
+//! Drawings use ISO 13715:2000; its layout is described at [`EdgeRevision::Iso13715`].
 //!
-//! Every size comes from the symbol text height `t` through the height table of
-//! [`heights`]. A symbol is laid out around its origin, the end of its leader:
+//! The ISO 13715:2017 layout follows. Every size comes from the symbol text height `t`
+//! through the height table of [`heights`]. A symbol is laid out around its origin, the end
+//! of its leader:
 //!
 //! - The basic symbol is an open corner: up `h3` from the origin, then right `1.4·h1`.
 //! - The limits sit inside the corner. The lower limit's bottom-left corner is at
@@ -32,6 +34,43 @@ const PLUS_MINUS_MARKER: &str = "\u{c2}\u{b1}";
 
 /// The standard number shown next to the symbol.
 pub const EDGE_STANDARD_NUMBER: &str = "ISO 13715";
+
+/// The edition of ISO 13715 a symbol is drawn by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeRevision {
+    /// ISO 13715:2000, the edition drawings use. Sizes come from [`heights_2000`]:
+    ///
+    /// - The basic symbol is the same open corner as in the 2017 edition.
+    /// - Limits are trimmed on the left, read as numbers, and drawn with their sign: a
+    ///   leading `+`, `-` and plus-minus marker are dropped and `-` (negative) or `+` put in
+    ///   front. With both limits of different size the larger value sits at `(2·h2,
+    ///   6·h2 + h1)` and the other at `(2·h2, 2·h2)`. Equal sizes of the same sign give one
+    ///   text at `(2·h2, 2·h2)`; of opposite signs a plus-minus sign of three strokes and the
+    ///   bare lower size. A single limit goes outside the corner because the direction is
+    ///   defined: an upper limit at `(-2·h2, 6·h2 + h1)`, a lower one at
+    ///   `(2·h2 + 1.4·h1, -3·h2)`. An undefined-size symbol shows its edge type (`+`, `-` or
+    ///   nothing) at `(-2·h2, 6·h2 + h1)`.
+    /// - The symbol is moved up `2·h2`, and `2·h2` away from the origin when it extends to the
+    ///   right or `2·h2` plus its width back when it extends to the left. Its width is that
+    ///   of the corner and texts, at least `1.4·h1`, and exactly `1.4·h1` when there is no
+    ///   text or no upper limit. The landing line runs from the origin for the width plus
+    ///   `4·h2`.
+    /// - The standard number ends at `(-4·h2, h2)` from the moved corner. The all-around
+    ///   circle has radius `0.2·t` and is centred on the origin.
+    /// - A majority symbol lists its exceptions as in the 2017 edition; the plain corner in
+    ///   the brackets is moved by `(2·h2, 2·h2)` above its reference line.
+    Iso13715,
+    /// ISO 13715:2017(E), laid out as the module documentation describes.
+    Iso13715_2017,
+}
+
+/// The ISO 13715:2000 height table: the 2017 one with index 5 at `1.5/√2·h1`.
+#[must_use]
+pub fn heights_2000(t: f64) -> [f64; 6] {
+    let mut h = heights(t);
+    h[5] = 1.5 / 2.0_f64.sqrt() * h[1];
+    h
+}
 
 /// The six symbol heights for a text height: index 1 is the text-size step, 2 the line
 /// spacing step, 3 the corner height, 4 the large step and 5 equals 3.
@@ -72,6 +111,10 @@ pub struct EdgeLook<'a> {
     pub all_around: bool,
     /// Standard number shown.
     pub label: bool,
+    /// An undefined size: the edge type is shown instead of the limits.
+    pub undefined_size: bool,
+    /// The edge type of an undefined size: `+`, `-` or empty.
+    pub edge_type: &'a str,
 }
 
 /// One drawn piece in symbol coordinates.
@@ -396,25 +439,8 @@ fn build(
     let mut base = corner(&h);
     let mut texts = limit_texts(look, &h, width);
     let mut list = Group::default();
-    if full && !exceptions.is_empty() {
-        let rise = t - t / 3.0;
-        let mut separator = Group::default();
-        separator.line(
-            Point2::new(0.0, -0.3 * t),
-            Point2::new(rise / 1.346_396_851_538_482_8_f64.tan(), rise - 0.3 * t),
-        );
-        let sep_w = separator.bounds(t).map_or(0.0, |(lo, hi)| hi.x - lo.x);
-        for (k, e) in exceptions.iter().enumerate() {
-            let mut entry = plain(e, true, true, t, width);
-            let e_min = entry.bounds_with_origin(t).0.x;
-            if k > 0 {
-                entry.translate(Vector2::new((sep_w - e_min + gap_of(t)).abs(), 0.0));
-                entry.append(&separator);
-            }
-            let (llo, lhi) = list.bounds_with_origin(t);
-            entry.translate(Vector2::new((lhi.x - llo.x) - e_min + gap_of(t), 0.0));
-            list.append(&entry);
-        }
+    if full {
+        list = exception_list(exceptions, t, &|e| plain(e, true, true, t, width));
     }
     if list.is_empty() {
         list.append(&base);
@@ -440,11 +466,253 @@ fn gap_of(t: f64) -> f64 {
     0.1 * t
 }
 
+/// The exceptions of a majority symbol side by side, `0.1·t` apart, each after the first
+/// preceded by a slanted stroke. `entry` draws one exception.
+fn exception_list(
+    exceptions: &[EdgeLook<'_>],
+    t: f64,
+    entry: &dyn Fn(&EdgeLook<'_>) -> Group,
+) -> Group {
+    let mut list = Group::default();
+    if exceptions.is_empty() {
+        return list;
+    }
+    let rise = t - t / 3.0;
+    let mut separator = Group::default();
+    separator.line(
+        Point2::new(0.0, -0.3 * t),
+        Point2::new(rise / 1.346_396_851_538_482_8_f64.tan(), rise - 0.3 * t),
+    );
+    let sep_w = separator.bounds(t).map_or(0.0, |(lo, hi)| hi.x - lo.x);
+    for (k, e) in exceptions.iter().enumerate() {
+        let mut one = entry(e);
+        let e_min = one.bounds_with_origin(t).0.x;
+        if k > 0 {
+            one.translate(Vector2::new((sep_w - e_min + gap_of(t)).abs(), 0.0));
+            one.append(&separator);
+        }
+        let (llo, lhi) = list.bounds_with_origin(t);
+        one.translate(Vector2::new((lhi.x - llo.x) - e_min + gap_of(t), 0.0));
+        list.append(&one);
+    }
+    list
+}
+
+/// What a new ISO 13715:2000 symbol keeps that no input changes: its direction is defined,
+/// an undefined-size mark takes the first position, and it uses the new revision of the
+/// layout (the all-around circle is drawn, limits are compared with their signs).
+const DEFINED_DIRECTION: bool = true;
+const UNDEFINED_SIZE_POSITION: i16 = 0;
+const NEW_REVISION: bool = true;
+
+/// The limit or edge-type texts of an ISO 13715:2000 symbol before the landing step, the
+/// strokes that belong to the corner, and whether the upper limit is empty.
+fn texts_2000(
+    look: &EdgeLook<'_>,
+    h: &[f64; 6],
+    width: &dyn Fn(&str) -> f64,
+) -> (Group, Group, bool) {
+    let mut texts = Group::default();
+    let mut strokes = Group::default();
+    let low = Point2::new(2.0 * h[2], 2.0 * h[2]);
+    let high = Point2::new(2.0 * h[2], 6.0 * h[2] + h[1]);
+    let left_high = Point2::new(-2.0 * h[2], 6.0 * h[2] + h[1]);
+    let right_low = Point2::new(2.0 * h[2] + 1.4 * h[1], -3.0 * h[2]);
+    let text = |g: &mut Group, at: Point2, s: &str| {
+        g.0.push(Piece::Text {
+            at,
+            text: s.to_string(),
+            width: width(s),
+            right: false,
+        });
+    };
+    let (upper, lower, kind) = if look.undefined_size {
+        ("", "", look.edge_type)
+    } else {
+        (look.upper.trim_start(), look.lower.trim_start(), "")
+    };
+    if upper.is_empty() && lower.is_empty() {
+        let signs = ['+', '-', '\u{c2}', '\u{b1}'];
+        let single = kind.chars().count() == 1 && kind.chars().any(|c| signs.contains(&c));
+        if (kind.is_empty() || single) && kind != PLUS_MINUS_MARKER {
+            if !DEFINED_DIRECTION {
+                text(&mut texts, low, kind);
+            } else if UNDEFINED_SIZE_POSITION == 0 {
+                text(&mut texts, left_high, kind);
+            } else if UNDEFINED_SIZE_POSITION == 1 {
+                text(&mut texts, right_low, kind);
+            }
+        }
+        return (texts, strokes, true);
+    }
+    let value = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+    let (u, l) = (value(upper), value(lower));
+    let (upper_neg, lower_neg) = (u < 0.0, l < 0.0);
+    let (bare_upper, bare_lower) = (bare_limit(upper), bare_limit(lower));
+    let signed = |neg: bool, s: &str| format!("{}{s}", if neg { "-" } else { "+" });
+    if bare_lower.is_empty() {
+        let at = if DEFINED_DIRECTION { left_high } else { low };
+        text(&mut texts, at, &signed(upper_neg, &bare_upper));
+    } else if bare_upper.is_empty() {
+        let at = if DEFINED_DIRECTION { right_low } else { low };
+        text(&mut texts, at, &signed(lower_neg, &bare_lower));
+    } else if (u.abs() - l.abs()).abs() >= 1e-10 {
+        let (a, b) = if NEW_REVISION {
+            (u, l)
+        } else {
+            (u.abs(), l.abs())
+        };
+        let (upper_at, lower_at) = if a <= b { (low, high) } else { (high, low) };
+        text(&mut texts, upper_at, &signed(upper_neg, &bare_upper));
+        text(&mut texts, lower_at, &signed(lower_neg, &bare_lower));
+    } else if upper_neg == lower_neg {
+        text(&mut texts, low, &signed(lower_neg, &bare_lower));
+    } else {
+        // One plus-minus sign of strokes, then the bare size.
+        let w = 0.8 * width("O");
+        text(&mut texts, low + Vector2::new(1.75 * w, 0.0), &bare_lower);
+        let (x, y) = (low.x, low.y + 0.18);
+        strokes.line(Point2::new(x, y), Point2::new(x + w, y));
+        strokes.line(Point2::new(x + w, y + w), Point2::new(x, y + w));
+        strokes.line(
+            Point2::new(x + 0.5 * w, y + 1.5 * w),
+            Point2::new(x + 0.5 * w, y + 0.5 * w),
+        );
+    }
+    (texts, strokes, bare_upper.is_empty())
+}
+
+/// Moves an ISO 13715:2000 corner and its texts onto the landing line and adds the line.
+/// Returns the move.
+fn land_2000(
+    base: &mut Group,
+    texts: &mut Group,
+    upper_empty: bool,
+    to_right: bool,
+    h: &[f64; 6],
+    t: f64,
+) -> Vector2 {
+    let least = 1.4 * h[1];
+    let w = if texts.is_empty() || upper_empty {
+        least.abs()
+    } else {
+        let mut both = base.clone();
+        both.append(texts);
+        let measured = both.bounds(t).map_or(0.0, |(lo, hi)| hi.x - lo.x);
+        if measured.abs() <= least.abs() {
+            least.abs()
+        } else {
+            measured.abs()
+        }
+    };
+    let (dx, end) = if to_right {
+        (2.0 * h[2], w + 4.0 * h[2])
+    } else {
+        (-2.0 * h[2] - w, -4.0 * h[2] - w)
+    };
+    let d = Vector2::new(dx, 2.0 * h[2]);
+    texts.translate(d);
+    base.translate(d);
+    base.leader_line(Point2::new(end, 0.0), Point2::new(0.0, 0.0));
+    d
+}
+
+/// The ISO 13715:2000 standard number: its bottom-right corner at `(-4·h2, h2)` from the
+/// moved corner.
+fn number_2000(g: &mut Group, moved: Vector2, h: &[f64; 6], width: &dyn Fn(&str) -> f64) {
+    g.0.push(Piece::Text {
+        at: Point2::new(moved.x - 4.0 * h[2], moved.y + h[2]),
+        text: EDGE_STANDARD_NUMBER.to_string(),
+        width: width(EDGE_STANDARD_NUMBER),
+        right: true,
+    });
+}
+
+/// A plain ISO 13715:2000 symbol; `in_list` draws it as a majority exception (extending to
+/// the right, without its standard number).
+fn plain_2000(
+    look: &EdgeLook<'_>,
+    to_right: bool,
+    in_list: bool,
+    t: f64,
+    width: &dyn Fn(&str) -> f64,
+) -> Group {
+    let h = heights_2000(t);
+    let mut base = corner(&h);
+    let (mut texts, strokes, upper_empty) = texts_2000(look, &h, width);
+    base.append(&strokes);
+    let moved = land_2000(
+        &mut base,
+        &mut texts,
+        upper_empty,
+        to_right || in_list,
+        &h,
+        t,
+    );
+    if look.label && !in_list {
+        number_2000(&mut base, moved, &h, width);
+    }
+    base.append(&texts);
+    if NEW_REVISION && look.all_around {
+        base.0.push(Piece::Circle(Point2::new(0.0, 0.0), 0.2 * t));
+    }
+    base
+}
+
+/// The full drawn form of an ISO 13715:2000 symbol; the arguments are those of [`build`].
+/// A majority symbol made through the drawing interface has option 3: its exceptions are
+/// listed with the full representation and the plain corner stands in otherwise.
+fn build_2000(
+    look: &EdgeLook<'_>,
+    majority: bool,
+    to_right: bool,
+    exceptions: &[EdgeLook<'_>],
+    full: bool,
+    t: f64,
+    width: &dyn Fn(&str) -> f64,
+) -> Group {
+    if !majority {
+        return plain_2000(look, to_right, false, t, width);
+    }
+    let option = 3;
+    let h = heights_2000(t);
+    let mut base = corner(&h);
+    let (mut texts, strokes, upper_empty) = texts_2000(look, &h, width);
+    base.append(&strokes);
+    let listed = full && option == 3;
+    let mut list = Group::default();
+    let mut b = 0.0;
+    if listed {
+        list = exception_list(exceptions, t, &|e| plain_2000(e, true, true, t, width));
+    }
+    if listed || (option != 1 && option != 2) {
+        if list.is_empty() {
+            list.append(&base);
+            list.translate(Vector2::new(2.0 * h[2], 2.0 * h[2]));
+            list.leader_line(
+                Point2::new(4.0 * h[2] + 1.4 * h[1], 0.0),
+                Point2::new(0.0, 0.0),
+            );
+        }
+        b = bracket(&mut list, t);
+    }
+    let moved = land_2000(&mut base, &mut texts, upper_empty, to_right, &h, t);
+    base.append(&texts);
+    let (mlo, mhi) = base.bounds_with_origin(t);
+    list.translate(Vector2::new(2.0 * b + (mhi.x - mlo.x).abs(), 0.0));
+    base.append(&list);
+    if look.label {
+        number_2000(&mut base, moved, &h, width);
+    }
+    base
+}
+
 /// Draws an edge symbol at `at` (paper mm).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     out: &mut Vec<Primitive>,
     at: Point2,
+    revision: EdgeRevision,
     look: &EdgeLook<'_>,
     majority: bool,
     to_right: bool,
@@ -455,7 +723,10 @@ pub(crate) fn draw(
     stroke: &Stroke,
     text: &dyn Fn(Point2, String, TextAnchor) -> Primitive,
 ) {
-    let mut g = build(look, majority, to_right, exceptions, full, t, width);
+    let mut g = match revision {
+        EdgeRevision::Iso13715 => build_2000(look, majority, to_right, exceptions, full, t, width),
+        EdgeRevision::Iso13715_2017 => build(look, majority, to_right, exceptions, full, t, width),
+    };
     g.translate(Vector2::new(at.x, at.y));
     for p in g.0 {
         match p {
@@ -523,6 +794,8 @@ mod tests {
             lower,
             all_around: false,
             label: false,
+            undefined_size: false,
+            edge_type: "",
         }
     }
 
@@ -589,6 +862,49 @@ mod tests {
                 .filter(|p| matches!(p, Piece::Text { .. }))
                 .count();
         assert_eq!(texts, 1);
+    }
+
+    fn texts_of(g: &Group) -> Vec<(String, Point2)> {
+        g.0.iter()
+            .filter_map(|p| match p {
+                Piece::Text { text, at, .. } => Some((text.clone(), *at)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_iso_13715_2000_symbol_signs_its_limits_and_lands_short() {
+        let h = heights_2000(3.5);
+        let g = build_2000(&look("0.3", "-0.1"), false, true, &[], true, 3.5, &w);
+        let near = |a: Point2, b: Point2| a.distance_to(b) < 1e-12;
+        let t = texts_of(&g);
+        // The larger value on top, both with their sign, the corner moved by (2·h2, 2·h2).
+        assert!(near(t[0].1, Point2::new(4.0 * h[2], 8.0 * h[2] + h[1])));
+        assert!(near(t[1].1, Point2::new(4.0 * h[2], 4.0 * h[2])));
+        assert_eq!((t[0].0.as_str(), t[1].0.as_str()), ("+0.3", "-0.1"));
+        let width = (2.0 * h[2] + 4.0).max(1.4 * h[1]);
+        assert!(g.0.contains(&Piece::Line(
+            Point2::new(width + 4.0 * h[2], 0.0),
+            Point2::new(0.0, 0.0),
+            true
+        )));
+        // A single upper limit goes above the corner's left side; the width spans it too.
+        let g = build_2000(&look("0.3", ""), false, false, &[], true, 3.5, &w);
+        let t = texts_of(&g);
+        let dx = -2.0 * h[2] - (1.4 * h[1] + 2.0 * h[2]);
+        assert!(near(
+            t[0].1,
+            Point2::new(dx - 2.0 * h[2], 8.0 * h[2] + h[1])
+        ));
+        // An undefined size shows its edge type there, and the all-around circle is 0.2·t.
+        let mut u = look("", "");
+        u.undefined_size = true;
+        u.edge_type = "-";
+        u.all_around = true;
+        let g = build_2000(&u, false, true, &[], true, 3.5, &w);
+        assert_eq!(texts_of(&g)[0].0, "-");
+        assert!(g.0.contains(&Piece::Circle(Point2::new(0.0, 0.0), 0.2 * 3.5)));
     }
 
     #[test]
