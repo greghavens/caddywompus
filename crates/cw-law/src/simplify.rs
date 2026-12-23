@@ -1339,9 +1339,12 @@ fn transform(law: &Law) -> Result<Option<Law>> {
             "a TRANS item that is not a transform is simplified",
         ));
     }
-    let t = item.transf().ok_or(LawError::Unported(
-        "a transform item made without its transform",
-    ))?;
+    // A transform item made without its transform reads as the identity.
+    let t = item
+        .transf()
+        .copied()
+        .unwrap_or(crate::transf::Transf::IDENTITY);
+    let t = &t;
     let m = t.matrix;
     let column = |k: usize| {
         build::plus(
