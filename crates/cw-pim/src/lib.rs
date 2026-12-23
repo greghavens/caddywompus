@@ -21,13 +21,18 @@
 #![warn(missing_docs)]
 
 pub mod asm_interface;
+pub mod asm_operation_context;
 pub mod cjson;
 pub mod configuration;
 pub mod enums;
 pub mod export;
 pub mod json_text;
+pub mod legacy_recipe;
 pub mod pim_blob;
 pub mod properties;
+pub mod recipe;
+pub mod recipe_data;
+pub mod restore_context;
 pub mod schema;
 pub mod tag_info;
 pub mod tagging;

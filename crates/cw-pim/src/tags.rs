@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::asm_interface::TextIn;
+use crate::restore_context::RestoreContext;
 use crate::tag_info::TagInfo;
 
 use cw_math::Point3;
@@ -1928,6 +1930,103 @@ impl TagData {
             tag.approach_id = reader.read_int()?;
         }
         Ok(tag)
+    }
+
+    /// A diagnostic description: the primary id, secondary id, approach id and operation
+    /// ids, one per line.
+    pub fn debug(&self) -> String {
+        let ops: Vec<String> = self.operation_ids.iter().map(i32::to_string).collect();
+        format!(
+            "\tprimary id: {}\n\tsecondary id: {}\n\tapproach id: {}\n\toperations: [ {} ]\n",
+            String::from_utf8_lossy(&self.primary_id),
+            self.secondary_id,
+            self.approach_id,
+            ops.join(" ")
+        )
+    }
+
+    /// Appends the text form: the name length, each name byte as it is, the secondary id,
+    /// the operation-id count, each operation id, then the approach id, every value led
+    /// by a space. Always succeeds.
+    pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
+        out.extend_from_slice(format!(" {}", self.primary_id.len()).as_bytes());
+        for &b in &self.primary_id {
+            out.push(b' ');
+            out.push(b);
+        }
+        out.extend_from_slice(
+            format!(" {} {}", self.secondary_id, self.operation_ids.len()).as_bytes(),
+        );
+        for op in &self.operation_ids {
+            out.extend_from_slice(format!(" {op}").as_bytes());
+        }
+        out.extend_from_slice(format!(" {}", self.approach_id).as_bytes());
+        true
+    }
+
+    /// Reads the text form written with a format version into this entry, by the rules of
+    /// a C++ input stream.
+    ///
+    /// - version 1: an unsigned 64-bit id, whose decimal text becomes the name, then the
+    ///   secondary id;
+    /// - otherwise: a name length (starting from the current one; a negative length is an
+    ///   error), that many bytes, each after skipped whitespace, then the secondary id;
+    /// - an operation-id count (starting from the current one) and, when above zero, that
+    ///   many ids. When the context asks for repair, an id below 300 in magnitude marks
+    ///   the context and is joined with the next separator and number as `id × 1000 +
+    ///   number`;
+    /// - version 1 then reads and drops one integer; version 3 and up read the approach id.
+    ///
+    /// Always succeeds otherwise.
+    pub fn restore_from_string(
+        &mut self,
+        t: &mut TextIn<'_>,
+        version: i32,
+        ctx: &mut RestoreContext,
+    ) -> Result<bool, TagError> {
+        if version == 1 {
+            let mut id = 0u64;
+            t.read_u64(&mut id);
+            t.read_i32(&mut self.secondary_id);
+            self.set_primary_id(id.to_string().as_bytes());
+        } else {
+            let mut len = self.primary_id.len() as i32;
+            t.read_i32(&mut len);
+            let len = usize::try_from(len).map_err(|_| TagError::NegativeCount)?;
+            self.primary_id.resize(len, 0);
+            self.primary_id_len = len as i32;
+            let mut c = 0u8;
+            for slot in &mut self.primary_id {
+                t.read_char(&mut c);
+                *slot = c;
+            }
+            t.read_i32(&mut self.secondary_id);
+        }
+        let mut count = self.operation_ids.len() as i32;
+        t.read_i32(&mut count);
+        if count > 0 {
+            self.operation_ids.resize(count as usize, 0);
+            for slot in &mut self.operation_ids {
+                let mut op = 0i32;
+                t.read_i32(&mut op);
+                if ctx.need_repair_oper_id_on_load() && op.wrapping_abs() < 300 {
+                    ctx.set_detected_bad_oper_id(true);
+                    let mut sep = 0u8;
+                    t.read_char(&mut sep);
+                    let mut low = 0i32;
+                    t.read_i32(&mut low);
+                    op = op.wrapping_mul(1000).wrapping_add(low);
+                }
+                *slot = op;
+            }
+        }
+        if version == 1 {
+            let mut dropped = 0i32;
+            t.read_i32(&mut dropped);
+        } else if version >= 3 {
+            t.read_i32(&mut self.approach_id);
+        }
+        Ok(true)
     }
 
     /// Writes the entry to a recipe stream: the name length, the name as raw bytes, the

@@ -8,7 +8,73 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
-use crate::tags::{IRecipeStream, TagData};
+use crate::asm_interface::TextIn;
+use crate::asm_operation_context::ASMOperationContext;
+use crate::enums::OperationType;
+use crate::restore_context::RestoreContext;
+use crate::tags::{IRecipeStream, TagData, TagError};
+
+/// Match level bit: equal primary ids and approach ids.
+pub const MATCH_PRIMARY: u32 = 1;
+/// Match level bit: equal secondary ids.
+pub const MATCH_SECONDARY: u32 = 2;
+/// Match level bit: equal operation ids.
+pub const MATCH_OPERATIONS: u32 = 4;
+/// Match level bit: during a join, every stored operation id present (either sign) in the
+/// probe's.
+pub const MATCH_JOIN_OPERATIONS: u32 = 8;
+/// The level a match is raised to when partial matching is on.
+pub const MATCH_PARTIAL_LEVEL: u32 = MATCH_PRIMARY | MATCH_SECONDARY | MATCH_JOIN_OPERATIONS;
+/// The level that counts every matching entry.
+pub const MATCH_ALL_LEVEL: u32 = MATCH_PRIMARY | MATCH_SECONDARY | MATCH_OPERATIONS;
+
+/// Whether a probe entry matches a stored entry at a level. Level 0 means primary plus
+/// operations. With `positive_only`, operation lists are compared on their positive ids
+/// alone.
+pub fn local_tag_data_equal(
+    probe: &TagData,
+    stored: &TagData,
+    level: u32,
+    positive_only: bool,
+) -> bool {
+    let level = if level == 0 {
+        MATCH_PRIMARY | MATCH_OPERATIONS
+    } else {
+        level
+    };
+    if level & MATCH_PRIMARY != 0
+        && (probe.approach_id != stored.approach_id
+            || probe.primary_id_len != stored.primary_id_len
+            || probe.primary_id != stored.primary_id)
+    {
+        return false;
+    }
+    if level & MATCH_SECONDARY != 0 && probe.secondary_id != stored.secondary_id {
+        return false;
+    }
+    if level & MATCH_OPERATIONS != 0 {
+        let same = if positive_only {
+            let pos = |ops: &[i32]| ops.iter().copied().filter(|&o| o > 0).collect::<Vec<_>>();
+            pos(&probe.operation_ids) == pos(&stored.operation_ids)
+        } else {
+            probe.operation_ids == stored.operation_ids
+        };
+        if !same {
+            return false;
+        }
+    }
+    if level & MATCH_JOIN_OPERATIONS != 0
+        && ASMOperationContext::is_current_operation(OperationType::Join.code())
+        && !stored.operation_ids.is_empty()
+    {
+        let probe_ops = &probe.operation_ids;
+        return stored
+            .operation_ids
+            .iter()
+            .all(|&u| probe_ops.iter().any(|&p| p == u || p == u.wrapping_neg()));
+    }
+    true
+}
 
 /// The naming entries of one entity.
 ///
@@ -281,6 +347,125 @@ impl TagInfo {
         self != other && !self.less_than(other)
     }
 
+    fn match_entries(
+        &self,
+        other: &Self,
+        mut level: u32,
+        positive_only: bool,
+        mut out: Option<&mut Vec<TagData>>,
+        stop_at_first: bool,
+    ) -> u32 {
+        if self == other {
+            if let Some(out) = out {
+                *out = self.tag_data.clone();
+            }
+            return self.tag_data.len() as u32;
+        }
+        let partial = |info: &Self| {
+            info.partial_matching && info.tag_data.iter().any(TagData::is_partial_matching_on)
+        };
+        if if self.partial_matching {
+            partial(self)
+        } else {
+            partial(other)
+        } {
+            level = MATCH_PARTIAL_LEVEL;
+        }
+        let mut count = 0u32;
+        for probe in &other.tag_data {
+            let found = self
+                .tag_data
+                .iter()
+                .any(|stored| local_tag_data_equal(probe, stored, level, positive_only));
+            if found {
+                count += 1;
+                match out.as_deref_mut() {
+                    None if stop_at_first => break,
+                    None => {}
+                    Some(out) => out.push(probe.clone()),
+                }
+                if level == MATCH_ALL_LEVEL {
+                    continue;
+                }
+            }
+            if out.is_none() && count > 0 {
+                break;
+            }
+        }
+        count
+    }
+
+    /// How many of `other`'s entries match one of these at `level`: every entry when the
+    /// lists are equal; otherwise, unless the level counts every match, the search stops
+    /// at the first. Partial matching on this information (or, when it is off here, on
+    /// `other`) with a marked entry raises the level to the partial level.
+    pub fn match_tag_info(
+        &self,
+        other: &Self,
+        level: u32,
+        positive_only: bool,
+        stop_at_first: bool,
+    ) -> u32 {
+        self.match_entries(other, level, positive_only, None, stop_at_first)
+    }
+
+    /// Collects `other`'s entries that match one of these at `level` (all of these when
+    /// the lists are equal).
+    pub fn match_tag_info_into(
+        &self,
+        other: &Self,
+        level: u32,
+        positive_only: bool,
+        out: &mut Vec<TagData>,
+    ) {
+        self.match_entries(other, level, positive_only, Some(out), false);
+    }
+
+    /// A diagnostic description: each entry, numbered, with its own description.
+    pub fn debug(&self) -> String {
+        let mut out = String::new();
+        for (i, t) in self.tag_data.iter().enumerate() {
+            out.push_str(&format!("\tentry [{i}]\n"));
+            out.push_str(&t.debug());
+        }
+        out
+    }
+
+    /// Appends the text form: a space and the entry count, then for each entry a space
+    /// and its text form.
+    pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
+        out.extend_from_slice(format!(" {}", self.tag_data.len()).as_bytes());
+        for t in &self.tag_data {
+            out.push(b' ');
+            if !t.save_to_string(out) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Replaces the entries with those of the text form: an unsigned count, then that
+    /// many entries. After a failed entry the rest are added empty without reading.
+    pub fn restore_from_string(
+        &mut self,
+        t: &mut TextIn<'_>,
+        version: i32,
+        ctx: &mut RestoreContext,
+    ) -> Result<bool, TagError> {
+        let mut count = 0u64;
+        t.read_u64(&mut count);
+        self.tag_data.clear();
+        let mut ok = true;
+        for _ in 0..count {
+            let mut entry = TagData::default();
+            if ok {
+                ok = entry.restore_from_string(t, version, ctx)?;
+            }
+            self.tag_data.push(entry);
+        }
+        Ok(ok)
+    }
+
     /// Writes the entry count, then each entry, to a recipe stream.
     pub fn save_recipe(&self, stream: &mut dyn IRecipeStream) {
         stream.write_int(self.tag_data.len() as i32);
@@ -388,6 +573,95 @@ mod tests {
         assert_eq!(info.len(), 2);
         assert_eq!(info[0].operation_ids, vec![7]);
         assert_eq!(info[1].operation_ids, vec![4]);
+    }
+
+    #[test]
+    fn matching_levels() {
+        let mine = TagInfo::from(vec![entry("1", &[4, -5]), entry("2", &[6])]);
+        let theirs = TagInfo::from(vec![entry("1", &[4]), entry("2", &[6]), entry("3", &[])]);
+        // Primary and secondary only: "1" and "2" match; without collecting, the first is
+        // enough.
+        assert_eq!(mine.match_tag_info(&theirs, 3, false, false), 1);
+        assert_eq!(
+            mine.match_tag_info(&theirs, MATCH_ALL_LEVEL, false, false),
+            1
+        );
+        assert_eq!(
+            mine.match_tag_info(&theirs, MATCH_ALL_LEVEL, true, false),
+            2
+        );
+        let mut out = Vec::new();
+        mine.match_tag_info_into(&theirs, 3, false, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(mine.match_tag_info(&mine.clone(), 0, false, false), 2);
+        let mut same = Vec::new();
+        mine.match_tag_info_into(&mine.clone(), 0, false, &mut same);
+        assert_eq!(same, mine.get_tag_data_list());
+        // Level 0 is primary plus operations.
+        assert_eq!(mine.match_tag_info(&theirs, 0, false, false), 1);
+        assert_eq!(
+            mine.match_tag_info(&TagInfo::from(entry("1", &[9])), 0, false, false),
+            0
+        );
+    }
+
+    #[test]
+    fn partial_marks_raise_the_level() {
+        let mut mine = TagInfo::from(entry("1", &[4]));
+        let other = TagInfo::from(entry("1", &[7]));
+        assert_eq!(mine.match_tag_info(&other, 0, false, false), 0);
+        mine.set_partial_matching(true);
+        mine[0].set_partial_matching(true);
+        assert_eq!(mine.match_tag_info(&other, 0, false, false), 1);
+    }
+
+    #[test]
+    fn text_form_round_trips_and_repairs_broken_ids() {
+        let info = TagInfo::from(vec![
+            TagData::new(b"ab", 3, vec![1234, -5], 7),
+            TagData::new(b"", 0, vec![], 0),
+        ]);
+        let mut text = Vec::new();
+        assert!(info.save_to_string(&mut text));
+        assert_eq!(text, b" 2  2 a b 3 2 1234 -5 7  0 0 0 0".to_vec());
+        let mut back = TagInfo::from(entry("old", &[]));
+        let mut ctx = RestoreContext::new();
+        let mut t = TextIn::from_bytes(&text);
+        assert_eq!(back.restore_from_string(&mut t, 3, &mut ctx), Ok(true));
+        assert_eq!(back, info);
+        assert!(!ctx.detected_bad_oper_id());
+
+        let mut repaired = TagData::default();
+        let mut ctx = RestoreContext::new();
+        ctx.set_need_repair_oper_id_on_load(true);
+        let broken = b" 1 7 0 1 12,345 9";
+        assert_eq!(
+            repaired.restore_from_string(&mut TextIn::from_bytes(broken), 3, &mut ctx),
+            Ok(true)
+        );
+        assert!(ctx.detected_bad_oper_id());
+        assert_eq!(repaired.operation_ids, vec![12_345]);
+        assert_eq!(repaired.approach_id, 9);
+
+        let mut v1 = TagData::default();
+        let mut ctx = RestoreContext::new();
+        let old = b" 42 5 1 8 99";
+        assert_eq!(
+            v1.restore_from_string(&mut TextIn::from_bytes(old), 1, &mut ctx),
+            Ok(true)
+        );
+        assert_eq!(v1.primary_id, b"42");
+        assert_eq!(v1.secondary_id, 5);
+        assert_eq!(v1.operation_ids, vec![8]);
+        assert_eq!(v1.approach_id, 0);
+    }
+
+    #[test]
+    fn debug_lists_every_entry() {
+        let info = TagInfo::from(vec![entry("7", &[1, -2]), entry("8", &[])]);
+        let text = info.debug();
+        assert!(text.contains("entry [1]"));
+        assert!(text.contains("operations: [ 1 -2 ]"));
     }
 
     #[test]

@@ -77,6 +77,31 @@ impl<'a> TextIn<'a> {
         }
     }
 
+    /// A reader over raw bytes.
+    pub fn from_bytes(text: &'a [u8]) -> Self {
+        Self {
+            text,
+            pos: 0,
+            failed: false,
+        }
+    }
+
+    /// Extracts one byte after skipping whitespace; nothing left fails the stream and
+    /// leaves the target unchanged.
+    pub fn read_char(&mut self, target: &mut u8) {
+        if self.failed {
+            return;
+        }
+        self.skip_ws();
+        match self.text.get(self.pos) {
+            Some(&b) => {
+                *target = b;
+                self.pos += 1;
+            }
+            None => self.failed = true,
+        }
+    }
+
     /// Whether an extraction has failed.
     pub fn failed(&self) -> bool {
         self.failed
@@ -111,6 +136,31 @@ impl<'a> TextIn<'a> {
             return None;
         }
         Some(String::from_utf8_lossy(&self.text[start..self.pos]).into_owned())
+    }
+
+    /// Reads a word into a fixed buffer of `capacity` bytes, as a C++ stream does for a
+    /// character array: whitespace is skipped, then at most `capacity - 1` bytes are
+    /// taken, stopping before whitespace or a zero byte. The rest of a longer word stays
+    /// in the text. Taking nothing fails the stream.
+    pub fn token_bounded(&mut self, capacity: usize) -> Option<Vec<u8>> {
+        if self.failed {
+            return None;
+        }
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos - start + 1 < capacity
+            && self
+                .text
+                .get(self.pos)
+                .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r' | 0))
+        {
+            self.pos += 1;
+        }
+        if start == self.pos {
+            self.failed = true;
+            return None;
+        }
+        Some(self.text[start..self.pos].to_vec())
     }
 
     /// Reads a sign and digits. `None`: no digits (the stream fails, target 0).
@@ -1254,6 +1304,20 @@ mod tests {
         fn write_u64(&mut self, value: u64) {
             self.items.push(value);
         }
+    }
+
+    #[test]
+    fn a_bounded_word_stops_at_the_buffer_size_whitespace_or_a_zero_byte() {
+        let mut t = TextIn::new("  abcdef next");
+        assert_eq!(t.token_bounded(4).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(t.token_bounded(25).as_deref(), Some(&b"def"[..]));
+        assert_eq!(t.token_bounded(25).as_deref(), Some(&b"next"[..]));
+        assert!(t.token_bounded(25).is_none());
+        assert!(t.failed());
+
+        let mut z = TextIn::from_bytes(b"ab\0cd");
+        assert_eq!(z.token_bounded(25).as_deref(), Some(&b"ab"[..]));
+        assert!(z.token_bounded(25).is_none());
     }
 
     #[test]
