@@ -9,7 +9,9 @@ fn slab() -> cw_brep::BRepBody {
     // A 4 x 4 x 2 box about the origin: its top face is z = 1, over x and y in [-2, 2].
     let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 4.0, 4.0, 2.0)
         .expect("box");
-    TemporaryBRepManager::get().create_box(&obb).expect("box body")
+    TemporaryBRepManager::get()
+        .create_box(&obb)
+        .expect("box body")
 }
 
 fn frustum(x: f64) -> cw_brep::BRepBody {
@@ -55,8 +57,12 @@ fn a_sphere_resting_on_a_box_touches_at_a_point_only() {
 #[test]
 fn a_cone_apart_from_the_box_does_not_touch() {
     let cone = TemporaryBRepManager::get()
-        .create_cylinder_or_cone(Point3::new(0.0, 0.0, 1.5), 1.0, Point3::new(0.0, 0.0, 2.5), 0.5)
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 1.5),
+            1.0,
+            Point3::new(0.0, 0.0, 2.5),
+            0.5,
+        )
         .expect("frustum");
     assert!(sheet_area(&cone, &slab()).is_none());
 }
-
