@@ -206,31 +206,47 @@ fn step_inside(eval: &FaceEvaluator<'_>, piece: &Piece, t: f64) -> Option<Point3
     surface_point(eval, moved).map(|(q, _)| q)
 }
 
-/// Cuts a piece where `keep` changes and returns the parts `keep` holds for, each
-/// running the piece's way.
-fn kept_parts(piece: &Piece, keep: &dyn Fn(f64) -> bool) -> Vec<Piece> {
+/// The parameter in `[lo, hi]` where `test` changes, `test(lo)` being `from`.
+fn bisect(mut lo: f64, mut hi: f64, from: bool, test: &dyn Fn(f64) -> bool) -> f64 {
+    for _ in 0..BISECTIONS {
+        let m = 0.5 * (lo + hi);
+        if test(m) == from {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Cuts a piece where it leaves the other face and returns the parts on it (its
+/// boundary included), each running the piece's way. `locate` places the piece's point
+/// at a parameter against the other face. The boundary is a band of the point
+/// tolerance's width: where a piece crosses it from inside to outside the cut is the
+/// middle of the band, where the true boundary runs.
+fn kept_parts(piece: &Piece, locate: &dyn Fn(f64) -> FaceLocation) -> Vec<Piece> {
     let (a, b) = (piece.t0, piece.t1);
     let at = |k: usize| a + (b - a) * (k as f64 / SAMPLES as f64);
+    let on = |t: f64| locate(t) != FaceLocation::Outside;
+    let inside = |t: f64| locate(t) == FaceLocation::Inside;
     // The state of each sample interval, read at its middle.
-    let mid_state = |k: usize| keep(0.5 * (at(k) + at(k + 1)));
+    let mid = |k: usize| 0.5 * (at(k) + at(k + 1));
     let mut cuts = vec![a];
     let mut states = Vec::new();
-    let mut previous = mid_state(0);
+    let mut previous = on(mid(0));
     states.push(previous);
     for k in 1..SAMPLES {
-        let current = mid_state(k);
+        let current = on(mid(k));
         if current != previous {
             // The change lies between the middles of intervals k-1 and k.
-            let (mut lo, mut hi) = (0.5 * (at(k - 1) + at(k)), 0.5 * (at(k) + at(k + 1)));
-            for _ in 0..BISECTIONS {
-                let m = 0.5 * (lo + hi);
-                if keep(m) == previous {
-                    lo = m;
-                } else {
-                    hi = m;
-                }
-            }
-            cuts.push(0.5 * (lo + hi));
+            let (lo, hi) = (mid(k - 1), mid(k));
+            let outer = bisect(lo, hi, previous, &on);
+            let cut = if inside(lo) != inside(hi) {
+                0.5 * (outer + bisect(lo, hi, inside(lo), &inside))
+            } else {
+                outer
+            };
+            cuts.push(cut);
             states.push(current);
             previous = current;
         }
@@ -277,8 +293,8 @@ fn overlap(
         part.mid().is_some_and(|q| e.locate(q) == FaceLocation::Boundary)
     };
     for p in &a_pieces {
-        let keep = |t: f64| p.at(t).is_some_and(|q| eb.locate(q) != FaceLocation::Outside);
-        for part in kept_parts(p, &keep) {
+        let locate = |t: f64| p.at(t).map_or(FaceLocation::Outside, |q| eb.locate(q));
+        for part in kept_parts(p, &locate) {
             if along(eb, &part) {
                 let t = 0.5 * (part.t0 + part.t1);
                 let material = step_inside(ea, &part, t)
@@ -291,8 +307,8 @@ fn overlap(
         }
     }
     for p in &b_pieces {
-        let keep = |t: f64| p.at(t).is_some_and(|q| ea.locate(q) != FaceLocation::Outside);
-        for part in kept_parts(p, &keep) {
+        let locate = |t: f64| p.at(t).map_or(FaceLocation::Outside, |q| ea.locate(q));
+        for part in kept_parts(p, &locate) {
             if !along(ea, &part) {
                 kept.push(part.reversed());
             }
