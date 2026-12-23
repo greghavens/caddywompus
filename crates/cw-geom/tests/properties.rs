@@ -187,8 +187,16 @@ proptest! {
         prop_assert!(fd_ok(d2, t, d.d3, scale));
     }
 
+    /// Lines and circular arcs invert their closed-form lengths. Ellipses are left out: the
+    /// general search takes Newton steps on the speed at the current point and stops after
+    /// 24 of them, so on an eccentric ellipse it can oscillate and return a parameter far from
+    /// the inverse, as the reference does (see `eccentric_arc_length_search_does_not_invert`
+    /// in `golden.rs`).
     #[test]
-    fn curve_length_inverts(c in curves(), f in 0.1..0.9f64) {
+    fn curve_length_inverts(c in curves().prop_filter(
+        "closed-form lengths",
+        |c| !matches!(c, Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_)),
+    ), f in 0.1..0.9f64) {
         let t0 = param_in(&c, 0.05);
         let t = param_in(&c, f);
         let len = c.length_between(t0, t).unwrap();
