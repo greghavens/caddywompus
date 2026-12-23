@@ -94,7 +94,7 @@ fn sin_between(a: Vector3, b: Vector3) -> f64 {
 }
 
 /// The centre of a circle, arc, ellipse or elliptical arc.
-fn centre_of(g: &CurveGeometry) -> Option<Point3> {
+pub(crate) fn centre_of(g: &CurveGeometry) -> Option<Point3> {
     match g {
         CurveGeometry::Arc(a) => Some(a.center()),
         CurveGeometry::Circle(c) => Some(c.center()),
