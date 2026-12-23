@@ -312,7 +312,7 @@ impl UvLoop {
                 1.0
             };
             // The apex point, then two more a third of a period apart.
-            let v0 = surface.parameter_at_point(p).map_or(0.0, |uv| uv.y);
+            let v0 = project_uv(surface, p).map_or(0.0, |uv| uv.y);
             let third = direction * angular / 3.0;
             return UvLoop {
                 points: vec![
@@ -329,9 +329,7 @@ impl UvLoop {
                 id,
             };
         }
-        let uv = surface
-            .parameter_at_point(p)
-            .unwrap_or(Point2::new(0.0, 0.0));
+        let uv = project_uv(surface, p).unwrap_or(Point2::new(0.0, 0.0));
         let kind = match (surface, singular) {
             (Surface::Torus(_) | Surface::Nurbs(_), Some((true, _))) => LoopType::SeparationU,
             (Surface::Torus(_) | Surface::Nurbs(_), Some((false, _))) => LoopType::SeparationV,
@@ -373,7 +371,7 @@ impl UvLoop {
                 }
                 if singular_parameter(surface, point).is_some() {
                     let range = surface.u_range();
-                    let uv = surface.parameter_at_point(point).ok()?;
+                    let uv = project_uv(surface, point)?;
                     return Some(0.5 * (range.start + range.end) < uv.x);
                 }
             }
@@ -1281,9 +1279,22 @@ fn merge_close(samples: Vec<Sample>, period: (Option<f64>, Option<f64>)) -> Vec<
     out
 }
 
+/// The parameters of the surface point closest to `point`: the kernel maps
+/// a point it has no parameter-space curve for by projecting it onto the
+/// untrimmed surface, so a point a little off a spline still has parameters.
+pub(crate) fn project_uv(surface: &Surface, point: Point3) -> Option<Point2> {
+    match surface {
+        Surface::Nurbs(s) => {
+            let uv = s.closest_parameters(point);
+            (uv.x.is_finite() && uv.y.is_finite()).then_some(uv)
+        }
+        _ => surface.parameter_at_point(point).ok(),
+    }
+}
+
 /// A 3D point mapped into (u, v), marked when it sits at a singularity.
 fn sample_at(surface: &Surface, point: Point3) -> Option<Sample> {
-    let uv = surface.parameter_at_point(point).ok()?;
+    let uv = project_uv(surface, point)?;
     Some(Sample {
         uv,
         singular: singular_parameter(surface, point),
@@ -1320,7 +1331,7 @@ pub(crate) fn singular_parameter(surface: &Surface, point: Point3) -> Option<(bo
     if sing_u.is_empty() && sing_v.is_empty() {
         return None;
     }
-    let uv = surface.parameter_at_point(point).ok()?;
+    let uv = project_uv(surface, point)?;
     let tol_sq = RESOLUTION * RESOLUTION;
     for &s in sing_v.as_slice() {
         if let Ok(p) = surface.point_at(Point2::new(uv.x, s))
