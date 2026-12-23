@@ -1,5 +1,5 @@
 //! The job XML writers of §6.1: the six files the local solve pipeline
-//! writes into the solver's job folder (§6.3) and `FEACSCommandLine.exe`
+//! writes into the solver's job folder (§6.3) and the solver front end
 //! reads back on the next solve.
 //!
 //! Element and attribute names come from the controller's string data (the
@@ -203,7 +203,7 @@ fn write_load_line(load: &Load) -> String {
     out
 }
 
-/// Writes `solverContacts.xml` (§6.1 `FEACSAllContactsWriter`): one
+/// Writes `solverContacts.xml` (§6.1): one
 /// `<contact>` per live contact (suppressed included), with the API type
 /// value, the name, both entity sets and the optional stiffness scaling
 /// factor.
@@ -237,7 +237,7 @@ pub fn write_solver_contacts(contacts: &Contacts) -> String {
     out
 }
 
-/// Writes `resultsAttribs.xml` (§6.1 `FEACSAnalysisSetupWriter`): the client
+/// Writes `resultsAttribs.xml` (§6.1): the client
 /// and solver type, the study-type tag, the convergence settings of the
 /// adaptive study types (the vocabulary's `numHrefinements` spelling kept),
 /// the active load case with its live loads, and one material element per
@@ -324,7 +324,7 @@ pub fn write_analysis_setup(study: &Study) -> Result<String, SimError> {
     Ok(out)
 }
 
-/// Writes `contactsOutput.xml` (§6.1 `FEACSAutoContactsWriter`): the
+/// Writes `contactsOutput.xml` (§6.1): the
 /// detected automatic connectors, one `<contact>` per pair, without a type.
 ///
 /// The collection must be live (see [`write_solver_contacts`]).
@@ -348,7 +348,7 @@ pub fn write_auto_contacts(contacts: &Contacts) -> String {
     out
 }
 
-/// Writes `contactsSettings.xml` (§6.1 `FEACSContactSettingsWriter`): the
+/// Writes `contactsSettings.xml` (§6.1): the
 /// contact generation settings. The port exposes no generation settings
 /// through its API surface (§9), so the writer emits the empty
 /// `contactGeneration` node and the solver applies its defaults.
@@ -419,7 +419,7 @@ pub fn write_mesh_settings(study: &Study) -> Result<String, SimError> {
     Ok(out)
 }
 
-/// Writes `modelAttribs.xml` (§6.1 `FEACSModelAttributesWriter`): one
+/// Writes `modelAttribs.xml` (§6.1): one
 /// `<bodyInfo>` body per live body of the registry with its entity counts,
 /// the empty component/mapping/solver-attribute placeholders of the port
 /// (§6.6: the port tracks no components, mappings or shell definitions).
