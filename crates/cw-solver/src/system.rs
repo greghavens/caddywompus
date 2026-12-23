@@ -468,6 +468,10 @@ pub struct ConstraintSystem {
     helpers: Vec<compound::Helper>,
     /// The group constraints (circular point patterns), by group id.
     patterns: Vec<groups::CircularPattern>,
+    /// The rectangular point patterns, by group id.
+    rect_patterns: Vec<groups::RectPattern>,
+    /// Every group in creation order (the order they are built in).
+    group_order: Vec<groups::GroupRef>,
     /// What the preparation pass built for each constraint, by handle id.
     prepared: HashMap<usize, compound::Prepared>,
     /// The attach order of each user constraint, by handle id.
@@ -549,6 +553,8 @@ impl ConstraintSystem {
             solve_order: Vec::new(),
             helpers: Vec::new(),
             patterns: Vec::new(),
+            rect_patterns: Vec::new(),
+            group_order: Vec::new(),
             prepared: HashMap::new(),
             seqs: HashMap::new(),
             next_seq: 0,
@@ -3026,6 +3032,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnPolyline { .. }
                     | Constraint2D::PointOnBSpline { .. }
                     | Constraint2D::PatternSlot { .. }
+                    | Constraint2D::PatternGridSlot { .. }
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
                     | Constraint2D::TangentLineEllipse { .. }
@@ -3528,6 +3535,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PatternSlot { geom, .. }
+        | Constraint2D::PatternGridSlot { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
         | Constraint2D::TangentLineEllipse { geom, .. }
@@ -3799,6 +3807,24 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v.y));
             }
             args.push(JournalArg::Flag(polyline.closed));
+        }
+        Constraint2D::PatternGridSlot {
+            geom,
+            point,
+            origin,
+            dir1,
+            dir2,
+            cell,
+            spacing,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                point.x, point.y, origin.x, origin.y, dir1.x, dir1.y, dir2.x, dir2.y, cell[0],
+                cell[1], spacing[0], spacing[1],
+            ] {
+                args.push(JournalArg::Number(v));
+            }
         }
         Constraint2D::PatternSlot {
             geom,
@@ -4336,7 +4362,7 @@ fn depends_on(c: &Constraint2D, u: Unknown, st: &State) -> bool {
                     .any(|&b| st.roots.get(b).is_some_and(|&root| root == r))
         }
         Unknown::Aux(id) => c.aux_ids().contains(&id),
-        Unknown::Dim(id) => c.dim_var() == Some(id),
+        Unknown::Dim(id) => c.reads_dim(id),
         other => other.body().is_some_and(|b| c.bodies().contains(&b)),
     }
 }
