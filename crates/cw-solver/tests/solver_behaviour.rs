@@ -2506,3 +2506,70 @@ fn a_tangency_through_a_point_on_the_ellipse_shares_its_parameter() {
     assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
     assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
 }
+
+fn tangent_circle_ellipse(tangent_point: Option<(usize, Local)>) -> Constraint2D {
+    Constraint2D::TangentCircleEllipse {
+        geom: pair(1, 0),
+        ellipse: oval(),
+        bias: Local::pt(3.0, 0.0),
+        angle: 0.0,
+        tangent_point,
+        anchor: None,
+        aux: [0],
+    }
+}
+
+#[test]
+fn the_safe_newton_finds_a_bracketed_root_and_flags_a_missing_one() {
+    use cw_solver::geom::rtsafe;
+    let f = |x: f64| (x * x - 2.0, 2.0 * x);
+    let r = rtsafe(f, 0.0, 3.0, 1e-12);
+    assert!((r - 2f64.sqrt()).abs() < 1e-12, "{r}");
+    // No sign change: one below the lower end.
+    assert_eq!(rtsafe(f, 2.0, 3.0, 1e-12), 1.0);
+}
+
+#[test]
+fn the_ellipse_point_nearest_a_circle_faces_it() {
+    use cw_solver::geom::V2;
+    // A unit circle centred at (6, 0) right of the 3 × 2 ellipse: the vertex (3, 0).
+    let t = oval().closest_param_to_circle(V2::new(6.0, 0.0), 1.0);
+    let e = oval().point(t);
+    assert!((e.x - 3.0).abs() < 1e-6 && e.y.abs() < 1e-6, "{e:?}");
+    // The foot of (0, 5) near the top: the top vertex.
+    let u = oval().foot_param_near(V2::new(0.0, 5.0), 1.4, 1e-12);
+    assert!((u - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{u}");
+}
+
+#[test]
+fn a_circle_tangent_to_an_ellipse_touches_it_from_outside() {
+    use cw_solver::geom::V2;
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.5, 0.7, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s.add_constraint(tangent_circle_ellipse(None)).unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The centre is one radius from its closest ellipse point.
+    let (x, y, _) = pose(&s, 1);
+    let c = V2::new(x, y);
+    let e = oval().point(oval().closest_param(c, 0.0));
+    assert!((e.minus(c).len() - 1.0).abs() < 1e-7, "({x}, {y})");
+}
+
+#[test]
+fn a_tangent_point_is_held_at_the_ellipse_point_of_the_first_solve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.5, 0.7, 0.0));
+    s.add_body(RigidBody::new(2, 3.2, 0.4, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s
+        .add_constraint(tangent_circle_ellipse(Some((2, Local::pt(0.0, 0.0)))))
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 2);
+    assert!((x * x / 9.0 + y * y / 4.0 - 1.0).abs() < 1e-7, "({x}, {y})");
+}
