@@ -35,12 +35,14 @@ fn wrap(x: i32, n: i32) -> i32 {
     if n == 0 { 0 } else { x.rem_euclid(n) }
 }
 
-/// Grows grip rows until the grips line up across every edge.
-pub(crate) fn line_up(cage: &mut Cage, meta: &TsmSurface) -> Result<(), TsplineError> {
+/// Grows grip rows until the grips line up across every edge. Returns the
+/// new grips' slots.
+pub(crate) fn line_up(cage: &mut Cage, meta: &TsmSurface) -> Result<Vec<u32>, TsplineError> {
+    let mut all = Vec::new();
     loop {
         let surface = encode_cage(cage, meta);
         let Some(rows) = first_fix(&surface) else {
-            return Ok(());
+            return Ok(all);
         };
         let slots: HashMap<u32, u32> = cage
             .vertices()
@@ -54,6 +56,7 @@ pub(crate) fn line_up(cage: &mut Cage, meta: &TsmSurface) -> Result<(), TsplineE
             }
         }
         place_linked(cage, meta, &created)?;
+        all.extend(created);
     }
 }
 
@@ -202,10 +205,7 @@ fn expression(surface: &TsmSurface, grip: i32) -> Result<BTreeMap<i32, f64>, Tsp
         return Ok(identity);
     }
     let d1 = walk.value;
-    if walk.param != AT_VERTEX {
-        return Err(unsupported("a row neighbour inside an edge"));
-    }
-    let q = groups.position_grip(links.vertex(walk.link));
+    let q = point_expression(&groups, &walk)?;
     let creased = |e: i32| {
         surface
             .creases
@@ -246,9 +246,53 @@ fn expression(surface: &TsmSurface, grip: i32) -> Result<BTreeMap<i32, f64>, Tsp
         return Err(unsupported("a row with a zero second interval"));
     }
     let total = d1 + d1 + d2;
+    let mut out = BTreeMap::from([(p, (d1 + d2) / total)]);
+    for (g, w) in q {
+        *out.entry(g).or_insert(0.0) += w * (d1 / total);
+    }
+    Ok(out)
+}
+
+/// The blend of the point a walker stands on: a vertex's position grip, or
+/// along an edge the two end vertices in proportion, `(L − t)/L` of the
+/// start and `t/L` of the end for offset `t` of interval `L` (halves on an
+/// edge of interval 0).
+fn point_expression(
+    groups: &Groups<'_>,
+    walk: &Walker,
+) -> Result<BTreeMap<i32, f64>, TsplineError> {
+    let links = groups.links();
+    let vertex_expression = |v: i32| -> Result<BTreeMap<i32, f64>, TsplineError> {
+        if groups.has_group(v) {
+            return Err(unsupported("a row neighbour with extra grips"));
+        }
+        Ok(BTreeMap::from([(groups.position_grip(v), 1.0)]))
+    };
+    if walk.param == AT_VERTEX {
+        return vertex_expression(links.vertex(walk.link));
+    }
+    let (edge, t) = crate::refiner::Refiner::edge_point(links, walk)
+        .ok_or_else(|| unsupported("a row neighbour off the mesh"))?;
+    let (origin, interval) = links.surface().edges[edge as usize].expect("live edge");
+    let a = vertex_expression(links.vertex(origin))?;
+    let b = vertex_expression(links.vertex(links.next(origin)))?;
     let mut out = BTreeMap::new();
-    *out.entry(p).or_insert(0.0) += (d1 + d2) / total;
-    *out.entry(q).or_insert(0.0) += d1 / total;
+    if interval == 0.0 {
+        for (g, w) in a.into_iter().chain(b) {
+            *out.entry(g).or_insert(0.0) += w;
+        }
+        for w in out.values_mut() {
+            *w *= 0.5;
+        }
+        return Ok(out);
+    }
+    let inverse = 1.0 / interval;
+    for (g, w) in a {
+        *out.entry(g).or_insert(0.0) += w * (interval - t) * inverse;
+    }
+    for (g, w) in b {
+        *out.entry(g).or_insert(0.0) += w * t * inverse;
+    }
     Ok(out)
 }
 
