@@ -270,8 +270,14 @@ fn overlap(
     let b_pieces = face_pieces(two, fb);
     let mut kept: Vec<Piece> = Vec::new();
     for p in &a_pieces {
-        let keep = |t: f64| {
-            step_inside(ea, p, t).is_some_and(|q| eb.locate(q) != FaceLocation::Outside)
+        // A point inside the other face keeps the piece there; a point on its boundary
+        // keeps it when the first face's material next to it lies on the other face.
+        let keep = |t: f64| match p.at(t).map(|q| eb.locate(q)) {
+            Some(FaceLocation::Inside) => true,
+            Some(FaceLocation::Boundary) => {
+                step_inside(ea, p, t).is_some_and(|q| eb.locate(q) != FaceLocation::Outside)
+            }
+            _ => false,
         };
         kept.extend(kept_parts(p, &keep));
     }
