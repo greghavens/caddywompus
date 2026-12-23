@@ -145,25 +145,33 @@ fn stream() -> impl Strategy<Value = RawStream> {
     })
 }
 
-/// Make generated records valid where the reader checks structure: every subtype opens with
-/// its name, subtype blocks balance inside each record (the kernel does not require it, but
-/// writing a record's fields keeps them), and every pointer is negative (null) or below
-/// `entities`.
+/// Make generated records valid where the reader checks structure: every subtype is one
+/// that stands for no data (a `nullbs` name, closed by the byte after it), no other close
+/// follows (after a subtype, a close ends the record's list), and every pointer is negative
+/// (null) or below `entities`.
 fn make_valid(records: &mut [RawRecord], entities: usize) {
     const POINTER: u8 = 5;
     const IDENT: u8 = 6;
     const OPEN: u8 = 8;
     const CLOSE: u8 = 9;
+    let raw = |kind, bytes: &[u8]| Raw {
+        kind,
+        int: 0,
+        bits: [0; 3],
+        bytes: bytes.to_vec(),
+        form: StrForm::Short,
+    };
     for r in records {
-        let mut depth = 0usize;
-        for field in &mut r.fields {
+        let mut fields = Vec::with_capacity(r.fields.len());
+        for mut field in r.fields.drain(..) {
             match field.kind {
-                OPEN => depth += 1,
-                CLOSE if depth == 0 => {
-                    field.kind = OPEN;
-                    depth += 1;
+                CLOSE => continue,
+                OPEN => {
+                    fields.push(field);
+                    fields.push(raw(IDENT, b"nullbs"));
+                    fields.push(raw(CLOSE, b""));
+                    continue;
                 }
-                CLOSE => depth -= 1,
                 // Negative values stay (null); others land in 0..entities, or -1.
                 POINTER if field.int >= 0 => {
                     field.int %= entities as i64 + 1;
@@ -173,30 +181,9 @@ fn make_valid(records: &mut [RawRecord], entities: usize) {
                 }
                 _ => {}
             }
+            fields.push(field);
         }
-        let close = Raw {
-            kind: CLOSE,
-            int: 0,
-            bits: [0; 3],
-            bytes: Vec::new(),
-            form: StrForm::Short,
-        };
-        r.fields.extend(std::iter::repeat_n(close, depth));
-        let mut named = Vec::with_capacity(r.fields.len());
-        for field in r.fields.drain(..) {
-            let open = field.kind == OPEN;
-            named.push(field);
-            if open {
-                named.push(Raw {
-                    kind: IDENT,
-                    int: 0,
-                    bits: [0; 3],
-                    bytes: b"subtype".to_vec(),
-                    form: StrForm::Short,
-                });
-            }
-        }
-        r.fields = named;
+        r.fields = fields;
     }
 }
 

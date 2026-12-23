@@ -22,8 +22,9 @@ use std::fmt;
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::Format;
 use crate::header::{ASM_MARKER_MIN_FULL_VERSION, Header};
-use crate::read::{Tokenizer, int_value};
+use crate::read::Tokenizer;
 use crate::restore::{Problems, Restore, is_root_type};
+use crate::subtype::{Slots, Sub};
 use crate::token::{Token, tag};
 use crate::typed::TypedReader;
 use crate::write::Writer;
@@ -426,6 +427,8 @@ pub struct Items<'a> {
     /// The entity pointer of every `history_stream` record.
     stream_entities: Vec<Field>,
     deltas: Vec<Delta>,
+    /// The restore's subtype table.
+    slots: Slots,
     has_history_section: bool,
     done: bool,
 }
@@ -450,6 +453,7 @@ impl<'a> Items<'a> {
             after: Pointers::default(),
             stream_entities: Vec::new(),
             deltas: Vec::new(),
+            slots: Slots::default(),
             has_history_section: false,
             done: false,
         }
@@ -572,33 +576,17 @@ impl<'a> Items<'a> {
         self.one_token()
     }
 
-    /// The rest of a record, token by token: up to and including the first end-of-record
-    /// token or byte that is no token tag (0x00, 0x18 and above). A subtype opens with its
-    /// name; the kernel does not check that subtype tokens balance. With `pointers`, the
-    /// pointer tokens are noted for the checks after reading.
+    /// The rest of a record, read as the kernel's tagged list: whole tokens up to and including
+    /// the first end-of-record token or byte that is no token tag (0x00, 0x18 and above), each
+    /// subtype in it read by its layout ([`Sub::tagged_list`]). With `pointers`, the pointer
+    /// tokens are noted for the checks after reading.
     fn rest_of_record(&mut self, mut pointers: Option<&mut Pointers>) -> Result<()> {
-        let t = self.r.tokenizer_mut();
-        let data = t.data();
-        loop {
-            let at = t.offset();
-            match t.skip_token()? {
-                Some(tag) if tag::ends_record(tag) => return Ok(()),
-                Some(tag::SUBTYPE_OPEN) => match t.peek_tag() {
-                    Some(tag::SUB_IDENT | tag::IDENT) => {}
-                    Some(_) => {
-                        return Err(SabError::new(ErrorKind::MissingTypeName, t.offset()));
-                    }
-                    None => return Err(SabError::new(ErrorKind::UnexpectedEof, t.offset())),
-                },
-                Some(tag::POINTER) => {
-                    if let Some(p) = pointers.as_deref_mut() {
-                        p.see(int_value(&data[at + 1..t.offset()], t.format()), at);
-                    }
-                }
-                Some(_) => {}
-                None => return Err(SabError::new(ErrorKind::UnexpectedEof, t.offset())),
+        let mut sub = Sub::new(&mut self.r, &mut self.slots, self.full_version);
+        sub.tagged_list(&mut |p, at| {
+            if let Some(ps) = pointers.as_deref_mut() {
+                ps.see(p, at);
             }
-        }
+        })
     }
 
     fn record(

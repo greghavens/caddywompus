@@ -666,7 +666,7 @@ fn small_stream(format: Format) -> Vec<u8> {
         [&b"ATTRIB_CUSTOM"[..], b"attrib"],
         [
             Token::SubtypeOpen,
-            Token::Ident(b"nubs"),
+            Token::Ident(b"nullbs"),
             Token::SubtypeClose,
             Token::Pointer(1),
         ],
@@ -733,7 +733,7 @@ fn records_markers_and_index_spaces() {
             attrib.fields().map(Result::unwrap).collect::<Vec<_>>(),
             [
                 Token::SubtypeOpen,
-                Token::Ident(b"nubs"),
+                Token::Ident(b"nullbs"),
                 Token::SubtypeClose,
                 Token::Pointer(1)
             ]
