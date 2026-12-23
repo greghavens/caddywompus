@@ -72,8 +72,7 @@ fn test(l: &[V], r: &[V], n: usize, tol: &[f64]) -> i32 {
     let c: Vec<f64> = (0..3)
         .map(|i| (ka * a[i] + l[1][i] / x) - (kb * b[i] + r[1][i] / y))
         .collect();
-    if c.iter().any(|&v| t1 < v || v < -t1) || t1 * t1 < c[0] * c[0] + c[1] * c[1] + c[2] * c[2]
-    {
+    if c.iter().any(|&v| t1 < v || v < -t1) || t1 * t1 < c[0] * c[0] + c[1] * c[1] + c[2] * c[2] {
         return 2;
     }
     if n < 3 {
@@ -99,7 +98,6 @@ fn test(l: &[V], r: &[V], n: usize, tol: &[f64]) -> i32 {
         0
     }
 }
-
 
 /// The first three derivatives of `c` at `t` from the span on its left (`left`) or the
 /// span on its right.
@@ -190,4 +188,3 @@ pub fn discontinuities(curve: &Curve3D) -> Vec<Discontinuity> {
 pub fn is_spline(curve: &Curve3D) -> bool {
     matches!(curve, Curve3D::Nurbs(_) | Curve3D::Polyline(_))
 }
-
