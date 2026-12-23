@@ -1316,3 +1316,37 @@ fn add_face_across_bodies_keeps_the_newest_numbering() {
     assert_eq!(merged[4..], older[..]);
     assert_eq!(body.cage().face_count(), 3);
 }
+
+/// `addFace` from points alone creates a new body with one vertex per
+/// corner: coincident points are not merged and the face is still built.
+#[test]
+fn add_face_from_points_keeps_every_corner() {
+    let mut collection = collection();
+    let (a, b, c) = (p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0));
+    let corners = vec![
+        FaceCorner::Point(a),
+        FaceCorner::Point(b),
+        FaceCorner::Point(b),
+        FaceCorner::Point(c),
+    ];
+    let input = FormAddFaceInput::new(corners).unwrap();
+    let (face, error) = collection.manager().add_face(&input);
+    assert!(error.is_none(), "{error:?}");
+    let EntityTarget::Face(face) = face.unwrap().target else {
+        panic!("a face");
+    };
+    assert_eq!(collection.count(), 1);
+    let cage = collection.item(0).unwrap().cage();
+    assert_eq!(
+        (cage.vertex_count(), cage.edge_count(), cage.face_count()),
+        (4, 4, 1)
+    );
+    let loop_: Vec<Point3> = cage
+        .face(face)
+        .unwrap()
+        .vertices()
+        .iter()
+        .map(|&v| cage.vertex(v).unwrap().position())
+        .collect();
+    assert_eq!(loop_, [a, b, b, c]);
+}
