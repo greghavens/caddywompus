@@ -82,6 +82,54 @@ impl Design {
         })
     }
 
+    /// Sketch lines and circles in sketch space, as one undo step: the creation index of
+    /// the first.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane, no curves, a polyline, or
+    /// curves the sketch refuses.
+    pub fn add_sketch_curves(
+        &mut self,
+        sketch: EntryKey,
+        curves: &[crate::geometry::SketchCurve],
+    ) -> DesignResult<usize> {
+        use crate::geometry::SketchCurve;
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            let first = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?
+                .curves
+                .len();
+            if curves.is_empty() {
+                return Err(DesignError::bad_call("no curves to add"));
+            }
+            let mut ops = Vec::with_capacity(curves.len());
+            for c in curves {
+                ops.push(Op::Sketch(match c {
+                    SketchCurve::Line { start, end } => SketchOp::Line {
+                        sketch: index,
+                        start: [start[0], start[1], 0.0],
+                        end: [end[0], end[1], 0.0],
+                    },
+                    SketchCurve::Circle { center, radius } => SketchOp::Circle {
+                        sketch: index,
+                        center: [center[0], center[1], 0.0],
+                        radius: *radius,
+                    },
+                    SketchCurve::Polyline(_) => {
+                        return Err(DesignError::bad_call("a polyline is not a sketch curve"));
+                    }
+                }));
+            }
+            self.commit("create curves", true, ops)?;
+            Ok(first)
+        })
+    }
+
     /// A closed chain of sketch lines through sketch-space corners in order (a rectangle
     /// or polygon), as one undo step: the creation index of the first line.
     ///
