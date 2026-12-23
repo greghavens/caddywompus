@@ -192,6 +192,12 @@ pub struct Component {
     /// registered without geometry keeps the handle-only model of the other
     /// families.
     body_geometries: HashMap<BodyId, cw_brep::BRepBody>,
+    /// The bodies each body-editing feature left as its result, in result
+    /// order (the edited body first, then the bodies it created).
+    result_bodies: HashMap<FeatureId, Vec<BodyId>>,
+    /// The bodies a feature placed in the new component it created, with
+    /// that component's occurrence.
+    new_component_results: HashMap<FeatureId, (crate::assembly::OccurrenceId, Vec<BodyId>)>,
     /// The geometry of construction planes the geometry layer registered: the
     /// to-entity extents terminate on them.
     plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
@@ -460,6 +466,8 @@ impl Component {
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
+            result_bodies: HashMap::new(),
+            new_component_results: HashMap::new(),
             plane_geometries: HashMap::new(),
             axis_geometries: HashMap::new(),
             sketch_curve_geometries: HashMap::new(),
@@ -3079,6 +3087,49 @@ impl Component {
     #[must_use]
     pub fn owns_body(&self, body: BodyId) -> bool {
         self.bodies.contains(&body)
+    }
+
+    /// The bodies a body-editing feature left as its result (the edited
+    /// body first, then the bodies it created); empty for a feature that has
+    /// not computed.
+    #[must_use]
+    pub fn result_bodies(&self, id: FeatureId) -> &[BodyId] {
+        self.result_bodies.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Records the bodies a feature left as its result.
+    pub(crate) fn set_result_bodies(&mut self, id: FeatureId, bodies: Vec<BodyId>) {
+        self.result_bodies.insert(id, bodies);
+    }
+
+    /// The occurrence of the new component a feature created and the bodies
+    /// it placed there; `None` when the feature made no new component.
+    #[must_use]
+    pub fn new_component_result(
+        &self,
+        id: FeatureId,
+    ) -> Option<(crate::assembly::OccurrenceId, &[BodyId])> {
+        self.new_component_results
+            .get(&id)
+            .map(|(o, b)| (*o, b.as_slice()))
+    }
+
+    /// Records the new component a feature created and its bodies.
+    pub(crate) fn set_new_component_result(
+        &mut self,
+        id: FeatureId,
+        occurrence: crate::assembly::OccurrenceId,
+        bodies: Vec<BodyId>,
+    ) {
+        self.new_component_results.insert(id, (occurrence, bodies));
+    }
+
+    /// The registered bodies of this component's topology arena, in id
+    /// order.
+    pub fn registered_bodies(&self) -> impl Iterator<Item = BodyId> + '_ {
+        let mut ids: Vec<BodyId> = self.bodies.iter().copied().collect();
+        ids.sort_by_key(|b| b.index());
+        ids.into_iter()
     }
 
     /// Registers the mesh body `mesh` (raw handle, CF-165) as this
