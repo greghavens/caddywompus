@@ -5195,82 +5195,68 @@ fn rectangular_result_features_null_parametric_empty_direct() {
     );
 }
 
-/// CF-116: an empty entity collection is treated as a rejected argument (code
-/// 3) — the settled ground truth covers null and mixed-kind lists only.
+/// An empty entity collection passes `createInput` and the setter, and fails
+/// `add` with code 2 ahead of every value check.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_empty_entity_collection() {
     use cw_features::{
-        Component, FeatureError, RectangularDirectionEntity, RectangularPatternFeatureInput,
-        RectangularPatternFeatures, ValueInput, add_rectangular_pattern,
+        Component, FeatureError, RectangularDirectionEntity, RectangularPatternFeatures,
+        ValueInput, add_rectangular_pattern,
     };
     use cw_topology::EdgeId;
 
-    // create_input_raw rejects the empty list with code 3.
-    let err = RectangularPatternFeatures::create_input_raw(
+    let mut input = RectangularPatternFeatures::create_input_raw(
         Some(vec![]),
         Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
         Some(ValueInput::Real(3.0)),
         Some(ValueInput::Real(2.0)),
         0,
     )
-    .unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    // add with an empty entity list fails with code 3 too (the setter
-    // rejects the empty list as well, so the input stays at the constructor's
-    // empty collection).
+    .unwrap();
+    assert!(input.input_entities().is_empty());
+    input.set_input_entities(Some(vec![])).unwrap();
     let mut comp = Component::new();
-    let mut input = RectangularPatternFeatureInput::new();
-    input
-        .set_direction_one_entity(Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))))
-        .unwrap();
-    input.set_quantity_one(ValueInput::Real(3.0));
-    input.set_distance_one(ValueInput::Real(2.0));
     let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
-    assert!(matches!(err, FeatureError::InvalidArgument(_)));
+    assert!(matches!(err, FeatureError::InternalValidation(_)));
+    input.set_quantity_one(ValueInput::Expression("not a number (".to_owned()));
+    let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InternalValidation(_)));
     assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
 }
 
-/// CF-117: construction-geometry input with more than one entity fails with
-/// code 3 and the pattern geometry validator runs **first**; the validator's
-/// own text is not settled, so the model fails with the modeled message below.
-/// (The construction-entity variants are pub(crate)-constructible only; the
-/// branch is exercised through the error contract and the public kind/entity
-/// mappings.)
+/// Mixed entity types pass `createInput` and fail `add` with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_construction_validator_text() {
     use cw_features::{
-        FeatureError, FeatureErrorCode, PatternEntityTypes, RectangularPatternEntity,
+        Component, FeatureError, RectangularDirectionEntity, RectangularPatternEntity,
+        RectangularPatternFeatures, ValueInput, add_rectangular_pattern,
     };
-    use cw_topology::FaceId;
+    use cw_topology::{BodyId, EdgeId, FaceId};
 
-    // The modeled failure text for the construction-geometry branch.
-    let err = FeatureError::InvalidArgument(
-        "construction-geometry input accepts at most one entity (§4.5)",
-    );
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // The construction rule runs before the same-kind rule: the two branches
-    // produce distinct messages, so the validator-first ordering is observable.
-    let kind_err = FeatureError::InvalidArgument("the input entities must all be one kind (§4.1)");
-    assert_eq!(kind_err.code(), FeatureErrorCode::BadApiCallError);
-    // The entity-type mapping the validator keys on (public variants).
-    assert_eq!(
-        RectangularPatternEntity::BRepFace(FaceId::new(0)).entity_type(),
-        PatternEntityTypes::FacesPatternType
-    );
-    assert_eq!(
-        RectangularPatternEntity::BRepFace(FaceId::new(0)).kind(),
-        "face"
-    );
+    let input = RectangularPatternFeatures::create_input_raw(
+        Some(vec![
+            RectangularPatternEntity::BRepFace(FaceId::new(0)),
+            RectangularPatternEntity::BRepBody(BodyId::new(0)),
+        ]),
+        Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
+        Some(ValueInput::Real(3.0)),
+        Some(ValueInput::Real(2.0)),
+        0,
+    )
+    .unwrap();
+    let mut comp = Component::new();
+    let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
+    assert!(matches!(
+        err,
+        FeatureError::InvalidArgument("the input entities must be of a single type")
+    ));
+    assert_eq!(RectangularPatternFeatures::new(&comp).count(), 0);
 }
 
-/// CF-118: fresh rectangular patterns enumerate zero-based ids along the first
-/// direction first; the unset-direction-two case is a 3 × 3 grid (nine
-/// coincident bodies, §22.1). The model enumerates `quantityOne × quantityTwo`
-/// zero-based ids; element name suffixes are not modelled.
+/// The element list: ids along direction one first, `Occurrence` names whose
+/// suffix depends on the grid cell, and an edit that keeps surviving cells in
+/// place and appends the new ones.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_pattern_elements_rule() {
     use cw_features::{
         Component, RectangularDirectionEntity, RectangularPatternEntity,
@@ -5280,7 +5266,6 @@ fn rectangular_pattern_elements_rule() {
     use cw_topology::{EdgeId, FaceId};
 
     let mut comp = Component::new();
-    // quantityTwo/distanceTwo never set → count 3, distance 0 (§4.5).
     let mut input = RectangularPatternFeatureInput::new();
     input
         .set_input_entities(Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(
@@ -5292,28 +5277,49 @@ fn rectangular_pattern_elements_rule() {
         .unwrap();
     input.set_quantity_one(ValueInput::Real(3.0));
     input.set_distance_one(ValueInput::Real(2.0));
-    add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    let elements = feature.pattern_elements().unwrap();
-    // quantityOne 3 × quantityTwo 3 = 9 elements, ids 0..8.
-    assert_eq!(elements.count(), 9);
-    for id in 0..9 {
-        assert_eq!(elements.item(id).unwrap().id(), id as u64);
-    }
+    let nine = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let names = |comp: &Component, id| -> (Vec<u64>, Vec<String>) {
+        let feature = RectangularPatternFeatures::new(comp)
+            .item_by_name(comp.name(id).unwrap())
+            .unwrap();
+        let elements = feature.pattern_elements().unwrap();
+        (
+            elements.iter().map(|e| e.id()).collect(),
+            elements.iter().map(|e| e.name().to_owned()).collect(),
+        )
+    };
+    let (ids, suffixes) = names(&comp, nine);
+    assert_eq!(ids, (0..9).collect::<Vec<u64>>());
+    let expected: Vec<String> = [2, 4, 7, 3, 6, 10, 5, 9, 14]
+        .iter()
+        .map(|n| format!("Occurrence{n}"))
+        .collect();
+    assert_eq!(suffixes, expected);
+
+    input.set_quantity_two(Some(ValueInput::Real(2.0))).unwrap();
+    let grid = add_rectangular_pattern(&mut comp, &input).unwrap();
+    let count_u = comp.feature(grid).unwrap().parameters()[0];
+    let context = *comp.document_units();
+    comp.set_parameter_expression(count_u, "4", &context)
+        .unwrap();
+    let (ids, suffixes) = names(&comp, grid);
+    assert_eq!(ids, vec![0, 1, 2, 4, 5, 6, 3, 7]);
+    let expected: Vec<String> = [2, 4, 7, 3, 6, 10, 11, 15]
+        .iter()
+        .map(|n| format!("Occurrence{n}"))
+        .collect();
+    assert_eq!(suffixes, expected);
 }
 
-/// CF-119: the §4.5 null order for `createInput` is not settled; the model
-/// follows the §4.4 path-pattern order precedent: `inputEntities`,
-/// `directionOneEntity`, `quantityOne`, `distanceOne` (code 3 each), then the
-/// `patternDistanceType` range check, then the same-kind validation.
+/// `createInput` checks its four arguments for null in order, then the
+/// distance type; it accepts mixed and empty entity lists.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rectangular_create_input_null_order() {
     use cw_features::{
         FeatureError, RectangularDirectionEntity, RectangularPatternEntity,
         RectangularPatternFeatures, ValueInput,
     };
-    use cw_topology::{EdgeId, FaceId};
+    use cw_topology::{BodyId, EdgeId, FaceId};
 
     let entities = Some(vec![RectangularPatternEntity::BRepFace(FaceId::new(0))]);
     let direction = Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0)));
@@ -5330,14 +5336,39 @@ fn rectangular_create_input_null_order() {
             .unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("quantityOne")));
     let err = RectangularPatternFeatures::create_input_raw(
-        entities,
-        Some(RectangularDirectionEntity::BRepEdge(EdgeId::new(0))),
+        entities.clone(),
+        direction,
         Some(ValueInput::Real(3.0)),
         None,
         0,
     )
     .unwrap_err();
     assert!(matches!(err, FeatureError::NullArgument("distanceOne")));
+    let err = RectangularPatternFeatures::create_input_raw(
+        entities,
+        direction,
+        Some(ValueInput::Real(3.0)),
+        Some(ValueInput::Real(2.0)),
+        5,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+    for list in [
+        vec![
+            RectangularPatternEntity::BRepFace(FaceId::new(0)),
+            RectangularPatternEntity::BRepBody(BodyId::new(0)),
+        ],
+        vec![],
+    ] {
+        RectangularPatternFeatures::create_input_raw(
+            Some(list),
+            direction,
+            Some(ValueInput::Real(3.0)),
+            Some(ValueInput::Real(2.0)),
+            0,
+        )
+        .unwrap();
+    }
 }
 
 // ---------------------------------------------------------------------------
