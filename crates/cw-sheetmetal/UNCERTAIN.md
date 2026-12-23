@@ -627,16 +627,19 @@ real geometry and stay unmodeled.
 **Pin:** `rip_geometry_checks_unmodeled`.
 
 ### SM-36 — corner closure default naming
-Corner closure naming was not measured: the timeline name of a created corner closure (and
-of the second one) has no captured string. The model applies the flange/hem convention
-(first plain `Corner`, nth `Corner{n}`).
-**Modeled:** `Corner` first, `Corner{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no corner-closure naming string exists in any dumped
-string table — the Python binding carries only the `name` get/set symbols
-(`CornerClosureFeature__get_name`/`__set_name`); the default-name
-convention is not answerable from the dumped bodies.
-**Needs:** oracle capture of a created corner closure's timeline name.
-**Pin:** `corner_default_naming`.
+**Settled (2026-12-22, decompiled): base name `Corner Closure` verified.** The name is
+not set by the `DcCornerFeature` constructors (they only call `DcBodyFeature::DcBodyFeature`
+and zero members) but by the static `make` factory: after construction it resolves the
+string-table key `CornerFeature` through `StringTable::getLocalizedString` with the built-in
+fallback `Corner Closure` (a compiler immediate, so no standalone string-table entry exists),
+then assigns the result into the feature's `+0x240` name member. The class does not override
+`featureBaseName`, so the inherited `DcFeature::featureBaseName(true)` composes the base name
+with the per-metatype counter from `DcDesignFragment::nextFeatureIndex` as `L"%1%%2%"`. The
+timeline name is therefore `Corner Closure` first and `Corner Closure2` from the second on —
+the same first-plain/nth composition the rip layer uses (the counter beyond the first stays
+SM-21's domain).
+**Modeled:** `Corner Closure` first, `Corner Closure{n}` from the second on.
+**Pin:** `corner_default_naming` (active).
 
 ### SM-37 — corner geometry checks and kind recompute unmodeled
 The edge-path resolution at `add` (the two edges must meet, the closure kind is derived
@@ -726,29 +729,29 @@ depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0.
 **Pin:** `join_toolkit_kind_mapping` (active).
 
 ### SM-41 — join default naming
-Join naming was not measured: the timeline name of a created join has no captured
-string. The model applies the flange/hem convention (first plain `JoinByBend`, nth
-`JoinByBend{n}`).
-**Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no timeline-naming string exists for joins — the
-NaFusion table carries only DesignCapture metadata (`"Join by bend"` and
-`"JoinByBendFeature"`, next to the `DcJoinByBendFeature` class name), the same
-metadata-cluster reading as the unfold/refold strings; the counter semantics are not
-answerable from the dumped bodies.
-**Needs:** oracle capture of a created join's timeline name.
-**Pin:** `join_default_naming`.
+**Settled (2026-12-22, decompiled): base name `Join by bend` verified.** As with corner
+closure, the `DcJoinByBendFeature` constructors carry no name write; the static `make`
+factory resolves the string-table key `JoinByBendFeature` (a heap string filled with
+`strncpy`) through `StringTable::getLocalizedString` with the built-in fallback `Join by
+bend` (compiler immediates), then assigns the result into the feature's `+0x240` name
+member. The class inherits `DcFeature::featureBaseName`, so the base name composes with
+the per-metatype counter as `L"%1%%2%"`; the timeline name is `Join by bend` first and
+`Join by bend2` from the second on (the counter beyond the first stays SM-21's domain).
+**Modeled:** `Join by bend` first, `Join by bend{n}` from the second on.
+**Pin:** `join_default_naming` (active).
 
 ### SM-42 — fold default naming
-Fold naming was not measured: the timeline name of a created fold has no captured
-string. The model applies the flange/hem convention (first plain `Fold`, nth
-`Fold{n}`).
+**Settled (2026-12-22, decompiled): base name `Fold` verified.** The
+`DcSheetMetalFoldFeature` constructors carry no name write; the static `make` factory
+resolves the string-table key `FeatureSheetmetalSheetMetalFold` (a heap string filled with
+`strncpy`) through `StringTable::getLocalizedString` with the built-in fallback `Fold` (a
+compiler immediate — the bare word exists only as an immediate, not a string-table entry),
+then assigns the result into the feature's `+0x240` name member. The class inherits
+`DcFeature::featureBaseName`, so the base name composes with the per-metatype counter as
+`L"%1%%2%"`; the timeline name is `Fold` first and `Fold2` from the second on (the counter
+beyond the first stays SM-21's domain).
 **Modeled:** `Fold` first, `Fold{n}` from the second on.
-**Checked (2026-12-21, decompiled):** no timeline-naming string exists for folds — the
-NaFusion table carries only `"Fold/16x16"` (an icon path) and the fold
-config name `"SMFoldFeatAngleConfig"`; no bare `"Fold"` name string exists,
-so the modeled plain first name is analogy only.
-**Needs:** oracle capture of a created fold's timeline name.
-**Pin:** `fold_default_naming`.
+**Pin:** `fold_default_naming` (active).
 
 ### SM-43 — fold geometry checks and compute failures unmodeled
 The fold's geometric half is unmodeled: the stationary-face setter's body-type and
