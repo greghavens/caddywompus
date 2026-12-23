@@ -1,0 +1,175 @@
+//! Spline curve evaluation in the kernel's exact form.
+//!
+//! This is the kernel's own curve evaluator, the one its intersection routines call. It is not
+//! the API's curve evaluator, which belongs to the geometry library and works in power basis.
+//! Unlike surfaces, the kernel evaluates curves by de Boor's algorithm on the weighted points
+//! `(w·x, w·y, w·z, w)`:
+//!
+//! 1. **Span choice** as for surfaces: the span facing the middle of the range, moved within
+//!    `1e-10` of its near end.
+//! 2. **Orientation.** When `t` is nearer the span's end (`t1 − t < t − t0`) the window is read
+//!    backwards: `K[k] = T[i+1−k]`, `P[j] = Pw[i−j]`; otherwise `K[k] = T[i+k]`,
+//!    `P[j] = Pw[i−p+j]`.
+//! 3. **De Boor.** For `r = p … 1` and `j = 0 … r−1`:
+//!    `α = (t − K[j+1−r]) / (K[j+1] − K[j+1−r])` (1 when the denominator is within `1e-11`),
+//!    `P[j] = α·P[j+1] + (1 − α)·P[j]`.
+//! 4. **Derivatives.** For `q = 1 … m` and `k = m … q`:
+//!    `P[k] = (P[k] − P[k−1])·((p − q + 1) / (K[k−q+1] − t))` (0 within `1e-11`).
+//! 5. **Rational curves:** `S[0] = A[0]·(1/w0)`, then
+//!    `S[k] = (A[k] − Σ_{i=1..k} (C(k, i)·w[i])·S[k−i])·(1/w0)`.
+
+use cw_math::Point3;
+use cw_nurbs::NurbsCurve;
+
+use super::spline_surface::{binomial, kernel_span, side_towards_middle};
+
+/// The kernel's tolerance for a vanishing knot difference.
+const KNOT_DIFFERENCE_TOLERANCE: f64 = 1e-11;
+
+/// Evaluates a non-periodic curve at `t`: the point and derivatives up to `order`, in the
+/// kernel's arithmetic. `None` for a periodic curve.
+pub(crate) fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
+    if c.is_periodic() {
+        return None;
+    }
+    let p = c.degree();
+    let n = c.control_point_count();
+    let kn = c.knots();
+    let range = c.parameter_range();
+    let i = kernel_span(kn, p, n, t, side_towards_middle(t, range.start, range.end));
+    let hw = c.homogeneous_points();
+    let rational = c.is_rational();
+    let (t0, t1) = (kn[i], kn[i + 1]);
+    let backwards = t1 - t < t - t0;
+    // K[k] for k in 1−p ..= p, stored at k + p.
+    let kk = |k: isize| -> f64 {
+        let idx = if backwards {
+            i as isize + 1 - k
+        } else {
+            i as isize + k
+        };
+        kn[idx as usize]
+    };
+    let mut pts: Vec<[f64; 4]> = (0..=p)
+        .map(|j| {
+            let q = if backwards { hw[i - j] } else { hw[i - p + j] };
+            if rational {
+                // Stored unweighted, weighted as `w·x`.
+                let w = q[3];
+                let inv = 1.0 / w;
+                [w * (q[0] * inv), w * (q[1] * inv), w * (q[2] * inv), w]
+            } else {
+                q
+            }
+        })
+        .collect();
+    for r in (1..=p).rev() {
+        for j in 0..r {
+            let a = kk(j as isize + 1 - r as isize);
+            let b = kk(j as isize + 1);
+            let den = b - a;
+            let al = if den.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                1.0
+            } else {
+                (t - a) / den
+            };
+            let be = 1.0 - al;
+            for c in 0..4 {
+                pts[j][c] = al * pts[j + 1][c] + be * pts[j][c];
+            }
+        }
+    }
+    let m = order.min(p);
+    for q in 1..=m {
+        for k in (q..=m).rev() {
+            let dk = kk(k as isize - q as isize + 1) - t;
+            let f = if dk.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                0.0
+            } else {
+                (p - q + 1) as f64 / dk
+            };
+            for c in 0..4 {
+                pts[k][c] = (pts[k][c] - pts[k - 1][c]) * f;
+            }
+        }
+    }
+    if rational {
+        let inv_w = 1.0 / pts[0][3];
+        for x in pts[0].iter_mut().take(3) {
+            *x *= inv_w;
+        }
+        for k in 1..=m {
+            let mut acc = pts[k];
+            for ii in 1..=k {
+                let f = binomial(k, ii) * pts[ii][3];
+                let sv = pts[k - ii];
+                for c in 0..3 {
+                    acc[c] -= f * sv[c];
+                }
+            }
+            for x in acc.iter_mut().take(3) {
+                *x *= inv_w;
+            }
+            pts[k] = acc;
+        }
+    }
+    Some(
+        (0..=order)
+            .map(|a| {
+                if a > m {
+                    [0.0; 3]
+                } else {
+                    [pts[a][0], pts[a][1], pts[a][2]]
+                }
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net() -> Vec<Point3> {
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 2.0, 0.5),
+            Point3::new(2.5, -1.0, 1.0),
+            Point3::new(3.0, 0.3, -0.7),
+            Point3::new(4.2, 1.1, 0.2),
+            Point3::new(5.0, -0.4, 0.9),
+        ]
+    }
+
+    /// Same curve values as the general evaluator, to rounding.
+    fn agrees(c: &NurbsCurve<Point3>, ts: &[f64]) {
+        for &t in ts {
+            let k = evaluate(c, t, 2).unwrap();
+            let g = c.eval_at(t, 2);
+            for o in 0..3 {
+                for a in 0..3 {
+                    let tol = 1e-12 * (1.0 + g[o][a].abs());
+                    assert!(
+                        (k[o][a] - g[o][a]).abs() <= tol,
+                        "order {o} at {t}: {k:?} vs {g:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agrees_with_the_general_evaluator() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let w = [1.0, 1.3, 0.7, 1.9, 1.1, 1.0];
+        let ts = [0.0, 0.1, 0.25, 0.4, 0.6, 1.0, 1.65, 1.7];
+        agrees(
+            &NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap(),
+            &ts,
+        );
+        agrees(
+            &NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap(),
+            &ts,
+        );
+    }
+}
