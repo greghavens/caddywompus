@@ -2257,3 +2257,242 @@ impl PatchMesh {
         (spans, marks)
     }
 }
+
+impl PatchMesh {
+    /// The spokes of a node, from its first half-edge, each the twin of
+    /// the one before's previous half-edge.
+    fn spokes_back(&self, node: i32) -> Vec<i32> {
+        let mut out = Vec::new();
+        let Some(h0) = usize::try_from(node)
+            .ok()
+            .and_then(|n| self.nodes.get(n))
+            .map(|n| n.half_edge)
+            .filter(|&h| h != NONE)
+        else {
+            return out;
+        };
+        let mut h = h0;
+        loop {
+            out.push(h);
+            let p = self.prev(h);
+            h = if p == NONE { NONE } else { PatchMesh::twin(p) };
+            if h == h0 || h == NONE || out.len() > 2 * self.edges.len() {
+                return out;
+            }
+        }
+    }
+
+    /// The half-edges of face `f`, from its first.
+    fn face_half_edges(&self, f: i32) -> Vec<i32> {
+        let mut out = Vec::new();
+        let Some(&h0) = usize::try_from(f).ok().and_then(|f| self.faces.get(f)) else {
+            return out;
+        };
+        let mut h = h0;
+        loop {
+            out.push(h);
+            h = self.next(h);
+            if h == h0 || h == NONE || out.len() > 2 * self.edges.len() {
+                return out;
+            }
+        }
+    }
+
+    /// Adds `node` to `out` and, through edges of no length, every node
+    /// joined to it.
+    fn add_zero_joined(&self, node: i32, out: &mut BTreeSet<i32>) {
+        out.insert(node);
+        for h in self.spokes_back(node) {
+            let pair = h >> 1;
+            if self.pair_length(pair) != 0.0 {
+                continue;
+            }
+            let e = &self.edges[pair as usize];
+            let other = if e.node[0] == node {
+                e.node[1]
+            } else {
+                e.node[0]
+            };
+            if !out.contains(&other) {
+                self.add_zero_joined(other, out);
+            }
+        }
+    }
+
+    /// The irregular nodes and nodes next to a polygon on the faces round
+    /// the home node, with the nodes joined to them by edges of no length.
+    pub(crate) fn special_nodes(&self) -> BTreeSet<i32> {
+        let mut out = BTreeSet::new();
+        let Some(h0) = usize::try_from(self.home)
+            .ok()
+            .and_then(|n| self.nodes.get(n))
+            .map(|n| n.half_edge)
+            .filter(|&h| h != NONE)
+        else {
+            return out;
+        };
+        let mut h = h0;
+        loop {
+            let f = self.face_of(h);
+            if f != NONE {
+                for x in self.face_half_edges(f) {
+                    let n = self.node_of(x);
+                    let special = usize::try_from(n)
+                        .ok()
+                        .and_then(|n| self.nodes.get(n))
+                        .is_some_and(|node| node.flags & (NODE_IRREGULAR | NODE_NEAR_POLYGON) != 0);
+                    if special {
+                        self.add_zero_joined(n, &mut out);
+                    }
+                }
+            }
+            h = self.next(PatchMesh::twin(h));
+            if h == h0 || h == NONE {
+                return out;
+            }
+        }
+    }
+
+    /// The faces round the nodes `nodes`.
+    pub(crate) fn faces_round(&self, nodes: &BTreeSet<i32>) -> BTreeSet<i32> {
+        let mut faces = BTreeSet::new();
+        for &n in nodes {
+            let Some(h0) = usize::try_from(n)
+                .ok()
+                .and_then(|n| self.nodes.get(n))
+                .map(|n| n.half_edge)
+                .filter(|&h| h != NONE)
+            else {
+                continue;
+            };
+            let mut h = h0;
+            loop {
+                let f = self.face_of(h);
+                if f != NONE {
+                    faces.insert(f);
+                }
+                h = self.next(PatchMesh::twin(h));
+                if h == h0 || h == NONE {
+                    break;
+                }
+            }
+        }
+        faces
+    }
+
+    /// Completes the ring of a four-edge home node whose faces are three
+    /// of `faces`, or two without an edge between them: every face round
+    /// it joins `faces`. Whether any did.
+    pub(crate) fn fill_home_ring(&self, faces: &mut BTreeSet<i32>) -> bool {
+        let home = self.home;
+        if self.valence(home) != 4 {
+            return false;
+        }
+        let spokes = self.spokes_back(home);
+        let mut count = 0;
+        let mut both = false;
+        for &h in &spokes {
+            if faces.contains(&self.face_of(h)) {
+                count += 1;
+            }
+            let e = &self.edges[(h >> 1) as usize];
+            if faces.contains(&e.face[0]) && faces.contains(&e.face[1]) {
+                both = true;
+            }
+        }
+        let mut changed = false;
+        if count == 3 || (count == 2 && !both) {
+            for &h in &spokes {
+                let f = self.face_of(h);
+                if f != NONE && faces.insert(f) {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// A new patch made of the faces `faces` of this one, with the maps
+    /// from this patch's faces, edge pairs and nodes to the new one's.
+    pub(crate) fn sub_patch(&self, faces: &BTreeSet<i32>) -> SubPatch {
+        let mut sub = SubPatch {
+            mesh: PatchMesh::new(self.grip),
+            faces: std::collections::BTreeMap::new(),
+            pairs: std::collections::BTreeMap::new(),
+            nodes: std::collections::BTreeMap::new(),
+        };
+        sub.mesh.positions = self.positions;
+        let r = &mut sub.mesh;
+        for &f in faces {
+            if sub.faces.contains_key(&f) {
+                continue;
+            }
+            let newf = r.faces.len() as i32;
+            r.faces.push(NONE);
+            sub.faces.insert(f, newf);
+            let mut first = NONE;
+            let mut last = NONE;
+            for h in self.face_half_edges(f) {
+                let pair = h >> 1;
+                let newp = match sub.pairs.get(&pair) {
+                    Some(&p) => p,
+                    None => {
+                        let p = r.push_edge();
+                        sub.pairs.insert(pair, p);
+                        r.edges[p as usize].length = self.edges[pair as usize].length;
+                        if self.edges[pair as usize].flags & EDGE_CREASED != 0 {
+                            r.edges[p as usize].flags |= EDGE_CREASED;
+                        }
+                        p
+                    }
+                };
+                let nh = if r.edges[newp as usize].face[0] == NONE {
+                    2 * newp
+                } else {
+                    2 * newp + 1
+                };
+                let n = self.node_of(h);
+                let newn = match sub.nodes.get(&n) {
+                    Some(&m) => m,
+                    None => {
+                        let m = r.nodes.len() as i32;
+                        r.nodes.push(PatchNode::new());
+                        sub.nodes.insert(n, m);
+                        r.nodes[m as usize].half_edge = nh;
+                        let flags = self.nodes[n as usize].flags;
+                        r.nodes[m as usize].flags |=
+                            flags & (NODE_IRREGULAR | NODE_NEAR_POLYGON | NODE_SHARP);
+                        if let Some(&c) = self.creases.get(&n) {
+                            r.creases.insert(m, c);
+                        }
+                        m
+                    }
+                };
+                r.set_node(nh, newn);
+                r.edges[newp as usize].face[(nh & 1) as usize] = newf;
+                if last == NONE {
+                    r.faces[newf as usize] = nh;
+                    first = nh;
+                } else {
+                    r.set_next(last, nh);
+                }
+                last = nh;
+            }
+            if last != NONE {
+                r.set_next(last, first);
+            }
+        }
+        r.close_border();
+        sub
+    }
+}
+
+/// A patch cut out of a larger one, with the maps from the larger
+/// patch's faces, edge pairs and nodes to its own.
+#[derive(Clone, Debug)]
+pub(crate) struct SubPatch {
+    pub mesh: PatchMesh,
+    pub faces: std::collections::BTreeMap<i32, i32>,
+    pub pairs: std::collections::BTreeMap<i32, i32>,
+    pub nodes: std::collections::BTreeMap<i32, i32>,
+}
