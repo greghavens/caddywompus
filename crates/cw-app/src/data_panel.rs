@@ -141,7 +141,7 @@ pub fn read_folder(folder: &Path, by_name: bool) -> Vec<Entry> {
         if by_name {
             v.sort_by_key(|e| e.name.to_lowercase());
         } else {
-            v.sort_by(|a, b| b.modified.cmp(&a.modified));
+            v.sort_by_key(|e| std::cmp::Reverse(e.modified));
         }
     };
     sort(&mut folders);
@@ -441,8 +441,7 @@ impl Shell {
                     if let Some(f) = rfd::FileDialog::new()
                         .set_title("Open Folder")
                         .set_directory(
-                            &self
-                                .data_panel
+                            self.data_panel
                                 .as_ref()
                                 .map_or_else(default_folder, |p| p.folder.clone()),
                         )
