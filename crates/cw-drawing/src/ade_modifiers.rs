@@ -364,7 +364,7 @@ fn move_to_yellow_as_small(recipe: &mut DimensionRecipe, m: usize) {
 }
 
 /// The linear dimension a constraint is, if any.
-fn linear_of(recipe: &DimensionRecipe, m: usize) -> Option<LinearDimension> {
+pub(crate) fn linear_of(recipe: &DimensionRecipe, m: usize) -> Option<LinearDimension> {
     match recipe.constraints[m].kind {
         ConstraintKind::Linear(l) => Some(l),
         _ => None,
@@ -705,18 +705,18 @@ pub const SYMMETRY_FUNGIBILITY_FOOTPRINT: u64 = 0x1_0000;
 
 /// The groups a step started with, followed through merges: entry `i` names the group that
 /// was at index `i` when the step began, and is removed once that group is merged away.
-struct GroupIds {
+pub(crate) struct GroupIds {
     ids: Vec<usize>,
 }
 
 impl GroupIds {
-    fn new(recipe: &DimensionRecipe) -> GroupIds {
+    pub(crate) fn new(recipe: &DimensionRecipe) -> GroupIds {
         GroupIds {
             ids: (0..recipe.groups.len()).collect(),
         }
     }
 
-    fn id(&self, index: usize) -> usize {
+    pub(crate) fn id(&self, index: usize) -> usize {
         self.ids[index]
     }
 
@@ -725,7 +725,7 @@ impl GroupIds {
     }
 
     /// Merge group `from` into group `into` (both by id).
-    fn merge(&mut self, recipe: &mut DimensionRecipe, into: usize, from: usize) -> bool {
+    pub(crate) fn merge(&mut self, recipe: &mut DimensionRecipe, into: usize, from: usize) -> bool {
         let (Some(a), Some(b)) = (self.index(into), self.index(from)) else {
             return false;
         };
@@ -740,7 +740,7 @@ impl GroupIds {
 
 /// Adds a pair of group ids to a list of sets: every set holding either joins the pair,
 /// and the joined set goes last.
-fn join_sets(sets: &mut Vec<Vec<usize>>, pair: [usize; 2]) {
+pub(crate) fn join_sets(sets: &mut Vec<Vec<usize>>, pair: [usize; 2]) {
     let mut joined = pair.to_vec();
     sets.retain(|set| {
         if set.iter().any(|x| pair.contains(x)) {
