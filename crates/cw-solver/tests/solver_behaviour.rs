@@ -3,7 +3,7 @@
 //! group frames.
 
 use cw_solver::bridge::{DISTURBANCE_TOLERANCE, OVER_CONSTRAINED};
-use cw_solver::constraints::{BodyPair, Constraint2D, DistanceMode, Local};
+use cw_solver::constraints::{BodyPair, Constraint2D, DimVar, DistanceMode, Local};
 use cw_solver::rigid::{DofMode, KEEP_STILL, RigidBody};
 use cw_solver::system::solve_mode;
 use cw_solver::tol::Tolerances;
@@ -1121,21 +1121,76 @@ fn a_signed_circle_distance_sets_the_radius_difference() {
     assert_eq!(s.radius(1), Some(0.5));
 }
 
+fn offset(a: usize, b: usize, value: f64, swap: bool) -> Constraint2D {
+    Constraint2D::OffsetCircles {
+        geom: pair(a, b),
+        value,
+        swap,
+    }
+}
+
 #[test]
-fn an_offset_makes_two_circles_concentric_at_the_radius_difference() {
+fn an_offset_with_a_constant_variable_makes_two_circles_concentric() {
     for (swap, rb) in [(false, 4.0), (true, 6.0)] {
         let mut s = circle_pair(5.0, 2.0);
-        s.add_constraint(Constraint2D::OffsetCircles {
-            geom: pair(0, 1),
-            value: 1.0,
-            swap,
-        })
-        .unwrap();
+        let h = s.add_constraint(offset(0, 1, 1.0, swap)).unwrap();
+        let Some(DimVar::Own(v)) = s.dimension_variable(h.id) else {
+            panic!("an offset gets a variable of the system's own");
+        };
+        assert_eq!(s.own_equations().value(v), Some(1.0));
+        s.own_equations_mut().set_constant(v, true);
         s.solve().unwrap();
         let (x, y, _) = pose(&s, 1);
         assert!(x.hypot(y) < 1e-9, "centres apart: ({x}, {y})");
         assert!((s.radius(1).unwrap() - rb).abs() < 1e-9, "swap {swap}");
+        assert_eq!(s.value(h.id), Some(1.0));
     }
+}
+
+#[test]
+fn a_lone_offset_only_measures_and_reads_zero_after() {
+    let mut s = circle_pair(5.0, 2.0);
+    let h = s.add_constraint(offset(0, 1, 1.0, false)).unwrap();
+    s.solve().unwrap();
+    // Its variable drives this offset alone and no equation names it: the offset sits
+    // out the solve, and the variable takes the offset's measure, zero.
+    assert_eq!(pose(&s, 1), (3.0, 4.0, 0.0));
+    assert_eq!(s.radius(1), Some(2.0));
+    assert_eq!(s.value(h.id), Some(0.0));
+}
+
+#[test]
+fn partnered_offsets_share_one_free_distance() {
+    let mut s = circle_pair(5.0, 2.0);
+    s.add_body(RigidBody::new(2, -3.0, 1.0, 0.0));
+    s.set_radius(2, 1.0).unwrap();
+    s.set_radius_variable(2, true).unwrap();
+    let first = s.add_constraint(offset(0, 1, 1.0, false)).unwrap();
+    let second = s
+        .add_partnered_offset(offset(0, 2, 1.0, false), first.id)
+        .unwrap();
+    assert_eq!(
+        s.dimension_variable(first.id),
+        s.dimension_variable(second.id)
+    );
+    assert_eq!(s.own_equations().variable_count(), 1);
+    s.solve().unwrap();
+    // The shared variable is an unknown of the solve: both circles end concentric with
+    // the first, at one radius difference.
+    let d = s.value(first.id).unwrap();
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!(x.hypot(y) < 1e-9, "body {b} apart: ({x}, {y})");
+        assert!((5.0 - s.radius(b).unwrap() - d).abs() < 1e-9, "body {b}");
+    }
+    // A partner no variable drives is refused.
+    let plain = s
+        .add_constraint(Constraint2D::EqualRadii { geom: pair(1, 2) })
+        .unwrap();
+    assert!(matches!(
+        s.add_partnered_offset(offset(0, 2, 1.0, false), plain.id),
+        Err(SolverError::InvalidHandle)
+    ));
 }
 
 #[test]
@@ -1308,7 +1363,7 @@ fn a_free_variable_no_equation_names_measures_its_distance() {
     assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
     assert!((s.equations().value(a).unwrap() - 5.0).abs() < 1e-12);
     assert!(!s.equations().is_constant(a));
-    assert_eq!(s.dimension_variable(id), Some(a));
+    assert_eq!(s.dimension_variable(id), Some(DimVar::Host(a)));
 }
 
 #[test]
