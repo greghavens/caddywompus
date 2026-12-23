@@ -273,7 +273,7 @@ fn is_fully_clamped(groups: &Groups<'_>, vertex: i32) -> bool {
 /// Whether a vertex breaks the regular grid a clamped border needs: it
 /// is not four-way, or the creases and multiple knots round it do not
 /// pair up across it.
-fn is_clamp_irregular(groups: &Groups<'_>, vertex: i32) -> bool {
+pub(crate) fn is_clamp_irregular(groups: &Groups<'_>, vertex: i32) -> bool {
     let links = groups.links();
     let surface = links.surface();
     if !is_four_way(links, vertex) {
