@@ -288,6 +288,56 @@ impl ViewCurve {
         }
     }
 
+    /// Whether a point lies on the curve within a tolerance.
+    #[must_use]
+    pub fn is_on(&self, p: Point2, tol: f64) -> bool {
+        match &self.shape {
+            CurveShape::Line { start, end } => {
+                let d = *end - *start;
+                let l2 = d.x * d.x + d.y * d.y;
+                let t = if l2 > 0.0 {
+                    (((p - *start).x * d.x + (p - *start).y * d.y) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = Point2::new(start.x + d.x * t, start.y + d.y * t);
+                q.distance_to(p) <= tol
+            }
+            CurveShape::CircArc { .. } => {
+                let Some((c, r, a0, sweep)) = self.arc_sweep() else {
+                    return false;
+                };
+                if ((p - c).length() - r).abs() > tol {
+                    return false;
+                }
+                if self.is_closed() {
+                    return true;
+                }
+                let mut a = (p.y - c.y).atan2(p.x - c.x) - a0;
+                while a < 0.0 {
+                    a += std::f64::consts::TAU;
+                }
+                a <= sweep
+                    || self.point_at(0.0).distance_to(p) <= tol
+                    || self.point_at(1.0).distance_to(p) <= tol
+            }
+            CurveShape::General(g) => g
+                .point_at(g.nearest_parameter(p))
+                .is_some_and(|q| q.distance_to(p) <= tol),
+        }
+    }
+
+    /// The tangent the engine takes at a point: none unless the point lies on the curve
+    /// within 1e-6.
+    #[must_use]
+    pub fn tangent_on(&self, p: Point2) -> Option<cw_math::Vector2> {
+        if self.is_on(p, 1e-6) {
+            self.tangent_at(p)
+        } else {
+            None
+        }
+    }
+
     /// The unit tangent at a point of the curve (along the curve's direction).
     #[must_use]
     pub fn tangent_at(&self, p: Point2) -> Option<cw_math::Vector2> {
