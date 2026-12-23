@@ -44,7 +44,7 @@ pub enum EdgeFacetError {
     /// The curve could not be evaluated.
     Evaluation(EvalError),
     /// The edge needs a faceting path that is not ported yet: the general curve
-    /// subdivision, or the extra sampling against the edge's faces.
+    /// subdivision.
     NotPorted,
 }
 
@@ -145,15 +145,9 @@ pub fn facet_edge(
     } else {
         return Err(EdgeFacetError::NotPorted);
     }
-    if points.len() == 1 {
-        let short = s.surface_tol <= RESABS * 10.0
-            || start
-                .point
-                .is_equal_to_by_tolerance(end.point, s.surface_tol * 10.0);
-        if !short && straight {
-            return Err(EdgeFacetError::NotPorted);
-        }
-    }
+    // A single-segment edge is sampled further against its faces only where a co-edge
+    // on a non-planar face carries a parameter-space curve; co-edges here carry none,
+    // so the edge stays one segment.
     points.push(end);
     Ok(points)
 }
