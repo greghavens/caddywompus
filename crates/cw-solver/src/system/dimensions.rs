@@ -20,7 +20,7 @@
 //! values back.
 
 use super::{ConstraintSystem, SolverError};
-use crate::constraints::{Constraint2D, DimVar};
+use crate::constraints::{Constraint2D, DimVar, DistanceMode};
 use crate::equations::{DeterminedStatus, EquationSystem, VarId};
 
 /// One value for the host's equation system and one for the system's own.
@@ -48,6 +48,34 @@ impl PerSystem<Vec<f64>> {
         };
         if let Some(slot) = values.get_mut(v) {
             *slot = x;
+        }
+    }
+}
+
+/// A bound on a dimension variable, from an at-most or at-least distance the variable
+/// drives. A free variable's bound is a row of the solve; a constant variable that
+/// breaks its bound only fails the solve's final check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Limit {
+    pub(super) var: DimVar,
+    pub(super) mode: DistanceMode,
+    pub(super) bound: f64,
+    /// The variable counts as a constant: no row, only the final check.
+    pub(super) check_only: bool,
+}
+
+impl Limit {
+    /// The limit's error at variable value `x`: `x − bound` while the bound is broken
+    /// by at least `1e-9`, zero otherwise.
+    pub(super) fn error(&self, x: f64) -> f64 {
+        let e = x - self.bound;
+        if e.abs() < 1e-9 {
+            return 0.0;
+        }
+        match self.mode {
+            DistanceMode::AtMost if e <= 0.0 => 0.0,
+            DistanceMode::AtLeast if e >= 0.0 => 0.0,
+            _ => e,
         }
     }
 }
@@ -127,8 +155,7 @@ impl ConstraintSystem {
                 return Err(SolverError::InvalidHandle);
             }
             Some(v) => {
-                self.dim_vars.insert(id, DimVar::Host(v));
-                self.equations.mark_drives(v);
+                self.attach_dim(id, DimVar::Host(v));
             }
             None => {
                 self.dim_vars.remove(&id);
@@ -167,9 +194,18 @@ impl ConstraintSystem {
                 DimVar::Own(v)
             }
         };
-        self.mark_dim_drives(var);
-        self.dim_vars.insert(id, var);
+        self.attach_dim(id, var);
         Ok(())
+    }
+
+    /// Lets `var` drive constraint `id`, keeping the order in which variables first
+    /// drove a constraint.
+    fn attach_dim(&mut self, id: usize, var: DimVar) {
+        self.mark_dim_drives(var);
+        if !self.dim_order.contains(&var) {
+            self.dim_order.push(var);
+        }
+        self.dim_vars.insert(id, var);
     }
 
     fn system(&self, d: DimVar) -> (&EquationSystem, VarId) {
@@ -293,11 +329,34 @@ impl ConstraintSystem {
             })
             .map(|(&id, _)| id)
             .collect();
+        // An at-most or at-least distance that is not a reference: a free variable's
+        // distance is solved as an equal one with the bound on the variable; a constant
+        // variable that breaks the bound fails the final check.
+        let mut limits = Vec::new();
+        for &v in &self.dim_order {
+            for (&id, _) in self.dim_vars.iter().filter(|&(_, &w)| w == v) {
+                let Some(&(mode, bound)) = self.modes.get(&id) else {
+                    continue;
+                };
+                if self.dim_reference.contains(&id) {
+                    continue;
+                }
+                let limit = Limit {
+                    var: v,
+                    mode,
+                    bound,
+                    check_only: self.dim_constant(v),
+                };
+                if !limit.check_only || limit.error(self.dim_value(v)) != 0.0 {
+                    limits.push(limit);
+                }
+            }
+        }
+        self.dim_limits = limits;
         let joins = |own: bool| {
             self.dim_vars.iter().any(|(id, &v)| {
                 matches!(v, DimVar::Own(_)) == own
                     && active.contains(id)
-                    && !self.modes.contains_key(id)
                     && !self.dim_reference.contains(id)
                     && !self.dim_constant(v)
             })
@@ -318,6 +377,7 @@ impl ConstraintSystem {
     /// values too.
     pub(super) fn finish_dimensions(&mut self, solved: bool) {
         self.dims_in_solve = PerSystem::default();
+        self.dim_limits.clear();
         let reference = std::mem::take(&mut self.dim_reference);
         let Some(saved) = self.dims_saved.take() else {
             return;
@@ -334,6 +394,13 @@ impl ConstraintSystem {
                 }
             }
         }
+    }
+
+    /// The final check of the variable bounds at the variable values `dims`.
+    pub(super) fn limits_met(&self, dims: &PerSystem<Vec<f64>>) -> bool {
+        self.dim_limits
+            .iter()
+            .all(|l| l.error(dims.read(l.var)) == 0.0)
     }
 
     /// Whether constraint `id` sits out the current solve (a reference constraint without
@@ -623,7 +690,7 @@ impl ConstraintSystem {
             *c.value_mut()? = self.dim_value(var);
             return Some(c);
         }
-        if self.modes.contains_key(&id) || self.dim_reference.contains(&id) {
+        if self.dim_reference.contains(&id) {
             return None;
         }
         Some(match c.clone() {
