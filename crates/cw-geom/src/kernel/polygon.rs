@@ -985,6 +985,191 @@ pub(crate) fn get_type(
     }
     (state.loop_type, state.crossings)
 }
+
+/// The unit direction of a parameter step, zero below `resnor`.
+fn par_dir(d: [f64; 2]) -> [f64; 2] {
+    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if l < RESNOR {
+        [0.0; 2]
+    } else {
+        [d[0] / l, d[1] / l]
+    }
+}
+
+/// Whether two finite ranges come within `tol` of overlapping (strictly).
+fn intervals_clash(a: &Interval, b: &Interval, tol: f64) -> bool {
+    if a.lo < b.lo {
+        !(tol + a.hi <= b.lo)
+    } else {
+        !(tol + b.hi <= a.lo)
+    }
+}
+
+/// Whether `c` and `d` lie strictly on opposite sides of the line through `p` along `dir`,
+/// or either lies within `tol` of it.
+fn straddles(p: [f64; 2], dir: [f64; 2], c: [f64; 2], d: [f64; 2], tol: f64) -> bool {
+    let sc = (c[1] - p[1]) * dir[0] + (c[0] - p[0]) * -dir[1];
+    if tol <= sc.abs() {
+        let sd = (d[1] - p[1]) * dir[0] + (d[0] - p[0]) * -dir[1];
+        if tol <= sd.abs() {
+            return sd * sc < 0.0;
+        }
+    }
+    true
+}
+
+/// Whether the segments `p`–`q` (along `dp`) and `a`–`b` (along `da`) meet within `tol`;
+/// parallel ones when on one line with overlapping spans (to `resabs`).
+fn int_segment_segment(
+    p: [f64; 2],
+    q: [f64; 2],
+    dp: [f64; 2],
+    a: [f64; 2],
+    b: [f64; 2],
+    da: [f64; 2],
+    tol: f64,
+) -> bool {
+    if tol <= (dp[0] * da[1] - dp[1] * da[0]).abs() {
+        straddles(p, dp, a, b, tol) && straddles(a, da, p, q, tol)
+    } else if (-dp[1] * (a[0] - p[0]) + (a[1] - p[1]) * dp[0]).abs() < tol {
+        let s = Interval::new(
+            (a[0] - p[0]) * dp[0] + (a[1] - p[1]) * dp[1],
+            (b[1] - p[1]) * dp[1] + (b[0] - p[0]) * dp[0],
+        );
+        let t = Interval::new(0.0, (q[1] - p[1]) * dp[1] + (q[0] - p[0]) * dp[0]);
+        intervals_clash(&s, &t, RESABS)
+    } else {
+        false
+    }
+}
+
+/// Whether two parameter points agree within `resnor`.
+fn same_within_resnor(a: [f64; 2], b: [f64; 2]) -> bool {
+    let du = a[0] - b[0];
+    let dv = a[1] - b[1];
+    du <= RESNOR
+        && -RESNOR <= du
+        && dv <= RESNOR
+        && -RESNOR <= dv
+        && dv * dv + du * du <= RESNOR * RESNOR
+}
+
+/// Whether two points agree within `1e-11` in each parameter (strictly).
+fn same_within_1e11(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-11 && (a[1] - b[1]).abs() < 1e-11
+}
+
+/// Whether the ring crosses itself: each edge is tested against the later-listed edges
+/// sharing an eighth-by-eighth cell of the ring's box with it, skipping its neighbours,
+/// edges back to its start, and (on a periodic surface) edges that are a point in the
+/// surface's range. The ring is made continuous first when `adjust`, and taken back after
+/// (except for a ring of under three points).
+pub(crate) fn self_intersects(frame: &PsFrame, ring: &mut [PsLoc], adjust: bool) -> bool {
+    if adjust {
+        frame.adjust_ring(ring, true);
+    }
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let next = |i: usize| (i + 1) % n;
+    let (mut minu, mut maxu, mut minv, mut maxv) = (f64::MAX, -f64::MAX, f64::MAX, -f64::MAX);
+    for p in ring.iter() {
+        let (u, v) = (p.uv[0], p.uv[1]);
+        minu = if minu <= u { minu } else { u };
+        maxu = if u <= maxu { maxu } else { u };
+        minv = if minv <= v { minv } else { v };
+        maxv = if v <= maxv { maxv } else { v };
+    }
+    let su = (maxu - minu) * 0.125;
+    let sv = (maxv - minv) * 0.125;
+    struct Cell {
+        b: [f64; 4],
+        segs: Vec<(usize, usize, Interval, Interval)>,
+    }
+    let mut cells = Vec::with_capacity(64);
+    for i in 0..8 {
+        for j in 0..8 {
+            cells.push(Cell {
+                b: [
+                    f64::from(i) * su + minu,
+                    f64::from(i + 1) * su + minu,
+                    f64::from(j) * sv + minv,
+                    f64::from(j + 1) * sv + minv,
+                ],
+                segs: Vec::new(),
+            });
+        }
+    }
+    let meets = |b: &[f64; 4], ui: &Interval, vi: &Interval| {
+        b[0] - 1e-11 < ui.hi && ui.lo < b[1] + 1e-11 && b[2] - 1e-11 < vi.hi && vi.lo < b[3] + 1e-11
+    };
+    for i in 0..n {
+        let j = next(i);
+        let ui = Interval::new(ring[i].uv[0], ring[j].uv[0]);
+        let vi = Interval::new(ring[i].uv[1], ring[j].uv[1]);
+        for c in cells.iter_mut() {
+            if meets(&c.b, &ui, &vi) {
+                c.segs.push((i, j, ui, vi));
+            }
+        }
+    }
+    let periodic = frame.periodic_u || frame.periodic_v;
+    let mut found = false;
+    'outer: for p in 0..n {
+        let q = next(p);
+        let r = next(q);
+        let (pp, qq, rr) = (ring[p].uv, ring[q].uv, ring[r].uv);
+        let dp = par_dir([qq[0] - pp[0], qq[1] - pp[1]]);
+        let ui = Interval::new(pp[0], qq[0]);
+        let vi = Interval::new(pp[1], qq[1]);
+        if same_within_resnor(pp, qq) {
+            continue;
+        }
+        if periodic && same_within_resnor(frame.adjust_for_period(pp), frame.adjust_for_period(qq))
+        {
+            continue;
+        }
+        for c in &cells {
+            if !meets(&c.b, &ui, &vi) {
+                continue;
+            }
+            for &(a, b, eu, ev) in &c.segs {
+                if a == p || a == q {
+                    if a != r {
+                        continue;
+                    }
+                    if same_within_1e11(qq, rr) {
+                        continue;
+                    }
+                } else if a == r && same_within_1e11(qq, rr) {
+                    continue;
+                }
+                let bn = next(b);
+                if b == p || (bn == p && same_within_1e11(ring[b].uv, ring[bn].uv)) {
+                    break;
+                }
+                let (aa, bb) = (ring[a].uv, ring[b].uv);
+                if periodic
+                    && same_within_resnor(frame.adjust_for_period(aa), frame.adjust_for_period(bb))
+                {
+                    break;
+                }
+                if intervals_clash(&ui, &eu, 1e-11) && intervals_clash(&vi, &ev, 1e-11) {
+                    let da = par_dir([bb[0] - aa[0], bb[1] - aa[1]]);
+                    if int_segment_segment(pp, qq, dp, aa, bb, da, 1e-11) {
+                        found = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    if adjust {
+        frame.adjust_ring(ring, false);
+    }
+    found
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1142,5 +1327,14 @@ mod tests {
         square.reverse();
         let mut s = PsState::default();
         assert_eq!(get_type(&f, &mut s, &mut square, None, false, false).0, 2);
+    }
+
+    #[test]
+    fn a_bow_tie_crosses_itself_and_a_square_does_not() {
+        let f = frame();
+        let mut square = vec![loc(0.0, 0.0), loc(1.0, 0.0), loc(1.0, 1.0), loc(0.0, 1.0)];
+        assert!(!self_intersects(&f, &mut square, true));
+        let mut bow = vec![loc(0.0, 0.0), loc(1.0, 1.0), loc(1.0, 0.0), loc(0.0, 1.0)];
+        assert!(self_intersects(&f, &mut bow, true));
     }
 }
