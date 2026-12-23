@@ -52,6 +52,89 @@ pub(crate) fn evaluate_sided(
     Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
+/// How the Newton search for the foot of a perpendicular ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PerpNewton {
+    /// The search met its tolerance, or a clamped step stayed where it was, at this parameter.
+    Done(f64),
+    /// Twenty steps did not settle; this is where the last one ended.
+    Exhausted(f64),
+}
+
+/// The kernel's Newton search for the parameter of the foot of the perpendicular from `pos`
+/// to the non-periodic curve `c`, starting at `guess`. `None` when the curve cannot be
+/// evaluated.
+///
+/// Each step evaluates `P₀`, `P′` and `P″`, and stops when the distance along the unit
+/// tangent, `g = t̂·(pos − P₀)`, is under `resabs/1000`. Otherwise, with `L = |P′|²` and
+/// `P″` less its part along `P′`, the step is `(pos − P₀)·P′ / (L − (pos − P₀)·P″)`, the
+/// divisor kept at least `L/10` in size with its sign. A step that turns back against the
+/// previous one by more than half of it is replaced by minus half the previous step; else
+/// if `|g|` grew, the previous step is undone and half of it taken, measured from the parameter before it.
+/// A parameter past the end of the range is clamped to it, and the search ends at the base
+/// of the step when that is already the end.
+pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> Option<PerpNewton> {
+    let k = c.knots();
+    let p = c.degree();
+    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+    let tol = RESABS * 1e-3;
+    let mut g_prev: f64 = 1.0 / RESNOR;
+    let mut prev: f64 = 0.0;
+    let mut t = guess;
+    for i in 0..20 {
+        let e = evaluate(c, t, 2)?;
+        let (p0, d1, mut d2) = (e[0], e[1], e[2]);
+        let (dx, dy, dz) = (pos[0] - p0[0], pos[1] - p0[1], pos[2] - p0[2]);
+        let u = normalise(d1);
+        let g = u[1] * dy + u[0] * dx + u[2] * dz;
+        if tol > g.abs() {
+            return Some(PerpNewton::Done(t));
+        }
+        let l = d1[1] * d1[1] + d1[0] * d1[0] + d1[2] * d1[2];
+        let dd = d2[1] * d1[1] + d2[0] * d1[0] + d2[2] * d1[2];
+        d2 = [
+            d2[0] - (d1[0] * dd) / l,
+            d2[1] - (d1[1] * dd) / l,
+            d2[2] - (d1[2] * dd) / l,
+        ];
+        let s = dx * d2[0] + dy * d2[1] + dz * d2[2];
+        let mut den = l - s;
+        let m = l * 0.1;
+        if m > den.abs() {
+            den = if 0.0 > den { l * -0.1 } else { m };
+        }
+        let step = (dx * d1[0] + dy * d1[1] + dz * d1[2]) / den;
+        // The base the step is taken from: the previous parameter, or the one before it
+        // when the last step is undone.
+        let (base, mut next) =
+            if i != 0 && (0.0 > step) != (0.0 > prev) && step.abs() > prev.abs() * 0.5 {
+                (t, prev * -0.5 + t)
+            } else if g.abs() > g_prev.abs() {
+                let b = t - prev;
+                (b, prev * 0.5 + b)
+            } else {
+                (t, step + t)
+            };
+        if !c.is_periodic() {
+            if lo > next {
+                if base == lo {
+                    return Some(PerpNewton::Done(base));
+                }
+                next = lo;
+            } else if next > hi {
+                if base == hi {
+                    return Some(PerpNewton::Done(base));
+                }
+                next = hi;
+            }
+        }
+        prev = next - base;
+        t = next;
+        g_prev = g;
+    }
+    Some(PerpNewton::Exhausted(t))
+}
+
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
 /// the control polygon of the curve cut to `range`, summed. As the kernel walks it, the
 /// first leg runs from the first control point to the second and each later leg from the
@@ -843,6 +926,20 @@ mod tests {
         let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 0.6, 1.7, 1.7, 1.7, 1.7];
         let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
         assert_eq!(Bs3::from_nurbs(&c).spans().len(), 3);
+    }
+
+    #[test]
+    fn the_perpendicular_search_finds_a_point_on_the_curve() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
+        let p = evaluate(&c, 0.37, 0).unwrap()[0];
+        let PerpNewton::Done(t) = perp_newton(&c, p, 0.3).unwrap() else {
+            panic!("the search did not settle");
+        };
+        assert!((t - 0.37).abs() < 1e-8);
+        // A point past the start clamps to the start and stops there.
+        let before = [-1.0, -0.5, 0.0];
+        assert_eq!(perp_newton(&c, before, 0.0), Some(PerpNewton::Done(0.0)));
     }
 
     #[test]
