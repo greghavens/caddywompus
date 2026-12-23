@@ -192,8 +192,11 @@ impl ConstraintSystem {
             .collect();
         for (id, c, sense) in items {
             let fixed = self.radii_fixed(&c);
-            let c = self.moded(id, self.effective(&c));
-            let c = self.dimensioned(id, &c).unwrap_or(c);
+            let base = self.effective(&c);
+            let c = match self.dimensioned(id, &base) {
+                Some(d) => d,
+                None => self.moded(id, base),
+            };
             let value = c.value().unwrap_or(0.0);
             let kind = c.kind_name();
             // A constraint never built compares against the sentinel value.
@@ -1037,6 +1040,9 @@ impl ConstraintSystem {
     ) -> Vec<(u64, Constraint2D)> {
         let mut out = Vec::new();
         for (id, c) in items {
+            if self.dimension_disabled(id) {
+                continue;
+            }
             match self.prepared.get(&id) {
                 Some(p) if !p.pieces.is_empty() => {
                     for (seq, piece) in &p.pieces {
