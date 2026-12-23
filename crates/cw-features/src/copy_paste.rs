@@ -624,14 +624,14 @@ mod tests {
         // (U-NM1), unlike the M-Z surface utilities.
         assert_eq!(FeatureClass::CopyPasteBodies.index(), 13);
         assert_eq!(FeatureClass::CutPasteBodies.index(), 14);
-        assert_eq!(FeatureClass::COUNT, 49);
+        assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
-            "adsk::fusion::CopyPasteBody"
+            "cw::features::CopyPasteBody"
         );
         assert_eq!(
             FeatureClass::CutPasteBodies.class_type(),
-            "adsk::fusion::CutPasteBody"
+            "cw::features::CutPasteBody"
         );
         assert!(!FeatureClass::CopyPasteBodies.is_proxyable());
         assert!(!FeatureClass::CutPasteBodies.is_proxyable());

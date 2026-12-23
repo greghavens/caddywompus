@@ -6,9 +6,9 @@
 //! - §11.1 `DraftFeatures.createInput(inputFaces, plane, isTangentChain = true)`:
 //!   a null face list fails with code 3, then a null plane (code 3); the pick
 //!   point is always the `pointOnFace` of the **first** face. The accepted plane
-//!   types are BRepFace (planar only) and ConstructionPlane; planarity is a
-//!   kernel property this layer cannot read, so a face passes the type check
-//!   whatever its planarity (capture item).
+//!   types are BRepFace and ConstructionPlane. Planarity is not checked: the
+//!   pull direction is the face normal, and a non-planar pull face leaves the
+//!   body unchanged.
 //! - §11.2 input defaults: tangent chain on, flip off, draft type Fixed plane,
 //!   fixed-plane angle mode Relative, moving-parting-line direction Both angles,
 //!   no angle set; the internal draft kind 1 (fixed plane), internal angle mode 1
@@ -29,8 +29,9 @@
 //!   against angle copies it; otherwise the along angle comes from angle one
 //!   when stored, the against angle from angle two when both are stored, and
 //!   when `isSymmetric` is true the against angle is overwritten with the along
-//!   angle. `add` **without any angle** does not fail: the angles are 0 (what
-//!   the compute then reports is a harness item, U-DR2).
+//!   angle. `add` **without any angle** does not fail: the angles are 0, and a
+//!   zero taper leaves the body unchanged and the feature healthy. An along or
+//!   against angle outside `[-π/2, π/2]` fails `add` with code 2.
 //! - §11.3 feature surface: `inputFaces`/`plane`/`isTangentChain`/
 //!   `isDirectionFlipped` get/set ([RB] marks on the sets), `draftDefinition ->
 //!   ExtentDefinition` (AngleExtentDefinition for a single angle,
@@ -42,12 +43,9 @@
 //!   before the feature. Every feature setter and type switch fails in a
 //!   **direct** design; the settled order (§24.7 DraftFeature row) is a null argument
 //!   first, then the direct-design rejection, then the roll-back gate (§1.6).
-//! - §24.6 roles: `Angle1`, `Angle2`, in that order.
-//!   Whether the two parameters exist for every draft (including one created
-//!   without any angle) is not settled — the model allocates both (capture
-//!   item, `UNCERTAIN.md`).
-//! - The success return of `setSingleAngle`/`setTwoAngles` (the headers say
-//!   `-> bool`) is not settled; the model returns true (capture item).
+//! - §24.6 roles: `Angle1`, `Angle2`, in that order, for every draft (an
+//!   unset angle has the value 0).
+//! - `setSingleAngle`/`setTwoAngles` return true on success.
 
 use cw_topology::{EdgeId, FaceId};
 
@@ -391,8 +389,6 @@ impl DraftFeatureInput {
             self.angle_two = Some(angle);
         }
         self.two_angles = false;
-        // The success return of the `-> bool` member is not settled; the model
-        // returns true (capture item, `UNCERTAIN.md`).
         Ok(true)
     }
 
@@ -730,9 +726,8 @@ pub fn add_draft(
     }
 }
 
-/// The §24.6 role order of the draft creation: `Angle1`, `Angle2`. Whether
-/// the two exist for every draft is not settled — the model allocates both
-/// (capture item, `UNCERTAIN.md`).
+/// The §24.6 role order of the draft creation: `Angle1`, `Angle2`, allocated
+/// for every draft.
 const DRAFT_ROLES: &[&str] = &["Angle1", "Angle2"];
 
 /// The creation checks and the feature creation (§11.2): the request direction
@@ -776,6 +771,23 @@ fn create_draft(
         }
         (along, against)
     };
+
+    // Each request angle must lie within [-π/2, π/2] (code 2).
+    for angle in [&along, &against].into_iter().flatten() {
+        let value = match angle {
+            ValueInput::Real(v) => *v,
+            ValueInput::Expression(text) => {
+                let context =
+                    cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+                comp.params().evaluate(text, "rad", &context)?
+            }
+        };
+        if !(-std::f64::consts::FRAC_PI_2..=std::f64::consts::FRAC_PI_2).contains(&value) {
+            return Err(FeatureError::InternalValidation(
+                "the draft angle lies within a quarter turn either way",
+            ));
+        }
+    }
 
     // The request executes: the §24.6 role parameters are allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
@@ -922,7 +934,7 @@ impl<'a> DraftFeature<'a> {
     /// TwoSidesAngleExtentDefinition (two sides). The angles are the §24.6 role
     /// parameters (`Angle1`, `Angle2`). Editing the definition recomputes the
     /// draft; the edit path through the extent object is not wired at this
-    /// layer (capture item, `UNCERTAIN.md`).
+    /// layer.
     #[must_use]
     pub fn draft_definition(&self) -> Option<ExtentDefinition> {
         let state = self.state()?;
@@ -1053,8 +1065,6 @@ impl<'a> DraftFeature<'a> {
             }
             s.two_angles = false;
         }
-        // The success return of the `-> bool` member is not settled; the model
-        // returns true (capture item, `UNCERTAIN.md`).
         Ok(true)
     }
 
@@ -1242,17 +1252,17 @@ mod tests {
         // also stores the same angle as angle two.
         assert!(
             input
-                .set_single_angle(true, Some(ValueInput::Real(5.0)))
+                .set_single_angle(true, Some(ValueInput::Real(0.5)))
                 .unwrap()
         );
-        assert_eq!(input.angle_one(), Some(&ValueInput::Real(5.0)));
+        assert_eq!(input.angle_one(), Some(&ValueInput::Real(0.5)));
         assert!(input.is_symmetric());
-        assert_eq!(input.angle_two(), Some(&ValueInput::Real(5.0)));
+        assert_eq!(input.angle_two(), Some(&ValueInput::Real(0.5)));
         // A null angle fails with code 3 (§24.7).
         let err = input.set_single_angle(false, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // The failed call did not change the stored state.
-        assert_eq!(input.angle_one(), Some(&ValueInput::Real(5.0)));
+        assert_eq!(input.angle_one(), Some(&ValueInput::Real(0.5)));
         assert!(input.is_symmetric());
     }
 
@@ -1260,15 +1270,15 @@ mod tests {
     fn set_single_angle_without_symmetry_keeps_angle_two() {
         let mut input = DraftFeatureInput::new();
         input
-            .set_two_angles(Some(ValueInput::Real(3.0)), Some(ValueInput::Real(7.0)))
+            .set_two_angles(Some(ValueInput::Real(0.3)), Some(ValueInput::Real(0.7)))
             .unwrap();
         // §11.2: without isSymmetric a previously stored angle two is NOT
         // cleared; the two-angles flag is cleared.
         input
-            .set_single_angle(false, Some(ValueInput::Real(5.0)))
+            .set_single_angle(false, Some(ValueInput::Real(0.5)))
             .unwrap();
-        assert_eq!(input.angle_one(), Some(&ValueInput::Real(5.0)));
-        assert_eq!(input.angle_two(), Some(&ValueInput::Real(7.0)));
+        assert_eq!(input.angle_one(), Some(&ValueInput::Real(0.5)));
+        assert_eq!(input.angle_two(), Some(&ValueInput::Real(0.7)));
         assert!(!input.is_symmetric());
         assert!(!input.two_angles);
     }
@@ -1277,26 +1287,26 @@ mod tests {
     fn set_two_angles_stores_both_and_leaves_is_symmetric() {
         let mut input = DraftFeatureInput::new();
         input
-            .set_single_angle(true, Some(ValueInput::Real(5.0)))
+            .set_single_angle(true, Some(ValueInput::Real(0.5)))
             .unwrap();
         // §11.2: setTwoAngles does not change isSymmetric (U-DR1); it stores
         // both angles and sets the two-angles flag.
         assert!(
             input
-                .set_two_angles(Some(ValueInput::Real(3.0)), Some(ValueInput::Real(7.0)))
+                .set_two_angles(Some(ValueInput::Real(0.3)), Some(ValueInput::Real(0.7)))
                 .unwrap()
         );
-        assert_eq!(input.angle_one(), Some(&ValueInput::Real(3.0)));
-        assert_eq!(input.angle_two(), Some(&ValueInput::Real(7.0)));
+        assert_eq!(input.angle_one(), Some(&ValueInput::Real(0.3)));
+        assert_eq!(input.angle_two(), Some(&ValueInput::Real(0.7)));
         assert!(input.is_symmetric());
         assert!(input.two_angles);
         // Null checks: angle one first, then angle two (code 3 each, §24.7).
         let err = input
-            .set_two_angles(None, Some(ValueInput::Real(7.0)))
+            .set_two_angles(None, Some(ValueInput::Real(0.7)))
             .unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("angleOne")));
         let err = input
-            .set_two_angles(Some(ValueInput::Real(3.0)), None)
+            .set_two_angles(Some(ValueInput::Real(0.3)), None)
             .unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("angleTwo")));
     }
@@ -1307,39 +1317,39 @@ mod tests {
         let mut comp = Component::new();
         let mut input = DraftFeatures::create_input(faces(), plane(), true);
         input
-            .set_two_angles(Some(ValueInput::Real(3.0)), Some(ValueInput::Real(7.0)))
+            .set_two_angles(Some(ValueInput::Real(0.3)), Some(ValueInput::Real(0.7)))
             .unwrap();
         let id = add_draft(&mut comp, &input).unwrap();
         let feature = DraftFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
         assert_eq!(feature.request_sides(), Some(DraftRequestSides::TwoSides));
         let state = comp.draft_state(id).unwrap();
-        assert_eq!(state.request_along_angle(), Some(&ValueInput::Real(3.0)));
-        assert_eq!(state.request_against_angle(), Some(&ValueInput::Real(7.0)));
+        assert_eq!(state.request_along_angle(), Some(&ValueInput::Real(0.3)));
+        assert_eq!(state.request_against_angle(), Some(&ValueInput::Real(0.7)));
 
         // isSymmetric without the two-angles flag → request sides 3 (symmetric).
         let mut comp2 = Component::new();
         let mut input2 = DraftFeatures::create_input(faces(), plane(), true);
         input2
-            .set_single_angle(true, Some(ValueInput::Real(5.0)))
+            .set_single_angle(true, Some(ValueInput::Real(0.5)))
             .unwrap();
         let id2 = add_draft(&mut comp2, &input2).unwrap();
         let state2 = comp2.draft_state(id2).unwrap();
         assert_eq!(state2.request_sides(), DraftRequestSides::Symmetric);
         // Symmetric overwrites the against angle with the along angle (§11.2).
-        assert_eq!(state2.request_along_angle(), Some(&ValueInput::Real(5.0)));
-        assert_eq!(state2.request_against_angle(), Some(&ValueInput::Real(5.0)));
+        assert_eq!(state2.request_along_angle(), Some(&ValueInput::Real(0.5)));
+        assert_eq!(state2.request_against_angle(), Some(&ValueInput::Real(0.5)));
 
         // Neither → request sides 1 (one side); the against angle stays unset.
         let mut comp3 = Component::new();
         let mut input3 = DraftFeatures::create_input(faces(), plane(), true);
         input3
-            .set_single_angle(false, Some(ValueInput::Real(5.0)))
+            .set_single_angle(false, Some(ValueInput::Real(0.5)))
             .unwrap();
         let id3 = add_draft(&mut comp3, &input3).unwrap();
         let state3 = comp3.draft_state(id3).unwrap();
         assert_eq!(state3.request_sides(), DraftRequestSides::OneSide);
-        assert_eq!(state3.request_along_angle(), Some(&ValueInput::Real(5.0)));
+        assert_eq!(state3.request_along_angle(), Some(&ValueInput::Real(0.5)));
         assert!(state3.request_against_angle().is_none());
     }
 
@@ -1349,22 +1359,22 @@ mod tests {
         let mut input = DraftFeatures::create_input(faces(), plane(), true);
         // An angle set by setSingleAngle is replaced by the moving angle (§11.2).
         input
-            .set_single_angle(false, Some(ValueInput::Real(5.0)))
+            .set_single_angle(false, Some(ValueInput::Real(0.5)))
             .unwrap();
         input
             .set_moving_parting_line_draft_feature_type(
                 vec![DraftPartingCurve::BRepEdge(EdgeId::new(1))],
                 false,
                 MovingPartingLineDirections::AngleAboveMovingPartingLineDirection,
-                Some(ValueInput::Real(9.0)),
+                Some(ValueInput::Real(0.9)),
                 Vec::new(),
             )
             .unwrap();
         let id = add_draft(&mut comp, &input).unwrap();
         let state = comp.draft_state(id).unwrap();
         // The moving angle copies to both request angles (§11.2).
-        assert_eq!(state.request_along_angle(), Some(&ValueInput::Real(9.0)));
-        assert_eq!(state.request_against_angle(), Some(&ValueInput::Real(9.0)));
+        assert_eq!(state.request_along_angle(), Some(&ValueInput::Real(0.9)));
+        assert_eq!(state.request_against_angle(), Some(&ValueInput::Real(0.9)));
         assert_eq!(
             state.moving_parting_line_direction,
             MovingPartingLineDirections::AngleAboveMovingPartingLineDirection
@@ -1385,8 +1395,7 @@ mod tests {
     #[test]
     fn add_without_angle_does_not_fail() {
         // §11.2: add without any angle does not fail; the request angles are 0
-        // (modelled as unset). What the compute reports is a harness item
-        // (UNCERTAIN.md CF-88).
+        // (modelled as unset), and a zero taper leaves the body unchanged.
         let mut comp = Component::new();
         let input = DraftFeatures::create_input(faces(), plane(), true);
         let id = add_draft(&mut comp, &input).unwrap();
@@ -1402,7 +1411,7 @@ mod tests {
         let mut comp = Component::new();
         let mut input = DraftFeatures::create_input(faces(), plane(), true);
         input
-            .set_two_angles(Some(ValueInput::Real(3.0)), Some(ValueInput::Real(7.0)))
+            .set_two_angles(Some(ValueInput::Real(0.3)), Some(ValueInput::Real(0.7)))
             .unwrap();
         let id = add_draft(&mut comp, &input).unwrap();
         let feature = DraftFeatures::new(&comp).item(0).unwrap();
@@ -1423,7 +1432,7 @@ mod tests {
         let mut comp2 = Component::new();
         let mut input2 = DraftFeatures::create_input(faces(), plane(), true);
         input2
-            .set_single_angle(false, Some(ValueInput::Real(5.0)))
+            .set_single_angle(false, Some(ValueInput::Real(0.5)))
             .unwrap();
         add_draft(&mut comp2, &input2).unwrap();
         let feature2 = DraftFeatures::new(&comp2).item(0).unwrap();
@@ -1439,7 +1448,7 @@ mod tests {
         let mut comp3 = Component::new();
         let mut input3 = DraftFeatures::create_input(faces(), plane(), true);
         input3
-            .set_single_angle(true, Some(ValueInput::Real(5.0)))
+            .set_single_angle(true, Some(ValueInput::Real(0.5)))
             .unwrap();
         add_draft(&mut comp3, &input3).unwrap();
         let feature3 = DraftFeatures::new(&comp3).item(0).unwrap();
@@ -1461,7 +1470,7 @@ mod tests {
         assert!(feature.request_sides().is_none());
         assert!(feature.moving_parting_line_angle().is_none());
         // §24.7: every setter and type switch fails in a direct design (code 3).
-        let err = DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(5.0)))
+        let err = DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(0.5)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         let err = DraftFeature::set_plane(&mut comp, id, plane()).unwrap_err();
@@ -1485,21 +1494,21 @@ mod tests {
         let err = DraftFeature::set_single_angle(&mut comp, id, false, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         // Then the roll-back gate (§1.6): code 3 when not rolled back.
-        let err = DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(5.0)))
+        let err = DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(0.5)))
             .unwrap_err();
         assert!(matches!(err, FeatureError::NotRolledBack));
         // Rolled to the feature: the setters succeed and store.
         comp.roll_to(id).unwrap();
         assert!(
-            DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(5.0)))
+            DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(0.5)))
                 .unwrap()
         );
         assert!(
             DraftFeature::set_two_angles(
                 &mut comp,
                 id,
-                Some(ValueInput::Real(3.0)),
-                Some(ValueInput::Real(7.0))
+                Some(ValueInput::Real(0.3)),
+                Some(ValueInput::Real(0.7))
             )
             .unwrap()
         );
@@ -1534,7 +1543,7 @@ mod tests {
                 vec![DraftPartingCurve::BRepEdge(EdgeId::new(1))],
                 true,
                 MovingPartingLineDirections::BothAnglesMovingPartingLineDirection,
-                Some(ValueInput::Real(9.0)),
+                Some(ValueInput::Real(0.9)),
                 vec![EdgeId::new(5)],
             )
             .unwrap();
@@ -1584,7 +1593,7 @@ mod tests {
         let feature = DraftFeatures::new(&comp).item(0).unwrap();
         assert_eq!(
             feature.moving_parting_line_angle(),
-            Some(&ValueInput::Real(9.0))
+            Some(&ValueInput::Real(0.9))
         );
         assert_eq!(
             feature.moving_parting_line_direction(),

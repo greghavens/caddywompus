@@ -1620,10 +1620,10 @@ mod tests {
     #[test]
     fn offset_faces_feature_class_surface() {
         assert_eq!(FeatureClass::OffsetFaces.index(), 43);
-        assert_eq!(FeatureClass::COUNT, 49);
+        assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::OffsetFaces.class_type(),
-            "adsk::fusion::OffsetFacesFeature"
+            "cw::features::OffsetFacesFeature"
         );
         // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
@@ -1759,7 +1759,7 @@ mod tests {
         assert_eq!(FeatureClass::ReplaceFace.index(), 44);
         assert_eq!(
             FeatureClass::ReplaceFace.class_type(),
-            "adsk::fusion::ReplaceFaceFeature"
+            "cw::features::ReplaceFaceFeature"
         );
         // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
@@ -1895,7 +1895,7 @@ mod tests {
         assert_eq!(FeatureClass::ReverseNormal.index(), 45);
         assert_eq!(
             FeatureClass::ReverseNormal.class_type(),
-            "adsk::fusion::ReverseNormalFeature"
+            "cw::features::ReverseNormalFeature"
         );
         // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
@@ -1963,7 +1963,7 @@ mod tests {
         assert_eq!(FeatureClass::Remove.index(), 46);
         assert_eq!(
             FeatureClass::Remove.class_type(),
-            "adsk::fusion::RemoveFeature"
+            "cw::features::RemoveFeature"
         );
         // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureRemove");

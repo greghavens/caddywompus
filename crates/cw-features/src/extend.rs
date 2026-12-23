@@ -4,13 +4,17 @@
 //!
 //! Settled facts modelled here:
 //! - §13.1 `ExtendFeatures.createInput(edges, distance, extendType,
-//!   isChainingEnabled = true)`: only the outer (boundary) edges of an **open**
-//!   body are valid and they must all come from one body; Natural and Tangent
-//!   types need a **positive** distance; Perpendicular accepts either sign;
-//!   Tangent and Perpendicular need the edges to connect at end points (Natural
-//!   does not); with chaining enabled every end-point-connected
-//!   tangent/curvature-continuous edge is added automatically. All of these are
-//!   kernel properties this layer cannot read — capture items (`UNCERTAIN.md`).
+//!   isChainingEnabled = true)`: `createInput` checks only null edges, a null
+//!   distance and the `extendType` range (code 3 each); it stores any edges
+//!   and any distance sign.
+//! - `add` checks, in order: a missing distance (code 2), an empty edge list
+//!   (code 2), then, where the edges are registered body geometry: with
+//!   chaining off every edge must be on the first edge's body (code 3); every
+//!   edge must be a free (boundary) edge of an open body (code 3); Natural and
+//!   Tangent need a positive distance and Tangent and Perpendicular need the
+//!   edges to connect end to end (code 3, the extend cannot be built).
+//!   Perpendicular accepts either sign. Edges outside every registered body
+//!   are accepted as given.
 //! - §13.1 null order (§24.7 ExtendFeatures row): `createInput` checks null
 //!   edges, then null distance, then `extendType` out of range (code 3 each).
 //! - §13.2 `ExtendFeatureInput` defaults: `isChainingEnabled` **true**,
@@ -24,15 +28,15 @@
 //! - §13.3 `ExtendFeature`: `edges` (get [RB]) is a gated entity-list getter —
 //!   the extended edges are usually consumed, so the marker must be before the
 //!   feature to read them (§1.6). `setInputEntities(edges,
-//!   isChainingEnabled = true) -> bool` [RB] applies the same edge rules.
+//!   isChainingEnabled = true) -> bool` [RB] reruns the `add` edge checks and
+//!   also fails with code 3 when the first new edge is on another body than
+//!   the feature's current first edge; it returns true on success.
 //!   `distance -> ModelParameter` (the §24.6 role `extendDistance`); editing
 //!   through a `ModelParameter` needs no roll-back (§1.6). `extendType` and
 //!   `extendAlignment` are get/set [RB on set]; `isChainingEnabled` is a get.
-//! - §1.6 gate order: the gate is not always the first check — several setters
-//!   validate their arguments first (null arguments, enum ranges). §13 does not
-//!   give the per-member order for the extend setters, so the model runs the
-//!   argument checks first, then the gate (the §9.3 circular-pattern precedent)
-//!   — capture item (`UNCERTAIN.md`).
+//! - Every feature setter runs the roll-back gate first (code 3 when the
+//!   feature is not rolled back, is suppressed or is in a direct design), and
+//!   only then checks its argument (null edges, the enum ranges).
 //! - §23.3 default-name key: the extend creation reads
 //!   `FeatureSurfaceExtend` (the `FeatureClass::Extend` default-name key).
 
@@ -114,14 +118,14 @@ impl SurfaceExtendAlignment {
 /// Defaults (§13.2): `isChainingEnabled` true, `extendType` Natural,
 /// `extendAlignment` FreeEdges. `distance` has **no** default — it comes from
 /// `createInput` (a required argument), so a fresh input carries none and
-/// [`add_extend`] rejects a missing distance with code 3 (modelled; the §24.7
-/// extend row does not list an `add` failure — capture item, `UNCERTAIN.md`).
+/// [`add_extend`] rejects a missing distance with code 2 (the API cannot reach
+/// that state: `createInput` and the setter reject a null distance).
 ///
 /// [`add_extend`]: crate::add_extend
 #[derive(Clone, Debug)]
 pub struct ExtendFeatureInput {
     /// The boundary edges (§13.1): only the outer (boundary) edges of an open
-    /// body, all from one body (kernel properties this layer cannot read).
+    /// body, all from one body (checked at `add` against registered geometry).
     pub(crate) edges: Vec<EdgeId>,
     /// `distance` (§13.2): signed — Natural/Tangent need a positive distance,
     /// Perpendicular accepts either sign (§13.1). No default: it comes from
@@ -296,6 +300,18 @@ impl ExtendState {
         }
     }
 
+    /// The input the edit request is rebuilt from: the stored members.
+    pub(crate) fn rebuilt_input(&self) -> ExtendFeatureInput {
+        ExtendFeatureInput {
+            edges: self.edges.clone(),
+            distance: self.distance.clone(),
+            extend_type: self.extend_type,
+            is_chaining_enabled: self.is_chaining_enabled,
+            extend_alignment: self.extend_alignment,
+            target_base_feature: None,
+        }
+    }
+
     /// Sets the §24.6 role parameter (the `add` path after the allocation).
     pub(crate) fn set_param_ids(&mut self, param_ids: Vec<crate::parameter::ParamId>) {
         self.param_ids = param_ids;
@@ -389,9 +405,8 @@ impl<'a> ExtendFeatures<'a> {
 
     /// §13.1 `createInput(edges, distance, extendType, isChainingEnabled =
     /// true)`: the edges, the distance and the type are stored through the
-    /// input; chaining defaults to true. The open-body/single-body/end-point
-    /// rules and the positive-distance rule of §13.1 are kernel properties this
-    /// layer cannot read (capture items, `UNCERTAIN.md`).
+    /// input; chaining defaults to true. Any edges and any distance sign are
+    /// stored: the edge and distance rules run at `add`.
     #[must_use]
     pub fn create_input(
         edges: Vec<EdgeId>,
@@ -455,9 +470,10 @@ impl<'a> ExtendFeatures<'a> {
 /// (§24) before they are returned.
 ///
 /// # Errors
-/// Code 3 for a missing distance (the one member with no default) at request
-/// time (modelled; the §24.7 extend row does not list an `add` failure —
-/// capture item, `UNCERTAIN.md`).
+/// Code 2 for a missing distance or an empty edge list; code 3 for edges on
+/// more than one body (chaining off), an edge that is not a free edge, or an
+/// extend that cannot be built (a non-positive Natural or Tangent distance,
+/// Tangent or Perpendicular edges that do not connect end to end).
 pub fn add_extend(
     comp: &mut Component,
     input: &ExtendFeatureInput,
@@ -482,12 +498,7 @@ fn create_extend(
     comp: &mut Component,
     input: &ExtendFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The distance is required: it has no default and comes from `createInput`.
-    // An extend without a distance is malformed, so a missing distance fails
-    // with code 3.
-    if input.distance.is_none() {
-        return Err(FeatureError::NullArgument("distance"));
-    }
+    check_extend_request(comp, input, None)?;
 
     // The request executes: the §24.6 role parameter is allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
@@ -515,6 +526,114 @@ fn create_extend(
     }
 
     Ok(id)
+}
+
+/// The request checks of `add` and of the `setInputEntities` rebuild, in
+/// order: a missing distance (code 2), an empty edge list (code 2), on a
+/// rebuild a first edge on another body than `current_first` (code 3), then,
+/// where the first edge is registered body geometry: with chaining off an edge
+/// outside the first edge's body (code 3, or code 2 with chaining on, where it
+/// is part of the gathered chain); an edge that is not free (code 3);
+/// a non-positive Natural or Tangent distance (code 3); Tangent or
+/// Perpendicular edges that do not connect end to end (code 3).
+fn check_extend_request(
+    comp: &Component,
+    input: &ExtendFeatureInput,
+    current_first: Option<EdgeId>,
+) -> Result<(), FeatureError> {
+    let Some(distance) = input.distance.as_ref() else {
+        return Err(FeatureError::InternalValidation(
+            "the extend has no distance",
+        ));
+    };
+    let distance = match distance {
+        ValueInput::Real(v) => *v,
+        ValueInput::Expression(text) => {
+            let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+            comp.params()
+                .evaluate(text, "cm", &context)
+                .map_err(|_| FeatureError::InternalValidation("the extend distance is invalid"))?
+        }
+    };
+    let Some(first) = input.edges.first().copied() else {
+        return Err(FeatureError::InternalValidation("the extend has no edges"));
+    };
+    let owner = comp.edge_owner(first);
+    if let Some(current) = current_first {
+        let current_owner = comp.edge_owner(current).map(|(b, _)| b);
+        if let (Some(now), Some((new, _))) = (current_owner, owner)
+            && now != new
+        {
+            return Err(FeatureError::InvalidArgument("edges"));
+        }
+    }
+    let Some((_, body)) = owner else {
+        return Ok(());
+    };
+    let topo = body.topology();
+    // An edge outside the first edge's body: a given edge with chaining off
+    // (code 3), or, with chaining on, an edge of the gathered chain (code 2).
+    if input.edges.iter().any(|e| topo.edge(*e).is_none()) {
+        return Err(if input.is_chaining_enabled {
+            FeatureError::InternalValidation("the chained edges span more than one body")
+        } else {
+            FeatureError::InvalidArgument("edges")
+        });
+    }
+    if input
+        .edges
+        .iter()
+        .any(|e| !crate::topology_query::is_free_edge(topo, *e))
+    {
+        return Err(FeatureError::RequestFailed(
+            "only the free edges of an open body extend",
+        ));
+    }
+    let natural_or_tangent = matches!(
+        input.extend_type,
+        SurfaceExtendTypes::NaturalSurfaceExtendType | SurfaceExtendTypes::TangentSurfaceExtendType
+    );
+    if natural_or_tangent && distance <= 0.0 {
+        return Err(FeatureError::RequestFailed(
+            "a natural or tangent extend needs a positive distance",
+        ));
+    }
+    let needs_chain = matches!(
+        input.extend_type,
+        SurfaceExtendTypes::TangentSurfaceExtendType
+            | SurfaceExtendTypes::PerpendicularSurfaceExtendType
+    );
+    if needs_chain && !edges_connected(topo, &input.edges) {
+        return Err(FeatureError::RequestFailed(
+            "the extended edges do not connect end to end",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `edges` form one set connected through shared end vertices.
+fn edges_connected(topo: &cw_topology::Topology, edges: &[EdgeId]) -> bool {
+    let ends = |e: EdgeId| topo.edge(e).map(|edge| [edge.start, edge.end]);
+    let Some(first) = edges.first() else {
+        return true;
+    };
+    let mut reached = vec![*first];
+    let mut i = 0;
+    while i < reached.len() {
+        let Some(a) = ends(reached[i]) else {
+            return false;
+        };
+        for e in edges {
+            if reached.contains(e) {
+                continue;
+            }
+            if ends(*e).is_some_and(|b| b.iter().any(|v| a.contains(v))) {
+                reached.push(*e);
+            }
+        }
+        i += 1;
+    }
+    edges.iter().all(|e| reached.contains(e))
 }
 
 // ---------------------------------------------------------------------------
@@ -597,26 +716,33 @@ impl<'a> ExtendFeature<'a> {
     }
 
     /// `setInputEntities(edges, isChainingEnabled = true)` (set [RB], §13.3):
-    /// the same edge rules as `createInput` (kernel properties this layer
-    /// cannot read). A null edge list fails with code 3 (§24.7). The argument
-    /// check runs before the gate (§1.6: several setters validate their
-    /// arguments first; the §9.3 precedent — capture item, `UNCERTAIN.md`).
-    /// The success return of the `-> bool` member is not settled; the model
-    /// returns true (capture item, `UNCERTAIN.md`).
+    /// the roll-back gate runs first, then the null check, then the edit
+    /// request is rebuilt from the feature with the new edges and rerun with
+    /// the `add` checks; a first new edge on another body than the current
+    /// first edge fails with code 3. Returns true on success; a failure is
+    /// always an error.
     ///
     /// # Errors
-    /// Code 3 for a null edge list (§24.7), then for a feature that cannot be
-    /// edited (§1.6).
+    /// Code 3 for a feature that cannot be edited (§1.6), then for a null edge
+    /// list (§24.7); then the `add` request codes (2 for an empty list, 3 for
+    /// the edge and distance rules).
     pub fn set_input_entities(
         comp: &mut Component,
         feature: FeatureId,
         edges: Option<Vec<EdgeId>>,
         is_chaining_enabled: bool,
     ) -> Result<bool, FeatureError> {
+        comp.rollback_state(feature).check()?;
         let Some(edges) = edges else {
             return Err(FeatureError::NullArgument("edges"));
         };
-        comp.rollback_state(feature).check()?;
+        if let Some(state) = comp.extend_state(feature) {
+            let current_first = state.edges.first().copied();
+            let mut rebuilt = state.rebuilt_input();
+            rebuilt.edges = edges.clone();
+            rebuilt.is_chaining_enabled = is_chaining_enabled;
+            check_extend_request(comp, &rebuilt, current_first)?;
+        }
         if let Some(s) = comp.extend_state_mut(feature) {
             s.edges = edges;
             s.is_chaining_enabled = is_chaining_enabled;
@@ -635,27 +761,32 @@ impl<'a> ExtendFeature<'a> {
     }
 
     /// `extendType` (set [RB on set], §13.3) from the raw API integer: the
-    /// shared range helper fails every value above 2 with code 3 (§24.6). The
-    /// value check runs before the roll-back gate (§1.6 precedent — capture
-    /// item, `UNCERTAIN.md`).
+    /// roll-back gate runs first, then the shared range helper fails every
+    /// value above 2 with code 3 (§24.6), then the edit request is rerun with
+    /// the `add` checks.
     ///
     /// # Errors
-    /// Code 3 for an out-of-range value (§24.6), then for a feature that cannot
-    /// be edited (§1.6).
+    /// Code 3 for a feature that cannot be edited (§1.6), then for an
+    /// out-of-range value (§24.6); then the `add` request codes.
     pub fn set_extend_type_raw(
         comp: &mut Component,
         feature: FeatureId,
         value: i32,
     ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
         if !SurfaceExtendTypes::in_range(value) {
             return Err(FeatureError::EnumOutOfRange("extendType"));
         }
-        comp.rollback_state(feature).check()?;
         let extend_type = match value {
             0 => SurfaceExtendTypes::NaturalSurfaceExtendType,
             1 => SurfaceExtendTypes::TangentSurfaceExtendType,
             _ => SurfaceExtendTypes::PerpendicularSurfaceExtendType,
         };
+        if let Some(state) = comp.extend_state(feature) {
+            let mut rebuilt = state.rebuilt_input();
+            rebuilt.extend_type = extend_type;
+            check_extend_request(comp, &rebuilt, None)?;
+        }
         if let Some(s) = comp.extend_state_mut(feature) {
             s.extend_type = extend_type;
         }
@@ -673,27 +804,32 @@ impl<'a> ExtendFeature<'a> {
         Self::set_extend_alignment_raw(comp, feature, extend_alignment.api_value())
     }
 
-    /// `extendAlignment` (set [RB on set], §13.3) from the raw API integer: the
-    /// shared range helper fails every value above 1 with code 3 (§24.6). The
-    /// value check runs before the roll-back gate (§1.6 precedent — capture
-    /// item, `UNCERTAIN.md`).
+    /// `extendAlignment` (set [RB on set], §13.3) from the raw API integer:
+    /// the roll-back gate runs first, then the shared range helper fails every
+    /// value above 1 with code 3 (§24.6), then the edit request is rerun with
+    /// the `add` checks.
     ///
     /// # Errors
-    /// Code 3 for an out-of-range value (§24.6), then for a feature that cannot
-    /// be edited (§1.6).
+    /// Code 3 for a feature that cannot be edited (§1.6), then for an
+    /// out-of-range value (§24.6); then the `add` request codes.
     pub fn set_extend_alignment_raw(
         comp: &mut Component,
         feature: FeatureId,
         value: i32,
     ) -> Result<(), FeatureError> {
+        comp.rollback_state(feature).check()?;
         if !SurfaceExtendAlignment::in_range(value) {
             return Err(FeatureError::EnumOutOfRange("extendAlignment"));
         }
-        comp.rollback_state(feature).check()?;
         let extend_alignment = match value {
             0 => SurfaceExtendAlignment::FreeEdges,
             _ => SurfaceExtendAlignment::AlignEdges,
         };
+        if let Some(state) = comp.extend_state(feature) {
+            let mut rebuilt = state.rebuilt_input();
+            rebuilt.extend_alignment = extend_alignment;
+            check_extend_request(comp, &rebuilt, None)?;
+        }
         if let Some(s) = comp.extend_state_mut(feature) {
             s.extend_alignment = extend_alignment;
         }
@@ -829,19 +965,20 @@ mod tests {
     }
 
     #[test]
-    fn add_without_distance_fails_code_3() {
+    fn add_without_distance_or_edges_fails_code_2() {
         let mut comp = Component::new();
-        // An input with no distance (the one member with no default) is
-        // malformed (modelled; capture item, `UNCERTAIN.md`).
+        // A missing distance cannot come from the API; `add` reports it as an
+        // internal validation failure.
         let mut input =
             ExtendFeatures::create_input(edges(), distance(), SurfaceExtendTypes::default());
         input.distance = None;
         let err = add_extend(&mut comp, &input).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("distance")));
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        let input = ExtendFeatures::create_input(vec![], distance(), SurfaceExtendTypes::default());
+        let err = add_extend(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         assert_eq!(ExtendFeatures::new(&comp).count(), 0);
     }
-
     #[test]
     fn direct_design_has_no_state_and_null_readbacks() {
         let mut comp = Component::new_direct();
@@ -890,21 +1027,22 @@ mod tests {
     }
 
     #[test]
-    fn set_input_entities_null_before_gate_then_stores() {
+    fn set_input_entities_gate_before_null_then_stores() {
         let mut comp = Component::new();
         let input =
             ExtendFeatures::create_input(edges(), distance(), SurfaceExtendTypes::default());
         let id = add_extend(&mut comp, &input).unwrap();
-        // The model runs the argument check before the gate (§1.6 precedent):
-        // a null list fails first even with the marker at the end.
+        // The gate runs first: with the marker at the end even a null list
+        // fails the gate.
+        let err = ExtendFeature::set_input_entities(&mut comp, id, None, true).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        // Roll the marker to the feature: a null list fails, an empty list
+        // fails the rerun request with code 2, a list stores and returns true.
+        comp.roll_to(id).unwrap();
         let err = ExtendFeature::set_input_entities(&mut comp, id, None, true).unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("edges")));
-        // A non-null list with the marker at the end fails the gate.
-        let err =
-            ExtendFeature::set_input_entities(&mut comp, id, Some(edges()), true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // Roll the marker to the feature: the setter stores and returns true.
-        comp.roll_to(id).unwrap();
+        let err = ExtendFeature::set_input_entities(&mut comp, id, Some(vec![]), true).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         let ok =
             ExtendFeature::set_input_entities(&mut comp, id, Some(vec![EdgeId::new(7)]), false)
                 .unwrap();
@@ -915,19 +1053,17 @@ mod tests {
     }
 
     #[test]
-    fn feature_extend_type_setter_range_then_gate_then_stores() {
+    fn feature_extend_type_setter_gate_then_range_then_stores() {
         let mut comp = Component::new();
         let input =
             ExtendFeatures::create_input(edges(), distance(), SurfaceExtendTypes::default());
         let id = add_extend(&mut comp, &input).unwrap();
-        // The range check runs before the gate (§1.6 precedent).
+        // The gate runs before the range check.
+        let err = ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        comp.roll_to(id).unwrap();
         let err = ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
         assert!(matches!(err, FeatureError::EnumOutOfRange("extendType")));
-        // An in-range value with the marker at the end fails the gate.
-        let err = ExtendFeature::set_extend_type_raw(&mut comp, id, 1).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // Roll the marker to the feature: the setter stores.
-        comp.roll_to(id).unwrap();
         ExtendFeature::set_extend_type_raw(&mut comp, id, 2).unwrap();
         let feature = ExtendFeatures::new(&comp).item(0).unwrap();
         assert_eq!(
@@ -946,18 +1082,20 @@ mod tests {
     }
 
     #[test]
-    fn feature_extend_alignment_setter_range_then_stores() {
+    fn feature_extend_alignment_setter_gate_then_range_then_stores() {
         let mut comp = Component::new();
         let input =
             ExtendFeatures::create_input(edges(), distance(), SurfaceExtendTypes::default());
         let id = add_extend(&mut comp, &input).unwrap();
-        // The range check runs before the gate (§1.6 precedent).
+        // The gate runs before the range check.
+        let err = ExtendFeature::set_extend_alignment_raw(&mut comp, id, 2).unwrap_err();
+        assert!(matches!(err, FeatureError::NotRolledBack));
+        comp.roll_to(id).unwrap();
         let err = ExtendFeature::set_extend_alignment_raw(&mut comp, id, 2).unwrap_err();
         assert!(matches!(
             err,
             FeatureError::EnumOutOfRange("extendAlignment")
         ));
-        comp.roll_to(id).unwrap();
         ExtendFeature::set_extend_alignment(&mut comp, id, SurfaceExtendAlignment::AlignEdges)
             .unwrap();
         let feature = ExtendFeatures::new(&comp).item(0).unwrap();

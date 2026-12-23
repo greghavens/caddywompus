@@ -311,6 +311,42 @@ impl CoilFeatureTypes {
     }
 }
 
+impl CoilFeatureTypes {
+    /// The parameter roles a coil of this type creates, in creation order: `Diameter`,
+    /// `SectionSize`, `TaperAngle` (every type but Spiral), then the two type-specific
+    /// roles.
+    #[must_use]
+    pub const fn parameter_roles(self) -> &'static [&'static str] {
+        match self {
+            Self::RevolutionsAndHeightCoilFeatureType => &[
+                "Diameter",
+                "SectionSize",
+                "TaperAngle",
+                "Revolutions",
+                "Height",
+            ],
+            Self::RevolutionsAndPitchCoilFeatureType => &[
+                "Diameter",
+                "SectionSize",
+                "TaperAngle",
+                "Revolutions",
+                "Pitch",
+            ],
+            Self::HeightAndPitchCoilFeatureType => {
+                &["Diameter", "SectionSize", "TaperAngle", "Height", "Pitch"]
+            }
+            Self::SpiralCoilFeatureType => &["Diameter", "SectionSize", "Revolutions", "Pitch"],
+        }
+    }
+}
+
+/// Creates a coil feature of `coil_type` (the interactive creation path; the API itself
+/// has no coil factory). Its parameters are allocated in the type's role order
+/// ([`CoilFeatureTypes::parameter_roles`]), each taking the next `d<n>` number.
+pub fn add_coil(comp: &mut Component, coil_type: CoilFeatureTypes) -> FeatureId {
+    comp.add_feature_with_roles(FeatureClass::Coil, coil_type.parameter_roles())
+}
+
 /// `CoilFeatureSectionTypes` (§2): values count up from 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
@@ -808,7 +844,10 @@ mod tests {
         assert_eq!(coils.item(0).unwrap().id(), k1);
 
         // A box collection never sees a cylinder or a coil.
-        assert_eq!(boxes.item(0).unwrap().feature().unwrap().name(), "Box1");
+        assert_eq!(
+            boxes.item(0).unwrap().feature().unwrap().name(),
+            "BoxPrimitive1"
+        );
 
         // itemByName: exact case-sensitive match; null → code 3; unknown → null.
         let box_name = comp.feature(b1).unwrap().name().to_owned();

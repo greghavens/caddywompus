@@ -6,7 +6,7 @@
 // (§10.3), the committed state a feature stores and the feature readback
 // surface (the §10 member tables).
 //
-// Modelled exactly from the ground truth:
+// The behaviour modelled:
 //
 // - §10.2 (SplitBody collection): `item`, `count`, `createInput(splitBodies,
 //   splittingTool, isSplittingToolExtended)`, `add`, `itemByName`.
@@ -37,10 +37,8 @@
 //   `setAlongVectorSplitType(directionEntity)` accepts a
 //   BRepFace, a BRepEdge, a SketchLine, a ConstructionAxis (the header's
 //   "ConstructionLine") and also a ConstructionPlane (which the header does
-//   not mention); any other type, and null, fail with code 3. It does not
-//   check that an edge is straight or a face flat — that is left to `add`
-//   (§22.1: a circular edge and a cylinder face failed on add with code 3);
-//   the geometry check the API layer cannot run is unmodelled (CF-73).
+//   not mention); any other type, and null, fail with code 3. The setter
+//   does not check the geometry; `add` does (see 6 below).
 //   Setting it switches the input's split type to 1. The feature-side
 //   `directionEntity` is null unless the type is alongVector.
 //   `SplitFaceFeature.setSplittingTool` is HIDDEN, not
@@ -53,14 +51,11 @@
 //   `setAsSurfaceIntersectionSplitType` and
 //   `setSplittingTool`. §10.2/§10.3 additionally attach "needs
 //   rollTo" to the `splittingTool` getters, which the §21.1d list does not
-//   carry — the model gates them (CF-71). The other readers
+//   carry — both getters fail with code 3 outside the roll-back. The other readers
 //   (`isSplittingToolExtended`, `splitType`, `directionEntity`) carry no gate
 //   mark and read through as plain Option values.
-// - l.138: the shared target-base-feature check runs at
-//   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
-//   active/in-edit (code 3 otherwise). The edit state itself is not modelled
-//   at this layer (the extrude_add.rs precedent): a live base-feature target
-//   is accepted.
+// - the shared target-base-feature check runs at `add`: the target must be a
+//   base feature (code 3), still exist (code 2) and be in edit mode (code 3).
 //
 // Settled behavioural facts the model implements (all cited above):
 //
@@ -70,24 +65,18 @@
 //    faces, paths) are compute-layer business; at the model layer the
 //    classifier decides acceptance only.
 // 3. An empty tool collection under the allow-several flag classifies zero
-//    items; the ground truth is silent on what `add` then produces, so the
-//    model rejects it with code 3 (CF-72).
+//    items, so every request list is empty and `add` fails with code 3.
 // 4. The feature-side tool setters run the shared classifier too (the entry
 //    points share one acceptance rule), with the class's own flag: SplitBody
 //    false, SplitFace true.
-//
-// Divergences from the original (deliberate, recorded):
-//
-// - The default-name keys: SplitBody and SplitFace are not in §23.3's table;
-//   the model follows the Revolve precedent (provisional keys + UNCERTAIN
-//   item): CF-70.
-// - The `splittingTool` getters are gated on the §10.2/§10.3 "needs rollTo"
-//   marks against the §21.1d list's silence: CF-71.
-// - The alongVector direction's straightness/flatness check (left to `add`
-//   by the input setter) needs the geometry kernel; the API-layer model
-//   stores the typed direction and runs no geometry check: CF-73.
-// - The `-> bool` feature setters return Result (the gate throws), the bool's
-//   false case is untraced (the pipe `setThickness` precedent).
+// 5. A split body takes the name key "FeatureSplit", shown as "Split"; a
+//    split face "FeatureSplitFace", shown as "SplitFace"; each counts on its
+//    own.
+// 6. The along-vector direction is checked at `add` (and by the feature's
+//    along-vector setter) wherever its geometry is registered: an edge or
+//    sketch line must be straight and a face planar (code 3 otherwise).
+// 7. The `-> bool` feature setters return Result (the gate fails with code
+//    3).
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -226,12 +215,12 @@ impl SplitToolSource {
     }
 }
 
-/// The direction entity `setAlongVectorSplitType` accepts (§10.3, round 3):
+/// The direction entity `setAlongVectorSplitType` accepts (§10.3):
 /// a BRepFace, a BRepEdge, a SketchLine, a ConstructionAxis
 /// (the header's "ConstructionLine") or a ConstructionPlane (which the header
 /// does not mention). Null and any other type fail with code 3; the setter
-/// does not check that an edge is straight or a face flat — that is left to
-/// `add` (the geometry check unmodelled at this layer: CF-73).
+/// does not check that an edge is straight or a face flat — `add` does, where
+/// the geometry is registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SplitFaceDirection {
     /// A face; its normal gives the direction.
@@ -264,8 +253,7 @@ pub(crate) fn classify_split_tool(
                     "the splitting tool cannot be used",
                 ));
             }
-            // Zero items: the ground truth is silent; the model rejects code
-            // 3 (CF-72).
+            // Zero items leave every request list empty: code 3.
             if items.is_empty() {
                 return Err(FeatureError::InvalidArgument(
                     "the splitting tool cannot be used",
@@ -470,8 +458,8 @@ impl<'a> SplitBodyFeature<'a> {
         Ok(self.state()?.split_bodies())
     }
 
-    /// `splittingTool()` (§10.2): gated — §10.2 attaches "needs rollTo" to the
-    /// property; the §21.1d list does not carry it (CF-71).
+    /// `splittingTool()` (§10.2): gated — code 3 unless the marker is
+    /// immediately before the feature.
     pub fn splitting_tool(&self) -> Result<&'a SplitToolSource, FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
         Ok(self.state()?.splitting_tool())
@@ -507,8 +495,7 @@ impl<'a> SplitBodyFeature<'a> {
     /// after the rollTo gate, null tool code 3). The tool runs
     /// the shared classifier with the allow-several flag false: an
     /// ObjectCollection tool fails with code 3. The API returns bool; the
-    /// model returns Result (the gate throws), the bool's false case is
-    /// untraced.
+    /// model returns Result (the gate fails with code 3).
     pub fn set_splitting_tool(
         comp: &mut Component,
         feature: FeatureId,
@@ -648,25 +635,17 @@ pub fn add_split_body(
     }
 }
 
-/// The creation checks and the feature creation (§10.2): the l.138 target
-/// check (code 3 when the target is not a base feature; the edit state itself
-/// is not modelled at this layer, the extrude_add.rs precedent), the null-tool
+/// The creation checks and the feature creation (§10.2): the target
+/// check ([`Component::check_target_base_feature`]), the null-tool
 /// check, the shared classifier with the allow-several flag false, then the
 /// state on parametric designs only. Neither class creates ModelParameters.
 fn create_split_body(
     comp: &mut Component,
     input: &mut SplitBodyFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // The tool: the input setter and createInput only null-check, so a null
@@ -792,9 +771,8 @@ impl SplitFaceFeatureInput {
 
     /// `setAlongVectorSplitType(directionEntity)` (§10.3):
     /// accepts the five direction types; setting it switches the split type
-    /// to 1. It does not check that an edge is straight or a face flat — that
-    /// is left to `add` (CF-73). The API returns bool; the model returns
-    /// Result (the false case is untraced).
+    /// to 1. It does not check that an edge is straight or a face flat — `add`
+    /// does. The API returns bool; the model returns Result.
     pub fn set_along_vector_split_type(
         &mut self,
         direction: SplitFaceDirection,
@@ -963,8 +941,8 @@ impl<'a> SplitFaceFeature<'a> {
         Ok(self.state()?.faces_to_split())
     }
 
-    /// `splittingTool()` (§10.3): gated — §10.3 attaches "needs rollTo" to the
-    /// property; the §21.1d list does not carry it (CF-71). Holds BRepBody,
+    /// `splittingTool()` (§10.3): gated — code 3 unless the marker is
+    /// immediately before the feature. Holds BRepBody,
     /// ConstructionPlane, BRepFace or sketch curve.
     pub fn splitting_tool(&self) -> Result<&'a SplitToolSource, FeatureError> {
         self.comp.rollback_state(self.feature).check()?;
@@ -1068,6 +1046,7 @@ impl<'a> SplitFaceFeature<'a> {
         classify_split_tool(&tool, true)?;
         // §3.5: a tool body an active Remove has removed is absent (code 3).
         comp.check_body_inputs(&tool.bodies())?;
+        check_direction_geometry(comp, &direction)?;
         if let Some(state) = comp.split_face_state_mut(feature) {
             state.set_splitting_tool(tool);
             state.set_direction_entity(Some(direction));
@@ -1217,9 +1196,8 @@ pub fn add_split_face(
     }
 }
 
-/// The creation checks and the feature creation (§10.3): the l.138 target
-/// check (code 3 when the target is not a base feature; the edit state itself
-/// is not modelled at this layer), the null-tool check, the shared classifier
+/// The creation checks and the feature creation (§10.3): the target
+/// check ([`Component::check_target_base_feature`]), the null-tool check, the shared classifier
 /// with the allow-several flag true (each collection item classified in turn),
 /// then the state on parametric designs only. Neither class creates
 /// ModelParameters.
@@ -1227,16 +1205,9 @@ fn create_split_face(
     comp: &mut Component,
     input: &mut SplitFaceFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // The tool: the input layer null-checks only, so a null tool reaches here
@@ -1248,6 +1219,11 @@ fn create_split_face(
     classify_split_tool(&tool, true)?;
     // §3.5: a tool body an active Remove has removed is absent (code 3).
     comp.check_body_inputs(&tool.bodies())?;
+    if input.split_type == SplitFaceSplitTypes::AlongVectorSplitType
+        && let Some(direction) = &input.direction_entity
+    {
+        check_direction_geometry(comp, direction)?;
+    }
 
     let id = comp.add_feature_with_roles(FeatureClass::SplitFace, &[]);
 
@@ -1260,6 +1236,44 @@ fn create_split_face(
     }
 
     Ok(id)
+}
+
+/// The along-vector direction check at add: a construction axis and a
+/// construction plane always give a direction; an edge or sketch line must
+/// be straight and a face planar (code 3 otherwise). An entity whose geometry
+/// is not registered is accepted as given.
+fn check_direction_geometry(
+    comp: &Component,
+    direction: &SplitFaceDirection,
+) -> Result<(), FeatureError> {
+    let straight = |curve: &cw_geom::Curve3D| {
+        matches!(
+            curve,
+            cw_geom::Curve3D::Line(_) | cw_geom::Curve3D::InfiniteLine(_)
+        )
+    };
+    let usable = match direction {
+        SplitFaceDirection::ConstructionAxis(_) | SplitFaceDirection::ConstructionPlane(_) => true,
+        SplitFaceDirection::BRepEdge(edge) => comp
+            .edge_owner(*edge)
+            .and_then(|(_, body)| body.edge(*edge))
+            .is_none_or(|e| straight(&e.curve)),
+        SplitFaceDirection::BRepFace(face) => comp
+            .face_owner(*face)
+            .and_then(|(_, body)| body.face(*face))
+            .is_none_or(|f| matches!(f.surface, cw_geom::Surface::Plane(_))),
+        SplitFaceDirection::SketchLine(curve) => {
+            crate::paths::registered_curve(&crate::loft::PathEntity::SketchCurve(*curve))
+                .is_none_or(|c| straight(&c))
+        }
+    };
+    if usable {
+        Ok(())
+    } else {
+        Err(FeatureError::InvalidArgument(
+            "the split direction must be a straight edge or line, a planar face, an axis or a plane",
+        ))
+    }
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
@@ -1417,8 +1431,7 @@ mod tests {
         let mixed =
             SplitToolSource::Collection(vec![body_tool(), SplitTool::ConstructionAxis(axis(1))]);
         assert!(classify_split_tool(&mixed, true).is_err());
-        // Zero items: the ground truth is silent; the model rejects code 3
-        // (CF-72).
+        // Zero items: code 3.
         assert_eq!(
             classify_split_tool(&SplitToolSource::Collection(Vec::new()), true)
                 .unwrap_err()
@@ -1436,7 +1449,7 @@ mod tests {
         let id = add_split_body(&mut comp, &mut input).unwrap();
         let feature = SplitBodyFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.feature().unwrap().name(), "Split Body1");
+        assert_eq!(feature.feature().unwrap().name(), "Split1");
         // The stored state reads back through the gated members.
         comp.roll_to(id).unwrap();
         let feature = SplitBodyFeatures::new(&comp).item(0).unwrap();
@@ -1488,15 +1501,16 @@ mod tests {
 
     #[test]
     fn add_split_body_target_check() {
-        // l.138: the target must be a base feature (code 3 otherwise).
+        // The target must be a base feature (code 3 otherwise).
         let mut comp = Component::new();
         let not_base = comp.add_feature(FeatureClass::Extrude);
         let mut input = body_input();
         input.set_target_base_feature(Some(not_base));
         let err = add_split_body(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // A live base feature is accepted (the edit state is not modelled).
-        let base = comp.add_feature(FeatureClass::BaseFeature);
+        // A live base feature in edit mode is accepted.
+        let base = crate::base_feature::BaseFeatureFeatures::add(&mut comp).unwrap();
+        crate::base_feature::BaseFeature::start_edit(&mut comp, base);
         let mut input = body_input();
         input.set_target_base_feature(Some(base));
         add_split_body(&mut comp, &mut input).unwrap();
@@ -1630,7 +1644,7 @@ mod tests {
         let id = add_split_face(&mut comp, &mut input).unwrap();
         let feature = SplitFaceFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.feature().unwrap().name(), "Split Face1");
+        assert_eq!(feature.feature().unwrap().name(), "SplitFace1");
         comp.roll_to(id).unwrap();
         let feature = SplitFaceFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.faces_to_split().unwrap(), &[face(1), face(2)]);
@@ -1951,32 +1965,26 @@ mod tests {
         assert!(bodies.item(2).is_err());
         assert!(bodies.item(0).is_ok());
         // The default names carry the per-class running numbers.
-        assert_eq!(
-            bodies.item(0).unwrap().feature().unwrap().name(),
-            "Split Body1"
-        );
-        assert_eq!(
-            bodies.item(1).unwrap().feature().unwrap().name(),
-            "Split Body2"
-        );
+        assert_eq!(bodies.item(0).unwrap().feature().unwrap().name(), "Split1");
+        assert_eq!(bodies.item(1).unwrap().feature().unwrap().name(), "Split2");
         assert_eq!(
             bodies
-                .item_by_name("Split Body2")
+                .item_by_name("Split2")
                 .unwrap()
                 .feature()
                 .unwrap()
                 .name(),
-            "Split Body2"
+            "Split2"
         );
-        assert!(bodies.item_by_name("Split Face1").is_none());
+        assert!(bodies.item_by_name("SplitFace1").is_none());
         assert_eq!(
             SplitFaceFeatures::new(&comp)
-                .item_by_name("Split Face1")
+                .item_by_name("SplitFace1")
                 .unwrap()
                 .feature()
                 .unwrap()
                 .name(),
-            "Split Face1"
+            "SplitFace1"
         );
     }
 
@@ -1988,11 +1996,11 @@ mod tests {
         assert_eq!(FeatureClass::SplitFace.index(), 26);
         assert_eq!(
             FeatureClass::SplitBody.class_type(),
-            "adsk::fusion::SplitBodyFeature"
+            "cw::features::SplitBodyFeature"
         );
         assert_eq!(
             FeatureClass::SplitFace.class_type(),
-            "adsk::fusion::SplitFaceFeature"
+            "cw::features::SplitFaceFeature"
         );
         // Both carry nativeObject and createForAssemblyContext.
         assert!(FeatureClass::SplitBody.is_proxyable());

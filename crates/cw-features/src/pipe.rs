@@ -2,100 +2,55 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Pipe features (M-Z §7) — the model layer of the API surface: the pipe input
-// factory and members (§7.1), the settled state a committed PipeFeature stores
-// (§7.3) and the feature readback surface (the §7.4 member tables).
+// factory and members (§7.1), the state a committed PipeFeature stores (§7.3)
+// and the feature readback surface (§7.4).
 //
-// Modelled exactly from the ground truth:
+// - Collection: `item`, `itemByName`, `count`, `createInput(path,
+//   operation)`, `add(input)` — `add` takes the PipeFeatureInput.
+// - Input: `operation` (any of the 5 values); `path` (open or closed);
+//   `sectionType` (Circular by default); `sectionSize` (a positive length,
+//   1 cm by default); `isHollow` (false by default; true also sets the
+//   section thickness to 0.1 cm, false clears the flag only);
+//   `sectionThickness` (0.0 stored while the pipe is not hollow; the setter
+//   rejects null with code 3 and makes the pipe hollow);
+//   `creationOccurrence` / `targetBaseFeature` (null by default);
+//   `distanceOne` (a unitless fraction of the path, 0 to 1, 1.0 by default);
+//   `distanceTwo` (the reverse way around a closed path, 0 to 1, 0.0 by
+//   default; ignored on an open path); `participantBodies` (unset and empty
+//   read the same: an empty list makes the pipe find the bodies it hits).
+// - Feature: `operation` RW; `path` RW (gated; null when non-parametric);
+//   `distanceOne` / `distanceTwo` parameters (distanceTwo null for an open
+//   path; both null when non-parametric); `sectionType` RW (code 2 when
+//   non-parametric); `sectionSize` parameter; `isHollow` RW;
+//   `sectionThickness` (null when not hollow); `setThickness(ValueInput)`
+//   (also makes the pipe hollow); `startFaces` / `endFaces` / `sideFaces`
+//   (empty collections); `participantBodies` RW (gated; empty when
+//   non-parametric).
+// - Gating (§21.1d): `isHollow`, `operation`, `participantBodies`, `path`,
+//   `sectionType` and `setThickness` run the roll-back gate; the `path` and
+//   `participantBodies` getters are gated too. Parameter edits are not
+//   gated: the four numeric members are read-only parameter handles.
+// - The shared target-base-feature check runs at `add`: the target must be a
+//   base feature (code 3), still exist (code 2) and be in edit mode (code 3).
 //
-// - §7.1 (collection): `item`, `itemByName`, `count`, `createInput(path,
-//   operation)`, `add(input)` — `add` takes the PipeFeatureInput object (the
-//   official Autodesk help and the community scripts confirm
-//   `pipes.add(pipeInput)`; the earlier draft assumption
-//   `add(participantBodies, path)` is wrong).
-// - §7.1 (input): `operation` (from createInput, any of the 5 values); `path`
-//   (open or closed); `sectionType` (Circular default — the constructor
-//   zero-inits the field the getter reads; CF-62); `sectionSize` (ValueInput
-//   length, 1 cm default, §10.2 positive contract); `isHollow` (false default;
-//   true → the section-thickness setter runs with 0.1, replacing any earlier
-//   thickness; false clears the flag only); `sectionThickness` (the
-//   constructor stores 0.0 while isHollow stays false; the setter rejects null
-//   with code 3 and marks the pipe hollow, no range check at set time);
-//   `creationOccurrence` / `targetBaseFeature` (null defaults);
-//   `distanceOne` (unitless fraction, 1.0 default; open path: 0..1 of the
-//   path length; closed: at most 1 − distanceTwo); `distanceTwo` (the
-//   constructor stores 0.0; the open-path getter is header-stated null, not
-//   traced — CF-63; set distanceOne first; open path: get null / set ignored;
-//   closed: the reverse way around, at most 1 − distanceOne);
-//   `participantBodies` (all intersected bodies by default, for cut and
-//   intersect; §7.1 says it may be null before enough is defined — the §22.1
-//   fixtures (items 42/51) measured zero participants for the unset and the
-//   empty list alike and identical cuts, so the model stores a plain vector;
-//   the exact "enough defined" trigger is unsettled — CF-64).
-// - §7.1 (feature): `operation` RW; `path` RW (needs rollTo; null when
-//   non-parametric); `distanceOne`/`distanceTwo` ModelParameter (distanceTwo
-//   null for an open path; both null when non-parametric); `sectionType` RW;
-//   `sectionSize` ModelParameter; `isHollow` RW; `sectionThickness` (null when
-//   not hollow); `setThickness(ValueInput) -> bool` (also makes the pipe
-//   hollow); `startFaces`/`endFaces`/`sideFaces` BRepFaces — even a physically
-//   capped solid can return empty collections (§22.1 item 39 resolved: the
-//   3/4/5 polyline pipe had five physical faces and all three collections
-//   counted zero; the model exposes empty collections); `participantBodies`
-//   RW (needs rollTo).
-// - §21.1d (gating): exactly six PipeFeature members run the rollTo gate —
-//   `isHollow`, `operation`, `participantBodies`, `path`, `sectionType` and
-//   `setThickness`. The preamble states a member of the area that
-//   is not listed runs no roll-back check, and ModelParameter edits are not
-//   gated: the four numeric members are read-only ModelParameter handles here.
-// - §21.2: the pipe feature is a profile-based feature; the pipe request is
-//   built on the sweep request base (the compute layer's business, scope
-//   item 6).
-// - l.138: the shared target-base-feature check runs at
-//   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
-//   active/in-edit (code 3 otherwise). The edit state itself is not modelled
-//   at this layer (the extrude_add.rs precedent): a live base-feature target
-//   is accepted.
+// Parameters: a pipe always creates four, in this order — `AlongDistance`
+// and `AgainstDistance` (unitless path fractions, written as generated from
+// their values), then `SectionSize` and `SectionThickness` (lengths written
+// in millimetres). `AgainstDistance` holds distanceOne; `AlongDistance`
+// holds distanceOne on an open path, and on a closed path distanceTwo when
+// the two fractions cover at most the whole path, else 0. The feature's
+// `distanceOne` is `AgainstDistance` (or `AlongDistance` when that is 0) and
+// its `distanceTwo` is `AlongDistance` on a closed path.
 //
-// Settled behavioural facts the model implements (all cited above):
-//
-// 1. Section types: Circular=0, Square=1, Triangular=2 (§7.1). The sectionSize
-//    measures a square side or an equilateral triangle altitude (§22.1); a
-//    circular pipe needs one radius, square/triangular one side length (§10.2).
-// 2. The input's `sectionType` setter rejects values outside the enum with code
-//    3; the feature's gated setter runs the gate first, then the
-//    enum range (the §21.1d order).
-// 3. The input's `sectionThickness` setter rejects null with code 3;
-//    any non-null value (no range check at set time) is stored and sets
-//    isHollow = true.
-// 4. The distance bounds (§7.5's stated contracts) are enforced at set time
-//    with code 3 (model-layer choice: the trace does not record whether the
-//    check runs at the setter or at compute; a differential pin catches the
-//    difference).
-// 5. Gates: the six §21.1d members. The `path` and `participantBodies` getters
-//    are gated too — §7.1 attaches "needs rollTo" to the properties, the
-//    boundary-fill lane gates a reader when its property table marks the gate;
-//    the other readers (operation, sectionType, isHollow) carry no rollTo mark
-//    and read through as plain Option values.
-//
-// Divergences from the original (deliberate, recorded):
-//
-// - The default-name key: Pipe is not in §23.3's table; the model follows the
-//   Revolve precedent (provisional key + UNCERTAIN item): CF-65.
-// - The feature-side ModelParameter roles (DistanceOne, DistanceTwo,
-//   SectionSize, SectionThickness) are provisional — §7.1 does not state the
-//   role names and `initial_parameter_roles` has no settled entry for Pipe:
-//   CF-69. The unitless distance fractions fall back to the registry's
-//   default length unit until the roles settle.
-// - `setThickness` returns bool in the API; the model returns Result (the
-//   gate throws), the bool's false case is untraced.
-// - The open-path `distanceTwo` null readback is modelled as a null readback
-//   while the constructor's stored 0.0 stays in the state (the stored value
-//   for an open path is unconfirmed: CF-63).
+// The default name key is "FeaturePipe", shown as "Pipe": pipes are named
+// "Pipe1", "Pipe2", …. `setThickness` returns Result (the gate fails with
+// code 3) where the API returns bool.
 
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::{FeatureOperations, value_text};
+use crate::extrude::FeatureOperations;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::Path;
 use crate::parameter::{ModelParameter, ParamId};
@@ -109,8 +64,7 @@ use cw_topology::{BodyId, FaceId};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum PipeSectionTypes {
-    /// Circular (the default: the constructor zero-inits the field the getter
-    /// reads — confirmed by a pin test, CF-62).
+    /// Circular (the default).
     #[default]
     Circular = 0,
     /// Square.
@@ -147,10 +101,10 @@ impl PipeSectionTypes {
 /// [`PipeFeatures::create_input`]; [`add_pipe`] commits it.
 ///
 /// Defaults (all settled, §7.1): operation from createInput; sectionType
-/// Circular (CF-62); sectionSize 1.0 (1 cm); isHollow false; sectionThickness
+/// Circular; sectionSize 1.0 (1 cm); isHollow false; sectionThickness
 /// 0.0 stored while isHollow stays false; distanceOne 1.0; distanceTwo 0.0
-/// stored; participantBodies empty (unset and empty are alike per §22.1,
-/// CF-64); creationOccurrence/targetBaseFeature null.
+/// stored; participantBodies empty (unset and empty
+/// read the same); creationOccurrence/targetBaseFeature null.
 #[derive(Clone, Debug)]
 pub struct PipeFeatureInput {
     operation: FeatureOperations,
@@ -243,9 +197,7 @@ impl PipeFeatureInput {
         &self.section_size
     }
 
-    /// Sets the section size; a non-positive real fails with code 3 (§10.2's
-    /// "positive value" contract, enforced at set time — the trace does not
-    /// record where the check runs).
+    /// Sets the section size; a non-positive real fails with code 3.
     pub fn set_section_size(&mut self, size: ValueInput) -> Result<(), FeatureError> {
         if let Some(v) = size.as_real()
             && v.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
@@ -314,8 +266,8 @@ impl PipeFeatureInput {
     }
 
     /// `targetBaseFeature` (§7.1): null by default. The `add` path checks it
-    /// (l.138): it must be a BaseFeature (code 3 otherwise); the edit state
-    /// itself is not modelled at this layer.
+    /// it must be a base feature in edit mode
+    /// ([`Component::check_target_base_feature`]).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
@@ -332,56 +284,44 @@ impl PipeFeatureInput {
         &self.distance_one
     }
 
-    /// Sets distance one (§7.5): on an open path the fraction of the path
-    /// length, 0 to 1; on a closed path at most 1 − distanceTwo (the bound is
-    /// enforced at set time, code 3 — the trace does not record whether the
-    /// check runs here or at compute).
+    /// Sets distance one (§7.5): the fraction of the path length, 0 to 1
+    /// (code 3 outside).
     pub fn set_distance_one(&mut self, distance: ValueInput) -> Result<(), FeatureError> {
-        if let Some(v) = distance.as_real() {
-            if !(0.0..=1.0).contains(&v) {
-                return Err(FeatureError::InvalidArgument("distanceOne"));
-            }
-            if self.path.is_closed() {
-                let two = self.distance_two.as_real().unwrap_or(0.0);
-                if v > 1.0 - two {
-                    return Err(FeatureError::InvalidArgument("distanceOne"));
-                }
-            }
+        if let Some(v) = distance.as_real()
+            && !(0.0..=1.0).contains(&v)
+        {
+            return Err(FeatureError::InvalidArgument("distanceOne"));
         }
         self.distance_one = distance;
         Ok(())
     }
 
-    /// `distanceTwo` (§7.1, §7.5): closed paths only. The open-path getter is
-    /// null (CF-63); the closed value goes the reverse way around, at most
-    /// 1 − distanceOne. Set distanceOne first (§7.5's stated order).
+    /// `distanceTwo` (§7.1, §7.5): the reverse way around a closed path;
+    /// 0.0 from the constructor.
     #[must_use]
     pub fn distance_two(&self) -> &ValueInput {
         &self.distance_two
     }
 
-    /// Sets distance two (§7.5): an open path ignores the set (the getter
-    /// stays null); a closed path stores a value in [0, 1 − distanceOne],
-    /// code 3 outside (enforced at set time, as for distanceOne).
+    /// Sets distance two (§7.5): an open path ignores the set; a closed path
+    /// stores a fraction from 0 to 1 (code 3 outside). At add the pipe uses it
+    /// only when the two distances together are at most the whole path.
     pub fn set_distance_two(&mut self, distance: ValueInput) -> Result<(), FeatureError> {
         if !self.path.is_closed() {
-            // "Open path: get returns null and set is ignored" (§7.1).
             return Ok(());
         }
-        if let Some(v) = distance.as_real() {
-            let one = self.distance_one.as_real().unwrap_or(1.0);
-            if !(0.0..=(1.0 - one)).contains(&v) {
-                return Err(FeatureError::InvalidArgument("distanceTwo"));
-            }
+        if let Some(v) = distance.as_real()
+            && !(0.0..=1.0).contains(&v)
+        {
+            return Err(FeatureError::InvalidArgument("distanceTwo"));
         }
         self.distance_two = distance;
         Ok(())
     }
 
     /// `participantBodies` (§7.1): the bodies the pipe intersects or subtracts
-    /// (for cut and intersect); default: every intersected body — unset and
-    /// empty are alike per the §22.1 fixtures (items 42/51; the "enough
-    /// defined" null trigger is unsettled, CF-64).
+    /// (for cut and intersect). Unset and empty read the same; an empty list
+    /// makes the pipe find the bodies it hits.
     #[must_use]
     pub fn participant_bodies(&self) -> &[BodyId] {
         &self.participant_bodies
@@ -399,8 +339,8 @@ impl PipeFeatureInput {
 
 /// The settled pipe state the committed feature stores (§7.3): the RW members
 /// (operation, path, sectionType, isHollow, participantBodies) plus the four
-/// ModelParameter handles (distanceOne, distanceTwo, sectionSize,
-/// sectionThickness — read-only on the feature, §7.1).
+/// parameter handles in creation order (AlongDistance, AgainstDistance,
+/// SectionSize, SectionThickness — read-only on the feature, §7.1).
 #[derive(Clone, Debug)]
 pub struct PipeState {
     operation: FeatureOperations,
@@ -408,15 +348,15 @@ pub struct PipeState {
     section_type: PipeSectionTypes,
     is_hollow: bool,
     participant_bodies: Vec<BodyId>,
-    distance_one: ParamId,
-    distance_two: ParamId,
+    along_distance: ParamId,
+    against_distance: ParamId,
     section_size: ParamId,
     section_thickness: ParamId,
 }
 
 impl PipeState {
     /// The state captured from the input at add; the four parameter ids follow
-    /// [`PIPE_ROLES`]' order (the provisional roles, CF-69).
+    /// [`PIPE_ROLES`]' order.
     pub(crate) fn new(input: &PipeFeatureInput, param_ids: &[ParamId; 4]) -> Self {
         Self {
             operation: input.operation,
@@ -424,8 +364,8 @@ impl PipeState {
             section_type: input.section_type,
             is_hollow: input.is_hollow,
             participant_bodies: input.participant_bodies.clone(),
-            distance_one: param_ids[0],
-            distance_two: param_ids[1],
+            along_distance: param_ids[0],
+            against_distance: param_ids[1],
             section_size: param_ids[2],
             section_thickness: param_ids[3],
         }
@@ -488,16 +428,16 @@ impl PipeState {
         self.participant_bodies = bodies;
     }
 
-    /// The distanceOne parameter (read-only ModelParameter handle).
+    /// The `AlongDistance` parameter: the reverse way around a closed path.
     #[must_use]
-    pub const fn distance_one(&self) -> ParamId {
-        self.distance_one
+    pub const fn along_distance(&self) -> ParamId {
+        self.along_distance
     }
 
-    /// The distanceTwo parameter (null for an open path on the readback).
+    /// The `AgainstDistance` parameter: the `distanceOne` fraction.
     #[must_use]
-    pub const fn distance_two(&self) -> ParamId {
-        self.distance_two
+    pub const fn against_distance(&self) -> ParamId {
+        self.against_distance
     }
 
     /// The sectionSize parameter (read-only ModelParameter handle).
@@ -513,16 +453,18 @@ impl PipeState {
     }
 }
 
-/// The pipe's initial parameter roles. The §7.1 table does not state the role
-/// names and `initial_parameter_roles` has no settled Pipe entry: the roles
-/// below are provisional (UNCERTAIN.md CF-69), in the member-index order
-/// (distanceOne 95, distanceTwo 96, sectionSize 99, sectionThickness 102).
+/// The pipe's parameter roles, in creation order: the two unitless path
+/// fractions, then the two section lengths.
 pub(crate) const PIPE_ROLES: &[&str] = &[
-    "DistanceOne",
-    "DistanceTwo",
+    "AlongDistance",
+    "AgainstDistance",
     "SectionSize",
     "SectionThickness",
 ];
+
+/// How far the two closed-path fractions may exceed the whole path and still
+/// both be used.
+const FRACTION_SUM_TOL: f64 = 1e-6;
 
 // ---------------------------------------------------------------------------
 // The feature surface (§7.1, §7.4)
@@ -575,10 +517,11 @@ impl<'a> PipeFeature<'a> {
         Ok(self.state()?.path())
     }
 
-    /// `sectionType()` (§7.1, §7.2): the read path is ungated (as `operation`).
-    #[must_use]
-    pub fn section_type(&self) -> Option<PipeSectionTypes> {
-        self.state().ok().map(PipeState::section_type)
+    /// `sectionType()` (§7.1, §7.2): the read path is ungated (as
+    /// `operation`); a feature without stored state (a direct design) fails
+    /// with code 2.
+    pub fn section_type(&self) -> Result<PipeSectionTypes, FeatureError> {
+        self.state().map(PipeState::section_type)
     }
 
     /// `isHollow()` (§7.1): the read path is ungated (as `operation`).
@@ -588,29 +531,39 @@ impl<'a> PipeFeature<'a> {
     }
 
     /// `participantBodies()` (§7.1): gated ("needs rollTo") — code 3 when the
-    /// marker is not immediately before the feature.
+    /// marker is not immediately before the feature; a direct design reads
+    /// an empty list.
     pub fn participant_bodies(&self) -> Result<&'a [BodyId], FeatureError> {
+        if !self.comp.is_parametric_component() {
+            return Ok(&[]);
+        }
         self.comp.rollback_state(self.feature).check()?;
         Ok(self.state()?.participant_bodies())
     }
 
-    /// `distanceOne()` (§7.1): the read-only ModelParameter handle; null when
+    /// `distanceOne()` (§7.1): the `AgainstDistance` parameter, or
+    /// `AlongDistance` when `AgainstDistance` is zero; null when
     /// non-parametric.
     #[must_use]
     pub fn distance_one(&self) -> Option<&'a ModelParameter> {
-        let pid = self.state().ok()?.distance_one();
-        self.comp.param(pid)
+        let state = self.state().ok()?;
+        let against = self.comp.param(state.against_distance())?;
+        let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+        if against.value(&context).is_ok_and(|v| v == 0.0) {
+            return self.comp.param(state.along_distance());
+        }
+        Some(against)
     }
 
-    /// `distanceTwo()` (§7.1, §7.5): null for an open path (CF-63) and when
-    /// non-parametric.
+    /// `distanceTwo()` (§7.1, §7.5): the `AlongDistance` parameter on a closed
+    /// path; null for an open path and when non-parametric.
     #[must_use]
     pub fn distance_two(&self) -> Option<&'a ModelParameter> {
         let state = self.state().ok()?;
         if !state.path().is_closed() {
             return None;
         }
-        self.comp.param(state.distance_two())
+        self.comp.param(state.along_distance())
     }
 
     /// `sectionSize()` (§7.1): the read-only ModelParameter handle; null when
@@ -758,11 +711,8 @@ impl<'a> PipeFeature<'a> {
                 state.set_is_hollow(false);
             }
         }
-        if hollow
-            && let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
-            && let Some(param) = comp.param_mut(pid)
-        {
-            param.set_expression(&value_text(&ValueInput::Real(0.1)));
+        if hollow && let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
+            comp.write_value_in(pid, &ValueInput::Real(0.1), &section_unit());
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -785,8 +735,8 @@ impl<'a> PipeFeature<'a> {
 
     /// `setThickness(ValueInput)` (§7.1, §7.6): gated (§21.1d); also makes the
     /// pipe hollow (the state flag and the sectionThickness parameter move
-    /// together). The API returns bool; the false case is untraced (the gate
-    /// throws, so the model returns Result).
+    /// together). The API returns bool; the model returns Result (the gate
+    /// fails with code 3).
     pub fn set_thickness(
         comp: &mut Component,
         feature: FeatureId,
@@ -796,10 +746,8 @@ impl<'a> PipeFeature<'a> {
         if let Some(state) = comp.pipe_state_mut(feature) {
             state.set_is_hollow(true);
         }
-        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
-            && let Some(param) = comp.param_mut(pid)
-        {
-            param.set_expression(&value_text(&thickness));
+        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
+            comp.write_value_in(pid, &thickness, &section_unit());
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -897,8 +845,7 @@ pub fn add_pipe(
 }
 
 /// The creation checks and the feature creation (§7.1): the targetBaseFeature
-/// check (l.138 — code 3 when the target is not a base feature; the edit state
-/// itself is not modelled at this layer, the extrude_add.rs precedent), then
+/// check ([`Component::check_target_base_feature`]), then
 /// the four ModelParameters in [`PIPE_ROLES`] order with the settled
 /// expressions, then the state on parametric designs only (§7.3's state
 /// pattern).
@@ -906,16 +853,9 @@ fn create_pipe(
     comp: &mut Component,
     input: &mut PipeFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
     // §3.5: a participant body an active Remove has removed is absent
     // (code 3).
@@ -924,27 +864,40 @@ fn create_pipe(
     // (code 3).
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
-    // The four ModelParameters in the provisional PIPE_ROLES order (CF-69);
-    // the settled expressions overwrite the "0" placeholders (§24.6).
-    let id = comp.add_feature_with_roles(FeatureClass::Pipe, PIPE_ROLES);
-    let param_ids: Vec<ParamId> = match comp.feature(id) {
-        Some(f) => f.parameters().to_vec(),
-        None => {
-            return Err(FeatureError::InternalValidation(
-                "the fresh pipe feature is not live",
-            ));
-        }
-    };
-    if param_ids.len() != PIPE_ROLES.len() {
+    // The four parameters in PIPE_ROLES order. The path fractions are
+    // unitless and written as generated from their values: AgainstDistance is
+    // distanceOne; AlongDistance is distanceOne too on an open path, and on a
+    // closed path distanceTwo when the two together cover at most the whole
+    // path, else 0. The section lengths are written in millimetres.
+    let id = comp.add_feature_with_roles(FeatureClass::Pipe, &[]);
+    let param_ids = [
+        comp.allocate_param_with_units(PIPE_ROLES[0], ""),
+        comp.allocate_param_with_units(PIPE_ROLES[1], ""),
+        comp.allocate_param(PIPE_ROLES[2], "0"),
+        comp.allocate_param(PIPE_ROLES[3], "0"),
+    ];
+    let Some(feature) = comp.feature_mut(id) else {
         return Err(FeatureError::InternalValidation(
-            "the fresh pipe feature did not allocate its parameters",
+            "the fresh pipe feature is not live",
         ));
-    }
-    let param_ids = [param_ids[0], param_ids[1], param_ids[2], param_ids[3]];
-    write_expr(comp, param_ids[0], &value_text(input.distance_one()));
-    write_expr(comp, param_ids[1], &value_text(input.distance_two()));
-    write_expr(comp, param_ids[2], &value_text(input.section_size()));
-    write_expr(comp, param_ids[3], &value_text(input.section_thickness()));
+    };
+    feature.param_ids.extend(param_ids);
+    let along = if input.path.is_closed() {
+        let one = input.distance_one().as_real().unwrap_or(1.0);
+        let two = input.distance_two().as_real().unwrap_or(0.0);
+        if one + two <= 1.0 + FRACTION_SUM_TOL {
+            input.distance_two().clone()
+        } else {
+            ValueInput::Real(0.0)
+        }
+    } else {
+        input.distance_one().clone()
+    };
+    comp.write_generated_value(param_ids[0], &along);
+    comp.write_generated_value(param_ids[1], input.distance_one());
+    let millimetre = section_unit();
+    comp.write_value_in(param_ids[2], input.section_size(), &millimetre);
+    comp.write_value_in(param_ids[3], input.section_thickness(), &millimetre);
 
     // The state is stored on parametric designs only (§7.3's state pattern):
     // a direct feature has no timeline object, so its readbacks return null.
@@ -956,11 +909,10 @@ fn create_pipe(
     Ok(id)
 }
 
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
+/// The unit the section size and thickness are written in: millimetres,
+/// whatever the document's units.
+fn section_unit() -> cw_units::ComplexUnit {
+    cw_units::UnitContext::for_system(cw_units::UnitSystem::MillimeterGram).length
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
@@ -1059,7 +1011,7 @@ mod tests {
         PipeFeature::set_section_type_raw(&mut comp, id, 1).unwrap();
         assert_eq!(
             PipeFeatures::new(&comp).item(0).unwrap().section_type(),
-            Some(PipeSectionTypes::Square)
+            Ok(PipeSectionTypes::Square)
         );
         let err = PipeFeature::set_section_type_raw(&mut comp, id, 5).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1107,7 +1059,7 @@ mod tests {
         PipeFeature::set_is_hollow(&mut comp, id, true).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert!(pipe.is_hollow().unwrap());
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.1");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "1.00 mm");
     }
 
     #[test]
@@ -1129,7 +1081,7 @@ mod tests {
         let id = add_pipe(&mut comp, &mut input).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.2");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "2.00 mm");
     }
 
     #[test]
@@ -1144,13 +1096,13 @@ mod tests {
         PipeFeature::set_thickness(&mut comp, id, ValueInput::Real(0.3)).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert!(pipe.is_hollow().unwrap());
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.3");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "3.00 mm");
     }
 
     #[test]
     fn distance_rules_7_5() {
         let mut comp = Component::new();
-        // Open path: distanceTwo reads null (§7.1, CF-63); the set is ignored.
+        // Open path: distanceTwo reads null (§7.1); the set is ignored.
         let mut i = PipeFeatureInput::new();
         i.set_path(open_path());
         assert!(i.set_distance_two(ValueInput::Real(0.5)).is_ok());
@@ -1161,12 +1113,11 @@ mod tests {
         assert!(pipe.distance_two().is_none());
         assert_eq!(pipe.distance_one().unwrap().expression(), "1");
 
-        // Closed path: distanceTwo readable; the closed bounds hold (§7.5).
+        // Closed path: distanceTwo is the AlongDistance parameter.
         let mut i2 = PipeFeatureInput::new();
         i2.set_path(closed_path());
         i2.set_distance_one(ValueInput::Real(0.6)).unwrap();
         i2.set_distance_two(ValueInput::Real(0.25)).unwrap();
-        assert!(i2.set_distance_one(ValueInput::Real(0.9)).is_err()); // > 1 - 0.25
         let id2 = add_pipe(&mut comp, &mut i2).unwrap();
         let pipe2 = PipeFeatures::new(&comp).item(1).unwrap();
         assert_eq!(pipe2.id(), id2);
@@ -1179,27 +1130,28 @@ mod tests {
     fn distance_setter_bounds_7_5() {
         let mut i = PipeFeatureInput::new();
         assert!(i.set_distance_one(ValueInput::Real(-0.5)).is_err());
-        // Closed: distanceTwo must stay within [0, 1 - distanceOne].
+        assert!(i.set_distance_one(ValueInput::Real(1.5)).is_err());
+        // Closed: each fraction lies in [0, 1]; their sum is settled at add.
         i.set_path(closed_path());
         i.set_distance_one(ValueInput::Real(0.6)).unwrap();
         assert!(i.set_distance_two(ValueInput::Real(-0.1)).is_err());
         assert!(i.set_distance_two(ValueInput::Real(0.4)).is_ok());
-        assert!(i.set_distance_two(ValueInput::Real(0.5)).is_err());
+        assert!(i.set_distance_two(ValueInput::Real(0.5)).is_ok());
     }
 
     #[test]
     fn target_base_feature_check_l_138() {
         let mut comp = Component::new();
-        // A non-base target fails with code 3 (l.138; the edit state itself is
-        // not modelled at this layer).
+        // A non-base target fails with code 3.
         let mut input = PipeFeatureInput::new();
         let other = comp.add_feature(FeatureClass::Extrude);
         input.set_target_base_feature(Some(other));
         let err = add_pipe(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-        // A live base-feature target is accepted.
-        let base = comp.add_feature(FeatureClass::BaseFeature);
+        // A live base feature in edit mode is accepted.
+        let base = crate::base_feature::BaseFeatureFeatures::add(&mut comp).unwrap();
+        crate::base_feature::BaseFeature::start_edit(&mut comp, base);
         let mut input = PipeFeatureInput::new();
         input.set_target_base_feature(Some(base));
         add_pipe(&mut comp, &mut input).unwrap();
@@ -1216,11 +1168,11 @@ mod tests {
         let id = add_pipe(&mut comp, &mut input).unwrap();
         {
             let pipe = PipeFeatures::new(&comp).item(0).unwrap();
-            assert_eq!(pipe.distance_one().unwrap().role(), "DistanceOne");
-            assert_eq!(pipe.section_size().unwrap().expression(), "1");
+            assert_eq!(pipe.distance_one().unwrap().role(), "AgainstDistance");
+            assert_eq!(pipe.section_size().unwrap().expression(), "10.00 mm");
         }
         // The edit path is the parameter itself.
-        let pid = comp.pipe_state(id).unwrap().distance_one();
+        let pid = comp.pipe_state(id).unwrap().against_distance();
         comp.set_parameter_expression(
             pid,
             "0.75",
@@ -1242,7 +1194,10 @@ mod tests {
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
         assert!(pipe.operation().is_none());
-        assert!(pipe.section_type().is_none());
+        assert_eq!(
+            pipe.section_type().unwrap_err().code(),
+            FeatureErrorCode::InternalValidationError
+        );
         assert!(pipe.is_hollow().is_none());
         assert!(pipe.distance_one().is_none());
         assert!(pipe.distance_two().is_none());
@@ -1291,7 +1246,7 @@ mod tests {
             Some(FeatureOperations::NewBodyFeatureOperation)
         );
         assert!(pipe.path().unwrap().is_closed());
-        assert_eq!(pipe.section_type(), Some(PipeSectionTypes::Square));
+        assert_eq!(pipe.section_type(), Ok(PipeSectionTypes::Square));
         assert!(pipe.is_hollow().unwrap());
         assert_eq!(pipe.participant_bodies().unwrap(), &[body(1), body(2)]);
     }
@@ -1313,8 +1268,7 @@ mod tests {
 
     #[test]
     fn participant_bodies_unset_and_empty_are_alike_22_1() {
-        // §22.1 items 42/51 (RESOLVED): unset and empty read alike (the
-        // "enough defined" null trigger is unsettled, CF-64).
+        // Unset and empty participant bodies read the same.
         let mut comp = Component::new();
         let mut i1 = PipeFeatureInput::new();
         i1.set_path(open_path());

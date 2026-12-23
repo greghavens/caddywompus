@@ -15,9 +15,10 @@
 //!   parameters, full-round face sets, rule settings);
 //! - [`FilletFeature`] / [`FilletFeatures`]: the typed handle and collection.
 //!
-//! The compute layer has no blend support yet (`cw-geom`/`cw-topology` model no
-//! fillet or chamfer), so the compute seam registers the fillet/chamfer gap in
-//! `UNCERTAIN.md` (CF-47); the stored state is the settled API observable.
+//! The fillet compute ([`Component::compute_fillet`]) removes the blend from the
+//! registered body that owns the blended edges; see
+//! [`crate::compute::compute_blend`] for the shapes it settles and the health keys
+//! it reports.
 
 use cw_expr::{NoVariables, evaluate_expression};
 use cw_topology::{EdgeId, FaceId};
@@ -26,7 +27,6 @@ use cw_units::{UnitContext, UnitSystem};
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::value_text;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::ParamId;
 
@@ -170,9 +170,8 @@ impl RuleFilletTopologyTypes {
 
 /// One entity an edge set references (§7.3): a BRep edge, a BRep face (all its
 /// edges) or a feature (all edges associated with it). The model mirrors
-/// [`GeometryIdentity`](crate::extent::GeometryIdentity): the face→edge and
-/// feature→edge expansion is topology-dependent and stays unmodeled
-/// (`UNCERTAIN.md`).
+/// [`GeometryIdentity`](crate::extent::GeometryIdentity); the compute expands a
+/// face to its edges through the registered body geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlendEntity {
     /// A BRep edge, by the topology layer's edge id.
@@ -236,7 +235,7 @@ fn sorted_insert_mid(
         ValueInput::Real(v) => *v,
         ValueInput::Expression(_) => {
             record_feature_error(&FeatureError::ClassSpecificError(
-                "ValueInput is not a real (realValue_raw)",
+                "the fillet position is an expression where a plain number is needed",
             ));
             -1.0
         }
@@ -780,6 +779,39 @@ impl FullRoundFilletFaceSet {
     pub const fn are_automatic_side_faces(&self) -> bool {
         self.are_automatic_side_faces
     }
+
+    /// `deleteMe` **[RB]** (§7.8): removes the face set at `index` from a
+    /// full-round fillet. The roll-back gate runs first (code 3); the edit then
+    /// fails with code 3 when the index names no face set or the fillet would be
+    /// left with none (the add refuses a full-round fillet without face sets).
+    pub fn delete_me(
+        comp: &mut Component,
+        feature: FeatureId,
+        index: usize,
+    ) -> Result<bool, FeatureError> {
+        comp.rollback_state(feature).check()?;
+        let Some(state) = comp.fillet_state_mut(feature) else {
+            return Err(FeatureError::EmptySlot);
+        };
+        if state.fillet_feature_type != FilletFeatureTypes::FullRoundFilletFeatureType {
+            return Err(FeatureError::InternalValidation(
+                "face sets exist on full-round fillets only",
+            ));
+        }
+        if index >= state.face_sets.count() {
+            return Err(FeatureError::RequestFailed(
+                "the face-set index names no face set",
+            ));
+        }
+        if state.face_sets.count() < 2 {
+            return Err(FeatureError::RequestFailed(
+                "the full-round fillet must keep at least one face set",
+            ));
+        }
+        state.face_sets.face_sets.remove(index);
+        mark_recompute(comp, feature);
+        Ok(true)
+    }
 }
 
 /// `FullRoundFilletFaceSets` (§7.8): the face-set sub-collection of a full-round
@@ -806,20 +838,31 @@ impl FullRoundFilletFaceSets {
         self.face_sets.get(index)
     }
 
-    /// `add(centerFace, sideOneFaces, sideTwoFaces, areAutomaticSideFaces)` (§7.8):
-    /// the default `areAutomaticSideFaces=true` applies only if the one-face-per-side
-    /// and adjacency conditions hold; whether it silently falls back to explicit
-    /// selections or fails otherwise is `UNCERTAIN.md`. Returns `None` on failure
-    /// here only for a null center face.
+    /// `add(centerFace, sideOneFaces, sideTwoFaces, areAutomaticSideFaces)` (§7.8).
+    /// The face set must pass [`check_full_round_face_set`]; a failure records
+    /// its code-3 error and returns `None`, adding nothing. There is no silent
+    /// fallback: the flag (default true) is stored as given. `comp` resolves the
+    /// faces for the adjacency checks.
     pub fn add(
         &mut self,
+        comp: &Component,
         center_face: Option<FaceId>,
         side_one_faces: Vec<FaceId>,
         side_two_faces: Vec<FaceId>,
         are_automatic_side_faces: Option<bool>,
     ) -> Option<&FullRoundFilletFaceSet> {
-        let center_face = center_face?;
         let automatic = are_automatic_side_faces.unwrap_or(true);
+        if let Err(err) = check_full_round_face_set(
+            comp,
+            center_face,
+            &side_one_faces,
+            &side_two_faces,
+            automatic,
+        ) {
+            record_feature_error(&err);
+            return None;
+        }
+        let center_face = center_face?;
         self.face_sets.push(FullRoundFilletFaceSet::new(
             center_face,
             side_one_faces,
@@ -830,21 +873,89 @@ impl FullRoundFilletFaceSets {
     }
 }
 
+/// The face-set check the full-round input add and the feature add share
+/// (§7.8). Each failure is code 3; the checks run in this order:
+///
+/// 1. the center face is missing;
+/// 2. side one is empty (every element is a face by type);
+/// 3. side two is empty;
+/// 4. a face repeats across the center, side one and side two, in that order;
+/// 5. only with automatic side faces: each side holds exactly one face, then
+///    side one shares an edge with the center, then side two does.
+///
+/// Two faces share an edge when one registered body holds both and some edge
+/// bounds both. A face no registered body holds cannot be checked and passes.
+pub fn check_full_round_face_set(
+    comp: &Component,
+    center_face: Option<FaceId>,
+    side_one_faces: &[FaceId],
+    side_two_faces: &[FaceId],
+    are_automatic_side_faces: bool,
+) -> Result<(), FeatureError> {
+    let Some(center) = center_face else {
+        return Err(FeatureError::NullArgument("centerFace"));
+    };
+    if side_one_faces.is_empty() {
+        return Err(FeatureError::InvalidArgument(
+            "a full-round face set needs a face on side one",
+        ));
+    }
+    if side_two_faces.is_empty() {
+        return Err(FeatureError::InvalidArgument(
+            "a full-round face set needs a face on side two",
+        ));
+    }
+    let mut seen = vec![center];
+    for face in side_one_faces.iter().chain(side_two_faces) {
+        if seen.contains(face) {
+            return Err(FeatureError::InvalidArgument(
+                "a face appears more than once in the full-round face set",
+            ));
+        }
+        seen.push(*face);
+    }
+    if are_automatic_side_faces {
+        if side_one_faces.len() != 1 || side_two_faces.len() != 1 {
+            return Err(FeatureError::InvalidArgument(
+                "automatic side faces need exactly one face on each side",
+            ));
+        }
+        for side in [side_one_faces[0], side_two_faces[0]] {
+            if faces_share_no_edge(comp, center, side) {
+                return Err(FeatureError::InvalidArgument(
+                    "an automatic side face must share an edge with the center face",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two faces resolve and share no edge. Faces of different bodies share
+/// none; a face no body holds cannot be judged (`false`).
+fn faces_share_no_edge(comp: &Component, a: FaceId, b: FaceId) -> bool {
+    let (Some((body_a, geometry)), Some((body_b, _))) = (comp.face_owner(a), comp.face_owner(b))
+    else {
+        return false;
+    };
+    if body_a != body_b {
+        return true;
+    }
+    !cw_topology::traversal::adjacent_faces(geometry.topology(), a).contains(&b)
+}
+
 /// The rule-fillet state of a `RuleFilletFeatureType` feature (m-z §9.6
 /// `RuleFilletSettings`).
 ///
-/// The radius and the asymmetric offsets are stored as [`ValueInput`]s: the API
-/// exposes them as `ModelParameter`s, but §24.6 settles no parameter roles for the
-/// rule fillet (the §24.6 fillet row covers the edge-fillet data only), so the
-/// model allocates no parameters for a rule fillet and the `ModelParameter` view
-/// is a registered gap (`UNCERTAIN.md`, CF-44).
+/// A constant-radius rule fillet owns one parameter, `Radius`; an asymmetric one
+/// owns `EdgeOffset1` then `EdgeOffset2`. There is no tangency weight.
 #[derive(Clone, Debug)]
 pub struct RuleFilletState {
     rule_type: RuleFilletRuleTypes,
     is_constant_radius: bool,
-    radius: Option<ValueInput>,
-    offset_one: Option<ValueInput>,
-    offset_two: Option<ValueInput>,
+    radius: Option<ParamId>,
+    offset_one: Option<ParamId>,
+    offset_two: Option<ParamId>,
     topology_type: RuleFilletTopologyTypes,
     faces_or_features: Vec<BlendEntity>,
     faces_or_features_one: Vec<BlendEntity>,
@@ -869,19 +980,27 @@ impl RuleFilletState {
     }
 
     /// Builds the state from a rule-fillet input (the `addRuleFillet` /
-    /// `convert` path).
+    /// `convert` path); the parameters are created by [`apply_rule_values`].
     fn from_input(input: &RuleFilletFeatureInput) -> Self {
         Self {
             rule_type: input.rule_type,
-            is_constant_radius: input.is_constant_radius,
-            radius: input.radius.clone(),
-            offset_one: input.offset_one.clone(),
-            offset_two: input.offset_two.clone(),
+            is_constant_radius: input.radius.is_some(),
+            radius: None,
+            offset_one: None,
+            offset_two: None,
             topology_type: input.topology_type,
             faces_or_features: input.faces_or_features.clone(),
             faces_or_features_one: input.faces_or_features_one.clone(),
             faces_or_features_two: input.faces_or_features_two.clone(),
         }
+    }
+
+    /// Every parameter this rule fillet owns.
+    fn param_ids(&self) -> Vec<ParamId> {
+        [self.radius, self.offset_one, self.offset_two]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// `ruleType` (read-only, m-z §9.6).
@@ -896,35 +1015,35 @@ impl RuleFilletState {
         self.is_constant_radius
     }
 
-    /// `radius` (read-only; null when the fillet is asymmetric, m-z §9.6). The
-    /// API exposes a `ModelParameter` whose role is unsettled (CF-44), so the
-    /// model stores the value only.
+    /// `radius` (read-only): the `Radius` parameter; null when the fillet is
+    /// asymmetric (m-z §9.6).
     #[must_use]
-    pub const fn radius(&self) -> Option<&ValueInput> {
+    pub const fn radius(&self) -> Option<ParamId> {
         if self.is_constant_radius {
-            self.radius.as_ref()
+            self.radius
         } else {
             None
         }
     }
 
-    /// `asymmetricOffsetOne` / `asymmetricOffsetTwo` (read-only; null when the
-    /// fillet is constant-radius, m-z §9.6). CF-44 applies.
+    /// `asymmetricOffsetOne` / `asymmetricOffsetTwo` (read-only): the
+    /// `EdgeOffset1` / `EdgeOffset2` parameters; null when the fillet is
+    /// constant-radius (m-z §9.6).
     #[must_use]
-    pub const fn asymmetric_offset_one(&self) -> Option<&ValueInput> {
+    pub const fn asymmetric_offset_one(&self) -> Option<ParamId> {
         if self.is_constant_radius {
             None
         } else {
-            self.offset_one.as_ref()
+            self.offset_one
         }
     }
 
     #[must_use]
-    pub const fn asymmetric_offset_two(&self) -> Option<&ValueInput> {
+    pub const fn asymmetric_offset_two(&self) -> Option<ParamId> {
         if self.is_constant_radius {
             None
         } else {
-            self.offset_two.as_ref()
+            self.offset_two
         }
     }
 
@@ -1006,10 +1125,14 @@ impl FilletState {
         self.fillet_feature_type
     }
 
-    /// `isRollingBallCorner` (§7.2/§7.5): rolling-ball versus setback corners.
+    /// `isRollingBallCorner` (§7.2/§7.5): rolling-ball versus setback corners. A
+    /// rule fillet reads the stored flag only while it has a radius.
     #[must_use]
     pub const fn is_rolling_ball_corner(&self) -> bool {
-        self.is_rolling_ball_corner
+        match &self.rule {
+            Some(rule) => self.is_rolling_ball_corner && rule.is_constant_radius,
+            None => self.is_rolling_ball_corner,
+        }
     }
 
     /// The retired `isG2` flag (U-FI1): reads false after add.
@@ -1542,25 +1665,21 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     }
 }
 
-/// Overwrites one parameter's expression with the settled text (the creation path
-/// writes the settled values over the "0" placeholders, §24.6).
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
-}
-
 /// Builds one feature-side edge set from its input (§24.6): the add-time checks
 /// run first, then the set's parameters are allocated in the settled creation
 /// order (the roles of [`edge_set_roles`]), the settled expressions overwrite the
 /// placeholders, and the parameter ids are registered on the feature so
 /// [`FilletEdgeSet::delete_me`] and [`Component::delete_me`] free them with it.
+/// A set with no entities creates no parameters.
 fn build_edge_set(
     comp: &mut Component,
     feature: FeatureId,
     input: &FilletEdgeSetInput,
 ) -> Result<FilletEdgeSet, FeatureError> {
     check_edge_set_at_add(input)?;
+    if input.entities.is_empty() {
+        return Ok(FilletEdgeSet::from_input(input, &[]));
+    }
 
     // The §24.6 parameters of this set, in creation order.
     let mid_count = input.mid_radii.len();
@@ -1570,52 +1689,7 @@ fn build_edge_set(
         let pid = comp.allocate_param(role, "0");
         params.push(pid);
     }
-
-    // The settled expressions overwrite the "0" placeholders (§24.6).
-    let mut it = params.iter().copied();
-    if let (Some(pid), Some(weight)) = (it.next(), input.tangency_weight.as_ref()) {
-        write_expr(comp, pid, &value_text(weight));
-    }
-    match input.kind {
-        FilletEdgeSetKind::ConstantRadius => {
-            if let (Some(pid), Some(radius)) = (it.next(), input.radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
-            }
-        }
-        FilletEdgeSetKind::ChordLength => {
-            if let (Some(pid), Some(chord)) = (it.next(), input.chord_length.as_ref()) {
-                write_expr(comp, pid, &value_text(chord));
-            }
-        }
-        FilletEdgeSetKind::Asymmetric => {
-            if let (Some(pid), Some(offset)) = (it.next(), input.offset_one.as_ref()) {
-                write_expr(comp, pid, &value_text(offset));
-            }
-            if let (Some(pid), Some(offset)) = (it.next(), input.offset_two.as_ref()) {
-                write_expr(comp, pid, &value_text(offset));
-            }
-        }
-        FilletEdgeSetKind::VariableRadius => {
-            if let (Some(pid), Some(radius)) = (it.next(), input.start_radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
-            }
-            if let (Some(pid), Some(radius)) = (it.next(), input.end_radius.as_ref()) {
-                write_expr(comp, pid, &value_text(radius));
-            }
-            // The radius loop: one `MidRadius` per mid point; then one `MidParams`
-            // per mid point, holding the mid point's position (m-z §24.6).
-            for radius in &input.mid_radii {
-                if let Some(pid) = it.next() {
-                    write_expr(comp, pid, &value_text(radius));
-                }
-            }
-            for position in &input.mid_positions {
-                if let Some(pid) = it.next() {
-                    write_expr(comp, pid, &value_text(position));
-                }
-            }
-        }
-    }
+    write_edge_set_values(comp, &params, input);
 
     // The parameters belong to the feature: they are freed with it.
     if let Some(f) = comp.feature_mut(feature) {
@@ -1623,6 +1697,250 @@ fn build_edge_set(
     }
 
     Ok(FilletEdgeSet::from_input(input, &params))
+}
+
+/// Writes an edge-set input's values into its parameters, given in the
+/// [`edge_set_roles`] order.
+fn write_edge_set_values(comp: &mut Component, params: &[ParamId], input: &FilletEdgeSetInput) {
+    let mut it = params.iter().copied();
+    if let (Some(pid), Some(weight)) = (it.next(), input.tangency_weight.as_ref()) {
+        comp.write_value(pid, weight);
+    }
+    match input.kind {
+        FilletEdgeSetKind::ConstantRadius => {
+            if let (Some(pid), Some(radius)) = (it.next(), input.radius.as_ref()) {
+                comp.write_value(pid, radius);
+            }
+        }
+        FilletEdgeSetKind::ChordLength => {
+            if let (Some(pid), Some(chord)) = (it.next(), input.chord_length.as_ref()) {
+                comp.write_value(pid, chord);
+            }
+        }
+        FilletEdgeSetKind::Asymmetric => {
+            if let (Some(pid), Some(offset)) = (it.next(), input.offset_one.as_ref()) {
+                comp.write_value(pid, offset);
+            }
+            if let (Some(pid), Some(offset)) = (it.next(), input.offset_two.as_ref()) {
+                comp.write_value(pid, offset);
+            }
+        }
+        FilletEdgeSetKind::VariableRadius => {
+            if let (Some(pid), Some(radius)) = (it.next(), input.start_radius.as_ref()) {
+                comp.write_value(pid, radius);
+            }
+            if let (Some(pid), Some(radius)) = (it.next(), input.end_radius.as_ref()) {
+                comp.write_value(pid, radius);
+            }
+            // The radius loop: one `MidRadius` per mid point; then one `MidParams`
+            // per mid point, holding the mid point's position (m-z §24.6).
+            for radius in &input.mid_radii {
+                if let Some(pid) = it.next() {
+                    comp.write_value(pid, radius);
+                }
+            }
+            for position in &input.mid_positions {
+                if let Some(pid) = it.next() {
+                    comp.write_value(pid, position);
+                }
+            }
+        }
+    }
+}
+
+/// Frees parameters a fillet owned: they leave the registry (the names stay
+/// burned, U-GEN4) and the feature's parameter list.
+fn free_params(comp: &mut Component, feature: FeatureId, pids: &[ParamId]) {
+    for pid in pids {
+        comp.remove_param(*pid);
+    }
+    if let Some(f) = comp.feature_mut(feature) {
+        f.param_ids.retain(|pid| !pids.contains(pid));
+    }
+}
+
+/// Allocates parameters with the given roles and registers them on the feature.
+fn allocate_params(
+    comp: &mut Component,
+    feature: FeatureId,
+    roles: &[&'static str],
+) -> Vec<ParamId> {
+    let params: Vec<ParamId> = roles
+        .iter()
+        .map(|role| comp.allocate_param(role, "0"))
+        .collect();
+    if let Some(f) = comp.feature_mut(feature) {
+        f.param_ids.extend(params.iter().copied());
+    }
+    params
+}
+
+/// Rebuilds a fillet's edge sets for an edit (`convert`): each new input that
+/// matches an unused old set by kind and entities takes over that set's
+/// parameters, updated in place; a new input with no match gets fresh
+/// parameters in role order; the parameters of every old set left unmatched are
+/// freed. Every input passes the add-time checks before anything changes.
+fn rebuild_edge_sets(
+    comp: &mut Component,
+    feature: FeatureId,
+    old: Vec<FilletEdgeSet>,
+    inputs: &[FilletEdgeSetInput],
+) -> Result<Vec<FilletEdgeSet>, FeatureError> {
+    for input in inputs {
+        check_edge_set_at_add(input)?;
+    }
+    let mut old: Vec<Option<FilletEdgeSet>> = old.into_iter().map(Some).collect();
+    let mut sets = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let matched = old.iter_mut().find(|slot| {
+            slot.as_ref()
+                .is_some_and(|set| set.kind == input.kind && set.entities == input.entities)
+        });
+        let set = match matched.and_then(Option::take) {
+            Some(previous) => refill_edge_set(comp, feature, previous, input),
+            None => build_edge_set(comp, feature, input)?,
+        };
+        sets.push(set);
+    }
+    let unmatched: Vec<ParamId> = old
+        .into_iter()
+        .flatten()
+        .flat_map(|set| set.all_param_ids())
+        .collect();
+    free_params(comp, feature, &unmatched);
+    Ok(sets)
+}
+
+/// A matched edge set takes the new input's values in its own parameters; a
+/// variable set whose mid-point count changes appends or drops the trailing
+/// `MidRadius` / `MidParams` parameters.
+fn refill_edge_set(
+    comp: &mut Component,
+    feature: FeatureId,
+    previous: FilletEdgeSet,
+    input: &FilletEdgeSetInput,
+) -> FilletEdgeSet {
+    let mut set = FilletEdgeSet::from_input(input, &[]);
+    set.tangency_weight_param = previous.tangency_weight_param;
+    set.radius_param = previous.radius_param;
+    set.chord_length_param = previous.chord_length_param;
+    set.offset_one_param = previous.offset_one_param;
+    set.offset_two_param = previous.offset_two_param;
+    set.start_radius_param = previous.start_radius_param;
+    set.end_radius_param = previous.end_radius_param;
+    set.mid_radius_params = previous.mid_radius_params;
+    set.mid_position_params = previous.mid_position_params;
+    if set.tangency_weight_param.is_some() {
+        resize_mid_params(comp, feature, &mut set);
+        let params = set.all_param_ids();
+        write_edge_set_values(comp, &params, input);
+    }
+    set
+}
+
+/// Brings a variable set's mid-point parameter lists to the length of its mid
+/// value lists: growth appends `MidRadius` then `MidParams` at the end of the
+/// feature's parameters, shrinking frees the last of each.
+fn resize_mid_params(comp: &mut Component, feature: FeatureId, set: &mut FilletEdgeSet) {
+    let wanted = set.mid_radii.len();
+    while set.mid_radius_params.len() < wanted {
+        let pids = allocate_params(comp, feature, &["MidRadius", "MidParams"]);
+        set.mid_radius_params.push(pids[0]);
+        set.mid_position_params.push(pids[1]);
+    }
+    while set.mid_radius_params.len() > wanted {
+        let freed: Vec<ParamId> = [set.mid_radius_params.pop(), set.mid_position_params.pop()]
+            .into_iter()
+            .flatten()
+            .collect();
+        free_params(comp, feature, &freed);
+    }
+}
+
+/// Rewrites a variable set's mid parameters by position from its sorted value
+/// lists.
+fn rewrite_mid_values(comp: &mut Component, set: &FilletEdgeSet) {
+    for (pid, value) in set.mid_radius_params.iter().zip(&set.mid_radii) {
+        comp.write_value(*pid, value);
+    }
+    for (pid, value) in set.mid_position_params.iter().zip(&set.mid_positions) {
+        comp.write_value(*pid, value);
+    }
+}
+
+/// The rule-fillet values (§9.6): a constant-radius fillet owns `Radius`, an
+/// asymmetric one `EdgeOffset1` then `EdgeOffset2`. Parameters of the right kind
+/// are kept and take the new values; parameters of the other kind are freed and
+/// the missing ones created.
+fn apply_rule_values(
+    comp: &mut Component,
+    feature: FeatureId,
+    rule: &mut RuleFilletState,
+    radius: Option<&ValueInput>,
+    offsets: Option<(&ValueInput, &ValueInput)>,
+) {
+    if let Some(radius) = radius {
+        let stale: Vec<ParamId> = [rule.offset_one.take(), rule.offset_two.take()]
+            .into_iter()
+            .flatten()
+            .collect();
+        free_params(comp, feature, &stale);
+        let pid = match rule.radius {
+            Some(pid) => pid,
+            None => allocate_params(comp, feature, &["Radius"])[0],
+        };
+        comp.write_value(pid, radius);
+        rule.radius = Some(pid);
+        rule.is_constant_radius = true;
+    } else if let Some((one, two)) = offsets {
+        let stale: Vec<ParamId> = rule.radius.take().into_iter().collect();
+        free_params(comp, feature, &stale);
+        let (p1, p2) = match (rule.offset_one, rule.offset_two) {
+            (Some(p1), Some(p2)) => (p1, p2),
+            _ => {
+                let pids = allocate_params(comp, feature, &["EdgeOffset1", "EdgeOffset2"]);
+                (pids[0], pids[1])
+            }
+        };
+        comp.write_value(p1, one);
+        comp.write_value(p2, two);
+        rule.offset_one = Some(p1);
+        rule.offset_two = Some(p2);
+        rule.is_constant_radius = false;
+    }
+}
+
+/// The `addRuleFillet` input checks after the design check (m-z §9.6), each
+/// code 3: neither a radius nor both offsets; an empty list for the rule (the
+/// all-edges list, or the first then the second between list); a list element
+/// that is neither a face nor a feature. The enum ranges are checked by type.
+fn check_rule_input(input: &RuleFilletFeatureInput) -> Result<(), FeatureError> {
+    if input.radius.is_none() && (input.offset_one.is_none() || input.offset_two.is_none()) {
+        return Err(FeatureError::InvalidArgument(
+            "a rule fillet needs a radius or both offsets",
+        ));
+    }
+    let lists: Vec<&[BlendEntity]> = match input.rule_type {
+        RuleFilletRuleTypes::AllEdgesRuleFilletRuleType => vec![&input.faces_or_features],
+        RuleFilletRuleTypes::BetweenFacesOrFeaturesRuleFilletRuleType => {
+            vec![&input.faces_or_features_one, &input.faces_or_features_two]
+        }
+    };
+    for list in &lists {
+        if list.is_empty() {
+            return Err(FeatureError::InvalidArgument(
+                "a rule fillet needs faces or features to select its edges",
+            ));
+        }
+    }
+    for list in lists {
+        if list.iter().any(|e| matches!(e, BlendEntity::Edge(_))) {
+            return Err(FeatureError::InvalidArgument(
+                "a rule fillet selects with faces or features only",
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1647,18 +1965,29 @@ impl<'a> FilletEdgeSets<'a> {
         Self { comp, feature }
     }
 
-    /// `count` (§7.6).
+    /// `count` (§7.6): the edge sets of a plain fillet, the one rule entry of a
+    /// rule fillet, the face sets of a full-round fillet.
     pub fn count(&self) -> usize {
         self.comp
             .fillet_state(self.feature)
-            .map_or(0, |state| state.edge_sets.len())
+            .map_or(0, |state| match state.fillet_feature_type {
+                FilletFeatureTypes::FilletFeatureType => state.edge_sets.len(),
+                FilletFeatureTypes::RuleFilletFeatureType => 1,
+                FilletFeatureTypes::FullRoundFilletFeatureType => state.face_sets.count(),
+            })
     }
 
     /// `item(index)` (§7.6): out of range → code 3, a dead slot → code 2 (§1.2).
+    /// A rule or full-round fillet has no edge-set records: code 2.
     pub fn item(&self, index: usize) -> Result<&'a FilletEdgeSet, FeatureError> {
         let Some(state) = self.comp.fillet_state(self.feature) else {
             return Err(FeatureError::EmptySlot);
         };
+        if state.fillet_feature_type != FilletFeatureTypes::FilletFeatureType {
+            return Err(FeatureError::InternalValidation(
+                "this fillet kind has no edge-set records",
+            ));
+        }
         state.edge_sets.get(index).ok_or(FeatureError::BadIndex)
     }
 
@@ -1794,41 +2123,43 @@ impl FilletEdgeSet {
 
     /// §7.7 `deleteMe` **[RB]**: removes the set at `index` from the fillet.
     ///
-    /// Settled behavior (§7.7, D fixture): deleting the feature's **only** edge
-    /// set fails with code 3 and the fillet stays healthy with its one set (after
-    /// replay). Deleting a set of a multi-set fillet removes it and frees its
-    /// parameters with it — UNCERTAIN.md: the multi-set and other-kind
-    /// generalizations are registered (CF-43).
+    /// The checks run in this order, each code 3: the set belongs to a rule
+    /// fillet; the roll-back gate; the fillet would be left with no set (it must
+    /// keep at least one); the index names no set. On success the surviving sets
+    /// keep their parameters (ids, names and values) and the deleted set's
+    /// parameters are freed (names stay burned, U-GEN4).
     pub fn delete_me(
         comp: &mut Component,
         feature: FeatureId,
         index: usize,
     ) -> Result<bool, FeatureError> {
+        if comp
+            .fillet_state(feature)
+            .is_some_and(|s| s.fillet_feature_type == FilletFeatureTypes::RuleFilletFeatureType)
+        {
+            return Err(FeatureError::RequestFailed(
+                "the edge set of a rule fillet cannot be deleted",
+            ));
+        }
         comp.rollback_state(feature).check()?;
         let Some(state) = comp.fillet_state(feature) else {
             return Err(FeatureError::EmptySlot);
         };
-        if index >= state.edge_sets.len() {
-            return Err(FeatureError::BadIndex);
-        }
-        if state.edge_sets.len() == 1 {
-            // The settled fixture: the fillet must keep at least one set.
+        if state.edge_sets.len() < 2 {
             return Err(FeatureError::RequestFailed(
                 "the fillet must keep at least one edge set",
+            ));
+        }
+        if index >= state.edge_sets.len() {
+            return Err(FeatureError::RequestFailed(
+                "the edge-set index names no edge set",
             ));
         }
         let Some(state) = comp.fillet_state_mut(feature) else {
             return Err(FeatureError::EmptySlot);
         };
         let set = state.edge_sets.remove(index);
-        // Free the set's parameters with it (names stay burned, U-GEN4).
-        let pids = set.all_param_ids();
-        for pid in &pids {
-            comp.remove_param(*pid);
-        }
-        if let Some(f) = comp.feature_mut(feature) {
-            f.param_ids.retain(|pid| !pids.contains(pid));
-        }
+        free_params(comp, feature, &set.all_param_ids());
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -1915,8 +2246,11 @@ impl FilletEdgeSet {
     /// past the edge-set list or a non-variable set fails code 2 (the edge-set
     /// lookup); the pair is stored by the sorted-insert helper (the
     /// settled off-by-one); **no range or duplicate check** at the API layer.
-    /// The model allocates the new point's `MidRadius`/`MidParams` parameters
-    /// (UNCERTAIN.md CF-45: the edit-path parameter allocation is registered).
+    ///
+    /// The parameters follow the sorted lists by position: a new `MidRadius` and
+    /// `MidParams` are appended after the feature's other parameters, and every
+    /// mid parameter is then rewritten from the sorted lists, so the appended
+    /// pair holds whichever point sorts last.
     pub fn add_mid_position(
         comp: &mut Component,
         feature: FeatureId,
@@ -1947,11 +2281,6 @@ impl FilletEdgeSet {
                 "the edge set is not variable-radius",
             ));
         }
-        // The new point's parameters (§24.6 roles; CF-45).
-        let radius_pid = comp.allocate_param("MidRadius", "0");
-        let position_pid = comp.allocate_param("MidParams", "0");
-        write_expr(comp, radius_pid, &value_text(&radius));
-        write_expr(comp, position_pid, &value_text(&position));
         let Some(state) = comp.fillet_state_mut(feature) else {
             return Err(FeatureError::InternalValidation("no fillet state"));
         };
@@ -1962,21 +2291,26 @@ impl FilletEdgeSet {
         };
         // The sorted insert with the shared helper: a string position raises the
         // code-100 record and orders as -1.0 (m-z §16.4).
-        let insert_at =
-            sorted_insert_mid(&mut set.mid_positions, &mut set.mid_radii, position, radius);
-        set.mid_radius_params.insert(insert_at, radius_pid);
-        set.mid_position_params.insert(insert_at, position_pid);
-        if let Some(f) = comp.feature_mut(feature) {
-            f.param_ids.push(radius_pid);
-            f.param_ids.push(position_pid);
+        sorted_insert_mid(&mut set.mid_positions, &mut set.mid_radii, position, radius);
+        let mut set = set.clone();
+        if set.tangency_weight_param.is_some() {
+            resize_mid_params(comp, feature, &mut set);
+            rewrite_mid_values(comp, &set);
+        }
+        if let Some(stored) = comp
+            .fillet_state_mut(feature)
+            .and_then(|state| state.edge_sets.get_mut(index))
+        {
+            *stored = set;
         }
         mark_recompute(comp, feature);
         Ok(true)
     }
 
     /// m-z §16.3 `deleteMidPosition(positionIndex)` **[RB]**: the index is 0-based
-    /// in order along the edge. The model frees the point's parameters with it
-    /// (CF-45).
+    /// in order along the edge. The point leaves the sorted lists; the last
+    /// `MidRadius` and the last `MidParams` are freed and the remaining mid
+    /// parameters are rewritten from the lists by position.
     pub fn delete_mid_position(
         comp: &mut Component,
         feature: FeatureId,
@@ -1995,17 +2329,16 @@ impl FilletEdgeSet {
         }
         set.mid_positions.remove(position_index);
         set.mid_radii.remove(position_index);
-        // The three parameter lists stay in step with the value lists (add and
-        // delete keep them aligned), so the removals are in range.
-        let radius_pid = set.mid_radius_params.remove(position_index);
-        let position_pid = set.mid_position_params.remove(position_index);
-        // Free the removed point's parameters (names stay burned, U-GEN4).
-        let pids = [radius_pid, position_pid];
-        for pid in &pids {
-            comp.remove_param(*pid);
+        let mut set = set.clone();
+        if set.tangency_weight_param.is_some() {
+            resize_mid_params(comp, feature, &mut set);
+            rewrite_mid_values(comp, &set);
         }
-        if let Some(f) = comp.feature_mut(feature) {
-            f.param_ids.retain(|pid| !pids.contains(pid));
+        if let Some(stored) = comp
+            .fillet_state_mut(feature)
+            .and_then(|state| state.edge_sets.get_mut(index))
+        {
+            *stored = set;
         }
         mark_recompute(comp, feature);
         Ok(true)
@@ -2028,13 +2361,11 @@ impl RuleFilletState {
         let Some(radius) = radius else {
             return Err(FeatureError::NullArgument("radius"));
         };
-        let Some(rule) = Self::rule_mut(comp, feature)? else {
+        let Some(mut rule) = Self::rule_mut(comp, feature)?.cloned() else {
             return Ok(false);
         };
-        rule.radius = Some(radius);
-        rule.is_constant_radius = true;
-        rule.offset_one = None;
-        rule.offset_two = None;
+        apply_rule_values(comp, feature, &mut rule, Some(&radius), None);
+        Self::store_rule(comp, feature, rule);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -2051,13 +2382,11 @@ impl RuleFilletState {
         let (Some(o1), Some(o2)) = (offset_one, offset_two) else {
             return Err(FeatureError::NullArgument("offsetOne"));
         };
-        let Some(rule) = Self::rule_mut(comp, feature)? else {
+        let Some(mut rule) = Self::rule_mut(comp, feature)?.cloned() else {
             return Ok(false);
         };
-        rule.offset_one = Some(o1);
-        rule.offset_two = Some(o2);
-        rule.is_constant_radius = false;
-        rule.radius = None;
+        apply_rule_values(comp, feature, &mut rule, None, Some((&o1, &o2)));
+        Self::store_rule(comp, feature, rule);
         mark_recompute(comp, feature);
         Ok(true)
     }
@@ -2113,6 +2442,13 @@ impl RuleFilletState {
         rule.rule_type = RuleFilletRuleTypes::BetweenFacesOrFeaturesRuleFilletRuleType;
         mark_recompute(comp, feature);
         Ok(true)
+    }
+
+    /// Stores an edited rule state back on the feature.
+    fn store_rule(comp: &mut Component, feature: FeatureId, rule: RuleFilletState) {
+        if let Some(state) = comp.fillet_state_mut(feature) {
+            state.rule = Some(rule);
+        }
     }
 
     /// The rule state of a rule fillet, when the feature is one. The settings
@@ -2314,48 +2650,100 @@ impl<'a> FilletFeature<'a> {
     /// §7.5 `convert(input)` **[RB]**: changes the fillet type in place. The
     /// timeline position, the name and the token resolution survive conversion
     /// (U-FI5) — the stored state is replaced on the same feature slot, so every
-    /// feature-level identity is untouched. The settled add-time checks of §7.4
-    /// run on every converted edge set; the §7.1 no-sets observation is about
-    /// `add` and is not applied here (UNCERTAIN.md CF-46).
+    /// feature-level identity is untouched.
+    ///
+    /// The checks, each code 3: the roll-back gate; a plain input with no edge
+    /// sets, a rule input that fails the rule checks or a full-round input with
+    /// no face sets (the edit fails and nothing changes). The parameters are
+    /// diffed: a new edge set that matches an old one by kind and entities keeps
+    /// its parameter ids (updated in place), the parameters of every unmatched
+    /// old set are freed, and every unmatched new set gets fresh parameters in
+    /// role order. A full-round fillet owns no parameters; a full-round convert
+    /// writes rolling-ball corners.
     pub fn convert(
         comp: &mut Component,
         feature: FeatureId,
         input: FilletConvertInput<'_>,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
+        match input {
+            FilletConvertInput::Fillet(input) if input.edge_set_inputs().count() == 0 => {
+                return Err(FeatureError::RequestFailed(
+                    "the fillet input has no edge sets",
+                ));
+            }
+            FilletConvertInput::Rule(input) => check_rule_input(input)?,
+            FilletConvertInput::FullRound(input) if input.face_sets().count() == 0 => {
+                return Err(FeatureError::RequestFailed(
+                    "the full-round fillet input has no face sets",
+                ));
+            }
+            _ => {}
+        }
+        let Some(previous) = comp.fillet_state(feature).cloned() else {
+            return Err(FeatureError::EmptySlot);
+        };
+        let old_rule = previous.rule.clone();
         let state = match input {
             FilletConvertInput::Fillet(input) => {
                 let mut state = FilletState::new(
                     FilletFeatureTypes::FilletFeatureType,
                     input.is_rolling_ball_corner(),
                 );
-                for set_input in input.edge_set_inputs().as_slice() {
-                    state
-                        .edge_sets
-                        .push(build_edge_set(comp, feature, set_input)?);
+                state.edge_sets = rebuild_edge_sets(
+                    comp,
+                    feature,
+                    previous.edge_sets,
+                    input.edge_set_inputs().as_slice(),
+                )?;
+                if let Some(rule) = &old_rule {
+                    free_params(comp, feature, &rule.param_ids());
                 }
                 state
             }
             FilletConvertInput::Rule(input) => {
+                let old_sets: Vec<ParamId> = previous
+                    .edge_sets
+                    .iter()
+                    .flat_map(FilletEdgeSet::all_param_ids)
+                    .collect();
+                free_params(comp, feature, &old_sets);
                 let mut state = FilletState::new(
                     FilletFeatureTypes::RuleFilletFeatureType,
                     input.is_rolling_ball_corner(),
                 );
-                state.rule = Some(RuleFilletState::from_input(input));
+                let mut rule = RuleFilletState::from_input(input);
+                if let Some(old) = &old_rule {
+                    rule.radius = old.radius;
+                    rule.offset_one = old.offset_one;
+                    rule.offset_two = old.offset_two;
+                }
+                apply_rule_values(
+                    comp,
+                    feature,
+                    &mut rule,
+                    input.radius.as_ref(),
+                    input.offset_one.as_ref().zip(input.offset_two.as_ref()),
+                );
+                state.rule = Some(rule);
                 state
             }
             FilletConvertInput::FullRound(input) => {
-                // UNCERTAIN.md CF-46: the full-round input exposes no
-                // isRollingBallCorner flag; the model keeps the family default.
+                let mut old: Vec<ParamId> = previous
+                    .edge_sets
+                    .iter()
+                    .flat_map(FilletEdgeSet::all_param_ids)
+                    .collect();
+                if let Some(rule) = &old_rule {
+                    old.extend(rule.param_ids());
+                }
+                free_params(comp, feature, &old);
                 let mut state =
                     FilletState::new(FilletFeatureTypes::FullRoundFilletFeatureType, true);
                 state.face_sets = input.face_sets().clone();
                 state
             }
         };
-        // UNCERTAIN.md CF-46(c): the previous sets' parameters stay registered
-        // on the feature (the state slot is simply replaced); whether the real
-        // edit path frees them is unsettled.
         comp.set_fillet_state(feature, state);
         mark_recompute(comp, feature);
         Ok(true)
@@ -2515,8 +2903,10 @@ fn create_fillet(
 }
 
 /// `FilletFeatures::addFullRoundFillet(input)` (§7.1, §7.8): creates the
-/// full-round fillet. No settled check beyond the null input (a face-set add
-/// failure is registered in UNCERTAIN.md, CF-42).
+/// full-round fillet. An input with no face sets fails with code 3, and every
+/// face set passes [`check_full_round_face_set`] again; a failure creates no
+/// feature. A full-round fillet owns no parameters and uses rolling-ball
+/// corners.
 pub fn add_full_round_fillet(
     comp: &mut Component,
     input: &FullRoundFilletFeatureInput,
@@ -2534,11 +2924,22 @@ fn create_full_round_fillet(
     comp: &mut Component,
     input: &FullRoundFilletFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    let _ = input; // the null-input check is unrepresentable (reference form)
+    if input.face_sets().count() == 0 {
+        return Err(FeatureError::RequestFailed(
+            "the full-round fillet input has no face sets",
+        ));
+    }
+    for set in &input.face_sets().face_sets {
+        check_full_round_face_set(
+            comp,
+            set.center_face,
+            &set.side_one_faces,
+            &set.side_two_faces,
+            set.are_automatic_side_faces,
+        )?;
+    }
     let id = comp.add_feature_with_roles(FeatureClass::Fillet, &[]);
     if comp.is_parametric_component() {
-        // UNCERTAIN.md CF-46: the full-round input exposes no isRollingBallCorner
-        // flag; the model keeps the family default (true, U-FI3).
         let mut state = FilletState::new(FilletFeatureTypes::FullRoundFilletFeatureType, true);
         state.face_sets = input.face_sets().clone();
         comp.set_fillet_state(id, state);
@@ -2547,7 +2948,9 @@ fn create_full_round_fillet(
 }
 
 /// `FilletFeatures::addRuleFillet(input)` (§7.1, m-z §9.6): creates the rule
-/// fillet. No settled check beyond the null input.
+/// fillet. A direct-modeling design fails with code 3, then the input checks of
+/// [`check_rule_input`] run. The fillet owns `Radius`, or `EdgeOffset1` then
+/// `EdgeOffset2` when it has no radius.
 pub fn add_rule_fillet(
     comp: &mut Component,
     input: &RuleFilletFeatureInput,
@@ -2565,15 +2968,26 @@ fn create_rule_fillet(
     comp: &mut Component,
     input: &RuleFilletFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    let _ = input; // the null-input check is unrepresentable (reference form)
-    let id = comp.add_feature_with_roles(FeatureClass::Fillet, &[]);
-    if comp.is_parametric_component() {
-        let mut state = FilletState::new(
-            FilletFeatureTypes::RuleFilletFeatureType,
-            input.is_rolling_ball_corner(),
-        );
-        state.rule = Some(RuleFilletState::from_input(input));
-        comp.set_fillet_state(id, state);
+    if !comp.is_parametric_component() {
+        return Err(FeatureError::RequestFailed(
+            "a rule fillet needs a parametric design",
+        ));
     }
+    check_rule_input(input)?;
+    let id = comp.add_feature_with_roles(FeatureClass::Fillet, &[]);
+    let mut state = FilletState::new(
+        FilletFeatureTypes::RuleFilletFeatureType,
+        input.is_rolling_ball_corner(),
+    );
+    let mut rule = RuleFilletState::from_input(input);
+    apply_rule_values(
+        comp,
+        id,
+        &mut rule,
+        input.radius.as_ref(),
+        input.offset_one.as_ref().zip(input.offset_two.as_ref()),
+    );
+    state.rule = Some(rule);
+    comp.set_fillet_state(id, state);
     Ok(id)
 }

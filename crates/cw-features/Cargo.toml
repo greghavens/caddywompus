@@ -13,6 +13,10 @@ cw-topology = { path = "../cw-topology" }
 # ruled-surface route the loft compute would use; the state layer is
 # handle-only today, so nothing consumes it yet.
 cw-nurbs = { path = "../cw-nurbs" }
+# The body geometry the sketch-driven computes read (M-Z §9): registered bodies
+# are temporary B-Rep bodies, and the scale compute applies its matrix through
+# the frozen `transform` operation on a transient copy.
+cw-brep = { path = "../cw-brep" }
 
 [dev-dependencies]
 cw-math = { path = "../cw-math" }

@@ -266,12 +266,12 @@ fn reorder_windows_at_group_boundaries() {
     d.add_dependency(a, c).unwrap();
     d.add_dependency(b, e).unwrap();
     let g = d.add_timeline_group(1, 2).unwrap();
-    assert_eq!(item_names(&d), ["Box1", "Group1", "Box4"]);
+    assert_eq!(item_names(&d), ["BoxPrimitive1", "Group1", "BoxPrimitive4"]);
     for (index, legal) in [(0, true), (1, true), (2, true), (3, false), (-1, false)] {
         assert_eq!(d.can_reorder(g, index).unwrap(), legal, "before {index}");
     }
     assert!(d.reorder(g, 0).unwrap());
-    assert_eq!(item_names(&d), ["Group1", "Box1", "Box4"]);
+    assert_eq!(item_names(&d), ["Group1", "BoxPrimitive1", "BoxPrimitive4"]);
 }
 
 #[test]

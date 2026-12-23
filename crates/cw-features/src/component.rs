@@ -138,6 +138,21 @@ pub(crate) fn arena_index(len: usize) -> u64 {
 /// The next value of a running-number counter (finding 14): checked, so an exhausted
 /// counter reports exhaustion before the counter is written instead of wrapping and
 /// reissuing a name or number.
+/// The display preferences a new component writes parameter expressions with: three
+/// general decimals, one angular decimal, trailing zeros hidden down to two decimals, and
+/// scientific notation on with a three-decimal mantissa.
+fn default_display_settings() -> cw_units::DisplaySettings {
+    cw_units::DisplaySettings {
+        general_precision: 3,
+        angular_precision: 1,
+        minimum_precision: 2,
+        hide_trailing_zeros: true,
+        scientific_notation: true,
+        scientific_precision: 3,
+        ..cw_units::DisplaySettings::default()
+    }
+}
+
 pub(crate) fn counter_next(current: u64, what: &str) -> u64 {
     current
         .checked_add(1)
@@ -175,6 +190,24 @@ pub struct Component {
     /// when it is deleted. A body handle resolves in this component only while it is
     /// registered here; the table lives and dies with the component.
     bodies: HashSet<BodyId>,
+    /// The geometry of registered bodies (M-Z §9: the sketch-driven computes
+    /// read it): a temporary B-Rep body per registered body handle. A body
+    /// registered without geometry keeps the handle-only model of the other
+    /// families.
+    body_geometries: HashMap<BodyId, cw_brep::BRepBody>,
+    /// The geometry of construction planes the geometry layer registered: the
+    /// to-entity extents terminate on them.
+    plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
+    /// The geometry of construction axes the geometry layer registered: a
+    /// pattern direction along an axis reads it.
+    axis_geometries: HashMap<crate::sweep::ConstructionAxisId, cw_geom::InfiniteLine3D>,
+    /// The plane normals of sketches the sketch layer registered: a hole on a sketch
+    /// point drills against its sketch's normal.
+    sketch_normals: HashMap<crate::hole::SketchRef, cw_math::Vector3>,
+    /// The stored states of the sketch-driven families (M-Z §9.1-§9.5),
+    /// indexed by [`FeatureId`]; `None` for other features, deleted ones and
+    /// direct features (§6.3 state pattern).
+    sketch_driven_states: Vec<Option<crate::sketch_driven::SketchDrivenState>>,
     /// The mesh bodies of this component (raw handles, CF-165), with the same
     /// registration lifecycle as `bodies`.
     mesh_bodies: HashSet<u64>,
@@ -196,9 +229,16 @@ pub struct Component {
     class_counters: [u64; FeatureClass::COUNT],
     /// The names in use, for the unique-name helper on `add` and rename.
     taken_names: HashSet<String>,
+    /// The classes of deleted features: a stale handle still knows what it pointed at.
+    deleted_classes: HashMap<FeatureId, FeatureClass>,
     /// Whether this component has a timeline (a parametric design). A direct design has
     /// none: its features carry no timeline object and `isParametric` is false.
     parametric: bool,
+    /// The document units real input values are written in when they become parameter
+    /// expressions.
+    document_units: UnitContext,
+    /// The display preferences (precision) of those expressions.
+    display_settings: cw_units::DisplaySettings,
     /// The timeline node list (§1.2), in timeline order: features and non-feature
     /// objects alike. A feature's `timeline_slot` indexes into this list; the order is
     /// independent of the creation-order arena. Empty on a direct design.
@@ -211,7 +251,7 @@ pub struct Component {
     /// Creation-sequence counter (monotonic, per component).
     next_creation_seq: u64,
     /// The undo labels of executed requests, in order (the rename request's label is of
-    /// the form "rename old to new", §3.1). The compute layer consumes them; the harness
+    /// the form `Rename "old" to "new"`, §3.1). The compute layer consumes them; the harness
     /// reads them.
     undo_log: Vec<String>,
     /// The profile geometries of the extrude family (§5), indexed by [`ProfileId`]:
@@ -406,6 +446,11 @@ impl Component {
             id,
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             bodies: HashSet::new(),
+            body_geometries: HashMap::new(),
+            plane_geometries: HashMap::new(),
+            axis_geometries: HashMap::new(),
+            sketch_normals: HashMap::new(),
+            sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
             volumetric_models: HashSet::new(),
             features: Vec::new(),
@@ -413,7 +458,10 @@ impl Component {
             params: ParameterRegistry::new(id),
             class_counters: [0; FeatureClass::COUNT],
             taken_names: HashSet::new(),
+            deleted_classes: HashMap::new(),
             parametric: true,
+            document_units: UnitContext::for_system(cw_units::UnitSystem::CentimeterGram),
+            display_settings: default_display_settings(),
             timeline: Vec::new(),
             marker: None,
             next_creation_seq: 1,
@@ -614,6 +662,7 @@ impl Component {
             extent_bindings: ExtentBindings::default(),
             param_ids,
             linked: Vec::new(),
+            link_representative: None,
             base_feature: None,
             occurrence: None,
             native: true,
@@ -744,12 +793,55 @@ impl Component {
         Ok(ProxyResult::Proxy(ProxyHandle::new(id, occurrence)))
     }
 
-    /// The features created with `id` in several components (recorded at `add` time by
-    /// the UI operation that created them).
-    pub fn link_features(&mut self, id: FeatureId, linked: Vec<FeatureId>) {
-        if let Some(f) = self.feature_mut(id) {
-            f.linked = linked;
+    /// Records a link group: `representative` stands for the group in the timeline and
+    /// `members` are the features created with it by the same operation. Each live
+    /// member records the representative.
+    pub fn link_features(&mut self, representative: FeatureId, members: Vec<FeatureId>) {
+        if self.feature(representative).is_none() {
+            return;
         }
+        for &member in &members {
+            if member == representative {
+                continue;
+            }
+            if let Some(f) = self.feature_mut(member) {
+                f.link_representative = Some(representative);
+            }
+        }
+        if let Some(f) = self.feature_mut(representative) {
+            f.linked = members;
+        }
+    }
+
+    /// `linkedFeatures`: the other features of this feature's link group, computed at the
+    /// call. The group's representative lists its associated features in creation order
+    /// (dead ones skipped, only those of the representative's class, the representative
+    /// itself left out), then the representative is appended; the asking feature never
+    /// lists itself. A feature that is neither a member nor has members gets an empty
+    /// list. `None` (null, no error) for a dead feature or a direct design.
+    #[must_use]
+    pub fn linked_features(&self, id: FeatureId) -> Option<Vec<FeatureId>> {
+        if !self.parametric {
+            return None;
+        }
+        let feature = self.feature(id)?;
+        let representative_id = feature.link_representative.unwrap_or(id);
+        let Some(representative) = self.feature(representative_id) else {
+            return Some(Vec::new());
+        };
+        let class = representative.class();
+        let mut members: Vec<FeatureId> = representative
+            .linked
+            .iter()
+            .copied()
+            .filter(|&m| m != representative_id)
+            .filter(|&m| self.feature(m).is_some_and(|f| f.class() == class))
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        members.push(representative_id);
+        members.retain(|&m| m != id);
+        Some(members)
     }
 
     /// The feature with this id, when it is live. A handle from another component
@@ -2582,7 +2674,176 @@ impl Component {
     /// Unregisters `body` (the topology layer's body-deletion event): it no
     /// longer resolves here. Returns whether it was registered.
     pub fn unregister_body(&mut self, body: BodyId) -> bool {
+        self.body_geometries.remove(&body);
         self.bodies.remove(&body)
+    }
+
+    /// Registers `body` with its geometry (the topology layer's body-creation
+    /// event for a body whose shape is known): the handle resolves here and
+    /// the sketch-driven computes (M-Z §9) can read the shape.
+    pub fn register_body_geometry(&mut self, body: BodyId, geometry: cw_brep::BRepBody) {
+        self.bodies.insert(body);
+        self.body_geometries.insert(body, geometry);
+    }
+
+    /// Registers the geometry of a construction plane (the geometry layer's
+    /// plane-creation event): to-entity extents that name the plane terminate
+    /// on it.
+    pub fn register_plane_geometry(
+        &mut self,
+        plane: crate::extent::PlaneId,
+        geometry: cw_geom::Plane,
+    ) {
+        self.plane_geometries.insert(plane, geometry);
+    }
+
+    /// The geometry of a registered construction plane.
+    #[must_use]
+    pub fn plane_geometry(&self, plane: crate::extent::PlaneId) -> Option<&cw_geom::Plane> {
+        self.plane_geometries.get(&plane)
+    }
+
+    /// The registered construction planes in plane-id order.
+    pub(crate) fn plane_geometries_by_id(&self) -> Vec<(crate::extent::PlaneId, &cw_geom::Plane)> {
+        let mut out: Vec<_> = self
+            .plane_geometries
+            .iter()
+            .map(|(id, p)| (*id, p))
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// Registers the geometry of a construction axis (the geometry layer's
+    /// axis-creation event).
+    pub fn register_axis_geometry(
+        &mut self,
+        axis: crate::sweep::ConstructionAxisId,
+        geometry: cw_geom::InfiniteLine3D,
+    ) {
+        self.axis_geometries.insert(axis, geometry);
+    }
+
+    /// The geometry of a registered construction axis.
+    #[must_use]
+    pub fn axis_geometry(
+        &self,
+        axis: crate::sweep::ConstructionAxisId,
+    ) -> Option<&cw_geom::InfiniteLine3D> {
+        self.axis_geometries.get(&axis)
+    }
+
+    /// Registers the plane normal of a sketch (the sketch layer's sketch-creation
+    /// event).
+    pub fn register_sketch_normal(
+        &mut self,
+        sketch: crate::hole::SketchRef,
+        normal: cw_math::Vector3,
+    ) {
+        self.sketch_normals.insert(sketch, normal);
+    }
+
+    /// The registered plane normal of a sketch.
+    #[must_use]
+    pub fn sketch_normal(&self, sketch: crate::hole::SketchRef) -> Option<cw_math::Vector3> {
+        self.sketch_normals.get(&sketch).copied()
+    }
+
+    /// The bodies with geometry that resolve in the current timeline state, in
+    /// handle order (the candidates of a body search).
+    #[must_use]
+    pub fn resolved_body_geometries(&self) -> Vec<(BodyId, &cw_brep::BRepBody)> {
+        let mut out: Vec<(BodyId, &cw_brep::BRepBody)> = self
+            .body_geometries
+            .iter()
+            .filter(|(id, _)| self.resolve_body(**id).is_some())
+            .map(|(id, g)| (*id, g))
+            .collect();
+        out.sort_by_key(|(id, _)| id.index());
+        out
+    }
+
+    /// The one resolved body whose geometry holds a face with this id: `None`
+    /// when no body, or more than one, does.
+    #[must_use]
+    pub fn face_owner(&self, face: cw_topology::FaceId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.face(face).is_some())
+    }
+
+    /// The one resolved body whose geometry holds an edge with this id: `None`
+    /// when no body, or more than one, does.
+    #[must_use]
+    pub fn edge_owner(&self, edge: cw_topology::EdgeId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.edge(edge).is_some())
+    }
+
+    fn unique_owner(
+        &self,
+        holds: impl Fn(&cw_brep::BRepBody) -> bool,
+    ) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        let mut found = self
+            .resolved_body_geometries()
+            .into_iter()
+            .filter(|(_, body)| holds(body));
+        match (found.next(), found.next()) {
+            (Some(owner), None) => Some(owner),
+            _ => None,
+        }
+    }
+
+    /// The geometry of a registered body that resolves in the current
+    /// timeline state (§3.5): `None` for a body that does not resolve or was
+    /// registered without geometry.
+    #[must_use]
+    pub fn body_geometry(&self, body: BodyId) -> Option<&cw_brep::BRepBody> {
+        self.resolve_body(body)?;
+        self.body_geometries.get(&body)
+    }
+
+    /// The stored state of a live sketch-driven feature (M-Z §9), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub(crate) fn sketch_driven_state(
+        &self,
+        id: FeatureId,
+    ) -> Option<&crate::sketch_driven::SketchDrivenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sketch_driven_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored state of a live sketch-driven feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub(crate) fn sketch_driven_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut crate::sketch_driven::SketchDrivenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sketch_driven_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the state of a sketch-driven feature (the family `add` paths
+    /// allocate it). A foreign handle stores nothing here (finding 2).
+    pub(crate) fn set_sketch_driven_state(
+        &mut self,
+        id: FeatureId,
+        state: crate::sketch_driven::SketchDrivenState,
+    ) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.sketch_driven_states.len() <= idx {
+            self.sketch_driven_states.resize(idx + 1, None);
+        }
+        self.sketch_driven_states[idx] = Some(state);
     }
 
     /// Whether `body` is a registered body of this component.
@@ -2680,7 +2941,22 @@ impl Component {
                 "compute of a feature without extrude state",
             ));
         };
-        let result = crate::compute::compute_extrude(self, &state)?;
+        let (result, warning) = crate::compute::compute_extrude(self, &state)?;
+        // A side that failed while the other one built leaves a warning on the feature.
+        if let Some(f) = self.feature_mut(id) {
+            match warning {
+                Some(message) => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::WarningFeatureHealthState;
+                    f.error_or_warning_message = message;
+                }
+                None => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::HealthyFeatureHealthState;
+                    f.error_or_warning_message.clear();
+                }
+            }
+        }
         let idx = id.index() as usize;
         if self.computed.len() <= idx {
             self.computed.resize(idx + 1, None);
@@ -2690,8 +2966,8 @@ impl Component {
     }
 
     /// Runs the hole compute layer for a feature (§6 + U-HO9 dispatch): settles the
-    /// cut volume — the bore cylinder, the drill-tip cone and, once the head
-    /// dimensions are landed, the head frustum (CF-39) — and stores the
+    /// cut volume — the bore cylinder, the drill-tip cone and the counterbore or
+    /// countersink head, joined into one tool body — and stores the
     /// result. Fails with code 2 when the feature has no stored hole state, and with
     /// the compute layer's own error when the settled shape cannot be built.
     pub fn compute_hole(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
@@ -2707,6 +2983,133 @@ impl Component {
         }
         self.computed[idx] = Some(result.clone());
         Ok(result)
+    }
+
+    /// Runs the fillet compute for a feature (§7): removes the fillet from the
+    /// registered body that owns its edges and stores the result
+    /// ([`crate::compute::compute_blend`]). A failure that leaves the body
+    /// unchanged sets the feature's health to an error carrying the failure's
+    /// key; a success makes it healthy.
+    ///
+    /// # Errors
+    /// Code 2 when the feature has no stored fillet state, and the compute's own
+    /// error when the blend is not a settled shape.
+    pub fn compute_fillet(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        use crate::compute::{BlendFamily, BlendProfile, BlendSet};
+        use crate::fillet::{FilletEdgeSetKind, FilletFeatureTypes};
+        let Some(state) = self.fillet_state(id) else {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without fillet state",
+            ));
+        };
+        let (family, sets, faces) = match state.fillet_feature_type() {
+            FilletFeatureTypes::FilletFeatureType => {
+                let sets = state
+                    .edge_sets()
+                    .iter()
+                    .map(|set| BlendSet {
+                        entities: set.edges().to_vec(),
+                        profile: match set.kind() {
+                            FilletEdgeSetKind::ConstantRadius => {
+                                BlendProfile::Round(set.radius_param())
+                            }
+                            FilletEdgeSetKind::ChordLength => {
+                                BlendProfile::Chord(set.chord_length_param())
+                            }
+                            FilletEdgeSetKind::Asymmetric | FilletEdgeSetKind::VariableRadius => {
+                                BlendProfile::Unsettled
+                            }
+                        },
+                        weight: set.tangency_weight_param(),
+                    })
+                    .collect();
+                (BlendFamily::Fillet, sets, Vec::new())
+            }
+            FilletFeatureTypes::FullRoundFilletFeatureType => {
+                let face_sets = state.face_sets();
+                let faces = (0..face_sets.count())
+                    .filter_map(|i| face_sets.item(i))
+                    .flat_map(|set| {
+                        set.center_face()
+                            .into_iter()
+                            .chain(set.side_one_faces().iter().copied())
+                            .chain(set.side_two_faces().iter().copied())
+                    })
+                    .collect();
+                (BlendFamily::FullRoundFillet, Vec::new(), faces)
+            }
+            FilletFeatureTypes::RuleFilletFeatureType => {
+                return Err(FeatureError::InternalValidation(
+                    "the blend shape is not settled here",
+                ));
+            }
+        };
+        let outcome = crate::compute::compute_blend(self, family, &sets, &faces)?;
+        Ok(self.store_blend(id, outcome))
+    }
+
+    /// Runs the chamfer compute for a feature (§8), as
+    /// [`compute_fillet`](Self::compute_fillet) does for a fillet. A chamfer of a
+    /// direct design computes too.
+    ///
+    /// # Errors
+    /// Code 2 when the feature has no stored chamfer state, and the compute's own
+    /// error when the chamfer is not a settled shape.
+    pub fn compute_chamfer(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        use crate::chamfer::ChamferEdgeSetKind;
+        use crate::compute::{BlendFamily, BlendProfile, BlendSet};
+        let Some(state) = self.chamfer_state(id) else {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without chamfer state",
+            ));
+        };
+        let sets: Vec<BlendSet> = state
+            .edge_sets()
+            .iter()
+            .map(|set| BlendSet {
+                entities: set.entities().to_vec(),
+                profile: match set.kind() {
+                    ChamferEdgeSetKind::EqualDistance => BlendProfile::Equal(set.distance_param()),
+                    ChamferEdgeSetKind::TwoDistances => BlendProfile::TwoDistances(
+                        set.distance_one_param(),
+                        set.distance_two_param(),
+                        set.is_flipped(),
+                    ),
+                    ChamferEdgeSetKind::DistanceAndAngle => BlendProfile::DistanceAndAngle(
+                        set.distance_param(),
+                        set.angle_param(),
+                        set.is_flipped(),
+                    ),
+                },
+                weight: None,
+            })
+            .collect();
+        let outcome = crate::compute::compute_blend(self, BlendFamily::Chamfer, &sets, &[])?;
+        Ok(self.store_blend(id, outcome))
+    }
+
+    /// Stores a blend result and the health it leaves on the feature.
+    fn store_blend(&mut self, id: FeatureId, outcome: crate::compute::BlendOutcome) -> Computed {
+        let (result, key) = outcome;
+        if let Some(f) = self.feature_mut(id) {
+            match key {
+                Some(key) => {
+                    f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                    f.error_or_warning_message = crate::compute::blend_health_message(key);
+                }
+                None => {
+                    f.compute_health =
+                        crate::feature::FeatureHealthState::HealthyFeatureHealthState;
+                    f.error_or_warning_message.clear();
+                }
+            }
+        }
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result.clone());
+        result
     }
 
     /// Whether a feature id is live. Foreign handles are not live here (finding 2).
@@ -2785,36 +3188,32 @@ impl Component {
 
     /// `Feature.name` setter (§3.1, U-NM2):
     ///
-    /// - an **empty** name fails with code 3 **before any request**;
-    /// - for a direct-design feature (no parametric object) the setter does nothing and
-    ///   returns false **without** recording an error;
-    /// - for a parametric feature the setter builds a rename request (an
-    ///   undo label of the form "rename old to new") and executes it; a failed execution
-    ///   is code 2. No uniqueness check happens in the API layer, but the renamed
-    ///   feature replaces an unacceptable name with the unique-name helper
-    ///   — the model applies the same replacement.
+    /// - a feature with no parametric object (a direct-design feature, or a deleted one)
+    ///   does nothing and returns false **without** recording an error; no other check
+    ///   runs, not even the empty-name check;
+    /// - an **empty** name fails with code 3 before any request;
+    /// - otherwise the setter executes a rename request whose undo label names the
+    ///   current name and the requested text, each in double quotes. Execution itself
+    ///   never fails: a taken name is replaced with the unique-name helper's result
+    ///   (the label keeps the requested text).
     pub fn rename(&mut self, id: FeatureId, new_name: &str) -> Result<bool, FeatureError> {
+        let Some(f) = self.feature(id) else {
+            return Ok(false);
+        };
+        if !f.is_parametric() {
+            return Ok(false);
+        }
         if new_name.is_empty() {
             return Err(FeatureError::InvalidArgument("name"));
         }
-        let Some(f) = self.feature(id) else {
-            return Err(FeatureError::InternalValidation(
-                "rename of a deleted feature",
-            ));
-        };
-        if !f.is_parametric() {
-            // Direct design: nothing, false, no error.
-            return Ok(false);
-        }
         let old = f.name().to_owned();
-        // The rename-target path: an unacceptable (taken) name becomes the unique name.
+        // An unacceptable (taken) name becomes the unique name.
         let mut new = new_name.to_owned();
         if self.taken_names.contains(&new) {
             new = crate::feature::unique_name(&new, &self.taken_names);
         }
-        // Execute the rename request (the model records the undo label; a failed execution
-        // is code 2 — no execution failure is settled, so the model always succeeds).
-        self.undo_log.push(format!("rename {old} to {new}"));
+        self.undo_log
+            .push(format!("Rename \"{old}\" to \"{new_name}\""));
         self.taken_names.remove(&old);
         self.taken_names.insert(new.clone());
         if let Some(f) = self.feature_mut(id) {
@@ -2835,8 +3234,8 @@ impl Component {
     // ---------------------------------------------------------------------
 
     /// `Feature.deleteMe()` (§3.1): deletes the feature. Works for both parametric and
-    /// direct features. An already-deleted feature fails (the settled code is not pinned;
-    /// the model reports code 2 — `UNCERTAIN.md`); a failed request fails with code 3
+    /// direct features. An already-deleted feature fails with code 3 (the feature has
+    /// already been deleted); a failed request fails with code 3
     /// carrying the request's status text (§24.7 lists deleteMe among the requests that
     /// pass status text through).
     ///
@@ -2853,14 +3252,15 @@ impl Component {
             .get(id.index() as usize)
             .and_then(Option::as_ref)
         else {
-            return Err(FeatureError::InternalValidation(
-                "deleteMe of an already-deleted feature",
+            return Err(FeatureError::RequestFailed(
+                "the feature has already been deleted",
             ));
         };
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
         let timeline_slot = f.timeline_slot;
         let is_derive = f.class() == FeatureClass::Derive;
+        self.deleted_classes.insert(id, f.class());
         // The delete request: no request failure is settled, so the model executes it.
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
@@ -3020,6 +3420,10 @@ impl Component {
         if let Some(slot) = self.untrim_states.get_mut(id.index() as usize) {
             *slot = None;
         }
+        // The sketch-driven table loses the feature with it too (M-Z §9).
+        if let Some(slot) = self.sketch_driven_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
         // The web table loses the feature with it too (M-Z §20).
         if let Some(slot) = self.web_states.get_mut(id.index() as usize) {
             *slot = None;
@@ -3087,6 +3491,7 @@ impl Component {
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
         let is_derive = f.class() == FeatureClass::Derive;
+        self.deleted_classes.insert(id, f.class());
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
         for pid in param_ids {
@@ -3111,31 +3516,39 @@ impl Component {
     // isSuppressed (§3.1)
     // ---------------------------------------------------------------------
 
-    /// `Feature.isSuppressed` getter (§3.1): **parametric only**. The settled behaviour
-    /// on a direct design is not pinned (`UNCERTAIN.md`); the model returns the stored
-    /// flag.
+    /// `Feature.isSuppressed` getter (§3.1): the parametric feature's suppressed flag. A
+    /// feature with no parametric object (a direct feature, or a deleted one) reads false
+    /// with no error.
     #[must_use]
-    pub fn is_suppressed(&self, id: FeatureId) -> Option<bool> {
-        self.feature(id).map(Feature::is_suppressed)
+    pub fn is_suppressed(&self, id: FeatureId) -> bool {
+        self.feature(id)
+            .is_some_and(|f| f.is_parametric() && f.is_suppressed())
     }
 
-    /// `Feature.isSuppressed` setter (§3.1): parametric only. Suppressing excludes the
-    /// feature from compute; the effective health state derives to
-    /// `SuppressedFeatureHealthState` (3) while suppressed and derives back to the
-    /// compute health when unsuppressed (finding 6: health never sticks — the flag is
-    /// the only state the transition writes). A failed request fails with code 3 (§24.7).
-    /// The rollback gating of suppression is not settled (`UNCERTAIN.md`); the model
-    /// does not gate it.
-    pub fn set_suppressed(&mut self, id: FeatureId, suppressed: bool) -> Result<(), FeatureError> {
+    /// `Feature.isSuppressed` setter (§3.1). Suppressing excludes the feature from
+    /// compute; the effective health state derives to `SuppressedFeatureHealthState` (3)
+    /// while suppressed and derives back to the compute health when unsuppressed (health
+    /// never sticks — the flag is the only state the transition writes).
+    ///
+    /// The setter is not roll-back gated: the request rolls to the feature, applies the
+    /// change and restores the marker. A feature with no parametric object (direct or
+    /// deleted) returns false with no error and changes nothing. Re-suppressing a
+    /// suppressed feature succeeds; unsuppressing a feature that is not suppressed leaves
+    /// the request without a target and fails with code 3.
+    pub fn set_suppressed(
+        &mut self,
+        id: FeatureId,
+        suppressed: bool,
+    ) -> Result<bool, FeatureError> {
         let Some(f) = self.feature(id) else {
-            return Err(FeatureError::InternalValidation(
-                "suppress of a deleted feature",
-            ));
+            return Ok(false);
         };
         if !f.is_parametric() {
-            // Parametric only; the direct-design failure mode is not settled.
-            return Err(FeatureError::InternalValidation(
-                "isSuppressed on a direct feature",
+            return Ok(false);
+        }
+        if !suppressed && !f.is_suppressed() {
+            return Err(FeatureError::RequestFailed(
+                "no suppressed feature to unsuppress",
             ));
         }
         if let Some(f) = self.feature_mut(id) {
@@ -3143,7 +3556,7 @@ impl Component {
         }
         // A suppression change is a timeline evaluation.
         self.evaluate_timeline();
-        Ok(())
+        Ok(true)
     }
 
     // ---------------------------------------------------------------------
@@ -3368,6 +3781,7 @@ impl Component {
         }
         if let Some(def) = self.extents.get_mut(extent.index() as usize) {
             def.parent = Some(feature);
+            def.set_side_two(role == ExtentRole::SideTwo);
         }
         if let Some(f) = self.feature_mut(feature) {
             match role {
@@ -3401,6 +3815,184 @@ impl Component {
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {
         self.params.allocate(role, expression)
+    }
+
+    /// The `targetBaseFeature` check of a feature input (§1.4), in order: a target that is
+    /// not a base feature is code 3; a base feature that no longer exists is code 2; a
+    /// base feature not between `startEdit` and `finishEdit` is code 3.
+    pub fn check_target_base_feature(&self, target: FeatureId) -> Result<(), FeatureError> {
+        let class = self
+            .feature(target)
+            .map(Feature::class)
+            .or_else(|| self.deleted_classes.get(&target).copied());
+        if class != Some(FeatureClass::BaseFeature) {
+            return Err(FeatureError::RequestFailed(
+                "the target base feature is not a base feature",
+            ));
+        }
+        if self.feature(target).is_none() {
+            return Err(FeatureError::InternalValidation(
+                "the target base feature no longer exists",
+            ));
+        }
+        let editing = self
+            .base_feature_state(target)
+            .is_some_and(BaseFeatureState::is_editing);
+        if !editing {
+            return Err(FeatureError::RequestFailed(
+                "the target base feature must be in an edit state before items are added",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sets the document units real input values are written in (a millimetre document
+    /// writes −2 cm as `-20.00 mm`).
+    pub fn set_document_units(&mut self, system: cw_units::UnitSystem) {
+        self.document_units = UnitContext::for_system(system);
+    }
+
+    /// The document units: a bare number in a length expression reads in the
+    /// document's default length unit.
+    #[must_use]
+    pub fn document_units(&self) -> &UnitContext {
+        &self.document_units
+    }
+
+    /// Sets the display preferences parameter expressions are written with.
+    pub fn set_display_settings(&mut self, settings: cw_units::DisplaySettings) {
+        self.display_settings = settings;
+    }
+
+    /// The expression text an input value becomes in a parameter of `role`: an expression
+    /// is kept exactly as typed; a real is written in the document's display unit for the
+    /// role with the display precision ([`crate::parameter::format_role_value`]).
+    #[must_use]
+    pub fn value_expression(&self, role: &str, value: &crate::ValueInput) -> String {
+        match value {
+            crate::ValueInput::Expression(text) => text.clone(),
+            crate::ValueInput::Real(v) => crate::parameter::format_role_value(
+                *v,
+                role,
+                &self.document_units,
+                &self.display_settings,
+            ),
+        }
+    }
+
+    /// Allocates a parameter of `role` whose expression is the input value
+    /// ([`Self::value_expression`]).
+    pub fn allocate_value_param(
+        &mut self,
+        role: &'static str,
+        value: &crate::ValueInput,
+    ) -> ParamId {
+        let id = self.params.allocate(role, "");
+        self.write_value(id, value);
+        id
+    }
+
+    /// Writes an input value into a live parameter as its expression text
+    /// ([`Self::value_expression`] with the parameter's role). A dead handle writes
+    /// nothing.
+    pub fn write_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        let Some(units) = self
+            .params
+            .get(id)
+            .map(crate::parameter::ModelParameter::units)
+        else {
+            return;
+        };
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_units_value(
+                    *v,
+                    units,
+                    &self.document_units,
+                    &self.display_settings,
+                );
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(text) => {
+                if let Some(param) = self.params.get_mut(id) {
+                    param.set_expression(text);
+                }
+            }
+        }
+    }
+
+    /// Allocates a parameter of `role` that carries `units` (`cm`, `rad` or empty) in
+    /// place of its role's unit.
+    pub(crate) fn allocate_param_with_units(
+        &mut self,
+        role: &'static str,
+        units: &'static str,
+    ) -> ParamId {
+        let id = self.params.allocate(role, "0");
+        if let Some(param) = self.params.get_mut(id) {
+            param.set_units(units);
+        }
+        id
+    }
+
+    /// Writes a value the way a parameter created without an expression shows it:
+    /// generated from the value with the general precision, zeros hidden, no unit
+    /// ([`crate::parameter::format_generated_value`]). An expression input is kept.
+    pub(crate) fn write_generated_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_generated_value(*v, &self.display_settings);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
+    /// Writes a value the way a value given without a unit string shows: the
+    /// shortest text that reads back to the same number
+    /// ([`crate::parameter::format_bare_value`]); an expression input is kept.
+    pub(crate) fn write_bare_value(&mut self, id: ParamId, value: &crate::ValueInput) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text = crate::parameter::format_bare_value(*v);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
+    /// Writes a real value in an explicitly named unit
+    /// ([`crate::parameter::format_value_with_unit`]); an expression input is kept.
+    pub(crate) fn write_value_in(
+        &mut self,
+        id: ParamId,
+        value: &crate::ValueInput,
+        unit: &cw_units::ComplexUnit,
+    ) {
+        match value {
+            crate::ValueInput::Real(v) => {
+                let text =
+                    crate::parameter::format_value_with_unit(*v, unit, &self.display_settings);
+                self.write_real_text(id, &text, *v);
+            }
+            crate::ValueInput::Expression(_) => self.write_value(id, value),
+        }
+    }
+
+    fn write_real_text(&mut self, id: ParamId, text: &str, value: f64) {
+        if let Some(param) = self.params.get_mut(id) {
+            param.set_real(text, value);
+        }
+    }
+
+    /// Adds a user parameter with a chosen name; it uses up one number of the shared
+    /// `d<n>` counter (an empty or taken name is code 3).
+    pub fn add_user_parameter(
+        &mut self,
+        name: &str,
+        expression: &str,
+    ) -> Result<ParamId, FeatureError> {
+        self.params.add_user(name, expression)
     }
 
     /// Frees a parameter this component owns: the delete paths free a feature's
@@ -3453,7 +4045,7 @@ impl Component {
     }
 
     /// The undo labels of executed requests, in order (§3.1: the rename request's label is
-    /// of the form "rename old to new").
+    /// of the form `Rename "old" to "new"`).
     #[must_use]
     pub fn undo_log(&self) -> &[String] {
         &self.undo_log
@@ -3629,9 +4221,9 @@ mod tests {
         let f = c.add_feature(FeatureClass::Extrude);
         assert!(c.rename(f, "MyExtrude").unwrap());
         assert_eq!(c.name(f).unwrap(), "MyExtrude");
-        // The undo label is of the form "rename old to new".
+        // The undo label names both names in double quotes.
         assert_eq!(c.undo_log().len(), 1);
-        assert_eq!(c.undo_log()[0], "rename Extrude1 to MyExtrude");
+        assert_eq!(c.undo_log()[0], "Rename \"Extrude1\" to \"MyExtrude\"");
     }
 
     #[test]
@@ -3680,7 +4272,7 @@ mod tests {
         let mut c = Component::new();
         let f = c.add_feature(FeatureClass::Extrude);
         c.set_suppressed(f, true).unwrap();
-        assert!(c.is_suppressed(f).unwrap());
+        assert!(c.is_suppressed(f));
         assert_eq!(
             c.feature(f).unwrap().health_state(),
             crate::feature::FeatureHealthState::SuppressedFeatureHealthState
@@ -3695,7 +4287,7 @@ mod tests {
         let f = c.add_feature(FeatureClass::Extrude);
         c.set_suppressed(f, true).unwrap();
         c.set_suppressed(f, false).unwrap();
-        assert!(!c.is_suppressed(f).unwrap());
+        assert!(!c.is_suppressed(f));
         assert_eq!(
             c.feature(f).unwrap().health_state(),
             crate::feature::FeatureHealthState::HealthyFeatureHealthState

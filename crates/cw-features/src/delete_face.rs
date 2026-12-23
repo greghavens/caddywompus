@@ -465,10 +465,10 @@ mod tests {
         // the settled §1.10 string; §1.3 lists DeleteFaceFeature among the
         // proxyable classes.
         assert_eq!(FeatureClass::DeleteFace.index(), 15);
-        assert_eq!(FeatureClass::COUNT, 49);
+        assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(
             FeatureClass::DeleteFace.class_type(),
-            "adsk::fusion::DeleteFaceFeature"
+            "cw::features::DeleteFaceFeature"
         );
         assert!(FeatureClass::DeleteFace.is_proxyable());
         // The name key is settled (U-NM1), unlike the M-Z surface utilities.

@@ -21,8 +21,8 @@
 //! expression needs no roll-back (§1.6): [`ParameterRegistry::set_expression`] validates
 //! the edit and re-evaluates every dependent parameter.
 //!
-//! The role→quantity mapping below is read off the role names of §24.6; the two roles the
-//! section does not pin down (`MidParams`, `Revolutions`) are registered in `UNCERTAIN.md`.
+//! The role→quantity mapping below is read off the role names of §24.6: the fillet
+//! mid-point position (`MidParams`) and the coil `Revolutions` are unitless.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -63,12 +63,19 @@ impl ParamId {
 /// The name is the auto-generated `d1`, `d2`, ... label (§24.6); the role is the internal
 /// identifier the modeling layer attaches when it creates the parameter (the custom-feature
 /// header names two extrude roles and a fillet radius role as examples).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelParameter {
     name: String,
     role: &'static str,
     expression: String,
     comment: Option<String>,
+    /// The exact value (internal units) of a parameter written from a real input:
+    /// the expression shows it at the display precision, the value keeps every digit.
+    /// Any expression edit drops it.
+    exact: Option<f64>,
+    /// The unit this parameter is created with when it differs from its role's (a
+    /// sweep's path fractions share the extrude distance roles but carry no unit).
+    units: Option<&'static str>,
 }
 
 impl ModelParameter {
@@ -78,7 +85,14 @@ impl ModelParameter {
             role,
             expression,
             comment: None,
+            exact: None,
+            units: None,
         }
+    }
+
+    /// Gives the parameter its own unit (`cm`, `rad` or empty), in place of its role's.
+    pub(crate) const fn set_units(&mut self, units: &'static str) {
+        self.units = Some(units);
     }
 
     /// The auto-generated name (`d1`, `d2`, ...).
@@ -91,6 +105,12 @@ impl ModelParameter {
     #[must_use]
     pub const fn role(&self) -> &'static str {
         self.role
+    }
+
+    /// Gives the parameter another role (an edit that reuses a parameter record
+    /// for a different value, such as a chamfer set changing kind).
+    pub(crate) const fn set_role(&mut self, role: &'static str) {
+        self.role = role;
     }
 
     /// The parameter expression text.
@@ -117,13 +137,30 @@ impl ModelParameter {
     /// top of it.
     pub fn set_expression(&mut self, expression: &str) {
         self.expression = expression.to_owned();
+        self.exact = None;
+    }
+
+    /// Writes a real value: the display text as the expression, the exact value
+    /// (internal units) as the value.
+    pub(crate) fn set_real(&mut self, text: &str, value: f64) {
+        self.expression = text.to_owned();
+        self.exact = Some(value);
+    }
+
+    /// The exact value of a parameter written from a real input.
+    #[must_use]
+    pub(crate) const fn exact(&self) -> Option<f64> {
+        self.exact
     }
 
     /// The expected unit string of this parameter's role: `cm` for lengths, `rad` for
     /// angles, empty for unitless counts and weights.
     #[must_use]
     pub fn units(&self) -> &'static str {
-        role_units(self.role)
+        match self.units {
+            Some(units) => units,
+            None => role_units(self.role),
+        }
     }
 
     /// Evaluates a **standalone** expression (no parameter references) to a value in
@@ -139,6 +176,9 @@ impl ModelParameter {
     /// [`FeatureError::Expression`] (code 6) when the expression fails to parse, type-check
     /// or evaluate.
     pub fn value(&self, context: &UnitContext) -> Result<f64, FeatureError> {
+        if let Some(v) = self.exact {
+            return Ok(v);
+        }
         let units = self.units();
         evaluate_expression(&self.expression, units, context, &NoVariables)
             .map_err(|e| FeatureError::Expression(e.to_string()))
@@ -152,23 +192,30 @@ impl fmt::Display for ModelParameter {
 }
 
 /// Roles created unitless by the modeling layer (§24.6): tangency weights, pattern counts.
-/// `Revolutions` (coil) is a count but its unitless-ness is a capture item (`UNCERTAIN.md`).
-/// `countV` is confirmed by the rectangular-pattern data (a count parameter) — §24.6 is silent
-/// but the count is a count.
+/// `MidParams` (the fillet mid-point position) and `Revolutions` (coil) are unitless.
+/// `CountV` is the rectangular pattern's second count.
 /// (The same set is encoded in [`role_units`]; the table exists for documentation reads.)
 pub const UNITLESS_ROLES: &[&str] = &[
     "countU",
-    "countV",
+    "CountV",
     "TangencyWeight",
     "Start Weight",
     "End Weight",
     "MidParams",
+    "Revolutions",
+    "DistanceOne",
+    "DistanceTwo",
+    "ScaleFactor",
+    "ScaleX",
+    "ScaleY",
+    "ScaleZ",
 ];
 
 /// The expected unit string of a role: `cm` for lengths, `rad` for angles, `""` for
-/// unitless counts, weights and positions. Read off the §24.6 role list; a variable-radius
-/// fillet's `MidParams` is the mid point's position along the edge, a number between 0
-/// and 1, so it is unitless.
+/// unitless counts and weights. Read off the §24.6 role list. The sketch-driven families
+/// (M-Z §9) have no §24.6 row; their roles are the stored system names of the
+/// parameters: `AlongAngle`/`AgainstAngle`, `ruledAngle` and `DraftAngle` (Web keeps
+/// `rDraftAngle`) are angles, `ScaleFactor`/`ScaleX`/`ScaleY`/`ScaleZ` unitless.
 #[must_use]
 pub fn role_units(role: &str) -> &'static str {
     match role {
@@ -183,12 +230,185 @@ pub fn role_units(role: &str) -> &'static str {
         | "End TakeOff Angle"
         | "Angle1"
         | "Angle2"
-        | "TotalAngle" => "rad",
-        // Unitless counts and weights.
-        "countU" | "countV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams" => "",
+        | "TotalAngle"
+        | "AlongAngle"
+        | "AgainstAngle"
+        | "ruledAngle"
+        | "DraftAngle"
+        | "rDraftAngle"
+        | "TwistAngle" => "rad",
+        // Unitless counts, weights and scale factors.
+        "countU" | "CountV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
+        | "Revolutions" | "DistanceOne" | "DistanceTwo" => "",
+        "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
         _ => "cm",
+    }
+}
+
+/// The expression text a real input value becomes when it is written into a parameter of
+/// this role. A length or angle role is written in the document's unit for its quantity
+/// ([`format_value_with_unit`]: in a millimetre document 1 cm reads `10.00 mm`); a unitless
+/// role is written as the shortest number text that reads back to the same value
+/// ([`format_bare_value`]: `1`, `2.5`, `0.123456`).
+#[must_use]
+pub fn format_role_value(
+    value: f64,
+    role: &str,
+    context: &UnitContext,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    format_units_value(value, role_units(role), context, settings)
+}
+
+/// [`format_role_value`] for a parameter of the given unit (`cm`, `rad` or empty).
+#[must_use]
+pub fn format_units_value(
+    value: f64,
+    units: &str,
+    context: &UnitContext,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    match units {
+        "cm" => format_value_with_unit(value, &context.length, settings),
+        "rad" => format_value_with_unit(value, &context.angle, settings),
+        _ => format_bare_value(value),
+    }
+}
+
+/// Decimals a real value is written with when it carries a unit (degrees use the angular
+/// precision instead).
+pub const UNIT_VALUE_DECIMALS: u32 = 7;
+
+/// A value in a unit, at or below this magnitude (but not zero), is written as zero rather
+/// than in scientific form.
+const SCIENTIFIC_FLOOR: f64 = 1e-10;
+/// A value in a unit below this magnitude is written in scientific form.
+const SCIENTIFIC_BELOW: f64 = 1e-4;
+/// A value in a unit above this magnitude is written in scientific form.
+const SCIENTIFIC_ABOVE: f64 = 99_999.999_9;
+/// A value in a unit at or above this magnitude is always written in scientific form.
+const SCIENTIFIC_ALWAYS: f64 = 2_147_483_646.0;
+/// The bias added to the magnitude before it is rounded to the fixed decimals.
+const ROUNDING_BIAS: f64 = 1e-10;
+
+/// A real value written in `unit`: converted from internal units, then written with
+/// [`UNIT_VALUE_DECIMALS`] decimals (degrees with the angular precision), trailing zeros
+/// hidden down to the minimum precision of `settings` (the point is dropped when only
+/// zeros were left), one space and the unit text. With scientific notation on, a value
+/// whose magnitude in the unit lies between 1e-10 and 1e-4, above 99999.9999, or at or
+/// above 2147483646 is written as a mantissa with the scientific precision, a capital
+/// `E` and a signed two-digit exponent (`1.000E-08 mm`), without hiding zeros.
+#[must_use]
+pub fn format_value_with_unit(
+    value: f64,
+    unit: &cw_units::ComplexUnit,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    let v = unit.from_internal(value);
+    let is_degree = unit
+        .as_simple()
+        .filter(|factor| factor.prefix.is_none())
+        .is_some_and(|factor| factor.unit == cw_units::SimpleUnit::Degree);
+    let decimals = if is_degree {
+        settings
+            .angular_precision
+            .min(cw_units::display::MAX_PRECISION)
+    } else {
+        UNIT_VALUE_DECIMALS
+    };
+    let magnitude = v.abs();
+    let scientific = settings.scientific_notation
+        && v.is_finite()
+        && ((magnitude > SCIENTIFIC_FLOOR && magnitude < SCIENTIFIC_BELOW)
+            || magnitude > SCIENTIFIC_ABOVE
+            || magnitude >= SCIENTIFIC_ALWAYS);
+    let mut out = if scientific {
+        format_scientific(
+            v,
+            settings
+                .scientific_precision
+                .min(cw_units::display::MAX_PRECISION),
+        )
+    } else {
+        let biased = if v.is_finite() {
+            v + ROUNDING_BIAS.copysign(v)
+        } else {
+            v
+        };
+        let mut text = format!("{biased:.prec$}", prec = decimals as usize);
+        hide_trailing_zeros(&mut text, settings.minimum_precision.min(decimals));
+        drop_negative_zero(&mut text);
+        text
+    };
+    if !unit.is_unitless() {
+        let start = out.len();
+        out.push_str(cw_units::display::VALUE_UNIT_SEPARATOR);
+        let text_start = out.len();
+        cw_units::display::write_unit_text(&mut out, unit, settings);
+        if cw_units::display::unit_text_is_attached(&out[text_start..]) {
+            out.replace_range(start..text_start, "");
+        }
+    }
+    out
+}
+
+/// A real value written without a unit: the shortest number text that reads back to
+/// exactly the same value (`1`, `2.5`, `0.123456`); zero is `0`.
+#[must_use]
+pub fn format_bare_value(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    format!("{value}")
+}
+
+/// The expression a parameter gets when it is created without one: the value with the
+/// general precision of `settings`, trailing zeros hidden down to none, and no unit
+/// (`1`, `0.5`, `0.123`).
+#[must_use]
+pub fn format_generated_value(value: f64, settings: &cw_units::DisplaySettings) -> String {
+    let decimals = settings
+        .general_precision
+        .min(cw_units::display::MAX_PRECISION);
+    let mut text = format!("{value:.prec$}", prec = decimals as usize);
+    hide_trailing_zeros(&mut text, 0);
+    drop_negative_zero(&mut text);
+    text
+}
+
+/// `v` as a mantissa with `precision` decimals, a capital `E` and a signed exponent of at
+/// least two digits.
+fn format_scientific(v: f64, precision: u32) -> String {
+    let text = format!("{v:.prec$e}", prec = precision as usize);
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}E{sign}{:02}", exponent.unsigned_abs())
+}
+
+/// Removes trailing zeros after the decimal point, keeping at least `minimum` decimals;
+/// the point goes when no decimal is left.
+fn hide_trailing_zeros(text: &mut String, minimum: u32) {
+    let Some(dot) = text.find('.') else {
+        return;
+    };
+    let keep = dot + 1 + minimum as usize;
+    while text.len() > keep && text.ends_with('0') {
+        text.pop();
+    }
+    if text.len() == dot + 1 {
+        text.pop();
+    }
+}
+
+/// A value that rounded to zero is written without its minus sign.
+fn drop_negative_zero(text: &mut String) {
+    if text.starts_with('-') && text[1..].bytes().all(|b| b == b'0' || b == b'.') {
+        text.remove(0);
     }
 }
 
@@ -221,14 +441,44 @@ impl ParameterRegistry {
     /// expression. The name is `d{next}` with `next` incremented; later allocations never
     /// reuse a deleted parameter's number.
     pub fn allocate(&mut self, role: &'static str, expression: &str) -> ParamId {
-        let name = format!("d{}", self.next);
-        // Finding 14: the numbering is checked — an exhausted counter reports before it
-        // is written, and the index is the store's length checked against the wide
-        // handle, so no allocation can truncate or reissue an existing number.
+        // A number whose name is already taken (by a user parameter named like a model
+        // parameter) is skipped and stays used.
+        let name = loop {
+            let candidate = format!("d{}", self.next);
+            // The numbering is checked: an exhausted counter reports before it is
+            // written, so no allocation can truncate or reissue an existing number.
+            self.next = counter_next(self.next, "parameter number");
+            if !self.is_name_taken(&candidate) {
+                break candidate;
+            }
+        };
+        self.push(ModelParameter::new(name, role, expression.to_owned()))
+    }
+
+    /// Adds a user parameter with a chosen name. Creating it uses up one number of the
+    /// shared counter, so the next model parameter starts one higher. An empty or taken
+    /// name is a caller mistake (code 3).
+    pub fn add_user(&mut self, name: &str, expression: &str) -> Result<ParamId, FeatureError> {
+        if name.is_empty() || self.is_name_taken(name) {
+            return Err(FeatureError::InvalidArgument("name"));
+        }
         self.next = counter_next(self.next, "parameter number");
+        Ok(self.push(ModelParameter::new(
+            name.to_owned(),
+            "",
+            expression.to_owned(),
+        )))
+    }
+
+    /// Whether a live parameter already carries this name.
+    #[must_use]
+    pub fn is_name_taken(&self, name: &str) -> bool {
+        self.live().any(|(_, p)| p.name() == name)
+    }
+
+    fn push(&mut self, parameter: ModelParameter) -> ParamId {
         let index = arena_index(self.params.len());
-        self.params
-            .push(Some(ModelParameter::new(name, role, expression.to_owned())));
+        self.params.push(Some(parameter));
         ParamId(self.owner, index)
     }
 
@@ -325,6 +575,10 @@ impl ParameterRegistry {
         let p = self.get(id).ok_or(FeatureError::Expression(
             "reference to a deleted or unknown parameter".to_owned(),
         ))?;
+        if let Some(v) = p.exact() {
+            memo.insert(id.index(), v);
+            return Ok(v);
+        }
         if visiting.contains(&id.index()) {
             return Err(FeatureError::Expression(format!(
                 "circular parameter reference through {}",
@@ -649,6 +903,49 @@ mod tests {
         assert_eq!(role_units("Distance 1"), "cm");
         assert_eq!(role_units("Rotate Angle"), "rad");
         assert_eq!(role_units("Distance"), "cm");
+    }
+
+    #[test]
+    fn sketch_driven_roles_carry_their_kinds() {
+        // Angles read a bare number in radians.
+        for role in [
+            "AlongAngle",
+            "AgainstAngle",
+            "ruledAngle",
+            "DraftAngle",
+            "rDraftAngle",
+        ] {
+            assert_eq!(role_units(role), "rad", "{role}");
+        }
+        // The scale factors are unitless.
+        for role in ["ScaleFactor", "ScaleX", "ScaleY", "ScaleZ"] {
+            assert_eq!(role_units(role), "", "{role}");
+            assert!(UNITLESS_ROLES.contains(&role));
+        }
+        // Lengths stay centimetres.
+        for role in [
+            "ruledDistance",
+            "Thickness",
+            "Depth",
+            "FilletRadius",
+            "innerThickness",
+            "outerThickness",
+            "rDistance",
+            "rThickness",
+            "rDepth",
+            "rFilletRadius",
+            "rParamInnerThickness",
+            "rParamOuterThickness",
+        ] {
+            assert_eq!(role_units(role), "cm", "{role}");
+        }
+        // A bare number in an angle role reads in radians, in a factor role
+        // as a plain number.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let angle = reg.allocate("AlongAngle", "1.5");
+        assert!((reg.value(angle, &ctx()).unwrap() - 1.5).abs() < 1e-12);
+        let factor = reg.allocate("ScaleFactor", "2");
+        assert!((reg.value(factor, &ctx()).unwrap() - 2.0).abs() < 1e-12);
     }
 
     #[test]

@@ -10,10 +10,11 @@
 //!   instead, but then the collection must hold **exactly one** entry. The
 //!   same-kind validation runs in `createInput` (the §9.1 circular-pattern
 //!   precedent) and in the `inputEntities` feature setter.
-//! - §4.1 `mirrorPlane` is a planar BRepFace or a ConstructionPlane. The
-//!   planarity of a BRepFace is a kernel property this layer cannot read
-//!   (capture item, `UNCERTAIN.md`). `mirrorPlane` is **parametric designs
-//!   only**.
+//! - §4.1 `mirrorPlane` is a BRepFace or a ConstructionPlane. No planarity
+//!   check runs anywhere: at `add` the mirror plane of a face goes through the
+//!   face's centre with the surface normal at the middle of its parameter
+//!   range (reversed for a reversed face). `mirrorPlane` is **parametric
+//!   designs only**.
 //! - §4.1 `MirrorFeatureInput` defaults: `patternComputeOption`
 //!   **AdjustPatternCompute** (2, the shared pattern-input constructor),
 //!   `isCombine` **false**, `stitchTolerance` `ValueInput.createByReal(0.01)`
@@ -26,18 +27,17 @@
 //!   (read-only reference; edit its value — there is no feature-side setter).
 //!   `patternElements` is a `PatternElements` (§4.6); `resultFeatures` is
 //!   **null when parametric** (the shared pattern implementation
-//!   returns null for every parametric pattern — the Mirror header
-//!   wording is wrong, resolved round 3).
-//! - §4.1 storage: every API-created mirror gets a stitch-tolerance model
-//!   parameter (the mirror data creates a length-typed
-//!   parameter) **whether or not `isCombine` is true**. The §24.6 role table
-//!   does not confirm a role string for it, so the model allocates the
-//!   parameter with the provisional role `mirrorStitchTolerance` (capture item,
-//!   `UNCERTAIN.md`). The base data is built with a pattern count of 2
-//!   (original + mirror), so `patternElements` enumerates two elements.
-//! - §6.3 state pattern: the state readbacks return null for a direct feature;
-//!   the role parameter resolves on both design kinds (the shared add body
-//!   allocates it).
+//!   returns null for every parametric pattern).
+//! - §4.1 storage: a parametric mirror of faces, bodies or features owns one
+//!   parameter, `mirrorStitchTolerance` (a length), holding the input's
+//!   stitch tolerance (0.01 cm by default), whether or not `isCombine` is set.
+//!   A mirror of construction geometry or of occurrences, and every mirror in
+//!   a direct design, owns no parameter, and its `stitchTolerance` read fails
+//!   with code 2. The base data is built with a pattern count of 2 (original
+//!   + mirror), so `patternElements` enumerates two elements.
+//! - `createInput` and the `inputEntities` setter accept an empty entity list;
+//!   `add` fails on it with code 2 and creates nothing.
+//! - §6.3 state pattern: the state readbacks return null for a direct feature.
 
 use cw_topology::{BodyId, FaceId};
 
@@ -105,10 +105,9 @@ impl MirrorEntity {
     }
 }
 
-/// The mirror plane (§4.1): a planar BRepFace or a ConstructionPlane. The
-/// planarity of a BRepFace is a kernel property this layer cannot read
-/// (capture item, `UNCERTAIN.md`); the type-level restriction to the two
-/// accepted classes is the modelled surface.
+/// The mirror plane (§4.1): a BRepFace or a ConstructionPlane. Any face is
+/// accepted, planar or not: the mirror uses the plane through the face's
+/// centre with the face normal at the middle of its parameter range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MirrorPlane {
     /// A planar BRepFace.
@@ -366,12 +365,9 @@ impl MirrorState {
 /// entity. Runs in `createInput` and in the `inputEntities` feature setter (the
 /// §9.1 circular-pattern precedent).
 fn validate_mirror_entity_kinds(entities: &[MirrorEntity]) -> Result<(), FeatureError> {
+    // An empty collection passes here; `add` rejects it with code 2.
     let Some(&first_entity) = entities.first() else {
-        // An empty collection carries no entity to mirror (§4.1); treated as a
-        // rejected argument (the settled ground truth covers null only — pin).
-        return Err(FeatureError::InvalidArgument(
-            "the input entity collection is empty (§4.1)",
-        ));
+        return Ok(());
     };
     let first = first_entity.kind();
     if entities.iter().all(|e| e.kind() == first) {
@@ -445,8 +441,7 @@ impl<'a> MirrorFeatures<'a> {
 
     /// §4.1 `createInput(inputEntities, mirrorPlane)`: the entities and the
     /// plane are stored through the input. The same-kind rule runs here (the
-    /// §9.1 precedent). The planarity of a BRepFace plane is a kernel property
-    /// this layer cannot read (capture item, `UNCERTAIN.md`).
+    /// §9.1 precedent). Any face is accepted as the plane.
     #[must_use]
     pub fn create_input(
         input_entities: Vec<MirrorEntity>,
@@ -494,9 +489,7 @@ impl<'a> MirrorFeatures<'a> {
 /// (§24) before they are returned.
 ///
 /// # Errors
-/// Code 3 for an empty entity collection or a same-kind violation at request
-/// time. The §24.7 mirror rows are not listed separately, so the creation
-/// checks mirror the input-entity rules (§4.1).
+/// Code 2 for an empty entity collection; code 3 for a same-kind violation.
 pub fn add_mirror(
     comp: &mut Component,
     input: &MirrorFeatureInput,
@@ -510,16 +503,9 @@ pub fn add_mirror(
     }
 }
 
-/// The provisional role of the stitch-tolerance parameter. §24.6 does not
-/// confirm a role string for the mirror families; the model allocates the
-/// parameter the storage note describes (a length-typed parameter)
-/// with this provisional role (capture item,
-/// `UNCERTAIN.md`).
+/// The role of the stitch-tolerance parameter: a length.
 const MIRROR_ROLES: &[&str] = &["mirrorStitchTolerance"];
 
-/// The creation checks and the feature creation (§4.1): the entity list is
-/// validated, the feature is created with the provisional stitch-tolerance
-/// role, and the state is stored on parametric designs only.
 /// §3.5: a body or occurrence an active Remove has removed is absent in the
 /// current timeline state, so it cannot be mirrored (code 3).
 fn check_removed_entities(comp: &Component, entities: &[MirrorEntity]) -> Result<(), FeatureError> {
@@ -533,35 +519,52 @@ fn check_removed_entities(comp: &Component, entities: &[MirrorEntity]) -> Result
     }))
 }
 
+/// The creation checks and the feature creation (§4.1): an empty entity list
+/// fails with code 2, the same-kind rule with code 3; a parametric mirror of
+/// faces, bodies or features owns the stitch-tolerance parameter with the
+/// input's value; construction-geometry and occurrence mirrors, and direct
+/// mirrors, own no parameter. The state is stored on parametric designs only.
 fn create_mirror(
     comp: &mut Component,
     input: &MirrorFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The §4.1 same-kind rule (an empty collection or a mixed-kind list fails).
+    let Some(first) = input.input_entities.first() else {
+        return Err(FeatureError::InternalValidation(
+            "the mirror has no input entities",
+        ));
+    };
     validate_mirror_entity_kinds(&input.input_entities)?;
     check_removed_entities(comp, &input.input_entities)?;
 
-    // The request executes: the provisional role parameter is allocated in the
-    // fixed source order. A direct design gets no timeline node (§3.1).
+    let owns_tolerance = comp.is_parametric_component()
+        && matches!(
+            first,
+            MirrorEntity::BRepFace(_) | MirrorEntity::BRepBody(_) | MirrorEntity::Feature(_)
+        );
+    let roles: &[&'static str] = if owns_tolerance { MIRROR_ROLES } else { &[] };
+
+    // A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::Mirror, MIRROR_ROLES)
+        comp.add_feature_with_roles(FeatureClass::Mirror, roles)
     } else {
-        comp.add_feature_without_timeline(FeatureClass::Mirror, MIRROR_ROLES)
+        comp.add_feature_without_timeline(FeatureClass::Mirror, roles)
     };
+    let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
+        Some(f) => f.parameters().to_vec(),
+        None => {
+            return Err(FeatureError::InternalValidation(
+                "the fresh mirror feature is not live",
+            ));
+        }
+    };
+    if let Some(pid) = param_ids.first() {
+        comp.write_value(*pid, &input.stitch_tolerance);
+    }
 
     // The state is stored on parametric designs only (the §6.3 state pattern):
     // a direct feature has no timeline object, so its state readbacks return
-    // null. The stitch-tolerance role parameter exists on both design kinds (the
-    // shared add body allocates it).
+    // null.
     if comp.is_parametric_component() {
-        let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh mirror feature is not live",
-                ));
-            }
-        };
         let mut state = MirrorState::new(input);
         state.set_param_ids(param_ids);
         comp.set_mirror_state(id, state);
@@ -639,13 +642,16 @@ impl<'a> MirrorFeature<'a> {
     }
 
     /// `stitchTolerance -> ModelParameter` (§4.1): a read-only reference — edit
-    /// its value through the parameter. Resolves on both design kinds (the
-    /// shared add body allocates it); `None` when the feature carries no such
-    /// parameter. There is no feature-side setter (the ground truth lists the
-    /// member as a ModelParameter only).
-    #[must_use]
-    pub fn stitch_tolerance(&self) -> Option<&'a ModelParameter> {
+    /// its value through the parameter. There is no feature-side setter.
+    ///
+    /// # Errors
+    /// Code 2 when the mirror owns no stitch-tolerance parameter (a mirror of
+    /// construction geometry or occurrences, or a direct mirror).
+    pub fn stitch_tolerance(&self) -> Result<&'a ModelParameter, FeatureError> {
         self.param_by_role("mirrorStitchTolerance")
+            .ok_or(FeatureError::InternalValidation(
+                "the mirror has no stitch tolerance",
+            ))
     }
 
     /// `patternElements -> PatternElements` (§4.1, §4.6): the mirror's base data
@@ -662,15 +668,14 @@ impl<'a> MirrorFeature<'a> {
         Some(PatternElements::new(elements))
     }
 
-    /// `resultFeatures -> ObjectCollection` (§4.1, resolved round 3): **null
-    /// when parametric** — the shared pattern implementation returns null for
-    /// every parametric pattern; the Mirror header wording is wrong. A
-    /// direct-modeling mirror returns a new collection of every sub-feature;
-    /// the sub-features are kernel output and are not modelled at this layer,
-    /// so a direct design also reads `None` here (pin, `UNCERTAIN.md`).
+    /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
+    /// direct-modeling pattern returns a collection of its sub-features, walking
+    /// the occurrences in index order and, within each, a nested pattern's
+    /// sub-features before the feature itself; no occurrence features are
+    /// modelled, so the collection is empty.
     #[must_use]
     pub fn result_features(&self) -> Option<Vec<FeatureId>> {
-        None
+        (!self.comp.is_parametric_component()).then(Vec::new)
     }
 
     // -----------------------------------------------------------------------
@@ -687,6 +692,12 @@ impl<'a> MirrorFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         validate_mirror_entity_kinds(&entities)?;
+        // The edit request needs at least one entity, as `add` does.
+        if entities.is_empty() {
+            return Err(FeatureError::InternalValidation(
+                "the mirror has no input entities",
+            ));
+        }
         check_removed_entities(comp, &entities)?;
         if let Some(s) = comp.mirror_state_mut(feature) {
             s.set_input_entities(entities);
@@ -867,14 +878,14 @@ mod tests {
         let id = add_mirror(&mut comp, &input).unwrap();
         let feature = MirrorFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        // The provisional stitch-tolerance role is allocated.
+        // The stitch-tolerance parameter is allocated.
         let f = feature.feature().unwrap();
         assert_eq!(f.parameters().len(), 1);
         assert_eq!(f.class(), FeatureClass::Mirror);
         assert!(
             feature
                 .stitch_tolerance()
-                .is_some_and(|p| p.role() == "mirrorStitchTolerance")
+                .is_ok_and(|p| p.role() == "mirrorStitchTolerance")
         );
         // The state readbacks.
         assert_eq!(feature.input_entities().unwrap().len(), 2);
@@ -903,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_design_has_no_state_but_keeps_the_role_param() {
+    fn direct_design_has_no_state_and_no_parameter() {
         let mut comp = Component::new_direct();
         let input = MirrorFeatures::create_input(entities(), plane());
         let id = add_mirror(&mut comp, &input).unwrap();
@@ -914,13 +925,11 @@ mod tests {
         assert!(feature.mirror_plane().is_none());
         assert!(feature.pattern_compute_option().is_none());
         assert!(feature.is_combine().is_none());
-        // The §24.6-style role parameter exists on both design kinds (the shared
-        // add body allocates it), so stitchTolerance still resolves.
-        assert!(
-            feature
-                .stitch_tolerance()
-                .is_some_and(|p| p.role() == "mirrorStitchTolerance")
-        );
+        // A direct mirror owns no parameter, so stitchTolerance fails with
+        // code 2.
+        let err = feature.stitch_tolerance().unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        assert!(feature.feature().unwrap().parameters().is_empty());
     }
 
     #[test]
