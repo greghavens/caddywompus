@@ -5,10 +5,14 @@
 //! design file into a [`ModelRef`]) and builds the drawing.
 //!
 //! Manual creation starts from a template whose sheets carry views: each sheet is typed by
-//! the set of design kinds its views show (see [`TemplateSheetType`]). Assembly sheets repeat
-//! for the main assembly and each collected sub-assembly, component-detail sheets for each
-//! collected plain part, sheet-metal-detail sheets for each collected sheet-metal part; mixed
-//! and empty sheets stay as they are. Every view is then recomputed for the new design.
+//! the set of design kinds its views show (see [`TemplateSheetType`]). The design's items
+//! (the main assembly or single part, then the collected components in browser order) are
+//! taken in turn; each item takes every template sheet of its type, the first time as the
+//! template sheet itself and after that as a copy added at the end. Typed sheets no item
+//! took and mixed sheets go; sheets without views stay, those after the first typed sheet
+//! moved to the end. When no sheet is left, one empty sheet with the first template sheet's
+//! paper, border and title block takes the default name. Every view is then recomputed for
+//! the new design.
 //!
 //! Automatic creation lays out sheets from the automation preferences, in this order: the
 //! main assembly (isometric sheet, then orthogonal sheet), then the components in browser
@@ -546,8 +550,10 @@ fn sheet_components(
 /// What a template sheet is for, read from the set of design kinds its root views recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemplateSheetType {
-    /// No views, or a mix of kinds no other type covers: kept as it is.
+    /// No views: kept as it is (moved to the end when it follows the first typed sheet).
     Untyped,
+    /// Views of a mix of kinds no other type covers: not repeated, and removed.
+    Mixed,
     /// Main or sub-assembly views only: repeated for the main assembly and each collected
     /// sub-assembly.
     Assembly,
@@ -557,12 +563,6 @@ pub enum TemplateSheetType {
     SheetMetalDetail,
 }
 
-/// The components a template is applied to.
-struct TemplateTargets {
-    assemblies: Vec<SheetComponent>,
-    parts: Vec<SheetComponent>,
-    sheet_metal: Vec<SheetComponent>,
-}
 
 fn view_parameters(
     d: &Drawing,
@@ -584,7 +584,7 @@ fn view_parameters(
 impl Drawing {
     /// What a template sheet is for, from the set of design kinds of its root views: none,
     /// untyped; only main or sub-assembly, assembly; only component, component detail; only
-    /// folded model and/or flat pattern, sheet-metal detail; any other mix, untyped.
+    /// folded model and/or flat pattern, sheet-metal detail; any other mix, mixed.
     pub fn template_sheet_type(&self, sheet: SheetId) -> DrawingResult<TemplateSheetType> {
         use AutoDimensionModelType as K;
         let kinds: Vec<K> = self
@@ -602,23 +602,23 @@ impl Drawing {
             TemplateSheetType::ComponentDetail
         } else if only(&[K::FoldedModel, K::FlatPattern]) {
             TemplateSheetType::SheetMetalDetail
-        } else {
+        } else if kinds.is_empty() {
             TemplateSheetType::Untyped
+        } else {
+            TemplateSheetType::Mixed
         })
     }
 
-    /// The components a template is applied to (root plus first-level components, or every
-    /// level when `all_levels`; omission keywords do not apply): the main assembly and every
-    /// collected component with children; the collected parts that are not sheet metal; the
-    /// collected sheet-metal parts. A design without components is one part.
-    fn template_targets(&self, all_levels: bool) -> TemplateTargets {
-        let mut t = TemplateTargets {
-            assemblies: Vec::new(),
-            parts: Vec::new(),
-            sheet_metal: Vec::new(),
-        };
+    /// The items a template is applied to, in order, each with the sheet type it takes: the
+    /// main assembly (a design with components) or the single part, then the collected
+    /// components in browser order (root plus first-level components, or every level when
+    /// `all_levels`; omission keywords do not apply), a component with children as an
+    /// assembly, a sheet-metal part as sheet-metal detail and any other part as component
+    /// detail.
+    fn template_items(&self, all_levels: bool) -> Vec<(TemplateSheetType, SheetComponent)> {
+        let mut items = Vec::new();
         let Some(r) = &self.reference else {
-            return t;
+            return items;
         };
         let comps = r.model.components(r.configuration.as_deref());
         let root = SheetComponent {
@@ -627,26 +627,25 @@ impl Drawing {
             members: None,
             sheet_metal: r.model.flat_pattern().is_some(),
         };
-        if comps.is_empty() {
-            if root.sheet_metal {
-                t.sheet_metal.push(root);
+        let kind = |c: &SheetComponent| {
+            if c.is_assembly() {
+                TemplateSheetType::Assembly
+            } else if c.sheet_metal {
+                TemplateSheetType::SheetMetalDetail
             } else {
-                t.parts.push(root);
+                TemplateSheetType::ComponentDetail
             }
-            return t;
+        };
+        if comps.is_empty() {
+            items.push((kind(&root), root));
+            return items;
         }
-        t.assemblies.push(root);
+        items.push((TemplateSheetType::Assembly, root));
         let g = &self.automation.global_preferences;
         for c in sheet_components(&r.model, &comps, all_levels, g, false) {
-            if c.is_assembly() {
-                t.assemblies.push(c);
-            } else if c.sheet_metal {
-                t.sheet_metal.push(c);
-            } else {
-                t.parts.push(c);
-            }
+            items.push((kind(&c), c));
         }
-        t
+        items
     }
 
     fn root_view_ids(&self, sheet: SheetId) -> DrawingResult<Vec<ViewId>> {
@@ -661,48 +660,63 @@ impl Drawing {
     }
 
     /// Applies a template to the new design (manual creation): every sheet is typed with
-    /// [`template_sheet_type`](Self::template_sheet_type). Untyped sheets keep their views;
-    /// assembly sheets are repeated for the main assembly and each collected sub-assembly,
-    /// component-detail sheets once per collected part that is not sheet metal, and
-    /// sheet-metal-detail sheets once per collected sheet-metal part; each copy keeps the
-    /// template sheet's views and settings with its views showing that component, named after
-    /// the design (main assembly, single part) or the component's occurrence. A typed sheet
-    /// with nothing to show goes; when no sheet would remain, the first template sheet stays,
-    /// emptied. Every view is then recomputed.
+    /// [`template_sheet_type`](Self::template_sheet_type). The items of
+    /// [`template_items`](Self::template_items) are taken in order; each takes every template
+    /// sheet of its type in sheet order, the first time as that sheet itself and after that
+    /// as a copy added at the end, its views showing the item and named after the design
+    /// (main assembly, single part) or the component's occurrence. Typed sheets no item took
+    /// and mixed sheets go. Sheets without views stay; those after the first typed sheet move
+    /// to the end, in order. When no sheet would be left, a new sheet with the first template
+    /// sheet's paper, border and title block and the default name is added first. Every view
+    /// is then recomputed.
     fn apply_template(&mut self, all_levels: bool) -> DrawingResult<()> {
-        let targets = self.template_targets(all_levels);
-        let mut doomed = Vec::new();
-        for sheet in self.sheet_ids() {
-            let list = match self.template_sheet_type(sheet)? {
-                TemplateSheetType::Untyped => continue,
-                TemplateSheetType::Assembly => &targets.assemblies,
-                TemplateSheetType::ComponentDetail => &targets.parts,
-                TemplateSheetType::SheetMetalDetail => &targets.sheet_metal,
-            };
-            if list.is_empty() {
-                doomed.push(sheet);
-                continue;
-            }
-            let mut current = sheet;
-            for (i, t) in list.iter().enumerate() {
-                let s = if i == 0 {
-                    let name = self.unique_automatic_sheet_name(&t.sheet_name, Some(sheet));
-                    self.set_sheet_name(sheet, &name)?;
-                    sheet
+        let items = self.template_items(all_levels);
+        let mut sheets = Vec::new();
+        for s in self.sheet_ids() {
+            sheets.push((s, self.template_sheet_type(s)?));
+        }
+        let mut taken: Vec<SheetId> = Vec::new();
+        for (kind, item) in &items {
+            for (sheet, _) in sheets.iter().filter(|(_, k)| k == kind) {
+                let s = if taken.contains(sheet) {
+                    let name = self.unique_automatic_sheet_name(&item.sheet_name, None);
+                    let copy = self.copy_sheet(*sheet, &name, false)?;
+                    let at = self.sheet_index(copy)?;
+                    let moved = self.sheets.remove(at);
+                    self.sheets.push(moved);
+                    copy
                 } else {
-                    let name = self.unique_automatic_sheet_name(&t.sheet_name, None);
-                    self.copy_sheet(current, &name, false)?
+                    taken.push(*sheet);
+                    let name = self.unique_automatic_sheet_name(&item.sheet_name, Some(*sheet));
+                    self.set_sheet_name(*sheet, &name)?;
+                    *sheet
                 };
                 for v in self.root_view_ids(s)? {
-                    self.set_view_components(v, t.view_components())?;
+                    self.set_view_components(v, item.view_components())?;
                 }
-                current = s;
+            }
+        }
+        let first_typed = sheets
+            .iter()
+            .position(|(_, k)| *k != TemplateSheetType::Untyped);
+        let doomed: Vec<SheetId> = sheets
+            .iter()
+            .filter(|(s, k)| *k != TemplateSheetType::Untyped && !taken.contains(s))
+            .map(|(s, _)| *s)
+            .collect();
+        if let Some(first) = first_typed {
+            for (s, _) in sheets[first..]
+                .iter()
+                .filter(|(_, k)| *k == TemplateSheetType::Untyped)
+            {
+                let at = self.sheet_index(*s)?;
+                let moved = self.sheets.remove(at);
+                self.sheets.push(moved);
             }
         }
         if !doomed.is_empty() && doomed.len() == self.sheets.len() {
-            let first = doomed.remove(0);
-            self.sheet_mut(first)?.content = crate::content::SheetContent::default();
-            self.active = first;
+            self.activate_sheet(sheets[0].0)?;
+            self.add_sheet(&SheetInput::default())?;
         }
         for s in doomed {
             self.delete_sheet(s)?;
@@ -2017,8 +2031,8 @@ mod tests {
         }
         assert_eq!(d.view_count(sheet_named(&d, "Notes")).unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
-        // A design with no part in reach (Root > SubA > PartX, first level only) leaves the
-        // first template sheet, emptied.
+        // A design with no part in reach (Root > SubA > PartX, first level only): the
+        // detail sheet goes and one empty sheet in its format takes the default name.
         let mut t = create(part(), |_| {});
         let (dir, file) = template_from(&mut t, "no-parts");
         let nested = StaticModel::new("Root")
@@ -2029,9 +2043,14 @@ mod tests {
             ))
             .with_component(comp("SubA", "SubA:1", 1))
             .with_component(comp("PartX", "PartX:1", 2));
+        let template_sheet = t.sheet(t.sheet_ids()[0]).unwrap();
         let d = manual(&file, nested.clone()).drawing;
-        assert_eq!(names(&d), ["Plate"]);
-        assert_eq!(d.view_count(d.sheet_ids()[0]).unwrap(), 0);
+        assert_eq!(names(&d), ["Sheet1"]);
+        let empty = d.sheet(d.sheet_ids()[0]).unwrap();
+        assert_eq!(d.view_count(empty.id).unwrap(), 0);
+        assert_eq!(empty.size, template_sheet.size);
+        assert_eq!(empty.title_block_name(), template_sheet.title_block_name());
+        assert_eq!(empty.is_bordered(), template_sheet.is_bordered());
         // Every level: PartX is in reach.
         let d = manual_with(&file, nested, |i| i.set_sheet_creation_type(1).unwrap()).drawing;
         assert_eq!(names(&d), ["PartX"]);
@@ -2064,7 +2083,8 @@ mod tests {
                 .with_component_flat_pattern("Bracket", flat(9.0, 2))
         };
         // Assembly sheets repeat for the main assembly and each collected sub-assembly; the
-        // component sheet repeats for the plain parts only.
+        // component sheet repeats for the plain parts only. Items go in browser order, each
+        // taking the template sheets first and copies added at the end after that.
         let asm = StaticModel::new("Asm")
             .with_body(ModelBody::new(
                 "a",
@@ -2080,7 +2100,7 @@ mod tests {
         );
         let (dir, file) = template_from(&mut t, "assembly");
         let d = manual(&file, target()).drawing;
-        assert_eq!(names(&d), ["Machine", "Lid", "Machine_2", "Lid_2", "Cover"]);
+        assert_eq!(names(&d), ["Machine", "Machine_2", "Cover", "Lid", "Lid_2"]);
         assert_eq!(root(&d, sheet_named(&d, "Machine_2")).components, None);
         assert_eq!(
             d.view_model_type(root(&d, sheet_named(&d, "Machine_2")).id())
@@ -2111,8 +2131,8 @@ mod tests {
     }
 
     #[test]
-    fn mixed_template_sheets_stay_as_they_are() {
-        // A sheet with an assembly view and a component view is untyped: kept, not repeated.
+    fn mixed_template_sheets_are_removed() {
+        // A sheet with an assembly view and a component view is mixed: not repeated, removed.
         let asm = StaticModel::new("Asm")
             .with_body(ModelBody::new(
                 "a",
@@ -2129,13 +2149,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             t.template_sheet_type(ortho).unwrap(),
-            TemplateSheetType::Untyped
+            TemplateSheetType::Mixed
         );
-        let count = t.view_count(ortho).unwrap();
         let (dir, file) = template_from(&mut t, "mixed");
         let d = manual(&file, asm).drawing;
-        assert_eq!(names(&d), ["Asm", "Asm_2", "Base"]);
-        assert_eq!(d.view_count(sheet_named(&d, "Asm_2")).unwrap(), count);
+        assert_eq!(names(&d), ["Asm", "Base"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
