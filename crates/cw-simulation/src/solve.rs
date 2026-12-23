@@ -1177,7 +1177,7 @@ done";
         );
     }
 
-    /// The error-file failure (ext §6.4): the solver writes `feacsErrors.xml`
+    /// The error-file failure (ext §6.4): the solver writes `solverErrors.xml`
     /// and exits non-zero — the study ends `FailedResultState`, the solve
     /// details carry the error file's descriptions (entities unescaped) at
     /// error severity, the last-solve time is not recorded, the future is
@@ -1194,7 +1194,7 @@ done";
                  {loop}\n\
                  printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?>' '<Errors>' \
                    '  <error code=\"5015\" description=\"mesh failed &amp; contacts stuck\" warning=\"0\"/>' \
-                   '</Errors>' > \"$folder/feacsErrors.xml\"\n\
+                   '</Errors>' > \"$folder/solverErrors.xml\"\n\
                  exit 7\n",
                 dir = dir.display(),
                 loop = FIND_FOLDER
@@ -1299,7 +1299,7 @@ done";
                  {loop}\n\
                  printf '%s\\n' '<Errors>' \
                    '  <error code=\"5026\" description=\"a warning only\" warning=\"1\"/>' \
-                   '</Errors>' > \"$folder/feacsErrors.xml\"\n\
+                   '</Errors>' > \"$folder/solverErrors.xml\"\n\
                  printf '\\016\\000\\000\\000\\014\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000\\000\\000\\000\\000'\n\
                  exit 0\n",
                 dir = dir.display(),
