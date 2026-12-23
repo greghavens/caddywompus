@@ -481,17 +481,21 @@ DieForm facet-setter outcome on a live feature, and the expression-value paramet
 literal was not captured; the modeled candidate "Unsupported Hem Feature Definition
 Type" sits in the HemFeature string region. Hem naming is modeled by
 flange analogy (first plain `Hem`, nth `Hem{n}`); no hem-name measurement exists.
-**Modeled:** `add` fails with code 3 and the candidate literal; naming by flange analogy.
-**Checked (2026-12-21, decompiled):** the candidate literal `"Unsupported Hem Feature
-Definition Type"` is confirmed in the dumped string table, and the neighboring
-add-path literals `"Failed to create Hem: "`, `"InternalValidationError :
-dcHemFeature"` and `"InternalValidationError : createdHemFeature"`
-are present too — but no dumped body maps which path throws the candidate, so its
-attribution to the Undefined-type add stays a candidate. No hem naming string exists
-anywhere in the dumped tables.
-**Needs:** oracle capture of the Undefined-input add-path message and of a second
-hem's timeline name.
-**Pin:** `hem_undefined_type_literal_and_naming`.
+**Settled (2026-12-22, decompiled): both halves verified.** The literal: the
+input-side type dispatch (`XLayerHemFeatureInput.cpp`, source line 0x2ee) throws
+`"Unsupported Hem Feature Definition Type"` with code 3 for any definition type
+outside 1..6 — Undefined (0) included. The naming: the flange-type name resolver
+(`DcSMBaseFaceFeature::setBaseFeatureNameBasedOnFlangeType`) returns `"Hem"` for
+the hem-flagged edge type (compiler immediate, string-table key
+`"FeatureSMHemFlange"`, stored in the same name member as the flange names), and
+`DcFeature::featureBaseName` composes the stored base name with a per-metatype
+counter via format `"%1%%2%"` — the counter is assigned per feature metatype in
+the design fragment (1-based), so the second hem is `Hem2`. The first-instance
+plain form matches the measured flange convention (`EdgeFlange` first, counter
+beyond); exact counter semantics remain SM-21. (Rip's base name is likewise
+verified as `"Rip"`, immediate in the `DcRipFeature` constructor.)
+**Needs:** nothing further.
+**Pin:** `hem_undefined_type_literal_and_naming` (active regression test, no longer ignored).
 
 ### SM-29 — hem null-value literal attribution
 The verified `set*Hem`-path literals are the flat bend-position check ("Invalid
