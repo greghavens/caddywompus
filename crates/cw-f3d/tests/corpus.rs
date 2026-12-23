@@ -146,7 +146,7 @@ fn check_design(
         manifest_revision: sm.format_constant,
     };
     for r in design.records() {
-        let prefix = RecordPrefix::parse(r.body, grammar)
+        let prefix = RecordPrefix::parse_in(r.body, grammar, &|id| meta.type_version(id))
             .map_err(|e| format!("object {}: prefix: {e}", r.id()))?;
         let again = prefix.to_vec(grammar).map_err(|e| e.to_string())?;
         if again[..] != r.body[..prefix.len] {
