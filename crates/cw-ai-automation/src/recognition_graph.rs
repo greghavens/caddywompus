@@ -210,11 +210,26 @@ impl<N, A> Graph<N, A> {
 }
 
 /// The tests and copies the matcher asks of template and data elements.
+///
+/// A test may change both graphs: template tests take values from the data they
+/// accept, and some mark data arcs with role codes for later tests.
 pub trait Elements<N, A> {
-    /// Whether the template node accepts the data node.
-    fn node_test(&mut self, template: &Node<N>, data: &Node<N>) -> bool;
-    /// Whether the template arc accepts the data arc.
-    fn arc_test(&mut self, template: &Arc<A>, data: &Arc<A>) -> bool;
+    /// Whether template node `t` accepts data node `d`.
+    fn node_test(
+        &mut self,
+        template: &mut Graph<N, A>,
+        t: Id,
+        data: &mut Graph<N, A>,
+        d: Id,
+    ) -> bool;
+    /// Whether template arc `t` accepts data arc `d`.
+    fn arc_test(
+        &mut self,
+        template: &mut Graph<N, A>,
+        t: Id,
+        data: &mut Graph<N, A>,
+        d: Id,
+    ) -> bool;
     /// What a result clone takes from the template node it matched.
     fn copy_node(&mut self, clone: &mut N, template: &N);
     /// What a result clone takes from the template arc it matched.
@@ -260,9 +275,16 @@ fn seed<N: Clone, A: Clone>(
     result.add_node(clone);
 }
 
+/// Detaches a template arc from its result clone.
+fn free_arc<N, A>(template: &mut Graph<N, A>, ta: Id) {
+    if let Some(arc) = template.arcs.get_mut(&ta) {
+        arc.matched = 0;
+    }
+}
+
 /// Grows `result` until it covers `template`; see the module text.
 pub fn extend<N: Clone, A: Clone>(
-    data: &Graph<N, A>,
+    data: &mut Graph<N, A>,
     template: &mut Graph<N, A>,
     result: &mut Graph<N, A>,
     elements: &mut impl Elements<N, A>,
@@ -272,13 +294,12 @@ pub fn extend<N: Clone, A: Clone>(
     }
     let template_nodes: Vec<Id> = template.nodes.keys().copied().collect();
     for tn_id in template_nodes {
-        let tn = &template.nodes[&tn_id];
-        let d_id = tn.matched;
+        let d_id = template.nodes[&tn_id].matched;
         if d_id == 0 {
             continue;
         }
         let r_node = result.nodes.contains_key(&d_id).then_some(d_id);
-        let t_arcs: Vec<Id> = tn.arcs.iter().copied().collect();
+        let t_arcs: Vec<Id> = template.nodes[&tn_id].arcs.iter().copied().collect();
         for ta_id in t_arcs {
             if template.arcs[&ta_id].matched != 0 {
                 continue;
@@ -286,47 +307,46 @@ pub fn extend<N: Clone, A: Clone>(
             let Some(dn) = data.nodes.get(&d_id) else {
                 return false;
             };
-            if dn.arcs.is_empty() {
+            let d_arcs: Vec<Id> = dn.arcs.iter().copied().collect();
+            if d_arcs.is_empty() {
                 return false;
             }
-            for &da_id in &dn.arcs {
-                let da = &data.arcs[&da_id];
-                if da.matched != 0 || result.arcs.contains_key(&da_id) {
+            for da_id in d_arcs {
+                if data.arcs[&da_id].matched != 0 || result.arcs.contains_key(&da_id) {
                     continue;
                 }
-                let ta = &template.arcs[&ta_id];
-                if ta.nodes.len() > da.nodes.len() || !elements.arc_test(ta, da) {
+                if template.arcs[&ta_id].nodes.len() > data.arcs[&da_id].nodes.len()
+                    || !elements.arc_test(template, ta_id, data, da_id)
+                {
                     continue;
                 }
-                let mut ra = clone_arc(da);
+                let mut ra = clone_arc(&data.arcs[&da_id]);
                 ra.matched = ta_id;
-                elements.copy_arc(&mut ra.data, &ta.data);
+                elements.copy_arc(&mut ra.data, &template.arcs[&ta_id].data);
                 template.arcs.get_mut(&ta_id).expect("template arc").matched = ra.id;
                 let ra_id = result.add_arc(ra);
                 if let Some(rn) = r_node {
                     result.connect(rn, ra_id);
                 }
-                let ta = &template.arcs[&ta_id];
-                if ta.nodes.len() == 1 {
+                let ta_nodes = template.arcs[&ta_id].nodes.clone();
+                if ta_nodes.len() == 1 {
                     if extend(data, template, result, elements) {
                         return true;
                     }
                     result.remove_arc(ra_id);
-                    template.arcs.get_mut(&ta_id).expect("template arc").matched = 0;
+                    free_arc(template, ta_id);
                     continue;
                 }
-                let other_t = ta
-                    .nodes
+                let other_t = ta_nodes
                     .iter()
                     .copied()
                     .find(|n| *n != tn_id)
                     .unwrap_or(tn_id);
                 let other_matched = template.nodes[&other_t].matched;
                 if other_matched != 0 {
-                    let joined = data
-                        .nodes
-                        .get(&other_matched)
-                        .is_some_and(|n| da.nodes.contains(&n.id) && n.arcs.contains(&da_id));
+                    let joined = data.nodes.get(&other_matched).is_some_and(|n| {
+                        data.arcs[&da_id].nodes.contains(&n.id) && n.arcs.contains(&da_id)
+                    });
                     if joined {
                         if result.nodes.contains_key(&other_matched) {
                             result.connect(other_matched, ra_id);
@@ -336,21 +356,20 @@ pub fn extend<N: Clone, A: Clone>(
                         }
                     }
                     result.remove_arc(ra_id);
-                    template.arcs.get_mut(&ta_id).expect("template arc").matched = 0;
+                    free_arc(template, ta_id);
                     continue;
                 }
-                let other_d = da
+                let other_d = data.arcs[&da_id]
                     .nodes
                     .iter()
                     .copied()
                     .find(|n| *n != d_id)
                     .unwrap_or(d_id);
-                let dn2 = &data.nodes[&other_d];
-                if dn2.matched == 0
+                if data.nodes[&other_d].matched == 0
                     && !result.nodes.contains_key(&other_d)
-                    && elements.node_test(&template.nodes[&other_t], dn2)
+                    && elements.node_test(template, other_t, data, other_d)
                 {
-                    let mut rn2 = clone_node(dn2);
+                    let mut rn2 = clone_node(&data.nodes[&other_d]);
                     rn2.matched = other_t;
                     let t2 = template.nodes.get_mut(&other_t).expect("template node");
                     t2.matched = rn2.id;
@@ -362,15 +381,13 @@ pub fn extend<N: Clone, A: Clone>(
                     }
                     result.remove_node(rn2_id);
                     result.remove_arc(ra_id);
-                    template
-                        .nodes
-                        .get_mut(&other_t)
-                        .expect("template node")
-                        .matched = 0;
+                    if let Some(t2) = template.nodes.get_mut(&other_t) {
+                        t2.matched = 0;
+                    }
                 } else {
                     result.remove_arc(ra_id);
                 }
-                template.arcs.get_mut(&ta_id).expect("template arc").matched = 0;
+                free_arc(template, ta_id);
             }
             return false;
         }
@@ -378,9 +395,25 @@ pub fn extend<N: Clone, A: Clone>(
     false
 }
 
+/// Writes a successful result back onto the data graph: every data element of the
+/// result takes the result element's matched id and its flag is set.
+fn mark_used<N, A>(data: &mut Graph<N, A>, result: &Graph<N, A>) {
+    for ra in result.arcs.values() {
+        if let Some(a) = data.arcs.get_mut(&ra.id) {
+            a.flag = true;
+            a.matched = ra.matched;
+        }
+    }
+    for rn in result.nodes.values() {
+        if let Some(n) = data.nodes.get_mut(&rn.id) {
+            n.flag = true;
+            n.matched = rn.matched;
+        }
+    }
+}
+
 /// Finds the first match of `template` in `data`, seeding the first template node
-/// with each free data node in turn. On success every data element of the result
-/// takes the result element's matched id and its flag is set.
+/// with each free data node in turn, and marks the data it used.
 pub fn find_match<N: Clone, A: Clone>(
     data: &mut Graph<N, A>,
     template: &mut Graph<N, A>,
@@ -391,24 +424,12 @@ pub fn find_match<N: Clone, A: Clone>(
     let mut result = Graph::default();
     let data_nodes: Vec<Id> = data.nodes.keys().copied().collect();
     for d in data_nodes {
-        let dn = &data.nodes[&d];
-        if dn.matched != 0 || !elements.node_test(&template.nodes[&t0], dn) {
+        if data.nodes[&d].matched != 0 || !elements.node_test(template, t0, data, d) {
             continue;
         }
         seed(data, template, &mut result, elements, t0, d);
         if extend(data, template, &mut result, elements) {
-            for ra in result.arcs.values() {
-                if let Some(a) = data.arcs.get_mut(&ra.id) {
-                    a.flag = true;
-                    a.matched = ra.matched;
-                }
-            }
-            for rn in result.nodes.values() {
-                if let Some(n) = data.nodes.get_mut(&rn.id) {
-                    n.flag = true;
-                    n.matched = rn.matched;
-                }
-            }
+            mark_used(data, &result);
             return Some(result);
         }
         result.clear();
@@ -442,7 +463,7 @@ pub fn find_next_match<N: Clone, A: Clone>(
             continue;
         }
         dn.flag = true;
-        if !elements.node_test(&template.nodes[&t0], &data.nodes[&d]) {
+        if !elements.node_test(template, t0, data, d) {
             continue;
         }
         seed(data, template, &mut result, elements, t0, d);
@@ -469,7 +490,7 @@ pub fn find_match_from_first_data_node<N: Clone, A: Clone>(
     let mut result = Graph::default();
     let template_nodes: Vec<Id> = template.nodes.keys().copied().collect();
     for t in template_nodes {
-        if !elements.node_test(&template.nodes[&t], &data.nodes[&d0]) {
+        if !elements.node_test(template, t, data, d0) {
             continue;
         }
         seed(data, template, &mut result, elements, t, d0);
@@ -580,11 +601,23 @@ pub type FaceGraph = Graph<FaceNode, EdgeArc>;
 pub struct DefaultElements;
 
 impl Elements<FaceNode, EdgeArc> for DefaultElements {
-    fn node_test(&mut self, template: &Node<FaceNode>, data: &Node<FaceNode>) -> bool {
-        template.data.default_test(&data.data)
+    fn node_test(
+        &mut self,
+        template: &mut Graph<FaceNode, EdgeArc>,
+        t: Id,
+        data: &mut Graph<FaceNode, EdgeArc>,
+        d: Id,
+    ) -> bool {
+        template.nodes[&t].data.default_test(&data.nodes[&d].data)
     }
-    fn arc_test(&mut self, template: &Arc<EdgeArc>, data: &Arc<EdgeArc>) -> bool {
-        template.data.default_test(&data.data)
+    fn arc_test(
+        &mut self,
+        template: &mut Graph<FaceNode, EdgeArc>,
+        t: Id,
+        data: &mut Graph<FaceNode, EdgeArc>,
+        d: Id,
+    ) -> bool {
+        template.arcs[&t].data.default_test(&data.arcs[&d].data)
     }
     fn copy_node(&mut self, clone: &mut FaceNode, template: &FaceNode) {
         clone.role = template.role;
