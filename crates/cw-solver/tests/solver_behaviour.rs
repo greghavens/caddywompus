@@ -1421,15 +1421,34 @@ fn free_variables_join_the_solve_with_their_equations() {
 
 #[test]
 fn a_failed_solve_puts_the_variables_back() {
+    // Body 2 cannot be 1 from the origin and 100 from (3, 4).
     let mut s = ConstraintSystem::new();
     s.add_body(grounded(0, 0.0, 0.0));
     s.add_body(grounded(1, 3.0, 4.0));
-    s.add_body(grounded(2, 10.0, 0.0));
-    let d1 = point_distance(&mut s, 1.0);
-    // The equation determines `a` as 7; the grounded points stay 5 apart.
+    s.add_body(RigidBody::new(2, 1.0, 0.0, 0.0));
+    s.add_constraint(Constraint2D::PointPointDistance {
+        geom: pair(0, 2),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        value: 1.0,
+        signed: false,
+        dir: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    let d = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(1, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
     let (a, _) = s.equations_mut().create_variable("a", 2.0);
-    s.equations_mut().add_equation("a = 7").unwrap();
-    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.equations_mut().add_equation("a = 100").unwrap();
+    s.set_dimension_variable(d, Some(a)).unwrap();
     assert!(s.solve().is_err());
     assert_eq!(s.equations().value(a), Some(2.0));
     assert!(!s.equations().is_constant(a));
@@ -1456,4 +1475,35 @@ fn only_distances_take_a_dimension_variable() {
         s.set_dimension_variable(d, Some(a + 1)),
         Err(SolverError::InvalidHandle)
     );
+}
+
+#[test]
+fn a_variable_between_grounded_bodies_takes_the_measure() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(grounded(1, 3.0, 4.0));
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 1.0);
+    let (b, _) = s.equations_mut().create_variable("b", 0.0);
+    s.equations_mut().add_equation("a + b = 12").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    assert!((s.equations().value(a).unwrap() - 5.0).abs() < 1e-12);
+    assert!((s.equations().value(b).unwrap() - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_variable_takes_the_value_of_a_duplicate_distance() {
+    let mut s = anchored_pair();
+    point_distance(&mut s, 6.0);
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 1.0);
+    let (b, _) = s.equations_mut().create_variable("b", 0.0);
+    s.equations_mut().add_equation("a + b = 10").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 6.0).abs() < 1e-9);
+    assert!((s.equations().value(a).unwrap() - 6.0).abs() < 1e-12);
+    assert!((s.equations().value(b).unwrap() - 4.0).abs() < 1e-12);
 }
