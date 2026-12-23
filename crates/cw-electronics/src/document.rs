@@ -268,6 +268,7 @@ impl EcadDesign {
 
     /// Brings the board in line with the schematic (see the module documentation).
     fn sync_board(&mut self) -> Result<(), EcadError> {
+        self.board.linked_always_vector_font = self.schematic.always_vector_font() != 0;
         let wanted = self.schematic.board_parts();
         // Elements whose part (placement) is gone.
         self.board.elements.retain(|e| {
@@ -410,6 +411,25 @@ mod tests {
         assert_eq!(d.name(), "x.sch");
         assert_eq!(d.document_type(), DocumentType::Sch);
         assert!(d.create_command_input().stop_on_error());
+    }
+
+    #[test]
+    fn the_board_follows_the_schematics_vector_font_setting() {
+        let mut d = EcadDesign::new("amp");
+        assert_eq!(d.board().drc_text_mode(), 0);
+        d.edit_schematic(|s| {
+            s.set_always_vector_font(1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(d.board().linked_always_vector_font());
+        assert_eq!(d.board().drc_text_mode(), 1);
+        d.edit_schematic(|s| {
+            s.set_always_vector_font(0);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(d.board().drc_text_mode(), 0);
     }
 
     #[test]
