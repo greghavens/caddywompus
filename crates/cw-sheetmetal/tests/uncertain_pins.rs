@@ -233,16 +233,20 @@ fn rule_value_internal_literal() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn corner_undefined_message() {
-    // SM-17: the modeled literal (code 3) of the U-23 gate — the corner-relief override
-    // accessors of an Undefined closure type fail before retrieving any override.
+    // SM-17 settled 2026-12-22: the Undefined (0) closure type fails the raw kind
+    // comparison (`kind != 1` / `kind != 2`) before any override retrieval, so it throws
+    // the same verified kind-gate literals as any wrong kind ("Not a two-bend corner
+    // closure" / "Not a three-bend corner closure", code 3; `0x13b`/`0x14b` input,
+    // `0x1dd`/`0x1f1` feature) — the modeled "corner relief override is not available..."
+    // literal is refuted (absent from every string table).
     let err =
         corner_override_access(CornerClosureTypes::Undefined, false).expect_err("undefined type");
-    assert_eq!(
-        err.message(),
-        "corner relief override is not available when the corner closure type is undefined"
-    );
+    assert_eq!(err.message(), "Not a two-bend corner closure");
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err =
+        corner_override_access(CornerClosureTypes::Undefined, true).expect_err("undefined type");
+    assert_eq!(err.message(), "Not a three-bend corner closure");
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(corner_undefined_code(), FeatureErrorCode::BadApiCallError);
     // The gate numbers match the raw kind comparisons (two-bend 1, three-bend 2).
