@@ -3026,6 +3026,33 @@ mod tests {
         assert!(one.windows(2).all(|w| w[0] <= w[1]));
     }
 
+    /// Every study type the local solver runs can be meshed on its own.
+    #[test]
+    fn every_locally_solved_type_meshes() {
+        for study_type in [
+            StudyTypes::LinearStaticStressStudyType,
+            StudyTypes::ModalFrequenciesStudyType,
+            StudyTypes::ThermalStudyType,
+            StudyTypes::ThermalStressStudyType,
+            StudyTypes::StructuralBucklingStudyType,
+        ] {
+            let mut sims = Simulations::new();
+            add_box(&mut sims, [0.0; 3], [4.0, 1.0, 1.0]);
+            let pos = study_of(&mut sims, study_type);
+            set_absolute_size(&mut sims, pos, 0.5);
+            let future = Studies::model(0)
+                .generate_mesh(&mut sims, pos)
+                .unwrap()
+                .unwrap();
+            assert!(future.is_succeeded(), "{study_type:?}: {}", future.errors());
+            assert_eq!(
+                sims.study_at(pos).mesh_state(),
+                StudyMeshStates::UpToDateMeshState,
+                "{study_type:?}"
+            );
+        }
+    }
+
     /// The solve and mesh entry points run in process end to end.
     #[test]
     fn studies_solve_and_generate_mesh_run_in_process() {
