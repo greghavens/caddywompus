@@ -11,6 +11,7 @@ pub mod builtin;
 pub mod context;
 pub mod design;
 pub mod error;
+pub mod favorites;
 pub mod library;
 pub mod native;
 pub mod options;
