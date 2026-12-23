@@ -543,13 +543,15 @@ fn catalog_list(
         .width(250.0)
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                for (v, l) in &offered {
-                    if ui.selectable_label(*v == value, l).clicked() {
-                        picked = Some(json!(v));
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for (v, l) in &offered {
+                        if ui.selectable_label(*v == value, l).clicked() {
+                            picked = Some(json!(v));
+                        }
                     }
-                }
-            });
+                });
         });
     picked
 }
