@@ -88,6 +88,223 @@ pub struct ViewCurve {
     pub center: Option<ViewPoint>,
 }
 
+/// The kind of a view geometry, as the engine numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeometryType {
+    /// A point.
+    Point = 0,
+    /// A straight segment.
+    Line = 1,
+    /// A circular arc or circle.
+    CircArc = 2,
+    /// An elliptical arc.
+    EllipticalArc = 3,
+    /// A spline.
+    Spline = 4,
+    /// A conic.
+    Conic = 5,
+    /// Any other curve.
+    Generic = 6,
+}
+
+fn angle_of(center: Point2, p: Point2) -> f64 {
+    (p.y - center.y).atan2(p.x - center.x)
+}
+
+impl ViewCurve {
+    /// The kind the engine takes the edge for: lines and circular arcs as such, every other
+    /// edge as a generic curve.
+    #[must_use]
+    pub fn geometry_type(&self) -> GeometryType {
+        match self.shape {
+            CurveShape::Line { .. } => GeometryType::Line,
+            CurveShape::CircArc { .. } => GeometryType::CircArc,
+            CurveShape::General(_) => GeometryType::Generic,
+        }
+    }
+
+    /// The sweep of a circular arc: start angle and counter-clockwise sweep (a full turn for
+    /// a circle).
+    fn arc_sweep(&self) -> Option<(Point2, f64, f64, f64)> {
+        if let CurveShape::CircArc {
+            center,
+            radius,
+            start,
+            end,
+            closed,
+        } = self.shape
+        {
+            let a0 = angle_of(center, start);
+            let sweep = if closed {
+                std::f64::consts::TAU
+            } else {
+                let mut s = angle_of(center, end) - a0;
+                while s <= 0.0 {
+                    s += std::f64::consts::TAU;
+                }
+                s
+            };
+            Some((center, radius, a0, sweep))
+        } else {
+            None
+        }
+    }
+
+    /// The point at the normalised parameter `t` (0 = start, 1 = end).
+    #[must_use]
+    pub fn point_at(&self, t: f64) -> Point2 {
+        match &self.shape {
+            CurveShape::Line { start, end } => *start + (*end - *start) * t,
+            CurveShape::CircArc { .. } => {
+                let (c, r, a0, sweep) = self.arc_sweep().unwrap_or_default();
+                let a = a0 + sweep * t;
+                Point2::new(c.x + r * a.cos(), c.y + r * a.sin())
+            }
+            CurveShape::General(g) => g.point_at(t).unwrap_or(Point2::new(0.0, 0.0)),
+        }
+    }
+
+    /// The start point, where the curve has one.
+    #[must_use]
+    pub fn start_point(&self) -> Option<Point2> {
+        match &self.shape {
+            CurveShape::Line { start, .. } | CurveShape::CircArc { start, .. } => Some(*start),
+            CurveShape::General(g) => g.start_point(),
+        }
+    }
+
+    /// The end point, where the curve has one.
+    #[must_use]
+    pub fn end_point(&self) -> Option<Point2> {
+        match &self.shape {
+            CurveShape::Line { end, .. } | CurveShape::CircArc { end, .. } => Some(*end),
+            CurveShape::General(g) => g.end_point(),
+        }
+    }
+
+    /// The length along the curve.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        match &self.shape {
+            CurveShape::Line { start, end } => start.distance_to(*end),
+            CurveShape::CircArc { .. } => {
+                let (_, r, _, sweep) = self.arc_sweep().unwrap_or_default();
+                r * sweep
+            }
+            CurveShape::General(g) => g.length(),
+        }
+    }
+
+    /// `n` points evenly spaced in parameter from the start to the end.
+    #[must_use]
+    pub fn sample_points(&self, n: usize) -> Vec<Point2> {
+        match n {
+            0 => Vec::new(),
+            1 => vec![self.point_at(0.0)],
+            _ => (0..n)
+                .map(|i| self.point_at(i as f64 / (n - 1) as f64))
+                .collect(),
+        }
+    }
+
+    /// Whether the curve returns to its start.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        match &self.shape {
+            CurveShape::Line { .. } => false,
+            CurveShape::CircArc { closed, .. } => *closed,
+            CurveShape::General(g) => g.is_closed(),
+        }
+    }
+
+    /// The axis-aligned box around the curve.
+    #[must_use]
+    pub fn ortho_extents(&self) -> (Point2, Point2) {
+        match &self.shape {
+            CurveShape::Line { start, end } => (
+                Point2::new(start.x.min(end.x), start.y.min(end.y)),
+                Point2::new(start.x.max(end.x), start.y.max(end.y)),
+            ),
+            CurveShape::CircArc { .. } => {
+                let (c, r, a0, sweep) = self.arc_sweep().unwrap_or_default();
+                let mut pts = vec![self.point_at(0.0), self.point_at(1.0)];
+                for k in 0..8 {
+                    let q = k as f64 * std::f64::consts::FRAC_PI_2;
+                    let mut d = q - a0;
+                    while d < 0.0 {
+                        d += std::f64::consts::TAU;
+                    }
+                    if d <= sweep {
+                        pts.push(Point2::new(c.x + r * q.cos(), c.y + r * q.sin()));
+                    }
+                }
+                crate::geometry2d::extent_of(&pts).unwrap_or((c, c))
+            }
+            CurveShape::General(g) => g
+                .extent()
+                .unwrap_or((Point2::new(0.0, 0.0), Point2::new(0.0, 0.0))),
+        }
+    }
+
+    /// The cell bits that mark the kind of curve in a cell map: lines 0x200, polylines
+    /// 0x400, circles 0x800, open circular arcs 0x1000, splines 0x2000, others none.
+    #[must_use]
+    pub fn cell_bits(&self) -> u64 {
+        match &self.shape {
+            CurveShape::Line { .. } => 0x200,
+            CurveShape::CircArc { start, end, .. } => {
+                if start.distance_to(*end) <= 1e-10 {
+                    0x800
+                } else {
+                    0x1000
+                }
+            }
+            CurveShape::General(g) => match g {
+                ViewGeometry::Polyline { .. } => 0x400,
+                ViewGeometry::Spline { .. } => 0x2000,
+                ViewGeometry::Line { .. } => 0x200,
+                _ => 0,
+            },
+        }
+    }
+
+    /// The direction of a straight curve.
+    #[must_use]
+    pub fn line_direction(&self) -> Option<cw_math::Vector2> {
+        match &self.shape {
+            CurveShape::Line { start, end } => Some(*end - *start),
+            _ => None,
+        }
+    }
+
+    /// The unit tangent at a point of the curve (along the curve's direction).
+    #[must_use]
+    pub fn tangent_at(&self, p: Point2) -> Option<cw_math::Vector2> {
+        match &self.shape {
+            CurveShape::Line { start, end } => {
+                let d = *end - *start;
+                let l = d.length();
+                (l > 0.0).then(|| d / l)
+            }
+            CurveShape::CircArc { center, .. } => {
+                let r = p - *center;
+                let l = r.length();
+                (l > 0.0).then(|| cw_math::Vector2::new(-r.y / l, r.x / l))
+            }
+            CurveShape::General(g) => {
+                let t = g.nearest_parameter(p);
+                let (a, b) = (
+                    g.point_at((t - 1e-6).max(0.0))?,
+                    g.point_at((t + 1e-6).min(1.0))?,
+                );
+                let d = b - a;
+                let l = d.length();
+                (l > 0.0).then(|| d / l)
+            }
+        }
+    }
+}
+
 /// A view as the engine sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineView {
