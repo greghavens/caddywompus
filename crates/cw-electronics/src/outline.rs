@@ -838,6 +838,13 @@ pub struct WireShape {
 pub enum Piece {
     /// A polygon contour.
     Contour(Contour),
+    /// A disc kept exact: its centre and radius.
+    Disc {
+        /// Centre.
+        centre: (i32, i32),
+        /// Radius (half the diameter, toward zero).
+        radius: i32,
+    },
     /// A line with round ends, kept as its two ends and width.
     Stadium {
         /// First end.
@@ -963,6 +970,280 @@ pub fn wire_outline(w: &WireShape, offset: i32, flags: u32, caps: Caps) -> Vec<P
         caps,
         code,
     ))]
+}
+
+/// `(sqrt 2 - 1) / 2`: the half side of a regular octagon across `1`.
+fn octagon_factor() -> f64 {
+    (2.0_f64.sqrt() - 1.0) * 0.5
+}
+
+/// A placement transform as the outline engine applies it: a rotation in
+/// 4096ths of a turn (its angle taken to the nearest tenth of a degree), a mirror
+/// in x about the origin, a translation to `origin`, and a `pivot` the point is
+/// taken relative to first when `pivoted`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// Bits 0..12 the rotation, bit 12 the mirror.
+    pub flags: u16,
+    /// Whether the point is taken relative to the pivot.
+    pub pivoted: bool,
+    /// Where the point lands.
+    pub origin: (i32, i32),
+    /// The pivot.
+    pub pivot: (i32, i32),
+    sin: f64,
+    cos: f64,
+}
+
+impl Transform {
+    /// A transform of `flags` to `origin`, relative to `pivot` when given.
+    #[must_use]
+    pub fn new(flags: u16, origin: (i32, i32), pivot: Option<(i32, i32)>) -> Self {
+        let (sin, cos) = if flags & 0x3ff == 0 {
+            (0.0, 0.0)
+        } else {
+            let r = (Self::degrees(flags) * PI) / 180.0;
+            (r.sin(), r.cos())
+        };
+        Self {
+            flags,
+            pivoted: pivot.is_some(),
+            origin,
+            pivot: pivot.unwrap_or((0, 0)),
+            sin,
+            cos,
+        }
+    }
+
+    /// The identity.
+    #[must_use]
+    pub fn identity() -> Self {
+        Self::new(0, (0, 0), None)
+    }
+
+    /// The rotation of `flags` in degrees, to the nearest tenth.
+    #[must_use]
+    pub fn degrees(flags: u16) -> f64 {
+        f64::from(trunc(
+            f64::from(flags & 0xfff) * 0.000_244_140_625 * 360.0 * 10.0 + 0.5,
+        )) * 0.1
+    }
+
+    /// The rotation alone a mirrored rotation amounts to for a shape symmetric
+    /// about its centre: `-a + 180` degrees when mirrored, `a` otherwise.
+    #[must_use]
+    pub fn unmirrored(flags: u16) -> u16 {
+        let a = flags & 0xfff;
+        if flags & 0x1000 != 0 {
+            0xf800_u16.wrapping_sub(a) & 0xfff
+        } else {
+            a
+        }
+    }
+
+    /// Applies the transform to `(x, y)`. Quarter turns are exact (and do not add
+    /// the pivot back); other angles truncate toward zero; the mirror reflects about
+    /// the origin's x last.
+    #[must_use]
+    pub fn apply(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let (mut x, mut y) = (x, y);
+        if self.pivoted {
+            x = x.wrapping_sub(self.pivot.0);
+            y = y.wrapping_sub(self.pivot.1);
+        }
+        let (ox, oy) = self.origin;
+        let mut out = if self.flags & 0x3ff == 0 {
+            match self.flags & 0xfff {
+                0 => (ox.wrapping_add(x), oy.wrapping_add(y)),
+                0x400 => (ox.wrapping_sub(y), oy.wrapping_add(x)),
+                0x800 => (ox.wrapping_sub(x), oy.wrapping_sub(y)),
+                0xc00 => (ox.wrapping_add(y), oy.wrapping_sub(x)),
+                _ => (0, 0),
+            }
+        } else {
+            let (fx, fy) = (f64::from(x), f64::from(y));
+            match self.pivoted.then_some(self.pivot) {
+                None => (
+                    trunc(fx * self.cos + f64::from(ox) - fy * self.sin),
+                    trunc(fx * self.sin + f64::from(oy) + fy * self.cos),
+                ),
+                Some((px, py)) => (
+                    trunc(fx * self.cos + f64::from(px) - fy * self.sin)
+                        .wrapping_sub(px)
+                        .wrapping_add(ox),
+                    trunc(fx * self.sin + f64::from(py) + fy * self.cos)
+                        .wrapping_add(oy)
+                        .wrapping_sub(py),
+                ),
+            }
+        };
+        if self.flags & 0x1000 != 0 {
+            out.0 = ox.wrapping_mul(2).wrapping_sub(out.0);
+        }
+        out
+    }
+
+    fn rotation_only(&self) -> Self {
+        Self::new(Self::unmirrored(self.flags), (0, 0), None)
+    }
+}
+
+/// A rectangle `w` by `h` around `(cx, cy)`, turned by `t` (a rotation about the
+/// centre: its origin is not added), its corners rounded by `roundness` percent of
+/// the shorter side and the whole grown by `offset`.
+///
+/// The rounding moves into the offset (and out of each side, twice). With no
+/// offset left the rectangle is its four corners; otherwise each quarter of the
+/// [`circle`] of twice the offset, started at the rotation, moves out to its
+/// corner.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn rect_shape(
+    (cx, cy): (i32, i32),
+    mut w: i32,
+    mut h: i32,
+    mut offset: i32,
+    roundness: u8,
+    t: &Transform,
+    code: i32,
+) -> Contour {
+    if roundness != 0 {
+        #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+        let k = ((w.min(h) as u32).wrapping_mul(u32::from(roundness)) as i32) / 200;
+        offset = offset.wrapping_add(k);
+        h = h.wrapping_sub(k.wrapping_mul(2));
+        w = w.wrapping_sub(k.wrapping_mul(2));
+    }
+    let t = if t.flags & 0x1000 != 0 {
+        t.rotation_only()
+    } else {
+        *t
+    };
+    let (hx, hy) = (w / 2, h / 2);
+    if offset < 1 {
+        let a = t.apply((hx, hy));
+        let b = t.apply((-hx, hy));
+        return Contour::close(vec![
+            (cx.wrapping_sub(b.0), cy.wrapping_sub(b.1)),
+            (cx.wrapping_sub(a.0), cy.wrapping_sub(a.1)),
+            (cx.wrapping_add(b.0), cy.wrapping_add(b.1)),
+            (cx.wrapping_add(a.0), cy.wrapping_add(a.1)),
+        ]);
+    }
+    let mut corners = [(hx, -hy), (-hx, -hy), (-hx, hy), (hx, hy)];
+    if t.flags != 0 || t.origin != t.pivot {
+        corners = corners.map(|c| t.apply(c));
+    }
+    let start = (Transform::degrees(t.flags) * PI) / 180.0;
+    let mut c = circle(cx, cy, offset.wrapping_mul(2), code, start, 0);
+    let q = (c.points.len() + 1) / 4;
+    for (i, p) in c.points.iter_mut().enumerate() {
+        let k = corners[(i / q) & 3];
+        *p = (p.0.wrapping_add(k.0), p.1.wrapping_add(k.1));
+    }
+    c
+}
+
+/// The vertices of a regular octagon across `d` around `(cx, cy)`, turned by `t`.
+fn regular_octagon((cx, cy): (i32, i32), d: i32, t: &Transform) -> [(i32, i32); 8] {
+    let e = trunc(f64::from(d) * octagon_factor());
+    let a = t.apply((d / 2, e));
+    let b = t.apply((e, d / 2));
+    [
+        (cx.wrapping_add(b.1), cy.wrapping_sub(b.0)),
+        (cx.wrapping_add(a.1), cy.wrapping_sub(a.0)),
+        (cx.wrapping_sub(b.0), cy.wrapping_sub(b.1)),
+        (cx.wrapping_sub(a.0), cy.wrapping_sub(a.1)),
+        (cx.wrapping_sub(b.1), cy.wrapping_add(b.0)),
+        (cx.wrapping_sub(a.1), cy.wrapping_add(a.0)),
+        (cx.wrapping_add(b.0), cy.wrapping_add(b.1)),
+        (cx.wrapping_add(a.0), cy.wrapping_add(a.1)),
+    ]
+}
+
+/// The signs the elongation moves each octagon vertex by: the four on the
+/// positive side outwards, the other four back.
+const OCTAGON_SIDES: [i32; 8] = [1, 1, -1, -1, -1, -1, 1, 1];
+
+/// An octagon across `d` around `(cx, cy)` turned by `t`, stretched by `elong`
+/// along its rotation (its centre moved by half that when `shift`), and grown by
+/// `offset`.
+///
+/// With an offset and a coarse tolerance (`code` below 0) the corners are rounded:
+/// each eighth of the [`circle`] of twice the offset (a multiple of 8 vertices,
+/// started at the rotation) moves out to its octagon vertex. Otherwise the offset
+/// widens the octagon; an unstretched one at a quarter turn is laid out exactly.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn octagon_shape(
+    (cx, cy): (i32, i32),
+    d: i32,
+    offset: i32,
+    t: &Transform,
+    code: i32,
+    elong: i32,
+    shift: bool,
+) -> Contour {
+    let shifted = |cx: i32, cy: i32, r: &Transform| {
+        let e = r.apply((elong / 2, 0));
+        if shift {
+            ((cx.wrapping_add(e.0), cy.wrapping_add(e.1)), e)
+        } else {
+            ((cx, cy), e)
+        }
+    };
+    let stretch = |pts: &mut [(i32, i32); 8], e: (i32, i32)| {
+        for (p, s) in pts.iter_mut().zip(OCTAGON_SIDES) {
+            *p = (
+                p.0.wrapping_add(s.wrapping_mul(e.0)),
+                p.1.wrapping_add(s.wrapping_mul(e.1)),
+            );
+        }
+    };
+    if offset != 0 && code < 0 {
+        let r = t.rotation_only();
+        let (centre, e) = if elong != 0 {
+            shifted(cx, cy, &r)
+        } else {
+            ((cx, cy), (0, 0))
+        };
+        let mut oct = regular_octagon(centre, d, &r);
+        if elong != 0 {
+            stretch(&mut oct, e);
+        }
+        let start = (Transform::degrees(r.flags) * PI) / 180.0;
+        let mut c = circle(0, 0, offset.wrapping_mul(2), code, start, 8);
+        let n = c.points.len();
+        let per = n / 8;
+        for (i, p) in c.points.iter_mut().enumerate() {
+            let k = oct[(i / per).min(7)];
+            *p = (p.0.wrapping_add(k.0), p.1.wrapping_add(k.1));
+        }
+        return c;
+    }
+    let d = offset.wrapping_mul(2).wrapping_add(d);
+    if elong == 0 && t.flags & 0x3ff == 0 {
+        let h = d / 2;
+        let e = trunc(f64::from(d) * octagon_factor());
+        return Contour::close(vec![
+            (h.wrapping_add(cx), cy.wrapping_sub(e)),
+            (e.wrapping_add(cx), cy.wrapping_sub(h)),
+            (cx.wrapping_sub(e), cy.wrapping_sub(h)),
+            (cx.wrapping_sub(h), cy.wrapping_sub(e)),
+            (cx.wrapping_sub(h), e.wrapping_add(cy)),
+            (cx.wrapping_sub(e), h.wrapping_add(cy)),
+            (e.wrapping_add(cx), h.wrapping_add(cy)),
+            (h.wrapping_add(cx), e.wrapping_add(cy)),
+        ]);
+    }
+    let r = t.rotation_only();
+    if elong == 0 {
+        return Contour::close(regular_octagon((cx, cy), d, &r).to_vec());
+    }
+    let (centre, e) = shifted(cx, cy, &r);
+    let mut oct = regular_octagon(centre, d, &r);
+    stretch(&mut oct, e);
+    Contour::close(oct.to_vec())
 }
 
 #[cfg(test)]
@@ -1272,5 +1553,105 @@ mod tests {
         assert_eq!(polar_angle(0.0, -1.0), 4.712_388_980_384_69);
         assert_eq!(polar_angle(0.0, 0.0), 0.0);
         assert!((polar_angle(1.0, -1.0) - (TAU - PI / 4.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn transforms_turn_exactly_by_quarters_and_truncate_otherwise() {
+        let q = Transform::new(0x400, (10, 20), None);
+        assert_eq!(q.apply((3, 4)), (6, 23));
+        let h = Transform::new(0x800, (0, 0), None);
+        assert_eq!(h.apply((3, 4)), (-3, -4));
+        // 512/4096 of a turn is 45.0 degrees; the products truncate toward zero.
+        let d = Transform::new(512, (0, 0), None);
+        assert_eq!(Transform::degrees(512), 45.0);
+        assert_eq!(d.apply((100, 0)), (70, 70));
+        // The mirror reflects about the origin's x last.
+        let m = Transform::new(0x1000, (10, 0), None);
+        assert_eq!(m.apply((3, 4)), (7, 4));
+        assert_eq!(Transform::unmirrored(0x1000), 0x800);
+        // A pivot is taken off first and not added back on a quarter turn.
+        let p = Transform::new(0, (10, 10), Some((5, 5)));
+        assert_eq!(p.apply((7, 7)), (12, 12));
+    }
+
+    #[test]
+    fn rectangles_turn_round_and_grow() {
+        let id = Transform::identity();
+        let r = rect_shape((0, 0), 100, 50, 0, 0, &id, -1);
+        assert_eq!(r.points, [(50, -25), (-50, -25), (-50, 25), (50, 25)]);
+        assert!(r.clockwise);
+        let q = rect_shape(
+            (0, 0),
+            100,
+            50,
+            0,
+            0,
+            &Transform::new(0x400, (0, 0), None),
+            -1,
+        );
+        assert_eq!(q.points, [(25, 50), (25, -50), (-25, -50), (-25, 50)]);
+        // A mirror is the half turn less the angle for a centred rectangle.
+        let m = rect_shape(
+            (0, 0),
+            100,
+            50,
+            0,
+            0,
+            &Transform::new(0x1000, (0, 0), None),
+            -1,
+        );
+        assert_eq!(m.points, [(-50, 25), (50, 25), (50, -25), (-50, -25)]);
+        // An offset rounds the corners: each quarter of the circle moves to its
+        // corner.
+        let g = rect_shape((0, 0), 100, 50, 10, 0, &id, -1);
+        let c = circle(0, 0, 20, -1, 0.0, 0);
+        assert_eq!(g.points.len(), c.points.len());
+        assert_eq!(g.points[0], (c.points[0].0 + 50, c.points[0].1 - 25));
+        // Full roundness on 100 by 50: a quarter of the shorter side each way.
+        let s = rect_shape((0, 0), 100, 50, 0, 100, &id, -1);
+        let c = circle(0, 0, 50, -1, 0.0, 0);
+        assert_eq!(s.points[0], (c.points[0].0 + 25, c.points[0].1));
+    }
+
+    #[test]
+    fn octagons_stretch_and_grow() {
+        let id = Transform::identity();
+        assert_eq!(
+            octagon_shape((0, 0), 100, 0, &id, -1, 0, false).points,
+            [
+                (50, -20),
+                (20, -50),
+                (-20, -50),
+                (-50, -20),
+                (-50, 20),
+                (-20, 50),
+                (20, 50),
+                (50, 20)
+            ]
+        );
+        assert_eq!(
+            octagon_shape((0, 0), 100, 0, &id, -1, 100, false).points,
+            [
+                (100, -20),
+                (70, -50),
+                (-70, -50),
+                (-100, -20),
+                (-100, 20),
+                (-70, 50),
+                (70, 50),
+                (100, 20)
+            ]
+        );
+        // Shifted, the stretch starts at the centre.
+        let s = octagon_shape((0, 0), 100, 0, &id, -1, 100, true);
+        assert_eq!((s.points[0], s.points[3]), ((150, -20), (-50, -20)));
+        // An offset with a negative code rounds every corner.
+        let g = octagon_shape((0, 0), 100, 10, &id, -1, 0, false);
+        assert_eq!(g.points.len() % 8, 0);
+        // An offset with a non-negative code widens the octagon instead.
+        assert_eq!(
+            octagon_shape((0, 0), 100, 10, &id, 0, 0, false).points[0],
+            (60, -24)
+        );
     }
 }
