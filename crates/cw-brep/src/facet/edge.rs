@@ -10,8 +10,8 @@
 //! maximum edge length along the arc.
 
 use cw_geom::Curve3D;
-use cw_math::eval::{CurveEvaluator, EvalError};
 use cw_math::Point3;
+use cw_math::eval::{CurveEvaluator, EvalError};
 
 /// The kernel's absolute (distance) tolerance.
 const RESABS: f64 = 1e-6;
