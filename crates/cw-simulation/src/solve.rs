@@ -1078,16 +1078,8 @@ mod tests {
     /// A fresh directory under the system temp dir for one test: the solver
     /// script, its captured argv and its markers. The name carries the
     /// process id and a per-call sequence, so tests never share one.
-    fn fresh_solver_dir(label: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "cw-simulation-test-{label}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("fresh test dir");
-        dir
+    fn fresh_solver_dir(label: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("test-{label}"))
     }
 
     /// Writes a `#!/bin/sh` solver script with mode 755 into `dir` and
@@ -1345,7 +1337,7 @@ done";
             &dir,
             "solver.sh",
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}/argv.txt\"\nexit 0\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/argv.txt\"\nls \"$2\" > \"{0}/listing.txt\"\nexit 0\n",
                 dir.display()
             ),
         );
@@ -1379,7 +1371,14 @@ done";
                 "/meshoutput:3"
             ]
         );
-        // The six job XML files of §6.1 are in the solve folder.
+        // The six job XML files of §6.1 are in the solve folder while the
+        // solver runs, and the folder is removed once the run is over.
+        let listing = std::fs::read_to_string(dir.join("listing.txt")).expect("listing");
+        let listed: Vec<&str> = listing.lines().collect();
+        assert!(
+            !folder.exists(),
+            "the solve folder is removed after the run"
+        );
         for name in [
             crate::jobxml::SOLVER_CONTACTS_FILE,
             crate::jobxml::RESULTS_ATTRIBS_FILE,
@@ -1388,9 +1387,8 @@ done";
             crate::jobxml::MESH_SETTINGS_FILE,
             crate::jobxml::MODEL_ATTRIBS_FILE,
         ] {
-            assert!(folder.join(name).is_file(), "{name} is written");
+            assert!(listed.contains(&name), "{name} is written");
         }
-        std::fs::remove_dir_all(&folder).expect("solve folder removed");
         assert_eq!(
             sims.study_at(pos).result_state(),
             StudyResultStates::UpToDateResultState
