@@ -219,6 +219,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1: Local::pt(0.0, 0.0),
                 line2: Local::pt(1.0, 0.0),
                 gap: 0.0,
+                tangent_point: None,
             },
         ),
         (
