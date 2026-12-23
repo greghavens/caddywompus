@@ -1249,6 +1249,7 @@ fn two_variable_circles_become_tangent() {
     s.add_constraint(Constraint2D::TangentCircles {
         geom: pair(0, 1),
         internal: false,
+        gap: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1868,4 +1869,24 @@ fn a_point_at_the_ellipse_vertex_lands_on_the_major_vertex() {
     s.solve().unwrap();
     let (x, y, _) = pose(&s, 1);
     assert!((x - 2.0).abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+}
+
+#[test]
+fn a_circle_tangency_gap_sets_the_centre_distance() {
+    // Radii 1 and 2, centres 4 apart: an external tangency with gap 0.5 ends with the
+    // centres r1 + r2 − gap apart.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.0, 0.5, 0.0));
+    s.set_radius(0, 1.0).unwrap();
+    s.set_radius(1, 2.0).unwrap();
+    s.add_constraint(Constraint2D::TangentCircles {
+        geom: pair(0, 1),
+        internal: false,
+        gap: 0.5,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 2.5).abs() < 1e-9, "({x}, {y})");
 }
