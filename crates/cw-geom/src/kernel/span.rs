@@ -20,7 +20,7 @@ use super::bbox::Bbox;
 use super::curve::KernelCurve;
 use super::cvec::{Cvec, RESMCH};
 use super::cvec::{NULL_VALUE, RESABS, normalise};
-use super::discontinuity::{discontinuities_up_to, discontinuous_at, spline_discontinuities};
+use super::discontinuity::{discontinuities_up_to, discontinuous_at};
 use super::interval::Interval;
 use super::para_span::{coincident, split_parameter};
 use super::periodic::{MapSetting, map_near_target};
@@ -70,6 +70,9 @@ pub(crate) struct SpanTree<'a> {
     pub curve: &'a KernelCurve,
     pub points: Vec<Cvec<'a>>,
     pub spans: Vec<Span>,
+    /// Whether the spans work from a spline (the kernel's `PARA_SPAN`): a spline curve, or an
+    /// evaluated curve with an approximation.
+    para: bool,
 }
 
 impl<'a> SpanTree<'a> {
@@ -83,6 +86,7 @@ impl<'a> SpanTree<'a> {
             curve,
             points: vec![mid, lo, hi],
             spans: Vec::new(),
+            para: false,
         };
         for i in [1, 2, 0] {
             tree.points[i].prepare(2);
@@ -99,10 +103,11 @@ impl<'a> SpanTree<'a> {
             piece: None,
             hull: None,
         });
-        if let KernelCurve::Spline { curve: c, .. } = curve {
+        if let Some(c) = curve.span_spline() {
             let lo = (tree.points[1].p(), tree.points[1].tangent());
             let hi = (tree.points[2].p(), tree.points[2].tangent());
-            tree.spans[0].piece = Some(root_piece(Bs3::from_nurbs(c), range, lo, hi));
+            tree.spans[0].piece = Some(root_piece(c, range, lo, hi));
+            tree.para = true;
         }
         tree
     }
@@ -119,7 +124,7 @@ impl<'a> SpanTree<'a> {
         if let Some(h) = self.spans[s].halves {
             return Some(h);
         }
-        if matches!(self.curve, KernelCurve::Spline { .. }) {
+        if self.para {
             return self.halve_spline(s);
         }
         let (lo, mid, hi) = (self.spans[s].lo, self.spans[s].mid, self.spans[s].hi);
@@ -139,10 +144,10 @@ impl<'a> SpanTree<'a> {
     /// they become the halves' pieces (the shared middle point looked at from above for the
     /// upper half after a discontinuity), and with only one the span keeps it and stays whole.
     fn halve_spline(&mut self, s: usize) -> Option<(usize, usize)> {
-        let KernelCurve::Spline { curve: c, .. } = self.curve else {
+        if !self.para {
             return None;
-        };
-        let all = spline_discontinuities(c)?;
+        }
+        let all = self.curve.span_discontinuities()?;
         let discs = discontinuities_up_to(&all, 3);
         let (lo, hi, mid) = (self.spans[s].lo, self.spans[s].hi, self.spans[s].mid);
         let spans = self.spans[s].piece.as_ref()?.spans();
@@ -223,7 +228,7 @@ impl<'a> SpanTree<'a> {
             return Some(b);
         }
         let b = match self.spans[s].halves {
-            None if matches!(self.curve, KernelCurve::Spline { .. }) => self.spans[s]
+            None if self.para => self.spans[s]
                 .piece
                 .as_ref()?
                 .control_box(EXACT_FIT_TOLERANCE),
@@ -240,7 +245,7 @@ impl<'a> SpanTree<'a> {
 
     /// Works out a span's tangent cone for its lower use (`lower`) or its upper one.
     fn make_cone(&mut self, s: usize, lower: bool) -> Option<()> {
-        if matches!(self.curve, KernelCurve::Spline { .. }) {
+        if self.para {
             self.make_spline_cone(s, lower);
             return Some(());
         }
@@ -376,19 +381,21 @@ impl<'a> SpanTree<'a> {
                 KernelCurve::Ellipse { .. } => {
                     Some((self.points[sp.lo].t - self.points[sp.hi].t).abs())
                 }
-                KernelCurve::Spline { .. } => Some(match (&sp.piece, sp.halves) {
-                    (Some(piece), _) => piece.angle(),
-                    (None, None) => std::f64::consts::TAU,
-                    (None, Some((a, b))) => {
-                        let sum = self.turning_angle(a)? + self.turning_angle(b)?;
-                        if sum > std::f64::consts::TAU {
-                            std::f64::consts::TAU
-                        } else {
-                            sum
+                KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } if self.para => {
+                    Some(match (&sp.piece, sp.halves) {
+                        (Some(piece), _) => piece.angle(),
+                        (None, None) => std::f64::consts::TAU,
+                        (None, Some((a, b))) => {
+                            let sum = self.turning_angle(a)? + self.turning_angle(b)?;
+                            if sum > std::f64::consts::TAU {
+                                std::f64::consts::TAU
+                            } else {
+                                sum
+                            }
                         }
-                    }
-                }),
-                KernelCurve::Evaluated { .. } => None,
+                    })
+                }
+                KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
             };
         }
         self.spans[s].turning
@@ -552,6 +559,65 @@ mod tests {
             curve: cw_nurbs::NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap(),
             subset: Interval::unbounded(),
         }
+    }
+
+    /// An evaluated curve that is the cubic itself, with the cubic as its approximation.
+    #[derive(Debug)]
+    struct Approximated(cw_nurbs::NurbsCurve<Point3>);
+
+    impl super::super::curve::CurveEvaluator for Approximated {
+        fn evaluate(
+            &self,
+            t: f64,
+            nd: usize,
+            side: i8,
+        ) -> Option<super::super::curve::CurveDerivs> {
+            let d =
+                super::super::spline_curve::Bs3::from_nurbs(&self.0).evaluate_sided(t, nd, side);
+            Some(super::super::curve::CurveDerivs {
+                point: d[0],
+                derivs: d[1..].to_vec(),
+            })
+        }
+        fn param_range(&self) -> Interval {
+            Interval::new(0.0, 2.0)
+        }
+        fn periodic(&self) -> bool {
+            false
+        }
+        fn param_period(&self) -> f64 {
+            0.0
+        }
+        fn closed(&self) -> bool {
+            false
+        }
+        fn turning_angle(&self, _: &Interval) -> f64 {
+            0.0
+        }
+        fn seek_knots(&self) -> Option<(Vec<f64>, bool)> {
+            None
+        }
+        fn approximation(&self) -> Option<Bs3> {
+            Some(Bs3::from_nurbs(&self.0))
+        }
+    }
+
+    #[test]
+    fn evaluated_curves_span_from_their_approximation_as_spline_spans_do() {
+        let KernelCurve::Spline { curve: n, .. } = cubic() else {
+            unreachable!()
+        };
+        let e = KernelCurve::Evaluated {
+            curve: std::sync::Arc::new(Approximated(n)),
+            subset: Interval::unbounded(),
+        };
+        let s = cubic();
+        let r = Interval::new(0.25, 1.5);
+        let (mut te, mut ts) = (SpanTree::new(&e, &r), SpanTree::new(&s, &r));
+        assert_eq!(te.spans[0].piece, ts.spans[0].piece);
+        assert_eq!(te.bx(0), ts.bx(0));
+        assert_eq!(te.turning_angle(0), ts.turning_angle(0));
+        assert_eq!(te.halves(0).is_some(), ts.halves(0).is_some());
     }
 
     #[test]
