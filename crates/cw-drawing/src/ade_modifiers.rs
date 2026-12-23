@@ -373,7 +373,7 @@ pub(crate) fn linear_of(recipe: &DimensionRecipe, m: usize) -> Option<LinearDime
 
 /// Per loop of a view, the given dimensions that start and end on it (each in the first such
 /// loop).
-fn dimensions_per_loop(
+pub(crate) fn dimensions_per_loop(
     views: &[EngineViewData],
     recipe: &DimensionRecipe,
     view: usize,
@@ -1708,7 +1708,7 @@ pub(crate) mod tests {
     }
 
     /// Give a view one loop holding all its dimension points, with the given symmetry bits.
-    fn one_loop(view: &mut EngineViewData, symmetry: u8) {
+    pub(crate) fn one_loop(view: &mut EngineViewData, symmetry: u8) {
         view.loops = Some(crate::ade_loops::LoopData {
             resolution: 1.0,
             cellmaps: Vec::new(),
