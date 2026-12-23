@@ -518,12 +518,9 @@ mod tests {
         assert!(!input.bend_radius_override().is_overridden());
         assert!(input.bend_relief_override().is_temporary());
         assert!(!input.bend_relief_override().is_overridden());
-        // The never-activated shape is the placeholder (the first enum value —
-        // overrides.rs, pinned in UNCERTAIN.md).
-        assert_eq!(
-            input.bend_relief_override().shape(),
-            BendReliefShapes::Straight
-        );
+        // The never-activated shape is the placeholder (the constructor default —
+        // overrides.rs, pinned in UNCERTAIN.md SM-19).
+        assert_eq!(input.bend_relief_override().shape(), BendReliefShapes::Tear);
     }
 
     #[test]
