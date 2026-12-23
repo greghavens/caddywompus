@@ -123,7 +123,7 @@ impl Hull {
                 }
                 Some(h)
             }
-            KernelCurve::Spline { .. } => None,
+            KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
         }
     }
 
