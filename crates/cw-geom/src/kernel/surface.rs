@@ -811,6 +811,27 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// A cone's apex: `C − N·(|M|·cos/sin)`; the origin for a cylinder (sine under `1e-10`).
+    /// `None` for the other surfaces.
+    pub(crate) fn apex(&self) -> Option<V> {
+        let Self::Cone {
+            centre: c,
+            normal: n,
+            major: m,
+            sine,
+            cosine,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if sine.abs() < RESNOR {
+            return Some([0.0, 0.0, 0.0]);
+        }
+        let k = (len(*m) * cosine) / sine;
+        Some([c[0] - n[0] * k, c[1] - n[1] * k, c[2] - k * n[2]])
+    }
+
     /// Whether `pos` lies on the surface within `tol` (the absolute resolution when `tol` is
     /// not positive), each test strict:
     ///
