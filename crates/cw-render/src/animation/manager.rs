@@ -107,7 +107,10 @@ pub const fn recording_mode_from_model(model: i32) -> RecordingMode {
 /// The design's animation data.
 pub struct AnimationManager {
     storyboards: Vec<Storyboard>,
-    active: usize,
+    active_id: String,
+    /// The active storyboard after it was deleted from the collection: the design keeps it
+    /// alive (and active) until another storyboard is activated.
+    retired: Option<Storyboard>,
     name_counter: u64,
     next_action: u64,
     recording_mode_model: i32,
@@ -123,7 +126,7 @@ impl std::fmt::Debug for AnimationManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimationManager")
             .field("storyboards", &self.storyboards)
-            .field("active", &self.active)
+            .field("active", &self.active_id)
             .field("recording_mode_model", &self.recording_mode_model)
             .field("has_ui", &self.playback.is_some())
             .finish_non_exhaustive()
@@ -137,15 +140,16 @@ impl Default for AnimationManager {
 }
 
 impl AnimationManager {
-    /// Fresh animation data with one storyboard (the one a design gets when it first has
-    /// animation data, `UNCERTAIN.md` U-ANI-1), no user interface attached. The root's
+    /// Fresh animation data with exactly one storyboard, "Storyboard1", which is active (what
+    /// a design gets when it first has animation data), no user interface attached. The root's
     /// defaults: recording mode overlapped by half a second (model 0), watermark shown,
     /// view recording on.
     #[must_use]
     pub fn new() -> Self {
         let mut m = Self {
             storyboards: Vec::new(),
-            active: 0,
+            active_id: String::new(),
+            retired: None,
             name_counter: 0,
             next_action: 0,
             recording_mode_model: 0,
@@ -157,7 +161,9 @@ impl AnimationManager {
             playback: None,
         };
         let name = m.next_storyboard_name();
-        m.storyboards.push(Storyboard::new(random_uuid(), name));
+        let first = Storyboard::new(random_uuid(), name);
+        first.id.clone_into(&mut m.active_id);
+        m.storyboards.push(first);
         m
     }
 
@@ -176,9 +182,27 @@ impl AnimationManager {
         self.playback.is_some()
     }
 
+    pub(crate) fn animation_workspace_active(&self) -> bool {
+        self.playback
+            .as_ref()
+            .is_some_and(|p| p.is_animation_workspace_active())
+    }
+
     pub(crate) fn alloc_action(&mut self) -> ActionId {
         self.next_action += 1;
         ActionId(self.next_action)
+    }
+
+    /// The storyboard-name counter. It is saved with the design, so a number is never reused,
+    /// not even after reopening the file.
+    #[must_use]
+    pub const fn storyboard_name_counter(&self) -> u64 {
+        self.name_counter
+    }
+
+    /// Restores the saved storyboard-name counter when a design is opened.
+    pub fn restore_storyboard_name_counter(&mut self, counter: u64) {
+        self.name_counter = counter;
     }
 
     /// Increments the collection counter and returns the prefix followed directly by it.
@@ -296,55 +320,131 @@ impl AnimationManager {
         self.storyboards
             .iter()
             .position(|s| s.id == id)
-            .ok_or_else(|| ApiError::internal("the storyboard no longer exists"))
+            .ok_or_else(|| ApiError::deleted("the storyboard no longer exists"))
     }
 
     /// The storyboard with an id.
     ///
     /// # Errors
-    /// Code 2 when it no longer exists.
+    /// Code 4 when it no longer exists.
     pub fn storyboard(&self, id: &str) -> ApiResult<&Storyboard> {
+        if let Some(r) = self.retired.as_ref().filter(|r| r.id == id) {
+            return Ok(r);
+        }
         let i = self.index_of(id)?;
         Ok(&self.storyboards[i])
     }
 
     pub(crate) fn storyboard_mut(&mut self, id: &str) -> ApiResult<&mut Storyboard> {
+        if self.retired.as_ref().is_some_and(|r| r.id == id) {
+            return Ok(self.retired.as_mut().expect("checked"));
+        }
         let i = self.index_of(id)?;
         Ok(&mut self.storyboards[i])
     }
 
-    /// `activeStoryboard`.
+    /// Makes a storyboard of the collection the active one; a retired active storyboard is
+    /// released.
+    fn set_active(&mut self, i: usize) {
+        self.storyboards[i].id.clone_into(&mut self.active_id);
+        self.retired = None;
+    }
+
+    /// `activeStoryboard`. After the active storyboard is deleted this is still that
+    /// storyboard, although it is no longer in the collection.
     #[must_use]
     pub fn active_storyboard(&self) -> &Storyboard {
-        &self.storyboards[self.active]
+        self.storyboard(&self.active_id)
+            .expect("the active storyboard is kept alive")
     }
 
     /// `Storyboards.add(isCleanStoryboard)`: appends a new, inactive storyboard named from
-    /// the counter. A non-clean storyboard starts with every component where the previous
-    /// storyboard leaves it: each component's net animation transform at the previous end
-    /// is placed as a scratch-zone action over `[−1, 0]` (`UNCERTAIN.md` U-RND-ANI-INIT).
-    /// Returns the new storyboard's id.
-    pub fn add(&mut self, is_clean: bool) -> String {
+    /// the counter. A storyboard that is not clean starts where the active storyboard ends,
+    /// through scratch-zone actions: for every component actor of the active storyboard
+    /// except the root, an instant visibility action over `[−1, 0]` with the value of its
+    /// last visibility action (when it has any), and a transform action over `[−1, −0.5]`
+    /// carrying its animated transform at the active storyboard's end (when it has any move
+    /// or rotation) — a rotation when it has a rotation action, otherwise a move by the
+    /// transform's translation, kept even when it is the identity. Its appearance overrides for
+    /// that storyboard only are copied, each keeping its on/off state. When the design has an
+    /// active camera, one camera action over `[−1, 0]` holds the active storyboard's camera at
+    /// its end. Returns the new storyboard's id.
+    pub fn add(&mut self, view: &dyn AssemblyView, is_clean: bool) -> String {
         let name = self.next_storyboard_name();
         let mut sb = Storyboard::new(random_uuid(), name);
-        if !is_clean && let Some(prev) = self.storyboards.last().cloned() {
-            let end = prev.end();
-            for actor in prev.actors() {
-                if let ActorKey::Component(path) = &actor {
-                    let m = prev.animation_transform(path, end);
-                    if !m.is_equal_to(&Matrix4::IDENTITY) {
-                        let id = self.alloc_action();
-                        sb.add_action(Action {
-                            id,
-                            actor: actor.clone(),
-                            payload: ActionPayload::Rotation { matrix: m },
-                            start: -1.0,
-                            end: 0.0,
-                            instant: false,
-                            enabled: true,
-                        });
-                    }
+        if !is_clean {
+            let src = self.active_storyboard().clone();
+            let end = src.end();
+            for actor in src.actors() {
+                let ActorKey::Component(path) = &actor else {
+                    continue;
+                };
+                if path.is_root() {
+                    continue;
                 }
+                let own = src.actor_actions(&actor, AnimationActionType::None);
+                if let Some(ActionPayload::Visibility { visible }) = own
+                    .iter()
+                    .rev()
+                    .find(|a| matches!(a.payload, ActionPayload::Visibility { .. }))
+                    .map(|a| a.payload.clone())
+                {
+                    let id = self.alloc_action();
+                    sb.add_action(Action {
+                        id,
+                        actor: actor.clone(),
+                        payload: ActionPayload::Visibility { visible },
+                        start: -1.0,
+                        end: 0.0,
+                        instant: true,
+                        enabled: true,
+                    });
+                }
+                if own.iter().any(|a| a.is_transform()) {
+                    let m = src.animation_transform(path, end);
+                    let payload = if own
+                        .iter()
+                        .any(|a| matches!(a.payload, ActionPayload::Rotation { .. }))
+                    {
+                        ActionPayload::Rotation { matrix: m }
+                    } else {
+                        ActionPayload::Move {
+                            translation: m.translation(),
+                        }
+                    };
+                    let id = self.alloc_action();
+                    sb.add_action(Action {
+                        id,
+                        actor: actor.clone(),
+                        payload,
+                        start: -1.0,
+                        end: -0.5,
+                        instant: false,
+                        enabled: true,
+                    });
+                }
+            }
+            let copied: Vec<(OccurrencePath, AppearanceOverride)> = self
+                .overrides_one
+                .iter()
+                .filter(|((sid, path), _)| *sid == src.id && !path.is_root())
+                .map(|((_, path), o)| (path.clone(), o.clone()))
+                .collect();
+            for (path, o) in copied {
+                self.overrides_one.insert((sb.id.clone(), path), o);
+            }
+            if let Some(camera) = view.active_camera() {
+                let camera = src.camera_at_end().unwrap_or(camera);
+                let id = self.alloc_action();
+                sb.add_action(Action {
+                    id,
+                    actor: ActorKey::Camera,
+                    payload: ActionPayload::View { camera },
+                    start: -1.0,
+                    end: 0.0,
+                    instant: false,
+                    enabled: true,
+                });
             }
         }
         let id = sb.id.clone();
@@ -355,9 +455,13 @@ impl AnimationManager {
     /// `Storyboard.activate()`.
     ///
     /// # Errors
-    /// Code 2 when the storyboard no longer exists.
+    /// Code 4 when the storyboard no longer exists.
     pub fn activate(&mut self, id: &str) -> ApiResult<bool> {
-        self.active = self.index_of(id)?;
+        if self.retired.as_ref().is_some_and(|r| r.id == id) {
+            return Ok(true);
+        }
+        let i = self.index_of(id)?;
+        self.set_active(i);
         Ok(true)
     }
 
@@ -367,7 +471,7 @@ impl AnimationManager {
     /// activated. Returns the copy's id.
     ///
     /// # Errors
-    /// Code 2 when the source or the target no longer exists.
+    /// Code 4 when the source or the target no longer exists.
     pub fn copy(
         &mut self,
         id: &str,
@@ -390,29 +494,26 @@ impl AnimationManager {
             a.id = ActionId(self.next_action);
         }
         let new_id = copy.id.clone();
-        let active_id = self.active_storyboard().id.clone();
         self.storyboards.insert(index, copy);
-        self.active = self.index_of(&active_id)?;
         Ok(new_id)
     }
 
     /// `Storyboard.deleteMe()`: refused (code 3) when fewer than two storyboards exist.
-    /// Deleting the active storyboard activates its successor, or the new last one
-    /// (`UNCERTAIN.md` U-ANI-8).
+    /// Deleting the active storyboard chooses no new active one: the design keeps the
+    /// deleted storyboard as its active storyboard (outside the collection) until another
+    /// storyboard is activated.
     ///
     /// # Errors
-    /// Code 3 for the last storyboard, code 2 for a deleted one.
+    /// Code 3 for the last storyboard, code 4 for a deleted one.
     pub fn delete(&mut self, id: &str) -> ApiResult<bool> {
         let i = self.index_of(id)?;
         if self.storyboards.len() < 2 {
             return Err(ApiError::bad_call("the last storyboard cannot be deleted"));
         }
-        let active_id = self.active_storyboard().id.clone();
-        self.storyboards.remove(i);
-        self.active = match self.index_of(&active_id) {
-            Ok(a) => a,
-            Err(_) => i.min(self.storyboards.len() - 1),
-        };
+        let removed = self.storyboards.remove(i);
+        if removed.id == self.active_id {
+            self.retired = Some(removed);
+        }
         Ok(true)
     }
 
@@ -432,18 +533,16 @@ impl AnimationManager {
         }
         let i = self.index_of(id)?;
         self.index_of(target)?;
-        let active_id = self.active_storyboard().id.clone();
         let sb = self.storyboards.remove(i);
         let t = self.index_of(target)?;
         self.storyboards.insert(t + usize::from(!before), sb);
-        self.active = self.index_of(&active_id)?;
         Ok(true)
     }
 
     /// `Storyboard.name` (set): refused for an empty name; duplicates are allowed.
     ///
     /// # Errors
-    /// Code 3 for an empty name, code 2 for a deleted storyboard.
+    /// Code 3 for an empty name, code 4 for a deleted storyboard.
     pub fn rename(&mut self, id: &str, name: &str) -> ApiResult<bool> {
         if name.is_empty() {
             return Err(ApiError::bad_call("the storyboard name must not be empty"));
@@ -455,19 +554,28 @@ impl AnimationManager {
     /// `Storyboard.isActive`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn is_active(&self, id: &str) -> ApiResult<bool> {
-        Ok(self.index_of(id)? == self.active)
+        Ok(self.storyboard(id)?.id == self.active_id)
     }
 
     // ---- playback -----------------------------------------------------------------------
 
-    /// `Storyboard.playheadPosition` (set): passed to the time controller unchanged.
+    /// `Storyboard.playheadPosition` (set): a time of 0 or more (−0 included) is stored
+    /// exactly, with no upper clamp, so it may lie past the storyboard end; a negative or NaN
+    /// time is ignored entirely and the call still succeeds. Setting a valid time on a
+    /// storyboard that is not active makes it the active one first.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn set_playhead(&mut self, id: &str, t: f64) -> ApiResult<bool> {
-        self.storyboard_mut(id)?.playhead = t;
+        self.storyboard(id)?;
+        if t >= 0.0 {
+            if let Ok(i) = self.index_of(id) {
+                self.set_active(i);
+            }
+            self.storyboard_mut(id)?.playhead = t;
+        }
         Ok(true)
     }
 
@@ -489,9 +597,9 @@ impl AnimationManager {
     /// `Storyboard.isInPlayMode`: playing, and this is the active storyboard.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn is_in_play_mode(&self, id: &str) -> ApiResult<bool> {
-        let active = self.index_of(id)? == self.active;
+        let active = self.storyboard(id)?.id == self.active_id;
         Ok(active && self.playback.as_ref().is_some_and(|p| p.is_playing()))
     }
 
@@ -518,15 +626,14 @@ impl AnimationManager {
     /// `Storyboard.reverse()`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn reverse(&mut self, id: &str, view: &dyn AssemblyView) -> ApiResult<bool> {
-        let i = self.index_of(id)?;
         let mut next = self.next_action;
         let mut alloc = || {
             next += 1;
             ActionId(next)
         };
-        self.storyboards[i].reverse(view, &mut alloc);
+        self.storyboard_mut(id)?.reverse(view, &mut alloc);
         self.next_action = next;
         Ok(true)
     }
@@ -735,7 +842,7 @@ impl AnimationManager {
     /// `AnimationActor.getActions(type)`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn actor_actions(
         &self,
         id: &str,
@@ -765,13 +872,14 @@ impl AnimationManager {
             return Err(ApiError::bad_call("the actor has no actions"));
         }
         sb.remove_actions(&ids);
+        sb.prune_actors();
         Ok(true)
     }
 
     /// `AnimationActor.areTrailLinesVisible` (set).
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard.
+    /// Code 4 for a deleted storyboard.
     pub fn set_trail_visible(
         &mut self,
         id: &str,
@@ -782,149 +890,127 @@ impl AnimationManager {
         Ok(true)
     }
 
-    /// `AnimationActor.restoreHome()` for a component actor, in the active storyboard with
-    /// `L` its end.
+    /// `AnimationActor.restoreHome()` for a component actor, in the active storyboard.
     ///
-    /// Every visited occurrence that has transform actions gets one restore action that
-    /// undoes its accumulated animation transform at `L` (a move when no rotation is left
-    /// to undo, else a rotation carrying the whole inverse). A leaf occurrence's restore
-    /// action spans `[L, L+1]`. For an occurrence with children the windows are laid out
-    /// first: the occurrence `[L, L+1]`, its immediate children with transform actions
-    /// `[L+1, L+2]`, then one second per visited child in depth-first order for each
-    /// grandchild group, and finally every restore action is retimed to one shared window
-    /// `[S, E]`: `S` is the latest end, before `L`, of a transform action of a visited
-    /// occurrence (0 when none), `E` is `L`, raised to `S + 1` when not after `S`
-    /// (`UNCERTAIN.md` U-ANI-17 for the leaf case, the value `E` starts from and the action
-    /// kinds the `S` lookup considers).
+    /// Each visited occurrence is put back at its design position. The restore actions are
+    /// recorded by the Animation workspace user interface, so without a [`PlaybackHost`] no
+    /// action is created. With one, each visited occurrence gets one restore action at once
+    /// ([`Self::record_restore`]). A leaf visits only itself. An occurrence with children
+    /// visits itself (window start `L0`, the end when the call starts), then its immediate
+    /// children with move or rotation actions (`L0 + 1`), then each child's own children
+    /// with such actions as one batch per visited child, the counter shared across
+    /// siblings and raised before every batch. Before each occurrence is recorded, `S`
+    /// (from 0) is raised to the end of that occurrence's action found by walking back from
+    /// its latest action starting at or before the current end to the first one ending at
+    /// or before it. Finally `E = max(playhead, L0)` (`S + 1` when not after `S`), and for
+    /// each visited occurrence in path order, separately for its moves and its rotations,
+    /// the earliest action of the trailing run that ends after the occurrence's window
+    /// start is retimed to `[S, E]`: only restore actions recorded past `L0` qualify, so
+    /// nothing moves unless the playhead is past the end.
     ///
-    /// Returns the actor's action with the latest start (the last of equal starts), `None`
-    /// when the actor has no action.
+    /// An occurrence that does not resolve, or that is not an actor of the storyboard (it has
+    /// no action), changes nothing and raises no error. Returns the
+    /// actor's action with the latest start (the first of equal starts), `None` when the
+    /// actor has no action.
     ///
     /// # Errors
-    /// Code 3 when the occurrence does not resolve; code 2 when an accumulated transform
-    /// cannot be inverted.
+    /// Code 4 when the active storyboard was deleted and released.
     pub fn restore_home(
         &mut self,
         view: &dyn AssemblyView,
         path: &OccurrencePath,
     ) -> ApiResult<Option<ActionId>> {
-        if !view.resolves(path) {
-            return Err(ApiError::bad_call(
-                "the component is not part of the assembly",
-            ));
-        }
         let id = self.active_storyboard().id().to_owned();
-        let sb = self.active_storyboard();
-        let l = sb.end();
-        let has_transforms = |p: &OccurrencePath| {
-            sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
-                .iter()
-                .any(|a| a.is_transform())
-        };
-        // The visited occurrences with their provisional windows.
-        let mut pushed: Vec<(OccurrencePath, f64, f64)> = Vec::new();
-        let children = view.children(path);
-        let leaf = children.is_empty();
-        if leaf {
-            pushed.push((path.clone(), l, l + 1.0));
-        } else {
-            pushed.push((path.clone(), l, l + 1.0));
-            for c in &children {
-                if has_transforms(c) {
-                    pushed.push((c.clone(), l + 1.0, l + 2.0));
-                }
-            }
-            let (mut start, mut end) = (l + 1.0, l + 2.0);
-            fn update_kids(
-                view: &dyn AssemblyView,
-                list: &[OccurrencePath],
-                has_transforms: &dyn Fn(&OccurrencePath) -> bool,
-                start: &mut f64,
-                end: &mut f64,
-                pushed: &mut Vec<(OccurrencePath, f64, f64)>,
-            ) {
-                *start = *end;
-                *end += 1.0;
-                for k in list {
-                    if has_transforms(k) {
-                        pushed.push((k.clone(), *start, *end));
+        let is_actor = self
+            .active_storyboard()
+            .actor_order
+            .contains(&ActorKey::Component(path.clone()));
+        if is_actor && view.resolves(path) && self.has_ui() {
+            let has_transforms = |m: &Self, p: &OccurrencePath| {
+                m.active_storyboard()
+                    .actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
+                    .iter()
+                    .any(|a| a.is_transform())
+            };
+            let children = view.children(path);
+            if children.is_empty() {
+                self.record_restore(&id, view, path)?;
+            } else {
+                let l0 = self.storyboard(&id)?.end();
+                let mut s = 0.0_f64;
+                let mut windows: Vec<(OccurrencePath, f64)> = Vec::new();
+                let mut visit = |m: &mut Self, p: &OccurrencePath, n: f64| -> ApiResult<()> {
+                    let sb = m.storyboard(&id)?;
+                    let end = sb.end();
+                    let own = sb
+                        .actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+                    if let Some(a) = own
+                        .iter()
+                        .filter(|a| a.start <= end)
+                        .rev()
+                        .find(|a| a.end <= end)
+                    {
+                        s = s.max(a.end);
+                    }
+                    windows.push((p.clone(), n));
+                    m.record_restore(&id, view, p)
+                };
+                visit(self, path, l0)?;
+                for c in &children {
+                    if has_transforms(self, c) {
+                        visit(self, c, l0 + 1.0)?;
                     }
                 }
-                for k in list {
-                    update_kids(view, &view.children(k), has_transforms, start, end, pushed);
+                let mut counter = l0 + 1.0;
+                // Depth first: each visited child's children form one batch.
+                fn batches(
+                    view: &dyn AssemblyView,
+                    list: &[OccurrencePath],
+                    out: &mut Vec<Vec<OccurrencePath>>,
+                ) {
+                    for k in list {
+                        let kids = view.children(k);
+                        out.push(kids.clone());
+                        batches(view, &kids, out);
+                    }
+                }
+                let mut all = Vec::new();
+                batches(view, &children, &mut all);
+                for batch in all {
+                    counter += 1.0;
+                    for k in batch {
+                        if has_transforms(self, &k) {
+                            visit(self, &k, counter)?;
+                        }
+                    }
+                }
+                let mut e = self.storyboard(&id)?.playhead.max(l0);
+                if e <= s {
+                    e = s + 1.0;
+                }
+                windows.sort_by(|a, b| a.0.cmp(&b.0));
+                for (p, n) in windows {
+                    for kind in [AnimationActionType::Move, AnimationActionType::Rotation] {
+                        let sb = self.storyboard_mut(&id)?;
+                        let list = sb.actor_actions(&ActorKey::Component(p.clone()), kind);
+                        let pick = list
+                            .iter()
+                            .rev()
+                            .take_while(|a| a.end > n)
+                            .last()
+                            .map(|a| a.id);
+                        if let Some(aid) = pick {
+                            if let Some(a) = sb.action_mut(aid) {
+                                a.start = s;
+                            }
+                            sb.resort();
+                            if let Some(a) = sb.action_mut(aid) {
+                                a.end = e;
+                            }
+                        }
+                    }
                 }
             }
-            for c in &children {
-                update_kids(
-                    view,
-                    &view.children(c),
-                    &has_transforms,
-                    &mut start,
-                    &mut end,
-                    &mut pushed,
-                );
-            }
-        }
-        // The shared window of a restore helper.
-        let shared = if leaf {
-            None
-        } else {
-            let mut s: f64 = 0.0;
-            for (p, _, _) in &pushed {
-                let key = ActorKey::Component(p.clone());
-                let latest = sb
-                    .actor_actions(&key, AnimationActionType::None)
-                    .iter()
-                    .filter(|a| a.is_transform() && a.end < l)
-                    .map(|a| a.end)
-                    .fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e))));
-                if let Some(e) = latest {
-                    s = s.max(e);
-                }
-            }
-            let mut e = l;
-            if e <= s {
-                e = s + 1.0;
-            }
-            Some((s, e))
-        };
-        let mut restores = Vec::new();
-        for (p, start, end) in &pushed {
-            if !has_transforms(p) {
-                continue;
-            }
-            // Inversion always yields a matrix; a singular transform inverts to
-            // non-finite cells and cannot be undone.
-            let inverse = sb.animation_transform(p, l).inverse();
-            if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
-                return Err(ApiError::internal(
-                    "the animated transform cannot be undone",
-                ));
-            }
-            let rotation_left = (0..3).any(|r| {
-                (0..3).any(|c| (inverse.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() > 1e-12)
-            });
-            let payload = if rotation_left {
-                ActionPayload::Rotation { matrix: inverse }
-            } else {
-                ActionPayload::Move {
-                    translation: inverse.translation(),
-                }
-            };
-            let (start, end) = shared.unwrap_or((*start, *end));
-            restores.push((p.clone(), payload, start, end));
-        }
-        for (p, payload, start, end) in restores {
-            let aid = self.alloc_action();
-            self.storyboard_mut(&id)?.add_action(Action {
-                id: aid,
-                actor: ActorKey::Component(p),
-                payload,
-                start,
-                end,
-                instant: false,
-                enabled: true,
-            });
         }
         let sb = self.storyboard(&id)?;
         Ok(sb
@@ -934,21 +1020,153 @@ impl AnimationManager {
             )
             .iter()
             .fold(None, |best: Option<&Action>, a| match best {
-                Some(b) if b.start > a.start => Some(b),
+                Some(b) if b.start >= a.start => Some(b),
                 _ => Some(a),
             })
             .map(|a| a.id))
     }
 
+    /// Records the restore action of one occurrence, as the Animation workspace recorder
+    /// does once the occurrence is back at its design position. With `L` the current end
+    /// and `P` the playhead, the action ends at `E = max(P, L)`. Its payload is the inverse
+    /// of the occurrence's accumulated animation at `E` (ancestors and restores already
+    /// recorded included) with 0.001 cm added to its x translation: a move when its rotation
+    /// part is the identity, else a rotation. Nothing is recorded when the transform at `L`
+    /// equals the design transform or is the identity, or when the inverse is the identity
+    /// within 0.01. The start is the larger of the occurrence's own last move or rotation
+    /// end before `E` and the recording-mode start ([`Self::recording_start`]).
+    fn record_restore(
+        &mut self,
+        id: &str,
+        view: &dyn AssemblyView,
+        path: &OccurrencePath,
+    ) -> ApiResult<()> {
+        let sb = self.storyboard(id)?;
+        let l = sb.end();
+        let p = sb.playhead;
+        let e = p.max(l);
+        let at_l = sb.transform_at(view, path, l);
+        if at_l.is_equal_to(&view.original_transform(path)) || at_l.is_equal_to(&Matrix4::IDENTITY)
+        {
+            return Ok(());
+        }
+        let inverse = sb.animation_transform(path, e).inverse();
+        // Inversion always yields a matrix; a singular transform inverts to non-finite
+        // cells and cannot be undone.
+        if !inverse.m.iter().flatten().all(|c| c.is_finite()) {
+            return Err(ApiError::internal(
+                "the animated transform cannot be undone",
+            ));
+        }
+        let near_identity = (0..4).all(|r| {
+            (0..4).all(|c| (inverse.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() <= 0.01)
+        });
+        if near_identity {
+            return Ok(());
+        }
+        let payload_matrix = Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * inverse;
+        let rotation_left = (0..3).any(|r| {
+            (0..3).any(|c| (payload_matrix.m[r][c] - if r == c { 1.0 } else { 0.0 }).abs() > 1e-12)
+        });
+        let (payload, kind) = if rotation_left {
+            (
+                ActionPayload::Rotation {
+                    matrix: payload_matrix,
+                },
+                AnimationActionType::Rotation,
+            )
+        } else {
+            (
+                ActionPayload::Move {
+                    translation: payload_matrix.translation(),
+                },
+                AnimationActionType::Move,
+            )
+        };
+        let key = ActorKey::Component(path.clone());
+        let mut base: f64 = 0.0;
+        for k in [AnimationActionType::Move, AnimationActionType::Rotation] {
+            if let Some(a) = latest_starting(&sb.actor_actions(&key, k), e)
+                && a.end < e
+            {
+                base = base.max(a.end);
+            }
+        }
+        let start = base.max(self.recording_start(sb, &key, kind, p));
+        let aid = self.alloc_action();
+        self.storyboard_mut(id)?.add_action(Action {
+            id: aid,
+            actor: key,
+            payload,
+            start,
+            end: e,
+            instant: false,
+            enabled: true,
+        });
+        Ok(())
+    }
+
+    /// The start the recording mode gives an action of `kind` recorded for `actor` at the
+    /// playhead `p`. `X` is the action, over every actor in actor order (each actor's
+    /// actions by start, stopping at its first action ending at or after `p`), with the
+    /// latest end strictly before `p` (the first found on equal ends); `Y` is the actor's
+    /// latest-starting action of `kind` that starts and ends at or before `p`.
+    /// Overlapped by half seconds: 0 when `p − 0.5 ≤ 0`; `X.end` when `X` is the actor's own
+    /// action of `kind`; otherwise the larger of `X.end − 0.5` (0 without `X`) and `Y.end`,
+    /// never below 0. From time 0: `Y.end`, else 0. Sequential: `X.end`, else 0.
+    fn recording_start(
+        &self,
+        sb: &Storyboard,
+        actor: &ActorKey,
+        kind: AnimationActionType,
+        p: f64,
+    ) -> f64 {
+        let mut x: Option<&Action> = None;
+        for k in &sb.actor_order {
+            for a in sb.actor_actions(k, AnimationActionType::None) {
+                if a.end >= p {
+                    break;
+                }
+                if x.is_none_or(|b| a.end > b.end) {
+                    x = Some(a);
+                }
+            }
+        }
+        let y = latest_starting(&sb.actor_actions(actor, kind), p);
+        match recording_mode_from_model(self.recording_mode_model) {
+            RecordingMode::OverlappedByHalfSeconds => {
+                if p - 0.5 <= 0.0 {
+                    return 0.0;
+                }
+                if let Some(x) = x
+                    && &x.actor == actor
+                    && x.action_type() == kind
+                {
+                    return x.end;
+                }
+                let mut base = x.map_or(0.0, |x| x.end - 0.5);
+                if let Some(y) = y
+                    && y.end > base
+                {
+                    base = y.end;
+                }
+                base.max(0.0)
+            }
+            RecordingMode::StartFromTime0 => y.map_or(0.0, |y| y.end),
+            RecordingMode::Sequential => x.map_or(0.0, |x| x.end),
+        }
+    }
+
     /// `AnimationAction.deleteMe()`.
     ///
     /// # Errors
-    /// Code 2 for a deleted storyboard or action.
+    /// Code 4 for a deleted storyboard or action.
     pub fn delete_action(&mut self, id: &str, action: ActionId) -> ApiResult<bool> {
         let sb = self.storyboard_mut(id)?;
         if sb.remove_actions(&[action]).is_empty() {
-            return Err(ApiError::internal("the action no longer exists"));
+            return Err(ApiError::deleted("the action no longer exists"));
         }
+        sb.prune_actors();
         Ok(true)
     }
 
@@ -961,7 +1179,7 @@ impl AnimationManager {
         let sb = self.storyboard_mut(id)?;
         let a = sb
             .action_mut(action)
-            .ok_or_else(|| ApiError::internal("the action no longer exists"))?;
+            .ok_or_else(|| ApiError::deleted("the action no longer exists"))?;
         f(a)?;
         sb.resort();
         Ok(true)
@@ -1203,6 +1421,15 @@ impl AnimationManager {
     }
 }
 
+/// The latest-starting action of a list (in start order) that starts and ends at or before
+/// `t`.
+fn latest_starting<'a>(list: &[&'a Action], t: f64) -> Option<&'a Action> {
+    list.iter()
+        .rev()
+        .find(|a| a.start <= t && a.end <= t)
+        .copied()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1284,9 +1511,9 @@ pub(crate) mod tests {
     fn names_come_from_the_counter_without_collision_checks() {
         let mut m = AnimationManager::new();
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
-        let id2 = m.add(true);
+        let id2 = m.add(&StaticAssembly::new("root"), true);
         m.rename(&id2, "Storyboard3").unwrap();
-        let id3 = m.add(true);
+        let id3 = m.add(&StaticAssembly::new("root"), true);
         assert_eq!(m.storyboard(&id3).unwrap().name(), "Storyboard3");
         // Exact, case-sensitive lookup returns the first match.
         assert_eq!(m.item_by_name("Storyboard3").unwrap().unwrap().id(), id2);
@@ -1302,7 +1529,7 @@ pub(crate) mod tests {
     fn copy_move_and_delete() {
         let mut m = AnimationManager::new();
         let first = m.item(0).unwrap().id().to_owned();
-        let second = m.add(true);
+        let second = m.add(&StaticAssembly::new("root"), true);
         let c = m.copy(&first, "", None, true).unwrap();
         assert_eq!(m.item(2).unwrap().id(), c);
         assert_eq!(m.item(2).unwrap().name(), "Storyboard1");
@@ -1420,8 +1647,8 @@ pub(crate) mod tests {
             false,
         )
         .unwrap();
-        let cont = m.add(false);
-        let clean = m.add(true);
+        let cont = m.add(&a, false);
+        let clean = m.add(&StaticAssembly::new("root"), true);
         assert!(m.storyboard(&clean).unwrap().actions().is_empty());
         let sb = m.storyboard(&cont).unwrap();
         let t = sb.transform_at(&a, &p, 0.0);
@@ -1452,7 +1679,7 @@ pub(crate) mod tests {
         m.set_appearance(&id, &a, std::slice::from_ref(&p), Some(&app), true)
             .unwrap();
         assert_eq!(m.appearance_scope(), 2);
-        let other = m.add(true);
+        let other = m.add(&StaticAssembly::new("root"), true);
         assert!(m.appearance_override(&other, &p).unwrap().enabled);
         m.toggle_appearance_override(&id, &a, std::slice::from_ref(&p), false)
             .unwrap();
@@ -1514,114 +1741,202 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn restore_home_on_a_leaf_undoes_its_motion_after_the_end() {
-        let (s, [a, _, c, d]) = three_levels();
+    fn with_ui() -> AnimationManager {
         let mut m = AnimationManager::new();
+        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(
+            UiLog::default(),
+        ))))));
+        m
+    }
+
+    fn close_v(a: Vector3, b: Vector3) -> bool {
+        (a - b).length() < 1e-12
+    }
+
+    #[test]
+    fn restore_home_on_a_leaf_records_one_restore_with_the_ancestor_motion() {
+        let (s, [a, _, c, d]) = three_levels();
+        let mut m = with_ui();
         moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
         moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
-        let id = m.restore_home(&s, &c).unwrap().unwrap();
+        let original = m
+            .active_storyboard()
+            .actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None)[0]
+            .id;
+        // Both of c's actions start at 0: the first one (the original move) is returned.
+        assert_eq!(m.restore_home(&s, &c).unwrap(), Some(original));
         let sb = m.active_storyboard();
-        let action = sb.action(id).unwrap();
-        assert_eq!((action.start, action.end), (3.0, 4.0));
-        assert_eq!(
-            action.payload,
-            ActionPayload::Move {
-                translation: Vector3::new(0.0, 0.0, -1.0)
-            }
-        );
-        assert_eq!(sb.animation_transform(&c, 4.0), Matrix4::IDENTITY);
-        // A leaf without actions gets nothing and has no action to return.
+        let list = sb.actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None);
+        assert_eq!(list.len(), 2);
+        let restore = list[1];
+        assert_eq!((restore.start, restore.end), (0.0, 3.0));
+        let ActionPayload::Move { translation } = restore.payload else {
+            panic!("{:?}", restore.payload)
+        };
+        assert!(close_v(translation, Vector3::new(-0.999, 0.0, -1.0)));
+        // The component ends 0.001 cm off its design position along +x.
+        let end = sb.animation_transform(&c, 3.0).translation();
+        assert!(close_v(end, Vector3::new(0.001, 0.0, 0.0)), "{end:?}");
+        // A leaf without actions gets nothing; an unresolved occurrence changes nothing
+        // and raises no error.
         assert_eq!(m.restore_home(&s, &d).unwrap(), None);
         let missing = OccurrencePath::root().child(99);
-        assert_eq!(m.restore_home(&s, &missing).unwrap_err().code_value(), 3);
+        assert_eq!(m.restore_home(&s, &missing).unwrap(), None);
+    }
+
+    #[test]
+    fn restore_home_without_a_user_interface_records_nothing() {
+        let (s, [a, ..]) = three_levels();
+        let mut m = AnimationManager::new();
+        moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
+        let only = m.active_storyboard().all_actions()[0].id;
+        assert_eq!(m.restore_home(&s, &a).unwrap(), Some(only));
+        assert_eq!(m.active_storyboard().all_actions().len(), 1);
     }
 
     #[test]
     fn restore_home_undoes_a_rotation_with_its_inverse() {
         let (s, [a, ..]) = three_levels();
-        let mut m = AnimationManager::new();
+        let mut m = with_ui();
         let id = m.active_storyboard().id().to_owned();
         let r = Matrix4::rotation_about_unit_axis(0.5, Vector3::new(0.0, 0.0, 1.0));
         m.rotate_component(&id, &s, Some(&a), r, 0.0, 1.0, false)
             .unwrap();
-        let back = m.restore_home(&s, &a).unwrap().unwrap();
+        m.restore_home(&s, &a).unwrap().unwrap();
         let sb = m.active_storyboard();
-        assert!(matches!(
-            sb.action(back).unwrap().payload,
-            ActionPayload::Rotation { .. }
-        ));
-        assert!(
-            sb.animation_transform(&a, 10.0)
-                .is_equal_to(&Matrix4::IDENTITY)
-        );
+        let list = sb.actor_actions(&ActorKey::Component(a.clone()), AnimationActionType::None);
+        let ActionPayload::Rotation { matrix } = list[1].payload else {
+            panic!()
+        };
+        let expected = Matrix4::from_translation(Vector3::new(0.001, 0.0, 0.0)) * r.inverse();
+        assert!(matrix.is_equal_to(&expected));
+        assert_eq!((list[1].start, list[1].end), (0.0, 1.0));
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_restore_home_shared_window() {
-        // U-ANI-17: on a three-level assembly every restore action shares [S, E], S the
-        // latest transform end before L (A's move ends at 2), E = L = 3.
+    fn restore_home_with_children_retimes_restores_past_the_end() {
         let (s, [a, b, c, _]) = three_levels();
-        let mut m = AnimationManager::new();
+        let mut m = with_ui();
         moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
         moved(&mut m, &s, &b, Vector3::new(0.0, 1.0, 0.0), 1.0);
         moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
-        let latest = m.restore_home(&s, &a).unwrap().unwrap();
+        let id = m.active_storyboard().id().to_owned();
+        m.set_playhead(&id, 5.0).unwrap();
+        let returned = m.restore_home(&s, &a).unwrap().unwrap();
         let sb = m.active_storyboard();
-        let restores: Vec<_> = sb
-            .all_actions()
-            .iter()
-            .filter(|x| x.start == 2.0)
-            .map(|x| (x.actor.clone(), x.end))
-            .collect();
-        assert_eq!(restores.len(), 3);
-        assert!(restores.iter().all(|(_, e)| *e == 3.0));
-        assert_eq!(sb.action(latest).unwrap().start, 2.0);
-        for p in [&a, &b, &c] {
-            assert!(
-                sb.animation_transform(p, 3.0)
-                    .is_equal_to(&Matrix4::IDENTITY)
-            );
-        }
+        let restore = |p: &OccurrencePath| {
+            let list = sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+            let r = list[1];
+            let ActionPayload::Move { translation } = r.payload else {
+                panic!()
+            };
+            (r.id, translation, r.start, r.end)
+        };
+        let (ra, ta, sa, ea) = restore(&a);
+        assert_eq!(returned, ra);
+        assert!(close_v(ta, Vector3::new(-0.999, 0.0, 0.0)));
+        assert_eq!((sa, ea), (3.0, 5.0));
+        let (_, tb, sb_, eb) = restore(&b);
+        assert!(close_v(tb, Vector3::new(0.0, -1.0, 0.0)));
+        assert_eq!((sb_, eb), (3.0, 5.0));
+        let (_, tc, sc, ec) = restore(&c);
+        assert!(close_v(tc, Vector3::new(0.0, 0.0, -1.0)));
+        assert_eq!((sc, ec), (3.0, 5.0));
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_storyboard_collection_rules() {
-        // U-ANI-1 and U-ANI-6: one default storyboard, names from a counter. U-ANI-2: the
-        // root's recording mode. U-ANI-8: deleting the active storyboard activates its
-        // successor, else the new last. U-ANI-10: the playhead is not clamped.
-        // U-RND-ANI-END: an empty storyboard ends at 0.
-        // Open: the spec names none of these outcomes for a fresh design, a deleted active
-        // storyboard or an out-of-range playhead; a run against the reference application
-        // decides each one (`UNCERTAIN.md`, Animation).
+    fn restore_home_with_the_playhead_at_zero_keeps_the_recorded_times() {
+        let (s, [a, b, c, _]) = three_levels();
+        let mut m = with_ui();
+        moved(&mut m, &s, &a, Vector3::new(1.0, 0.0, 0.0), 2.0);
+        moved(&mut m, &s, &b, Vector3::new(0.0, 1.0, 0.0), 1.0);
+        moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
+        m.restore_home(&s, &a).unwrap();
+        let sb = m.active_storyboard();
+        let times = |p: &OccurrencePath| {
+            let list = sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None);
+            (list[1].start, list[1].end)
+        };
+        assert_eq!(times(&a), (2.0, 3.0));
+        assert_eq!(times(&b), (1.0, 3.0));
+        assert_eq!(times(&c), (0.0, 3.0));
+    }
+
+    #[test]
+    fn overlapped_recording_starts_half_a_second_before_another_actor_ends() {
+        let mut s = StaticAssembly::new("root");
+        let occ = |n: &str| StaticOccurrence {
+            name: n.into(),
+            transform: Matrix4::IDENTITY,
+            visible: true,
+            block: None,
+        };
+        let c = s.add(&OccurrencePath::root(), 1, occ("C")).unwrap();
+        let k = s.add(&OccurrencePath::root(), 2, occ("K")).unwrap();
+        let mut m = with_ui();
+        moved(&mut m, &s, &c, Vector3::new(0.0, 0.0, 1.0), 3.0);
+        moved(&mut m, &s, &k, Vector3::new(1.0, 0.0, 0.0), 4.0);
+        let id = m.active_storyboard().id().to_owned();
+        m.set_playhead(&id, 5.0).unwrap();
+        m.restore_home(&s, &c).unwrap();
+        let sb = m.active_storyboard();
+        let list = sb.actor_actions(&ActorKey::Component(c.clone()), AnimationActionType::None);
+        assert_eq!((list[1].start, list[1].end), (3.5, 5.0));
+    }
+
+    #[test]
+    fn storyboard_collection_rules() {
+        let none = StaticAssembly::new("root");
         let mut m = AnimationManager::new();
         assert_eq!(m.count(), 1);
+        let first = m.item(0).unwrap().id().to_owned();
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
+        assert!(m.is_active(&first).unwrap());
         assert_eq!(m.recording_mode(), RecordingMode::OverlappedByHalfSeconds);
-        let s2 = m.add(true);
-        let s3 = m.add(true);
+        let s2 = m.add(&none, true);
+        let s3 = m.add(&none, true);
         assert_eq!(m.storyboard(&s2).unwrap().name(), "Storyboard2");
+        m.delete(&s3).unwrap();
+        let s4 = m.add(&none, true);
+        assert_eq!(m.storyboard(&s4).unwrap().name(), "Storyboard4");
+        let c = m.copy(&first, "", None, true).unwrap();
+        assert_eq!(m.storyboard(&c).unwrap().name(), "Storyboard1");
+        let s5 = m.add(&none, true);
+        assert_eq!(m.storyboard(&s5).unwrap().name(), "Storyboard5");
+        // The counter is saved with the design and never reused after reopening.
+        let saved = m.storyboard_name_counter();
+        let mut reopened = AnimationManager::new();
+        reopened.restore_storyboard_name_counter(saved);
+        let s6 = reopened.add(&none, true);
+        assert_eq!(reopened.storyboard(&s6).unwrap().name(), "Storyboard6");
+        // Deleting the active storyboard leaves it active, outside the collection.
         m.activate(&s2).unwrap();
         m.delete(&s2).unwrap();
-        assert_eq!(m.active_storyboard().id(), s3);
-        m.delete(&s3).unwrap();
-        assert_eq!(m.active_storyboard().name(), "Storyboard1");
-        let id = m.active_storyboard().id().to_owned();
-        m.set_playhead(&id, -5.0).unwrap();
-        assert_eq!(m.active_storyboard().playhead(), -5.0);
-        assert_eq!(m.active_storyboard().end(), 0.0);
+        assert_eq!(m.active_storyboard().id(), s2);
+        assert!(m.storyboards().iter().all(|s| s.id() != s2));
+        assert!(!m.is_active(&first).unwrap());
+        assert!(m.is_active(&s2).unwrap());
+        // Activating another storyboard releases it.
+        m.activate(&first).unwrap();
+        assert_eq!(m.storyboard(&s2).unwrap_err().code_value(), 4);
+        // The playhead: negative and NaN are ignored without activating; a valid time
+        // past the end is stored and activates.
+        m.set_playhead(&s4, -1.0).unwrap();
+        m.set_playhead(&s4, f64::NAN).unwrap();
+        assert!(m.is_active(&first).unwrap());
+        assert_eq!(m.storyboard(&s4).unwrap().playhead(), 0.0);
+        m.set_playhead(&s4, 2.5).unwrap();
+        assert!(m.is_active(&s4).unwrap());
+        assert_eq!(m.storyboard(&s4).unwrap().playhead(), 2.5);
+        assert_eq!(m.storyboard(&s4).unwrap().end(), 0.0);
+        // The only storyboard cannot be deleted.
+        let mut lone = AnimationManager::new();
+        let only = lone.item(0).unwrap().id().to_owned();
+        assert_eq!(lone.delete(&only).unwrap_err().code_value(), 3);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_evaluation_rules() {
-        // U-ANI-13: actors in the order of their first action. U-ANI-14: the animation
-        // transform applies after the design transform. U-ANI-16: overlapping moves
-        // accumulate. U-ANI-20: a visibility change with a duration takes effect at its end.
-        // Open: the spec leaves the actor order, the composition order, how overlapping
-        // moves combine and when (or whether gradually) a timed visibility change shows.
+    fn evaluation_rules() {
         let (mut s, [a, b, ..]) = three_levels();
         s.get_mut(&a).unwrap().transform = Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0));
         let mut m = AnimationManager::new();
@@ -1653,6 +1968,7 @@ pub(crate) mod tests {
         m.rotate_component(&id, &s, Some(&a), quarter, 1.0, 2.0, false)
             .unwrap();
         let sb = m.active_storyboard();
+        // Actors in the order each first received an action.
         assert_eq!(
             sb.actors(),
             vec![
@@ -1660,74 +1976,93 @@ pub(crate) mod tests {
                 ActorKey::Component(a.clone())
             ]
         );
+        // The animation applies after the design transform, about the world origin.
         let t = sb
             .transform_at(&s, &a, 2.0)
             .transform_point(cw_math::Point3::ORIGIN);
         assert!((t.x).abs() < 1e-12 && (t.y - 5.0).abs() < 1e-12, "{t:?}");
-        let mid = sb.animation_transform(&b, 1.5).translation();
-        assert!((mid.x - 0.75).abs() < 1e-12 && (mid.y - 0.25).abs() < 1e-12);
+        // Overlapping moves: finished first, then running ones in start order, linearly.
+        // b also carries its parent a's rotation, which is still running at 1.5.
+        let own = {
+            let mut only = sb.clone();
+            only.actions
+                .retain(|x| x.actor == ActorKey::Component(b.clone()));
+            only.animation_transform(&b, 1.5).translation()
+        };
+        assert!((own.x - 0.75).abs() < 1e-12 && (own.y - 0.25).abs() < 1e-12);
         let hide = m.actor_show_hide(&id, &s, &b, 1.0).unwrap();
         m.set_action_transition(&id, hide, false, 1.0, 3.0).unwrap();
         let sb = m.active_storyboard();
-        assert!(sb.visibility_at(&s, &b, 2.9));
+        // A timed visibility change reports its new state as soon as t is past its start.
+        assert!(sb.visibility_at(&s, &b, 1.0));
+        assert!(!sb.visibility_at(&s, &b, 2.0));
         assert!(!sb.visibility_at(&s, &b, 3.0));
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_continuing_storyboard_and_reverse_payloads() {
-        // U-RND-ANI-INIT: a non-clean storyboard starts where the last one ends, as a
-        // scratch-zone action. U-ANI-9: reversing negates a move.
-        // Open: the spec does not say what a non-clean storyboard is seeded with, nor how
-        // each action class inverts its payload when reversed.
-        let (s, [a, ..]) = three_levels();
+    fn a_continuing_storyboard_starts_where_the_active_one_ends() {
+        let (mut s, [a, b, c, _]) = three_levels();
+        let pose = super::super::action::CameraPose {
+            eye: cw_math::Point3::new(0.0, 0.0, 10.0),
+            target: cw_math::Point3::ORIGIN,
+            up: Vector3::Y,
+        };
+        s.camera = Some(pose);
         let mut m = AnimationManager::new();
         let id = m.active_storyboard().id().to_owned();
-        m.move_component(
-            &id,
-            &s,
-            Some(&a),
-            Vector3::new(2.0, 0.0, 0.0),
-            0.0,
-            1.0,
-            false,
-        )
-        .unwrap();
-        let next = m.add(false);
-        let seeded = m.storyboard(&next).unwrap().all_actions().to_vec();
-        assert_eq!(seeded.len(), 1);
-        assert_eq!((seeded[0].start, seeded[0].end), (-1.0, 0.0));
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        m.move_component(&id, &s, Some(&c), x, 0.0, 2.0, false)
+            .unwrap();
+        let r = Matrix4::rotation_about_unit_axis(0.5, Vector3::new(0.0, 0.0, 1.0));
+        m.rotate_component(&id, &s, Some(&c), r, 2.0, 3.0, false)
+            .unwrap();
+        m.actor_show_hide(&id, &s, &c, 1.0).unwrap();
+        m.move_component(&id, &s, Some(&b), x, 0.0, 1.0, false)
+            .unwrap();
+        // a moves away and back: its seed is kept although it is the identity.
+        m.move_component(&id, &s, Some(&a), x, 0.0, 1.0, false)
+            .unwrap();
+        m.move_component(&id, &s, Some(&a), -x, 1.0, 2.0, false)
+            .unwrap();
+        let end_c = m.active_storyboard().animation_transform(&c, 3.0);
+        let next = m.add(&s, false);
+        assert!(!m.is_active(&next).unwrap());
+        let sb = m.storyboard(&next).unwrap();
+        let of = |p: &OccurrencePath| {
+            sb.actor_actions(&ActorKey::Component(p.clone()), AnimationActionType::None)
+        };
+        let cs = of(&c);
+        assert_eq!(cs.len(), 2);
+        let vis = cs.iter().find(|x| x.is_instant()).unwrap();
+        assert_eq!((vis.start, vis.end), (-1.0, 0.0));
+        assert_eq!(vis.payload, ActionPayload::Visibility { visible: false });
+        let rot = cs.iter().find(|x| x.is_transform()).unwrap();
+        assert_eq!((rot.start, rot.end), (-1.0, -0.5));
+        assert_eq!(rot.payload, ActionPayload::Rotation { matrix: end_c });
+        let bm = of(&b);
+        assert_eq!(bm.len(), 1);
+        assert_eq!(bm[0].payload, ActionPayload::Move { translation: x });
+        let am = of(&a);
+        assert_eq!(am.len(), 1);
         assert_eq!(
-            seeded[0].final_transform().translation(),
-            Vector3::new(2.0, 0.0, 0.0)
+            am[0].payload,
+            ActionPayload::Move {
+                translation: Vector3::ZERO
+            }
         );
-        m.reverse(&id, &s).unwrap();
-        let reversed = m.storyboard(&id).unwrap();
-        let moves: Vec<_> = reversed
-            .all_actions()
-            .iter()
-            .filter(|x| x.start >= 0.0)
-            .map(|x| x.payload.clone())
-            .collect();
-        assert!(moves.contains(&ActionPayload::Move {
-            translation: Vector3::new(-2.0, 0.0, 0.0)
-        }));
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_publish_video_needs_no_animation_workspace() {
-        // U-ANI-3: with a user interface, publishing does not require the Animation
-        // workspace to be active.
-        // Open: the spec gives the headless failure but not whether an interactive session
-        // must be in the Animation workspace to publish.
-        let log = Rc::new(RefCell::new(UiLog::default()));
-        let mut m = AnimationManager::new();
-        m.set_playback_host(Some(Box::new(TestUi(log.clone()))));
-        assert!(!log.borrow().active);
-        let mut input = crate::animation::AnimationVideoInput::new();
-        input.set_file_name("clip");
-        input.set_local_folder("out");
-        assert!(m.publish_video(Some(&input)).is_ok());
+        let cam = sb.actor_actions(&ActorKey::Camera, AnimationActionType::None);
+        assert_eq!(cam.len(), 1);
+        assert_eq!((cam[0].start, cam[0].end), (-1.0, 0.0));
+        assert_eq!(cam[0].payload, ActionPayload::View { camera: pose });
+        // Without an active camera no camera action is seeded; a clean storyboard is empty.
+        s.camera = None;
+        let plain = m.add(&s, false);
+        let sb = m.storyboard(&plain).unwrap();
+        assert!(
+            sb.actor_actions(&ActorKey::Camera, AnimationActionType::None)
+                .is_empty()
+        );
+        let clean = m.add(&s, true);
+        assert!(m.storyboard(&clean).unwrap().all_actions().is_empty());
     }
 }

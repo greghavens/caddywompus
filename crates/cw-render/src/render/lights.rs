@@ -384,8 +384,7 @@ impl Lights {
         self.bulb_on = v;
     }
 
-    /// The name, made unique by appending ` (n)` with the smallest free `n`
-    /// (`UNCERTAIN.md` U-RND-REN-LIGHTNAME).
+    /// The name, made unique by appending ` (n)` with the smallest free `n`.
     fn unique_name(&self, base: &str, except: Option<LightId>) -> String {
         let taken = |n: &str| {
             self.lights
@@ -519,8 +518,7 @@ impl Lights {
         Ok(true)
     }
 
-    /// `Light.name` (set): refused for an empty name or one another light uses
-    /// (`UNCERTAIN.md` U-RND-REN-LIGHTNAME).
+    /// `Light.name` (set): refused for an empty name or one another light uses.
     ///
     /// # Errors
     /// Code 3 when refused.

@@ -5,10 +5,8 @@
 //! This module holds the creation input with its validation, the feature record with its
 //! model parameters, the solver front ends (parameter derivation, usable region, sheet
 //! estimate, rectangularity test, overfill rule, placement composition and the statistics
-//! report) and two local packing engines. The packing engines sit behind the
-//! [`BoxPackingEngine`] and [`SheetPackingEngine`] traits so a different engine can be
-//! plugged in; the placements of the local engines are this crate's own (`UNCERTAIN.md`
-//! U-ARR-13, U-ARR-16).
+//! report) and the packing engines behind the [`BoxPackingEngine`] and [`SheetPackingEngine`]
+//! traits.
 //!
 //! Occurrences, faces, planes and profiles belong to the design layer, reached through
 //! [`ArrangeHost`]; the feature never stores design objects, only [`EntityRef`]s and
@@ -18,6 +16,7 @@ pub mod feature;
 pub mod input;
 pub mod report;
 pub mod solver;
+pub mod voxel;
 
 #[cfg(test)]
 mod tests;
@@ -30,20 +29,24 @@ pub use input::{
     ArrangeComponent, ArrangeComponentMut, ArrangeComponents, ArrangeDefinitionInput,
     ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle, EnvelopeInputKind,
 };
-pub use report::{QtJson, Stats2D, Stats3D, format_number, statistics_2d, statistics_3d};
-pub use solver::{
-    BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, GreedyBoxPacker, Rect2,
-    SheetPackingEngine, SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker,
-    engine_parameters, is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
+pub use report::{
+    Envelope2DStats, QtJson, Remnants, Stats2D, Stats3D, format_number, statistics_2d,
+    statistics_3d,
 };
+pub use solver::{
+    BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, Rect2, SheetPackingEngine,
+    SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker, engine_parameters,
+    is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
+};
+pub use voxel::VoxelBoxPacker;
 
 use cw_expr::{VariableResolver, VariableValues, evaluate_expression};
 use cw_features::ValueInput;
-use cw_math::{Matrix4, Vector3};
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_units::UnitContext;
 
 use crate::error::{ApiError, ApiResult};
-use crate::host::{AssemblyView, BoundingBlock, EntityRef, OccurrencePath};
+use crate::host::{AssemblyView, EntityRef, OccurrencePath};
 
 /// What the arrange feature needs from the design. Queries are read-only; the two
 /// mutations create or reposition occurrences when a solve is applied.
@@ -67,16 +70,17 @@ pub trait ArrangeHost: AssemblyView {
     /// The occurrence owning a face (or the occurrence itself); `None` when it does not
     /// resolve.
     fn owning_occurrence(&self, entity: &EntityRef) -> Option<OccurrencePath>;
-    /// The direction of an edge (start to end) in model space; `None` when it does not
-    /// resolve.
+    /// The chord of an edge (end vertex minus start vertex) in model space; `None` when it
+    /// does not resolve.
     fn edge_direction(&self, edge: &EntityRef) -> Option<Vector3>;
     /// The up direction and the zero-angle direction of a part laid flat for 2D nesting:
     /// an occurrence lies on its largest planar face, a face component on that face (face
     /// up when `face_up`).
     fn part_orientation(&self, part: &EntityRef, face_up: bool) -> Option<(Vector3, Vector3)>;
-    /// The axis-aligned box (in root coordinates, current placement) of the occurrence's own
-    /// bodies, child components excluded; `None` when it has no valid body.
-    fn part_box(&self, path: &OccurrencePath) -> Option<BoundingBlock>;
+    /// The extreme points of the occurrence's own bodies (child components excluded) along
+    /// the six root-axis directions, six per body, in the occurrence's own frame (cm);
+    /// `None` when it has no valid body.
+    fn part_extreme_points(&self, path: &OccurrencePath) -> Option<Vec<Point3>>;
     /// The total volume (cm³) of the occurrence's own bodies, child components excluded.
     fn part_volume(&self, path: &OccurrencePath) -> f64;
     /// A part laid flat for 2D nesting: its footprint (length along the zero direction,
@@ -100,12 +104,17 @@ pub trait ArrangeHost: AssemblyView {
     fn set_transform(&mut self, path: &OccurrencePath, transform: &Matrix4);
 }
 
-/// The model parameters an arrange feature creates, in allocation order (`UNCERTAIN.md`
-/// U-ARR-11: the order the feature lists them in).
+/// What a model parameter of an arrange feature drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArrangeParamRole {
     /// 2D global quantity (unitless whole number).
     GlobalQuantity,
+    /// A 2D component's own quantity (unitless; only when it is not −1).
+    ComponentQuantity,
+    /// A 2D component's rotation angle (hidden).
+    ComponentAngle,
+    /// A 2D component's priority weight (hidden).
+    ComponentPriority,
     /// 2D grain direction (angle; true shape only).
     GrainDirection,
     /// Envelope length (X).
@@ -138,13 +147,16 @@ impl ArrangeParamRole {
     #[must_use]
     pub const fn units(self) -> &'static str {
         match self {
-            Self::GlobalQuantity | Self::Quantity => "",
-            Self::GrainDirection => "deg",
+            Self::GlobalQuantity
+            | Self::Quantity
+            | Self::ComponentQuantity
+            | Self::ComponentPriority => "",
+            Self::GrainDirection | Self::ComponentAngle => "deg",
             _ => "cm",
         }
     }
 
-    /// Whether the value must be a whole number.
+    /// Whether the value is a count (a whole number or −1, checked by compute).
     #[must_use]
     pub const fn is_count(self) -> bool {
         matches!(self, Self::GlobalQuantity | Self::Quantity)
@@ -156,7 +168,14 @@ impl ArrangeParamRole {
 #[must_use]
 pub fn value_expression(role: ArrangeParamRole, value: &ValueInput) -> String {
     match value {
-        ValueInput::Real(v) if role == ArrangeParamRole::GrainDirection => format!("{v} rad"),
+        ValueInput::Real(v)
+            if matches!(
+                role,
+                ArrangeParamRole::GrainDirection | ArrangeParamRole::ComponentAngle
+            ) =>
+        {
+            format!("{v} rad")
+        }
         ValueInput::Real(v) => v.to_string(),
         ValueInput::Expression(text) => text.clone(),
     }
@@ -165,8 +184,8 @@ pub fn value_expression(role: ArrangeParamRole, value: &ValueInput) -> String {
 /// Evaluates an expression of a role to its internal value, in the design's variable scope.
 ///
 /// # Errors
-/// Code 3 when the expression does not evaluate or has the wrong dimension, and for a
-/// count that is not a whole number.
+/// Code 3 when the expression does not evaluate or has the wrong dimension. Value domains
+/// are checked by compute, not here.
 pub fn evaluate_role<S: VariableResolver + VariableValues + ?Sized>(
     role: ArrangeParamRole,
     expression: &str,
@@ -176,11 +195,6 @@ pub fn evaluate_role<S: VariableResolver + VariableValues + ?Sized>(
     let value = evaluate_expression(expression, role.units(), context, scope).map_err(|e| {
         ApiError::bad_call(format!("the expression '{expression}' is invalid: {e}"))
     })?;
-    if role.is_count() && !(value.fract() == 0.0) {
-        return Err(ApiError::bad_call(format!(
-            "the expression '{expression}' must give a whole number"
-        )));
-    }
     Ok(value)
 }
 
@@ -191,6 +205,9 @@ pub struct ArrangeParameter {
     pub name: String,
     /// What the parameter drives.
     pub role: ArrangeParamRole,
+    /// The component (component roles) or envelope (per-envelope roles) it belongs to; 0
+    /// for the others.
+    pub index: usize,
     /// The expression text.
     pub expression: String,
 }

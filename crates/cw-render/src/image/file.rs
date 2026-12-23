@@ -25,15 +25,26 @@ pub trait ImageCodec {
     fn transcode(&self, bytes: &[u8], from: RasterFormat, to: RasterFormat) -> Option<Vec<u8>>;
 }
 
-/// Whether a path names an existing entry with an accepted image extension. The content is
-/// not inspected here.
+/// The extension of a file name, without its dot and in ASCII lower case: the text after
+/// the last `.` of the name's last component (split at `/` and `\`). A component that is
+/// `.` or `..`, or has no dot, has none; a name such as `.png` has `png`.
+#[must_use]
+pub fn file_extension(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    if last == "." || last == ".." {
+        return String::new();
+    }
+    last.rfind('.')
+        .map(|i| last[i + 1..].to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Whether a path names an existing entry with an accepted image extension
+/// ([`file_extension`]). The content is not inspected here.
 #[must_use]
 pub fn is_valid_image_file(path: &Path) -> bool {
-    let ext_ok = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_lowercase().as_str()));
-    ext_ok && std::fs::symlink_metadata(path).is_ok()
+    let ext = file_extension(&path.to_string_lossy());
+    IMAGE_EXTENSIONS.contains(&ext.as_str()) && std::fs::symlink_metadata(path).is_ok()
 }
 
 fn be16(b: &[u8], at: usize) -> Option<u32> {
@@ -82,7 +93,9 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
+/// The values of the given IFD0 tags of a TIFF block (`None` for a tag that is absent);
+/// `None` when the bytes are not a TIFF block.
+fn tiff_tags<const N: usize>(b: &[u8], tags: [u16; N]) -> Option<[Option<u32>; N]> {
     let le = match b.get(..4)? {
         [b'I', b'I', 42, 0] => true,
         [b'M', b'M', 0, 42] => false,
@@ -106,7 +119,7 @@ fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
     };
     let ifd = u32_at(4)? as usize;
     let n = u16_at(ifd)? as usize;
-    let (mut w, mut h) = (None, None);
+    let mut out = [None; N];
     for k in 0..n {
         let e = ifd + 2 + k * 12;
         let tag = u16_at(e)?;
@@ -116,13 +129,41 @@ fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
         } else {
             u32_at(e + 8)?
         };
-        match tag {
-            256 => w = Some(value),
-            257 => h = Some(value),
-            _ => {}
+        for (slot, want) in out.iter_mut().zip(tags) {
+            if u32::from(want) == tag {
+                *slot = Some(value);
+            }
         }
     }
+    Some(out)
+}
+
+fn tiff_size(b: &[u8]) -> Option<(u32, u32)> {
+    let [w, h] = tiff_tags(b, [256, 257])?;
     Some((w?, h?))
+}
+
+/// The EXIF orientation (1..8) of a JPEG (its `Exif` APP1 block) or TIFF image; `None`
+/// when the image carries none.
+fn exif_orientation(b: &[u8]) -> Option<u32> {
+    if b.get(..2)? != [0xFF, 0xD8] {
+        return tiff_tags(b, [274])?[0];
+    }
+    let mut i = 2;
+    loop {
+        if *b.get(i)? != 0xFF {
+            return None;
+        }
+        let marker = *b.get(i + 1)?;
+        if matches!(marker, 0xD9 | 0xDA) {
+            return None;
+        }
+        let len = be16(b, i + 2)? as usize;
+        if marker == 0xE1 && b.get(i + 4..i + 10)? == b"Exif\0\0" {
+            return tiff_tags(b.get(i + 10..i + 2 + len)?, [274])?[0];
+        }
+        i += 2 + len;
+    }
 }
 
 /// The raster format and pixel size (width, height) read from an image's header; `None`
@@ -187,42 +228,65 @@ impl EmbeddedImage {
         })
     }
 
-    /// `saveImage(filename)`: `.png`, `.jpg` and `.tiff` (any case) choose the format; any
-    /// other name gets `.png` appended, and the existence check runs on the final name
-    /// (`UNCERTAIN.md` U-IMG-6). An existing file is never overwritten. The embedded bytes
-    /// are written as they are when the format matches; another format goes through the
-    /// application's codec. Returns the path written.
-    ///
-    /// # Errors
-    /// Code 3 for an empty name or an existing file; code 2 when the image cannot be
-    /// converted or written.
-    pub fn save(&self, filename: &str, codec: Option<&dyn ImageCodec>) -> ApiResult<PathBuf> {
-        if filename.is_empty() {
-            return Err(ApiError::bad_call("the file name is empty"));
+    /// The image's size as displayed (width, height): the stored size, swapped when the EXIF
+    /// orientation is 5 to 8 (a quarter turn).
+    #[must_use]
+    pub fn display_size(&self) -> (u32, u32) {
+        match exif_orientation(&self.bytes) {
+            Some(5..=8) => (self.height, self.width),
+            _ => (self.width, self.height),
         }
-        let ext = Path::new(filename)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_lowercase)
-            .unwrap_or_default();
-        let (path, format) = match ext.as_str() {
+    }
+
+    /// The file `saveImage` writes: a name ending in `.png`, `.jpg`, `.tif` or `.tiff` (any
+    /// case) keeps it and chooses the format; any other name, the empty one included, gets
+    /// `.png` appended.
+    #[must_use]
+    pub fn output_path(filename: &str) -> (PathBuf, RasterFormat) {
+        let ext = file_extension(filename);
+        match ext.as_str() {
             "png" => (PathBuf::from(filename), RasterFormat::Png),
             "jpg" => (PathBuf::from(filename), RasterFormat::Jpeg),
-            "tiff" => (PathBuf::from(filename), RasterFormat::Tiff),
+            "tif" | "tiff" => (PathBuf::from(filename), RasterFormat::Tiff),
             _ => (PathBuf::from(format!("{filename}.png")), RasterFormat::Png),
-        };
+        }
+    }
+
+    /// A decal's `saveImage(filename)`: the image is written in the format of
+    /// [`Self::output_path`] (re-encoded through the application's codec when it differs).
+    /// An existing file is never overwritten. Returns the path written.
+    ///
+    /// # Errors
+    /// Code 3 for an existing file, or when the image cannot be converted or written.
+    pub fn save(&self, filename: &str, codec: Option<&dyn ImageCodec>) -> ApiResult<PathBuf> {
+        let (path, format) = Self::output_path(filename);
         if std::fs::symlink_metadata(&path).is_ok() {
             return Err(ApiError::bad_call("the file already exists"));
         }
         let bytes = if format == self.format {
-            self.bytes.clone()
+            Some(self.bytes.clone())
         } else {
-            codec
-                .and_then(|c| c.transcode(&self.bytes, self.format, format))
-                .ok_or_else(|| ApiError::internal("the image cannot be converted"))?
-        };
+            codec.and_then(|c| c.transcode(&self.bytes, self.format, format))
+        }
+        .ok_or_else(|| ApiError::bad_call("the image could not be saved"))?;
         std::fs::write(&path, bytes)
-            .map_err(|_| ApiError::internal("the image cannot be written"))?;
+            .map_err(|_| ApiError::bad_call("the image could not be saved"))?;
+        Ok(path)
+    }
+
+    /// A canvas's `saveImage(filename)`: the original image file is copied as it is to the
+    /// path of [`Self::output_path`], whatever format that name implies. An existing file is
+    /// never overwritten. Returns the path written.
+    ///
+    /// # Errors
+    /// Code 3 for an existing file or a failed copy.
+    pub fn copy_to(&self, filename: &str) -> ApiResult<PathBuf> {
+        let (path, _) = Self::output_path(filename);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(ApiError::bad_call("the file already exists"));
+        }
+        std::fs::write(&path, &self.bytes)
+            .map_err(|_| ApiError::bad_call("the file could not be copied"))?;
         Ok(path)
     }
 }
@@ -240,6 +304,19 @@ pub fn png_header(width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_follow_the_last_dot_of_the_last_component() {
+        assert_eq!(file_extension("a/b.PNG"), "png");
+        assert_eq!(file_extension("a\\b.Jpg"), "jpg");
+        assert_eq!(file_extension(".png"), "png");
+        assert_eq!(file_extension("x.tar.tif"), "tif");
+        assert_eq!(file_extension("noext"), "");
+        assert_eq!(file_extension("dir.png/file"), "");
+        assert_eq!(file_extension(".."), "");
+        assert_eq!(file_extension("name."), "");
+        assert_eq!(EmbeddedImage::output_path(".tiff").1, RasterFormat::Tiff);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cw-render-img-{}-{name}", std::process::id()));
@@ -312,7 +389,7 @@ mod tests {
             img.save(dir.join("x.jpg").to_str().unwrap(), None)
                 .unwrap_err()
                 .code_value(),
-            2
+            3
         );
         struct Codec;
         impl ImageCodec for Codec {
@@ -328,9 +405,29 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn save_extension_handling() {
-        // U-IMG-6: `.jpeg` and `.tif` are not recognized and get `.png` appended.
+        // `.png`, `.jpg`, `.tif` and `.tiff` are kept in any case; `.jpeg` and an empty
+        // extension get `.png` appended.
+        assert_eq!(
+            EmbeddedImage::output_path("a.TIF"),
+            (PathBuf::from("a.TIF"), RasterFormat::Tiff)
+        );
+        assert_eq!(
+            EmbeddedImage::output_path("a.tiff"),
+            (PathBuf::from("a.tiff"), RasterFormat::Tiff)
+        );
+        assert_eq!(
+            EmbeddedImage::output_path("a.Jpg"),
+            (PathBuf::from("a.Jpg"), RasterFormat::Jpeg)
+        );
+        assert_eq!(
+            EmbeddedImage::output_path("a.jpeg"),
+            (PathBuf::from("a.jpeg.png"), RasterFormat::Png)
+        );
+        assert_eq!(
+            EmbeddedImage::output_path(""),
+            (PathBuf::from(".png"), RasterFormat::Png)
+        );
         let dir = tmp("ext");
         let src = dir.join("src.png");
         std::fs::write(&src, png_header(2, 2)).unwrap();
@@ -340,9 +437,15 @@ mod tests {
                 .unwrap(),
             dir.join("a.jpeg.png")
         );
+        // A canvas copies the original bytes whatever the name implies.
+        let copied = img.copy_to(dir.join("c.jpg").to_str().unwrap()).unwrap();
+        assert_eq!(copied, dir.join("c.jpg"));
+        assert_eq!(std::fs::read(&copied).unwrap(), png_header(2, 2));
         assert_eq!(
-            img.save(dir.join("a.tif").to_str().unwrap(), None).unwrap(),
-            dir.join("a.tif.png")
+            img.copy_to(copied.to_str().unwrap())
+                .unwrap_err()
+                .code_value(),
+            3
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

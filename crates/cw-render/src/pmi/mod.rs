@@ -20,7 +20,10 @@ pub use notes::{
     LeaderGeometryKind, LeaderNoteData, PmiGeometryHost, ThreadInfo,
 };
 pub use segments::{PmiSegment, plain_text};
-pub use values::{DisplaySettings, GeometricValue, GeometricValueTolerance, PmiSettings};
+pub use values::{
+    DisplaySettings, GeometricValue, GeometricValueTolerance, PmiPreferences, PmiSettings,
+    UnitDisplayPreferences, automatic_annotation_size,
+};
 
 #[cfg(test)]
 mod tests;

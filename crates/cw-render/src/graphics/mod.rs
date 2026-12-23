@@ -115,15 +115,14 @@ impl EntityAttributes {
         (f64::from(self.opacity), self.opacity_override)
     }
 
-    /// `setOpacity(opacity, isOverride)`: no range check; narrowed to a 32-bit float
-    /// (`UNCERTAIN.md` U-CG-2).
+    /// `setOpacity(opacity, isOverride)`: no range check; narrowed to a 32-bit float.
     pub fn set_opacity(&mut self, opacity: f64, is_override: bool) -> bool {
         self.opacity = opacity as f32;
         self.opacity_override = is_override;
         true
     }
 
-    /// `color`: `None` means the default display colour (`UNCERTAIN.md` U-CG-3).
+    /// `color`: `None` means the default display colour.
     #[must_use]
     pub const fn color(&self) -> Option<&ColorEffect> {
         self.color.as_ref()
@@ -157,7 +156,7 @@ impl Mesh {
         &self.vertex_index_list
     }
 
-    /// `vertexIndexList` (set): indices are not range-checked (`UNCERTAIN.md` U-CG-5).
+    /// `vertexIndexList` (set): indices are not range-checked.
     ///
     /// # Errors
     /// Code 3 for a missing or empty list.
@@ -213,7 +212,7 @@ impl Mesh {
 
     /// The triangles as vertex indices: index triples, or consecutive coordinate triples
     /// when the index list is empty. Triangles with an index outside the coordinates and a
-    /// trailing partial triple are dropped (`UNCERTAIN.md` U-CG-5).
+    /// trailing partial triple are dropped.
     #[must_use]
     pub fn triangles(&self) -> Vec<[usize; 3]> {
         let n = self.coordinates.coordinate_count();
@@ -287,18 +286,18 @@ pub struct Lines {
     /// `isLineStrip`.
     pub is_line_strip: bool,
     line_strip_lengths: Vec<i32>,
-    /// `weight` (px).
-    pub weight: f64,
-    /// `lineStyleScale`.
-    pub line_style_scale: f64,
+    /// `weight` (px), stored as a 32-bit float without a range check.
+    pub weight: f32,
+    /// `lineStyleScale`, stored as a 32-bit float without a range check.
+    pub line_style_scale: f32,
     /// `isScreenSpaceLineStyle`.
     pub is_screen_space_line_style: bool,
     /// `lineStylePattern`.
     pub line_style_pattern: LineStylePattern,
 }
 
-/// Default line weight (px) and style scale (`UNCERTAIN.md` U-CG-6).
-pub const DEFAULT_LINE_WEIGHT: f64 = 1.0;
+/// Line weight (px) of an entity without a line style.
+pub const DEFAULT_LINE_WEIGHT: f32 = 1.0;
 
 impl Lines {
     /// `indexList`.
@@ -350,8 +349,7 @@ impl Lines {
     /// The drawn polylines as vertex indices. Segment mode: consecutive pairs (a trailing
     /// single point is dropped). Strip mode: each strip length consumes that many points
     /// from the front of the sequence; no lengths means one polyline. A length beyond the
-    /// remaining points takes what remains; points left after the last length are not drawn
-    /// (`UNCERTAIN.md` U-CG-5).
+    /// remaining points takes what remains; points left after the last length are not drawn.
     #[must_use]
     pub fn polylines(&self) -> Vec<Vec<usize>> {
         let seq = self.sequence();
@@ -457,12 +455,12 @@ impl PointSet {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveGraphics {
     curve: Curve3D,
-    /// `weight` (px).
-    pub weight: f64,
+    /// `weight` (px), stored as a 32-bit float without a range check.
+    pub weight: f32,
     /// `lineStylePattern`.
     pub line_style_pattern: LineStylePattern,
-    /// `lineStyleScale`.
-    pub line_style_scale: f64,
+    /// `lineStyleScale`, stored as a 32-bit float without a range check.
+    pub line_style_scale: f32,
 }
 
 impl CurveGraphics {
@@ -493,7 +491,7 @@ pub struct Text {
 }
 
 impl Text {
-    /// `formattedText`, with any inline formatting codes verbatim (`UNCERTAIN.md` U-CG-4).
+    /// `formattedText`, with any inline formatting codes verbatim.
     #[must_use]
     pub fn formatted_text(&self) -> &str {
         &self.formatted_text
@@ -605,30 +603,72 @@ impl std::fmt::Debug for CustomGraphicsGroups {
     }
 }
 
-fn is_accepted_curve(c: &Curve3D) -> bool {
-    matches!(
-        c,
-        Curve3D::Arc(_)
-            | Curve3D::Circle(_)
-            | Curve3D::Ellipse(_)
-            | Curve3D::EllipticalArc(_)
-            | Curve3D::Line(_)
-            | Curve3D::Nurbs(_)
-    )
+/// The display class of a curve: circles and arcs share one, as do ellipses and
+/// elliptical arcs; `None` for a kind the display cannot draw.
+const fn curve_class(c: &Curve3D) -> Option<u8> {
+    match c {
+        Curve3D::Arc(_) | Curve3D::Circle(_) => Some(0),
+        Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_) => Some(1),
+        Curve3D::Line(_) => Some(2),
+        Curve3D::Nurbs(_) => Some(3),
+        _ => None,
+    }
 }
 
-/// Whether a string reads as a URI (`scheme:` with a letter first and then letters,
-/// digits, `+`, `-` or `.`, and something after the colon).
+fn is_accepted_curve(c: &Curve3D) -> bool {
+    curve_class(c).is_some()
+}
+
+/// Whether a whole string matches the URI form the image check accepts:
+/// `[scheme://][userinfo@]host[:port][path][?query][#fragment]`, where the scheme is a letter
+/// followed by letters, digits, `+`, `.` or `-`; the user info has no `@` or `?`; the host is
+/// letters, digits, `.` and `-` (possibly empty); the port is 1 to 5 digits; the path starts
+/// with `/` or a backslash and has no `?` or `#`; the query has no `#`.
 #[must_use]
 pub fn looks_like_uri(s: &str) -> bool {
-    let Some((scheme, rest)) = s.split_once(':') else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    scheme.len() > 1
-        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && !rest.is_empty()
+    let b = s.as_bytes();
+    let mut starts = vec![0];
+    let scheme_len = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if scheme_len > 0 && b[0].is_ascii_alphabetic() && b[scheme_len..].starts_with(b"://") {
+        starts.push(scheme_len + 3);
+    }
+    starts.into_iter().any(|i| {
+        let mut after_user = vec![i];
+        if let Some(at) = b[i..].iter().position(|&c| c == b'@' || c == b'?')
+            && b[i + at] == b'@'
+        {
+            after_user.push(i + at + 1);
+        }
+        after_user.into_iter().any(|j| uri_tail(&b[j..]))
+    })
+}
+
+/// Host, port, path, query and fragment of the URI form, to the end of the string.
+fn uri_tail(b: &[u8]) -> bool {
+    let mut i = b
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        .count();
+    if b.get(i) == Some(&b':') {
+        let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=5).contains(&digits) {
+            return false;
+        }
+        i += 1 + digits;
+    }
+    if matches!(b.get(i), Some(b'/' | b'\\')) {
+        i += b[i..]
+            .iter()
+            .take_while(|&&c| c != b'?' && c != b'#')
+            .count();
+    }
+    if b.get(i) == Some(&b'?') {
+        i += b[i..].iter().take_while(|&&c| c != b'#').count();
+    }
+    b.get(i).is_none_or(|&c| c == b'#')
 }
 
 impl CustomGraphicsGroups {
@@ -933,20 +973,22 @@ impl CustomGraphicsGroups {
         )
     }
 
-    /// Resolves a point image the way `addPointSet` does: an empty string passes as is; an
-    /// absolute path is kept; a relative path is resolved against the resource folder.
-    /// Without a resource folder the string must read as a URI (`UNCERTAIN.md`
-    /// U-RND-CG-IMAGE).
+    /// Resolves a point image the way `addPointSet` does: an empty string passes as is.
+    /// Otherwise an absolute path is used as given and a relative one is joined to the
+    /// running folder (the current directory without one); an existing file passes as that
+    /// path. A missing file still passes, as the string given, when the whole string has the
+    /// URI form of [`looks_like_uri`].
     fn resolve_image(&self, image: &str) -> ApiResult<String> {
         if image.is_empty() {
             return Ok(String::new());
         }
         let p = Path::new(image);
-        if p.is_absolute() {
-            return Ok(image.to_owned());
-        }
-        if let Some(folder) = self.host.as_ref().and_then(|h| h.resources_folder()) {
-            return Ok(folder.join(p).to_string_lossy().into_owned());
+        let resolved = match self.host.as_ref().and_then(|h| h.resources_folder()) {
+            Some(folder) if !p.is_absolute() => folder.join(p),
+            _ => p.to_path_buf(),
+        };
+        if resolved.exists() {
+            return Ok(resolved.to_string_lossy().into_owned());
         }
         if looks_like_uri(image) {
             return Ok(image.to_owned());
@@ -1093,21 +1135,21 @@ impl CustomGraphicsGroups {
         )
     }
 
-    /// `CustomGraphicsCurve.curve` (set): any kind. A curve of the same kind changes the
-    /// entity in place; another kind rebuilds it as a new entity at the end of the same
-    /// group with the old attributes, and the old one is removed. Returns the entity that
-    /// now shows the curve.
+    /// `CustomGraphicsCurve.curve` (set): a curve of the same display class (circle or arc,
+    /// ellipse or elliptical arc, line segment, NURBS) changes the entity in place; another
+    /// class rebuilds it as a new entity at the end of the same group with the old
+    /// attributes, and the old one is removed. Returns the entity that now shows the curve.
     ///
     /// # Errors
-    /// Code 3 for a missing curve or a non-curve entity; code 2 for a curve kind the display
-    /// cannot draw (`UNCERTAIN.md` U-CG-12).
+    /// Code 3 for a missing curve or a non-curve entity; code 2 when the rebuild fails for a
+    /// curve kind the display cannot draw.
     pub fn set_curve(&mut self, id: GraphicsId, curve: Option<&Curve3D>) -> ApiResult<GraphicsId> {
         let curve = curve.ok_or_else(|| ApiError::bad_call("the curve is missing"))?;
         let node = self.node(id)?;
         let Drawable::Curve(old) = &node.kind else {
             return Err(ApiError::bad_call("not a curve entity"));
         };
-        if std::mem::discriminant(&old.curve) == std::mem::discriminant(curve) {
+        if curve_class(&old.curve).is_some() && curve_class(&old.curve) == curve_class(curve) {
             if let Drawable::Curve(c) = &mut self.node_mut(id)?.kind {
                 c.curve = curve.clone();
             }
@@ -1225,19 +1267,25 @@ impl CustomGraphicsGroups {
         })
     }
 
-    /// `boundingBox`: world-axis aligned. Model-space entities give cm; an entity with a
-    /// view placement gives pixels with z = 0: its geometry scaled by the view scale (1 px
-    /// per cm without one) about the scale anchor, offset by the view point
-    /// (`UNCERTAIN.md` U-RND-CG-BOX). A group bounds its children. `None` when empty.
+    /// `boundingBox`: world-axis aligned, in cm. The extent of the entity's own geometry is
+    /// taken first and its eight corners are then carried through the transform; a view
+    /// placement or view scale does not change it. A group bounds its children. Empty
+    /// geometry gives a zero box at the origin.
     ///
     /// # Errors
     /// Code 4 for a deleted entity; code 3 for text without an application host.
-    pub fn bounding_box(&self, id: GraphicsId) -> ApiResult<Option<BoundingBox3>> {
+    pub fn bounding_box(&self, id: GraphicsId) -> ApiResult<BoundingBox3> {
+        Ok(self
+            .geometry_box(id)?
+            .unwrap_or_else(|| BoundingBox3::new(Point3::ORIGIN, Point3::ORIGIN)))
+    }
+
+    fn geometry_box(&self, id: GraphicsId) -> ApiResult<Option<BoundingBox3>> {
         let node = self.node(id)?;
         if let Drawable::Group { children, .. } = &node.kind {
             let mut acc: Option<BoundingBox3> = None;
             for c in children {
-                if let Ok(Some(b)) = self.bounding_box(*c) {
+                if let Ok(Some(b)) = self.geometry_box(*c) {
                     acc = Some(acc.map_or(b, |mut a| {
                         a.combine(&b);
                         a
@@ -1246,26 +1294,15 @@ impl CustomGraphicsGroups {
             }
             return Ok(acc);
         }
+        let Some(local) = BoundingBox3::from_points(&self.local_points(node)?) else {
+            return Ok(None);
+        };
         let world = self.world_transform(id)?;
-        let mut pts: Vec<Point3> = self
-            .local_points(node)?
+        let corners: Vec<Point3> = box_corners(&local)
             .into_iter()
             .map(|p| world.transform_point(p))
             .collect();
-        if let Some(vp) = node.attrs.view_placement {
-            let (scale, anchor) = node.attrs.view_scale.map_or((1.0, Point3::ORIGIN), |s| {
-                (s.pixel_scale(), s.anchor_point())
-            });
-            let off = vp.view_point();
-            for p in &mut pts {
-                *p = Point3::new(
-                    (p.x - anchor.x) * scale + anchor.x + off.x,
-                    (p.y - anchor.y) * scale + anchor.y + off.y,
-                    0.0,
-                );
-            }
-        }
-        Ok(BoundingBox3::from_points(&pts))
+        Ok(BoundingBox3::from_points(&corners))
     }
 }
 

@@ -18,6 +18,9 @@ use crate::host::{Color, ColorF};
 /// Half the height of the 36 mm reference frame (mm).
 pub const HALF_FRAME_MM: f64 = 18.0;
 
+/// Centimetres per millimetre: the unit factor the focal-length setter divides by.
+pub const MM_TO_CM: f64 = 0.1;
+
 /// Degrees per radian as the environment-angle conversion spells it.
 pub const DEGREES_PER_RADIAN_F: f64 = 57.295_78;
 
@@ -52,8 +55,9 @@ pub const BUILTIN_ENVIRONMENTS: [(&str, &str, f64); 4] = [
     ("WarmLight", "Warm Light", -9.0),
 ];
 
-/// File extensions accepted for custom environments (`UNCERTAIN.md` U-REN-6).
-pub const CUSTOM_ENVIRONMENT_EXTENSIONS: [&str; 2] = ["hdr", "exr"];
+/// Path suffixes accepted for custom environments: the text from the path's last `.` must
+/// equal one of these exactly (case-sensitive).
+pub const CUSTOM_ENVIRONMENT_EXTENSIONS: [&str; 2] = [".hdr", ".exr"];
 
 impl RenderEnvironment {
     /// A library environment.
@@ -73,8 +77,9 @@ impl RenderEnvironment {
     /// `None` when not loadable.
     #[must_use]
     pub fn load_custom(path: &Path) -> Option<Self> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !CUSTOM_ENVIRONMENT_EXTENSIONS.contains(&ext.as_str()) || !path.is_file() {
+        let text = path.to_str()?;
+        let ext = &text[text.rfind('.')?..];
+        if !CUSTOM_ENVIRONMENT_EXTENSIONS.contains(&ext) || !path.is_file() {
             return None;
         }
         let name = path.file_stem()?.to_string_lossy().into_owned();
@@ -243,7 +248,7 @@ pub fn perspective_angle_for_focal_length(focal_mm: f64) -> f32 {
     (2.0 * (HALF_FRAME_MM / focal_mm).atan()) as f32
 }
 
-/// The focal length (mm) of a stored perspective angle (`UNCERTAIN.md` U-REN-2).
+/// The focal length (mm) of a stored perspective angle.
 #[must_use]
 pub fn focal_length_for_angle(angle: f32) -> f64 {
     HALF_FRAME_MM / (f64::from(angle) / 2.0).tan()
@@ -292,13 +297,59 @@ pub struct SceneSettings {
     environment_angle: f64,
     center_of_focus: Point3,
     depth_of_field: bool,
-    dof_blur: f64,
+    dof_blur: f32,
     saved_defaults: Option<Box<SceneSettings>>,
+}
+
+/// The view's ground manipulator, as the ground position setter reads it: the
+/// manipulator's position and its first and third axes, and the ground centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundManipulatorFrame {
+    /// Translation of the position manipulator transform.
+    pub position: Point3,
+    /// First axis of the manipulator transform.
+    pub x_axis: Vector3,
+    /// Third axis of the manipulator transform.
+    pub z_axis: Vector3,
+    /// Ground centre of the view.
+    pub ground_center: Point3,
+}
+
+impl GroundManipulatorFrame {
+    fn moved_position(&self, a: f64, b: f64) -> Point3 {
+        let scale = |v: Vector3, k: f64| [v.x * k, v.y * k, v.z * k];
+        let tiny = |v: f64| v.abs() < 1e-6;
+        let mv = if tiny(b) {
+            scale(self.x_axis, a)
+        } else if tiny(a) {
+            scale(self.z_axis, b)
+        } else {
+            // Product of translation(zAxis·a) and translation(xAxis·b).
+            let first = scale(self.z_axis, a);
+            let second = scale(self.x_axis, b);
+            [
+                second[0] + first[0],
+                second[1] + first[1],
+                second[2] + first[2],
+            ]
+        };
+        let t = [self.position.x, self.position.y, self.position.z];
+        let g = [
+            self.ground_center.x,
+            self.ground_center.y,
+            self.ground_center.z,
+        ];
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let d = g[i] - t[i];
+            ((t[i] + d) + mv[i]) + -d
+        });
+        Point3::new(out[0], out[1], out[2])
+    }
 }
 
 impl SceneSettings {
     /// The record's constructor values. `up` is the design's up axis; the ground projection
-    /// position is 150 cm along it (`UNCERTAIN.md` U-RND-REN-GROUND).
+    /// position is 150 cm along it.
     #[must_use]
     pub fn constructed(up: Vector3) -> Self {
         let up = up.try_normalized().unwrap_or(Vector3::Y);
@@ -400,18 +451,24 @@ impl SceneSettings {
         Ok(self.ground_position)
     }
 
-    /// `groundPosition` (set): only while the ground is flattened.
+    /// `groundPosition` (set): only while the ground is flattened. Only the point's `x`
+    /// and `y` are used, as offsets along the view's ground manipulator: with
+    /// `a = y` and `b = x`, the move is `xAxis·a` when `|b| < 1e-6`, else `zAxis·b` when
+    /// `|a| < 1e-6`, else `xAxis·b + zAxis·a`. The stored point is the manipulator
+    /// position moved by it, evaluated as `((t + d) + move) - d` with
+    /// `d = groundCenter - t`.
     ///
     /// # Errors
-    /// Code 3 when not flattened or for a non-finite point.
-    pub fn set_ground_position(&mut self, p: Point3) -> ApiResult<bool> {
+    /// Code 3 when not flattened.
+    pub fn set_ground_position(
+        &mut self,
+        p: Point3,
+        frame: &GroundManipulatorFrame,
+    ) -> ApiResult<bool> {
         if !self.ground_flattened {
             return Err(ApiError::bad_call("the ground is not flattened"));
         }
-        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-            return Err(ApiError::bad_call("invalid point"));
-        }
-        self.ground_position = p;
+        self.ground_position = frame.moved_position(p.y, p.x);
         Ok(true)
     }
 
@@ -446,7 +503,7 @@ impl SceneSettings {
     }
 
     /// `backgroundType`: model environment → API environment, anything else → solid
-    /// colour (`UNCERTAIN.md` U-REN-4).
+    /// colour.
     #[must_use]
     pub const fn background_type(&self) -> RenderSceneBackgroundType {
         if self.background_type == MODEL_BACKGROUND_ENVIRONMENT {
@@ -581,16 +638,14 @@ impl SceneSettings {
         focal_length_for_angle(self.perspective_angle)
     }
 
-    /// `cameraFocalLength` (set): stored as the perspective angle.
-    ///
-    /// # Errors
-    /// Code 3 for a focal length that is not positive and finite.
-    pub fn set_camera_focal_length(&mut self, mm: f64) -> ApiResult<bool> {
-        if !(mm > 0.0 && mm.is_finite()) {
-            return Err(ApiError::bad_call("the focal length must be positive"));
-        }
-        self.perspective_angle = perspective_angle_for_focal_length(mm);
-        Ok(true)
+    /// `cameraFocalLength` (set): stored as the perspective angle with no range check. The
+    /// value goes through centimetres and back to millimetres before the angle is taken, so
+    /// zero gives an angle of pi and a negative length a negative angle.
+    pub fn set_camera_focal_length(&mut self, mm: f64) -> bool {
+        let cm = mm / 10.0;
+        let back_to_mm = cm / MM_TO_CM;
+        self.perspective_angle = (2.0 * (HALF_FRAME_MM / back_to_mm).atan()) as f32;
+        true
     }
 
     /// The stored perspective angle (rad).
@@ -605,8 +660,7 @@ impl SceneSettings {
         f64::from(self.exposure)
     }
 
-    /// `cameraExposure` (set): stored without a range check (`UNCERTAIN.md`
-    /// U-RND-REN-RANGES).
+    /// `cameraExposure` (set): stored as a 32-bit float without a range check.
     pub fn set_camera_exposure(&mut self, v: f64) -> bool {
         self.exposure = v as f32;
         true
@@ -630,24 +684,26 @@ impl SceneSettings {
         self.center_of_focus
     }
 
-    /// `centerOfFocus` (set): also enables depth of field.
+    /// `centerOfFocus` (set): ignored (still reporting success) while depth of field is off.
     pub fn set_center_of_focus(&mut self, p: Point3) -> bool {
-        self.center_of_focus = p;
-        self.depth_of_field = true;
+        if self.depth_of_field {
+            self.center_of_focus = p;
+        }
         true
     }
 
     /// `depthOfFieldBlur`.
     #[must_use]
-    pub const fn depth_of_field_blur(&self) -> f64 {
-        self.dof_blur
+    pub fn depth_of_field_blur(&self) -> f64 {
+        f64::from(self.dof_blur)
     }
 
-    /// `depthOfFieldBlur` (set): also enables depth of field; stored without a range check
-    /// (`UNCERTAIN.md` U-RND-REN-RANGES).
+    /// `depthOfFieldBlur` (set): the camera lens radius as a 32-bit float, without a range
+    /// check; ignored (still reporting success) while depth of field is off.
     pub fn set_depth_of_field_blur(&mut self, v: f64) -> bool {
-        self.dof_blur = v;
-        self.depth_of_field = true;
+        if self.depth_of_field {
+            self.dof_blur = v as f32;
+        }
         true
     }
 
@@ -777,18 +833,38 @@ mod tests {
     fn gated_members() {
         let mut s = SceneSettings::constructed(Vector3::Z);
         assert!(s.ground_position().is_err());
-        assert!(s.set_ground_position(Point3::ORIGIN).is_err());
+        let frame = GroundManipulatorFrame {
+            position: Point3::new(10.0, 20.0, 30.0),
+            x_axis: Vector3::new(1.0, 0.0, 0.0),
+            z_axis: Vector3::new(0.0, 0.0, 1.0),
+            ground_center: Point3::new(4.0, 5.0, 6.0),
+        };
+        assert!(s.set_ground_position(Point3::ORIGIN, &frame).is_err());
         s.set_ground_flattened(true);
-        s.set_ground_position(Point3::new(1.0, 1.0, 1.0)).unwrap();
-        assert_eq!(s.ground_position().unwrap(), Point3::new(1.0, 1.0, 1.0));
+        // Both offsets: x along the first axis, y along the third; z is ignored.
+        s.set_ground_position(Point3::new(2.0, 3.0, 99.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(12.0, 20.0, 33.0));
+        // A tiny x moves along the first axis by y.
+        s.set_ground_position(Point3::new(0.0, 3.0, 0.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(13.0, 20.0, 30.0));
+        // A tiny y moves along the third axis by x.
+        s.set_ground_position(Point3::new(2.0, 0.0, 0.0), &frame)
+            .unwrap();
+        assert_eq!(s.ground_position().unwrap(), Point3::new(10.0, 20.0, 32.0));
+        // No range check: a non-finite offset is stored as computed.
+        s.set_ground_position(Point3::new(f64::NAN, 1.0, 0.0), &frame)
+            .unwrap();
+        assert!(s.ground_position().unwrap().z.is_nan());
         assert!(s.set_ground_roughness(0.5).is_err());
         s.set_ground_reflections(true);
         s.set_ground_roughness(0.5).unwrap();
-        s.set_center_of_focus(Point3::ORIGIN);
-        assert!(s.is_depth_of_field_enabled());
         s.set_depth_of_field_enabled(false);
+        s.set_center_of_focus(Point3::new(1.0, 0.0, 0.0));
         s.set_depth_of_field_blur(3.0);
-        assert!(s.is_depth_of_field_enabled());
+        assert!(!s.is_depth_of_field_enabled());
+        assert_ne!(s.depth_of_field_blur(), 3.0);
         assert!(s.set_background_solid_color(None).is_err());
         assert!(s.set_background_environment(None).is_err());
     }
@@ -835,9 +911,9 @@ mod tests {
         assert!(lib.item_by_name("").is_err());
         assert!(lib.item_by_id("Nope").is_err());
         assert!(RenderEnvironment::load_custom(Path::new("/nonexistent/x.hdr")).is_none());
-        let dir = std::env::temp_dir().join(format!("cw-render-env-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cw-render-lib-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("sky.HDR");
+        let f = dir.join("sky.hdr");
         std::fs::write(&f, b"#?RADIANCE\n").unwrap();
         let e = RenderEnvironment::load_custom(&f).unwrap();
         assert!(e.is_custom);
