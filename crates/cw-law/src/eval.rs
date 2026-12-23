@@ -124,6 +124,14 @@ pub(crate) fn eval_p(
             class: Class::MinRotation,
             subs,
         } => crate::minrot::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::MultipleCurve,
+            subs,
+        } => crate::multicur::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::MultipleCurveperp,
+            subs,
+        } => crate::multicur::evaluate_perp(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
             Err(LawError::Unported("evaluating a law over geometry"))
