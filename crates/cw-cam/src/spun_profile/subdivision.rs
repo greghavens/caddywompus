@@ -869,7 +869,7 @@ fn not_less(a: f64, b: f64) -> bool {
     a.partial_cmp(&b) != Some(std::cmp::Ordering::Less)
 }
 
-fn is_improper(v: V2) -> bool {
+pub(crate) fn is_improper(v: V2) -> bool {
     let s = v[1] * v[1] + v[0] * v[0];
     -1e-18 < s && s < 1e-18
 }
