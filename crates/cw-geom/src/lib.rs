@@ -32,6 +32,7 @@ mod nurbs_form;
 mod polyline_common;
 mod proper;
 mod segment;
+pub mod stdsort;
 pub mod surface;
 pub mod types;
 mod util;
