@@ -16,23 +16,31 @@
 use cw_math::{Point3, Vector3};
 use cw_nurbs::NurbsCurve;
 
+use super::cvec::RESNOR;
+use super::interval::{Bounds, Interval};
 use super::spline_curve::evaluate_sided;
 
-/// A curve as the kernel holds it.
+/// A curve as the kernel holds it. `subset` is the part of the parameter line the curve is
+/// limited to; unbounded when it is not limited.
 #[derive(Clone, Debug)]
 pub(crate) enum KernelCurve {
     Straight {
         root: Point3,
         direction: Vector3,
         scale: f64,
+        subset: Interval,
     },
     Ellipse {
         centre: Point3,
         normal: Vector3,
         major: Vector3,
         ratio: f64,
+        subset: Interval,
     },
-    Spline(NurbsCurve<Point3>),
+    Spline {
+        curve: NurbsCurve<Point3>,
+        subset: Interval,
+    },
 }
 
 /// A point and its derivatives.
@@ -48,6 +56,63 @@ fn v(a: Vector3) -> [f64; 3] {
 }
 
 impl KernelCurve {
+    /// The part of the parameter line the curve is limited to.
+    pub(crate) fn subset(&self) -> &Interval {
+        match self {
+            Self::Straight { subset, .. }
+            | Self::Ellipse { subset, .. }
+            | Self::Spline { subset, .. } => subset,
+        }
+    }
+
+    /// The parameter range: the subset; for an ellipse not limited to a bounded subset,
+    /// `[−π, π]`; for a spline not limited at all, its knot range.
+    pub(crate) fn param_range(&self) -> Interval {
+        match self {
+            Self::Straight { subset, .. } => *subset,
+            Self::Ellipse { subset, .. } => {
+                if subset.bounds == Bounds::Both {
+                    *subset
+                } else {
+                    Interval::new(-std::f64::consts::PI, std::f64::consts::PI)
+                }
+            }
+            Self::Spline { curve, subset } => {
+                if subset.bounds != Bounds::Neither {
+                    *subset
+                } else {
+                    let r = curve.parameter_range();
+                    Interval::new(r.start, r.end)
+                }
+            }
+        }
+    }
+
+    /// Whether the parameter is periodic: an ellipse not limited to a bounded subset.
+    pub(crate) fn periodic(&self) -> bool {
+        matches!(self, Self::Ellipse { subset, .. } if subset.bounds != Bounds::Both)
+    }
+
+    /// The parameter period, zero when not periodic.
+    pub(crate) fn param_period(&self) -> f64 {
+        if self.periodic() {
+            std::f64::consts::TAU
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the curve closes on itself: an ellipse not limited to less than a full turn
+    /// (within `1e-10`).
+    pub(crate) fn closed(&self) -> bool {
+        match self {
+            Self::Ellipse { subset, .. } => {
+                subset.bounds != Bounds::Both || subset.length() > std::f64::consts::TAU - RESNOR
+            }
+            _ => false,
+        }
+    }
+
     /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
     /// below, `0` the curve's default). `None` when the curve cannot be evaluated there.
     pub(crate) fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs> {
@@ -56,6 +121,7 @@ impl KernelCurve {
                 root,
                 direction,
                 scale,
+                ..
             } => {
                 let ts = t * scale;
                 let point = [
@@ -78,6 +144,7 @@ impl KernelCurve {
                 normal,
                 major,
                 ratio,
+                ..
             } => {
                 let (n, m) = (normal, major);
                 let mi = [
@@ -112,7 +179,7 @@ impl KernelCurve {
                 }
                 Some(CurveDerivs { point, derivs })
             }
-            Self::Spline(c) => {
+            Self::Spline { curve: c, .. } => {
                 let e = evaluate_sided(c, t, nd, side)?;
                 Some(CurveDerivs {
                     point: e[0],
@@ -138,6 +205,7 @@ mod tests {
             normal: Vector3::new(0.0, 0.0, 1.0),
             major: Vector3::new(2.0, 0.0, 0.0),
             ratio: 0.5,
+            subset: Interval::unbounded(),
         };
         let t = 0.7f64;
         let d = e.evaluate(t, 4, 0).unwrap();
@@ -155,6 +223,7 @@ mod tests {
             root: Point3::new(1.0, 0.0, 0.0),
             direction: Vector3::new(0.0, 1.0, 0.0),
             scale: 2.0,
+            subset: Interval::unbounded(),
         };
         let d = l.evaluate(1.5, 2, 0).unwrap();
         assert_eq!(d.point, [1.0, 3.0, 0.0]);
@@ -178,7 +247,12 @@ mod tests {
         )
         .unwrap();
         let g = c.eval_at(0.3, 1);
-        let d = KernelCurve::Spline(c).evaluate(0.3, 1, 0).unwrap();
+        let d = KernelCurve::Spline {
+            curve: c,
+            subset: Interval::unbounded(),
+        }
+        .evaluate(0.3, 1, 0)
+        .unwrap();
         assert!(close(d.point, g[0]) && close(d.derivs[0], g[1]));
     }
 }
