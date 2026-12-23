@@ -369,6 +369,85 @@ impl Bs3 {
         }
     }
 
+    /// The kernel's first guess at the parameter of the spline point nearest `x`
+    /// (`bs3_curve_estimate_param`), from the control polygon.
+    ///
+    /// Each control point stands for its Greville parameter (the mean of the `p` knots
+    /// `U[j+1..=j+p]`). The kernel sums them along its knot list from the node it starts at;
+    /// which knot that node carries is not yet confirmed, so the summation order (and with it
+    /// the last bit) is provisional. A control point within the absolute resolution
+    /// of `x` gives its parameter at once. Otherwise the nearest of the control points and of
+    /// the legs whose foot of the perpendicular from `x` falls within them (legs shorter than
+    /// the machine resolution skipped) wins, a point winning ties against a leg; a leg's
+    /// parameter is interpolated between its ends' by where the foot falls.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub fn estimate_param(&self, x: [f64; 3]) -> f64 {
+        let p = self.degree;
+        let u = &self.knots;
+        let g = |j: usize| {
+            let mut s = u[j + p];
+            for k in 1..p {
+                s += u[j + p - k];
+            }
+            s / p as f64
+        };
+        let pts = &self.points;
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let tol2 = RESABS * RESABS;
+        let mut best = super::cvec::len_sq(sub(x, pts[0]));
+        if tol2 > best {
+            return g(0);
+        }
+        let (mut node, mut on_node, mut along, mut leg) = (0, true, 0.0, 0.0);
+        for q in 1..pts.len() {
+            let v = sub(x, pts[q]);
+            let vp = sub(x, pts[q - 1]);
+            let dq = super::cvec::len_sq(v);
+            if tol2 > dq {
+                return g(q);
+            }
+            let e = sub(pts[q - 1], pts[q]);
+            let l2 = super::cvec::len_sq(e);
+            if RESMCH * RESMCH > l2 {
+                continue;
+            }
+            let c = [
+                v[2] * vp[1] - v[1] * vp[2],
+                v[0] * vp[2] - v[2] * vp[0],
+                v[1] * vp[0] - v[0] * vp[1],
+            ];
+            let cr = super::cvec::len_sq(c) / l2;
+            let a = (e[1] * v[1] + e[0] * v[0]) + e[2] * v[2];
+            if best > cr && l2 > 0.0 {
+                let b = (e[1] * vp[1] + e[0] * vp[0]) + e[2] * vp[2];
+                if !(0.0 < b) && !b.is_nan() && a >= 0.0 {
+                    best = cr;
+                    node = q;
+                    along = a;
+                    leg = l2;
+                    on_node = false;
+                }
+            }
+            if best > dq {
+                best = dq;
+                node = q;
+                on_node = true;
+            }
+        }
+        if on_node || !(leg > RESMCH) {
+            return g(node);
+        }
+        let f = along / leg;
+        if 0.0 >= f {
+            return g(node);
+        }
+        if f >= 1.0 {
+            return g(node - 1);
+        }
+        let near = g(node) * (1.0 - f);
+        g(node - 1) * f + near
+    }
+
     /// The kernel's turning angle of the spline (`bs3_curve_angle`), from its control
     /// polygon as stored (unweighted).
     pub fn angle(&self) -> f64 {
@@ -984,6 +1063,23 @@ impl Bs3 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn estimate_param_follows_the_control_polygon() {
+        // A straight degree-1 spline through (0,0,0), (1,0,0), (3,0,0): Greville parameters
+        // are the knots 0, 1, 3, and the estimate interpolates along the nearest leg.
+        let c = super::Bs3 {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 3.0, 3.0],
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+            weights: None,
+            periodic: false,
+        };
+        assert_eq!(c.estimate_param([1.0, 0.0, 0.0]), 1.0);
+        assert_eq!(c.estimate_param([2.0, 0.5, 0.0]), 2.0);
+        assert_eq!(c.estimate_param([0.5, -0.25, 0.0]), 0.5);
+        assert_eq!(c.estimate_param([-1.0, 0.0, 0.0]), 0.0);
+    }
+
     use super::*;
 
     fn net() -> Vec<Point3> {
@@ -1049,7 +1145,12 @@ mod tests {
             weights: None,
             periodic: false,
         };
-        let zig = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [1.2, 0.9, 0.0], [1.0, 2.0, 0.0]]);
+        let zig = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [1.2, 0.9, 0.0],
+            [1.0, 2.0, 0.0],
+        ]);
         let lower = zig.tangent_cone(true);
         let end = normalise([-0.2, 1.1, 0.0]);
         let a = normalise([end[0] + 1.0, end[1], end[2]]);
@@ -1059,13 +1160,23 @@ mod tests {
         let leg = normalise([0.2, 0.9, 0.0]);
         let c = (leg[0] * a[0] + leg[1] * a[1]) + leg[2] * a[2];
         assert_eq!(upper.angle, c.min(a[0]).acos());
-        let back = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let back = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]);
         assert_eq!(back.tangent_cone(false).angle, std::f64::consts::PI);
         let diag = normalise([1.0, 1.0, 0.0]);
         assert_eq!(back.tangent_cone(true).angle, diag[0].acos());
         let dot = mk(vec![[2.0, 1.0, 0.0]; 3]);
         assert!(dot.tangent_cone(false).degenerate);
-        let u = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let u = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]);
         assert_eq!(u.tangent_cone(true).angle, std::f64::consts::PI);
     }
 
