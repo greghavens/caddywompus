@@ -16,7 +16,7 @@ use cw_geom::{
     Line3D, Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
 };
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
-use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
+use cw_topology::{EdgeId, FaceId, LoopId, LoopType, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
 use crate::conventions::{KERNEL_POINT_TOL, POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
@@ -150,7 +150,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     let Some(edge_rec) = src.edge(edge) else {
         return Err(BRepError::validation("bRepEntity"));
     };
-    let curve = edge_rec.curve.clone();
+    let edge_copy = edge_rec.clone();
     let start = edge_rec.start;
     let end = edge_rec.end;
 
@@ -159,7 +159,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     let mut map = CopyMap::default();
     let start_vid = copy_vertex(src, start, &mut out, &mut map);
     let end_vid = copy_vertex(src, end, &mut out, &mut map);
-    if out.add_edge(curve, start_vid, end_vid).is_err() {
+    if out.add_edge_like(&edge_copy, start_vid, end_vid).is_err() {
         return Err(copy_failed());
     }
     let _ = out_body;
@@ -185,7 +185,9 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
         vertex.point = vertex.point.transformed(matrix);
     }
     for edge in &mut parts.edges {
-        edge.curve.transform_by(matrix)?;
+        if let Some(curve) = &mut edge.curve {
+            curve.transform_by(matrix)?;
+        }
     }
     for face in &mut parts.faces {
         face.surface.transform_by(matrix)?;
@@ -374,11 +376,8 @@ fn add_box_sheet(
 /// kernel's `getEntityBox` is exact (§8): the box comes from the surface, not from
 /// vertices (a sphere body has none).
 ///
-/// Two divergences follow from the loopless recorded representation and are accepted:
-/// cw-topology's validity flags the face (`FaceWithoutLoops`, outcome code 33 — the
-/// check is advisory), and `is_solid` is false because its shell-closure rule requires
-/// at least one co-edge. Fusion gives the sphere a volume (§16.1a); the query-layer gap
-/// is noted here rather than registered, because the representation is the recorded one.
+/// A face without loops is valid on a sphere (the whole closed surface), and the closed
+/// shell of that one face makes the body a solid.
 ///
 /// # Errors
 /// Never in practice: the manager's entry conditions (a finite centre, a finite
@@ -408,7 +407,8 @@ pub fn build_sphere(center: Point3, radius: f64) -> Result<BRepBody, BRepError> 
 /// world axis `w`, the surface's support along `w` is `major·s + minor` with
 /// `s = sqrt(1 − (w·a)²)` — the tube circle of radius `minor` swept around the path
 /// circle of radius `major`. For the axis-aligned torus (axis Z) this is `major +
-/// minor` in X and Y and `minor` in Z. The two divergences of [`build_sphere`] apply.
+/// minor` in X and Y and `minor` in Z. As for the sphere, the loopless face is valid
+/// and the body is a solid.
 ///
 /// # Errors
 /// The surface creation's own rejections: a non-finite centre (code 3) and radii that
@@ -458,10 +458,9 @@ pub fn build_torus(
 /// ids, as for `createBox`.
 ///
 /// The pointed cone has two faces (side, base) and no top face. Its apex is a
-/// degenerate edge at `point_two` whose start and end are the one apex vertex; the
-/// side face carries the base-circle loop first and then the apex loop with that
-/// edge's single co-edge. The topology model needs a curve on every edge, so the apex
-/// edge carries a stand-in segment along the axis that no query evaluates.
+/// degenerate edge at `point_two` with no curve, whose start and end are the one apex
+/// vertex; the side face carries the base-circle loop first and then the apex loop with
+/// that edge's single co-edge.
 ///
 /// The extent is the exact axis-aligned box of the solid: at axis parameter `t` the
 /// cross-section is a disk of radius `r1 + t·(r2 − r1)` perpendicular to the axis, so
@@ -517,11 +516,9 @@ pub fn build_cylinder_or_cone(
         .add_edge(circle_bottom, v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
-        // The pole: a zero-length edge with a stand-in curve (the geometry factories
-        // reject coincident points, so no real curve exists — the same pattern the
-        // topology's own pole tests use).
-        let stand_in = Curve3D::Line(Line3D::create_proper(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, v_top, v_top)
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
+        topo.add_degenerate_edge(v_top)
             .or_internal("the vertex was just added")?
     } else {
         let circle_top = Curve3D::Circle(Circle3D::create_proper(
@@ -691,9 +688,10 @@ pub fn build_elliptical_cylinder_or_cone(
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
         let apex = topo.add_vertex(point_two);
-        let stand_in = Curve3D::Line(Line3D::create_proper(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, apex, apex)
+        topo.add_degenerate_edge(apex)
             .or_internal("the vertex was just added")?
     } else {
         let ellipse_top = Ellipse3D::create_proper(point_two, normal_top, major_dir, big2, small2)?;
@@ -1422,7 +1420,7 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
             for &coedge_id in topo.loop_coedges(loop_id) {
                 let coedge = topo.coedge(coedge_id).or_internal("the co-edge exists")?;
                 let edge = topo.edge(coedge.edge).or_internal("the edge exists")?;
-                if !matches!(edge.curve, Curve3D::Line(_)) {
+                if !matches!(edge.curve, Some(Curve3D::Line(_))) {
                     return Err(BRepError::internal(format!(
                         "boolean engine: face {fi} has a non-line boundary edge"
                     )));
@@ -3056,8 +3054,8 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     let Some(edge) = body.topology().edge(coedge.edge) else {
                         continue;
                     };
-                    if !edge.is_degenerate() {
-                        out.push((edge.curve.clone(), coedge.forward));
+                    if let Some(curve) = &edge.curve {
+                        out.push((curve.clone(), coedge.forward));
                     }
                 }
             }
@@ -3178,18 +3176,35 @@ fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
 
 /// One edge from a curve: its parameter-range ends become its end vertices (a
 /// closed curve carries one vertex at both ends, the topology's own rule for
-/// closed edge geometry).
+/// closed edge geometry, and an end meeting an earlier edge's end shares its
+/// vertex).
 fn add_curve_edge(topo: &mut Topology, curve: &Curve3D) -> Result<(), BRepError> {
     let (start, end) = curve_endpoints(curve)?;
-    let (v_start, v_end) = if points_equal(start, end) {
-        let v = topo.add_vertex(start);
-        (v, v)
+    let v_start = shared_vertex_at(topo, start);
+    let v_end = if points_equal(start, end) {
+        v_start
     } else {
-        (topo.add_vertex(start), topo.add_vertex(end))
+        shared_vertex_at(topo, end)
     };
     topo.add_edge(curve.clone(), v_start, v_end)
         .map_err(|_| BRepError::internal("section edge"))?;
     Ok(())
+}
+
+/// The vertex at `point`: an existing one closer than the modelling
+/// resolution (two such vertices would be duplicates of each other), or a new
+/// one.
+fn shared_vertex_at(topo: &mut Topology, point: Point3) -> cw_topology::VertexId {
+    let resolution = cw_topology::validity::RESOLUTION;
+    let existing = topo
+        .parts()
+        .vertices
+        .iter()
+        .position(|v| v.point.distance_squared_to(point) < resolution * resolution);
+    match existing {
+        Some(index) => cw_topology::VertexId::new(index as u32),
+        None => topo.add_vertex(point),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3226,6 +3241,10 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             let Some(edge) = body.edge(edge_id) else {
                 continue;
             };
+            // a degenerate edge has no curve to join into a wire
+            let Some(curve) = edge.curve.clone() else {
+                continue;
+            };
             let s = body
                 .vertex(edge.start)
                 .map(|v| v.point)
@@ -3238,7 +3257,7 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             let ei = position_index(&mut positions, &mut parent, &mut adjacency, e);
             adjacency[si].push(edge_list.len());
             adjacency[ei].push(edge_list.len());
-            edge_list.push((edge.curve.clone(), s, e));
+            edge_list.push((curve, s, e));
         }
         if edge_list.is_empty() {
             return Err(BRepError::validation("wireBodies"));
@@ -3519,6 +3538,11 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
         // the inner loop first).
         let holes: Vec<usize> = (0..n).filter(|&j| parent[j] == Some(i)).collect();
         for &wire_idx in holes.iter().chain(std::iter::once(&i)) {
+            let want = if wire_idx == i {
+                LoopType::Outer
+            } else {
+                LoopType::Hole
+            };
             let loop_id = topo
                 .add_loop(face)
                 .map_err(|_| BRepError::internal("sheet loop"))?;
@@ -3534,6 +3558,17 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
                 topo.add_coedge(edge, loop_id, *forward)
                     .map_err(|_| BRepError::internal("sheet coedge"))?;
                 extent.combine(&curve_extent(curve));
+            }
+            if cw_topology::loops::loop_type(&topo, loop_id) != want {
+                // Run the wire the other way round.
+                let parts = topo.parts_mut();
+                let coedges = &mut parts.loops[loop_id.index() as usize].coedges;
+                coedges.reverse();
+                for &c in coedges.iter() {
+                    let coedge = &mut parts.coedges[c.index() as usize];
+                    coedge.forward = !coedge.forward;
+                }
+                topo.rebuild_index();
             }
         }
     }
@@ -3624,7 +3659,7 @@ fn wire_section(body: &BRepBody, param: &str) -> Result<Section, BRepError> {
         .edges()
         .iter()
         .filter_map(|&id| body.edge(id))
-        .map(|e| (e.start, e.end, e.curve.clone()))
+        .filter_map(|e| e.curve.clone().map(|c| (e.start, e.end, c)))
         .collect();
     if edges.is_empty() {
         return Err(BRepError::validation(param));
@@ -4335,7 +4370,7 @@ fn edge_segments(topo: &Topology) -> Vec<(EdgeId, Point3, Point3)> {
         .iter()
         .enumerate()
         .filter_map(|(i, edge)| {
-            let Curve3D::Line(_) = &edge.curve else {
+            let Some(Curve3D::Line(_)) = &edge.curve else {
                 return None;
             };
             let a = topo.parts().vertices[edge.start.index() as usize].point;
@@ -4560,7 +4595,7 @@ fn copy_one_edge(
     let edge_rec = src.edge(edge)?;
     let start = copy_vertex(src, edge_rec.start, out, map);
     let end = copy_vertex(src, edge_rec.end, out, map);
-    let new_edge = out.add_edge(edge_rec.curve.clone(), start, end).ok()?;
+    let new_edge = out.add_edge_like(edge_rec, start, end).ok()?;
     map.edges.insert(edge.index() as usize, new_edge);
     Some(new_edge)
 }
@@ -5105,10 +5140,9 @@ fn face_edge_curves(body: &BRepBody, face_id: FaceId) -> Vec<Curve3D> {
             let Some(edge) = body.topology().edge(coedge.edge) else {
                 continue;
             };
-            if edge.is_degenerate() {
-                continue;
+            if let Some(curve) = &edge.curve {
+                curves.push(curve.clone());
             }
-            curves.push(edge.curve.clone());
         }
     }
     curves
@@ -5190,14 +5224,14 @@ fn outline_edge_curves(body: &BRepBody, view: Vector3) -> Vec<Curve3D> {
     };
     let mut curves = Vec::new();
     for (ei, edge) in topo.parts().edges.iter().enumerate() {
-        if edge.is_degenerate() {
+        let Some(curve) = &edge.curve else {
             continue;
-        }
+        };
         let faces = topo.edge_faces(EdgeId::new(ei as u32));
         let on_outline = match faces.as_slice() {
             [_] => true,
             [a, b] if a != b => {
-                let Some(mid) = curve_midpoint(&edge.curve) else {
+                let Some(mid) = curve_midpoint(curve) else {
                     continue;
                 };
                 match (facing(*a, mid), facing(*b, mid)) {
@@ -5211,7 +5245,7 @@ fn outline_edge_curves(body: &BRepBody, view: Vector3) -> Vec<Curve3D> {
             _ => false,
         };
         if on_outline {
-            curves.push(edge.curve.clone());
+            curves.push(curve.clone());
         }
     }
     curves
@@ -5499,7 +5533,11 @@ mod tests {
         assert_eq!(out.parts().lumps.len(), 1);
         assert_eq!(out.parts().shells.len(), 0);
         assert_eq!(out.parts().faces.len(), 0);
-        assert!(cw_topology::validity::check(&out).is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            cw_topology::validity::check(&out),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// Two overlapping boxes with no coplanar face pairs: A at the origin

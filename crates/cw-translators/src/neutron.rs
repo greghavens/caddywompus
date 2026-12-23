@@ -1454,7 +1454,7 @@ pub fn split_lumps(body: &BRepBody) -> Vec<BRepBody> {
                                 };
                                 let s = vid(e.start, &mut t);
                                 let en = vid(e.end, &mut t);
-                                let Ok(ne) = t.add_edge(e.curve.clone(), s, en) else {
+                                let Ok(ne) = t.add_edge_like(e, s, en) else {
                                     continue;
                                 };
                                 emap.insert(co.edge, ne);
@@ -1754,7 +1754,7 @@ mod tests {
                                     })
                                 };
                                 let (s, en) = (v(e.start), v(e.end));
-                                t.add_edge(e.curve.clone(), s, en).unwrap()
+                                t.add_edge_like(e, s, en).unwrap()
                             });
                             t.add_coedge(ne, nl, co.forward).unwrap();
                         }

@@ -56,13 +56,6 @@ impl BodyBuilder {
         id
     }
 
-    /// Starts a new group of vertices: later vertices are not merged with
-    /// earlier ones, so pieces that only touch at a point keep their own
-    /// vertices there.
-    pub(crate) fn forget_vertices(&mut self) {
-        self.vertices.clear();
-    }
-
     /// An edge along `curve` from `a` to `b` (the curve runs from `a` to
     /// `b`; a closed curve uses one vertex at both ends).
     pub(crate) fn edge(
@@ -73,6 +66,13 @@ impl BodyBuilder {
     ) -> Result<EdgeId, FeatureError> {
         self.topo
             .add_edge(curve, a, b)
+            .map_err(|_| failed("a built edge failed"))
+    }
+
+    /// A degenerate edge (no curve) with `v` at both ends, as at a cone apex.
+    pub(crate) fn degenerate_edge(&mut self, v: VertexId) -> Result<EdgeId, FeatureError> {
+        self.topo
+            .add_degenerate_edge(v)
             .map_err(|_| failed("a built edge failed"))
     }
 
@@ -158,6 +158,13 @@ impl BodyBuilder {
             }
         }
         Ok(face)
+    }
+
+    /// Marks `face` as running against its surface's normal.
+    pub(crate) fn reverse_face(&mut self, face: FaceId) -> Result<(), FeatureError> {
+        self.topo
+            .set_face_reversed(face, true)
+            .map_err(|_| failed("a built face failed"))
     }
 
     /// The built topology, after the structural checks.

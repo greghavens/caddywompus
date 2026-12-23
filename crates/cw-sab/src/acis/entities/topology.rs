@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use cw_geom::Surface;
-use cw_math::Point3;
+use cw_geom::{Curve3D, Line3D, Surface};
+use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
@@ -52,8 +52,20 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                     Ok(x.vertices.len() - 1)
                                 };
                                 let (s0, s1) = (vi(e.start)?, vi(e.end)?);
+                                // A pole edge has no curve; the neutral form keeps a
+                                // stand-in line through its vertex.
+                                let curve = match &e.curve {
+                                    Some(c) => c.clone(),
+                                    None => {
+                                        let q = x.vertices[s0];
+                                        Curve3D::Line(
+                                            Line3D::create(q, q + Vector3::new(1.0, 0.0, 0.0))
+                                                .map_err(|e| failed(format!("pole edge: {e}")))?,
+                                        )
+                                    }
+                                };
                                 x.edges.push(XEdge {
-                                    curve: e.curve.clone(),
+                                    curve,
                                     start: s0,
                                     end: s1,
                                     degenerate: e.is_degenerate(),
@@ -155,7 +167,13 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
         let (Some(&a), Some(&b)) = (vids.get(ends[k].0), vids.get(ends[k].1)) else {
             return Err(invalid("edge vertex index out of range"));
         };
-        eids.push(t.add_edge(e.curve.clone(), a, b).map_err(topo_err)?);
+        // A pole edge has no curve in the topology.
+        let id = if e.degenerate && a == b {
+            t.add_degenerate_edge(a)
+        } else {
+            t.add_edge(e.curve.clone(), a, b)
+        };
+        eids.push(id.map_err(topo_err)?);
     }
     let mut points: Vec<Point3> = x.vertices.clone();
     for lump in &x.lumps {

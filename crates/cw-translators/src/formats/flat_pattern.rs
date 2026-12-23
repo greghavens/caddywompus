@@ -59,7 +59,10 @@ impl FlatPatternCurves {
                     let (Some(v0), Some(v1)) = (b.vertex(e.start), b.vertex(e.end)) else {
                         continue;
                     };
-                    let c = trim_curve(&e.curve, v0.point, v1.point, e.start == e.end)?;
+                    let Some(curve) = e.curve.as_ref() else {
+                        continue;
+                    };
+                    let c = trim_curve(curve, v0.point, v1.point, e.start == e.end)?;
                     if let Some(c) = project_to_xy(&c) {
                         all.push(c);
                     }

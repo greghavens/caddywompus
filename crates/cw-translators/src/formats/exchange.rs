@@ -180,7 +180,25 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
                                 };
                                 let (s0, s1) = (vi(e.start)?, vi(e.end)?);
                                 x.edges.push(XEdge {
-                                    curve: e.curve.clone(),
+                                    curve: match &e.curve {
+                                        Some(c) => c.clone(),
+                                        // A pole edge has no curve; the neutral form keeps a stand-in line
+                                        // through its vertex.
+                                        None => {
+                                            let q = x.vertices[s0];
+                                            Curve3D::Line(
+                                                cw_geom::Line3D::create(
+                                                    q,
+                                                    q + Vector3::new(1.0, 0.0, 0.0),
+                                                )
+                                                .map_err(|e| {
+                                                    TranslatorError::failed(format!(
+                                                        "pole edge: {e}"
+                                                    ))
+                                                })?,
+                                            )
+                                        }
+                                    },
                                     start: s0,
                                     end: s1,
                                     degenerate: e.is_degenerate(),
@@ -273,7 +291,13 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
                 )));
             }
         }
-        eids.push(t.add_edge(e.curve.clone(), a, b).map_err(topo_err)?);
+        // A pole edge has no curve in the topology.
+        let id = if e.degenerate && a == b {
+            t.add_degenerate_edge(a)
+        } else {
+            t.add_edge(e.curve.clone(), a, b)
+        };
+        eids.push(id.map_err(topo_err)?);
     }
     let mut points: Vec<Point3> = x.vertices.clone();
     for lump in &x.lumps {
@@ -355,14 +379,22 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
         });
         chain_ok
             && uses.len() == 2
-            && uses[0].in_loop == uses[1].in_loop
+            && uses[0].in_loop() == uses[1].in_loop()
             && uses[0].forward != uses[1].forward
-            && t.loop_(uses[0].in_loop)
+            && uses[0].in_loop().and_then(|l| t.loop_(l))
                 .and_then(|l| t.face(l.face))
                 .is_some_and(|f| matches!(&f.surface, Surface::Nurbs(n) if n.is_closed_u() || n.is_closed_v()))
     };
     let problem = cw_topology::validity::check(&t).into_iter().find(|e| {
-        !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
+        // A periodic spline face bounded by separating loops (no seam) is taken: the
+        // kernel's loop rules want a seam there, which a read file need not have.
+        !matches!(
+            e,
+            cw_topology::TopologyError::FaceLoopError {
+                problem: cw_topology::FaceLoopProblem::SeparationOnSpline,
+                ..
+            }
+        ) && !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
             && !matches!(e, cw_topology::TopologyError::ClosedShellWithBoundary { index } if whole_shell(*index))
             && !matches!(e, cw_topology::TopologyError::BrokenCoedgeStructure { index } if closed_seam(*index))
     });

@@ -16,7 +16,8 @@
 
 use cw_math::{BoundingBox3, Matrix4};
 use cw_topology::{
-    BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, TopologyError, VertexId,
+    BodyId, CoEdgeId, CoEdgeOwner, EdgeId, FaceId, FaceSides, LoopId, LumpId, ShellId, Topology,
+    TopologyError, VertexId,
 };
 
 /// A temporary B-Rep body (§8): topology, transient flags and assembly-context transform.
@@ -111,6 +112,8 @@ impl BRepBody {
         if !self.double_sided.contains(&slot) {
             self.double_sided.push(slot);
         }
+        // The topology's checker reads the face's sides: a free sheet face.
+        let _ = self.topo.set_face_sides(slot, FaceSides::Sheet);
     }
 
     /// Marks the face in topology slot `slot` as running opposite its surface's normal.
@@ -118,6 +121,8 @@ impl BRepBody {
         if !self.param_reversed.contains(&slot) {
             self.param_reversed.push(slot);
         }
+        // The topology's checker reads the face's own sense.
+        let _ = self.topo.set_face_reversed(slot, true);
     }
 
     /// True when the face in topology slot `slot` runs opposite its surface's normal.
@@ -339,16 +344,41 @@ impl BRepBody {
             kept.face = FaceId::new(new_face);
             parts.loops.push(kept);
         }
-        for coedge in &old.coedges {
-            let new_loop = loop_map
-                .get(coedge.in_loop.index() as usize)
-                .copied()
-                .filter(|m| *m != u32::MAX);
-            let Some(new_loop) = new_loop else { continue };
+        // Wires survive untouched apart from their renumbered co-edges.
+        let mut coedge_map = vec![u32::MAX; old.coedges.len()];
+        for (index, coedge) in old.coedges.iter().enumerate() {
+            let owner = match coedge.owner {
+                CoEdgeOwner::Loop(l) => {
+                    let new_loop = loop_map
+                        .get(l.index() as usize)
+                        .copied()
+                        .filter(|m| *m != u32::MAX);
+                    let Some(new_loop) = new_loop else { continue };
+                    CoEdgeOwner::Loop(LoopId::new(new_loop))
+                }
+                CoEdgeOwner::Wire(w) => CoEdgeOwner::Wire(w),
+            };
+            coedge_map[index] = parts.coedges.len() as u32;
             let mut kept = coedge.clone();
-            kept.in_loop = LoopId::new(new_loop);
+            kept.owner = owner;
             parts.coedges.push(kept);
         }
+        parts.wires = old
+            .wires
+            .iter()
+            .map(|wire| {
+                let mut kept = wire.clone();
+                kept.coedges = wire
+                    .coedges
+                    .iter()
+                    .filter_map(|c| {
+                        let m = coedge_map.get(c.index() as usize).copied()?;
+                        (m != u32::MAX).then(|| CoEdgeId::new(m))
+                    })
+                    .collect();
+                kept
+            })
+            .collect();
         // Shells: keep every shell (even emptied — the body opens up where faces went),
         // filtering the dead faces out of each.
         let mut shell_map = vec![u32::MAX; old.shells.len()];

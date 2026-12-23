@@ -1327,7 +1327,7 @@ pub(crate) fn resolve_pattern_axis(
             let (_, body) = comp.edge_owner(edge)?;
             let topo = body.topology();
             let e = topo.edge(edge)?;
-            match &e.curve {
+            match e.curve.as_ref()? {
                 Curve3D::Line(_) => {
                     let a = topo.vertex(e.start)?.point;
                     let b = topo.vertex(e.end)?.point;

@@ -405,6 +405,13 @@ impl<'a> Encoder<'a> {
                     .edge(e)
                     .ok_or_else(missing)?
                     .clone();
+                // The layout has no field for a reversed edge, a curve sub-range or
+                // an edge without a curve.
+                if edge.reversed || edge.range.is_some() || edge.curve.is_none() {
+                    return Err(BRepError::internal(
+                        "file layout: unsupported edge sense, range or missing curve",
+                    ));
+                }
                 let start = self.ptr(Entity::Vertex(b, edge.start));
                 let end = self.ptr(Entity::Vertex(b, edge.end));
                 let curve = self.ptr(Entity::Curve(b, e));
@@ -412,7 +419,8 @@ impl<'a> Encoder<'a> {
             }
             Entity::Curve(b, e) => {
                 let edge = self.bodies[b].topology().edge(e).ok_or_else(missing)?;
-                return curve_record(&edge.curve);
+                let curve = edge.curve.as_ref().ok_or_else(missing)?;
+                return curve_record(curve);
             }
             Entity::Vertex(b, v) => {
                 let p = self.bodies[b]
@@ -1561,7 +1569,10 @@ mod tests {
                         ta.edge(x.edge).expect("edge"),
                         tb.edge(y.edge).expect("edge"),
                     );
-                    assert!(close(&curve_samples(&ex.curve), &curve_samples(&ey.curve)));
+                    assert!(close(
+                        &curve_samples(ex.curve.as_ref().expect("the edge has a curve")),
+                        &curve_samples(ey.curve.as_ref().expect("the edge has a curve"))
+                    ));
                 }
             }
         }
@@ -1897,7 +1908,9 @@ mod tests {
                                 .edge_coedges(EdgeId::new(*i as u32))
                                 .is_empty()
                         })
-                        .map(|(_, e)| curve_samples(&e.curve))
+                        .map(|(_, e)| {
+                            curve_samples(e.curve.as_ref().expect("the edge has a curve"))
+                        })
                         .collect::<Vec<_>>()
                 };
                 let (fa, fb) = (free(a), free(b));

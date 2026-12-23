@@ -165,7 +165,10 @@ pub fn edge_polyline(topo: &Topology, id: EdgeId, chord: f64) -> Result<Vec<Poin
         .map(|v| v.point)
         .unwrap_or(Point3::new(0.0, 0.0, 0.0));
     let p1 = topo.vertex(edge.end).map(|v| v.point).unwrap_or(p0);
-    let curve = &edge.curve;
+    // A pole edge has no curve: its polyline is its two ends.
+    let Some(curve) = edge.curve.as_ref() else {
+        return Ok(vec![p0, p1]);
+    };
     let fail = |e| failed(format!("edge evaluation: {e:?}"));
     let mut t0 = curve.parameter_at_point(p0).map_err(fail)?;
     let mut t1 = curve.parameter_at_point(p1).map_err(fail)?;

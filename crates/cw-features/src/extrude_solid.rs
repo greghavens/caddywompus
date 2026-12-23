@@ -551,10 +551,12 @@ fn circle_single(center: Point3, radius: f64, tool: &SideTool) -> Result<Built, 
     let start_rim = Rim::circle(center, tool.dir, outer);
     let so = start_rim.edge(&mut b)?;
     let eo = outer_end.edge(&mut b)?;
+    // Each loop keeps the face on its left about the outward normal: the start rim
+    // runs anticlockwise about the travel on the side, the end rim back the other way.
     let side = b.face(
         shell,
         side_surface(center, tool.dir, outer, tool.taper)?,
-        &[vec![(so, true)], vec![(eo, true)]],
+        &[vec![(so, true)], vec![(eo, false)]],
     )?;
     areas.push((side, lateral_area(outer, h, tool.taper, &outer_end)));
     let mut side_faces = vec![side];
@@ -565,7 +567,7 @@ fn circle_single(center: Point3, radius: f64, tool: &SideTool) -> Result<Built, 
             let end = b.face(
                 shell,
                 plane_face(outer_end.center, outer_end.normal)?,
-                &[vec![(eo, false)]],
+                &[vec![(eo, true)]],
             )?;
             areas.push((start, start_rim.area()));
             areas.push((end, outer_end.area()));
@@ -579,23 +581,25 @@ fn circle_single(center: Point3, radius: f64, tool: &SideTool) -> Result<Built, 
             let inner_start = Rim::circle(center, tool.dir, r_in);
             let si = inner_start.edge(&mut b)?;
             let ei = inner_end.edge(&mut b)?;
+            // The bore faces the axis: its face runs against the surface normal.
             let inner_side = b.face(
                 shell,
                 side_surface(center, tool.dir, r_in, tool.taper)?,
-                &[vec![(si, true)], vec![(ei, true)]],
+                &[vec![(si, false)], vec![(ei, true)]],
             )?;
+            b.reverse_face(inner_side)?;
             areas.push((inner_side, lateral_area(r_in, h, tool.taper, &inner_end)));
             side_faces.push(inner_side);
             volume -= rim_volume(r_in, h, tool.taper, &inner_end);
             let start = b.face(
                 shell,
                 plane_face(center, -tool.dir)?,
-                &[vec![(so, false)], vec![(si, false)]],
+                &[vec![(so, false)], vec![(si, true)]],
             )?;
             let end = b.face(
                 shell,
                 plane_face(outer_end.center, outer_end.normal)?,
-                &[vec![(eo, false)], vec![(ei, false)]],
+                &[vec![(eo, true)], vec![(ei, false)]],
             )?;
             areas.push((start, start_rim.area() - inner_start.area()));
             areas.push((end, outer_end.area() - inner_end.area()));
@@ -658,9 +662,14 @@ fn circle_union(
     let mut side_faces = Vec::new();
     let mut volume = 0.0;
     // One wall: the two bands joined on the profile plane (merged into one
-    // face when both are untapered and square-ended).
+    // face when both are untapered and square-ended). Each rim runs
+    // anticlockwise about its own normal; on a band the rim at the low end of
+    // the axis runs anticlockwise about the axis and the far rim back. A bore
+    // faces the axis: its faces run against the surface normal and every
+    // sense flips.
     let wall = |b: &mut BodyBuilder,
                 rho: f64,
+                bore: bool,
                 areas: &mut Vec<(FaceId, f64)>,
                 side_faces: &mut Vec<FaceId>,
                 volume: &mut f64|
@@ -682,8 +691,11 @@ fn circle_union(
             let f = b.face(
                 shell,
                 side_surface(rim_two.center, one.dir, rho, 0.0)?,
-                &[vec![(e2, true)], vec![(e1, true)]],
+                &[vec![(e2, bore)], vec![(e1, bore)]],
             )?;
+            if bore {
+                b.reverse_face(f)?;
+            }
             areas.push((f, std::f64::consts::TAU * rho * (h1 + h2)));
             side_faces.push(f);
         } else {
@@ -691,13 +703,17 @@ fn circle_union(
             let f1 = b.face(
                 shell,
                 side_surface(center, one.dir, rho, one.taper)?,
-                &[vec![(mid, true)], vec![(e1, true)]],
+                &[vec![(mid, !bore)], vec![(e1, bore)]],
             )?;
             let f2 = b.face(
                 shell,
                 side_surface(center, two.dir, rho, two.taper)?,
-                &[vec![(mid, false)], vec![(e2, true)]],
+                &[vec![(mid, bore)], vec![(e2, bore)]],
             )?;
+            if bore {
+                b.reverse_face(f1)?;
+                b.reverse_face(f2)?;
+            }
             areas.push((f1, lateral_area(rho, h1, one.taper, &rim_one)));
             areas.push((f2, lateral_area(rho, h2, two.taper, &rim_two)));
             side_faces.push(f1);
@@ -705,18 +721,25 @@ fn circle_union(
         }
         Ok((e1, e2, rim_one, rim_two))
     };
-    let (o1, o2, rim_o1, rim_o2) = wall(&mut b, outer, &mut areas, &mut side_faces, &mut volume)?;
+    let (o1, o2, rim_o1, rim_o2) = wall(
+        &mut b,
+        outer,
+        false,
+        &mut areas,
+        &mut side_faces,
+        &mut volume,
+    )?;
     let (start, end) = match inner {
         None => {
             let start = b.face(
                 shell,
                 plane_face(rim_o1.center, rim_o1.normal)?,
-                &[vec![(o1, false)]],
+                &[vec![(o1, true)]],
             )?;
             let end = b.face(
                 shell,
                 plane_face(rim_o2.center, rim_o2.normal)?,
-                &[vec![(o2, false)]],
+                &[vec![(o2, true)]],
             )?;
             areas.push((start, rim_o1.area()));
             areas.push((end, rim_o2.area()));
@@ -724,18 +747,24 @@ fn circle_union(
         }
         Some(r_in) => {
             let mut inner_volume = 0.0;
-            let (i1, i2, rim_i1, rim_i2) =
-                wall(&mut b, r_in, &mut areas, &mut side_faces, &mut inner_volume)?;
+            let (i1, i2, rim_i1, rim_i2) = wall(
+                &mut b,
+                r_in,
+                true,
+                &mut areas,
+                &mut side_faces,
+                &mut inner_volume,
+            )?;
             volume -= 2.0 * inner_volume;
             let start = b.face(
                 shell,
                 plane_face(rim_o1.center, rim_o1.normal)?,
-                &[vec![(o1, false)], vec![(i1, false)]],
+                &[vec![(o1, true)], vec![(i1, false)]],
             )?;
             let end = b.face(
                 shell,
                 plane_face(rim_o2.center, rim_o2.normal)?,
-                &[vec![(o2, false)], vec![(i2, false)]],
+                &[vec![(o2, true)], vec![(i2, false)]],
             )?;
             areas.push((start, rim_o1.area() - rim_i1.area()));
             areas.push((end, rim_o2.area() - rim_i2.area()));
@@ -816,17 +845,19 @@ fn circle_difference(
     let outer_side = b.face(
         shell,
         side_surface(center, long.dir, outer, long.taper)?,
-        &[vec![(base, true)], vec![(top, true)]],
+        &[vec![(base, true)], vec![(top, false)]],
     )?;
+    // The pocket wall faces the axis: it runs against the surface normal.
     let inner_side = b.face(
         shell,
         side_surface(center, long.dir, outer, short.taper)?,
         &[vec![(base, false)], vec![(pocket, true)]],
     )?;
+    b.reverse_face(inner_side)?;
     let end = b.face(
         shell,
         plane_face(top_rim.center, long.dir)?,
-        &[vec![(top, false)]],
+        &[vec![(top, true)]],
     )?;
     let floor = b.face(
         shell,

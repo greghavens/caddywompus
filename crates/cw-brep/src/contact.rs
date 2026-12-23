@@ -117,10 +117,10 @@ fn face_pieces(body: &BRepBody, face: FaceId) -> Vec<Piece> {
             let Some(edge) = topo.edge(co.edge) else {
                 continue;
             };
-            if edge.is_degenerate() {
+            let Some(curve) = edge.curve.as_ref() else {
                 continue;
-            }
-            let range = edge.curve.parameter_range();
+            };
+            let range = curve.parameter_range();
             if !range.is_bounded() {
                 continue;
             }
@@ -130,7 +130,7 @@ fn face_pieces(body: &BRepBody, face: FaceId) -> Vec<Piece> {
                 (range.end, range.start)
             };
             out.push(Piece {
-                curve: edge.curve.clone(),
+                curve: curve.clone(),
                 t0,
                 t1,
             });

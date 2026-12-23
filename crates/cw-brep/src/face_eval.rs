@@ -275,13 +275,13 @@ impl<'a> FaceEvaluator<'a> {
                         return true;
                     }
                 }
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     continue;
-                }
-                let range = edge.curve.parameter_range();
-                if let Ok(t) = edge.curve.parameter_at_point(p) {
+                };
+                let range = curve.parameter_range();
+                if let Ok(t) = curve.parameter_at_point(p) {
                     let t = t.clamp(range.start.min(range.end), range.start.max(range.end));
-                    if let Ok(d) = edge.curve.evaluate(t, 0)
+                    if let Ok(d) = curve.evaluate(t, 0)
                         && d.point.distance_to(p) <= KERNEL_POINT_TOL
                     {
                         return true;
@@ -487,24 +487,24 @@ impl<'a> FaceEvaluator<'a> {
                 let Some(edge) = self.topo.edge(edge_id) else {
                     continue;
                 };
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     continue;
-                }
-                let range = edge.curve.parameter_range();
+                };
+                let range = curve.parameter_range();
                 let (t0, t1) = if forward {
                     (range.start, range.end)
                 } else {
                     (range.end, range.start)
                 };
-                edges.push((edge, t0, t1));
+                edges.push((curve, t0, t1));
             }
             // Samples along each edge, ends included: (edge, t, raw angles).
             let mut samples: Vec<(usize, f64, Point2)> = Vec::new();
             let mut on_seam = vec![true; edges.len()];
-            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+            for (i, (curve, t0, t1)) in edges.iter().enumerate() {
                 for k in 0..=SAMPLES {
                     let t = t0 + (t1 - t0) * k as f64 / SAMPLES as f64;
-                    let q = angles(edge.curve.evaluate(t, 0)?.point)?;
+                    let q = angles(curve.evaluate(t, 0)?.point)?;
                     if seam_distance(q.y) > SEAM_EPS {
                         on_seam[i] = false;
                     }
@@ -562,12 +562,12 @@ impl<'a> FaceEvaluator<'a> {
                     // samples on different edges are the same vertex).
                     let (edge_ix, ta, _) = samples[i_prev];
                     let (_, tb, _) = samples[j];
-                    let edge = edges[edge_ix].0;
+                    let curve = edges[edge_ix].0;
                     let (mut lo, mut hi) = (ta, tb);
                     let mut lo_theta = prev;
                     for _ in 0..80 {
                         let mid = 0.5 * (lo + hi);
-                        let q = angles(edge.curve.evaluate(mid, 0)?.point)?;
+                        let q = angles(curve.evaluate(mid, 0)?.point)?;
                         let m = unwrap_near(q.y, lo_theta, Some(TAU));
                         if (m > boundary) == up {
                             hi = mid;
@@ -577,7 +577,7 @@ impl<'a> FaceEvaluator<'a> {
                         }
                     }
                     let t_cross = 0.5 * (lo + hi);
-                    let q = angles(edge.curve.evaluate(t_cross, 0)?.point)?;
+                    let q = angles(curve.evaluate(t_cross, 0)?.point)?;
                     let mut phi = q.x.rem_euclid(TAU);
                     if phi > PI {
                         phi -= TAU;
@@ -591,7 +591,7 @@ impl<'a> FaceEvaluator<'a> {
             }
 
             // ∫ θ dF over the edges off the seam, θ in [0, 2π), split at the crossings.
-            for (i, (edge, t0, t1)) in edges.iter().enumerate() {
+            for (i, (curve, t0, t1)) in edges.iter().enumerate() {
                 if on_seam[i] {
                     continue;
                 }
@@ -613,11 +613,11 @@ impl<'a> FaceEvaluator<'a> {
                     }
                     // The wrapped θ is continuous inside a piece: lift every node near
                     // the piece's middle.
-                    let mid_q = angles(edge.curve.evaluate(0.5 * (a + b), 0)?.point)?;
+                    let mid_q = angles(curve.evaluate(0.5 * (a + b), 0)?.point)?;
                     let mid_theta = mid_q.y.rem_euclid(TAU);
                     total += orientation
                         * integrate(a, b, EDGE_PANELS, &mut |t| {
-                            let c = edge.curve.evaluate(t, 1)?;
+                            let c = curve.evaluate(t, 1)?;
                             let q = surface.parameter_at_point(c.point)?;
                             let theta = unwrap_near(q.y + PI, mid_theta, Some(TAU));
                             let d = surface.evaluate(q, 1)?;
@@ -707,12 +707,15 @@ impl<'a> FaceEvaluator<'a> {
             }
             return out;
         }
-        let range = edge.curve.parameter_range();
+        let Some(curve) = edge.curve.as_ref() else {
+            return out;
+        };
+        let range = curve.parameter_range();
         for k in 0..=n {
             let f = k as f64 / n as f64;
             let f = if forward { f } else { 1.0 - f };
             let t = range.start + (range.end - range.start) * f;
-            let Ok(d) = edge.curve.evaluate(t, 0) else {
+            let Ok(d) = curve.evaluate(t, 0) else {
                 continue;
             };
             let Ok(mut q) = self.surface.parameter_at_point(d.point) else {
@@ -730,7 +733,7 @@ impl<'a> FaceEvaluator<'a> {
     /// The parameter of `edge`'s point at curve parameter `t`, unwrapped near `near`.
     fn uv_at(&self, edge_id: EdgeId, t: f64, near: Point2) -> Option<Point2> {
         let edge = self.topo.edge(edge_id)?;
-        let p = edge.curve.evaluate(t, 0).ok()?.point;
+        let p = edge.curve.as_ref()?.evaluate(t, 0).ok()?.point;
         let q = self.surface.parameter_at_point(p).ok()?;
         Some(Point2::new(
             unwrap_near(q.x, near.x, self.surface.period_u()),

@@ -1,6 +1,7 @@
-//! The arena's derived edge index: bulk edits through `parts_mut` must not
-//! silently corrupt incidence, and the checked reconstruction path
-//! (`rebuild_index`) must pick every stored co-edge up.
+//! The arena: wires and their co-edge order, and the derived edge index.
+//! Bulk edits through `parts_mut` must not silently corrupt incidence, and
+//! the checked reconstruction path (`rebuild_index`) must pick every stored
+//! co-edge up.
 
 mod common;
 
@@ -27,11 +28,11 @@ fn add_coedge_grows_a_stale_cache_instead_of_dropping_incidence() {
     let (_face, loop_id) = ladder(&mut topo);
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    topo.parts_mut().edges.push(Edge {
-        curve: line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
-        start: v0,
-        end: v1,
-    });
+    topo.parts_mut().edges.push(Edge::new(
+        line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
+        v0,
+        v1,
+    ));
     let new_edge = EdgeId::new((topo.parts().edges.len() - 1) as u32);
     // ... then a co-edge is added on the new edge: the incidence must take
     // effect even though the cache had no slot for it.
@@ -59,6 +60,8 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
         surface: unit_z_plane(),
         shell,
         loops: Vec::new(),
+        reversed: false,
+        sides: cw_topology::FaceSides::Sheet,
     });
     let face1 = FaceId::new((topo.parts().faces.len() - 1) as u32);
     let loop1 = cw_topology::LoopId::new(topo.parts().loops.len() as u32);
@@ -70,11 +73,9 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
     topo.parts_mut().faces[face1.index() as usize]
         .loops
         .push(loop1);
-    topo.parts_mut().coedges.push(CoEdge {
-        edge,
-        in_loop: loop1,
-        forward: false,
-    });
+    topo.parts_mut()
+        .coedges
+        .push(CoEdge::in_loop_of(edge, loop1, false));
 
     // Before the rebuild the cache misses the appended use ...
     assert_eq!(topo.edge_coedges(edge), &[cw_topology::CoEdgeId::new(0)]);
@@ -101,6 +102,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
     let parts = TopologyParts {
         bodies: vec![Body {
             lumps: vec![lump, lump, lump],
+            wires: Vec::new(),
         }],
         lumps: vec![Lump {
             shells: vec![shell, shell],
@@ -108,6 +110,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0), FaceId::new(1), FaceId::new(2)],
+            wires: Vec::new(),
             lump,
             closed: false,
             void: false,
@@ -117,6 +120,8 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
                 surface: unit_z_plane(),
                 shell,
                 loops: Vec::new(),
+                reversed: false,
+                sides: cw_topology::FaceSides::Sheet,
             })
             .collect(),
         ..TopologyParts::default()
@@ -139,9 +144,11 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
         bodies: vec![
             Body {
                 lumps: vec![LumpId::new(1), LumpId::new(0)],
+                wires: Vec::new(),
             },
             Body {
                 lumps: vec![LumpId::new(1)],
+                wires: Vec::new(),
             },
         ],
         lumps: vec![
@@ -157,12 +164,14 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
         shells: vec![
             Shell {
                 faces: vec![FaceId::new(0), FaceId::new(9)],
+                wires: Vec::new(),
                 lump: LumpId::new(0),
                 closed: false,
                 void: false,
             },
             Shell {
                 faces: vec![FaceId::new(1)],
+                wires: Vec::new(),
                 lump: LumpId::new(1),
                 closed: false,
                 void: false,
@@ -173,11 +182,15 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
                 surface: unit_z_plane(),
                 shell: ShellId::new(0),
                 loops: Vec::new(),
+                reversed: false,
+                sides: cw_topology::FaceSides::Sheet,
             },
             Face {
                 surface: unit_z_plane(),
                 shell: ShellId::new(1),
                 loops: Vec::new(),
+                reversed: false,
+                sides: cw_topology::FaceSides::Sheet,
             },
         ],
         ..TopologyParts::default()
@@ -302,4 +315,145 @@ fn removal_shifts_ids_and_rebuild_skips_dangling_references() {
     assert_eq!(topo.edge_coedges(EdgeId::new(0)), &[c0]);
     assert_eq!(topo.edge_coedges(EdgeId::new(1)), &[c1]);
     assert!(topo.edge_coedges(EdgeId::new(2)).is_empty());
+}
+
+/// A body with one open wire of straight edges through `points`, its
+/// co-edges added in `order` (indices into the chain of edges, each
+/// forward). Returns the topology, the wire and the edges in chain order.
+fn body_with_wire(
+    points: &[cw_math::Point3],
+    order: &[usize],
+) -> (Topology, cw_topology::WireId, Vec<EdgeId>) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let vertices: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+    let edges: Vec<EdgeId> = (1..points.len())
+        .map(|i| {
+            topo.add_edge(line(points[i - 1], points[i]), vertices[i - 1], vertices[i])
+                .unwrap()
+        })
+        .collect();
+    for &i in order {
+        topo.add_wire_coedge(edges[i], wire, true).unwrap();
+    }
+    (topo, wire, edges)
+}
+
+#[test]
+fn open_wire_on_a_body_is_valid_and_walks_in_chain_order() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let (topo, wire, edges) = body_with_wire(&points, &[0, 1]);
+    let problems = cw_topology::validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+    let walked: Vec<EdgeId> = traversal::wire_coedges(&topo, wire)
+        .iter()
+        .map(|&c| topo.coedge(c).unwrap().edge)
+        .collect();
+    assert_eq!(walked, edges);
+    // wire co-edges bound no face
+    assert!(topo.edge_faces(edges[0]).is_empty());
+}
+
+#[test]
+fn wire_walk_follows_connections_not_storage_order() {
+    let points = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+    ];
+    // stored as first, last, middle: the walk from the first co-edge
+    // reaches the middle edge before the last
+    let (topo, wire, edges) = body_with_wire(&points, &[0, 2, 1]);
+    let walked: Vec<EdgeId> = traversal::wire_coedges(&topo, wire)
+        .iter()
+        .map(|&c| topo.coedge(c).unwrap().edge)
+        .collect();
+    assert_eq!(walked, edges);
+}
+
+#[test]
+fn wire_coedges_on_one_edge_enter_the_ring_after_the_stored_one() {
+    // three wire uses of one edge are never sorted around it: each use
+    // attached later enters right after the edge's stored co-edge
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    let (mut topo, wire, edges) = body_with_wire(&points, &[0]);
+    let first = topo.edge(edges[0]).unwrap().coedge.unwrap();
+    let second = topo.add_wire_coedge(edges[0], wire, false).unwrap();
+    let third = topo.add_wire_coedge(edges[0], wire, true).unwrap();
+    assert_eq!(topo.edge(edges[0]).unwrap().coedge, Some(first));
+    let ring = traversal::coedge_ring(&topo, edges[0]);
+    assert_eq!(ring, [first, third, second]);
+}
+
+#[test]
+fn an_open_wire_ends_at_co_edges_that_are_their_own_neighbours() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)];
+    let (topo, wire, _) = body_with_wire(&points, &[0, 1]);
+    let chain = topo.wire(wire).unwrap().coedges.clone();
+    let (a, b) = (chain[0], chain[1]);
+    assert_eq!(traversal::coedge_next(&topo, a), Some(b));
+    assert_eq!(traversal::coedge_previous(&topo, b), Some(a));
+    // the free ends point at themselves
+    assert_eq!(traversal::coedge_previous(&topo, a), Some(a));
+    assert_eq!(traversal::coedge_next(&topo, b), Some(b));
+}
+
+#[test]
+fn a_closed_wire_runs_round() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)];
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let vertices: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+    let chain: Vec<_> = (0..3)
+        .map(|i| {
+            let j = (i + 1) % 3;
+            let edge = topo
+                .add_edge(line(points[i], points[j]), vertices[i], vertices[j])
+                .unwrap();
+            topo.add_wire_coedge(edge, wire, true).unwrap()
+        })
+        .collect();
+    assert_eq!(traversal::coedge_next(&topo, chain[2]), Some(chain[0]));
+    assert_eq!(traversal::coedge_previous(&topo, chain[0]), Some(chain[2]));
+}
+
+#[test]
+fn wire_without_coedges_is_rejected() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let problems = cw_topology::validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![cw_topology::TopologyError::WireWithoutCoedges {
+            index: wire.index()
+        }]
+    );
+}
+
+#[test]
+fn coedge_of_a_missing_wire_is_rejected() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    let (mut topo, _, _) = body_with_wire(&points, &[0]);
+    topo.parts_mut().coedges[0].owner = cw_topology::CoEdgeOwner::Wire(cw_topology::WireId::new(5));
+    topo.rebuild_index();
+    let problems = cw_topology::validity::check(&topo);
+    assert!(
+        problems.contains(&cw_topology::TopologyError::BrokenCoedgeStructure { index: 0 }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn edge_without_uses_is_not_a_problem() {
+    let mut topo = Topology::new();
+    let a = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), a, b)
+        .unwrap();
+    let problems = cw_topology::validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
 }

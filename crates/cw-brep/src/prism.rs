@@ -710,7 +710,7 @@ fn cap_curve(
     let start = topo.vertex(edge.start)?.point;
     let end = topo.vertex(edge.end)?.point;
     let (s, e) = if forward { (start, end) } else { (end, start) };
-    match &edge.curve {
+    match edge.curve.as_ref()? {
         Curve3D::Line(_) => Some(Curve2::Line {
             a: frame.to2(s),
             b: frame.to2(e),

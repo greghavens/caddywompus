@@ -61,3 +61,7 @@ entity_id!(
     /// A vertex id.
     VertexId
 );
+entity_id!(
+    /// A wire id.
+    WireId
+);

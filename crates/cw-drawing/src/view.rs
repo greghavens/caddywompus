@@ -736,7 +736,7 @@ fn classify_round(
     let (b, m) = body;
     let topo = b.topology();
     let e = topo.edge(edge)?;
-    let mut c3 = e.curve.clone();
+    let mut c3 = e.curve.clone()?;
     if *m != Matrix4::IDENTITY {
         c3.transform_proper(m).ok()?;
     }
@@ -751,7 +751,7 @@ fn classify_round(
     let mut round: Option<bool> = None;
     for ce in topo.edge_coedges(edge) {
         let Some(c) = topo.coedge(*ce) else { continue };
-        let Some(lp) = topo.loop_(c.in_loop) else {
+        let Some(lp) = c.in_loop().and_then(|l| topo.loop_(l)) else {
             continue;
         };
         let Some(face) = topo.face(lp.face) else {
@@ -788,7 +788,9 @@ fn classify_round(
                 let Some(e2) = topo.edge(c2.edge) else {
                     continue;
                 };
-                let mut k = e2.curve.clone();
+                let Some(mut k) = e2.curve.clone() else {
+                    continue;
+                };
                 if *m != Matrix4::IDENTITY && k.transform_proper(m).is_err() {
                     continue;
                 }
@@ -2047,7 +2049,9 @@ fn axis_lines(
                 for ce in &lp.coedges {
                     let Some(c) = topo.coedge(*ce) else { continue };
                     let Some(e) = topo.edge(c.edge) else { continue };
-                    let mut curve = e.curve.clone();
+                    let Some(mut curve) = e.curve.clone() else {
+                        continue;
+                    };
                     if *m != Matrix4::IDENTITY && curve.transform_proper(m).is_err() {
                         continue;
                     }

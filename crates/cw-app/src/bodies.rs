@@ -82,12 +82,15 @@ impl BodyMeshes {
                 }
             }
             for (n, e) in body.edges().into_iter().enumerate() {
-                if let Some(edge) = topo.edge(e) {
+                // A degenerate edge (no curve) has nothing to draw.
+                if let Some(edge) = topo.edge(e)
+                    && let Some(curve) = &edge.curve
+                {
                     let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end))
                     else {
                         continue;
                     };
-                    out.edges.push(sample_curve(&edge.curve, a.point, z.point));
+                    out.edges.push(sample_curve(curve, a.point, z.point));
                     out.edge_bodies.push(b);
                     out.edge_ids.push(n);
                 }
@@ -362,7 +365,11 @@ fn loop_points(topo: &Topology, id: cw_topology::LoopId) -> Option<Vec<Point3>> 
         let co = topo.coedge(*c)?;
         let edge = topo.edge(co.edge)?;
         let (a, z) = (topo.vertex(edge.start)?.point, topo.vertex(edge.end)?.point);
-        let mut pts = sample_curve(&edge.curve, a, z);
+        // A degenerate edge (no curve) contributes its one point.
+        let mut pts = edge
+            .curve
+            .as_ref()
+            .map_or_else(|| vec![a], |curve| sample_curve(curve, a, z));
         if !co.forward {
             pts.reverse();
         }
@@ -431,7 +438,7 @@ pub fn blend_edge(body: &BRepBody, edge: usize) -> Option<cw_design::geometry::B
     let topo = body.topology();
     let id = *body.edges().get(edge)?;
     let e = topo.edge(id)?;
-    if !matches!(e.curve, Curve3D::Line(_)) {
+    if !matches!(e.curve, Some(Curve3D::Line(_))) {
         return None;
     }
     let (a, z) = (topo.vertex(e.start)?.point, topo.vertex(e.end)?.point);
@@ -515,8 +522,11 @@ pub fn face_edge_runs(bodies: &[BRepBody], body: usize, face: usize) -> Vec<Vec<
             let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end)) else {
                 continue;
             };
+            let Some(curve) = &edge.curve else {
+                continue;
+            };
             runs.push(
-                sample_curve(&edge.curve, a.point, z.point)
+                sample_curve(curve, a.point, z.point)
                     .into_iter()
                     .map(|p| [p.x, p.y, p.z])
                     .collect(),

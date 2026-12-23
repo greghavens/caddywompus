@@ -544,11 +544,11 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     }
     let mut edges = Vec::new();
     for eid in body.edges() {
-        if let Some(e) = topo.edge(eid) {
-            let mut c = e.curve.clone();
-            if identity || c.transform_proper(m).is_ok() {
-                edges.push((eid, c));
-            }
+        if let Some(e) = topo.edge(eid)
+            && let Some(mut c) = e.curve.clone()
+            && (identity || c.transform_proper(m).is_ok())
+        {
+            edges.push((eid, c));
         }
     }
     (faces, edges)
@@ -1371,7 +1371,7 @@ fn classify_edge(body: &BRepBody, m: &Matrix4, edge: EdgeId, curve: &Curve3D) ->
     let faces: Vec<FaceId> = coedges
         .iter()
         .filter_map(|c| topo.coedge(*c))
-        .filter_map(|c| topo.loop_(c.in_loop))
+        .filter_map(|c| topo.loop_(c.in_loop()?))
         .map(|l| l.face)
         .collect();
     if faces.len() == 2 && faces[0] == faces[1] {

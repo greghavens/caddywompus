@@ -20,9 +20,6 @@ use crate::body::BRepBody;
 /// The kernel's default tangent tolerance: the sine of one degree.
 pub const TANGENT_TOLERANCE: f64 = 0.017_452_406_437_283_51;
 
-/// Points along the edge at which its class is evaluated.
-const CONVEXITY_SAMPLES: usize = 16;
-
 /// The convexity class of an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeConvexity {
@@ -50,8 +47,8 @@ fn edge_sides(body: &BRepBody, edge: EdgeId) -> Option<(FaceId, bool, FaceId)> {
     }
     let first = topo.coedge(coedges[0])?;
     let second = topo.coedge(coedges[1])?;
-    let f1 = topo.loop_(first.in_loop)?.face;
-    let f2 = topo.loop_(second.in_loop)?.face;
+    let f1 = topo.loop_(first.in_loop()?)?.face;
+    let f2 = topo.loop_(second.in_loop()?)?.face;
     Some((f1, first.forward, f2))
 }
 
@@ -78,7 +75,9 @@ impl BRepBody {
             .topology()
             .edge(edge)
             .ok_or(EvalError::NoSolution)?
-            .curve;
+            .curve
+            .as_ref()
+            .ok_or(EvalError::NoSolution)?;
         let c = curve.evaluate(t, 1)?;
         let tangent = c.d1.normalized();
         let tangent = if forward { tangent } else { -tangent };
@@ -103,43 +102,26 @@ impl BRepBody {
         }))
     }
 
-    /// The convexity class of an edge (see the module notes).
+    /// The convexity class of an edge: the class the edge stores, or the class of the
+    /// whole edge computed from its two faces with the default tangent tolerance; mixed
+    /// where the class changes along the edge, unknown for an edge without exactly two
+    /// faces.
     ///
     /// # Errors
-    /// An evaluation failure of the edge curve or a face surface.
+    /// None at present; the result type is kept for evaluation failures.
     pub fn edge_convexity(&self, edge: EdgeId) -> Result<EdgeConvexity, EvalError> {
-        let Some(e) = self.topology().edge(edge) else {
-            return Ok(EdgeConvexity::Unknown);
-        };
-        if e.is_degenerate() || edge_sides(self, edge).is_none() {
+        use cw_topology::convexity::{EdgeConvexityType, edge_convexity_type};
+        if self.topology().edge(edge).is_none() {
             return Ok(EdgeConvexity::Unknown);
         }
-        let range = e.curve.parameter_range();
-        let mut class: Option<EdgeConvexity> = None;
-        for k in 0..CONVEXITY_SAMPLES {
-            let t = range.start
-                + (range.end - range.start) * (k as f64 + 0.5) / CONVEXITY_SAMPLES as f64;
-            let Some((sine, cosine)) = self.edge_turn(edge, t)? else {
-                return Ok(EdgeConvexity::Unknown);
-            };
-            let here = if sine.abs() <= TANGENT_TOLERANCE {
-                if cosine > 0.0 {
-                    EdgeConvexity::Tangent
-                } else {
-                    EdgeConvexity::Knife
-                }
-            } else if sine > 0.0 {
-                EdgeConvexity::Convex
-            } else {
-                EdgeConvexity::Concave
-            };
-            match class {
-                None => class = Some(here),
-                Some(c) if c == here => {}
-                Some(_) => return Ok(EdgeConvexity::Mixed),
-            }
-        }
-        Ok(class.unwrap_or(EdgeConvexity::Unknown))
+        Ok(match edge_convexity_type(self.topology(), edge) {
+            EdgeConvexityType::Undefined => EdgeConvexity::Unknown,
+            EdgeConvexityType::Mixed => EdgeConvexity::Mixed,
+            EdgeConvexityType::Tangent => EdgeConvexity::Tangent,
+            EdgeConvexityType::Knife => EdgeConvexity::Knife,
+            EdgeConvexityType::Convex => EdgeConvexity::Convex,
+            EdgeConvexityType::Concave => EdgeConvexity::Concave,
+        })
     }
 
     /// `BRepBody.concaveEdges`: the edges that join two faces concavely all along, in

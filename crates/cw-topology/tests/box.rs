@@ -68,7 +68,8 @@ fn box_partners_and_adjacency() {
             model
                 .topo
                 .coedge(c)
-                .and_then(|x| model.topo.loop_(x.in_loop))
+                .and_then(|x| x.in_loop())
+                .and_then(|l| model.topo.loop_(l))
                 .map(|l| l.face)
                 .unwrap()
         };

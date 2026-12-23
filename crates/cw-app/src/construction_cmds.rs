@@ -458,7 +458,7 @@ pub fn body_entity(bodies: &[BRepBody], id: &str) -> Option<ConstructionEntity> 
             Some(ConstructionEntity::Edge(EdgeRef {
                 body: None,
                 id: index,
-                curve: curve_geometry(&edge.curve, [a.x, a.y, a.z], [z.x, z.y, z.z])?,
+                curve: curve_geometry(edge.curve.as_ref()?, [a.x, a.y, a.z], [z.x, z.y, z.z])?,
                 context: Vec::new(),
             }))
         }

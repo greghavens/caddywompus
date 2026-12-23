@@ -420,8 +420,11 @@ fn tangent_chain(topo: &Topology, seeds: &[FaceId]) -> Vec<FaceId> {
                 let Some(edge) = topo.edge(edge_id) else {
                     continue;
                 };
-                let range = edge.curve.parameter_range();
-                let Ok(mid) = edge.curve.point_at(0.5 * (range.start + range.end)) else {
+                // A degenerate edge (no curve) has no midpoint to test.
+                let (Some(curve), Some(range)) = (&edge.curve, edge.parameter_range()) else {
+                    continue;
+                };
+                let Ok(mid) = curve.point_at(0.5 * (range.start + range.end)) else {
                     continue;
                 };
                 for other in topo.edge_faces(edge_id) {
@@ -1111,7 +1114,10 @@ fn offset_copy(
         let Some(e) = parts.edges.get(c.edge.index() as usize) else {
             continue;
         };
-        let Some(l) = parts.loops.get(c.in_loop.index() as usize) else {
+        let Some(l) = c
+            .in_loop()
+            .and_then(|l| parts.loops.get(l.index() as usize))
+        else {
             continue;
         };
         let f = l.face.index() as usize;
@@ -1140,7 +1146,13 @@ fn offset_copy(
             points[e.start.index() as usize],
             points[e.end.index() as usize],
         );
-        let curve = match &e.curve {
+        let Some(source) = &e.curve else {
+            // A degenerate edge stays degenerate at its offset vertex.
+            let v = b.vertex(a);
+            edges.push(b.degenerate_edge(v)?);
+            continue;
+        };
+        let curve = match source {
             Curve3D::Line(l) if e.start == e.end => {
                 let dir = l.end_point() - l.start_point();
                 line_curve(a, a + dir)?

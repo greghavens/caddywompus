@@ -954,7 +954,7 @@ fn entity_line(
             let Some(e) = topo.edge(edge) else {
                 return Ok(None);
             };
-            if !matches!(e.curve, Curve3D::Line(_) | Curve3D::InfiniteLine(_)) {
+            if !matches!(e.curve, Some(Curve3D::Line(_) | Curve3D::InfiniteLine(_))) {
                 return Err(NOT_A_DIRECTION);
             }
             let (Some(start), Some(end)) = (topo.vertex(e.start), topo.vertex(e.end)) else {

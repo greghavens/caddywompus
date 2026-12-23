@@ -605,7 +605,7 @@ fn resolve_axis(comp: &Component, axis: RevolveAxis) -> Option<AxisLine> {
         RevolveAxis::BRepEdge(edge) => {
             let topo = comp.body_geometry(edge.body)?.topology();
             let e = topo.edge(edge.edge)?;
-            if !matches!(e.curve, cw_geom::Curve3D::Line(_)) {
+            if !matches!(e.curve, Some(cw_geom::Curve3D::Line(_))) {
                 return None;
             }
             let a = topo.vertex(e.start)?.point;
@@ -1304,6 +1304,7 @@ fn build_swept(
 ) -> Result<Option<cw_topology::Topology>, FeatureError> {
     use crate::brep_build::{BodyBuilder, rotate_about};
     use cw_geom::{Cone, Cylinder, Plane, Sphere, Torus};
+    use cw_math::eval::SurfaceEvaluator;
     let Some(first) = regions.first() else {
         return Ok(None);
     };
@@ -1367,6 +1368,24 @@ fn build_swept(
             traces.push((p, e));
             Ok(Some(e))
         };
+    // A face runs with its surface's normal when that normal leaves the
+    // region on the profile side `out` at `p` (both at the start of the
+    // turn); otherwise it is reversed.
+    let set_sense = |b: &mut BodyBuilder,
+                     face: cw_topology::FaceId,
+                     surface: &Surface,
+                     p: Point3,
+                     out: Vector3|
+     -> Result<(), FeatureError> {
+        let natural = surface
+            .parameter_at_point(p)
+            .and_then(|uv| surface.normal_at_parameter(uv))
+            .map_err(|_| FeatureError::InternalValidation("a revolve face normal failed"))?;
+        if natural.dot(out) < 0.0 {
+            b.reverse_face(face)?;
+        }
+        Ok(())
+    };
     let loops = merged_loops(regions, n);
     let closed_loops = regions.iter().all(|r| r.closed);
     // Side faces: one per segment off the axis.
@@ -1410,7 +1429,36 @@ fn build_swept(
             };
             let ta = trace(&mut b, a)?;
             let tb = trace(&mut b, bp)?;
-            if full {
+            // The outward side of the segment in the profile plane, where the
+            // face's material is left behind.
+            let out = rot_vec((bp - a).cross(n), d, from);
+            let mid = rot(a + (bp - a) * 0.5, from);
+            if full && matches!(surface, Surface::Nurbs(_)) {
+                // A closed spline face of revolution is bounded through a seam
+                // along the generating segment: one loop, the rims joined by
+                // the seam used both ways (a rim on the axis is a point, held
+                // by a degenerate edge).
+                let seam = line(&mut b, rot(a, from), rot(bp, from))?;
+                let mut uses = Vec::with_capacity(4);
+                match ta {
+                    Some(e) => uses.push((e, false)),
+                    None => {
+                        let v = b.vertex(rot(a, from));
+                        uses.push((b.degenerate_edge(v)?, true));
+                    }
+                }
+                uses.push((seam.0, seam.1));
+                match tb {
+                    Some(e) => uses.push((e, true)),
+                    None => {
+                        let v = b.vertex(rot(bp, from));
+                        uses.push((b.degenerate_edge(v)?, true));
+                    }
+                }
+                uses.push((seam.0, !seam.1));
+                let f = b.face(shell, surface.clone(), &[orient(uses)])?;
+                set_sense(&mut b, f, &surface, mid, out)?;
+            } else if full {
                 let mut face_loops = Vec::new();
                 if let Some(e) = tb {
                     face_loops.push(orient(vec![(e, true)]));
@@ -1422,7 +1470,8 @@ fn build_swept(
                 if matches!(surface, Surface::Plane(_)) && ra > rb && face_loops.len() == 2 {
                     face_loops.swap(0, 1);
                 }
-                b.face(shell, surface, &face_loops)?;
+                let f = b.face(shell, surface.clone(), &face_loops)?;
+                set_sense(&mut b, f, &surface, mid, out)?;
             } else {
                 let mut uses = vec![line(&mut b, rot(a, from), rot(bp, from))?];
                 if let Some(e) = tb {
@@ -1432,7 +1481,8 @@ fn build_swept(
                 if let Some(e) = ta {
                     uses.push((e, false));
                 }
-                b.face(shell, surface, &[orient(uses)])?;
+                let f = b.face(shell, surface.clone(), &[orient(uses)])?;
+                set_sense(&mut b, f, &surface, mid, out)?;
             }
         }
         cap_uses.push(start_loop);
@@ -1460,21 +1510,37 @@ fn build_swept(
                 Torus::create(center, d, big, rho).map_err(fail("a revolve torus failed"))?,
             )
         };
+        // The circle's outward side at its farthest point from the axis.
+        let start_pt = rot(
+            r.centroid + radial(axis, r.centroid).normalized() * rho,
+            from,
+        );
+        let out = rot_vec(radial(axis, r.centroid).normalized(), d, from);
         if full {
-            b.closed_face(shell, surface)?;
+            let f = b.closed_face(shell, surface.clone())?;
+            set_sense(&mut b, f, &surface, start_pt, out)?;
         } else {
-            let start_pt = rot(
-                r.centroid + radial(axis, r.centroid).normalized() * rho,
-                from,
-            );
             let c0 = b.circle_through(rot(r.centroid, from), rot_vec(n, d, from), start_pt)?;
             let end_pt = rot(r.centroid + radial(axis, r.centroid).normalized() * rho, to);
             let c1 = b.circle_through(rot(r.centroid, to), rot_vec(n, d, to), end_pt)?;
-            b.face(
-                shell,
-                surface,
-                &[orient(vec![(c0, true)]), orient(vec![(c1, false)])],
-            )?;
+            let face_loops = if matches!(surface, Surface::Nurbs(_)) {
+                // A spline band is bounded through a seam along the turn: the
+                // arc the circles' vertex traces, used both ways in one loop.
+                let p0 = r.centroid + radial(axis, r.centroid).normalized() * rho;
+                let seam = trace(&mut b, p0)?.ok_or(FeatureError::InternalValidation(
+                    "a revolve seam lies on the axis",
+                ))?;
+                vec![orient(vec![
+                    (c0, true),
+                    (seam, true),
+                    (c1, false),
+                    (seam, false),
+                ])]
+            } else {
+                vec![orient(vec![(c0, true)]), orient(vec![(c1, false)])]
+            };
+            let f = b.face(shell, surface.clone(), &face_loops)?;
+            set_sense(&mut b, f, &surface, start_pt, out)?;
             circle_caps.push((r.centroid, rho, c0, c1));
         }
     }

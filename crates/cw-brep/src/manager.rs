@@ -725,7 +725,7 @@ mod tests {
     use cw_geom::{Circle3D, Curve3D, InfiniteLine3D, Line3D, Plane, Surface};
     use cw_math::{BoundingBox3, Point3, Vector3};
     use cw_nurbs::NurbsCurve3;
-    use cw_topology::{EdgeId, FaceId, LoopId, Topology, TopologyError, VertexId};
+    use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
 
     fn segment_line(from: Point3, to: Point3) -> Curve3D {
         Curve3D::Line(Line3D::create_proper(from, to).expect("a valid segment"))
@@ -1275,23 +1275,14 @@ mod tests {
         assert_eq!(body.shells().len(), 1);
         let shell = body.shell(body.shells()[0]).expect("the shell resolves");
         assert!(shell.closed && !shell.void);
-        // Divergence: cw-topology's shell-closure rule requires co-edges, so the
-        // loopless recorded representation reports isSolid false, and validity flags
-        // the face (FaceWithoutLoops, outcome code 33 — advisory). See
-        // `kernel::build_sphere`.
+        // A loopless face is valid on a sphere, and its closed shell is a solid.
         assert!(
-            !body
-                .topology()
+            body.topology()
                 .is_solid(body.body_id())
                 .expect("the solid query succeeds")
         );
         let problems = body.validate();
-        assert!(
-            problems
-                .iter()
-                .any(|p| matches!(p, TopologyError::FaceWithoutLoops { .. })),
-            "the loopless face is flagged: {problems:?}"
-        );
+        assert!(problems.is_empty(), "{problems:?}");
         // The extent is the exact box: centre ± radius (the kernel's
         // getEntityBox is exact per §8).
         assert_eq!(body.bounding_box().min, Point3::new(-2.0, -2.0, -2.0));
@@ -1477,7 +1468,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Circle(c) => {
                     assert_eq!(c.radius(), 1.0);
                 }
@@ -1656,7 +1647,7 @@ mod tests {
             .iter()
             .filter_map(|e| narrow.edge(*e))
             .find_map(|edge| match &edge.curve {
-                Curve3D::Circle(c) if c.center().z == 1.0 => Some(c.radius()),
+                Some(Curve3D::Circle(c)) if c.center().z == 1.0 => Some(c.radius()),
                 _ => None,
             })
             .expect("the top circle");
@@ -1749,7 +1740,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Ellipse(el) => {
                     assert!(el.major_radius() > el.minor_radius());
                 }
@@ -1800,10 +1791,12 @@ mod tests {
             .edges()
             .iter()
             .filter_map(|e| body.edge(*e))
-            .find_map(|edge| match &edge.curve {
-                Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
-                _ => None,
-            })
+            .find_map(
+                |edge| match edge.curve.as_ref().expect("the edge has a curve") {
+                    Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
+                    _ => None,
+                },
+            )
             .expect("the top ellipse edge");
         assert_eq!(top.major_radius(), 4.0);
         assert_eq!(top.minor_radius(), 2.0, "minor2 = 4 · (1 / 2)");
@@ -2074,9 +2067,15 @@ mod tests {
         ));
         // The far end of the edge is the recorded point (0,1,.25).
         use cw_math::eval::CurveEvaluator;
-        let range = edge.curve.parameter_range();
+        let range = edge
+            .curve
+            .as_ref()
+            .expect("the edge has a curve")
+            .parameter_range();
         let end = edge
             .curve
+            .as_ref()
+            .expect("the edge has a curve")
             .evaluate(range.end, 0)
             .expect("the curve evaluates at its end")
             .point;
@@ -2195,7 +2194,7 @@ mod tests {
         assert_eq!(section.edges().len(), 1);
         assert_eq!(section.vertices().len(), 1);
         let edge = section.edge(section.edges()[0]).expect("the edge resolves");
-        assert!(matches!(edge.curve, Curve3D::Circle(_)));
+        assert!(matches!(edge.curve, Some(Curve3D::Circle(_))));
         assert!(edge.is_closed());
         let r = 0.75f64.sqrt();
         let bb = section.bounding_box();
@@ -2220,7 +2219,7 @@ mod tests {
             .coedge(loop_rec.coedges[0])
             .expect("the coedge resolves");
         let edge = body.edge(coedge.edge).expect("the edge resolves");
-        match &edge.curve {
+        match edge.curve.as_ref().expect("the edge has a curve") {
             Curve3D::Circle(c) => c.radius(),
             other => panic!("the loop edge is not a circle: {other:?}"),
         }
@@ -2246,14 +2245,10 @@ mod tests {
         assert_eq!(body.shells().len(), 1);
         let shell = body.shell(body.shells()[0]).expect("the shell resolves");
         assert!(!shell.closed);
-        // Divergence: cw-topology documents loops[0] as the outer loop, so
-        // the recorded inner-first order flags the face (advisory).
-        assert!(
-            body.validate()
-                .iter()
-                .any(|p| matches!(p, TopologyError::InnerLoopOutsideOuter { .. })),
-            "the inner-first annulus is flagged"
-        );
+        // A loop's role comes from its winding, not its place in the list:
+        // the inner-first annulus is valid.
+        let problems = body.validate();
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]
@@ -2447,7 +2442,11 @@ mod tests {
             .expect("the recorded probe");
         assert!(ok);
         assert_eq!(target.faces().len(), 0);
-        assert!(target.validate().is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            target.validate(),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// A sheet face with a hole is a valid operand: a box that meets the
@@ -2562,7 +2561,12 @@ mod tests {
                 let mut pts: Vec<Point3> = Vec::new();
                 for &c in topo.loop_coedges(l) {
                     let coedge = topo.coedge(c).expect("the co-edge exists");
-                    let curve = &topo.edge(coedge.edge).expect("the edge exists").curve;
+                    let curve = topo
+                        .edge(coedge.edge)
+                        .expect("the edge exists")
+                        .curve
+                        .as_ref()
+                        .expect("the edge has a curve");
                     let r = curve.parameter_range();
                     let n = 4000;
                     for k in 0..n {
@@ -2782,13 +2786,25 @@ mod tests {
         let mut pairs = Vec::new();
         for id in body.edges() {
             let edge = body.edge(id).expect("the edge resolves");
-            let range = edge.curve.parameter_range();
+            let range = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .parameter_range();
             let start = edge
                 .curve
+                .as_ref()
+                .expect("the edge has a curve")
                 .evaluate(range.start, 0)
                 .expect("evaluates")
                 .point;
-            let end = edge.curve.evaluate(range.end, 0).expect("evaluates").point;
+            let end = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .evaluate(range.end, 0)
+                .expect("evaluates")
+                .point;
             pairs.push((start, end));
         }
         pairs
@@ -2875,7 +2891,7 @@ mod tests {
             .expect("the silhouette builds");
         assert_eq!(out.edges().len(), 1);
         let edge = out.edge(out.edges()[0]).expect("the edge resolves");
-        let Curve3D::Circle(circle) = edge.curve else {
+        let Some(Curve3D::Circle(circle)) = edge.curve else {
             panic!("the sphere silhouette is a circle");
         };
         assert!((circle.radius() - 2.0).abs() < 1e-12);
@@ -2960,7 +2976,7 @@ mod tests {
             .edges()
             .iter()
             .map(|&e| {
-                let Curve3D::Line(l) = out.edge(e).expect("edge").curve.clone() else {
+                let Some(Curve3D::Line(l)) = out.edge(e).expect("edge").curve.clone() else {
                     panic!("the cone silhouette is straight");
                 };
                 (l.start_point(), l.end_point())
@@ -2983,7 +2999,7 @@ mod tests {
             .edges()
             .iter()
             .map(|&e| {
-                let Curve3D::Circle(c) = out.edge(e).expect("edge").curve.clone() else {
+                let Some(Curve3D::Circle(c)) = out.edge(e).expect("edge").curve.clone() else {
                     panic!("the axial torus silhouette is circular");
                 };
                 c.radius()

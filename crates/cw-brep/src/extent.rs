@@ -48,10 +48,10 @@ pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool
     let mut points: Vec<Point3> = parts.vertices.iter().map(|v| v.point).collect();
     let mut extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     for edge in &parts.edges {
-        if edge.is_degenerate() {
+        let Some(curve) = edge.curve.as_ref() else {
             continue;
-        }
-        extent.combine(&curve_extent(&edge.curve));
+        };
+        extent.combine(&curve_extent(curve));
     }
     points.clear();
     for index in 0..parts.faces.len() {
@@ -90,8 +90,8 @@ pub(crate) fn face_extent(
                     });
                 }
             }
-            if !edge.is_degenerate() {
-                add(curve_extent(&edge.curve));
+            if let Some(curve) = &edge.curve {
+                add(curve_extent(curve));
             }
         }
     }
@@ -337,18 +337,18 @@ impl<'a> FaceRegion<'a> {
             for &coedge_id in topo.loop_coedges(loop_id) {
                 let coedge = topo.coedge(coedge_id)?;
                 let edge = topo.edge(coedge.edge)?;
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     if let Some(v) = topo.vertex(edge.start) {
                         pts3.push(v.point);
                     }
                     continue;
-                }
-                let range = edge.curve.parameter_range();
+                };
+                let range = curve.parameter_range();
                 for k in 0..LOOP_SAMPLES {
                     let f = k as f64 / LOOP_SAMPLES as f64;
                     let f = if coedge.forward { f } else { 1.0 - f };
                     let t = range.start + (range.end - range.start) * f;
-                    if let Ok(der) = edge.curve.evaluate(t, 0) {
+                    if let Ok(der) = curve.evaluate(t, 0) {
                         pts3.push(der.point);
                     }
                 }

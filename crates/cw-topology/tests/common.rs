@@ -48,7 +48,9 @@ pub fn unit_circle() -> Curve3D {
 /// (v4→v5→v6→v7→v4), e8..e11 the verticals v0→v4, v1→v5, v2→v6, v3→v7.
 /// Face order: bottom, front, right, top, back, left. The loops traverse the
 /// edges so that every shared edge runs in opposite directions on its two
-/// faces (a consistently oriented closed shell).
+/// faces (a consistently oriented closed shell). Every plane normal points
+/// into the box, so each loop runs anticlockwise about its face normal and
+/// classifies as the face's outer loop.
 #[derive(Debug)]
 pub struct BoxModel {
     /// The topology.
@@ -120,17 +122,17 @@ pub fn build_box() -> BoxModel {
         ), // front
         (
             p3(1.0, 0.0, 0.0),
-            x,
+            -x,
             &[(9, true), (5, true), (10, false), (1, false)],
         ), // right
         (
             p3(0.0, 0.0, 1.0),
-            z,
+            -z,
             &[(5, false), (4, false), (7, false), (6, false)],
         ), // top
         (
             p3(0.0, 1.0, 0.0),
-            y,
+            -y,
             &[(2, false), (10, true), (6, true), (11, false)],
         ), // back
         (
@@ -235,22 +237,22 @@ pub fn parts_from(
     bodies: &[Vec<u32>],
 ) -> TopologyParts {
     TopologyParts {
-        vertices: vertices.iter().map(|p| Vertex { point: *p }).collect(),
+        vertices: vertices.iter().map(|p| Vertex::new(*p)).collect(),
         edges: edges
             .iter()
             .map(|c| Edge {
-                curve: c.clone(),
+                curve: Some(c.clone()),
                 start: VertexId::new(0),
                 end: VertexId::new(0),
+                reversed: false,
+                range: None,
+                coedge: None,
+                convexity: cw_topology::convexity::EdgeConvexity::Unknown,
             })
             .collect(),
         coedges: coedges
             .iter()
-            .map(|(e, l, f)| CoEdge {
-                edge: EdgeId::new(*e),
-                in_loop: LoopId::new(*l),
-                forward: *f,
-            })
+            .map(|(e, l, f)| CoEdge::in_loop_of(EdgeId::new(*e), LoopId::new(*l), *f))
             .collect(),
         loops: loops
             .iter()
@@ -265,12 +267,19 @@ pub fn parts_from(
                 surface: surf.clone(),
                 shell: ShellId::new(*s),
                 loops: ls.iter().map(|l| LoopId::new(*l)).collect(),
+                reversed: false,
+                sides: if shells.get(*s as usize).is_some_and(|sh| sh.2) {
+                    cw_topology::FaceSides::Single
+                } else {
+                    cw_topology::FaceSides::Sheet
+                },
             })
             .collect(),
         shells: shells
             .iter()
             .map(|(fs, l, closed)| Shell {
                 faces: fs.iter().map(|f| FaceId::new(*f)).collect(),
+                wires: Vec::new(),
                 lump: LumpId::new(*l),
                 closed: *closed,
                 void: false,
@@ -283,11 +292,68 @@ pub fn parts_from(
                 body: BodyId::new(*b),
             })
             .collect(),
+        wires: Vec::new(),
         bodies: bodies
             .iter()
             .map(|ls| Body {
                 lumps: ls.iter().map(|l| LumpId::new(*l)).collect(),
+                wires: Vec::new(),
             })
             .collect(),
     }
+}
+
+/// Planar faces fanned around the edge (0,0,0)→(1,0,0): one face per entry,
+/// in insertion order, each the unit square between the x axis and the
+/// direction (0, cos a, sin a) for its angle `a`. The face uses the shared
+/// edge forward or opposed as given; its plane normal is chosen so its loop
+/// runs anticlockwise about it, so every face's direction into its face at
+/// the edge is (0, cos a, sin a). The shell is open and every face
+/// single-sided. Returns the topology, the shared edge and the shared
+/// edge's co-edges in insertion order.
+pub fn half_plane_fan(faces: &[(f64, bool)]) -> (Topology, EdgeId, Vec<CoEdgeId>) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let a = p3(0.0, 0.0, 0.0);
+    let b = p3(1.0, 0.0, 0.0);
+    let va = topo.add_vertex(a);
+    let vb = topo.add_vertex(b);
+    let shared = topo.add_edge(line(a, b), va, vb).unwrap();
+    let mut uses = Vec::new();
+    for &(angle, forward) in faces {
+        let d = v3(0.0, angle.cos(), angle.sin());
+        let (c, e) = (b + d, a + d);
+        let vc = topo.add_vertex(c);
+        let ve = topo.add_vertex(e);
+        let bc = topo.add_edge(line(b, c), vb, vc).unwrap();
+        let ce = topo.add_edge(line(c, e), vc, ve).unwrap();
+        let ea = topo.add_edge(line(e, a), ve, va).unwrap();
+        // forward: a→b→c→e, anticlockwise about x × d; opposed: the same
+        // square run b→a→e→c, anticlockwise about d × x
+        let normal = if forward {
+            v3(1.0, 0.0, 0.0).cross(d)
+        } else {
+            d.cross(v3(1.0, 0.0, 0.0))
+        };
+        let face = topo
+            .add_face(Surface::Plane(Plane::create(a, normal).unwrap()), shell)
+            .unwrap();
+        topo.set_face_sides(face, cw_topology::FaceSides::Single)
+            .unwrap();
+        let loop_id = topo.add_loop(face).unwrap();
+        if forward {
+            uses.push(topo.add_coedge(shared, loop_id, true).unwrap());
+            topo.add_coedge(bc, loop_id, true).unwrap();
+            topo.add_coedge(ce, loop_id, true).unwrap();
+            topo.add_coedge(ea, loop_id, true).unwrap();
+        } else {
+            uses.push(topo.add_coedge(shared, loop_id, false).unwrap());
+            topo.add_coedge(ea, loop_id, false).unwrap();
+            topo.add_coedge(ce, loop_id, false).unwrap();
+            topo.add_coedge(bc, loop_id, false).unwrap();
+        }
+    }
+    (topo, shared, uses)
 }

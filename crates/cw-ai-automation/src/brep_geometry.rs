@@ -110,9 +110,14 @@ impl GeometrySeam for BrepGeometry {
 
     fn edge_curve_type(&self, token: &str) -> Option<i32> {
         match self.parse(token)? {
-            Entity::Edge(index, edge) => {
-                Some(self.bodies[index].body.edge(edge)?.curve.curve_type() as i32)
-            }
+            Entity::Edge(index, edge) => Some(
+                self.bodies[index]
+                    .body
+                    .edge(edge)?
+                    .curve
+                    .as_ref()?
+                    .curve_type() as i32,
+            ),
             _ => None,
         }
     }

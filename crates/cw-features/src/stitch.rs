@@ -365,12 +365,13 @@ fn free_edge_points(body: &cw_brep::BRepBody) -> Vec<(Point3, Point3, Point3)> {
             let edge = body.edge(e)?;
             let start = body.vertex(edge.start)?.point;
             let end = body.vertex(edge.end)?.point;
-            let t0 = edge.curve.parameter_at_point(start).ok()?;
-            let mut t1 = edge.curve.parameter_at_point(end).ok()?;
+            let curve = edge.curve.as_ref()?;
+            let t0 = curve.parameter_at_point(start).ok()?;
+            let mut t1 = curve.parameter_at_point(end).ok()?;
             if (t1 - t0).abs() <= f64::EPSILON {
-                t1 = edge.curve.parameter_extents()?.1;
+                t1 = curve.parameter_extents()?.1;
             }
-            let mid = edge.curve.point_at(0.5 * (t0 + t1)).ok()?;
+            let mid = curve.point_at(0.5 * (t0 + t1)).ok()?;
             Some((start, end, mid))
         })
         .collect()
