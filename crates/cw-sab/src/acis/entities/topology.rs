@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use cw_geom::Surface;
-use cw_math::Point3;
+use cw_geom::{Curve3D, Line3D, Surface};
 use cw_math::eval::CurveEvaluator;
+use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
@@ -53,8 +53,20 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                     Ok(x.vertices.len() - 1)
                                 };
                                 let (s0, s1) = (vi(e.start)?, vi(e.end)?);
+                                // A pole edge has no curve; the neutral form keeps a
+                                // stand-in line through its vertex.
+                                let curve = match &e.curve {
+                                    Some(c) => c.clone(),
+                                    None => {
+                                        let q = x.vertices[s0];
+                                        Curve3D::Line(
+                                            Line3D::create(q, q + Vector3::new(1.0, 0.0, 0.0))
+                                                .map_err(|e| failed(format!("pole edge: {e}")))?,
+                                        )
+                                    }
+                                };
                                 x.edges.push(XEdge {
-                                    curve: e.curve.clone(),
+                                    curve,
                                     start: s0,
                                     end: s1,
                                     degenerate: e.is_degenerate(),
@@ -130,7 +142,7 @@ pub struct Built {
 /// An index out of range, an edge whose curve ends miss its vertices, a surface that
 /// cannot be reversed, or a topology the validity check refuses.
 pub fn to_topology(x: &XBody) -> Result<Built> {
-    let mut owned = split_shared_edges(x);
+    let mut owned: Option<XBody> = None;
     if let Some(moved) = apex_vertices(owned.as_ref().unwrap_or(x)) {
         let mut y = owned.unwrap_or_else(|| x.clone());
         y.vertices = moved;
@@ -142,7 +154,7 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
     let topo_err = |e: cw_topology::TopologyError| failed(format!("topology: {e}"));
     let pos = &x.vertices;
     let mut vids: Vec<VertexId> = pos.iter().map(|p| t.add_vertex(*p)).collect();
-    let ends = split_vertex_fans(x);
+    let ends: Vec<(usize, usize)> = x.edges.iter().map(|e| (e.start, e.end)).collect();
     for (k, &(s0, s1)) in ends.iter().enumerate() {
         for (end, slot) in [(x.edges[k].start, s0), (x.edges[k].end, s1)] {
             if slot >= vids.len() {
@@ -175,7 +187,13 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                 )));
             }
         }
-        eids.push(t.add_edge(e.curve.clone(), a, b).map_err(topo_err)?);
+        // A pole edge has no curve in the topology.
+        let id = if e.degenerate && a == b {
+            t.add_degenerate_edge(a)
+        } else {
+            t.add_edge(e.curve.clone(), a, b)
+        };
+        eids.push(id.map_err(topo_err)?);
     }
     let mut points: Vec<Point3> = x.vertices.clone();
     for lump in &x.lumps {
@@ -280,16 +298,22 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
         });
         chain_ok
             && uses.len() == 2
-            && uses[0].in_loop == uses[1].in_loop
+            && uses[0].in_loop() == uses[1].in_loop()
             && uses[0].forward != uses[1].forward
-            && t.loop_(uses[0].in_loop)
+            && uses[0].in_loop().and_then(|l| t.loop_(l))
                 .and_then(|l| t.face(l.face))
                 .is_some_and(|f| matches!(&f.surface, Surface::Nurbs(n) if n.is_closed_u() || n.is_closed_v()))
     };
     let problem = cw_topology::validity::check(&t).into_iter().find(|e| {
-        !matches!(e, cw_topology::TopologyError::SelfIntersectingLoop { index } if pinched(&t, cw_topology::LoopId::new(*index)))
-            &&
-        !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
+        // A periodic spline face bounded by separating loops (no seam) is taken: the
+        // kernel's loop rules want a seam there, which a read file need not have.
+        !matches!(
+            e,
+            cw_topology::TopologyError::FaceLoopError {
+                problem: cw_topology::FaceLoopProblem::SeparationOnSpline,
+                ..
+            }
+        ) && !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
             && !matches!(e, cw_topology::TopologyError::ClosedShellWithBoundary { index } if whole_shell(*index))
             && !matches!(e, cw_topology::TopologyError::BrokenCoedgeStructure { index } if closed_seam(*index))
     });
@@ -386,185 +410,6 @@ fn split_slits(loops: &[Vec<XCoedge>]) -> Vec<Vec<XCoedge>> {
     }
     done.reverse();
     done
-}
-
-/// Whether a loop touches itself only by passing through one of its vertices (or
-/// coincident ones) more than once (a pinch), each of the pieces it splits into there being a simple polygon in
-/// the face's plane. A stored body may bound a face that way (a hole touching the outer
-/// boundary at one vertex, written as one loop); the kernel's loop check reads the
-/// repeated vertex as the loop touching itself.
-fn pinched(t: &Topology, l: cw_topology::LoopId) -> bool {
-    let Some(face) = t.loop_(l).and_then(|lp| t.face(lp.face)) else {
-        return false;
-    };
-    let Surface::Plane(plane) = &face.surface else {
-        return false;
-    };
-    // Vertices are compared by position: a vertex where the faces around it do not form
-    // one fan has been split into coincident vertices, a pinch among them.
-    let mut stack: Vec<(cw_topology::CoEdgeId, Point3)> = Vec::new();
-    let mut pieces: Vec<Vec<cw_topology::CoEdgeId>> = Vec::new();
-    for &ce in t.loop_coedges(l) {
-        let Some(c) = t.coedge(ce) else { return false };
-        let Some(e) = t.edge(c.edge) else {
-            return false;
-        };
-        let Some(start) = t.vertex(if c.forward { e.start } else { e.end }) else {
-            return false;
-        };
-        let start = start.point;
-        if let Some(p) = stack
-            .iter()
-            .position(|(_, v)| v.distance_to(start) <= 1e-12)
-        {
-            pieces.push(stack.drain(p..).map(|(c, _)| c).collect());
-        }
-        stack.push((ce, start));
-    }
-    if pieces.is_empty() {
-        return false;
-    }
-    pieces.push(stack.into_iter().map(|(c, _)| c).collect());
-    pieces.iter().all(|piece| {
-        let mut pts: Vec<cw_topology::planar::Pt> = Vec::new();
-        for &ce in piece {
-            let Some(c) = t.coedge(ce) else { return false };
-            let Ok(mut run) = super::senses::edge_polyline(t, c.edge, super::senses::SENSE_CHORD)
-            else {
-                return false;
-            };
-            if !c.forward {
-                run.reverse();
-            }
-            run.pop();
-            pts.extend(run.iter().map(|p| cw_topology::planar::project(plane, *p)));
-        }
-        pts.len() >= 3 && !cw_topology::planar::polygon_self_intersects(&pts)
-    })
-}
-
-/// The vertex slot of each edge's start and end once every vertex where faces meet
-/// without sharing an edge is split, one vertex per group of faces joined across edges
-/// there. A stored sheet may have faces touching at a vertex only (regions of a profile
-/// meeting at a point); the kernel wants the faces around a vertex to form one fan, so
-/// each further group gets a vertex of its own at the same point. Slots past the
-/// body's vertex count are the added vertices, numbered in order of first use.
-fn split_vertex_fans(x: &XBody) -> Vec<(usize, usize)> {
-    // One node per edge end: 2k is the start of edge k, 2k + 1 its end.
-    let n = x.edges.len() * 2;
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let union = |parent: &mut Vec<usize>, a: usize, b: usize| {
-        let (ra, rb) = (find(parent, a), find(parent, b));
-        if ra != rb {
-            parent[ra] = rb;
-        }
-    };
-    for (k, e) in x.edges.iter().enumerate() {
-        if e.start == e.end {
-            union(&mut parent, 2 * k, 2 * k + 1);
-        }
-    }
-    for face in x.lumps.iter().flatten().flat_map(|sh| &sh.faces) {
-        for lp in &face.loops {
-            for i in 0..lp.len() {
-                let (a, b) = (lp[i], lp[(i + 1) % lp.len()]);
-                let out = 2 * a.edge + usize::from(a.forward);
-                let into = 2 * b.edge + usize::from(!b.forward);
-                if out < n && into < n {
-                    union(&mut parent, out, into);
-                }
-            }
-        }
-    }
-    let mut next = x.vertices.len();
-    // Per vertex, the group roots seen so far and their slots; the first keeps the vertex.
-    let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
-    let mut slot = |parent: &mut Vec<usize>, node: usize, vertex: usize| -> usize {
-        let root = find(parent, node);
-        let seen = groups.entry(vertex).or_default();
-        if let Some(&(_, s)) = seen.iter().find(|(r, _)| *r == root) {
-            return s;
-        }
-        let s = if seen.is_empty() {
-            vertex
-        } else {
-            next += 1;
-            next - 1
-        };
-        seen.push((root, s));
-        s
-    };
-    x.edges
-        .iter()
-        .enumerate()
-        .map(|(k, e)| {
-            (
-                slot(&mut parent, 2 * k, e.start),
-                slot(&mut parent, 2 * k + 1, e.end),
-            )
-        })
-        .collect()
-}
-
-/// The body with every edge that more than two faces use split into one edge per pair
-/// of uses, or `None` when no edge is used more than twice. A stored sheet may join
-/// several faces along one edge; the kernel takes at most two uses of an edge, one
-/// each way. Uses along the edge are paired with uses against it in the order the
-/// faces come; the first pair keeps the edge, every further pair or unpaired use gets
-/// a copy of it.
-/// Where a co-edge sits: lump, shell, face, loop and position in the loop.
-type CoedgeAt = (usize, usize, usize, usize, usize);
-
-fn split_shared_edges(x: &XBody) -> Option<XBody> {
-    let mut uses: Vec<Vec<CoedgeAt>> = vec![Vec::new(); x.edges.len()];
-    for (li, lump) in x.lumps.iter().enumerate() {
-        for (si, sh) in lump.iter().enumerate() {
-            for (fi, f) in sh.faces.iter().enumerate() {
-                for (pi, lp) in f.loops.iter().enumerate() {
-                    for (ci, c) in lp.iter().enumerate() {
-                        if let Some(u) = uses.get_mut(c.edge) {
-                            u.push((li, si, fi, pi, ci));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if uses.iter().all(|u| u.len() <= 2) {
-        return None;
-    }
-    let mut y = x.clone();
-    for (k, u) in uses.iter().enumerate() {
-        if u.len() <= 2 {
-            continue;
-        }
-        let along =
-            |&(li, si, fi, pi, ci): &CoedgeAt| x.lumps[li][si].faces[fi].loops[pi][ci].forward;
-        let fwd: Vec<_> = u.iter().filter(|c| along(c)).copied().collect();
-        let rev: Vec<_> = u.iter().filter(|c| !along(c)).copied().collect();
-        let mut groups: Vec<Vec<CoedgeAt>> = Vec::new();
-        for i in 0..fwd.len().max(rev.len()) {
-            let mut g = Vec::new();
-            g.extend(fwd.get(i).copied());
-            g.extend(rev.get(i).copied());
-            groups.push(g);
-        }
-        for g in groups.iter().skip(1) {
-            y.edges.push(x.edges[k].clone());
-            let copy = y.edges.len() - 1;
-            for &(li, si, fi, pi, ci) in g {
-                y.lumps[li][si].faces[fi].loops[pi][ci].edge = copy;
-            }
-        }
-    }
-    Some(y)
 }
 
 /// The vertex positions with every cone tip on its cone's apex. A stored cone's tip
