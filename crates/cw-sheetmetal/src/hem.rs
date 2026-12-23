@@ -47,9 +47,9 @@ const INVALID_EDGE_ARG_MSG: &str = "Invalid edge argument";
 const INVALID_BEND_POSITION_MSG: &str = "Invalid bendPositionType argument";
 /// §8 add path: the bend-position re-check literal (`180b05448`).
 const UNSUPPORTED_BEND_LOCATION_MSG: &str = "Unsupported Bend Location Type";
-/// §8.1: an input whose type is still Undefined fails `add`. The literal sits in the
-/// `HemFeature` string region (`180b04550`); §8.1 confirms the failure, the exact
-/// add-path message is UNCERTAIN SM-28.
+/// §8.1: an input whose type is still Undefined fails `add`. Verified: the
+/// input-side type dispatch throws this literal (code 3) for any definition
+/// type outside 1..6, Undefined (0) included.
 const UNSUPPORTED_DEFINITION_MSG: &str = "Unsupported Hem Feature Definition Type";
 /// §8.2/§8.3: the per-value null literals of every `set*Hem` and `redefineAs*` —
 /// verified on all six input setters. The product's input→definition conversion
@@ -978,8 +978,11 @@ impl HemFeature {
 /// `add`.
 ///
 /// The collection lists features in creation order; `itemByName` is an exact match
-/// (§6.1 pattern). The naming follows the flange convention (first plain, nth is
-/// `Hem{n}`); no measurement exists for hem names (UNCERTAIN SM-28). The raw `item`
+/// (§6.1 pattern). Naming: the base name `Hem` is verified (the flange-type name
+/// resolver returns it for the hem-flagged edge type); the per-type counter
+/// composition yields `Hem2`, `Hem3`, … for later instances and the first instance
+/// is plain `Hem`, matching the flange convention (exact counter semantics tracked
+/// for flanges as SM-21). The raw `item`
 /// also fails when the timeline entry at an index is not a hem
 /// ("Hem feature at index is not a HemFeature", `180b059a8`), and `itemByName` fails
 /// when the named timeline entry is not a hem — both are timeline-specific and have
@@ -1101,8 +1104,9 @@ mod tests {
 
     #[test]
     fn undefined_type_fails_add() {
-        // §8.1: an input whose type is still Undefined fails add (expected). The
-        // modeled literal sits in the HemFeature string region (UNCERTAIN SM-28).
+        // §8.1: an input whose type is still Undefined fails add. The literal is
+        // verified — the input-side type dispatch throws it (code 3) for any
+        // definition type outside 1..6.
         let mut features = HemFeatures::new();
         let err = features
             .add(features.create_hem_feature_input())
@@ -1403,8 +1407,8 @@ mod tests {
 
     #[test]
     fn collection_naming_and_lookup() {
-        // Modeled naming (UNCERTAIN SM-28): first plain, nth is Hem{n}; itemByName
-        // exact.
+        // Base name "Hem" verified from the name resolver; first plain, nth is
+        // Hem{n} per the flange convention; itemByName exact.
         let mut features = HemFeatures::new();
         let first = features.add(flat_input()).unwrap();
         assert_eq!(first.name(), "Hem");
