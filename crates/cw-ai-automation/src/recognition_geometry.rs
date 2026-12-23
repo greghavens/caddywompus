@@ -681,7 +681,9 @@ pub fn two_fr_line_intersection(a: Option<Line>, b: Option<Line>) -> Option<V3> 
     }
     let c = cross(d1, d2);
     let w = cross(sub(b.point, a.point), d2);
-    let t = (0..3).find(|i| (0.0 - c[*i]).abs() > 1e-6).map(|i| w[i] / c[i])?;
+    let t = (0..3)
+        .find(|i| (0.0 - c[*i]).abs() > 1e-6)
+        .map(|i| w[i] / c[i])?;
     Some(add(a.point, scale(d1, t)))
 }
 
