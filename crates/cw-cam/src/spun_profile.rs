@@ -13,6 +13,7 @@ pub const MIN_DIST: f64 = 1.0000000000000002e-06;
 pub const MIN_DIST_SQ: f64 = MIN_DIST * MIN_DIST;
 
 pub mod filter;
+pub mod smoothing;
 pub mod subdivision;
 
 type V3 = [f64; 3];
