@@ -339,6 +339,61 @@ pub struct DimensionRecipe {
     pub user_deleted: Vec<FungibleConstraint>,
     /// The regions of each view entry that has them.
     pub regions: crate::ade_region::RecipeRegions,
+    /// Each geometry's proposed dimensions, in the order they were added.
+    geometry_map: std::collections::HashMap<Geometry, Vec<usize>>,
+}
+
+/// A view geometry a proposed dimension is filed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Geometry {
+    /// A sheet point.
+    Point(PointRef),
+    /// A curve of a view entry.
+    Curve(usize, usize),
+}
+
+/// The geometries a dimension is filed under: a linear dimension's are the sheet points of
+/// its two dimension points (or its own two points when either end has none), a circular
+/// dimension's its curve, an angular dimension's its two lines. A hole note files under
+/// its curves but is looked up by its feature.
+fn geometries(views: &[EngineViewData], c: &FungibleConstraint) -> Vec<Geometry> {
+    match &c.kind {
+        ConstraintKind::Linear(l) => {
+            let ends = [l.start, l.end];
+            let dims = ends.map(|p| dimension_point_of(views, p));
+            match dims {
+                [Some(a), Some(b)] => views[l.start.view].dims[a]
+                    .points
+                    .iter()
+                    .map(|&point| PointRef {
+                        view: l.start.view,
+                        point,
+                    })
+                    .chain(
+                        views[l.end.view].dims[b]
+                            .points
+                            .iter()
+                            .map(|&point| PointRef {
+                                view: l.end.view,
+                                point,
+                            }),
+                    )
+                    .map(Geometry::Point)
+                    .collect(),
+                _ => ends.into_iter().map(Geometry::Point).collect(),
+            }
+        }
+        ConstraintKind::Circular(x) => vec![Geometry::Curve(x.view, x.curve)],
+        ConstraintKind::Angular(x) => vec![
+            Geometry::Curve(x.view, x.first),
+            Geometry::Curve(x.view, x.second),
+        ],
+        ConstraintKind::HoleNote(x) => x
+            .curves
+            .iter()
+            .map(|&k| Geometry::Curve(x.view, k))
+            .collect(),
+    }
 }
 
 /// The position of a sheet point.
@@ -463,20 +518,23 @@ impl LinearDimension {
 
 /// The box around a view's curves, as the engine measures it.
 pub(crate) fn view_extents(views: &[EngineViewData], view: usize) -> ([f64; 3], [f64; 3]) {
-    let mut lo = [f64::MAX; 3];
-    let mut hi = [f64::MIN_POSITIVE; 3];
-    for c in &views[view].view.curves {
-        let (a, b) = c.ortho_extents();
-        for (i, (l, h)) in [(a.x, b.x), (a.y, b.y), (0.0, 0.0)].into_iter().enumerate() {
-            if l < lo[i] {
-                lo[i] = l;
-            }
-            if h > hi[i] {
-                hi[i] = h;
+    let v = &views[view].view;
+    v.extent_cache.get_or(v.curves.len(), || {
+        let mut lo = [f64::MAX; 3];
+        let mut hi = [f64::MIN_POSITIVE; 3];
+        for c in &v.curves {
+            let (a, b) = c.ortho_extents();
+            for (i, (l, h)) in [(a.x, b.x), (a.y, b.y), (0.0, 0.0)].into_iter().enumerate() {
+                if l < lo[i] {
+                    lo[i] = l;
+                }
+                if h > hi[i] {
+                    hi[i] = h;
+                }
             }
         }
-    }
-    (lo, hi)
+        (lo, hi)
+    })
 }
 
 /// Two dimensions on one view along the same axis whose points span the same range across
@@ -562,6 +620,7 @@ impl DimensionRecipe {
             is_ordinate: false,
             user_deleted: Vec::new(),
             regions: crate::ade_region::RecipeRegions::new(),
+            geometry_map: std::collections::HashMap::new(),
         }
     }
 
@@ -633,16 +692,40 @@ impl DimensionRecipe {
         }
     }
 
-    /// The proposed dimension equal to `c`, if the recipe has one.
+    /// The proposed dimension equal to `c`, if the recipe has one. A hole note is compared
+    /// with every proposed dimension; any other kind only with those filed under every one
+    /// of its geometries, earliest first.
     #[must_use]
     pub fn find_equivalent(
         &self,
         views: &[EngineViewData],
         c: &FungibleConstraint,
     ) -> Option<usize> {
-        self.constraints
+        let equal = |&o: &usize| {
+            let x = &self.constraints[o];
+            x.group.is_some() && Self::is_equal(views, x, c)
+        };
+        if matches!(c.kind, ConstraintKind::HoleNote(_)) {
+            return (0..self.constraints.len()).find(equal);
+        }
+        let geoms = geometries(views, c);
+        let mut lists = Vec::with_capacity(geoms.len());
+        for g in &geoms {
+            lists.push(self.geometry_map.get(g)?);
+        }
+        let (first, rest) = lists.split_first()?;
+        first
             .iter()
-            .position(|o| o.group.is_some() && Self::is_equal(views, o, c))
+            .copied()
+            .filter(|o| rest.iter().all(|l| l.contains(o)))
+            .find(equal)
+    }
+
+    /// Drop every proposed dimension and group.
+    pub fn clear_dimensions(&mut self) {
+        self.constraints.clear();
+        self.groups.clear();
+        self.geometry_map.clear();
     }
 
     /// Add a dimension to a group, or to a new group when none is given. A dimension equal
@@ -676,8 +759,15 @@ impl DimensionRecipe {
         };
         let mut c = c;
         c.group = Some(g);
+        let index = self.constraints.len();
+        for geom in geometries(views, &c) {
+            let list = self.geometry_map.entry(geom).or_default();
+            if list.last() != Some(&index) {
+                list.push(index);
+            }
+        }
         self.constraints.push(c);
-        self.groups[g].members.push(self.constraints.len() - 1);
+        self.groups[g].members.push(index);
         Some(g)
     }
 
@@ -802,19 +892,10 @@ impl DimensionRecipe {
         let mut order: Vec<(usize, Option<usize>)> = (0..self.groups.len())
             .map(|g| (g, self.best_of(views, g)))
             .collect();
-        order.sort_by(|&(_, a), &(_, b)| match (a, b) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(a), Some(b)) => {
-                if self.ranks_below(views, b, a) {
-                    Ordering::Less
-                } else if self.ranks_below(views, a, b) {
-                    Ordering::Greater
-                } else {
-                    Ordering::Equal
-                }
-            }
+        crate::stl_sort::stable_sort_by(&mut order, |&(_, a), &(_, b)| match (a, b) {
+            (Some(a), Some(b)) => self.ranks_below(views, b, a),
+            (Some(_), None) => true,
+            (None, _) => false,
         });
         let mut new_of = vec![0; order.len()];
         for (new, &(g, _)) in order.iter().enumerate() {
