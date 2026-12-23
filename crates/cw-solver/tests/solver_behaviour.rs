@@ -2825,3 +2825,32 @@ fn equal_ellipses_with_fixed_radii_are_met_only_by_their_sizes() {
     .unwrap();
     assert!(f.solve().is_err());
 }
+
+#[test]
+fn symmetric_ellipses_mirror_the_centre_and_the_major_axis() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.4, 0.3));
+    s.add_body(grounded(2, 0.0, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::SymmetricEllipses {
+            geom: pair(0, 1),
+            ellipse1: e.clone(),
+            ellipse2: e,
+            line1: Local::pt(3.0, 0.0),
+            line2: Local::pt(3.0, 1.0),
+            line_body: 2,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, a) = pose(&s, 1);
+    assert!(
+        (x - 6.0).abs() < 1e-7 && y.abs() < 1e-7,
+        "{:?}",
+        pose(&s, 1)
+    );
+    assert!(a.sin().abs() < 1e-7, "{:?}", pose(&s, 1));
+}
