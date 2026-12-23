@@ -33,6 +33,26 @@ pub struct BodyMeshes {
     pub faces: Vec<FaceMesh>,
     /// The edge polylines.
     pub edges: Vec<Vec<Point3>>,
+    /// The body index of each edge polyline.
+    pub edge_bodies: Vec<usize>,
+}
+
+/// `m` (row-major 4x4, translation in the last column) applied to a point.
+fn place_point(m: &[f64; 16], p: Point3) -> Point3 {
+    Point3::new(
+        m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3],
+        m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
+        m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11],
+    )
+}
+
+/// `m` applied to a direction.
+fn place_vector(m: &[f64; 16], v: Vector3) -> Vector3 {
+    Vector3::new(
+        m[0] * v.x + m[1] * v.y + m[2] * v.z,
+        m[4] * v.x + m[5] * v.y + m[6] * v.z,
+        m[8] * v.x + m[9] * v.y + m[10] * v.z,
+    )
 }
 
 impl BodyMeshes {
@@ -60,7 +80,45 @@ impl BodyMeshes {
                         continue;
                     };
                     out.edges.push(sample_curve(&edge.curve, a.point, z.point));
+                    out.edge_bodies.push(b);
                 }
+            }
+        }
+        out
+    }
+
+    /// The meshes placed in the design: body `i` drawn once at each placement of
+    /// `placements[i]` (none: not drawn; a body past the list: drawn where it is).
+    #[must_use]
+    pub fn placed(&self, placements: &[Vec<[f64; 16]>]) -> Self {
+        let identity = [vec![[
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]]];
+        let of = |b: usize| placements.get(b).unwrap_or(&identity[0]);
+        let mut out = Self::default();
+        for face in &self.faces {
+            for m in of(face.body) {
+                out.faces.push(FaceMesh {
+                    body: face.body,
+                    face: face.face,
+                    triangles: face
+                        .triangles
+                        .iter()
+                        .map(|t| t.map(|p| place_point(m, p)))
+                        .collect(),
+                    plane: face.plane.map(|(o, n)| {
+                        (
+                            place_point(m, o),
+                            place_vector(m, n).try_normalized().unwrap_or(n),
+                        )
+                    }),
+                });
+            }
+        }
+        for (edge, b) in self.edges.iter().zip(&self.edge_bodies) {
+            for m in of(*b) {
+                out.edges.push(edge.iter().map(|p| place_point(m, *p)).collect());
+                out.edge_bodies.push(*b);
             }
         }
         out
