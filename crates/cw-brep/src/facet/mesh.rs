@@ -165,7 +165,8 @@ impl UseSet {
                 let fo = self.uses[old].flags;
                 let fs = self.uses[side].flags;
                 let fa = self.uses[after].flags;
-                let sing = |x: u32, y: u32| x & ON_BOX != 0 && x & SINGULAR != 0 && y & SINGULAR != 0;
+                let sing =
+                    |x: u32, y: u32| x & ON_BOX != 0 && x & SINGULAR != 0 && y & SINGULAR != 0;
                 if sing(fc, fo) || sing(fs, fa) {
                     self.uses[a].flags |= SINGULAR;
                     self.uses[b].flags |= SINGULAR;
@@ -183,6 +184,17 @@ impl UseSet {
     /// Records a vertex use (only uses flagged [`AT_VERTEX`] are recorded).
     pub fn record_vertex(&mut self, id: UseId) -> bool {
         if self.uses[id].flags & AT_VERTEX == 0 {
+            return false;
+        }
+        self.vertex_uses.push(id);
+        true
+    }
+
+    /// Records an outside use with nothing tied to it whose mate is off the box (a split
+    /// on the outside the grid must reach). Returns whether it was recorded.
+    pub fn record_outside(&mut self, id: UseId) -> bool {
+        let u = &self.uses[id];
+        if u.flags & OUTSIDE == 0 || u.link != Link::None || self.uses[u.mate].flags & ON_BOX != 0 {
             return false;
         }
         self.vertex_uses.push(id);
@@ -231,7 +243,8 @@ impl UseSet {
             let mut p = l;
             loop {
                 let q = self.uses[p].next;
-                a -= (self.uses[q].uv.y + self.uses[p].uv.y) * (self.uses[q].uv.x - self.uses[p].uv.x);
+                a -= (self.uses[q].uv.y + self.uses[p].uv.y)
+                    * (self.uses[q].uv.x - self.uses[p].uv.x);
                 p = q;
                 if q == l {
                     break;
@@ -244,9 +257,11 @@ impl UseSet {
 
     /// Whether every use of every loop lies on the box.
     pub fn all_on_box(&self, loops: &[UseId]) -> bool {
-        loops
-            .iter()
-            .all(|&l| self.ring(l).into_iter().all(|v| self.uses[v].flags & ON_BOX != 0))
+        loops.iter().all(|&l| {
+            self.ring(l)
+                .into_iter()
+                .all(|v| self.uses[v].flags & ON_BOX != 0)
+        })
     }
 
     /// The parameter box of the loops; `None` when they hold no use.
