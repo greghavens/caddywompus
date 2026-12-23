@@ -14,6 +14,7 @@
 
 pub mod feature;
 pub mod input;
+pub mod rectnest;
 pub mod report;
 pub mod solver;
 pub mod voxel;
