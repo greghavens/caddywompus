@@ -9,6 +9,80 @@ use crate::error::{DrawingError, DrawingResult, rejected_index};
 use crate::geometry2d::ViewGeometry;
 use crate::view::{CurveRef, DrawingPoint, RoundKind};
 
+/// The lines of a center mark at `center` on a circle of `radius` (paper mm), in drawing
+/// order: per axis (X, then Y) a small cross line, then, on circles larger than the cross
+/// plus the gap, the arm past the gap out to `extension` beyond the circle on the positive
+/// side and on the negative side.
+#[must_use]
+pub(crate) fn mark_lines(center: Point2, radius: f64, extension: f64) -> Vec<(Point2, Point2)> {
+    use crate::render::{CENTER_MARK_CROSS_MM, CENTER_MARK_GAP_MM};
+    let half = CENTER_MARK_CROSS_MM / 2.0;
+    let mut out = Vec::new();
+    for dir in [cw_math::Vector2::X, cw_math::Vector2::Y] {
+        out.push((center - dir * half, center + dir * half));
+        if radius >= half + CENTER_MARK_GAP_MM {
+            let from = half + CENTER_MARK_GAP_MM;
+            let to = radius + extension;
+            out.push((center + dir * from, center + dir * to));
+            out.push((center - dir * from, center - dir * to));
+        }
+    }
+    out
+}
+
+/// The ends of a center mark's lines a dimension may start from, in this order: leftmost
+/// and rightmost (by x, a later point replacing an earlier one within 1e-6), lowest and
+/// highest (by y, likewise).
+#[must_use]
+pub(crate) fn mark_ends(center: Point2, radius: f64, extension: f64) -> Option<[Point2; 4]> {
+    fn put(map: &mut Vec<(f64, Point2)>, key: f64, p: Point2) {
+        match map.iter_mut().find(|(k, _)| (k - key).abs() <= 1e-6) {
+            Some(slot) => slot.1 = p,
+            None => {
+                let at = map.partition_point(|(k, _)| *k < key);
+                map.insert(at, (key, p));
+            }
+        }
+    }
+    let (mut by_x, mut by_y) = (Vec::new(), Vec::new());
+    for (a, b) in mark_lines(center, radius, extension) {
+        put(&mut by_x, a.x, a);
+        put(&mut by_x, b.x, b);
+        put(&mut by_y, a.y, a);
+        put(&mut by_y, b.y, b);
+    }
+    Some([
+        by_x.first()?.1,
+        by_x.last()?.1,
+        by_y.first()?.1,
+        by_y.last()?.1,
+    ])
+}
+
+impl Drawing {
+    /// Where a center mark on `curve` is drawn (its centre, break-mapped) and its radius, for
+    /// the first center mark on that curve.
+    pub(crate) fn center_mark_on(&self, curve: CurveRef) -> Option<(Point2, f64)> {
+        self.sheets.iter().find_map(|s| {
+            let m = s.content.center_marks.iter().find(|m| m.curve == curve)?;
+            let c = s
+                .content
+                .views
+                .iter()
+                .find(|v| v.id == curve.view)
+                .map_or(m.center, |v| v.break_map(m.center));
+            Some((c, m.radius))
+        })
+    }
+
+    /// The ends of the center mark on `curve` (see [`mark_ends`]).
+    pub(crate) fn center_mark_ends(&self, curve: CurveRef) -> Option<(Point2, [Point2; 4])> {
+        let (c, r) = self.center_mark_on(curve)?;
+        let ends = mark_ends(c, r, crate::view::center_extension_mm(self.standard()))?;
+        Some((c, ends))
+    }
+}
+
 /// One center mark.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CenterMark {
