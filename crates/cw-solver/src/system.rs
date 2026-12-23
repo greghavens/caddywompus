@@ -3119,6 +3119,7 @@ impl ConstraintSystem {
 
 fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
     match c {
+        Constraint2D::EqualPointLineDistances { geom, .. } => *geom = g,
         Constraint2D::PointPointDistance { geom, .. }
         | Constraint2D::PointLineDistance { geom, .. }
         | Constraint2D::LineLineDistance { geom, .. }
@@ -3226,6 +3227,19 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         }
     };
     match c {
+        Constraint2D::EqualPointLineDistances {
+            point1_body,
+            line1_body,
+            point2_body,
+            line2_body,
+            absolute,
+            ..
+        } => {
+            for b in [point1_body, line1_body, point2_body, line2_body] {
+                args.push(JournalArg::Body(*b));
+            }
+            args.push(JournalArg::Number(f64::from(u8::from(*absolute))));
+        }
         Constraint2D::PointPointDistance {
             geom,
             value,
