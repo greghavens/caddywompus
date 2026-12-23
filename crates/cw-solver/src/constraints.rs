@@ -762,6 +762,20 @@ pub enum Constraint2D {
         bias: Local,
         fixed: Option<f64>,
     },
+    /// Line `line1 → line2` on body A tangent to host curve `curve` (in body B's frame):
+    /// built as [`Self::PerpendicularLineCurve`] with the curve tangent at `value` (the
+    /// handle's value, zero for a plain tangency, the two running the same way) from the
+    /// line's direction instead of `π/2`; a change of the value rebuilds it.
+    TangentLineCurve {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+        curve: Box<dyn crate::geom::HostCurve>,
+        param: usize,
+        bias: Local,
+        fixed: Option<f64>,
+        value: f64,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -873,6 +887,7 @@ impl Constraint2D {
             | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
+            | Self::TangentLineCurve { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -999,7 +1014,8 @@ impl Constraint2D {
             | Self::OffsetCircles { value, .. }
             | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
-            | Self::DirectionAngle { value, .. } => Some(*value),
+            | Self::DirectionAngle { value, .. }
+            | Self::TangentLineCurve { value, .. } => Some(*value),
             _ => None,
         }
     }
@@ -1017,7 +1033,8 @@ impl Constraint2D {
             | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
             | Self::OffsetCircles { value, .. }
-            | Self::DirectionAngle { value, .. } => Some(value),
+            | Self::DirectionAngle { value, .. }
+            | Self::TangentLineCurve { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -1075,7 +1092,8 @@ impl Constraint2D {
             | Self::PointOnBSpline { param, .. }
             | Self::PointOnCurve { param, .. }
             | Self::PerpendicularLineBSpline { param, .. }
-            | Self::PerpendicularLineCurve { param, .. } => std::slice::from_ref(param),
+            | Self::PerpendicularLineCurve { param, .. }
+            | Self::TangentLineCurve { param, .. } => std::slice::from_ref(param),
             _ => &[],
         }
     }
@@ -1096,6 +1114,7 @@ impl Constraint2D {
                 | Self::TangentCircles { .. }
                 | Self::OffsetCircles { .. }
                 | Self::DirectionAngle { .. }
+                | Self::TangentLineCurve { .. }
         )
     }
 
@@ -1142,7 +1161,8 @@ impl Constraint2D {
             | Self::SignedCircleDistance { .. }
             | Self::CircleVarDistance { .. }
             | Self::PointOnEllipse { .. }
-            | Self::PerpendicularLineCurve { .. } => 14,
+            | Self::PerpendicularLineCurve { .. }
+            | Self::TangentLineCurve { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
             Self::EqualPointLineDistances { .. } => 13,
             Self::PointOnPolyline { .. }
@@ -1203,6 +1223,7 @@ impl Constraint2D {
             Self::TangentEllipseCurve { .. } => "TangentEllipseCurve",
             Self::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
             Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
+            Self::TangentLineCurve { .. } => "TangentLineCurve",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -1343,6 +1364,7 @@ impl Constraint2D {
             | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
+            | Self::TangentLineCurve { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
@@ -1969,7 +1991,8 @@ impl Constraint2D {
             }
             Self::SymmetricDirections { .. }
             | Self::SymmetricLines { .. }
-            | Self::PerpendicularLineCurve { .. } => out[0] = R::c(0.0),
+            | Self::PerpendicularLineCurve { .. }
+            | Self::TangentLineCurve { .. } => out[0] = R::c(0.0),
             Self::PerpendicularLineBSpline {
                 geom,
                 line1,
