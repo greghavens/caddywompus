@@ -12,7 +12,7 @@
 //! listed reuses that index, and anything else is appended. One recipe build keeps the
 //! face, edge and vertex data it has made so far, so shared neighbours are made once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::match_context::{MatchContext, RichMatchResult};
 use crate::recipe::Recipe;
@@ -50,6 +50,16 @@ pub trait TrackingKernel: UvKernel {
     fn vertex_face_fans(&self, vertex: Self::Entity) -> Vec<Vec<Self::Entity>>;
     /// The faces of a body, in the kernel's order.
     fn body_faces(&self, body: Self::Entity) -> Vec<Self::Entity>;
+    /// The edges of a body, in the kernel's order.
+    fn body_edges(&self, body: Self::Entity) -> Vec<Self::Entity>;
+    /// The vertices of a body, in the kernel's order.
+    fn body_vertices(&self, body: Self::Entity) -> Vec<Self::Entity>;
+    /// The faces at a vertex, in the kernel's order.
+    fn vertex_faces(&self, vertex: Self::Entity) -> Vec<Self::Entity>;
+    /// The loops an edge lies in, in the kernel's order.
+    fn edge_loops(&self, edge: Self::Entity) -> Vec<Self::Entity>;
+    /// The edges of a loop, in the kernel's order.
+    fn loop_edges(&self, lp: Self::Entity) -> Vec<Self::Entity>;
     /// What an entity is: 1 body, 2 face, 3 edge, 4 vertex, 0 anything else.
     fn entity_kind(&self, entity: Self::Entity) -> i32;
     /// The body an entity belongs to.
@@ -919,6 +929,611 @@ pub fn match_face_data<K: TrackingKernel>(
     }
     out
 }
+/// A result for `entity` with `confidence`.
+fn rich<E>(entity: E, confidence: u32) -> RichMatchResult<E> {
+    RichMatchResult { entity, confidence }
+}
+
+/// The first result for `entity` in `list`.
+fn find_result<E: PartialEq + Copy>(
+    list: &[RichMatchResult<E>],
+    entity: E,
+) -> Option<RichMatchResult<E>> {
+    list.iter().find(|r| r.entity == entity).copied()
+}
+
+/// The entities of `list`, in order.
+fn entities<E: Copy>(list: &[RichMatchResult<E>]) -> Vec<E> {
+    list.iter().map(|r| r.entity).collect()
+}
+
+/// Removes repeats that follow each other, keeping the first.
+fn unique_adjacent<E: PartialEq>(list: &mut Vec<E>) {
+    list.dedup();
+}
+
+/// The vertices shared by an edge of `a` and a different edge of `b`, each once, in the
+/// order found.
+fn common_vertices<K: TrackingKernel>(
+    kernel: &K,
+    a: &[K::Entity],
+    b: &[K::Entity],
+) -> Vec<K::Entity> {
+    let mut out = Vec::new();
+    for &ea in a {
+        for &eb in b {
+            if ea == eb {
+                continue;
+            }
+            let va = kernel.edge_vertices(ea);
+            let vb = kernel.edge_vertices(eb);
+            for v in va {
+                if vb.contains(&v) && !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The candidates the own naming information at `index` of `tags` gives for entities of
+/// `kind` (3 edges, 4 vertices): exact matches with confidence 1, or, with none, the
+/// partial ones with 4 followed by the level-5 matches with `loose`.
+fn own_candidates<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    info: &TagInfo,
+    kind: i32,
+    loose: u32,
+) -> Vec<RichMatchResult<K::Entity>> {
+    let main = match callback {
+        Some(cb) => collect_candidates(kernel, ctx, cb, info, kind),
+        None if kind == 3 => {
+            let mut all = Vec::new();
+            for b in ctx.get_bodies().to_vec() {
+                all.extend(kernel.body_edges(b));
+            }
+            all
+        }
+        None => {
+            let mut all: Vec<K::Entity> = ctx
+                .candidate_entities
+                .iter()
+                .copied()
+                .filter(|&e| kernel.entity_kind(e) == 4)
+                .collect();
+            if all.is_empty() {
+                for b in ctx.get_bodies().to_vec() {
+                    all.extend(kernel.body_vertices(b));
+                }
+            }
+            all
+        }
+    };
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    for &e in &main {
+        match match_score(kernel, ctx, info, e, 7, false) {
+            0 => exact.push(rich(e, 1)),
+            s if s > 0 => partial.push(rich(e, 4)),
+            _ => {}
+        }
+    }
+    if exact.is_empty() {
+        exact = partial;
+        for &e in &main {
+            if find_result(&exact, e).is_none() && match_score(kernel, ctx, info, e, 5, false) >= 0
+            {
+                exact.push(rich(e, loose));
+            }
+        }
+    }
+    exact
+}
+
+/// The edges of the context that edge data `data` of a recipe with tag list `tags`
+/// matches. The edge's own naming information gives the first candidates; the faces and
+/// vertices next to it narrow them. When the faces next to the edge are matched, the
+/// results for the reference face go into `extra`. The results are recorded in the
+/// context for the edge's tag index and reused when asked again.
+pub fn match_edge_data<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    tags: &[TagInfo],
+    data: &EdgeRecipeData,
+    extra: &mut Vec<RichMatchResult<K::Entity>>,
+) -> Vec<RichMatchResult<K::Entity>> {
+    let index = data.base.tag_index;
+    if let Some(cached) = ctx.find_tag_index_result_map(index) {
+        return cached.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut cands = Vec::new();
+    let mut own_has_entries = false;
+    if index != -1 {
+        let Some(info) = tags.get(index as usize) else {
+            return out;
+        };
+        own_has_entries = !info.is_empty();
+        cands = own_candidates(kernel, ctx, callback, info, 3, 1);
+    }
+    let faces = &data.adjacent_faces;
+    if cands.len() == 1 {
+        out.push(cands[0]);
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if faces.is_empty() {
+        out = cands;
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if cands.is_empty() && own_has_entries && faces.len() < 2 {
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let mut list: Vec<RichMatchResult<K::Entity>> = Vec::new();
+    if faces.len() == 1 {
+        list = cands.clone();
+        if list.is_empty() {
+            let found = match_face_data(kernel, ctx, callback, tags, &faces[0]);
+            for r in &found {
+                for x in kernel.face_edges(r.entity) {
+                    if find_result(&list, x).is_none() {
+                        list.push(rich(x, 0));
+                    }
+                }
+            }
+            if data.reference_face == 0 {
+                *extra = found;
+            }
+        }
+    } else {
+        let first = match_face_data(kernel, ctx, callback, tags, &faces[0]);
+        if data.reference_face == 0 {
+            *extra = first.clone();
+        }
+        let mut second = Vec::new();
+        if !first.is_empty() {
+            second = match_face_data(kernel, ctx, callback, tags, &faces[1]);
+            if data.reference_face == 1 {
+                *extra = second.clone();
+            }
+        }
+        if !first.is_empty() && !second.is_empty() {
+            let mut common = BTreeSet::new();
+            for f0 in &first {
+                fill_face_edges(kernel, ctx, f0.entity);
+                for f1 in &second {
+                    if f0.entity == f1.entity {
+                        continue;
+                    }
+                    fill_face_edges(kernel, ctx, f1.entity);
+                    let other = ctx.find_face_edges(f1.entity).clone();
+                    let own = ctx.find_face_edges(f0.entity).clone();
+                    common.extend(own.intersection(&other).copied());
+                }
+            }
+            if common.len() == 1 {
+                let only = *common.iter().next().expect("one edge");
+                if cands.len() < 2 {
+                    out.push(rich(only, 1));
+                    ctx.record_tag_index_result_map(index, &out);
+                    return out;
+                }
+                if let Some(c) = find_result(&cands, only) {
+                    out.push(c);
+                    ctx.record_tag_index_result_map(index, &out);
+                    return out;
+                }
+            } else if cands.len() < 2 {
+                list.extend(common.iter().map(|&e| rich(e, 1)));
+            } else {
+                for c in &cands {
+                    if common.contains(&c.entity) {
+                        list.push(*c);
+                    }
+                }
+            }
+        }
+    }
+    if list.len() < 2 {
+        if let Some(&first) = list.first() {
+            out.push(first);
+        }
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let verts = &data.adjacent_vertices;
+    if verts.is_empty() {
+        let first = match_face_data(kernel, ctx, callback, tags, &faces[0]);
+        list.clear();
+        for c in &cands {
+            for f in kernel.edge_faces(c.entity) {
+                if find_result(&first, f).is_some() {
+                    list.push(*c);
+                }
+            }
+        }
+        if let Some(&first) = list.first() {
+            out.push(first);
+        }
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if verts.len() == 1 {
+        let closed: Vec<_> = list
+            .iter()
+            .copied()
+            .filter(|r| kernel.edge_is_closed(r.entity))
+            .collect();
+        if !closed.is_empty() {
+            list = closed.clone();
+        }
+        if closed.len() < 2 {
+            out = list;
+            ctx.record_tag_index_result_map(index, &out);
+            return out;
+        }
+    }
+    let mut at_start: Vec<K::Entity> = Vec::new();
+    let mut at_end: Vec<K::Entity> = Vec::new();
+    let mut rest: Vec<K::Entity> = Vec::new();
+    for (i, vd) in verts.iter().enumerate() {
+        let found = entities(&match_vertex_data(kernel, ctx, callback, tags, vd));
+        match i {
+            0 => at_start.extend(found),
+            1 => at_end.extend(found),
+            _ => rest.extend(found),
+        }
+    }
+    unique_adjacent(&mut at_start);
+    unique_adjacent(&mut at_end);
+    let mut touch_start: Vec<K::Entity> = Vec::new();
+    let mut touch_end: Vec<K::Entity> = Vec::new();
+    let mut touching: Vec<RichMatchResult<K::Entity>> = Vec::new();
+    for &a in &at_start.clone() {
+        rest.push(a);
+        if !at_end.contains(&a) {
+            for &b in &at_end.clone() {
+                if at_start.contains(&b) {
+                    continue;
+                }
+                rest.push(b);
+                for r in &list {
+                    let (s, e) = (kernel.edge_start(r.entity), kernel.edge_end(r.entity));
+                    if s == a && e == b {
+                        out.push(rich(r.entity, r.confidence | 8));
+                    } else if s == a || e == a {
+                        touch_start.push(r.entity);
+                        touching.push(rich(r.entity, r.confidence | 0x10));
+                    } else if e == b || s == b {
+                        touch_end.push(r.entity);
+                        touching.push(rich(r.entity, r.confidence | 0x10));
+                    }
+                }
+            }
+        }
+        at_end.retain(|&x| x != a);
+    }
+    unique_adjacent(&mut rest);
+    if out.is_empty() {
+        if let (Some(&e1), Some(&e2)) = (touch_start.first(), touch_end.first()) {
+            for lp in kernel.edge_loops(e1) {
+                let edges = kernel.loop_edges(lp);
+                let has1 = edges.contains(&e1);
+                let has2 = edges.contains(&e2);
+                let mut in_loop = Vec::new();
+                for &x in &edges {
+                    for r in &list {
+                        if r.entity == x {
+                            in_loop.push(rich(r.entity, r.confidence | 0x10));
+                        }
+                    }
+                }
+                if has1 && has2 {
+                    for r in in_loop {
+                        if find_result(&touching, r.entity).is_none() {
+                            touching.push(r);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if !touching.is_empty() {
+            out = touching;
+        } else {
+            let mut by_count: BTreeMap<usize, Vec<RichMatchResult<K::Entity>>> = BTreeMap::new();
+            for r in &list {
+                let vs = kernel.edge_vertices(r.entity);
+                let n = rest.iter().filter(|x| vs.contains(x)).count();
+                by_count.entry(n).or_default().push(*r);
+            }
+            if let Some((_, best)) = by_count.into_iter().next_back() {
+                out = best;
+            }
+        }
+    }
+    ctx.record_tag_index_result_map(index, &out);
+    out
+}
+
+/// Fills the context's edge set for `face` from the kernel when it is empty.
+fn fill_face_edges<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    face: K::Entity,
+) {
+    if ctx.find_face_edges(face).is_empty() {
+        let edges = kernel.face_edges(face);
+        ctx.find_face_edges(face).extend(edges);
+    }
+}
+
+/// How one candidate vertex is chosen when it is the only one left: with fewer than two
+/// candidates it is taken with confidence 0, otherwise its own candidate result is taken
+/// when there is one.
+fn choose_single<E: PartialEq + Copy>(
+    cands: &[RichMatchResult<E>],
+    vertex: E,
+    out: &mut Vec<RichMatchResult<E>>,
+) {
+    if cands.len() < 2 {
+        out.push(rich(vertex, 0));
+    } else if let Some(c) = find_result(cands, vertex) {
+        out.push(c);
+    }
+}
+
+/// The vertices of the context that vertex data `data` of a recipe with tag list `tags`
+/// matches. The vertex's own naming information gives the first candidates; the edges it
+/// is referenced from, the faces next to it and its parameter-direction orders narrow
+/// them. The results are recorded in the context for the vertex's tag index and reused
+/// when asked again.
+pub fn match_vertex_data<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    tags: &[TagInfo],
+    data: &VertexRecipeData,
+) -> Vec<RichMatchResult<K::Entity>> {
+    let index = data.base.tag_index;
+    if let Some(cached) = ctx.find_tag_index_result_map(index) {
+        return cached.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut cands = Vec::new();
+    if index != -1 {
+        let Some(info) = tags.get(index as usize) else {
+            return out;
+        };
+        cands = own_candidates(kernel, ctx, callback, info, 4, 4);
+    }
+    if cands.len() == 1 {
+        out.push(cands[0]);
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let refs = &data.reference_edges;
+    let mut lists = Vec::new();
+    for r in refs {
+        let mut unused = Vec::new();
+        let found = match_edge_data(kernel, ctx, callback, tags, r, &mut unused);
+        if !found.is_empty() {
+            lists.push(found);
+        }
+    }
+    if lists.len() == 1 {
+        for r in &lists[0] {
+            for v in kernel.edge_vertices(r.entity) {
+                cands.push(rich(v, 1));
+            }
+        }
+    } else if lists.len() >= 2 {
+        let first = entities(&lists[0]);
+        let shared = common_vertices(kernel, &first, &entities(&lists[1]));
+        cands.clear();
+        let chosen = if lists.len() == 2 {
+            shared
+        } else {
+            let mut more = Vec::new();
+            for l in &lists[2..] {
+                for z in common_vertices(kernel, &first, &entities(l)) {
+                    if shared.is_empty() || shared.contains(&z) {
+                        more.push(z);
+                    }
+                }
+            }
+            if more.is_empty() { shared } else { more }
+        };
+        cands.extend(chosen.into_iter().map(|v| rich(v, 1)));
+    }
+    if cands.len() == 1 {
+        out.push(cands[0]);
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let faces = &data.adjacent_faces;
+    if faces.is_empty() {
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if faces.len() < 2 && cands.len() < 2 && index != -1 && !refs.is_empty() {
+        out = cands;
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let mut by_face: BTreeMap<i32, BTreeSet<K::Entity>> = BTreeMap::new();
+    for (k, fd) in faces.iter().enumerate() {
+        let found: BTreeSet<_> = match_face_data(kernel, ctx, callback, tags, fd)
+            .iter()
+            .map(|r| r.entity)
+            .collect();
+        if !found.is_empty() {
+            by_face.insert(k as i32, found);
+        }
+    }
+    if by_face.is_empty() {
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if faces.len() > 1 && by_face.len() < 2 {
+        out = cands;
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let mut allowed: Vec<K::Entity> = ctx
+        .candidate_entities
+        .iter()
+        .copied()
+        .filter(|&e| kernel.entity_kind(e) == 4)
+        .collect();
+    if allowed.is_empty() {
+        allowed = entities(&cands);
+    }
+    let mut neighbours: BTreeMap<K::Entity, Vec<K::Entity>> = BTreeMap::new();
+    let mut picked: Vec<K::Entity> = Vec::new();
+    let first_set = by_face.values().next().expect("one face set").clone();
+    for &f in &first_set {
+        for x in kernel.face_vertices(f) {
+            let mut around = kernel.vertex_faces(x);
+            around.retain(|&g| g != f);
+            if around.len() > 1 {
+                neighbours.entry(x).or_insert(around);
+            }
+            if !picked.contains(&x) {
+                if allowed.is_empty() {
+                    picked.push(x);
+                } else {
+                    for &c in &allowed {
+                        if c == x {
+                            picked.push(x);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if picked.is_empty() {
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    if picked.len() == 1 {
+        choose_single(&cands, picked[0], &mut out);
+        ctx.record_tag_index_result_map(index, &out);
+        return out;
+    }
+    let wide = by_face.len() > 2;
+    for set in by_face.values().skip(1) {
+        let mut seen = BTreeSet::new();
+        let mut closing: Vec<K::Entity> = Vec::new();
+        let mut here: Vec<K::Entity> = Vec::new();
+        for &f in set {
+            for x in kernel.face_vertices(f) {
+                if wide
+                    && !seen.contains(&x)
+                    && let Some(around) = neighbours.get_mut(&x)
+                    && let Some(pos) = around.iter().position(|&g| g == f)
+                {
+                    seen.insert(x);
+                    around.remove(pos);
+                    if around.is_empty() && !closing.contains(&x) {
+                        closing.push(x);
+                    }
+                }
+                if !here.contains(&x) && (allowed.is_empty() || allowed.contains(&x)) {
+                    here.push(x);
+                }
+            }
+        }
+        if !closing.is_empty() {
+            picked = closing;
+        }
+        let kept: Vec<K::Entity> = picked
+            .iter()
+            .copied()
+            .filter(|p| here.contains(p))
+            .collect();
+        if kept.len() == 1 {
+            choose_single(&cands, kept[0], &mut out);
+            ctx.record_tag_index_result_map(index, &out);
+            return out;
+        }
+        if !kept.is_empty() {
+            picked = kept;
+        }
+    }
+    let mut sorted = picked;
+    sorted.sort();
+    sorted.dedup();
+    let mut use_orders = !data.uv_orders.is_empty();
+    if use_orders {
+        let mut local = FaceUvDataComputer::new();
+        let computer = match ctx.uv_computer.as_mut() {
+            Some(c) => c,
+            None => &mut local,
+        };
+        let mut counts: BTreeMap<K::Entity, usize> = BTreeMap::new();
+        let mut by_code: BTreeMap<i32, Vec<K::Entity>> = BTreeMap::new();
+        for &l in &sorted {
+            for (k, set) in &by_face {
+                let Some(stored) = data.uv_orders.get(k) else {
+                    continue;
+                };
+                for &f in set {
+                    let mut computed = UvOrderData::default();
+                    computer.compute_uv_data_for_vertex(kernel, l, f, &mut computed, false);
+                    let (fits, code) = stored.compare_with_computed(&computed);
+                    if fits {
+                        if code == 1 {
+                            *counts.entry(l).or_insert(0) += 1;
+                        } else {
+                            by_code.entry(code).or_default().push(l);
+                        }
+                    }
+                }
+            }
+        }
+        if !counts.is_empty() {
+            for (&l, &n) in &counts {
+                if n == data.uv_orders.len() {
+                    out.push(rich(l, 1));
+                }
+            }
+            if out.is_empty() {
+                out.extend(counts.keys().map(|&l| rich(l, 1)));
+            }
+        } else if let Some((_, best)) = by_code.into_iter().next() {
+            out.extend(best.into_iter().map(|l| rich(l, 0)));
+        } else {
+            use_orders = false;
+        }
+    }
+    if !use_orders {
+        if sorted.len() == 1 {
+            if cands.len() < 2 {
+                out.push(rich(sorted[0], 1));
+            } else if let Some(c) = find_result(&cands, sorted[0]) {
+                out.push(c);
+            }
+        } else if sorted.len() < 2 || cands.len() < 2 {
+            out.extend(sorted.iter().map(|&l| rich(l, 0)));
+        } else {
+            for &l in &sorted {
+                if let Some(c) = find_result(&cands, l) {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    ctx.record_tag_index_result_map(index, &out);
+    out
+}
+
 /// Makes the recipes of faces.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceTrackerV1;
@@ -999,6 +1614,7 @@ impl VertexTrackerV1 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::recipe_data::BaseRecipeData;
     use crate::tags::{GenericTagAttribDef, TagData};
 
     /// A small model: entities are numbers; adjacency is given by tables.
@@ -1015,6 +1631,11 @@ pub(crate) mod tests {
         pub vertex_edges: BTreeMap<u32, Vec<u32>>,
         pub fans: BTreeMap<u32, Vec<Vec<u32>>>,
         pub body_faces: BTreeMap<u32, Vec<u32>>,
+        pub body_edges: BTreeMap<u32, Vec<u32>>,
+        pub body_verts: BTreeMap<u32, Vec<u32>>,
+        pub vertex_faces: BTreeMap<u32, Vec<u32>>,
+        pub edge_loops: BTreeMap<u32, Vec<u32>>,
+        pub loop_edges: BTreeMap<u32, Vec<u32>>,
         pub kinds: BTreeMap<u32, i32>,
         pub bodies: BTreeMap<u32, u32>,
     }
@@ -1065,6 +1686,21 @@ pub(crate) mod tests {
         }
         fn body_faces(&self, b: u32) -> Vec<u32> {
             self.body_faces.get(&b).cloned().unwrap_or_default()
+        }
+        fn body_edges(&self, b: u32) -> Vec<u32> {
+            self.body_edges.get(&b).cloned().unwrap_or_default()
+        }
+        fn body_vertices(&self, b: u32) -> Vec<u32> {
+            self.body_verts.get(&b).cloned().unwrap_or_default()
+        }
+        fn vertex_faces(&self, v: u32) -> Vec<u32> {
+            self.vertex_faces.get(&v).cloned().unwrap_or_default()
+        }
+        fn edge_loops(&self, e: u32) -> Vec<u32> {
+            self.edge_loops.get(&e).cloned().unwrap_or_default()
+        }
+        fn loop_edges(&self, l: u32) -> Vec<u32> {
+            self.loop_edges.get(&l).cloned().unwrap_or_default()
         }
         fn entity_kind(&self, e: u32) -> i32 {
             self.kinds.get(&e).copied().unwrap_or(0)
@@ -1444,5 +2080,166 @@ pub(crate) mod tests {
         assert_eq!(b.face, FaceRecipeData::new(0, -1));
         assert_eq!(b.adjacent_edges.len(), 1);
         assert!(r.is_bounded_face_recipe());
+    }
+
+    fn r(entity: u32, confidence: u32) -> RichMatchResult<u32> {
+        RichMatchResult { entity, confidence }
+    }
+
+    fn edge_data(
+        index: i32,
+        faces: Vec<FaceRecipeData>,
+        verts: Vec<VertexRecipeData>,
+    ) -> EdgeRecipeData {
+        EdgeRecipeData {
+            base: BaseRecipeData::new(index),
+            adjacent_faces: faces,
+            adjacent_vertices: verts,
+            ..EdgeRecipeData::default()
+        }
+    }
+
+    fn vertex_data(
+        index: i32,
+        faces: Vec<FaceRecipeData>,
+        refs: Vec<EdgeRecipeData>,
+    ) -> VertexRecipeData {
+        VertexRecipeData::new(index, faces, refs, BTreeMap::new())
+    }
+
+    /// Body 1: faces 10 (edges 20, 21) and 11 (edges 21, 22); edge 20 runs 30 to 31, 21
+    /// runs 31 to 32 and 22 runs 32 to 33. Entities in `named` carry an own tag.
+    fn strip(named: &[(u32, &str)]) -> Model {
+        let mut m = Model::default();
+        for (f, es) in [(10, vec![20, 21]), (11, vec![21, 22])] {
+            m.kinds.insert(f, 2);
+            m.bodies.insert(f, 1);
+            m.body_faces.entry(1).or_default().push(f);
+            m.face_edges.insert(f, es);
+        }
+        for (e, a, b) in [(20, 30, 31), (21, 31, 32), (22, 32, 33)] {
+            m.kinds.insert(e, 3);
+            m.bodies.insert(e, 1);
+            m.body_edges.entry(1).or_default().push(e);
+            m.edge_verts.insert(e, (a, b));
+        }
+        m.edge_faces.insert(20, vec![10]);
+        m.edge_faces.insert(21, vec![10, 11]);
+        m.edge_faces.insert(22, vec![11]);
+        m.face_verts.insert(10, vec![30, 31, 32]);
+        m.face_verts.insert(11, vec![31, 32, 33]);
+        for v in 30..34 {
+            m.kinds.insert(v, 4);
+            m.bodies.insert(v, 1);
+            m.body_verts.entry(1).or_default().push(v);
+        }
+        for &(e, n) in named {
+            m.attrs.insert(e, body_with(&[(n, 1)]));
+        }
+        m
+    }
+
+    fn names(list: &[&str]) -> Vec<TagInfo> {
+        list.iter()
+            .map(|n| face_info(&[(n, 1)])[0].clone())
+            .collect()
+    }
+
+    #[test]
+    fn an_edge_is_found_by_its_own_tag_and_recorded() {
+        let m = strip(&[(21, "e")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["e"]);
+        let mut extra = Vec::new();
+        let out = match_edge_data(
+            &m,
+            &mut ctx,
+            None,
+            &tags,
+            &edge_data(0, vec![], vec![]),
+            &mut extra,
+        );
+        assert_eq!(out, vec![r(21, 1)]);
+        assert_eq!(ctx.find_tag_index_result_map(0), Some(&[r(21, 1)][..]));
+    }
+
+    #[test]
+    fn an_edge_between_two_matched_faces_is_their_common_edge() {
+        let m = strip(&[(10, "f"), (11, "g")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["f", "g"]);
+        let mut extra = Vec::new();
+        let mut d = edge_data(
+            -1,
+            vec![FaceRecipeData::new(0, -1), FaceRecipeData::new(1, -1)],
+            vec![],
+        );
+        d.reference_face = 1;
+        let out = match_edge_data(&m, &mut ctx, None, &tags, &d, &mut extra);
+        assert_eq!(out, vec![r(21, 1)]);
+        assert_eq!(extra, vec![r(11, 1)]);
+        // Index -1 is never recorded.
+        assert!(ctx.find_tag_index_result_map(-1).is_none());
+    }
+
+    #[test]
+    fn an_edge_on_one_face_is_picked_by_its_end_vertices() {
+        let m = strip(&[(10, "f"), (30, "s"), (31, "t")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["f", "s", "t"]);
+        let mut extra = Vec::new();
+        let mut d = edge_data(
+            -1,
+            vec![FaceRecipeData::new(0, -1)],
+            vec![
+                vertex_data(1, vec![], vec![]),
+                vertex_data(2, vec![], vec![]),
+            ],
+        );
+        d.reference_face = 0;
+        let out = match_edge_data(&m, &mut ctx, None, &tags, &d, &mut extra);
+        // Edge 20 runs from the first matched vertex to the second; edge 21 only touches
+        // the second and is not returned once an exact pair is found.
+        assert_eq!(out, vec![r(20, 8)]);
+        assert_eq!(extra, vec![r(10, 1)]);
+    }
+
+    #[test]
+    fn without_vertices_one_face_gives_no_edge_from_its_edge_list() {
+        let m = strip(&[(10, "f")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["f"]);
+        let mut extra = Vec::new();
+        let d = edge_data(-1, vec![FaceRecipeData::new(0, -1)], vec![]);
+        // The face's edges are narrowed by the own candidates, of which there are none.
+        assert!(match_edge_data(&m, &mut ctx, None, &tags, &d, &mut extra).is_empty());
+    }
+
+    #[test]
+    fn a_vertex_is_found_by_its_own_tag_or_where_its_edges_meet() {
+        let m = strip(&[(31, "v"), (20, "a"), (21, "b")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["v", "a", "b"]);
+        let own = match_vertex_data(&m, &mut ctx, None, &tags, &vertex_data(0, vec![], vec![]));
+        assert_eq!(own, vec![r(31, 1)]);
+        let mut fresh = MatchContext::new(None, vec![1], 5, |_| None);
+        let refs = vec![edge_data(1, vec![], vec![]), edge_data(2, vec![], vec![])];
+        let met = match_vertex_data(&m, &mut fresh, None, &tags, &vertex_data(-1, vec![], refs));
+        assert_eq!(met, vec![r(31, 1)]);
+    }
+
+    #[test]
+    fn a_vertex_on_two_matched_faces_is_one_of_their_shared_vertices() {
+        let m = strip(&[(10, "f"), (11, "g")]);
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["f", "g"]);
+        let d = vertex_data(
+            -1,
+            vec![FaceRecipeData::new(0, -1), FaceRecipeData::new(1, -1)],
+            vec![],
+        );
+        let out = match_vertex_data(&m, &mut ctx, None, &tags, &d);
+        // Both shared vertices are left; without orders they come back with confidence 0.
+        assert_eq!(out, vec![r(31, 0), r(32, 0)]);
     }
 }
