@@ -243,26 +243,23 @@ pub(crate) fn pull_back_to_knot(
     false
 }
 
-/// The kernel's box of a spline curve: the box of its control points, each taken back from
-/// its weighted form as `Pw·(1/w)`, grown by `tol` on every side.
+/// The kernel's box of a spline curve: the box of its control points as the kernel stores
+/// them, unweighted (`Pw·(1/w)`, as the evaluator reads them), grown by `tol` on every side.
 ///
 /// The control points are folded in order: the first one is the box, and each later one
 /// moves a side only when it is strictly beyond it (`lo = lo < p ? lo : p`,
-/// `hi = hi > p ? hi : p`). `None` while a weight is not positive: the kernel then splits
-/// the curve and joins the boxes of its pieces.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN weights count as not positive.
-pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Option<Bbox> {
+/// `hi = hi > p ? hi : p`). The weights play no part: the kernel only looks at them, and
+/// splits the curve where one is not positive, for curves it stores weighted, which a
+/// converted curve is not.
+pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     let rational = c.is_rational();
     let hw = c.homogeneous_points();
-    if rational && hw.iter().any(|q| !(0.0 < q[3])) {
-        return None;
-    }
     let mut lo = [0.0; 3];
     let mut hi = [0.0; 3];
     for (k, q) in hw.iter().enumerate() {
         let p = if rational {
             let inv = 1.0 / q[3];
-            [inv * q[0], inv * q[1], inv * q[2]]
+            [q[0] * inv, q[1] * inv, q[2] * inv]
         } else {
             [q[0], q[1], q[2]]
         };
@@ -276,10 +273,10 @@ pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Option<Bbox> {
             hi[i] = if hi[i] > p[i] { hi[i] } else { p[i] };
         }
     }
-    Some(Bbox::from_points(
+    Bbox::from_points(
         [lo[0] - tol, lo[1] - tol, lo[2] - tol],
         [hi[0] + tol, hi[1] + tol, hi[2] + tol],
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -353,15 +350,15 @@ mod tests {
     fn control_box_holds_the_control_points_grown_by_the_tolerance() {
         let k = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
         let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
-        let b = control_box(&c, 0.5).unwrap();
+        let b = control_box(&c, 0.5);
         assert_eq!(b.lo, [-0.5, -1.5, -1.2]);
         assert_eq!(b.hi, [5.5, 2.5, 1.5]);
         let w = [1.0, 2.0, 0.5, 1.0, 1.0, 1.0];
         let r = NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap();
-        let rb = control_box(&r, 0.0).unwrap();
+        let rb = control_box(&r, 0.0);
         assert!((rb.hi[1] - 2.0).abs() < 1e-15 && (rb.lo[1] + 1.0).abs() < 1e-15);
-        let bad = [1.0, -2.0, 0.5, 1.0, 1.0, 1.0];
-        let n = NurbsCurve::create_rational(&net(), 3, &k, &bad, false).unwrap();
-        assert!(control_box(&n, 0.0).is_none());
+        let neg = [1.0, -2.0, 0.5, 1.0, 1.0, 1.0];
+        let n = NurbsCurve::create_rational(&net(), 3, &k, &neg, false).unwrap();
+        assert!((control_box(&n, 0.0).hi[1] - 2.0).abs() < 1e-15);
     }
 }
