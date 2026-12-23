@@ -509,6 +509,7 @@ fn remove_freedoms(
         | Constraint2D::TangentCircleCurve { .. }
         | Constraint2D::TangentEllipseCurve { .. }
         | Constraint2D::PerpendicularLineBSpline { .. }
+        | Constraint2D::TangentLineBSpline { .. }
         | Constraint2D::PerpendicularLineCurve { .. }
         | Constraint2D::TangentLineCurve { .. }
         | Constraint2D::PointOnCircle { .. }
