@@ -165,6 +165,8 @@ pub trait Kernel {
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
     /// The distance from `point` to `face` (`getEntityPointDistance` on a face).
     fn face_point_distance(&self, face: usize, point: V3) -> f64;
+    /// The least distance between an edge and a face (`getEntityEntityDistance`).
+    fn edge_face_distance(&self, edge: usize, face: usize) -> f64;
     /// The edge of the coedge after the partner of the edge's first coedge.
     fn edge_partner_next_edge(&self, edge: usize) -> Option<usize>;
     /// The edge of the coedge before the partner of the edge's first coedge.
@@ -385,6 +387,31 @@ pub fn edge_middle_position(k: &dyn Kernel, edge: usize) -> V3 {
         return add(s, scale(sub(e, s), 0.5));
     }
     k.edge_middle_position(edge).unwrap_or([0.0; 3])
+}
+
+/// `getFaceFaceIntersection`: the first edge of `a` that `b` also has.
+#[must_use]
+pub fn face_face_intersection(k: &dyn Kernel, a: usize, b: usize) -> Option<usize> {
+    let theirs = k.face_edges(b);
+    k.face_edges(a).into_iter().find(|e| theirs.contains(e))
+}
+
+/// `locateFaceByPos`: the face of `faces` nearest `point` among those the point
+/// lies on; the first of equally near faces wins.
+#[must_use]
+pub fn locate_face_by_pos(k: &dyn Kernel, point: V3, faces: &[usize]) -> Option<usize> {
+    let mut best = None;
+    let mut best_d = 2_147_483_647.0;
+    for &f in faces {
+        if k.check_position_on_face(point, f) {
+            let d = k.face_point_distance(f, point);
+            if d < best_d {
+                best = Some(f);
+                best_d = d;
+            }
+        }
+    }
+    best
 }
 
 /// `calculateAggregateLength`: the summed edge lengths.
