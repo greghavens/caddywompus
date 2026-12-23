@@ -54,6 +54,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointOnEllipse { .. } => "PointOnEllipse",
         Constraint2D::PointOnPolyline { .. } => "PointOnPolyline",
         Constraint2D::PointOnBSpline { .. } => "PointOnBSpline",
+        Constraint2D::PatternSlot { .. } => "PatternSlot",
         Constraint2D::PointOnCurve { .. } => "PointOnCurve",
         Constraint2D::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
         Constraint2D::TangentLineEllipse { .. } => "TangentLineEllipse",
@@ -367,6 +368,17 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 param: 0,
                 bias: Local::pt(0.0, 0.0),
                 fixed: None,
+            },
+        ),
+        (
+            "PatternSlot",
+            Constraint2D::PatternSlot {
+                geom: geom(),
+                point: Local::pt(0.0, 0.0),
+                centre: Local::pt(0.0, 0.0),
+                k: 1.0,
+                radius: 1.0,
+                var: DimVar::Own(0),
             },
         ),
         (
@@ -725,10 +737,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 50);
+    assert_eq!(names.len(), 51);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 50);
+    assert_eq!(names.len(), 51);
 }
 
 #[test]
