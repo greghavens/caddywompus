@@ -401,6 +401,28 @@ impl ConstraintSystem {
                     curve.closest_param(V2::new(local.x, local.y), self.aux[*param], lin);
             }
         }
+        // A point on a host curve with a free parameter, farther than the linear tolerance
+        // from the curve point at its parameter, has the host place the parameter at the
+        // point's closest curve point.
+        if let Constraint2D::PointOnCurve {
+            geom,
+            point,
+            curve,
+            param,
+            fixed: None,
+            ..
+        } = c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+            && *param < self.aux.len()
+        {
+            let q = self.world_point(a, *point);
+            let on = curve.eval(self.aux[*param])[0];
+            let at = self.world_point(b, Local::pt(on.x, on.y));
+            if q.minus(at).len() > self.tol.linear_tolerance() {
+                let local = to_local(self.pose_of(b), q);
+                self.aux[*param] = curve.closest_param(V2::new(local.x, local.y), self.aux[*param]);
+            }
+        }
         // A point on a polyline farther than the linear tolerance from the polyline point
         // at its parameter moves the parameter to the closest point.
         if let Constraint2D::PointOnPolyline {
