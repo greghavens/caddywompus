@@ -355,3 +355,20 @@ mod area {
         assert_eq!(c[2], 0.0);
     }
 }
+
+#[test]
+fn a_cylinder_has_the_exact_volume_from_its_b_rep() {
+    let mut d = Design::new_parametric();
+    // Height 3 cm, diameter 2 cm.
+    feature(&mut d, FeatureClass::Cylinder, &["3 cm", "2 cm"]);
+    let root = d.root_component_key();
+    let p = d
+        .physical_properties(&[MassInput::Component(root)], CalculationAccuracy::VeryHigh)
+        .unwrap();
+    let volume = std::f64::consts::PI * 3.0;
+    assert!((p.volume() - volume).abs() < 1e-6 * volume, "{}", p.volume());
+    let area = 2.0 * std::f64::consts::PI + 2.0 * std::f64::consts::PI * 3.0;
+    assert!((p.area() - area).abs() < 1e-6 * area, "{}", p.area());
+    let c = p.center_of_mass();
+    close(c[2], 1.5);
+}
