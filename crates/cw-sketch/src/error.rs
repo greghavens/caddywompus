@@ -278,6 +278,10 @@ impl SketchError {
                 _ => "an argument has an unacceptable value",
             },
             Self::InvalidInput(name) => match *name {
+                "svg_not_found" => "the SVG file was not found",
+                "svg_unreadable" => "the SVG file could not be read as XML",
+                "svg_invalid" => "the file is not a valid SVG file",
+                "svg_number" => "a number in the SVG file could not be read",
                 "formattedText" => "the text input's formattedText is not valid",
                 "height" => "the text input's height is not valid",
                 "position" => "the text input's position is not valid",
