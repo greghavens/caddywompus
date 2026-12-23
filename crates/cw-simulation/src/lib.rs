@@ -33,6 +33,7 @@ pub mod enums;
 pub mod errfile;
 pub mod error;
 pub mod jobxml;
+pub mod json;
 pub mod krypton;
 pub mod loadcase;
 pub mod loads;
