@@ -19,7 +19,7 @@
 mod analysis;
 mod compound;
 mod least_motion;
-mod linsolve;
+pub(crate) mod linsolve;
 
 use std::collections::HashMap;
 
