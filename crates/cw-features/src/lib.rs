@@ -157,7 +157,7 @@ pub use direct_edit::{
     OffsetFacesFeatures, OffsetFacesState, RemoveFeature, RemoveFeatures, RemoveItem, RemoveState,
     ReplaceFaceFeature, ReplaceFaceFeatureInput, ReplaceFaceFeatures, ReplaceFaceState,
     ReplaceFaceTarget, ReverseNormalFeature, ReverseNormalFeatures, ReverseNormalState,
-    add_merge_faces, add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
+    add_merge_faces, add_offset_faces, add_remove, add_replace_face, add_reverse_normal, add_reverse_normal_raw,
 };
 pub use draft::{
     DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,
