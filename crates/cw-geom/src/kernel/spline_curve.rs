@@ -52,6 +52,42 @@ pub fn evaluate_sided(
     Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
+/// The parameter at which the kernel evaluates a periodic spline over `[a, b]` asked for at
+/// `t` from `side`: first taken by whole periods into the range moved `1e-10` up (looking
+/// from below) or down (looking from above), only when outside it and open at its upper end;
+/// then, still outside `[a, b]`, wrapped as `a + r` (or `b + r` for a negative remainder `r`
+/// of `t − a` by the period), the end itself when `t` was at or past `b` and the result lies
+/// within `1e-11` of a period above `a`.
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+fn periodic_parameter(a: f64, b: f64, t: f64, side: i8) -> f64 {
+    let per = b - a;
+    let (mut lo, mut hi) = (a, b);
+    if side < 0 {
+        lo += 1e-10;
+        hi += 1e-10;
+    } else if side > 0 {
+        lo -= 1e-10;
+        hi -= 1e-10;
+    }
+    let mut t = t;
+    let _ = super::periodic::map_into_range(
+        lo,
+        hi,
+        &mut t,
+        per,
+        super::periodic::MapSetting::OutsideHiOpen,
+    );
+    if !(t < a) && b >= t {
+        return t;
+    }
+    let r = (t - a) % per;
+    let mut x = if 0.0 > r { b + r } else { a + r };
+    if !(t < b) && per * 1e-11 >= x - a {
+        x = b;
+    }
+    x
+}
+
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
 /// the control polygon of the curve cut to `range`, summed. As the kernel walks it, the
 /// first leg runs from the first control point to the second and each later leg from the
@@ -193,6 +229,10 @@ pub struct Bs3 {
     pub points: Vec<[f64; 3]>,
     /// The weights, for a rational curve.
     pub weights: Option<Vec<f64>>,
+    /// Whether the curve is periodic (the kernel's form 2): an unclamped spline over
+    /// `[knots[degree], knots[points.len()]]` whose last control points repeat its first.
+    /// Only evaluation handles a periodic curve so far.
+    pub periodic: bool,
 }
 
 impl Bs3 {
@@ -217,6 +257,7 @@ impl Bs3 {
             knots: c.knots().to_vec(),
             points,
             weights: rational.then(|| hw.iter().map(|q| q[3]).collect()),
+            periodic: false,
         }
     }
 
@@ -229,6 +270,11 @@ impl Bs3 {
             side_towards_middle(t, kn[p], kn[n])
         } else {
             side
+        };
+        let t = if self.periodic {
+            periodic_parameter(kn[p], kn[n], t, side)
+        } else {
+            t
         };
         let i = kernel_span(kn, p, n, t, side);
         let rational = self.weights.is_some();
@@ -784,12 +830,14 @@ impl Bs3 {
             knots: self.knots[..=a + p].to_vec(),
             points: self.points[..a].to_vec(),
             weights: self.weights.as_ref().map(|w| w[..a].to_vec()),
+            periodic: false,
         };
         let above = Self {
             degree: p,
             knots: self.knots[a..].to_vec(),
             points: self.points[a..].to_vec(),
             weights: self.weights.as_ref().map(|w| w[a..].to_vec()),
+            periodic: false,
         };
         (Some(below), Some(above))
     }
@@ -830,6 +878,44 @@ mod tests {
     /// The kernel builds a curve's knot records from its knot array sharing a record only
     /// between neighbours of exactly equal value (no tolerance, and never for NaN), and
     /// counts spans by record: knots one ulp apart bound a span of their own.
+    /// A periodic spline is evaluated after its parameter is taken into the range by whole
+    /// periods, the range moved 1e-10 towards the side looked from: one period on gives the
+    /// same point, and a range end looked at from outside the range moves to the other end.
+    #[test]
+    fn periodic_evaluation_wraps_the_parameter() {
+        assert_eq!(periodic_parameter(2.0, 6.0, 3.3, 1), 3.3);
+        assert_eq!(periodic_parameter(2.0, 6.0, 7.3, 1), 7.3 - 4.0);
+        assert_eq!(periodic_parameter(2.0, 6.0, 6.0, 1), 2.0);
+        assert_eq!(periodic_parameter(2.0, 6.0, 2.0, -1), 6.0);
+        assert_eq!(periodic_parameter(2.0, 6.0, 2.0, 1), 2.0);
+        assert!(periodic_parameter(2.0, 6.0, f64::NAN, 1).is_nan());
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.5],
+            [2.5, -1.0, 1.0],
+            [3.0, 0.3, -0.7],
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.5],
+        ];
+        let c = Bs3 {
+            degree: 2,
+            knots: (0..9).map(f64::from).collect(),
+            points: pts,
+            weights: None,
+            periodic: true,
+        };
+        assert_eq!(
+            c.evaluate_sided(7.3, 2, 1),
+            c.evaluate_sided(7.3 - 4.0, 2, 1)
+        );
+        assert_eq!(c.evaluate_sided(6.0, 1, 1), c.evaluate_sided(2.0, 1, 1));
+        let open = Bs3 {
+            periodic: false,
+            ..c.clone()
+        };
+        assert_eq!(c.evaluate_sided(3.3, 2, 0), open.evaluate_sided(3.3, 2, 0));
+    }
+
     #[test]
     fn spans_follow_exact_knot_equality() {
         let a = 0.6_f64;
@@ -999,6 +1085,7 @@ mod tests {
             knots: k.to_vec(),
             points: q.to_vec(),
             weights: None,
+            periodic: false,
         };
         assert!(c.end_point_removable([3.0, 0.0, 0.0]));
         assert!(!c.end_point_removable([3.0, 1e-6, 0.0]));
@@ -1018,6 +1105,7 @@ mod tests {
             knots: k.to_vec(),
             points: q.to_vec(),
             weights: None,
+            periodic: false,
         };
         // A cut a hair above a knot meets at the knot's point (the cut itself lands on the
         // knot through the split's own tolerance).
