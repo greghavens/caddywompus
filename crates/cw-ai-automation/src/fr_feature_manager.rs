@@ -138,15 +138,15 @@ impl FrFeatureManager {
 
 /// The feature types a tag records; any other records type 0.
 const TAGGED_FEATURE_TYPES: [i32; 21] = [
-    0, 1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x40_0000, 0x400, 0x800, 0x1000,
-    0x2000, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000,
+    0, 1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x40_0000, 0x400, 0x800, 0x1000, 0x2000,
+    0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000,
 ];
 
 /// The face roles a tag records; any other records role 0.
 const TAGGED_FACE_ROLES: [i32; 36] = [
-    0, 1, 2, 3, 4, 5, 6, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0xc9, 0xca, 0xcb, 0xcc, 0x12d,
-    0x12e, 0x191, 0x192, 0x259, 0x25a, 0x2bd, 0x2ee, 0x2ef, 0x321, 0x70b, 0x70c, 0x70d, 0x70e,
-    0x70f, 0x710, 0x711, 0x76d, 0x76e,
+    0, 1, 2, 3, 4, 5, 6, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0xc9, 0xca, 0xcb, 0xcc, 0x12d, 0x12e,
+    0x191, 0x192, 0x259, 0x25a, 0x2bd, 0x2ee, 0x2ef, 0x321, 0x70b, 0x70c, 0x70d, 0x70e, 0x70f,
+    0x710, 0x711, 0x76d, 0x76e,
 ];
 
 /// `getFeatureType`: the type a tag records for recognised type `t`.
@@ -244,7 +244,10 @@ mod tests {
         put_feature_attributes(&mut tags, &FoundFeature::Hole(h.clone()));
         let d = tags.find_feature_attrib_def(3, 12).expect("tag");
         assert_eq!((d.feature_type, d.tag_type, d.operation), (4, 0x65, 6));
-        assert_eq!(tags.find_feature_attrib_def(4, 12).map(|d| d.tag_type), Some(0));
+        assert_eq!(
+            tags.find_feature_attrib_def(4, 12).map(|d| d.tag_type),
+            Some(0)
+        );
 
         let mut p = crate::feature_pattern::FeatureRectangularPattern::new();
         p.pattern.base.set_feature_id(20);
@@ -260,7 +263,10 @@ mod tests {
         put_feature_attributes(&mut tags, &FoundFeature::RectangularPattern(Box::new(p)));
         let a = tags.find_pattern_attrib_def(7, 20).expect("tag");
         assert!(a.is_rectangular_pattern());
-        assert_eq!((a.data[&20].occurrence_id, a.data[&20].face_association_id), (1, 0));
+        assert_eq!(
+            (a.data[&20].occurrence_id, a.data[&20].face_association_id),
+            (1, 0)
+        );
         assert_eq!(tags.get_form_feature_id(3), 12);
     }
 }
