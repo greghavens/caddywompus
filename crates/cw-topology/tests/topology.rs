@@ -374,14 +374,50 @@ fn wire_walk_follows_connections_not_storage_order() {
 }
 
 #[test]
-fn wire_coedges_on_one_edge_keep_their_stored_order() {
-    // three wire uses of one edge are never sorted around it
+fn wire_coedges_on_one_edge_enter_the_ring_after_the_stored_one() {
+    // three wire uses of one edge are never sorted around it: each use
+    // attached later enters right after the edge's stored co-edge
     let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
     let (mut topo, wire, edges) = body_with_wire(&points, &[0]);
+    let first = topo.edge(edges[0]).unwrap().coedge.unwrap();
     let second = topo.add_wire_coedge(edges[0], wire, false).unwrap();
     let third = topo.add_wire_coedge(edges[0], wire, true).unwrap();
+    assert_eq!(topo.edge(edges[0]).unwrap().coedge, Some(first));
     let ring = traversal::coedge_ring(&topo, edges[0]);
-    assert_eq!(ring[1..], [second, third]);
+    assert_eq!(ring, [first, third, second]);
+}
+
+#[test]
+fn an_open_wire_ends_at_co_edges_that_are_their_own_neighbours() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)];
+    let (topo, wire, _) = body_with_wire(&points, &[0, 1]);
+    let chain = topo.wire(wire).unwrap().coedges.clone();
+    let (a, b) = (chain[0], chain[1]);
+    assert_eq!(traversal::coedge_next(&topo, a), Some(b));
+    assert_eq!(traversal::coedge_previous(&topo, b), Some(a));
+    // the free ends point at themselves
+    assert_eq!(traversal::coedge_previous(&topo, a), Some(a));
+    assert_eq!(traversal::coedge_next(&topo, b), Some(b));
+}
+
+#[test]
+fn a_closed_wire_runs_round() {
+    let points = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)];
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let wire = topo.add_wire(cw_topology::WireOwner::Body(body)).unwrap();
+    let vertices: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+    let chain: Vec<_> = (0..3)
+        .map(|i| {
+            let j = (i + 1) % 3;
+            let edge = topo
+                .add_edge(line(points[i], points[j]), vertices[i], vertices[j])
+                .unwrap();
+            topo.add_wire_coedge(edge, wire, true).unwrap()
+        })
+        .collect();
+    assert_eq!(traversal::coedge_next(&topo, chain[2]), Some(chain[0]));
+    assert_eq!(traversal::coedge_previous(&topo, chain[0]), Some(chain[2]));
 }
 
 #[test]
