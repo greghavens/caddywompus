@@ -258,8 +258,8 @@ mod tests {
                 [10.0, 5.0, -3.0],
             ),
         ]);
-        for p in 2..4 {
-            v.view.points[p].position[2] = -3.0;
+        for p in &mut v.view.points[2..4] {
+            p.position[2] = -3.0;
         }
         v.dims = crate::ade::dimension_points(&v.view);
         let views = vec![v];
