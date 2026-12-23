@@ -55,6 +55,8 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointOnBSpline { .. } => "PointOnBSpline",
         Constraint2D::PointOnCurve { .. } => "PointOnCurve",
         Constraint2D::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
+        Constraint2D::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
+        Constraint2D::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
     }
 }
 
@@ -386,6 +388,39 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
+            "PerpendicularLineBSpline",
+            Constraint2D::PerpendicularLineBSpline {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(0.0, 1.0),
+                curve: cw_solver::geom::BSpline {
+                    degree: 1,
+                    knots: vec![0.0, 0.0, 1.0, 1.0],
+                    points: vec![
+                        cw_solver::geom::V2::new(0.0, 0.0),
+                        cw_solver::geom::V2::new(2.0, 0.0),
+                    ],
+                    weights: vec![],
+                    periodic: false,
+                },
+                param: 0,
+                bias: Local::pt(0.0, 0.0),
+                fixed: None,
+            },
+        ),
+        (
+            "PerpendicularLineCurve",
+            Constraint2D::PerpendicularLineCurve {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(0.0, 1.0),
+                curve: Box::new(Segment),
+                param: 0,
+                bias: Local::pt(0.0, 0.0),
+                fixed: None,
+            },
+        ),
+        (
             "PointOnPolyline",
             Constraint2D::PointOnPolyline {
                 geom: geom(),
@@ -512,10 +547,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 38);
+    assert_eq!(names.len(), 40);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 38);
+    assert_eq!(names.len(), 40);
 }
 
 #[test]
