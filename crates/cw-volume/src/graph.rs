@@ -1813,6 +1813,8 @@ mod tests {
             "atan2(x)",
             "clamp(x,1)",
             "select(1,2,3)",
+            "sin(x,1)",
+            "pow(2,3,4)",
         ] {
             assert!(
                 !usable("FunctionScalarToScalar", &[("function", text(bad))]),
