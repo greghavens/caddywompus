@@ -44,25 +44,22 @@ fn scale(v: &[f64], k: f64) -> Vec<f64> {
     v.iter().map(|&c| k * c).collect()
 }
 
-/// What the search leaves: the best point, its value, and the last step (doubled).
-pub(crate) struct Minimum {
-    pub x: Vec<f64>,
-    pub value: f64,
-    pub step: Vec<f64>,
-}
+/// A function of several inputs the search evaluates.
+type Objective<'a> = dyn FnMut(&mut dyn Problems, &[f64]) -> Result<f64> + 'a;
 
 /// The kernel's `NminND` with no stopping law: searches from `x0` with steps `step0` for the
 /// least value of `f` among points where `domain` is positive, stopping once a value falls
-/// below `stop`.
+/// below `stop`. Gives the best point (the kernel also hands back its value and last step,
+/// which no caller here uses).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn nmin_nd(
     p: &mut dyn Problems,
-    f: &mut dyn FnMut(&mut dyn Problems, &[f64]) -> Result<f64>,
-    domain: &mut dyn FnMut(&mut dyn Problems, &[f64]) -> Result<f64>,
+    f: &mut Objective<'_>,
+    domain: &mut Objective<'_>,
     x0: &[f64],
     step0: &[f64],
     stop: f64,
-) -> Result<Minimum> {
+) -> Result<Vec<f64>> {
     let n = x0.len();
     let mut x = x0.to_vec();
     let mut plus = vec![vec![0.0; n]; n];
@@ -78,11 +75,7 @@ pub(crate) fn nmin_nd(
     let mut flips: i32 = 0;
     let mut last: i64 = 0;
     if !(max_coord(&step) > MIN_STEP) {
-        return Ok(Minimum {
-            x,
-            value: fx,
-            step: scale(&step, 2.0),
-        });
+        return Ok(x);
     }
     loop {
         let mut code: i64 = 0;
@@ -90,7 +83,7 @@ pub(crate) fn nmin_nd(
         let mut all_in = true;
         for i in 0..n {
             plus[i].clone_from(&x);
-            plus[i][i] = step[i] + plus[i][i];
+            plus[i][i] += step[i];
             minus[i].clone_from(&x);
             minus[i][i] -= step[i];
         }
@@ -182,11 +175,7 @@ pub(crate) fn nmin_nd(
             break;
         }
     }
-    Ok(Minimum {
-        x,
-        value: fx,
-        step: scale(&step, 2.0),
-    })
+    Ok(x)
 }
 
 /// The kernel's `Nmin_quick`: the input in `[a, b]` at which `f` is least, searched from the
@@ -222,8 +211,8 @@ pub(crate) fn nmin_quick(
             0.0
         })
     };
-    let m = nmin_nd(p, &mut g, &mut domain, &[best_t], &[step], stop)?;
-    Ok(m.x[0])
+    let x = nmin_nd(p, &mut g, &mut domain, &[best_t], &[step], stop)?;
+    Ok(x[0])
 }
 
 /// The kernel's `Nmax_quick`: [`nmin_quick`] of the law's negation.
