@@ -372,12 +372,11 @@ impl ViewRun<'_> {
             }
         }
         for (_, chamfers) in &by_length {
-            let mut first_x: Option<usize> = None;
-            let mut first_y: Option<usize> = None;
+            let mut first: [Option<usize>; 2] = [None, None];
             for &c in chamfers {
                 let mut pts = Vec::new();
                 edge_points(self.vd(), &[c], &mut pts);
-                for (axis, first) in [(0usize, &mut first_x), (1, &mut first_y)] {
+                for axis in 0..2 {
                     let e = entry(self.vd(), &pts, axis, self.datum, None, self.fixed);
                     if e.from == e.to || e.from.is_empty() || e.to.is_empty() {
                         continue;
@@ -388,9 +387,15 @@ impl ViewRun<'_> {
                         &e.from[..1],
                         &e.to[..1],
                     );
-                    match (*first, made) {
-                        (None, m) => *first = m,
-                        (Some(f), Some(m)) if f != m => recipe.merge(f, m),
+                    match (first[axis], made) {
+                        (None, m) => first[axis] = m,
+                        (Some(f), Some(m)) if f != m && recipe.merge(f, m) => {
+                            for held in first.iter_mut().flatten() {
+                                if *held > m {
+                                    *held -= 1;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
