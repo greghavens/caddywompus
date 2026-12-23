@@ -1203,7 +1203,7 @@ fn read_grip_map_line(surface: &mut TsmSurface, rest: &[&str]) -> Result<(), Tsm
 // ---------------------------------------------------------------------------
 
 /// The link of `edge` that leaves `from` (one of its endpoints).
-fn link_leaving(cage: &Cage, edge: u32, from: u32) -> u32 {
+pub(crate) fn link_leaving(cage: &Cage, edge: u32, from: u32) -> u32 {
     let e = cage.raw_edge(edge).expect("live edge");
     if e.start().index() == from {
         e.links()[0]
