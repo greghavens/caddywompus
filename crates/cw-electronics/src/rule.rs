@@ -201,8 +201,46 @@ pub struct Rule {
     pub class_scope: Option<Vec<Term>>,
     /// For a built-in rule, its built-in identity; a user rule has none.
     pub builtin: Option<u8>,
-    /// The rule's main value (a clearance, width or size), when it has one.
+    /// The rule's main value: the minimum clearance, width or size, when it has
+    /// one.
     pub value: Option<i32>,
+    /// The preferred value of the clearance, size and width kinds; never left
+    /// below the main value by an add or change.
+    pub preferred: Option<i32>,
+    /// The matched-lengths gap factor.
+    pub gap_factor: Option<f64>,
+    /// The teardrop ratios: length and width for a pad or via, then length and
+    /// width for a trace. The built-in teardrop rule of identity 24 keeps its
+    /// ratios in the trace pair; every other teardrop rule in the first pair.
+    pub teardrop: [Option<f64>; 4],
+}
+
+/// The built-in identity of the teardrop rule whose ratios are the trace pair.
+pub const TRACE_TEARDROP_BUILTIN: u8 = 24;
+
+/// The fields a change-rule command sets; `None` leaves a field as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleChange {
+    /// A new name.
+    pub name: Option<String>,
+    /// A new main value; ignored by the kinds 8 to 11, and by the teardrop kind,
+    /// which takes [`RuleChange::teardrop_length`] instead.
+    pub value: Option<i32>,
+    /// A new teardrop length ratio (teardrop kind only).
+    pub teardrop_length: Option<f64>,
+    /// A new preferred value: used by the kinds below 8 and kind 13, and only when
+    /// it is not negative.
+    pub preferred: Option<i32>,
+    /// A new gap factor (matched-lengths kind only).
+    pub gap_factor: Option<f64>,
+    /// A new teardrop width ratio (teardrop kind only).
+    pub teardrop_width: Option<f64>,
+    /// Enable or disable.
+    pub enabled: Option<bool>,
+    /// A new first scope.
+    pub scope1: Option<Vec<Term>>,
+    /// A new second scope; used only by two-object kinds.
+    pub scope2: Option<Vec<Term>>,
 }
 
 /// The next rule identity.
@@ -226,7 +264,79 @@ impl Rule {
             class_scope: None,
             builtin: None,
             value: None,
+            preferred: None,
+            gap_factor: None,
+            teardrop: [None; 4],
         }
+    }
+
+    fn teardrop_slot(&self, second: bool) -> usize {
+        let trace = self.builtin == Some(TRACE_TEARDROP_BUILTIN);
+        usize::from(second) + if trace { 2 } else { 0 }
+    }
+
+    /// Raises the preferred value to the main value when it is below it (an unset
+    /// main value counts as 0); a negative main value leaves it as it is.
+    pub fn clamp_preferred(&mut self) {
+        if let Some(p) = self.preferred {
+            let v = self.value.unwrap_or(0);
+            if p < v && v >= 0 {
+                self.preferred = Some(v);
+            }
+        }
+    }
+
+    /// Applies a change-rule command's fields in the original's order: name; main
+    /// value (teardrop length ratio for the teardrop kind); preferred value, gap
+    /// factor or teardrop width ratio; enabled flag; first scope; second scope;
+    /// then the preferred value is kept from falling below the main value.
+    pub fn apply_change(&mut self, c: &RuleChange) {
+        let k = self.kind.0;
+        if let Some(n) = &c.name {
+            self.name.clone_from(n);
+        }
+        if !(8..=11).contains(&k) {
+            if k == 14 {
+                if let Some(v) = c.teardrop_length {
+                    let i = self.teardrop_slot(false);
+                    self.teardrop[i] = Some(v);
+                }
+            } else if let Some(v) = c.value {
+                self.value = Some(v);
+            }
+        }
+        if k < 8 || k == 13 {
+            if let Some(v) = c.preferred
+                && v >= 0
+            {
+                self.preferred = Some(v);
+            }
+        } else if k == 12 {
+            if let Some(g) = c.gap_factor {
+                self.gap_factor = Some(g);
+            }
+        } else if k == 14
+            && let Some(v) = c.teardrop_width
+        {
+            let i = self.teardrop_slot(true);
+            self.teardrop[i] = Some(v);
+        }
+        if let Some(e) = c.enabled {
+            if e {
+                self.options |= 1;
+            } else {
+                self.options &= !1;
+            }
+        }
+        if let Some(s) = &c.scope1 {
+            self.scope1 = Some(s.clone());
+        }
+        if let Some(s) = &c.scope2
+            && !self.kind.is_unary()
+        {
+            self.scope2 = Some(s.clone());
+        }
+        self.clamp_preferred();
     }
 
     /// Whether every term of the scopes the rule uses names something the design
@@ -468,6 +578,7 @@ impl RuleSet {
                 }
             }
         }
+        rule.clamp_preferred();
         let index = usize::try_from(index).unwrap_or(0).min(list.len());
         list.insert(index, rule);
         if placement == Placement::Auto {
@@ -486,6 +597,42 @@ impl RuleSet {
         for (i, r) in list.iter_mut().enumerate() {
             r.priority = i32::try_from(i).unwrap_or(i32::MAX);
         }
+    }
+
+    /// The rule of a kind that applies to one object: the first rule in priority
+    /// order that is enabled, valid and whose first scope (with its net-class
+    /// scope) holds; the rule's sides are not consulted here.
+    #[must_use]
+    pub fn select_one(
+        &self,
+        kind: RuleKind,
+        obj: &ScopeObject,
+        ctx: &ScopeContext,
+    ) -> Option<&Rule> {
+        self.rules(kind).iter().find(|r| {
+            r.options & 1 != 0 && r.is_valid(ctx) && r.side_ok(r.scope1.as_ref(), Some(obj), ctx)
+        })
+    }
+
+    /// The rule of a kind that applies to a pair: the first rule in priority order
+    /// that is enabled, valid, whose scopes hold for the pair in either order (the
+    /// given order tried first), and that `accepts` the pair (the rule's own
+    /// check of the two objects, made in the given order).
+    pub fn select_pair(
+        &self,
+        kind: RuleKind,
+        a: &ScopeObject,
+        b: &ScopeObject,
+        ctx: &ScopeContext,
+        accepts: impl Fn(&Rule, &ScopeObject, &ScopeObject) -> bool,
+    ) -> Option<&Rule> {
+        self.rules(kind).iter().find(|r| {
+            let fits = |x, y| {
+                r.side_ok(r.scope1.as_ref(), Some(x), ctx)
+                    && r.side_ok(r.scope2.as_ref(), Some(y), ctx)
+            };
+            r.options & 1 != 0 && r.is_valid(ctx) && (fits(a, b) || fits(b, a)) && accepts(r, a, b)
+        })
     }
 
     /// Moves one rule of a kind (by its identity) as the change-rule command does
@@ -950,5 +1097,93 @@ mod tests {
         assert!(set.change_priority(RuleKind(0), d, Placement::Last));
         assert_eq!(order(&set)[3].0, "d");
         assert!(!set.change_priority(RuleKind(0), -7, Placement::First));
+    }
+
+    #[test]
+    fn selection_takes_the_first_enabled_valid_applying_rule() {
+        let ctx = ScopeContext {
+            classes: vec![0, 1, 2],
+            has_document: true,
+            ..ScopeContext::default()
+        };
+        let mut set = RuleSet::default();
+        let mut off = Rule::new(RuleKind(0), false);
+        off.options = 0;
+        set.add(off, Placement::Last, Some("off"));
+        let mut vias = Rule::new(RuleKind(0), false);
+        vias.scope1 = parse_scope("is_via");
+        set.add(vias, Placement::Last, Some("vias"));
+        set.add(Rule::new(RuleKind(0), false), Placement::Last, Some("any"));
+        let via = obj(ObjectKind::Via, 1);
+        let pad = obj(ObjectKind::Pad, 2);
+        let pick = |a, b| {
+            set.select_pair(RuleKind(0), a, b, &ctx, |_, _, _| true)
+                .map(|r| r.name.clone())
+        };
+        assert_eq!(pick(&pad, &via).as_deref(), Some("vias"));
+        assert_eq!(pick(&pad, &pad).as_deref(), Some("any"));
+        let none = set.select_pair(RuleKind(0), &pad, &via, &ctx, |_, _, _| false);
+        assert!(none.is_none());
+        let mut one = RuleSet::default();
+        let mut w = Rule::new(RuleKind(7), true);
+        w.scope1 = parse_scope("is_pad");
+        one.add(w, Placement::Last, Some("pads"));
+        assert!(one.select_one(RuleKind(7), &via, &ctx).is_none());
+        assert_eq!(
+            one.select_one(RuleKind(7), &pad, &ctx).unwrap().name,
+            "pads"
+        );
+    }
+
+    #[test]
+    fn changes_apply_only_where_the_kind_takes_them() {
+        let mut r = Rule::new(RuleKind(9), true);
+        r.apply_change(&RuleChange {
+            name: Some("aw".into()),
+            value: Some(5),
+            preferred: Some(7),
+            enabled: Some(false),
+            scope2: parse_scope("is_via"),
+            ..RuleChange::default()
+        });
+        assert_eq!(r.name, "aw");
+        assert_eq!((r.value, r.preferred, r.options & 1), (None, None, 0));
+        assert!(r.scope2.is_none());
+        let mut c = Rule::new(RuleKind(0), false);
+        c.apply_change(&RuleChange {
+            preferred: Some(-1),
+            ..RuleChange::default()
+        });
+        assert_eq!(c.preferred, None);
+        c.apply_change(&RuleChange {
+            value: Some(100),
+            preferred: Some(30),
+            scope2: parse_scope("is_via"),
+            ..RuleChange::default()
+        });
+        // The preferred value is raised to the minimum.
+        assert_eq!((c.value, c.preferred), (Some(100), Some(100)));
+        assert!(c.scope2.is_some());
+        let mut m = Rule::new(RuleKind(12), true);
+        m.apply_change(&RuleChange {
+            gap_factor: Some(1.5),
+            preferred: Some(9),
+            ..RuleChange::default()
+        });
+        assert_eq!((m.gap_factor, m.preferred), (Some(1.5), None));
+        let mut t = Rule::new(RuleKind(14), true);
+        let ratios = RuleChange {
+            value: Some(4),
+            teardrop_length: Some(2.0),
+            teardrop_width: Some(0.5),
+            ..RuleChange::default()
+        };
+        t.apply_change(&ratios);
+        assert_eq!(t.teardrop, [Some(2.0), Some(0.5), None, None]);
+        assert_eq!(t.value, None);
+        let mut tt = Rule::new(RuleKind(14), true);
+        tt.builtin = Some(TRACE_TEARDROP_BUILTIN);
+        tt.apply_change(&ratios);
+        assert_eq!(tt.teardrop, [None, None, Some(2.0), Some(0.5)]);
     }
 }
