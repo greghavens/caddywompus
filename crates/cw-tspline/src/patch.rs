@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use crate::face_frame::FaceFrame;
-use crate::grip_walker::Groups;
+use crate::grip_walker::{GripLine, Groups};
 use crate::repair::{has_many_knot_edges, is_creased, is_fully_clamped, is_sharp};
 use crate::walker::Links;
 
@@ -576,5 +576,444 @@ pub(crate) fn add_vertices(
         }
         add_lines(mesh, maps, groups, v, sets, interior);
         add_cells(mesh, maps, groups, v);
+    }
+}
+
+/// An edge's first link, `-1` for none.
+fn first_link(links: &Links<'_>, edge: i32) -> i32 {
+    match links.surface().edges.get(edge as usize).copied() {
+        Some(Some((first, _))) => first,
+        _ => NONE,
+    }
+}
+
+/// The grips along an edge at the origin of `link`.
+fn grips_at(groups: &Groups<'_>, link: i32) -> i32 {
+    let links = groups.links();
+    grips_along(groups, links.vertex(link), links.ring_position(link))
+}
+
+/// The patch edge joining the grip lines of a surface edge's two ends at
+/// line `k`, added the first time it is asked for with the surface
+/// edge's interval as its length.
+fn line_edge(
+    mesh: &mut PatchMesh,
+    strips: &mut std::collections::BTreeMap<(i32, i32), i32>,
+    links: &Links<'_>,
+    edge: i32,
+    k: i32,
+    added: &mut bool,
+) -> i32 {
+    if let Some(&e) = strips.get(&(edge, k)) {
+        return e;
+    }
+    let e = mesh.push_edge();
+    strips.insert((edge, k), e);
+    mesh.edges[e as usize].length = links
+        .surface()
+        .edges
+        .get(edge as usize)
+        .copied()
+        .flatten()
+        .map_or(0.0, |(_, interval)| interval);
+    *added = true;
+    e
+}
+
+/// The `(sector, a, b)` key of the grip line step between two grips of
+/// one vertex given by their sector offsets, as [`add_lines`] stores it.
+fn step_key(mut p: (i32, i32, i32), mut q: (i32, i32, i32), n: i32) -> (i32, i32, i32) {
+    let before = |s: i32| if n == 0 { 0 } else { (s - 1).rem_euclid(n) };
+    let after = |s: i32| if n == 0 { 0 } else { (s + 1).rem_euclid(n) };
+    if p.1 == 0 && p.2 == 0 {
+        p.0 = q.0;
+    }
+    if q.1 == 0 && q.2 == 0 {
+        q.0 = p.0;
+    }
+    let q_sector = q.0;
+    if before(p.0) == q.0 {
+        p = (before(p.0), -p.2, p.1);
+    }
+    if before(q_sector) == p.0 {
+        q = (before(q.0), -q.2, q.1);
+    }
+    let (s, b) = if p.2 == q.2 {
+        (p.0, p.2)
+    } else {
+        p = (after(p.0), p.2, -p.1);
+        q = (after(q.0), q.2, -q.1);
+        (p.0, p.2)
+    };
+    (s, p.1.min(q.1), b)
+}
+
+/// The interval of the link after a surface edge's link round a face.
+fn next_interval_in(links: &Links<'_>, face: i32, edge: i32) -> f64 {
+    let Some(mut frame) = FaceFrame::new(links.surface(), face as usize) else {
+        return 0.0;
+    };
+    frame.seek_edge(edge);
+    frame.move_by(1);
+    links.interval(frame.link as i32)
+}
+
+/// The face of `edge` other than `face`, `-1` for none.
+fn other_face(links: &Links<'_>, edge: i32, face: i32) -> i32 {
+    let first = first_link(links, edge);
+    if first == NONE {
+        return NONE;
+    }
+    let f = links.face(first);
+    if f == face {
+        links.face(links.opp(first))
+    } else {
+        f
+    }
+}
+
+/// Whether one of an edge's links looks onto `face`.
+fn borders(links: &Links<'_>, edge: i32, face: i32) -> bool {
+    let first = first_link(links, edge);
+    first != NONE && (links.face(first) == face || links.face(links.opp(first)) == face)
+}
+
+/// Adds the strips of faces along each patch surface edge: between the
+/// grip lines of its two ends, joined line by line by patch edges that
+/// carry the surface edge's interval.
+pub(crate) fn add_strips(
+    mesh: &mut PatchMesh,
+    maps: &mut PatchMaps,
+    strips: &mut std::collections::BTreeMap<(i32, i32), i32>,
+    groups: &Groups<'_>,
+    sets: &PatchSets,
+    interior: &BTreeSet<i32>,
+) {
+    let links = groups.links();
+    let surface = links.surface();
+    for &e in &sets.edges {
+        let first = first_link(links, e);
+        if first == NONE {
+            continue;
+        }
+        let at_first = grips_at(groups, first);
+        let at_other = grips_at(groups, links.opp(first));
+        let n = if (at_other as u32) < (at_first as u32) {
+            at_other
+        } else {
+            at_first
+        };
+        let uneven = at_first != at_other;
+        let mut added = false;
+        let ends = [links.vertex(first), links.vertex(links.next(first))];
+        let counts = [links.positions(ends[0]), links.positions(ends[1])];
+        let pos = [
+            links.ring_position(links.edge_leaving(e, ends[0])),
+            links.ring_position(links.edge_leaving(e, ends[1])),
+        ];
+        let mut lines = [
+            GripLine::new(groups, ends[0], pos[0], false),
+            GripLine::new(groups, ends[1], pos[1], true),
+        ];
+        let mut inner = NONE;
+        if interior.contains(&ends[0]) {
+            inner = 0;
+        }
+        if interior.contains(&ends[1]) {
+            inner = 1;
+        }
+        if inner != NONE {
+            align_lines(groups, sets, e, ends, pos, inner as usize, &mut lines);
+        }
+        for i in 1..n {
+            let g00 = lines[0].current(groups);
+            let Some(&n00) = maps.nodes.get(&g00) else {
+                lines[0].step(groups);
+                lines[1].step(groups);
+                continue;
+            };
+            let o00 = lines[0].cell_offsets(groups);
+            let g10 = lines[1].current(groups);
+            let Some(&n10) = maps.nodes.get(&g10) else {
+                lines[0].step(groups);
+                lines[1].step(groups);
+                continue;
+            };
+            let o10 = lines[1].cell_offsets(groups);
+            lines[0].step(groups);
+            lines[1].step(groups);
+            let Some(&n01) = maps.nodes.get(&lines[0].current(groups)) else {
+                continue;
+            };
+            let o01 = lines[0].cell_offsets(groups);
+            let Some(&n11) = maps.nodes.get(&lines[1].current(groups)) else {
+                continue;
+            };
+            let o11 = lines[1].cell_offsets(groups);
+            let mut sides = [NONE; 4];
+            sides[0] = line_edge(mesh, strips, links, e, i, &mut added);
+            sides[2] = line_edge(mesh, strips, links, e, i - 1, &mut added);
+            let ka = step_key(o00, o01, counts[0]);
+            let Some(&s3) = maps.lines.get(&(ends[0], ka.0, ka.1, ka.2)) else {
+                continue;
+            };
+            sides[3] = s3;
+            let kb = step_key(o10, o11, counts[1]);
+            let Some(&s1) = maps.lines.get(&(ends[1], kb.0, kb.1, kb.2)) else {
+                continue;
+            };
+            sides[1] = s1;
+            let nodes = [n10, n11, n01, n00];
+            let offsets = [o10, o11, o01, o00];
+            let face = mesh.faces.len() as i32;
+            mesh.faces.push(NONE);
+            let mut first_h = NONE;
+            let mut prev = NONE;
+            for j in 0..4usize {
+                let pe = sides[j];
+                let h = if mesh.face_of(2 * pe) != NONE {
+                    2 * pe + 1
+                } else {
+                    2 * pe
+                };
+                if prev == NONE {
+                    first_h = h;
+                    mesh.faces[face as usize] = h;
+                } else {
+                    mesh.set_next(prev, h);
+                }
+                if j == 3 {
+                    mesh.set_next(h, first_h);
+                }
+                let c = [2usize, 1, 0, 3][j];
+                let node = nodes[c];
+                let (p, s) = ((h >> 1) as usize, (h & 1) as usize);
+                mesh.edges[p].node[s] = node;
+                mesh.nodes[node as usize].half_edge = h;
+                mesh.edges[p].face[s] = face;
+                if j == 0 || j == 2 {
+                    let c2 = [1usize, 2, 3, 0][c];
+                    let across = if offsets[c].1 == offsets[c2].1 {
+                        offsets[c].2
+                    } else {
+                        offsets[c].1
+                    };
+                    if across == 0 && is_creased(surface, e) {
+                        mesh.edges[pe as usize].flags |= EDGE_CREASED;
+                    }
+                }
+                let value = match j {
+                    0 if i + 1 == n => {
+                        let f = links.face(links.opp(first));
+                        if f == NONE {
+                            links.end_condition(e)
+                        } else {
+                            next_interval_in(links, f, e)
+                        }
+                    }
+                    2 if i - 1 == 0 => {
+                        let f = links.face(first);
+                        if f == NONE {
+                            links.end_condition(e)
+                        } else {
+                            next_interval_in(links, f, e)
+                        }
+                    }
+                    1 | 3 => {
+                        let key = if j == 3 {
+                            (ends[0], ka.0)
+                        } else {
+                            (ends[1], kb.0)
+                        };
+                        let standing = standing_links(links, key.0);
+                        let side_edge = standing
+                            .get(key.1 as usize)
+                            .map_or(NONE, |&(link, _)| links.edge(link));
+                        if side_edge != NONE && min_grips_along(groups, side_edge) == 1 {
+                            let fa = links.face(first);
+                            let fb = links.face(links.opp(first));
+                            let mut beside = NONE;
+                            if fa != NONE && borders(links, side_edge, fa) {
+                                beside = fa;
+                            }
+                            if beside == NONE && fb != NONE && borders(links, side_edge, fb) {
+                                beside = fb;
+                            }
+                            if beside == NONE {
+                                0.0
+                            } else {
+                                let f = other_face(links, side_edge, beside);
+                                if f == NONE {
+                                    links.end_condition(side_edge)
+                                } else {
+                                    next_interval_in(links, f, side_edge)
+                                }
+                            }
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => 0.0,
+                };
+                maps.intervals.insert(PatchMesh::twin(h), value);
+                prev = h;
+            }
+        }
+        if !added {
+            close_strip(
+                mesh, maps, strips, groups, e, ends, pos, n, uneven, at_first, at_other,
+            );
+        }
+    }
+}
+
+/// The fewer of the grips along an edge at its two ends.
+fn min_grips_along(groups: &Groups<'_>, edge: i32) -> i32 {
+    let links = groups.links();
+    let first = first_link(links, edge);
+    if first == NONE {
+        return 1;
+    }
+    grips_at(groups, first).min(grips_at(groups, links.opp(first)))
+}
+
+/// Re-seats the grip lines of a surface edge with an interior end where
+/// the faces beside it carry fewer grips across than the end's group: the
+/// line gets the row half the smaller count reaches, then the line of the
+/// end with fewer grips along the edge is shifted across by the
+/// difference.
+fn align_lines(
+    groups: &Groups<'_>,
+    sets: &PatchSets,
+    e: i32,
+    ends: [i32; 2],
+    pos: [i32; 2],
+    inner: usize,
+    lines: &mut [GripLine; 2],
+) {
+    let links = groups.links();
+    let c = ends[inner];
+    let first = first_link(links, e);
+    let mut face = NONE;
+    for link in [first, links.opp(first)] {
+        let f = links.face(link);
+        if f != NONE && sets.faces.contains(&f) {
+            face = f;
+            break;
+        }
+    }
+    let along = links.edge_leaving(e, c);
+    let mut beside = if links.face(along) == face {
+        links.prev(along)
+    } else {
+        links.next(links.opp(along))
+    };
+    if links.vertex(beside) == c {
+        beside = links.opp(beside);
+    }
+    let here = grips_at(groups, links.opp(beside));
+    let there = grips_at(groups, beside);
+    if here != there {
+        let row = (here / 2).min(there / 2);
+        let line = &lines[inner];
+        let column = line.column();
+        lines[inner] = GripLine::at_cell(groups, ends[inner], pos[inner], column, row, inner == 1);
+    }
+    let here = grips_at(groups, along);
+    let there = grips_at(groups, links.opp(along));
+    if here != there {
+        let mut t = inner;
+        if here < there {
+            t = 1 - t;
+        }
+        let mut d = (here - there).abs();
+        let row = lines[t].row();
+        if t == 1 {
+            d = -d;
+        }
+        let column = lines[t].column() + d;
+        lines[t] = GripLine::at_cell(groups, ends[t], pos[t], column, row, t == 1);
+    }
+}
+
+/// Joins the two grip lines of a surface edge where no strip face was
+/// added: at the first line both of whose grips are patch nodes, and marks
+/// the joining edge creased where the surface edge is creased and its
+/// grips sit on the edge.
+#[allow(clippy::too_many_arguments)]
+fn close_strip(
+    mesh: &mut PatchMesh,
+    maps: &mut PatchMaps,
+    strips: &mut std::collections::BTreeMap<(i32, i32), i32>,
+    groups: &Groups<'_>,
+    e: i32,
+    ends: [i32; 2],
+    pos: [i32; 2],
+    n: i32,
+    uneven: bool,
+    at_first: i32,
+    at_other: i32,
+) {
+    let links = groups.links();
+    let surface = links.surface();
+    let mut a = GripLine::new(groups, ends[0], pos[0], false);
+    let mut b = GripLine::new(groups, ends[1], pos[1], true);
+    let mut k = 0;
+    while k < n {
+        if a.is_past() || b.is_past() {
+            break;
+        }
+        if maps.nodes.contains_key(&a.current(groups))
+            && maps.nodes.contains_key(&b.current(groups))
+        {
+            break;
+        }
+        a.step(groups);
+        b.step(groups);
+        k += 1;
+    }
+    let mut added = false;
+    let h0 = line_edge(
+        mesh,
+        strips,
+        links,
+        e,
+        if k < n { k } else { 0 },
+        &mut added,
+    );
+    if !is_creased(surface, e) {
+        return;
+    }
+    let mut count = n;
+    if uneven {
+        let owner = groups.owner(mesh.grip);
+        for (end, c) in [(ends[0], at_first), (ends[1], at_other)] {
+            let standing = standing_links(links, end);
+            let np = links.positions(end);
+            let p = links.ring_position(links.edge_leaving(e, end));
+            for q in [(p - 1).rem_euclid(np.max(1)), (p + 1).rem_euclid(np.max(1))] {
+                if let Some(&(link, true)) = standing.get(q as usize)
+                    && links.edge_other_end(links.edge(link), end) == owner
+                {
+                    count = c;
+                }
+            }
+        }
+    }
+    if count == 1 {
+        mesh.edges[h0 as usize].flags |= EDGE_CREASED;
+        return;
+    }
+    if !uneven {
+        let mut on_edge = 0;
+        for (line, p) in [(&a, pos[0]), (&b, pos[1])] {
+            let (s, ra, rb) = line.cell_offsets(groups);
+            if rb == 0 && (s == p || ra == 0) {
+                on_edge += 1;
+            }
+        }
+        if on_edge == 2 {
+            mesh.edges[h0 as usize].flags |= EDGE_CREASED;
+        }
     }
 }
