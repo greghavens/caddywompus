@@ -1,19 +1,18 @@
 //! Progress pipe messages (ext §6.5).
 //!
-//! `FEACSCommandLine` reports progress to the controller through a pipe
-//! (`PipeProgressIndicator`, opened by `/ind:`, §6.2) as typed messages
-//! `FEACSSimpleValueMsg<id, T…>` and `FEACSTrivialMsg<id>`. Every frame is a
-//! little-endian 32-bit message id, a little-endian 32-bit payload byte count,
-//! then the payload; payload fields are serialised in declaration order. A
-//! wide string is a 32-bit UTF-16 code-unit count followed by that many
-//! UTF-16LE code units. Cancellation is polled by sending message 0 and
-//! expecting message 1 back.
+//! The solver reports progress to the controller through a pipe (opened by `/ind:`,
+//! §6.2) as typed messages. Every frame is a little-endian 32-bit message id, a
+//! little-endian 32-bit payload byte count, then the payload; payload fields are
+//! serialised in declaration order. A `bool` is one byte, a 32-bit `int`/`long` four
+//! little-endian bytes, an `int64` eight, a `double` the eight IEEE-754 bytes, the
+//! meshing-statistics kind its 32-bit discriminant, and a wide string a 32-bit UTF-16
+//! code-unit count followed by that many UTF-16LE code units.
 //!
-//! The byte sizes the table leaves open are the settled readings: `bool` is
-//! one byte, a 32-bit `int`/`long` is four little-endian bytes, an `int64` is
-//! eight, a `double` is eight (the IEEE-754 bits), and `MeshingStatsType` is
-//! its 32-bit discriminant. The meaning of each id and the handling of
-//! malformed frames are open spec question U-15.
+//! [`Message::decode`] gives each id its meaning; [`Receiver`] applies the controller's
+//! receiving rules: a frame whose payload is shorter than its decoder needs is dropped
+//! (extra trailing bytes are ignored), unknown ids are discarded after their payload is
+//! read, and there is no resynchronisation. The in-app receiver knows ids 0 to 23; the
+//! package runner also knows 24 and 25.
 
 use crate::error::{ErrorCode, SimError};
 
@@ -260,6 +259,317 @@ pub fn read_cancellation_reply(frame: &Frame) -> Result<bool, SimError> {
     read_bool(&frame.payload)
 }
 
+/// A decoded progress message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// 0: the solver polls for cancellation (at most every half second).
+    CancelPoll,
+    /// 1: the controller's reply to the poll; `true` asks the solver to cancel.
+    CancelReply(bool),
+    /// 2: free status text (forwarded by the package runner, ignored in-app).
+    Status(String),
+    /// 3: the progress sub-range `(low, high)`.
+    Range(f64, f64),
+    /// 4: the percentage reached within the current sub-range.
+    Percent(f64),
+    /// 5: request for the overall progress.
+    OverallRequest,
+    /// 6: reply with the overall progress.
+    Overall(f64),
+    /// 7: request for the range low.
+    RangeLowRequest,
+    /// 8: reply with the range low.
+    RangeLow(f64),
+    /// 9: request for the range high.
+    RangeHighRequest,
+    /// 10: reply with the range high.
+    RangeHigh(f64),
+    /// 11: free status text (ignored by both receivers).
+    StatusQuiet(String),
+    /// 12: an error, as an XML fragment with `code` and `type` (or raw text).
+    ErrorXml(String),
+    /// 13: a warning code.
+    WarningCode(i32),
+    /// 14: a log text with a code.
+    Log(String, i32),
+    /// 15: mesh statistics: kind, node count, element count.
+    MeshStats(i32, i32, i32),
+    /// 16: a warning, as an XML fragment.
+    WarningXml(String),
+    /// 17: an informational XML fragment (ignored in-app).
+    InfoXml(String),
+    /// 18: the handshake (int, long, text).
+    Handshake(i32, i32, String),
+    /// 19: the handshake reply status; non-zero is a failure.
+    HandshakeReply(i32),
+    /// 20: the estimated solve time in seconds and the initial stability limit.
+    Estimate(f64, f64),
+    /// 21: intermediate results are ready, with their index.
+    IntermediateResults(i32),
+    /// 22: the minimum achievable mass (ignored in-app).
+    MinimumMass(f64),
+    /// 23: the required and minimum mass targets.
+    MassTargets(f64, f64),
+    /// 24: total bodies and mid-surfaced bodies.
+    BodyCounts(i64, i64),
+    /// 25: shell and solid element counts.
+    ElementCounts(i64, i64),
+}
+
+/// A little-endian reader over a payload that fails when it runs short.
+struct Fields<'a>(&'a [u8]);
+
+impl Fields<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Some(head)
+    }
+    fn bool(&mut self) -> Option<bool> {
+        self.take(1).map(|b| b[0] != 0)
+    }
+    fn i32(&mut self) -> Option<i32> {
+        self.take(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        self.take(8).map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn f64(&mut self) -> Option<f64> {
+        self.take(8).map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn wide(&mut self) -> Option<String> {
+        let count = u32::from_le_bytes(self.0.get(..4)?.try_into().unwrap()) as usize;
+        let needed = 4usize.checked_add(count.checked_mul(2)?)?;
+        let bytes = self.take(needed)?;
+        read_wide_str(bytes).ok()
+    }
+}
+
+impl Message {
+    /// Decodes a frame; `None` for an unknown id or a payload shorter than the id's
+    /// fields (extra trailing bytes are ignored).
+    #[must_use]
+    pub fn decode(frame: &Frame) -> Option<Self> {
+        let mut f = Fields(&frame.payload);
+        Some(match frame.id {
+            0 => Self::CancelPoll,
+            1 => Self::CancelReply(f.bool()?),
+            2 => Self::Status(f.wide()?),
+            3 => Self::Range(f.f64()?, f.f64()?),
+            4 => Self::Percent(f.f64()?),
+            5 => Self::OverallRequest,
+            6 => Self::Overall(f.f64()?),
+            7 => Self::RangeLowRequest,
+            8 => Self::RangeLow(f.f64()?),
+            9 => Self::RangeHighRequest,
+            10 => Self::RangeHigh(f.f64()?),
+            11 => Self::StatusQuiet(f.wide()?),
+            12 => Self::ErrorXml(f.wide()?),
+            13 => Self::WarningCode(f.i32()?),
+            14 => Self::Log(f.wide()?, f.i32()?),
+            15 => Self::MeshStats(f.i32()?, f.i32()?, f.i32()?),
+            16 => Self::WarningXml(f.wide()?),
+            17 => Self::InfoXml(f.wide()?),
+            18 => Self::Handshake(f.i32()?, f.i32()?, f.wide()?),
+            19 => Self::HandshakeReply(f.i32()?),
+            20 => Self::Estimate(f.f64()?, f.f64()?),
+            21 => Self::IntermediateResults(f.i32()?),
+            22 => Self::MinimumMass(f.f64()?),
+            23 => Self::MassTargets(f.f64()?, f.f64()?),
+            24 => Self::BodyCounts(f.i64()?, f.i64()?),
+            25 => Self::ElementCounts(f.i64()?, f.i64()?),
+            _ => return None,
+        })
+    }
+}
+
+/// Which receiver applies the rules: the in-app controller knows ids 0 to 23, the
+/// package runner ids 0 to 25.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverKind {
+    /// The in-app controller.
+    InApp,
+    /// The simulation package runner.
+    PackageRunner,
+}
+
+/// An event the receiver records for the solve details.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// An error with its solver code (`None` for raw, non-XML error text).
+    Error(Option<i32>, String),
+    /// A warning with its solver code.
+    Warning(Option<i32>, String),
+    /// A log line.
+    Log(String),
+}
+
+/// The controller side of the pipe: progress range and percentage, cancellation
+/// latch, mesh statistics and the recorded events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Receiver {
+    kind: ReceiverKind,
+    low: f64,
+    high: f64,
+    percent: f64,
+    cancel: bool,
+    voxel_mesh: bool,
+    mesh_stats: Option<(i32, i32, i32)>,
+    estimate: Option<(f64, f64)>,
+    events: Vec<Event>,
+}
+
+/// The value of a `code` attribute in an XML fragment, if any.
+fn xml_code(text: &str) -> Option<i32> {
+    let start = text.find("code=\"")? + "code=\"".len();
+    let end = text[start..].find('"')? + start;
+    text[start..end].trim().parse().ok()
+}
+
+impl Receiver {
+    /// A receiver with the range 0 to 100 and nothing recorded.
+    #[must_use]
+    pub fn new(kind: ReceiverKind) -> Self {
+        Self {
+            kind,
+            low: 0.0,
+            high: 100.0,
+            percent: 0.0,
+            cancel: false,
+            voxel_mesh: false,
+            mesh_stats: None,
+            estimate: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// Requests cancellation; the next poll is answered with `true` and the request
+    /// latches.
+    pub fn request_cancel(&mut self) {
+        self.cancel = true;
+    }
+
+    /// The overall progress: `low + (high - low) * percent / 100`, shown truncated.
+    #[must_use]
+    pub fn overall(&self) -> i32 {
+        (self.low + (self.high - self.low) * self.percent / 100.0) as i32
+    }
+
+    /// Whether an error with code 2504 marked the run as using the voxel mesh.
+    #[must_use]
+    pub const fn voxel_mesh(&self) -> bool {
+        self.voxel_mesh
+    }
+
+    /// The last mesh statistics.
+    #[must_use]
+    pub const fn mesh_stats(&self) -> Option<(i32, i32, i32)> {
+        self.mesh_stats
+    }
+
+    /// The last solve-time estimate and stability limit.
+    #[must_use]
+    pub const fn estimate(&self) -> Option<(f64, f64)> {
+        self.estimate
+    }
+
+    /// The recorded events in arrival order.
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// Applies one frame and returns the reply frame to send back, if any.
+    pub fn receive(&mut self, frame: &Frame) -> Option<Frame> {
+        if self.kind == ReceiverKind::InApp && frame.id > 23 {
+            return None;
+        }
+        let message = Message::decode(frame)?;
+        let reply_f64 = |id: u32, v: f64| Frame {
+            id,
+            payload: f64_payload(v),
+        };
+        match message {
+            Message::CancelPoll => {
+                return Some(Frame {
+                    id: CANCELLATION_REPLY_ID,
+                    payload: bool_payload(self.cancel),
+                });
+            }
+            Message::Range(low, high) => {
+                self.low = low;
+                self.high = high;
+            }
+            Message::Percent(p) => self.percent = p,
+            Message::OverallRequest => {
+                let v = self.low + (self.high - self.low) * self.percent / 100.0;
+                return Some(reply_f64(6, v));
+            }
+            Message::RangeLowRequest => return Some(reply_f64(8, self.low)),
+            Message::RangeHighRequest => return Some(reply_f64(10, self.high)),
+            Message::ErrorXml(text) => {
+                let code = xml_code(&text).filter(|_| text.trim_start().starts_with('<'));
+                if code == Some(2504) {
+                    self.voxel_mesh = true;
+                }
+                let description = match code {
+                    Some(c) => crate::errfile::build_description(-1, c, None),
+                    None => text,
+                };
+                self.events.push(Event::Error(code, description));
+            }
+            Message::WarningCode(code) => self.events.push(Event::Warning(
+                Some(code),
+                crate::errfile::build_description(-1, code, None),
+            )),
+            Message::WarningXml(text) => {
+                let code = xml_code(&text);
+                let description = match code {
+                    Some(c) => crate::errfile::build_description(-1, c, None),
+                    None => text,
+                };
+                self.events.push(Event::Warning(code, description));
+            }
+            Message::Log(text, _) => self.events.push(Event::Log(text)),
+            Message::Status(text) if self.kind == ReceiverKind::PackageRunner => {
+                self.events.push(Event::Log(text));
+            }
+            Message::InfoXml(text) if self.kind == ReceiverKind::PackageRunner => {
+                self.events.push(Event::Log(text));
+            }
+            Message::MeshStats(kind, nodes, elements) => {
+                self.mesh_stats = Some((kind, nodes, elements));
+            }
+            Message::HandshakeReply(status) if status != 0 => self.events.push(Event::Log(
+                format!("the solver handshake failed with status {status}"),
+            )),
+            Message::Estimate(seconds, limit) => self.estimate = Some((seconds, limit)),
+            Message::MassTargets(required, minimum) => self.events.push(Event::Error(
+                Some(6021),
+                format!(
+                    "the mass target of {}% cannot be reached; the minimum is {}%",
+                    crate::errfile::format_g7(required * 100.0),
+                    crate::errfile::format_g7(minimum * 100.0)
+                ),
+            )),
+            _ => {}
+        }
+        None
+    }
+
+    /// Reads every frame of a byte stream in order, applying the receiving rules;
+    /// a truncated trailing frame ends the stream.
+    pub fn receive_stream(&mut self, mut bytes: &[u8]) {
+        while let Ok((frame, used)) = read_frame(bytes) {
+            self.receive(&frame);
+            bytes = &bytes[used..];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +699,50 @@ mod tests {
         // A wrong id is rejected.
         let wrong = Frame::trivial(2);
         assert!(read_cancellation_reply(&wrong).is_err());
+    }
+
+    #[test]
+    fn receiver_rules() {
+        let mut r = Receiver::new(ReceiverKind::InApp);
+        let mut stream = Vec::new();
+        let mut range = f64_payload(20.0);
+        range.extend(f64_payload(60.0));
+        stream.extend(write_frame(&Frame { id: 3, payload: range }));
+        stream.extend(write_frame(&Frame { id: 4, payload: f64_payload(50.0) }));
+        // A short payload is dropped, an unknown id discarded, 24 ignored in-app.
+        stream.extend(write_frame(&Frame { id: 4, payload: vec![1, 2] }));
+        stream.extend(write_frame(&Frame { id: 99, payload: vec![7; 5] }));
+        stream.extend(write_frame(&Frame { id: 24, payload: vec![0; 16] }));
+        stream.extend(write_frame(&Frame {
+            id: 12,
+            payload: wide_str_payload("<error code=\"5034\" type=\"error\"/>"),
+        }));
+        stream.extend(write_frame(&Frame { id: 12, payload: wide_str_payload("raw text") }));
+        let mut log = wide_str_payload("meshing");
+        log.extend(i32_payload(3));
+        stream.extend(write_frame(&Frame { id: 14, payload: log }));
+        stream.extend(write_frame(&Frame { id: 2, payload: wide_str_payload("quiet") }));
+        r.receive_stream(&stream);
+        assert_eq!(r.overall(), 40);
+        assert_eq!(
+            r.events(),
+            [
+                Event::Error(Some(5034), "solver error".into()),
+                Event::Error(None, "raw text".into()),
+                Event::Log("meshing".into()),
+            ]
+        );
+        assert_eq!(r.receive(&Frame::trivial(0)).unwrap().payload, bool_payload(false));
+        r.request_cancel();
+        assert_eq!(r.receive(&Frame::trivial(0)).unwrap().payload, bool_payload(true));
+        let mut runner = Receiver::new(ReceiverKind::PackageRunner);
+        let mut counts = i64_payload(3);
+        counts.extend(i64_payload(1));
+        assert_eq!(
+            Message::decode(&Frame { id: 24, payload: counts.clone() }),
+            Some(Message::BodyCounts(3, 1))
+        );
+        runner.receive(&Frame { id: 2, payload: wide_str_payload("status") });
+        assert_eq!(runner.events(), [Event::Log("status".into())]);
     }
 }
