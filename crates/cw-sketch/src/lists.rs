@@ -13,13 +13,15 @@
 //! returning, so when a list is populated is not observable for them; the crate fills
 //! eagerly at construction, which is equivalent for all five.
 //!
+//! # Validity
+//!
+//! The lists hold their members as they were at query time, and a member deleted after the
+//! query reads as invalid: [`ObjectList::is_valid`] answers whether item `i` still exists in
+//! the sketch (§22.7: after deleting a member the count is still four, item 0 is invalid
+//! and item 3 is still a valid line).
+//!
 //! # Divergences
 //!
-//! - **Invalid items.** The original's lists hold references, so a member deleted after the
-//!   query becomes invalid (§22.7: after deleting a member the count is still four, item 0
-//!   reads as invalid and item 3 is still a SketchLine). The crate's items are cloned owned
-//!   values: a deleted member stays a valid frozen copy. Callers that need the original's
-//!   validity distinction can check the member's id against the sketch's current entities.
 //! - **`SketchLineList`'s item type.** The crate has no per-kind curve class (§2.5's
 //!   typed curve collections all yield `SketchCurve` filtered by kind), so
 //!   `SketchLineList` holds the sketch's Line-kind curves as `SketchCurve`.
@@ -30,6 +32,43 @@
 use crate::constraints::GeometricConstraint;
 use crate::dimensions::SketchDimension;
 use crate::entity::{SketchCurve, SketchEntity, SketchPoint};
+use crate::sketch::Sketch;
+
+/// A member of a [`ObjectList`]: whether the object it was taken from still exists.
+pub trait ListMember {
+    /// The object is still part of `sketch`.
+    fn is_valid_in(&self, sketch: &Sketch) -> bool;
+}
+
+impl ListMember for SketchEntity {
+    fn is_valid_in(&self, sketch: &Sketch) -> bool {
+        sketch.entity_by_id(self.id()).is_some()
+    }
+}
+
+impl ListMember for SketchPoint {
+    fn is_valid_in(&self, sketch: &Sketch) -> bool {
+        matches!(sketch.entity_by_id(self.id), Some(SketchEntity::Point(_)))
+    }
+}
+
+impl ListMember for SketchCurve {
+    fn is_valid_in(&self, sketch: &Sketch) -> bool {
+        matches!(sketch.entity_by_id(self.id), Some(SketchEntity::Curve(_)))
+    }
+}
+
+impl ListMember for SketchDimension {
+    fn is_valid_in(&self, sketch: &Sketch) -> bool {
+        sketch.dimensions().iter().any(|d| d.id == self.id)
+    }
+}
+
+impl ListMember for GeometricConstraint {
+    fn is_valid_in(&self, sketch: &Sketch) -> bool {
+        sketch.constraints().contains(self)
+    }
+}
 
 /// The shared §18 list behaviour: a snapshot list whose membership
 /// and order are frozen at construction. `count` is the stored length; `item(index)`
@@ -66,6 +105,15 @@ impl<T> ObjectList<T> {
     /// error (the same mapping Python's iteration and `len()` use).
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.items.iter()
+    }
+}
+
+impl<T: ListMember> ObjectList<T> {
+    /// Whether item `index` is still valid: `false` once its object has been deleted from
+    /// `sketch`, and for an index at or past the count.
+    #[must_use]
+    pub fn is_valid(&self, index: usize, sketch: &Sketch) -> bool {
+        self.items.get(index).is_some_and(|m| m.is_valid_in(sketch))
     }
 }
 
@@ -139,9 +187,8 @@ mod tests {
     }
 
     /// §22.7's snapshot fixture: delete a line after reading the list — the saved list
-    /// keeps its count and membership, a fresh query reflects the deletion. The crate's
-    /// saved item 0 stays a valid frozen copy where the original's item would be invalid
-    /// (see the module docs).
+    /// keeps its count and membership, the deleted member reads as invalid, and a fresh
+    /// query reflects the deletion.
     #[test]
     fn snapshot_preserves_membership_and_order() {
         let mut s = sketch();
@@ -160,9 +207,12 @@ mod tests {
         assert_eq!(saved.item(3).unwrap().id(), ids[3]);
         // Delete the first line, then read the saved list again.
         assert!(s.delete_entity(ids[0]));
-        // The count stays four; the saved items keep their order (item 0 is the frozen
-        // clone of the deleted line; item 3 is still the fourth line).
+        // The count stays four and the items keep their order; item 0 is now invalid and
+        // item 3 is still the fourth line.
         assert_eq!(saved.count(), 4);
+        assert!(!saved.is_valid(0, &s));
+        assert!(saved.is_valid(3, &s));
+        assert!(!saved.is_valid(4, &s));
         assert_eq!(saved.item(0).unwrap().id(), ids[0]);
         assert_eq!(saved.item(3).unwrap().id(), ids[3]);
         assert!(matches!(
@@ -201,6 +251,10 @@ mod tests {
         let fresh = GeometricConstraintList::new(s.constraints().to_vec());
         assert_eq!(fresh.count(), 1);
         assert!(fresh.item(0).is_some());
+        assert!(fresh.is_valid(0, &s));
+        // Deleting a line removes its constraint, so the saved item becomes invalid.
+        assert!(s.delete_entity(a));
+        assert!(!fresh.is_valid(0, &s));
     }
 
     /// The five list types are one template: each exposes `count`, an out-of-range-null
