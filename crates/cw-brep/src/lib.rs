@@ -32,6 +32,7 @@ mod prism;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
 pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
+pub use file_io::{bodies_from_bytes, bodies_to_bytes};
 pub use builder::{
     BRepBodyDefinition, BRepCoEdgeDefinition, BRepCoEdgeDefinitions, BRepEdgeDefinition,
     BRepFaceDefinition, BRepFaceDefinitions, BRepLoopDefinition, BRepLoopDefinitions,
