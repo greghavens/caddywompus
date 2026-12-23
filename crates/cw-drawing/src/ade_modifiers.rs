@@ -945,6 +945,21 @@ pub const DIFFERENT_XY_FOOTPRINT: u64 = 0x20_0000;
 /// The priority the different-x-and-y step takes off by default.
 pub const DIFFERENT_XY_PRIORITY: i64 = 80;
 
+/// Whether a horizontal dimension's ends lie at one height, or a vertical one's at one
+/// distance across, within 1e-6 (never when an end has no dimension point).
+fn ends_line_up(views: &[EngineViewData], l: &LinearDimension) -> bool {
+    if dimension_point_of(views, l.start).is_none() || dimension_point_of(views, l.end).is_none() {
+        return false;
+    }
+    let d = v3(l.direction(views));
+    let (s, e) = (
+        merged_position(views, l.start),
+        merged_position(views, l.end),
+    );
+    (d.is_parallel_to_with(Vector3::X, GLOBAL) && (s[1] - e[1]).abs() <= 1e-6)
+        || (d.is_parallel_to_with(Vector3::Y, GLOBAL) && (s[0] - e[0]).abs() <= 1e-6)
+}
+
 /// The different-x-and-y step: a horizontal or vertical dimension (not one between loops)
 /// whose ends do not line up across the way it measures loses `by` priority.
 pub fn run_different_xy(views: &[EngineViewData], recipe: &mut DimensionRecipe, by: i64) {
@@ -964,21 +979,7 @@ pub fn run_different_xy(views: &[EngineViewData], recipe: &mut DimensionRecipe, 
             if !along_x && !along_y {
                 continue;
             }
-            let lined_up = match (
-                dimension_point_of(views, l.start),
-                dimension_point_of(views, l.end),
-            ) {
-                (Some(_), Some(_)) => {
-                    let (s, e) = (
-                        merged_position(views, l.start),
-                        merged_position(views, l.end),
-                    );
-                    (along_x && (s[1] - e[1]).abs() <= 1e-6)
-                        || (along_y && (s[0] - e[0]).abs() <= 1e-6)
-                }
-                _ => false,
-            };
-            if !lined_up {
+            if !ends_line_up(views, &l) {
                 let c = &mut recipe.constraints[m];
                 c.decrease_priority(by);
                 c.set_footprint(&[DIFFERENT_XY_FOOTPRINT, 0, 0, 0]);
@@ -1333,6 +1334,123 @@ pub fn run_similar_holes(views: &[EngineViewData], recipe: &mut DimensionRecipe)
                 for &x in &cl[1..] {
                     ids.merge(recipe, cl[0], x);
                 }
+            }
+        }
+    }
+}
+
+/// Whether two linear dimensions of one view run the same way, horizontal or vertical, and
+/// span the same stretch of that axis (both ends within 1e-6).
+fn are_axis_aligned(views: &[EngineViewData], a: &LinearDimension, b: &LinearDimension) -> bool {
+    if a.start.view != b.start.view {
+        return false;
+    }
+    let (da, db) = (v3(a.direction(views)), v3(b.direction(views)));
+    if !da.is_parallel_to_with(db, GLOBAL) {
+        return false;
+    }
+    let along_x = da.is_parallel_to_with(Vector3::X, GLOBAL);
+    if !along_x && !db.is_parallel_to_with(Vector3::Y, GLOBAL) {
+        return false;
+    }
+    let k = usize::from(!along_x);
+    let (a0, a1) = (
+        merged_position(views, a.start)[k],
+        merged_position(views, a.end)[k],
+    );
+    let (b0, b1) = (
+        merged_position(views, b.start)[k],
+        merged_position(views, b.end)[k],
+    );
+    let (a_low, a_high) = if a0 > a1 { (a1, a0) } else { (a0, a1) };
+    let (b_low, b_high) = if b0 > b1 { (b1, b0) } else { (b0, b1) };
+    (a_low - b_low).abs() <= 1e-6 && (a_high - b_high).abs() <= 1e-6
+}
+
+/// A linear dimension and the other linear dimensions of its group spanning the same stretch
+/// of the same axis.
+fn axis_aligned_dimensions(
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    m: usize,
+) -> Vec<usize> {
+    let mut out = vec![m];
+    let Some(l) = linear_of(recipe, m) else {
+        return out;
+    };
+    let Some(g) = recipe.constraints[m].group else {
+        return out;
+    };
+    for &o in &recipe.groups[g].members {
+        if o == m {
+            continue;
+        }
+        if let Some(ol) = linear_of(recipe, o)
+            && are_axis_aligned(views, &l, &ol)
+        {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// A double truncated to an integer as the processor does: anything out of range, or not a
+/// number, gives the lowest integer.
+fn truncate_like_processor(x: f64) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// The relatively-small step's footprint bit.
+pub const RELATIVELY_SMALL_FOOTPRINT: u64 = 0x8000_0000;
+
+/// The relatively-small step: on each view, a linear dimension (not a chamfer's) under 5% of
+/// the view's longest one goes yellow when neither it nor any dimension of its group spanning
+/// the same stretch has ends that line up.
+pub fn run_relatively_small(views: &[EngineViewData], recipe: &mut DimensionRecipe) {
+    for view in 0..views.len() {
+        let mut dims = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for &m in &recipe.groups[g].members {
+                if DimensionRecipe::is_valid_constraint(views, &recipe.constraints[m])
+                    && recipe.constraints[m].view() == view
+                {
+                    dims.push(m);
+                }
+            }
+        }
+        let mut longest = 0.0_f64;
+        for &m in &dims {
+            if let Some(l) = linear_of(recipe, m) {
+                let d = l.measuring_distance(views);
+                if 1e-6 < (d - longest).abs() && longest < d {
+                    longest = d;
+                }
+            }
+        }
+        for &m in &dims {
+            let Some(l) = linear_of(recipe, m) else {
+                continue;
+            };
+            if recipe.constraints[m].has_footprint_of(&[CHAMFER_FOOTPRINT, 0, 0, 0]) {
+                continue;
+            }
+            if dimension_point_of(views, l.start).is_none()
+                || dimension_point_of(views, l.end).is_none()
+            {
+                continue;
+            }
+            let none_line_up = axis_aligned_dimensions(views, recipe, m)
+                .iter()
+                .all(|&o| linear_of(recipe, o).is_some_and(|ol| !ends_line_up(views, &ol)));
+            let share = truncate_like_processor(l.measuring_distance(views) / longest * 100.0);
+            if share < 5 && none_line_up {
+                let c = &mut recipe.constraints[m];
+                c.set_zone(ZONE_YELLOW);
+                c.set_footprint(&[RELATIVELY_SMALL_FOOTPRINT, 0, 0, 0]);
             }
         }
     }
@@ -1794,5 +1912,26 @@ pub(crate) mod tests {
         run_move_chamfers_to_yellow(&mut r);
         assert_eq!(r.constraints[chamfer].zone, ZONE_GREEN | ZONE_YELLOW);
         assert_eq!(r.constraints[chamfer].footprint[1], MOVE_CHAMFER_FOOTPRINT);
+    }
+
+    #[test]
+    fn a_tiny_dimension_whose_ends_do_not_line_up_goes_yellow() {
+        let views = vec![lines_view(&[
+            flat((0.0, 0.0), (100.0, 0.0)),
+            flat((0.0, 10.0), (2.0, 11.0)),
+            flat((0.0, 20.0), (2.0, 20.0)),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let long = along_x(&views, &mut r, 0, 1);
+        let offset = along_x(&views, &mut r, 2, 3);
+        let level = along_x(&views, &mut r, 4, 5);
+        run_relatively_small(&views, &mut r);
+        assert_eq!(r.constraints[long].zone, ZONE_GREEN);
+        assert_eq!(r.constraints[offset].zone, ZONE_GREEN | ZONE_YELLOW);
+        assert_eq!(
+            r.constraints[offset].footprint[0],
+            RELATIVELY_SMALL_FOOTPRINT
+        );
+        assert_eq!(r.constraints[level].zone, ZONE_GREEN);
     }
 }
