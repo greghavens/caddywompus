@@ -608,18 +608,46 @@ mod tests {
     #[test]
     fn plain_tolerances() {
         let mut t = GeometricValueTolerance::create();
+        assert_eq!(t.tolerance_type(), PmiToleranceType::Symmetric);
+        assert!(!t.has_tolerance_type());
         t.set_symmetric(0.01);
         assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.01, 0.01));
-        assert_eq!(t.tolerance_type(), Some(PmiToleranceType::Symmetric));
+        assert_eq!(t.tolerance_type(), PmiToleranceType::Symmetric);
         t.set_deviation(0.02, -0.01);
         assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.01, 0.02));
         t.set_limits_linear(1.0, 1.1);
-        assert_eq!(t.tolerance_type(), Some(PmiToleranceType::LimitsLinear));
+        assert_eq!(t.tolerance_type(), PmiToleranceType::LimitsLinear);
+        // Turning tolerances off changes only that flag.
         t.set_has_tolerances(false);
-        assert!(!t.has_tolerance_type() && !t.has_lower_tolerance());
-        assert_eq!(t.lower_tolerance(), 0.0);
+        assert!(!t.has_tolerances());
+        assert!(t.has_tolerance_type() && t.has_lower_tolerance());
+        assert_eq!(t.tolerance_type(), PmiToleranceType::LimitsLinear);
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (1.0, 1.1));
+        // MAX resets the limits but keeps nothing else.
         t.set_max();
-        assert!(t.has_tolerances());
+        assert!(t.has_tolerances() && !t.has_lower_tolerance() && !t.has_upper_tolerance());
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (0.0, 0.0));
+        assert_eq!(t.tolerance_type(), PmiToleranceType::Max);
+    }
+
+    #[test]
+    fn symmetric_and_deviation_keep_fit_classes() {
+        let mut t = GeometricValueTolerance::create();
+        t.set_limits_fits_stacked(1.0, Some("H7"), Some("g6")).unwrap();
+        t.set_symmetric(0.1);
+        assert!(t.has_tolerance_class() && t.has_shaft_tolerance_class());
+        assert_eq!(t.tolerance_class_grade(), "7");
+        t.set_deviation(0.2, 0.1);
+        assert!(t.has_tolerance_class());
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (0.1, 0.2));
+        t.set_limits_stacked(5.9, 6.1);
+        assert!(!t.has_tolerance_class() && !t.has_shaft_tolerance_class());
+        assert_eq!(t.tolerance_class_grade(), "");
+        assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (5.9, 6.1));
+        // A fit that fails resets first and keeps the old type.
+        assert!(t.set_limits_fits_linear(1.0, None, Some("h6")).is_err());
+        assert_eq!(t.tolerance_type(), PmiToleranceType::LimitsStacked);
+        assert!(t.has_tolerances() && !t.has_lower_tolerance());
     }
 
     #[test]
@@ -644,7 +672,7 @@ mod tests {
         assert!(t.has_tolerance_class() && t.has_shaft_tolerance_class());
         assert_eq!(
             t.tolerance_type(),
-            Some(PmiToleranceType::LimitsFitsStacked)
+            PmiToleranceType::LimitsFitsStacked
         );
         // Shaft only.
         t.set_limits_fits_linear(1.0, Some(""), Some("h6")).unwrap();
@@ -667,7 +695,8 @@ mod tests {
             3
         );
         assert!(t.has_tolerances());
-        assert!(!t.has_tolerance_type() && !t.has_lower_tolerance());
+        assert!(t.has_tolerance_type() && !t.has_lower_tolerance());
+        assert_eq!(t.tolerance_type(), PmiToleranceType::Symmetric);
         assert_eq!(t.tolerance_class_deviation(), "Q");
         assert_eq!(t.shaft_tolerance_class_deviation(), "h");
         let mut u = GeometricValueTolerance::create();
@@ -676,7 +705,7 @@ mod tests {
             u.set_limits_fits_size_limits(1.0, None, Some("h6"))
                 .is_err()
         );
-        assert!(!u.has_tolerance_type() && u.has_tolerances());
+        assert!(u.has_tolerance_type() && u.has_tolerances());
         assert_eq!(u.shaft_tolerance_class_deviation(), "");
     }
 
