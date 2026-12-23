@@ -600,14 +600,18 @@ impl KernelCurve {
     }
 
     /// The unit direction of the curve at `pos`, a point on it, near the parameter `guess`;
-    /// zero where it is not defined. `None` for a spline, whose direction goes through point
-    /// inversion.
+    /// zero where it is not defined. `None` when it cannot be evaluated, and for a spline
+    /// without a guess.
     ///
     /// - **Straight:** its unit direction.
     /// - **Ellipse:** with the unit major axis `l`, `m = N × l`, `a = (P − C)·l` and
     ///   `b = (P − C)·m`: zero when `a² + b² < min(resabs², |M|²/100)`, else the unit
     ///   `(r·a)·m − (b/r)·l`.
-    pub(crate) fn point_direction(&self, pos: [f64; 3], _guess: Option<f64>) -> Option<[f64; 3]> {
+    /// - **Spline:** the unit first derivative at the parameter of the foot of the
+    ///   perpendicular from `pos`, searched from `guess`. On a closed spline limited to part of
+    ///   its range, a parameter outside the part but within resabs of one end of the range
+    ///   moves to the other end when that lies in the part.
+    pub(crate) fn point_direction(&self, pos: [f64; 3], guess: Option<f64>) -> Option<[f64; 3]> {
         match self {
             Self::Straight { direction, .. } => Some(v(*direction)),
             Self::Ellipse {
@@ -646,7 +650,27 @@ impl KernelCurve {
                     Some([0.0; 3])
                 }
             }
-            Self::Spline { .. } => None,
+            Self::Spline { curve: c, subset } => {
+                let mut t = super::spline_curve::perp_param(c, pos, guess?)?;
+                if subset.bounds != Bounds::Neither && c.is_closed() && !c.is_periodic() {
+                    let k = c.knots();
+                    let p = c.degree();
+                    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+                    if !subset.contains(t, RESABS) {
+                        if (t - lo).abs() < RESABS && subset.contains(hi, RESABS) {
+                            t = hi;
+                        } else if (t - hi).abs() < RESABS && subset.contains(lo, RESABS) {
+                            t = lo;
+                        }
+                    }
+                }
+                let e = evaluate_sided(c, t, 1, 0)?;
+                Some(if e.len() < 2 {
+                    [0.0; 3]
+                } else {
+                    normalise(e[1])
+                })
+            }
         }
     }
 }
@@ -762,5 +786,27 @@ mod tests {
         .evaluate(0.3, 1, 0)
         .unwrap();
         assert!(close(d.point, g[0]) && close(d.derivs[0], g[1]));
+    }
+
+    #[test]
+    fn a_spline_direction_is_its_unit_tangent_at_the_foot() {
+        let pts = [
+            (0.0, 0.0, 0.0),
+            (1.0, 2.0, 0.5),
+            (2.5, -1.0, 1.0),
+            (3.0, 0.3, -0.7),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let s = KernelCurve::Spline {
+            curve: c,
+            subset: Interval::unbounded(),
+        };
+        let e = s.evaluate(0.6, 1, 0).unwrap();
+        let want = normalise(e.derivs[0]);
+        let got = s.point_direction(e.point, Some(0.55)).unwrap();
+        assert!(close(got, want));
+        assert_eq!(s.point_direction(e.point, None), None);
     }
 }
