@@ -237,6 +237,16 @@ pub trait Function {
     /// value; `false` where there is no value there.
     fn fval(&mut self, t: f64, side: Side) -> bool;
 
+    /// A root at an end of the interval merges with the roots beside it.
+    fn merges_bounds(&self) -> bool {
+        true
+    }
+
+    /// A stretch at zero grows over the roots that follow it.
+    fn extends_coi(&self) -> bool {
+        true
+    }
+
     /// Gets ready to search between `a` and `b`.
     fn prepare(&mut self, _a: &Fval<Self::Data>, _b: &Fval<Self::Data>) {}
 
@@ -273,12 +283,7 @@ pub trait Function {
 
     /// The function stays at zero from `a` to `b`.
     fn coincident_region(&mut self, a: &Fval<Self::Data>, b: &Fval<Self::Data>) -> bool {
-        if self.zero(a)
-            && self.flat(a)
-            && self.zero(b)
-            && self.flat(b)
-            && !self.fvals_equal(a, b)
-        {
+        if self.zero(a) && self.flat(a) && self.zero(b) && self.flat(b) && !self.fvals_equal(a, b) {
             let (code, _) = crawl(self, a, b);
             return code == CrawlCode::Succeeded;
         }
@@ -414,7 +419,11 @@ pub enum CrawlEnd<D> {
 
 /// Crawls from `a` toward `b` while the function stays within its
 /// tolerance of zero; returns how it ended and where it stopped.
-pub fn crawl<F: Function + ?Sized>(f: &mut F, a: &Fval<F::Data>, b: &Fval<F::Data>) -> (CrawlCode, CrawlEnd<F::Data>) {
+pub fn crawl<F: Function + ?Sized>(
+    f: &mut F,
+    a: &Fval<F::Data>,
+    b: &Fval<F::Data>,
+) -> (CrawlCode, CrawlEnd<F::Data>) {
     if f.fvals_equal(a, b) {
         return (CrawlCode::Succeeded, CrawlEnd::End);
     }
@@ -440,9 +449,9 @@ pub fn crawl<F: Function + ?Sized>(f: &mut F, a: &Fval<F::Data>, b: &Fval<F::Dat
     };
     loop {
         t += step;
-        let reached;
-        if step * 0.01 <= b.t - t {
-            reached = false;
+
+        let reached = if step * 0.01 <= b.t - t {
+            false
         } else {
             let mut beyond = true;
             if max - RESNOR < step {
@@ -455,8 +464,8 @@ pub fn crawl<F: Function + ?Sized>(f: &mut F, a: &Fval<F::Data>, b: &Fval<F::Dat
                     beyond = false;
                 }
             }
-            reached = beyond;
-        }
+            beyond
+        };
         let at: Option<Fval<F::Data>>;
         if reached {
             t = b.t;
@@ -559,7 +568,11 @@ struct End {
 
 impl End {
     fn of<D>(v: &Fval<D>) -> Self {
-        Self { t: v.t, f: v.f, df: v.df }
+        Self {
+            t: v.t,
+            f: v.f,
+            df: v.df,
+        }
     }
 }
 
@@ -607,8 +620,16 @@ pub fn extreme<F: Function + ?Sized>(
     use_tol: bool,
 ) -> Option<Fval<F::Data>> {
     let swap = b.df.abs() < a.df.abs();
-    let (mut p, mut q) = if swap { (End::of(b), End::of(a)) } else { (End::of(a), End::of(b)) };
-    let mut cur = if a.df.abs() <= b.df.abs() { Cur::A } else { Cur::B };
+    let (mut p, mut q) = if swap {
+        (End::of(b), End::of(a))
+    } else {
+        (End::of(a), End::of(b))
+    };
+    let mut cur = if a.df.abs() <= b.df.abs() {
+        Cur::A
+    } else {
+        Cur::B
+    };
     let lo = RESNOR + a.t;
     let hi = b.t - RESNOR;
     let tol = f.state().tol;
@@ -671,7 +692,11 @@ pub fn extreme<F: Function + ?Sized>(
                     s = -s;
                 }
                 let e = (c + sa) - sb;
-                frac = if e * s <= 0.0 { (sa + sa) / (e - s) } else { ((e + s) * 0.5) / c };
+                frac = if e * s <= 0.0 {
+                    (sa + sa) / (e - s)
+                } else {
+                    ((e + s) * 0.5) / c
+                };
                 found = (0.0..=1.0).contains(&frac);
             }
             if !found {
@@ -717,7 +742,11 @@ pub fn extreme<F: Function + ?Sized>(
         if (below && -tol < w.f) || (above && w.f < tol) {
             best = Some(w.clone());
         }
-        let reference = if (q.f - p.f) * p.df * dt <= 0.0 { p.df } else { q.df };
+        let reference = if (q.f - p.f) * p.df * dt <= 0.0 {
+            p.df
+        } else {
+            q.df
+        };
         if w.df.abs() <= reference.abs() * 0.2 {
             stall = 0;
         } else {
@@ -732,7 +761,11 @@ pub fn extreme<F: Function + ?Sized>(
         } else if 30 < iter && iter % 5 == 0 {
             mode = 2;
         }
-        let c = End { t: tn, f: w.f, df: w.df };
+        let c = End {
+            t: tn,
+            f: w.f,
+            df: w.df,
+        };
         if 0.0 <= w.df * p.df {
             if q.df.abs() < w.df.abs() {
                 p = q;
@@ -955,7 +988,11 @@ pub fn get_root<F: Function + ?Sized>(
                     }
                 }
                 1 => {
-                    mode = if !same || fnew.abs() <= fcur.abs() * 0.3 { 3 } else { 2 };
+                    mode = if !same || fnew.abs() <= fcur.abs() * 0.3 {
+                        3
+                    } else {
+                        2
+                    };
                 }
                 2 => mode = 3,
                 5 if !same => mode = if 0.0 <= prod { 2 } else { 1 },
@@ -997,7 +1034,11 @@ pub fn solve_cubic(a: f64, b: f64, c: f64) -> Vec<f64> {
         let theta = if tiny < d.abs() {
             let ratio = r / (sq * q);
             let angle = if ratio <= 1.0 {
-                if -1.0 <= ratio { ratio.acos() } else { std::f64::consts::PI }
+                if -1.0 <= ratio {
+                    ratio.acos()
+                } else {
+                    std::f64::consts::PI
+                }
             } else {
                 0.0
             };
@@ -1019,7 +1060,11 @@ pub fn solve_cubic(a: f64, b: f64, c: f64) -> Vec<f64> {
         let p = x0 + a;
         let disc = p * p - (-c / x0) * 4.0;
         let root = if 0.0 < disc { disc.sqrt() } else { 0.0 };
-        x1 = if p <= 0.0 { (root - p) * 0.5 } else { (root + p) * -0.5 };
+        x1 = if p <= 0.0 {
+            (root - p) * 0.5
+        } else {
+            (root + p) * -0.5
+        };
         x2 = if x1 != 0.0 { (-c / x0) / x1 } else { 0.0 };
         return vec![x0, x1, x2];
     }
@@ -1035,14 +1080,10 @@ pub fn solve_cubic(a: f64, b: f64, c: f64) -> Vec<f64> {
 /// The slope at an end that a monotonic piece must keep: the larger of the
 /// two ends' slopes, or the other end's where one end is an extreme.
 fn reference_slope<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
-    if a.is_extreme() {
+    if a.is_extreme() || (!b.is_extreme() && a.df.abs() < b.df.abs()) {
         b.df
-    } else if b.is_extreme() {
-        a.df
-    } else if b.df.abs() <= a.df.abs() {
-        a.df
     } else {
-        b.df
+        a.df
     }
 }
 
@@ -1061,12 +1102,24 @@ fn quintic_extreme<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
     let s1 = sb + sa;
     let d2 = cb - ca;
     let s2 = cb + ca;
-    let scale = [1.0, a.f.abs(), b.f.abs(), sa.abs(), sb.abs(), ca.abs(), cb.abs()]
-        .into_iter()
-        .fold(f64::MIN, f64::max);
+    let scale = [
+        1.0,
+        a.f.abs(),
+        b.f.abs(),
+        sa.abs(),
+        sb.abs(),
+        ca.abs(),
+        cb.abs(),
+    ]
+    .into_iter()
+    .fold(f64::MIN, f64::max);
     let quadratic = |p1: f64, p2: f64, p3: f64, p4: f64, p5: f64| -> f64 {
         if p1.abs() <= res {
-            if p2.abs() <= res { NULL } else { (p3 * -0.5) / p2 }
+            if p2.abs() <= res {
+                NULL
+            } else {
+                (p3 * -0.5) / p2
+            }
         } else {
             let disc = p2 * p2 - p1 * p3;
             if 0.0 < disc {
@@ -1095,7 +1148,11 @@ fn quintic_extreme<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
     if ca.abs() <= res {
         if cb.abs() <= res {
             let den = df * 20.0 - s1 * 10.0;
-            return if res < den.abs() { d1 / den + 0.5 } else { NULL };
+            return if res < den.abs() {
+                d1 / den + 0.5
+            } else {
+                NULL
+            };
         }
         return quadratic(
             df * 120.0 - s1 * 60.0 + d2 * 10.0,
@@ -1124,9 +1181,17 @@ fn quintic_extreme<D>(a: &Fval<D>, b: &Fval<D>) -> f64 {
         let disc = c1 * c1 - c2 * 4.0 * ca;
         if -res < disc {
             let s = if 0.0 < disc { disc.sqrt() } else { 0.0 };
-            let q = if 0.0 < c1 { (s + c1) * -0.5 } else { (s - c1) * 0.5 };
+            let q = if 0.0 < c1 {
+                (s + c1) * -0.5
+            } else {
+                (s - c1) * 0.5
+            };
             let r0 = q / c2;
-            let r1 = if 1e-11 < r0.abs() { ca / (r0 * c2) } else { ca / (c2 * 1e-11) };
+            let r1 = if 1e-11 < r0.abs() {
+                ca / (r0 * c2)
+            } else {
+                ca / (c2 * 1e-11)
+            };
             roots = vec![r0, r1];
         }
     } else if (1.0f64.max(ca.abs()) * res).abs() < c1.abs() {
@@ -1200,7 +1265,11 @@ pub fn monotonic<F: Function + ?Sized>(
         let sb = (b.t - a.t) * b.df;
         let den = (sb + sa) * 6.0 + (a.f - b.f) * 12.0;
         let scale = a.f.abs().max(b.f.abs()).max(1.0);
-        if (res * scale).abs() < den.abs() { (sa - sb) / den + 0.5 } else { NULL }
+        if (res * scale).abs() < den.abs() {
+            (sa - sb) / den + 0.5
+        } else {
+            NULL
+        }
     } else {
         quintic_extreme(a, b)
     };
@@ -1219,7 +1288,8 @@ pub fn monotonic<F: Function + ?Sized>(
     let dref = reference_slope(a, b);
     let keeps = if 0.0 <= m.df { 0.0 < dref } else { dref < 0.0 };
     if !keeps && dref != 0.0 {
-        if (!a.is_extreme() || !f.fvals_equal(a, &m)) && (!b.is_extreme() || !f.fvals_equal(&m, b)) {
+        if (!a.is_extreme() || !f.fvals_equal(a, &m)) && (!b.is_extreme() || !f.fvals_equal(&m, b))
+        {
             return Some(m);
         }
         return None;
@@ -1430,9 +1500,7 @@ fn monotonic_flat<F: Function + ?Sized>(
                 };
             }
             if it != 0 {
-                let Some(mut s) = saved.take() else {
-                    return None;
-                };
+                let mut s = saved.take()?;
                 if ((s.f - v.f < 0.0) != (v.t <= s.t)) == (0.0 < rise) {
                     let ok = f.fval((s.t + v.t) * 0.5, Side::Unknown);
                     let w = &f.state().work;
@@ -1450,10 +1518,11 @@ fn monotonic_flat<F: Function + ?Sized>(
                     } else {
                         eval(f, (c.t + s.t) * 0.5, Side::Unknown)
                     };
-                    if let Some(w) = w {
-                        if f.state().status == 0 && w.df != NULL {
-                            return Some(w);
-                        }
+                    if let Some(w) = w
+                        && f.state().status == 0
+                        && w.df != NULL
+                    {
+                        return Some(w);
                     }
                 }
                 return None;
@@ -1515,4 +1584,810 @@ fn monotonic_flat<F: Function + ?Sized>(
         }
     }
     None
+}
+
+impl<D> Root<D> {
+    /// A root at `fval` (a stretch to `coi`), its sides not known yet.
+    #[must_use]
+    pub const fn new(fval: Fval<D>, coi: Option<Fval<D>>) -> Self {
+        Self {
+            entry: RootType::Unset,
+            leave: RootType::Unset,
+            fval,
+            coi,
+        }
+    }
+
+    /// Classifies the side the function enters from by a value before it.
+    pub fn classify_entry(&mut self, v: &Fval<D>) {
+        self.entry = RootType::of(v.f);
+    }
+
+    /// Classifies the side the function leaves to by a value after it.
+    pub fn classify_leave(&mut self, v: &Fval<D>) {
+        self.leave = RootType::of(v.f);
+    }
+
+    /// Takes the sides this root does not know from `other`.
+    fn inherit(&mut self, other: &Self) {
+        if self.entry == RootType::Unset {
+            self.entry = other.entry;
+        }
+        if self.leave == RootType::Unset {
+            self.leave = other.leave;
+        }
+    }
+}
+
+/// Stores a root at `v`, classifying its entry by the last value off zero.
+fn store_root<F: Function + ?Sized>(f: &mut F, v: Fval<F::Data>) {
+    let st = f.state_mut();
+    let mut root = Root::new(v, None);
+    if let Some(p) = st.pending.take() {
+        root.classify_entry(&p);
+    }
+    st.roots.push(root);
+    if st.current.is_none() {
+        st.current = Some(st.roots.len() - 1);
+    }
+}
+
+/// Stores a root at `v` that the search goes on using: returns where it
+/// is kept, so marks the search later makes on `v` reach the stored root
+/// through [`sync_root`].
+fn store_shared_root<F: Function + ?Sized>(f: &mut F, v: &Fval<F::Data>) -> usize {
+    store_root(f, v.clone());
+    f.state().roots.len() - 1
+}
+
+/// Carries the marks made on `v` since it was stored at `at` to the root.
+fn sync_root<F: Function + ?Sized>(f: &mut F, at: usize, v: &Fval<F::Data>) {
+    if let Some(root) = f.state_mut().roots.get_mut(at) {
+        root.fval.kind = v.kind;
+    }
+}
+
+/// Records `v` as the last value off zero, classifying the last root's
+/// leave by it.
+fn store_non_zero_fval<F: Function + ?Sized>(f: &mut F, v: Fval<F::Data>) {
+    let st = f.state_mut();
+    if st.current.is_some()
+        && let Some(last) = st.roots.last_mut()
+    {
+        last.classify_leave(&v);
+    }
+    st.pending = Some(v);
+}
+
+/// Spends one step of the search's budget; `false` when none was left.
+fn spend(budget: &mut i32) -> bool {
+    let left = *budget;
+    *budget -= 1;
+    0 <= left
+}
+
+/// Finds the roots of the function between `a` and `b`, adding them to the
+/// roots found so far.
+pub fn find_roots<F: Function + ?Sized>(f: &mut F, a: &mut Fval<F::Data>, b: &mut Fval<F::Data>) {
+    f.prepare(a, b);
+    {
+        let st = f.state_mut();
+        st.calls += 1;
+        st.current = None;
+        st.pending = None;
+        st.keep_split = true;
+    }
+    if f.coincident_region(a, b) {
+        if f.state().stop_at_root {
+            f.state_mut().status = 3;
+        } else {
+            let st = f.state_mut();
+            let mut root = Root::new(a.clone(), Some(b.clone()));
+            if let Some(p) = st.pending.take() {
+                root.classify_entry(&p);
+            }
+            st.roots.push(root);
+            if st.current.is_none() {
+                st.current = Some(st.roots.len() - 1);
+            }
+        }
+        return;
+    }
+    f.state_mut().keep_split = false;
+    let split = f.state_mut().split.take();
+    let mut done = false;
+    if let Some(mut s) = split
+        && a.t + 1e-11 < s.t
+        && s.t < b.t - 1e-11
+    {
+        find_roots_internal(f, a, &mut s);
+        find_roots_internal(f, &mut s, b);
+        done = true;
+    }
+    if !done {
+        find_roots_internal(f, a, b);
+    }
+    let st = f.state_mut();
+    st.pending = None;
+    st.keep_split = false;
+    st.split = None;
+}
+
+/// [`find_roots`] over one interval with no stretch at zero to split at.
+fn find_roots_internal<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+) {
+    if f.zero(a) {
+        store_root(f, a.clone());
+    } else {
+        let st = f.state_mut();
+        st.pending = Some(a.clone());
+        if st.current.is_some()
+            && let Some(last) = st.roots.last_mut()
+        {
+            last.classify_leave(a);
+        }
+    }
+    let mut budget = 100;
+    let constant = 1e-11 <= a.f.abs()
+        && 1e-11 <= b.f.abs()
+        && (a.f - b.f).abs() <= 1e-11
+        && a.df.abs() <= 1e-11
+        && b.df.abs() <= 1e-11
+        && a.d2f.abs() <= 1e-11;
+    if !constant && ((0.0 < a.f) != (0.0 < b.f) || !f.fvals_equal(a, b)) {
+        process_interval(f, a, b, &mut budget, false);
+    }
+    if f.zero(b) {
+        store_root(f, b.clone());
+    } else if f.state().current.is_some() {
+        if f.state().stop_at_root {
+            f.state_mut().status = 3;
+            return;
+        }
+        if let Some(last) = f.state_mut().roots.last_mut() {
+            last.classify_leave(b);
+        }
+    }
+    let Some(mut i) = f.state().current else {
+        return;
+    };
+    while i + 1 < f.state().roots.len() {
+        if f.state().roots[i].leave == RootType::Unset {
+            let s = merge_roots(f, i);
+            if f.state().current == Some(i) {
+                f.state_mut().current = Some(s);
+            }
+            i = s;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Searches `(a, b)` for roots.
+fn process_interval<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    budget: &mut i32,
+    inner: bool,
+) {
+    if !spend(budget) {
+        return;
+    }
+    if b.f * a.f <= 0.0 {
+        process_root(f, a, b, budget);
+        return;
+    }
+    if a.df == NULL || b.df == NULL {
+        return;
+    }
+    if f.zero(a) && f.zero(b) && a.df * b.df < 0.0 {
+        process_extreme(f, a, b, budget);
+        return;
+    }
+    if a.d2f != NULL && b.d2f != NULL {
+        let tol = f.state().tol;
+        let clear = |end: f64, v: f64| (0.0 < end || v <= -tol) && (end < 0.0 || tol <= v);
+        let dt = b.t - a.t;
+        let mut v = dt * a.df + a.f;
+        if clear(a.f, v) {
+            let h = dt * 0.5 * dt;
+            v += h * a.d2f;
+            if clear(a.f, v) {
+                let mut w = b.f - dt * b.df;
+                if clear(b.f, w) {
+                    w += h * b.d2f;
+                    if clear(b.f, w) && f.cubic_like(a, b) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if !f.zero(a) && !f.zero(b) {
+        let b_away = 0.0 < b.df * b.f;
+        if 0.0 <= a.df * a.f {
+            if !b_away && !f.flat(a) && !f.flat(b) {
+                if inner {
+                    return;
+                }
+                let ok = f.fval((a.t + b.t) * 0.5, Side::Unknown);
+                if f.state().status != 0 || !ok {
+                    return;
+                }
+                let mut m = f.state().work.clone();
+                process_interval(f, a, &mut m, budget, true);
+                if !f.zero(&m) {
+                    store_non_zero_fval(f, m.clone());
+                }
+                process_interval(f, &mut m, b, budget, true);
+                return;
+            }
+        } else if b_away {
+            process_extreme(f, a, b, budget);
+            return;
+        }
+    } else if a.df * b.df < 0.0 {
+        process_extreme(f, a, b, budget);
+        return;
+    }
+    process_monotonic(f, a, b, budget);
+}
+
+/// Splits `(a, b)` where the function stops being monotonic and searches
+/// each piece.
+fn process_monotonic<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    budget: &mut i32,
+) {
+    if !spend(budget) || f.fvals_equal(a, b) {
+        return;
+    }
+    let m = monotonic(f, a, b, None, 0);
+    if f.state().status != 0 {
+        return;
+    }
+    let Some(mut m) = m else {
+        return;
+    };
+    if a.is_root() {
+        process_extreme(f, a, &mut m, budget);
+    } else {
+        process_interval(f, a, &mut m, budget, false);
+    }
+    let stored = if f.zero(&m) {
+        Some(store_shared_root(f, &m))
+    } else {
+        store_non_zero_fval(f, m.clone());
+        None
+    };
+    if b.is_root() {
+        process_extreme(f, &mut m, b, budget);
+    } else {
+        process_interval(f, &mut m, b, budget, false);
+    }
+    if let Some(at) = stored {
+        sync_root(f, at, &m);
+    }
+}
+
+/// Searches `(a, b)` on either side of the function's extreme there.
+fn process_extreme<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    budget: &mut i32,
+) {
+    if !spend(budget) {
+        return;
+    }
+    let e = extreme(f, a, b, true);
+    if f.state().status != 0 {
+        return;
+    }
+    let Some(mut e) = e else {
+        return;
+    };
+    if f.fvals_equal(a, b) {
+        if f.zero(&e) {
+            store_root(f, e);
+        }
+        return;
+    }
+    if f.zero(&e) {
+        process_monotonic(f, a, &mut e, budget);
+        let at = store_shared_root(f, &e);
+        process_monotonic(f, &mut e, b, budget);
+        sync_root(f, at, &e);
+        return;
+    }
+    if 0.0 <= a.f * e.f {
+        process_monotonic(f, a, &mut e, budget);
+    } else {
+        process_root(f, a, &mut e, budget);
+    }
+    store_non_zero_fval(f, e.clone());
+    if b.f * e.f < 0.0 {
+        process_root(f, &mut e, b, budget);
+    } else {
+        process_monotonic(f, &mut e, b, budget);
+    }
+}
+
+/// The function's quadratic at `p` predicts a different side of zero at
+/// `end` than `end` is on.
+fn turns_before<D>(end: &Fval<D>, p: &Fval<D>) -> bool {
+    if end.d2f == NULL && p.d2f == NULL {
+        return false;
+    }
+    let d = end.t - p.t;
+    if d.abs() < 1e-11 {
+        return false;
+    }
+    let predicted = 0.0 <= p.d2f * 0.5 * d * d + d * p.df;
+    let side = 0.0 < end.f || end.f == 0.0;
+    predicted != side
+}
+
+/// Finds the root between `a` and `b` (whose values differ in sign), then
+/// searches either side of it.
+fn process_root<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+    budget: &mut i32,
+) {
+    if !spend(budget) {
+        return;
+    }
+    let r = get_root(f, a, b);
+    if f.state().status != 0 {
+        return;
+    }
+    if f.state().stop_at_root {
+        f.state_mut().status = 3;
+        return;
+    }
+    let Some(mut r) = r else {
+        return;
+    };
+    let rise = b.f - a.f;
+    if a.df != NULL && r.df != NULL && a.t < r.t {
+        if rise * r.df < 0.0 {
+            if 0.0 <= a.df * r.df {
+                process_monotonic(f, a, &mut r, budget);
+            } else {
+                process_extreme(f, a, &mut r, budget);
+            }
+        } else if a.df * a.f < 0.0 || a.is_extreme() {
+            process_monotonic(f, a, &mut r, budget);
+        } else if f.zero(a) || f.flat(&r) || turns_before(a, &r) {
+            process_extreme(f, a, &mut r, budget);
+        }
+    }
+    let stored = (a.t < r.t && r.t < b.t).then(|| store_shared_root(f, &r));
+    if b.df != NULL && r.df != NULL && r.t < b.t {
+        if rise * r.df < 0.0 {
+            if 0.0 <= b.df * r.df {
+                process_monotonic(f, &mut r, b, budget);
+            } else {
+                process_extreme(f, &mut r, b, budget);
+            }
+        } else if 0.0 < b.df * b.f || b.is_extreme() {
+            process_monotonic(f, &mut r, b, budget);
+        } else if f.zero(b) || f.flat(&r) || turns_before(b, &r) {
+            process_extreme(f, &mut r, b, budget);
+        }
+    }
+    if let Some(at) = stored {
+        sync_root(f, at, &r);
+    }
+}
+
+/// Absorbs the root after `i` into the root at `i`; returns `i`.
+fn absorb_next<F: Function + ?Sized>(f: &mut F, i: usize) -> usize {
+    let roots = &mut f.state_mut().roots;
+    let next = roots.remove(i + 1);
+    roots[i].inherit(&next);
+    i
+}
+
+/// Drops the root at `i` for the root after it, which takes the sides it
+/// does not know; returns where the survivor now is (`i`).
+fn yield_to_next<F: Function + ?Sized>(f: &mut F, i: usize) -> usize {
+    let roots = &mut f.state_mut().roots;
+    let gone = roots.remove(i);
+    roots[i].inherit(&gone);
+    i
+}
+
+/// Merges the root at `i` with the root after it, which the search found
+/// with no value off zero between them; returns where the root that
+/// stands for both now is (`i + 1` where both stand).
+fn merge_roots<F: Function + ?Sized>(f: &mut F, i: usize) -> usize {
+    let (p1, p2) = {
+        let roots = &f.state().roots;
+        (roots[i].clone(), roots[i + 1].clone())
+    };
+    if let Some(c1) = &p1.coi {
+        match &p2.coi {
+            None => {
+                if p2.fval.is_bound() && f.merges_bounds() {
+                    if c1.t < p2.fval.t {
+                        f.state_mut().roots[i].coi = Some(p2.fval.clone());
+                    }
+                } else if !p2.fval.is_extreme() && !f.flat(&p2.fval) {
+                    if f.extends_coi() && c1.t < p2.fval.t {
+                        f.state_mut().roots[i].coi = Some(p2.fval.clone());
+                    }
+                } else if f.extends_coi() && c1.t < p2.fval.t {
+                    f.state_mut().roots[i].coi = Some(p2.fval.clone());
+                }
+            }
+            Some(c2) => {
+                if c1.t < c2.t {
+                    f.state_mut().roots[i].coi = Some(c2.clone());
+                }
+            }
+        }
+        return absorb_next(f, i);
+    }
+    let set_marks = |from: &Fval<F::Data>, to: &mut Fval<F::Data>| {
+        if from.is_root() {
+            to.set_root();
+        }
+        if from.is_extreme() {
+            to.set_extreme();
+        }
+    };
+    if p1.fval.is_bound() && f.merges_bounds() {
+        if let Some(c2) = p2.coi {
+            f.state_mut().roots[i].coi = Some(c2);
+            return absorb_next(f, i);
+        }
+        if p2.fval.is_bound() {
+            if !f.fvals_equal(&p1.fval, &p2.fval) {
+                f.state_mut().roots[i].coi = Some(p2.fval.clone());
+            }
+            return absorb_next(f, i);
+        }
+        if !p2.fval.is_extreme() || !p1.fval.is_extreme() {
+            set_marks(&p2.fval, &mut f.state_mut().roots[i].fval);
+            return absorb_next(f, i);
+        }
+        return merge_tan_tan(f, i);
+    }
+    let plain_first = !p1.fval.is_extreme() && !f.flat(&p1.fval);
+    if let Some(c2) = p2.coi {
+        if f.extends_coi() {
+            f.state_mut().roots[i].coi = Some(c2);
+            return absorb_next(f, i);
+        }
+        return yield_to_next(f, i);
+    }
+    if p2.fval.is_bound() && f.merges_bounds() {
+        set_marks(&p1.fval, &mut f.state_mut().roots[i + 1].fval);
+        return yield_to_next(f, i);
+    }
+    let plain_second = !p2.fval.is_extreme() && !f.flat(&p2.fval);
+    match (plain_first, plain_second) {
+        (true, true) => merge_root_root(f, i),
+        (true, false) => yield_to_next(f, i),
+        (false, true) => absorb_next(f, i),
+        (false, false) => merge_tan_tan(f, i),
+    }
+}
+
+/// Merges two plain roots: where the function turns between them and
+/// touches zero there, the touch stands for both; otherwise the root
+/// nearer zero.
+fn merge_root_root<F: Function + ?Sized>(f: &mut F, i: usize) -> usize {
+    let (mut a, mut b) = {
+        let roots = &f.state().roots;
+        (roots[i].fval.clone(), roots[i + 1].fval.clone())
+    };
+    if a.df != NULL && b.df != NULL && a.df * b.df <= 0.0 {
+        f.prepare(&a, &b);
+        let e = extreme(f, &mut a, &mut b, true);
+        {
+            let roots = &mut f.state_mut().roots;
+            roots[i].fval.kind = a.kind;
+            roots[i + 1].fval.kind = b.kind;
+        }
+        if f.state().status == 0 {
+            if let Some(e) = e.filter(|e| f.zero(e)) {
+                let roots = &mut f.state_mut().roots;
+                let mut touch = Root::new(e, None);
+                touch.entry = roots[i].entry;
+                touch.leave = roots[i + 1].leave;
+                roots.insert(i + 1, touch);
+                let s = yield_to_next(f, i);
+                return absorb_next(f, s);
+            }
+            return i + 1;
+        }
+        f.state_mut().status = 0;
+    }
+    if a.f.abs() <= b.f.abs() {
+        absorb_next(f, i)
+    } else {
+        yield_to_next(f, i)
+    }
+}
+
+/// Merges two roots of which neither is a plain crossing.
+fn merge_tan_tan<F: Function + ?Sized>(f: &mut F, i: usize) -> usize {
+    let (a, b) = {
+        let roots = &f.state().roots;
+        (roots[i].fval.clone(), roots[i + 1].fval.clone())
+    };
+    let (e1, e2) = (a.is_extreme(), b.is_extreme());
+    if e1 && !e2 {
+        return absorb_next(f, i);
+    }
+    if !e1 && e2 {
+        return yield_to_next(f, i);
+    }
+    if e1 && e2 && f.coincident_region(&a, &b) {
+        f.state_mut().roots[i].coi = Some(b);
+        return absorb_next(f, i);
+    }
+    if a.df.abs() <= b.df.abs() {
+        if e2 || a.df * b.df <= 0.0 {
+            f.state_mut().roots[i].fval.set_extreme();
+        }
+        absorb_next(f, i)
+    } else {
+        if e1 || a.df * b.df <= 0.0 {
+            f.state_mut().roots[i + 1].fval.set_extreme();
+        }
+        yield_to_next(f, i)
+    }
+}
+
+/// The largest value of the function between `a` and `b`.
+pub fn find_maximum<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+) -> Option<Fval<F::Data>> {
+    let larger_end = |a: &Fval<F::Data>, b: &Fval<F::Data>| {
+        if a.f <= b.f { b.clone() } else { a.clone() }
+    };
+    if a.df == NULL || b.df == NULL {
+        return Some(larger_end(a, b));
+    }
+    f.prepare(a, b);
+    f.state_mut().budget = 50;
+    let found = if !f.flat(a) || !f.flat(b) || f.state().tol <= (a.f - b.f).abs() {
+        if a.df <= 0.0 || 0.0 <= b.df {
+            if a.df * b.df < 0.0 {
+                None
+            } else {
+                process_mono_maximum(f, a, b)
+            }
+        } else {
+            process_maximum(f, a, b)
+        }
+    } else {
+        let ok = f.fval((a.t + b.t) * 0.5, Side::Unknown);
+        if !ok || f.state().status != 0 {
+            return None;
+        }
+        let mut m = f.state().work.clone();
+        if RESNOR + a.f.max(b.f) < m.f {
+            let best = if 0.0 <= m.df {
+                if b.df <= 0.0 {
+                    process_maximum(f, &mut m.clone(), b)
+                } else {
+                    process_mono_maximum(f, &mut m.clone(), b)
+                }
+            } else if 0.0 <= a.df {
+                process_maximum(f, a, &mut m.clone())
+            } else {
+                process_mono_maximum(f, a, &mut m.clone())
+            };
+            match best {
+                Some(best) if m.f <= best.f => Some(best),
+                _ => Some(m),
+            }
+        } else if f.flat(&m) {
+            None
+        } else if 0.0 <= m.df {
+            process_mono_maximum(f, &mut m, b)
+        } else {
+            process_mono_maximum(f, a, &mut m)
+        }
+    };
+    found.or_else(|| Some(larger_end(a, b)))
+}
+
+/// The largest value between `a` (rising) and `b` (falling), at the
+/// extreme between them or on either side of it.
+fn process_maximum<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+) -> Option<Fval<F::Data>> {
+    if f.state().budget <= 0 {
+        return None;
+    }
+    f.state_mut().budget -= 1;
+    let e = extreme(f, a, b, true);
+    if f.state().status != 0 {
+        return None;
+    }
+    let mut e = e?;
+    if !f.flat(&e) {
+        return Some(e);
+    }
+    let mut best = e.clone();
+    if let Some(left) = process_mono_maximum(f, a, &mut e)
+        && best.f < left.f
+    {
+        best = left;
+    }
+    if let Some(right) = process_mono_maximum(f, &mut e, b)
+        && best.f < right.f
+    {
+        best = right;
+    }
+    Some(best)
+}
+
+/// The largest value between `a` and `b` where the function should be
+/// monotonic, splitting where it is not.
+fn process_mono_maximum<F: Function + ?Sized>(
+    f: &mut F,
+    a: &mut Fval<F::Data>,
+    b: &mut Fval<F::Data>,
+) -> Option<Fval<F::Data>> {
+    if f.state().budget < 1 {
+        return None;
+    }
+    f.state_mut().budget -= 1;
+    if f.fvals_equal(a, b) {
+        return None;
+    }
+    let m = monotonic(f, a, b, None, 0);
+    if f.state().status != 0 {
+        return None;
+    }
+    let mut m = m?;
+    let inner = if 0.0 <= m.df {
+        if 0.0 <= b.df {
+            process_mono_maximum(f, &mut m, b)
+        } else {
+            process_maximum(f, &mut m, b)
+        }
+    } else if a.df <= 0.0 {
+        process_mono_maximum(f, a, &mut m)
+    } else {
+        process_maximum(f, a, &mut m)
+    };
+    let mut best = match inner {
+        Some(v) if a.f <= v.f => v,
+        _ => a.clone(),
+    };
+    if best.f < b.f {
+        best = b.clone();
+    }
+    Some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A polynomial with its derivatives.
+    struct Poly {
+        coeffs: Vec<f64>,
+        state: FunctionState<()>,
+    }
+
+    impl Poly {
+        fn new(coeffs: &[f64]) -> Self {
+            Self {
+                coeffs: coeffs.to_vec(),
+                state: FunctionState::new(1e-10),
+            }
+        }
+
+        fn at(&mut self, t: f64) -> Fval<()> {
+            assert!(self.fval(t, Side::Unknown));
+            self.state.work.clone()
+        }
+    }
+
+    impl Function for Poly {
+        type Data = ();
+
+        fn state(&self) -> &FunctionState<()> {
+            &self.state
+        }
+
+        fn state_mut(&mut self) -> &mut FunctionState<()> {
+            &mut self.state
+        }
+
+        fn fval(&mut self, t: f64, _side: Side) -> bool {
+            let (mut f, mut df, mut d2f) = (0.0, 0.0, 0.0);
+            for &c in self.coeffs.iter().rev() {
+                d2f = d2f * t + 2.0 * df;
+                df = df * t + f;
+                f = f * t + c;
+            }
+            self.state.work = Fval {
+                t,
+                f,
+                df,
+                d2f,
+                kind: 0,
+                data: (),
+            };
+            true
+        }
+    }
+
+    #[test]
+    fn roots_of_a_quadratic_are_found_in_order_with_their_sides() {
+        // (t - 0.3)(t - 0.7) = t^2 - t + 0.21
+        let mut p = Poly::new(&[0.21, -1.0, 1.0]);
+        let (mut a, mut b) = (p.at(0.0), p.at(1.0));
+        find_roots(&mut p, &mut a, &mut b);
+        let ts: Vec<f64> = p.state.roots.iter().map(Root::t).collect();
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert!(
+            (ts[0] - 0.3).abs() < 1e-9 && (ts[1] - 0.7).abs() < 1e-9,
+            "{ts:?}"
+        );
+        assert_eq!(p.state.roots[0].entry, RootType::Above);
+        assert_eq!(p.state.roots[0].leave, RootType::Below);
+        assert_eq!(p.state.roots[1].entry, RootType::Below);
+        assert_eq!(p.state.roots[1].leave, RootType::Above);
+    }
+
+    #[test]
+    fn a_double_root_is_found_once() {
+        // (t - 0.5)^2
+        let mut p = Poly::new(&[0.25, -1.0, 1.0]);
+        let (mut a, mut b) = (p.at(0.0), p.at(1.0));
+        find_roots(&mut p, &mut a, &mut b);
+        assert_eq!(p.state.roots.len(), 1);
+        assert!((p.state.roots[0].t() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_function_clear_of_zero_has_no_roots() {
+        let mut p = Poly::new(&[1.0, 0.0, 1.0]);
+        let (mut a, mut b) = (p.at(-1.0), p.at(1.0));
+        find_roots(&mut p, &mut a, &mut b);
+        assert!(p.state.roots.is_empty());
+    }
+
+    #[test]
+    fn the_maximum_of_a_cap_is_at_its_top() {
+        // -(t - 0.4)^2 + 1
+        let mut p = Poly::new(&[0.84, 0.8, -1.0]);
+        let (mut a, mut b) = (p.at(0.0), p.at(1.0));
+        let m = find_maximum(&mut p, &mut a, &mut b).unwrap();
+        assert!(
+            (m.t - 0.4).abs() < 1e-6 && (m.f - 1.0).abs() < 1e-9,
+            "{m:?}"
+        );
+    }
+
+    #[test]
+    fn the_maximum_of_a_rising_function_is_its_end() {
+        let mut p = Poly::new(&[0.0, 1.0]);
+        let (mut a, mut b) = (p.at(0.0), p.at(1.0));
+        let m = find_maximum(&mut p, &mut a, &mut b).unwrap();
+        assert_eq!(m.t, 1.0);
+    }
 }
