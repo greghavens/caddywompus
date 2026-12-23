@@ -6,7 +6,7 @@
 
 use crate::eval::{PAST_INPUTS, eval1, hard};
 use crate::law::Law;
-use crate::problem::{Result, truncate};
+use crate::problem::{Problems, Result, truncate};
 use crate::roots::quartic;
 
 /// The resabs the cyclide laws compare against.
@@ -35,9 +35,10 @@ impl Cyc {
     }
 
     /// The constants of a cyclide law's first three arguments.
-    pub(crate) fn of(subs: &[Option<Law>]) -> Result<Self> {
-        let value = |i: usize| -> Result<f64> {
+    pub(crate) fn of(p: &mut dyn Problems, subs: &[Option<Law>]) -> Result<Self> {
+        let mut value = |i: usize| -> Result<f64> {
             eval1(
+                p,
                 subs.get(i).and_then(Option::as_ref).ok_or(PAST_INPUTS)?,
                 0.0,
             )
@@ -201,9 +202,10 @@ pub(crate) fn perp(k: &Cyc, own: bool, x: &[f64]) -> Result<[f64; 2]> {
 }
 
 /// DCYCLIDE's orders: its fourth and fifth arguments at 0, truncated.
-pub(crate) fn orders(subs: &[Option<Law>]) -> Result<(i32, i32)> {
-    let value = |i: usize| -> Result<f64> {
+pub(crate) fn orders(p: &mut dyn Problems, subs: &[Option<Law>]) -> Result<(i32, i32)> {
+    let mut value = |i: usize| -> Result<f64> {
         eval1(
+            p,
             subs.get(i).and_then(Option::as_ref).ok_or(PAST_INPUTS)?,
             0.0,
         )
