@@ -19,6 +19,8 @@ pub(crate) mod function;
 #[allow(dead_code)]
 pub(crate) mod fval;
 #[allow(dead_code)]
+pub(crate) mod hull;
+#[allow(dead_code)]
 pub(crate) mod interval;
 #[allow(dead_code)]
 pub(crate) mod periodic;
