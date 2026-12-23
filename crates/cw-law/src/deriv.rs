@@ -255,9 +255,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
         Kind::Multiple { class, subs } => match class {
             C::Arctan => {
                 if list(subs)?.len() != 1 {
-                    return Err(LawError::Unported(
-                        "the derivative of a two-argument ARCTAN",
-                    ));
+                    let h = law
+                        .helper()
+                        .ok_or(LawError::Crash("a missing law is differentiated"))?;
+                    return Ok(Some(derivative(p, h, which)?));
                 }
                 let one = konst(1.0);
                 let q = div(
