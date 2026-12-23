@@ -12,6 +12,7 @@ pub mod creators;
 pub mod dimensions;
 mod edit_plan;
 pub mod entity;
+mod entity_relations;
 pub mod error;
 mod fillet;
 pub mod helpers;
