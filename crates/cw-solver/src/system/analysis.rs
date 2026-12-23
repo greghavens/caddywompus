@@ -502,6 +502,8 @@ fn remove_freedoms(
         | Constraint2D::PointOnBSpline { .. }
         | Constraint2D::PointOnCurve { .. }
         | Constraint2D::PerpendicularLineEllipse { .. }
+        | Constraint2D::PerpendicularLineBSpline { .. }
+        | Constraint2D::PerpendicularLineCurve { .. }
         | Constraint2D::PointOnCircle { .. }
         | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
         // A one-sided bound takes no freedom; nor does a distance a free dimension
