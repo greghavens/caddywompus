@@ -9,6 +9,7 @@ cw-geom = { path = "../cw-geom" }
 cw-nurbs = { path = "../cw-nurbs" }
 cw-expr = { path = "../cw-expr" }
 cw-units = { path = "../cw-units" }
+cw-solver = { path = "../cw-solver" }
 
 [lints]
 workspace = true
