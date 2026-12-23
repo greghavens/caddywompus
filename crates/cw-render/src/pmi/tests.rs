@@ -156,8 +156,12 @@ fn hole_note_setters_follow_the_geometry() {
     d.set_depth(z).unwrap();
     assert_eq!(d.depth().value(), 2.0);
     // A guard refuses only a value with `hasValue`.
-    d.set_countersink_diameter(GeometricValue::create()).unwrap();
-    assert!(d.set_countersink_diameter(GeometricValue::modeled(0.9)).is_err());
+    d.set_countersink_diameter(GeometricValue::create())
+        .unwrap();
+    assert!(
+        d.set_countersink_diameter(GeometricValue::modeled(0.9))
+            .is_err()
+    );
     d.set_counterbore(2, GeometricValue::create()).unwrap();
     d.set_want_quantity_note(false);
     assert!(!d.layout.plain_text().contains("QTYNOTE"));
@@ -884,7 +888,10 @@ fn hole_note_inputs_follow_the_resolved_rules() {
     basic.set_value(0.6);
     basic.tolerance.set_basic();
     input.data.set_diameter(basic).unwrap();
-    assert_eq!(input.data.diameter().tolerance.tolerance_type(), crate::enums::PmiToleranceType::Basic);
+    assert_eq!(
+        input.data.diameter().tolerance.tolerance_type(),
+        crate::enums::PmiToleranceType::Basic
+    );
     let mut all = PmiAnnotations::default();
     let id = all
         .add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input)
@@ -937,7 +944,10 @@ fn iso286_cells_match_the_product_database() {
                 iso286::shaft_upper_tolerance(code, size),
             )
         };
-        assert!(near(lo, lower) && near(up, upper), "{code} {size}: {lo} {up}");
+        assert!(
+            near(lo, lower) && near(up, upper),
+            "{code} {size}: {lo} {up}"
+        );
     }
     assert!(iso286::is_over_max_support_size(10000.1));
     assert!(!iso286::is_over_max_support_size(10000.0));
