@@ -1,0 +1,118 @@
+//! A recognised feature (§11.3, §11.4): its type, its id, the faces it owns with the
+//! role of each, and its profile centre. Each feature kind adds its own parameters.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use crate::recognition_geometry::V3;
+
+/// The feature type codes.
+pub mod types {
+    /// Extrude.
+    pub const EXTRUDE: i32 = 1;
+    /// Revolve.
+    pub const REVOLVE: i32 = 2;
+    /// Hole.
+    pub const HOLE: i32 = 4;
+    /// Draft.
+    pub const DRAFT: i32 = 0x40;
+    /// Shell.
+    pub const SHELL: i32 = 0x100;
+    /// Sweep.
+    pub const SWEEP: i32 = 0x200;
+    /// Loft.
+    pub const LOFT: i32 = 0x2000;
+    /// Path pattern.
+    pub const PATH_PATTERN: i32 = 0x4000;
+    /// Coil.
+    pub const COIL: i32 = 0x0040_0000;
+}
+
+/// The last feature id handed out.
+static LAST_ID: AtomicI32 = AtomicI32::new(0);
+
+/// The next feature id: ids count up from 1.
+pub fn next_feature_id() -> i32 {
+    LAST_ID.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Starts feature ids from 1 again.
+pub fn reset_feature_id() {
+    LAST_ID.store(0, Ordering::Relaxed);
+}
+
+/// The base of every recognised feature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrFeature {
+    /// The feature type code.
+    pub feature_type: i32,
+    /// The feature id.
+    pub id: i32,
+    /// The faces in the order they were added; a face added twice appears twice.
+    pub faces: Vec<usize>,
+    /// The role of each face; the first role given to a face is kept.
+    pub face_roles: BTreeMap<usize, i32>,
+    /// The profile centre.
+    pub profile_center: V3,
+    /// The face count a feature reports for itself.
+    pub face_count: i32,
+}
+
+impl FrFeature {
+    /// A feature of `feature_type` with the next id.
+    #[must_use]
+    pub fn new(feature_type: i32) -> Self {
+        Self {
+            feature_type,
+            id: next_feature_id(),
+            faces: Vec::new(),
+            face_roles: BTreeMap::new(),
+            profile_center: [0.0; 3],
+            face_count: 0,
+        }
+    }
+
+    /// `addFace`: appends `face`, and records `role` unless the face has one.
+    pub fn add_face(&mut self, face: usize, role: i32) {
+        self.faces.push(face);
+        self.face_roles.entry(face).or_insert(role);
+    }
+
+    /// The role of `face`; a face without one gets role 0 recorded and returned.
+    pub fn role_of(&mut self, face: usize) -> i32 {
+        *self.face_roles.entry(face).or_insert(0)
+    }
+
+    /// `contain`: whether `face` is one of the feature's faces.
+    #[must_use]
+    pub fn contains(&self, face: usize) -> bool {
+        self.faces.contains(&face)
+    }
+
+    /// `compare`: by type code, then by id.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        self.feature_type
+            .cmp(&other.feature_type)
+            .then(self.id.cmp(&other.id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_face_keeps_its_first_role_and_role_lookup_records_zero() {
+        let mut f = FrFeature::new(types::HOLE);
+        f.add_face(3, 101);
+        f.add_face(3, 102);
+        assert_eq!(f.faces, vec![3, 3]);
+        assert_eq!(f.role_of(3), 101);
+        assert_eq!(f.role_of(9), 0);
+        assert!(f.face_roles.contains_key(&9));
+        let later = FrFeature::new(types::EXTRUDE);
+        assert!(later.id > f.id);
+        assert_eq!(f.compare(&later), std::cmp::Ordering::Greater);
+    }
+}
