@@ -10,6 +10,9 @@
 //! or other defining point), in creation order. Constraint relationships do not count. A
 //! point no curve uses gives null rather than an empty list.
 //!
+//! `startSketchPoint`, `endSketchPoint` and `centerSketchPoint` read the sketch point at a
+//! curve's start, end or centre; a curve with no point in that role is an internal failure.
+//!
 //! `detach` gives one curve its own copy of a shared point (§7.3): the same coincidence
 //! removal as deleting a shared-point glyph, with the curve named by the caller.
 
@@ -73,6 +76,64 @@ impl Sketch {
 }
 
 impl Sketch {
+    /// The sketch point of `curve` at `position`, among the points the curve uses.
+    fn curve_point_at(&self, curve: EntityId, position: cw_math::Point3) -> Option<EntityId> {
+        let Some(SketchEntity::Curve(c)) = self.entity_by_id(curve) else {
+            return None;
+        };
+        c.point_refs.iter().copied().find(|r| {
+            matches!(self.entity_by_id(*r),
+                Some(SketchEntity::Point(q)) if q.point.distance_to(position) <= cw_math::Tolerance::GLOBAL.equal_point)
+        })
+    }
+
+    /// The sketch point at the start (`at_end` false) or end of `curve`'s parameter range.
+    fn curve_end_point(&self, curve: EntityId, at_end: bool) -> Result<EntityId, SketchError> {
+        let missing = || SketchError::InternalValidation("curve_role_point");
+        let Some(SketchEntity::Curve(c)) = self.entity_by_id(curve) else {
+            return Err(missing());
+        };
+        let shape = crate::trim::Shape::of(&c.curve).ok_or_else(missing)?;
+        if shape.closed() && matches!(c.kind, CurveKind::Circle | CurveKind::Ellipse) {
+            return Err(missing());
+        }
+        let (lo, hi) = shape.domain();
+        let at = shape.point(if at_end { hi } else { lo });
+        self.curve_point_at(curve, at).ok_or_else(missing)
+    }
+
+    /// `startSketchPoint` of a line, arc, elliptical arc, conic or spline: the sketch point
+    /// at the start of the curve.
+    ///
+    /// # Errors
+    /// Code 2 when `curve` is not a curve of this sketch or has no start point (a circle or
+    /// an ellipse).
+    pub fn start_sketch_point(&self, curve: EntityId) -> Result<EntityId, SketchError> {
+        self.curve_end_point(curve, false)
+    }
+
+    /// `endSketchPoint`: the sketch point at the end of the curve; a closed spline ends
+    /// where it starts.
+    ///
+    /// # Errors
+    /// As [`Self::start_sketch_point`].
+    pub fn end_sketch_point(&self, curve: EntityId) -> Result<EntityId, SketchError> {
+        self.curve_end_point(curve, true)
+    }
+
+    /// `centerSketchPoint` of a circle, arc, ellipse or elliptical arc.
+    ///
+    /// # Errors
+    /// Code 2 when `curve` is not a curve of this sketch or has no centre point.
+    pub fn center_sketch_point(&self, curve: EntityId) -> Result<EntityId, SketchError> {
+        let missing = || SketchError::InternalValidation("curve_role_point");
+        let Some(SketchEntity::Curve(c)) = self.entity_by_id(curve) else {
+            return Err(missing());
+        };
+        let centre = crate::solve::centre_of(&c.curve).ok_or_else(missing)?;
+        self.curve_point_at(curve, centre).ok_or_else(missing)
+    }
+
     /// §7.3 `SketchPoint.detach(curve)`: `curve` gets a new point at the shared point's
     /// position in the role (start, end or centre) that held `point`; the other curves keep
     /// `point`, and coincident constraints on `curve` go. Returns the new point.
@@ -325,5 +386,53 @@ mod tests {
         let fresh = s.detach(a, Some(circle)).expect("centre");
         assert_eq!(end_point(&s, circle, 0), fresh);
         assert_eq!(end_point(&s, ab, 0), a);
+    }
+
+    /// The role points of a line, an arc and a circle; a circle has no start point.
+    #[test]
+    fn role_points_of_curves() {
+        use crate::error::SketchErrorCode;
+        let mut s = sketch();
+        let ab = line(
+            &mut s,
+            PointArg::Raw(p(1.0, 1.0)),
+            PointArg::Raw(p(5.0, 2.0)),
+        );
+        assert_eq!(
+            s.start_sketch_point(ab).expect("start"),
+            end_point(&s, ab, 0)
+        );
+        assert_eq!(s.end_sketch_point(ab).expect("end"), end_point(&s, ab, 1));
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(PointArg::Raw(p(0.0, 0.0))),
+                Some(PointArg::Raw(p(2.0, 0.0))),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let at = |s: &Sketch, id| match s.entity_by_id(id) {
+            Some(SketchEntity::Point(q)) => q.geometry(),
+            _ => panic!("not a point"),
+        };
+        let start = s.start_sketch_point(arc).expect("start");
+        let end = s.end_sketch_point(arc).expect("end");
+        let centre = s.center_sketch_point(arc).expect("centre");
+        assert!(at(&s, start).distance_to(p(2.0, 0.0)) < 1e-9);
+        assert!(at(&s, end).distance_to(p(0.0, 2.0)) < 1e-9);
+        assert!(at(&s, centre).distance_to(p(0.0, 0.0)) < 1e-9);
+        let circle = s
+            .add_circle_by_center_radius(Some(PointArg::Raw(p(9.0, 0.0))), 1.0)
+            .expect("circle");
+        assert!(
+            at(&s, s.center_sketch_point(circle).expect("centre")).distance_to(p(9.0, 0.0)) < 1e-9
+        );
+        assert_eq!(
+            s.start_sketch_point(circle).expect_err("none").code(),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            s.center_sketch_point(ab).expect_err("none").code(),
+            SketchErrorCode::InternalValidationError
+        );
     }
 }
