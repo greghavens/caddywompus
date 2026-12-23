@@ -4503,3 +4503,503 @@ MenuBar Id="MainMenuBar" MenuBarId="MainMenu"
     MenuItem Id="QuickStartCommand"
     MenuItem Id="VideosCommand"
     MenuItem Id="CIPCommand"
+@AnimationUI/TabToolbars
+Toolbars
+  CommandToolbar Id="AnimationAssetType"
+    DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+    Tab Id="Animation" Environment="Publisher3DEnvironment" Panels="3DStoryboardPanel;3DComponentPanel;AnnotationPanel;PublisherViewPanel;PublishVideoPanel;"
+    Tab Id="DebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo"
+    Panel Id="3DStoryboardPanel" Environment="Publisher3DEnvironment"
+      Controls
+        Button Id="PublisherCreateStoryboardCommand"
+      PanelDropdown
+        Button Id="PublisherCreateStoryboardCommand"
+    Panel Id="3DComponentPanel" Environment="Publisher3DEnvironment"
+      Controls
+        Button Id="PublisherMoveComponentsCommand"
+        Button Id="PublisherExplodeAllPartsCommand"
+        Button Id="PublisherVisibilityToggleCmd"
+      PanelDropdown
+        Button Id="PublisherMoveComponentsCommand"
+        Button Id="PublisherRestoreHomeCommand"
+        Button Id="PublisherExplodeDirectChildrenCommand"
+        Button Id="PublisherExplodeAllPartsCommand"
+        Button Id="PublisherManualExplodeCommand"
+        Button Id="PublisherVisibilityToggleCmd"
+        Button Id="PublisherAppearanceCommand"
+    Panel Id="AnnotationPanel" Environment="Publisher3DEnvironment"
+      Controls
+        Button Id="CalloutCommand"
+      PanelDropdown
+        Button Id="CalloutCommand"
+    Panel Id="PublisherViewPanel" Environment="Publisher3DEnvironment"
+      Controls
+        Button Id="PublisherToggleCameraRecordingCmd"
+      PanelDropdown
+        Button Id="PublisherToggleCameraRecordingCmd"
+    Panel Id="PublishVideoPanel" Environment="Publisher3DEnvironment"
+      Controls
+        Button Id="ExportVideoCommand"
+      PanelDropdown
+        Button Id="ExportVideoCommand"
+@LinearStaticStress/TabToolbars
+Toolbars
+  CommandToolbar Id="SimulationToolbar"
+    DropDownButton Id="ActivateEnvironmentCommand" SynchronizedWithCurrentItem="true"
+    Tab Id="SimSetupTab" Environment="SimulationEnvironment" Panels="StudyPanel;SimplifyPanel;OptimizationPanel;MaterialsPanel;RigidBodiesPanel;ConstraintsPanel;LoadsPanel;ContactsPanel;ThresholdsPanel;DisplayPanel;ManagePanel;SolvePanel;AnsysPanel;ResultsCmdPanel;InspectPanel;SelectPanel"
+    Tab Id="ToolsTab" Environment="SimulationEnvironment" Panels="SimScriptsAddinsPanel"
+    Tab Id="SimResultsTab" Environment="SimulationEnvironment" Panels="ResultToolsPanel;ComparePanel;DeformationPanel;ResultsDisplayPanel;ResultsManagePanel;ResultsInspectPanel;SelectPanel;FinishResultsPanel" ContextualFinishId="FinishResultsCmd"
+    Tab Id="SimResultsViewerTab" Environment="SimulationEnvironment" Panels="ViewerDisplayPanel;ViewerComparePanel;ViewerDeformationPanel;ViewerResultsDisplayPanel;ViewerResultsManagePanel;ViewerInspectPanel;Viewer2DPlotsPanel;ViewerMassParticipationPanel;ViewerSolverDataPanel;ViewerReportPanel;FinishWebViewerPanel" ContextualFinishId="FinishDoraCmd"
+    Tab Id="ViewerCompareTab" Environment="SimulationEnvironment" Panels="ViewerSyncPanel;ViewerLayoutsPanel;ViewerDeformationPanel;ViewerResultsDisplayPanel;FinishComparePanel" ContextualFinishId="FinishCompareCmd"
+    Tab Id="CompareTab" Environment="SimulationEnvironment" Panels="SynchronizePanel;ResultsAnimatePanel;ResultsOptionsPanel;CompareLayoutsPanel;PostMeshPanel;FinishSimComparePanel" ContextualFinishId="SimFinishCompareCmd"
+    Tab Id="SimSetupDebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo"
+    Tab Id="SimResultsDebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo" ContextualFinishId="FinishResultsCmd"
+    Tab Id="CompareDebugTab" Environment="DebugEnvironment" Panels="FilePanel;DiagnosticsPanel;UIDemo" ContextualFinishId="SimFinishCompareCmd"
+    Panel Id="ResultToolsPanel"
+      Controls
+        Button Id="SimAnimateCommand"
+        Button Id="SimPromoteCmd"
+        Button Id="SimResultLegendOptionsCmd"
+        Button Id="SimReportCmd"
+      PanelDropdown
+        Button Id="SimAnimateCommand"
+        Button Id="SimPromoteCmd"
+        Separator
+        Button Id="SimConvergencePlotCmd"
+        Separator
+        Button Id="SimMassParticipationCommand"
+        Button Id="SimResultLegendOptionsCmd"
+        Button Id="SimEditResultsLegendCmd"
+        Button Id="SimReportCmd"
+    Panel Id="ComparePanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimActivateCompareCmd"
+    Panel Id="DeformationPanel"
+      Controls
+        Button Id="SimDisplacementScaleNoneCmd"
+        Button Id="SimDisplacementScaleActualCmd"
+        Button Id="SimDisplacementScaleNormalCmd"
+      PanelDropdown
+        Button Id="SimDisplacementScaleNoneCmd"
+        Button Id="SimDisplacementScaleActualCmd"
+        Button Id="SimDisplacementScaleSmallCmd"
+        Button Id="SimDisplacementScaleNormalCmd"
+        Button Id="SimDisplacementScaleLargeCmd"
+        Button Id="SimDisplacementScaleLargestCmd"
+    Panel Id="SolvePanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimFEACSPreSolveCheckCmd"
+        Button Id="SimSolveCmd"
+        Button Id="SimShowJobsDlgCmd"
+        Button Id="SimSolveDetailsCmd"
+      PanelDropdown
+        Button Id="SimFEACSPreSolveCheckCmd"
+        Button Id="SimFEACSDataCheckCmd"
+        Separator
+        Button Id="SimSolveCmd"
+        Button Id="SimShowJobsDlgCmd"
+        Button Id="SimFEACSMeshSolveCmd"
+        Separator
+        Button Id="SimSolveDetailsCmd"
+        Separator
+        Button Id="SimShowMeshingIssuesCmd"
+        Button Id="SimHideMeshingIssuesCmd"
+    Panel Id="AnsysPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimExportToMechanicalCommand"
+        Button Id="SimExportToDiscoveryCommand"
+        Button Id="SimExportToScalarisCommand"
+      PanelDropdown
+        Button Id="SimExportToMechanicalCommand"
+        Button Id="SimExportToDiscoveryCommand"
+        Button Id="SimExportToScalarisCommand"
+    Panel Id="ManagePanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimCasePropertiesCmd"
+      PanelDropdown
+        Button Id="SimCasePropertiesCmd"
+        Button Id="SimShowAttributesCommand"
+        Button Id="SimMeshRefinementByEntitiesCmd"
+        Button Id="SimConvergenceSettingsCmd"
+        Button Id="SimExplicitElementDeletionCommand"
+    Panel Id="ResultsManagePanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimShowAttributesCommand"
+      PanelDropdown
+        Button Id="SimShowAttributesCommand"
+    Panel Id="SynchronizePanel" Environment="SimCompareEnvironment"
+      Controls
+        Button Id="SimSyncCameraCmd"
+        Button Id="SimSyncRefValuesCmd"
+        Button Id="SimSyncResultTypeCmd"
+      PanelDropdown
+        Button Id="SimSyncCameraCmd"
+        Button Id="SimSyncResultTypeCmd"
+        Button Id="SimSyncRefValuesCmd"
+    Panel Id="ResultsAnimatePanel" Environment="SimCompareEnvironment"
+      Controls
+        Button Id="SimAnimateCommand"
+    Panel Id="ResultsOptionsPanel" Environment="SimCompareEnvironment"
+      Controls
+        Button Id="SimResultLegendOptionsCmd"
+        Button Id="SimEditResultsLegendCmd"
+      PanelDropdown
+        Button Id="SimEditResultsLegendCmd"
+        Button Id="SimResultLegendOptionsCmd"
+        Button Id="SimTransResult2DPlotCmd"
+    Panel Id="CompareLayoutsPanel" Environment="SimCompareEnvironment"
+      Controls
+        Button Id="SimLayout2VCmd"
+        Button Id="SimLayout2HCmd"
+        Button Id="SimLayout2x2Cmd"
+      PanelDropdown
+        Button Id="SimLayout2HCmd"
+        Button Id="SimLayout2VCmd"
+        Button Id="SimLayout1V2HCmd"
+        Button Id="SimLayout1H2VCmd"
+        Button Id="SimLayout2x2Cmd"
+        Button Id="SimLayout1H3VCmd"
+        Button Id="SimLayout1V3HCmd"
+    Panel Id="ViewerSyncPanel"
+      Controls
+        Button Id="CameraSyncCommand"
+        Button Id="ResultSyncCommand"
+        Button Id="LegendSyncCommand"
+        Button Id="AnimationSyncCommand"
+    Panel Id="FinishComparePanel" ContextualFinishId="FinishCompareCmd" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FinishCompareCmd"
+      PanelDropdown
+        Button Id="FinishCompareCmd"
+    Panel Id="PostMeshPanel" Environment="SimCompareEnvironment"
+      Controls
+        Button Id="SimToggleMeshCmd"
+      PanelDropdown
+        RadioButton Id="SimToggleMeshCmd"
+        RadioButton Id="SimToggleWireframeCmd"
+    Panel Id="StudyPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimCreateSimCaseCommand"
+        Button Id="SimCopyStudyCommand"
+        Button Id="SimUpdateCommand"
+      PanelDropdown
+        Button Id="SimCreateSimCaseCommand"
+        Button Id="SimCreateSimCaseFromGenerativeDesignCommand"
+        Button Id="SimCopyStudyCommand"
+        Button Id="SimUpdateCommand"
+    Panel Id="SimplifyPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SwitchToSimplifyCommand"
+    Panel Id="MaterialsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimOverrideMaterialCommand"
+      PanelDropdown
+        Button Id="SimOverrideMaterialCommand"
+        Button Id="SimMaterialPropertiesCommand"
+        Button Id="SimMaterialEditCommand"
+        CheckBox Id="SimSuppressAppearanceCommand"
+    Panel Id="DisplayPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimDisplayNormalViewCommand"
+        Button Id="SimDisplayDOFViewCommand"
+        Button Id="SimToggleMeshCmd"
+      PanelDropdown
+        RadioButton Id="SimDisplayNormalViewCommand"
+        RadioButton Id="SimToggleMeshCmd"
+        Separator
+        RadioButton Id="SimDisplayDOFViewCommand"
+        RadioButton Id="SimDisplayGroupsViewCommand"
+        Separator
+        RadioButton Id="SimToggleWireframeCmd"
+    Panel Id="ResultsDisplayPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimDisplayDOFViewCommand"
+        Button Id="SimToggleMeshCmd"
+      PanelDropdown
+        RadioButton Id="SimToggleMeshCmd"
+        Separator
+        RadioButton Id="SimDisplayDOFViewCommand"
+        RadioButton Id="SimDisplayGroupsViewCommand"
+        Separator
+        RadioButton Id="SimToggleWireframeCmd"
+    Panel Id="ResultsSolvePanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimShowJobsDlgCmd"
+      PanelDropdown
+        Button Id="SimFEACSPreSolveCheckCmd"
+        Button Id="SimFEACSDataCheckCmd"
+        Separator
+        Button Id="SimSolveCmd"
+        Button Id="SimShowJobsDlgCmd"
+        Separator
+        Button Id="SimSolveDetailsCmd"
+        Button Id="SimSolveLogCmd"
+    Panel Id="InspectPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimMeasureCommand"
+      PanelDropdown
+        Button Id="SimMeasureCommand"
+        Separator
+        Button Id="FusionViewColorCyclingToggleCmd"
+        Button Id="SimSurfaceTransparencyCmd"
+        Separator
+        Button Id="SimShowHistoryToolbarCmd"
+    Panel Id="ResultsInspectPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimMinMaxProbesCmd"
+        Button Id="SimPointProbeCreateCmd"
+        Button Id="SimFEACSReactionForceCmd"
+      PanelDropdown
+        Button Id="SimMinMaxProbesCmd"
+        Button Id="SimSurfaceProbesCmd"
+        Button Id="SimPointProbeCreateCmd"
+        Button Id="SimShowAllProbesCmd"
+        Button Id="SimHideAllProbesCmd"
+        Button Id="SimDeleteAllProbesCmd"
+        Button Id="SimFEACSCenterOfMassCmd"
+        Button Id="SimFEACSReactionForceCmd"
+        Button Id="SimClippingPlaneCreateCmd"
+        Separator
+        Button Id="SimSurfaceTransparencyCmd"
+        Button Id="SimSolveLogCmd"
+        Separator
+        Button Id="SimShowHistoryToolbarCmd"
+    Panel Id="SelectPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SelectCommand"
+      PanelDropdown
+        Button Id="SelectCommand"
+        Separator
+        Button Id="selectWindow"
+        Button Id="selectFreeForm"
+        Button Id="selectPaint"
+        Button Id="selectAdjacent"
+        Separator
+        DropDownButton
+          Button Id="SimSelectByNameCommand"
+          Button Id="SimSelectByBoundaryCommand"
+          Button Id="SimSelectBodiesBySizeCommand"
+          Button Id="SimSelectByInvertCommand"
+          Button Id="FusionSelectSeedAndBoundaryFacesCommand"
+          Button Id="SimSelectAllOccurrencesCommand"
+          Button Id="SimSelectSimilarOccurrencesCommand"
+          Button Id="SimVisibilityAllCommand"
+          Button Id="SimIsolateCommand"
+          Button Id="SimUnisolateCommand"
+        Separator
+        DropDownButton
+          Button Id="SelectBodyPriorityCommand"
+          Button Id="SelectFacePriorityCommand"
+          Button Id="SelectEdgePriorityCommand"
+        DropDownButton Id="SelectionFilterCommand" CheckBoxList="true"
+    Panel Id="FinishSimComparePanel" ContextualFinishId="SimFinishCompareCmd" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="SimFinishCompareCmd"
+    Panel Id="FinishResultsPanel" ContextualFinishId="FinishResultsCmd" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FinishResultsCmd"
+    Panel Id="ViewerDeformationPanel"
+      Controls
+        Button Id="DisplacementScaleNoneCmd"
+        Button Id="DisplacementScaleActualCmd"
+        Button Id="DisplacementScaleNormalCmd"
+      PanelDropdown
+        Button Id="DisplacementScaleNoneCmd"
+        Button Id="DisplacementScaleActualCmd"
+        Button Id="DisplacementScaleSmallCmd"
+        Button Id="DisplacementScaleNormalCmd"
+        Button Id="DisplacementScaleLargeCmd"
+        Button Id="DisplacementScaleLargestCmd"
+    Panel Id="ViewerResultsDisplayPanel"
+      Controls
+        Button Id="ToggleMeshCommand"
+        Button Id="ToggleWireframeCommand"
+      PanelDropdown
+        RadioButton Id="ToggleMeshCommand"
+        Separator
+        RadioButton Id="ToggleWireframeCommand"
+    Panel Id="ViewerReportPanel"
+      Controls
+        Button Id="SimReportCmd"
+    Panel Id="FinishWebViewerPanel" ContextualFinishId="FinishDoraCmd" AvailableBaseTabs="{none}"
+      Controls
+        Button Id="FinishDoraCmd"
+      PanelDropdown
+        Button Id="FinishDoraCmd"
+    Panel Id="ViewerDisplayPanel"
+      Controls
+        Button Id="GuidedResultsCommand"
+        Button Id="ResultsBrowserCommand"
+        Button Id="MoldingProcessCommand"
+    Panel Id="ViewerComparePanel"
+      Controls
+        Button Id="CompareCommand"
+    Panel Id="ViewerLayoutsPanel"
+      Controls
+        Button Id="Layout2HCommand"
+        Button Id="Layout2VCommand"
+        Button Id="Layout2x2Command"
+      PanelDropdown
+        Button Id="Layout2HCommand"
+        Button Id="Layout2VCommand"
+        Button Id="Layout1V2HCommand"
+        Button Id="Layout1H2VCommand"
+        Button Id="Layout2x2Command"
+        Button Id="Layout1H3VCommand"
+        Button Id="Layout1V3HCommand"
+    Panel Id="ViewerInspectPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="MinMaxProbesCommand"
+        Button Id="PointProbesCommand"
+        Button Id="SurfaceProbesCommand"
+        Button Id="CuttingPlaneCommand"
+      PanelDropdown
+        Button Id="MinMaxProbesCommand"
+        Button Id="PointProbesCommand"
+        Button Id="SurfaceProbesCommand"
+        Button Id="ShowAllProbesCommand"
+        Button Id="HideAllProbesCommand"
+        Button Id="DeleteAllProbesCommand"
+        Button Id="CuttingPlaneCommand"
+        Button Id="ReactionsCommand"
+        Button Id="CenterOfMassCommand"
+        Separator
+        Button Id="SimShowHistoryToolbarCmd"
+    Panel Id="Viewer2DPlotsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="ConvergencePlotCommand"
+    Panel Id="ViewerMassParticipationPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="MassParticipationCommand"
+    Panel Id="ViewerResultsManagePanel"
+      Controls
+        Button Id="LoadCaseAttributesCommand"
+      PanelDropdown
+        Button Id="LoadCaseAttributesCommand"
+    Panel Id="ViewerSolverDataPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SolverDataCommand"
+    Panel Id="SimScriptsAddinsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="ScriptsManagerCommand"
+      PanelDropdown
+        Button Id="ScriptsManagerCommand"
+        Button Id="ExchangeAppStoreCommand"
+    Panel Id="OptimizationPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimTopologyTargetCommand"
+        Button Id="SimNewPreserveBoundaryCmd"
+        Button Id="SimOptimizationSetupCommand"
+      PanelDropdown
+        Button Id="SimTopologyTargetCommand"
+        Button Id="SimNewPreserveBoundaryCmd"
+        Button Id="SimOptimizationSetupCommand"
+        Button Id="SimNewSymmetryPlaneCmd"
+    Panel Id="ConstraintsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimNewConstraintCmd"
+        Button Id="SimNewConstraintExplicitQuasiStaticCmd"
+        Button Id="SimTransientPrescribedConstraintCmd"
+        Button Id="SimTransientPrescribedConstraintExplicitQuasiStaticCmd"
+        Button Id="SimTransientPrescribedRotationCmd"
+        Button Id="SimTransientPrescribedRotationExplicitQuasiStaticCmd"
+      PanelDropdown
+        Button Id="SimNewConstraintCmd"
+        Button Id="SimNewConstraintExplicitQuasiStaticCmd"
+        Button Id="SimTransientPrescribedConstraintCmd"
+        Button Id="SimTransientPrescribedConstraintExplicitQuasiStaticCmd"
+        Button Id="SimTransientPrescribedRotationCmd"
+        Button Id="SimTransientPrescribedRotationExplicitQuasiStaticCmd"
+        Separator
+        Button Id="SimConnectorBoltCommand"
+        Button Id="SimConnectorRigidBodyCommand"
+        Button Id="SimConnectorSpringCommand"
+    Panel Id="RigidBodiesPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimRigidTargetCommand"
+      PanelDropdown
+        Button Id="SimRigidTargetCommand"
+    Panel Id="LoadsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimTransientLoadsCommand"
+        Button Id="SimTransientLoadsExplicitDynamicCommand"
+        Button Id="SimTransientLoadsExplicitQuasiStaticCommand"
+        Button Id="SimTransientInitialLinearBodyLoadCommand"
+        Button Id="SimExplicitInitialAngularBodyLoadCommand"
+        Button Id="SimLoadsCommand"
+        Button Id="SimThermalLoadsCmd"
+      PanelDropdown
+        Button Id="SimTransientLoadsCommand"
+        Button Id="SimTransientLoadsExplicitDynamicCommand"
+        Button Id="SimTransientLoadsExplicitQuasiStaticCommand"
+        Button Id="SimLoadsCommand"
+        Button Id="SimThermalLoadsCmd"
+        Separator
+        Button Id="SimTransientInitialLinearBodyLoadCommand"
+        Button Id="SimExplicitInitialAngularBodyLoadCommand"
+        Separator
+        Button Id="SimLinearBodyLoadCommand"
+        Button Id="SimAngularBodyLoadCommand"
+        Separator
+        Button Id="SimGravityActivateCommand"
+        Button Id="SimGravityDeactivateCommand"
+        Button Id="SimGravityCommand"
+        Separator
+        Button Id="SimAutoPointMassCommand"
+        Button Id="SimManualPointMassCommand"
+    Panel Id="ContactsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimGlobalExplicitContactsCommand"
+        Button Id="SimExplicitContactsManagerCommand"
+        Button Id="SimFEACSAutoContactsCmd"
+        Button Id="SimContactsManagerCmd"
+      PanelDropdown
+        Button Id="SimGlobalExplicitContactsCommand"
+        Button Id="SimExplicitContactsManagerCommand"
+        Button Id="SimFEACSAutoContactsCmd"
+        Button Id="SimManualContactCommand"
+        Separator
+        Button Id="SimContactsManagerCmd"
+    Panel Id="ThresholdsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimThresholdsCommand"
+      PanelDropdown
+        Button Id="SimThresholdsCommand"
+    Panel Id="ResultsPanel" Environment="SimulationEnvironment"
+      Controls
+        Button Id="SimAnimateCommand"
+        Button Id="SimPromoteCmd"
+        Button Id="SimConvergencePlotCmd"
+        Button Id="SimMassParticipationCommand"
+      PanelDropdown
+        DropDownButton
+          RadioButton Id="SimDisplacementScaleNoneCmd"
+          RadioButton Id="SimDisplacementScaleActualCmd"
+          RadioButton Id="SimDisplacementScaleSmallCmd"
+          RadioButton Id="SimDisplacementScaleNormalCmd"
+          RadioButton Id="SimDisplacementScaleLargeCmd"
+          RadioButton Id="SimDisplacementScaleLargestCmd"
+        Button Id="SimAnimateCommand"
+        Separator
+        Button Id="SimPromoteCmd"
+        Button Id="SimConvergencePlotCmd"
+        Button Id="SimMassParticipationCommand"
+        Separator
+        Button Id="SimResultLegendOptionsCmd"
+        Button Id="SimEditResultsLegendCmd"
+        Separator
+        Button Id="SimReportCmd"
+        Separator
+        Button Id="SimSolveLogCmd"
+    Panel Id="ResultsCmdPanel"
+      Controls
+        Button Id="SimResultsCmd"
+        Button Id="SimBucklingResultsCmd"
+        Button Id="SimExplicitResultsCmd"
+        Button Id="SimLSSResultsCmd"
+        Button Id="SimModalResultsCmd"
+        Button Id="SimNLSSResultsCmd"
+        Button Id="SimTopOptResultsCmd"
+        Button Id="SimThermalSteadyResultsCmd"
+        Button Id="SimThermalStressResultsCmd"
+        Button Id="SimResultsWebViewCmd"
