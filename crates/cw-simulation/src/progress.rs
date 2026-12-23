@@ -332,13 +332,16 @@ impl Fields<'_> {
         self.take(1).map(|b| b[0] != 0)
     }
     fn i32(&mut self) -> Option<i32> {
-        self.take(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        self.take(4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
     }
     fn i64(&mut self) -> Option<i64> {
-        self.take(8).map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+        self.take(8)
+            .map(|b| i64::from_le_bytes(b.try_into().unwrap()))
     }
     fn f64(&mut self) -> Option<f64> {
-        self.take(8).map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+        self.take(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
     }
     fn wide(&mut self) -> Option<String> {
         let count = u32::from_le_bytes(self.0.get(..4)?.try_into().unwrap()) as usize;
@@ -707,21 +710,45 @@ mod tests {
         let mut stream = Vec::new();
         let mut range = f64_payload(20.0);
         range.extend(f64_payload(60.0));
-        stream.extend(write_frame(&Frame { id: 3, payload: range }));
-        stream.extend(write_frame(&Frame { id: 4, payload: f64_payload(50.0) }));
+        stream.extend(write_frame(&Frame {
+            id: 3,
+            payload: range,
+        }));
+        stream.extend(write_frame(&Frame {
+            id: 4,
+            payload: f64_payload(50.0),
+        }));
         // A short payload is dropped, an unknown id discarded, 24 ignored in-app.
-        stream.extend(write_frame(&Frame { id: 4, payload: vec![1, 2] }));
-        stream.extend(write_frame(&Frame { id: 99, payload: vec![7; 5] }));
-        stream.extend(write_frame(&Frame { id: 24, payload: vec![0; 16] }));
+        stream.extend(write_frame(&Frame {
+            id: 4,
+            payload: vec![1, 2],
+        }));
+        stream.extend(write_frame(&Frame {
+            id: 99,
+            payload: vec![7; 5],
+        }));
+        stream.extend(write_frame(&Frame {
+            id: 24,
+            payload: vec![0; 16],
+        }));
         stream.extend(write_frame(&Frame {
             id: 12,
             payload: wide_str_payload("<error code=\"5034\" type=\"error\"/>"),
         }));
-        stream.extend(write_frame(&Frame { id: 12, payload: wide_str_payload("raw text") }));
+        stream.extend(write_frame(&Frame {
+            id: 12,
+            payload: wide_str_payload("raw text"),
+        }));
         let mut log = wide_str_payload("meshing");
         log.extend(i32_payload(3));
-        stream.extend(write_frame(&Frame { id: 14, payload: log }));
-        stream.extend(write_frame(&Frame { id: 2, payload: wide_str_payload("quiet") }));
+        stream.extend(write_frame(&Frame {
+            id: 14,
+            payload: log,
+        }));
+        stream.extend(write_frame(&Frame {
+            id: 2,
+            payload: wide_str_payload("quiet"),
+        }));
         r.receive_stream(&stream);
         assert_eq!(r.overall(), 40);
         assert_eq!(
@@ -732,17 +759,29 @@ mod tests {
                 Event::Log("meshing".into()),
             ]
         );
-        assert_eq!(r.receive(&Frame::trivial(0)).unwrap().payload, bool_payload(false));
+        assert_eq!(
+            r.receive(&Frame::trivial(0)).unwrap().payload,
+            bool_payload(false)
+        );
         r.request_cancel();
-        assert_eq!(r.receive(&Frame::trivial(0)).unwrap().payload, bool_payload(true));
+        assert_eq!(
+            r.receive(&Frame::trivial(0)).unwrap().payload,
+            bool_payload(true)
+        );
         let mut runner = Receiver::new(ReceiverKind::PackageRunner);
         let mut counts = i64_payload(3);
         counts.extend(i64_payload(1));
         assert_eq!(
-            Message::decode(&Frame { id: 24, payload: counts.clone() }),
+            Message::decode(&Frame {
+                id: 24,
+                payload: counts.clone()
+            }),
             Some(Message::BodyCounts(3, 1))
         );
-        runner.receive(&Frame { id: 2, payload: wide_str_payload("status") });
+        runner.receive(&Frame {
+            id: 2,
+            payload: wide_str_payload("status"),
+        });
         assert_eq!(runner.events(), [Event::Log("status".into())]);
     }
 }
