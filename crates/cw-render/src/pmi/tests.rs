@@ -19,6 +19,15 @@ const PLANE: PlaneFrame = PlaneFrame {
 };
 
 impl PmiGeometryHost for Host {
+    fn is_imperial_unit_system(&self) -> bool {
+        false
+    }
+    fn bodies_box_diameter(&self) -> Option<f64> {
+        Some(40.0)
+    }
+    fn document_length_unit_cm(&self) -> f64 {
+        0.1
+    }
     fn analyze_hole_faces(&self, faces: &[EntityRef]) -> Result<HoleFacts, FaceSetProblem> {
         match faces[0] {
             EntityRef::Face(1) => Ok(HoleFacts {
@@ -86,7 +95,7 @@ const HOST: Host = Host;
 
 fn iso() -> PmiSettings {
     let mut s = PmiSettings::default();
-    s.standard = PmiStandardType::Iso;
+    s.set_pmi_standard_type(PmiStandardType::Iso);
     s
 }
 
@@ -343,7 +352,7 @@ fn created_notes_and_conversion() {
     let settings = iso();
     let mut all = PmiAnnotations::default();
     let input = HoleThreadNoteInput::new(&HOST, &settings, &[EntityRef::Face(1)]).unwrap();
-    let h = all.add_hole_thread_note(&input).unwrap();
+    let h = all.add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input).unwrap();
     let note = all.get(h).unwrap();
     assert_eq!(note.name(), "HoleThreadNote 1");
     assert!(note.is_parametric());
@@ -545,21 +554,42 @@ fn refused_conversion_and_insert_leave_the_collection_unchanged() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_settings_defaults_and_display_snapshot() {
-    // U-PMI-15: document defaults. U-PMI-19: display settings copy the document values at
-    // `create()` and do not follow later changes.
+fn settings_defaults_and_first_annotation_seeding() {
     let mut s = PmiSettings::default();
-    assert_eq!(s.standard, PmiStandardType::Asme);
-    assert_eq!(s.annotation_size(), 0.35);
-    assert_eq!(s.default_precision(), 2);
+    assert_eq!(s.pmi_standard_type(false), PmiStandardType::Iso);
+    assert_eq!(s.pmi_standard_type(true), PmiStandardType::Asme);
+    assert_eq!(s.annotation_size(), 3.0);
+    assert!(s.use_automatic_annotation_size());
+    assert_eq!(s.default_tolerance(), 0.01);
+    assert_eq!(s.default_precision(), 3);
     assert!(s.is_leading_zero_shown);
     assert!(!s.is_trailing_zero_shown);
-    let d = DisplaySettings::create(&s);
-    s.is_trailing_zero_shown = true;
-    assert!(DisplaySettings::create(&s).has_trailing_zeros);
-    assert!(!d.has_trailing_zeros);
-    assert_eq!(d.precision(), 2);
+    let d = DisplaySettings::create(UnitDisplayPreferences::default());
+    assert_eq!(d.precision(), 3);
+    assert!(d.has_leading_zeros && !d.has_trailing_zeros && !d.has_unit_abbreviation);
+    // The first annotation seeds the size from the design: 2.5 % of a 40 cm box in mm.
+    let mut all = PmiAnnotations::default();
+    let input = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(1)]).unwrap();
+    all.add_hole_thread_note(&HOST, &mut s, &input).unwrap();
+    assert_eq!(s.annotation_size(), 1.0);
+    assert!(s.use_automatic_annotation_size());
+    s.set_annotation_size(2.0).unwrap();
+    assert!(!s.use_automatic_annotation_size());
+    let leader = LeaderNoteData::new(&HOST, &EntityRef::Face(1)).unwrap();
+    all.add_leader_line_note(&HOST, &mut s, &leader).unwrap();
+    assert_eq!(s.annotation_size(), 2.0);
+    assert!(!s.use_automatic_annotation_size());
+    s.set_use_automatic_annotation_size(true);
+    assert_eq!(s.annotation_size(), 1.0);
+}
+
+#[test]
+fn automatic_annotation_size_rounding() {
+    assert_eq!(automatic_annotation_size(None, 0.1), 0.5);
+    // 1.4 mm keeps its tenth inside 1..2; 7.3 mm rounds to the half 7.5, 7.2 mm to 7.
+    assert!((automatic_annotation_size(Some(5.6), 0.1) - 0.14).abs() < 1e-15);
+    assert!((automatic_annotation_size(Some(29.2), 0.1) - 0.75).abs() < 1e-15);
+    assert!((automatic_annotation_size(Some(28.8), 0.1) - 0.7).abs() < 1e-15);
 }
 
 #[test]
@@ -579,14 +609,48 @@ fn tolerance_storage() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_plain_text_glyphs_and_newline() {
-    // U-PMI-6.
+fn plain_text_symbols_and_line_break() {
+    use crate::enums::PmiSymbolType as S;
+    let expected = [
+        (S::Diameter, "\u{2300}"),
+        (S::Tolerance, "\u{00B1}"),
+        (S::Degrees, "\u{00B0}"),
+        (S::Squareness, "\u{25A1}"),
+        (S::CenterLine, "\u{2104}"),
+        (S::Position, "\u{2316}"),
+        (S::Counterbore, "\u{2334}"),
+        (S::Countersink, "\u{2335}"),
+        (S::Depth, "\u{21A7}"),
+        (S::ConicalTaper, "\u{2332}"),
+        (S::Slope, "\u{2333}"),
+        (S::NotEqual, "\u{2260}"),
+        (S::Envelope, "\u{24BA}"),
+        (S::FreeState, "\u{24BB}"),
+        (S::LeastMaterialCondition, "\u{24C1}"),
+        (S::MaximumMaterialCondition, "\u{24C2}"),
+        (S::ProjectedTolerance, "\u{24C5}"),
+        (S::Straightness, "\u{23E4}"),
+        (S::Cylindricity, "\u{232D}"),
+        (S::Angularity, "\u{2220}"),
+        (S::Symmetry, "\u{232F}"),
+        (S::Flatness, "\u{23E5}"),
+        (S::LineProfile, "\u{2312}"),
+        (S::Perpendicularity, "\u{27C2}"),
+        (S::Concentricity, "\u{25CE}"),
+        (S::TotalRunout, "\u{2330}"),
+        (S::Circularity, "\u{25EF}"),
+        (S::SurfaceProfile, "\u{2313}"),
+        (S::Parallelism, "\u{2225}"),
+        (S::CircularRunout, "\u{2197}"),
+    ];
+    for (k, g) in expected {
+        assert_eq!(segments::plain_text(&[PmiSegment::Symbol(k)]), g, "{k:?}");
+    }
     let text = segments::plain_text(&[
-        PmiSegment::Symbol(crate::enums::PmiSymbolType::Diameter),
+        PmiSegment::Symbol(S::Diameter),
         PmiSegment::Text("6".into()),
         PmiSegment::LineBreak,
-        PmiSegment::Symbol(crate::enums::PmiSymbolType::Depth),
+        PmiSegment::Symbol(S::Depth),
     ]);
     assert_eq!(text, "\u{2300}6\n\u{21A7}");
 }
@@ -687,7 +751,7 @@ fn pin_hole_note_inputs() {
     basic.tolerance.set_basic();
     input.data.set_diameter(basic).unwrap();
     let mut all = PmiAnnotations::default();
-    let id = all.add_hole_thread_note(&input).unwrap();
+    let id = all.add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input).unwrap();
     assert!(all.get(id).unwrap().is_parametric());
     let single = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(2)]).unwrap();
     assert!(!single.data.is_want_quantity_note());
