@@ -5,7 +5,7 @@ use cw_math::{Tolerance, Vector3};
 
 use crate::ade::{CurveShape, PointRole};
 use crate::ade_constraint::{
-    ConstraintKind, DimensionRecipe, ZONE_RED, ZONE_YELLOW, dimension_point_of,
+    ConstraintKind, DimensionRecipe, ZONE_LOCKED, ZONE_RED, ZONE_YELLOW, dimension_point_of,
 };
 use crate::ade_engine::EngineViewData;
 use crate::ade_linear::{curve_end_point, dimension_point_edges, tangency_point};
@@ -188,6 +188,86 @@ pub fn run_tangency_point_priority(
     }
 }
 
+/// Add a group under a radius in a list kept in ascending radius order, radii within
+/// `tol` sharing an entry.
+fn push_by_radius(list: &mut Vec<(f64, Vec<usize>)>, radius: f64, tol: f64, group: usize) {
+    let less = |a: f64, b: f64| (a - b).abs() > tol && a < b;
+    let at = list.partition_point(|(k, _)| less(*k, radius));
+    if at < list.len() && !less(radius, list[at].0) {
+        list[at].1.push(group);
+    } else {
+        list.insert(at, (radius, vec![group]));
+    }
+}
+
+/// The same-circle fungibility step: per view, the groups holding a radius or diameter
+/// dimension of the same size become one group, arcs first, then full circles, each in
+/// ascending size. A group merged away takes no further part as the one merged; when the
+/// group a list starts with has itself been merged away, the others' dimensions go with it
+/// and leave the recipe.
+pub fn run_same_circular_fungibility(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    tol: f64,
+) {
+    for view in 0..views.len() {
+        let mut arcs: Vec<(f64, Vec<usize>)> = Vec::new();
+        let mut circles: Vec<(f64, Vec<usize>)> = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for &m in &recipe.groups[g].members {
+                let ConstraintKind::Circular(c) = recipe.constraints[m].kind else {
+                    continue;
+                };
+                if c.view != view {
+                    continue;
+                }
+                let curve = &views[view].view.curves[c.curve];
+                let CurveShape::CircArc { radius, .. } = curve.shape else {
+                    continue;
+                };
+                if curve.is_closed() {
+                    push_by_radius(&mut circles, radius, tol, g);
+                } else {
+                    push_by_radius(&mut arcs, radius, tol, g);
+                }
+            }
+        }
+        // Where each group collected above now is, if still in the recipe, and what a group
+        // merged away has taken in since.
+        let mut now: Vec<Option<usize>> = (0..recipe.groups.len()).map(Some).collect();
+        let mut taken: Vec<Vec<usize>> = vec![Vec::new(); recipe.groups.len()];
+        for (_, list) in arcs.iter().chain(circles.iter()) {
+            let first = list[0];
+            for &other in &list[1..] {
+                let Some(b) = now[other] else {
+                    continue;
+                };
+                if let Some(a) = now[first] {
+                    if !recipe.merge(a, b) {
+                        continue;
+                    }
+                } else {
+                    let locked = |ms: &[usize]| {
+                        ms.iter()
+                            .any(|&m| recipe.constraints[m].zone & ZONE_LOCKED != 0)
+                    };
+                    if locked(&taken[first]) && locked(&recipe.groups[b].members) {
+                        continue;
+                    }
+                    let moved = recipe.remove_group(b);
+                    taken[first].extend(moved);
+                }
+                now[other] = None;
+                for slot in now.iter_mut().flatten() {
+                    if *slot > b {
+                        *slot -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -347,5 +427,63 @@ pub(crate) mod tests {
         r.constraints[c].set_footprint(&[OVERALL_FOOTPRINT, 0, 0, 0]);
         run_tangency_point_priority(&views, &mut r, false);
         assert_eq!(r.constraints[c].zone, ZONE_GREEN);
+    }
+
+    /// A view of circles and arcs: (centre x, radius, full circle).
+    fn circles_view(shapes: &[(f64, f64, bool)]) -> EngineViewData {
+        let mut v = lines_view(&[]);
+        for (i, &(x, r, closed)) in shapes.iter().enumerate() {
+            let start = Point2::new(x + r, 0.0);
+            let end = if closed { start } else { Point2::new(x, r) };
+            v.view.curves.push(ViewCurve {
+                origin: CurveOrigin::Silhouette {
+                    body: 0,
+                    face: cw_topology::FaceId::new(i as u32),
+                },
+                shape: CurveShape::CircArc {
+                    center: Point2::new(x, 0.0),
+                    radius: r,
+                    start,
+                    end,
+                    closed,
+                },
+                model: EdgeCurve3::Other {
+                    start: [0.0; 3],
+                    end: [0.0; 3],
+                },
+                visible: true,
+                center: None,
+                feature: None,
+            });
+        }
+        v
+    }
+
+    #[test]
+    fn circles_and_arcs_of_one_size_become_one_group_each() {
+        let views = vec![circles_view(&[
+            (0.0, 2.0, true),
+            (10.0, 3.0, true),
+            (20.0, 2.0, false),
+            (30.0, 2.0 + 1e-7, true),
+            (40.0, 2.0, false),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        for curve in 0..5 {
+            let c = FungibleConstraint::new(ConstraintKind::Circular(
+                crate::ade_constraint::CircularDimension::new(&views, 0, curve),
+            ));
+            r.add_dimension(&views, c, None).unwrap();
+        }
+        run_same_circular_fungibility(&views, &mut r, 1e-6);
+        assert_eq!(r.groups.len(), 3);
+        assert_eq!(r.groups[0].members, vec![0, 3]);
+        assert_eq!(r.groups[1].members, vec![1]);
+        assert_eq!(r.groups[2].members, vec![2, 4]);
+        for (g, group) in r.groups.iter().enumerate() {
+            for &m in &group.members {
+                assert_eq!(r.constraints[m].group, Some(g));
+            }
+        }
     }
 }
