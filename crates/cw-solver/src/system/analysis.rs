@@ -494,7 +494,19 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
-        Constraint2D::TangentCircles { .. } => slide(rot, trans),
+        Constraint2D::TangentCircles { .. }
+        | Constraint2D::PointOnCircle { .. }
+        | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
+        // A one-sided bound takes no freedom.
+        Constraint2D::SignedPointLineLimit { .. }
+        | Constraint2D::PointPointLimit { .. }
+        | Constraint2D::PointLineLimit { .. } => {}
+        // The centre keeps its distance from the line: one translation.
+        Constraint2D::TangentLineCircle { .. } | Constraint2D::SignedPointLineRadius { .. } => {
+            if *trans > 0 {
+                *trans -= 1;
+            }
+        }
         Constraint2D::MirroredPoints { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;

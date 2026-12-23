@@ -157,6 +157,22 @@ impl Local {
     }
 }
 
+/// How an unsigned point-point or point-line distance compares the measured distance
+/// with its value ([`ConstraintSystem::set_distance_mode`]).
+///
+/// [`ConstraintSystem::set_distance_mode`]: crate::system::ConstraintSystem::set_distance_mode
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DistanceMode {
+    /// The distance equals the magnitude of the value.
+    #[default]
+    Equal,
+    /// The distance is at most the value. An at-most distance of value zero is solved as
+    /// an equal distance.
+    AtMost,
+    /// The distance is at least the value.
+    AtLeast,
+}
+
 /// The 2D constraint kinds, one per creator family modelled here.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Constraint2D {
@@ -292,6 +308,77 @@ pub enum Constraint2D {
     /// apart). With fixed radii it is solved through the pieces of that centre distance;
     /// with a variable radius its one row is the centre distance minus the target.
     TangentCircles { geom: BodyPair, internal: bool },
+    /// Tangency of the line `line1 line2` on body a and the circle carried by body b (centred
+    /// on its origin). With a fixed radius it is solved through pieces on a helper stick
+    /// (see the compound build); with a variable radius its one row is the distance from
+    /// the centre to the line minus the radius.
+    TangentLineCircle {
+        geom: BodyPair,
+        line1: Local,
+        line2: Local,
+    },
+    /// A point of body a lies on the circle carried by body b (centred on its origin). With
+    /// a fixed radius it is solved through the pieces of the point-centre distance `r`;
+    /// with a variable radius its one row is the point-centre distance minus the radius.
+    PointOnCircle { geom: BodyPair, point: Local },
+    /// The distance between `local1` on body a and `local2` on body b equals the radius of
+    /// the circle carried by `radius_body` (one of the two): one row, distance minus
+    /// radius. A piece of the variable-radius tangencies.
+    RadiusDistance {
+        geom: BodyPair,
+        local1: Local,
+        local2: Local,
+        radius_body: usize,
+    },
+    /// The signed distance (positive on the left of `line1 → line2`) from the point on
+    /// body a to the line on body b equals the radius of the circle body a carries: one
+    /// row, signed distance minus radius. A piece of the variable-radius line-circle
+    /// tangency.
+    SignedPointLineRadius {
+        geom: BodyPair,
+        point: Local,
+        line1: Local,
+        line2: Local,
+    },
+    /// One-sided signed point-line distance: with `s` the signed distance (positive on the
+    /// left of `line1 → line2`) of the point on body a from the line on body b, minus
+    /// `value`, the constraint asks `s ≤ 0` (`at_most`) or `s ≥ 0`. The row is `s` while
+    /// the bound is broken and empty otherwise; the residual is the size of the breach.
+    SignedPointLineLimit {
+        geom: BodyPair,
+        point: Local,
+        line1: Local,
+        line2: Local,
+        value: f64,
+        at_most: bool,
+    },
+    /// The one-sided form of an at-most or at-least point-point distance, standing in for
+    /// it in the solve: with `d` the distance between the points and `s = d − value`
+    /// (the value as given, not its magnitude), the bound asks `s ≤ 0` (`at_most`) or
+    /// `s ≥ 0`. The row is `s` while the bound is broken and empty otherwise (also empty
+    /// while the points are closer than `1e-9`); the residual is the size of the breach.
+    PointPointLimit {
+        geom: BodyPair,
+        local1: Local,
+        local2: Local,
+        value: f64,
+        at_most: bool,
+    },
+    /// The one-sided form of an at-most or at-least point-line distance, over the
+    /// operands of [`Self::PointLineDistance`]: `d` is the distance of the point from the
+    /// line, and the row is empty while `d²` is below `1e-9`. Otherwise as
+    /// [`Self::PointPointLimit`].
+    PointLineLimit {
+        geom: BodyPair,
+        point: Local,
+        point_body: usize,
+        line1: Local,
+        line1_body: usize,
+        line2: Local,
+        line2_body: usize,
+        value: f64,
+        at_most: bool,
+    },
     /// A point of body1 lies on the line through two points of body2.
     PointOnLine {
         geom: BodyPair,
@@ -349,6 +436,13 @@ impl Constraint2D {
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
+            | Self::TangentLineCircle { geom, .. }
+            | Self::PointOnCircle { geom, .. }
+            | Self::RadiusDistance { geom, .. }
+            | Self::SignedPointLineRadius { geom, .. }
+            | Self::SignedPointLineLimit { geom, .. }
+            | Self::PointPointLimit { geom, .. }
+            | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. } => *geom,
@@ -361,7 +455,7 @@ impl Constraint2D {
     #[must_use]
     pub fn pair_operands_present(&self) -> bool {
         match self {
-            Self::PointLineDistance { .. } => true,
+            Self::PointLineDistance { .. } | Self::PointLineLimit { .. } => true,
             other => {
                 let g = other.geom();
                 g.body_a.is_some() && g.body_b.is_some()
@@ -467,6 +561,10 @@ impl Constraint2D {
             self,
             Self::EqualRadii { .. }
                 | Self::TangentCircles { .. }
+                | Self::TangentLineCircle { .. }
+                | Self::PointOnCircle { .. }
+                | Self::RadiusDistance { .. }
+                | Self::SignedPointLineRadius { .. }
                 | Self::CircleDistance { .. }
                 | Self::SignedCircleDistance { .. }
                 | Self::OffsetCircles { .. }
@@ -520,7 +618,14 @@ impl Constraint2D {
             | Self::LineLineDistance { .. }
             | Self::SignedLineLineDistance { .. }
             | Self::SignedPointLineDistance { .. }
-            | Self::TangentCircles { .. } => 3,
+            | Self::TangentCircles { .. }
+            | Self::TangentLineCircle { .. }
+            | Self::PointOnCircle { .. }
+            | Self::RadiusDistance { .. }
+            | Self::SignedPointLineRadius { .. }
+            | Self::SignedPointLineLimit { .. }
+            | Self::PointPointLimit { .. }
+            | Self::PointLineLimit { .. } => 3,
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. }
             | Self::CircleDistance { .. }
@@ -548,6 +653,13 @@ impl Constraint2D {
             Self::Perpendicular { .. } => "Perpendicular",
             Self::Parallel { .. } => "Parallel",
             Self::TangentCircles { .. } => "TangentCircles",
+            Self::TangentLineCircle { .. } => "TangentLineCircle",
+            Self::PointOnCircle { .. } => "PointOnCircle",
+            Self::RadiusDistance { .. } => "RadiusDistance",
+            Self::SignedPointLineRadius { .. } => "SignedPointLineRadius",
+            Self::SignedPointLineLimit { .. } => "SignedPointLineLimit",
+            Self::PointPointLimit { .. } => "PointPointLimit",
+            Self::PointLineLimit { .. } => "PointLineLimit",
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
             Self::AngleLimit { .. } => "AngleLimit",
@@ -609,6 +721,13 @@ impl Constraint2D {
             | Self::Perpendicular { geom, .. }
             | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
+            | Self::TangentLineCircle { geom, .. }
+            | Self::PointOnCircle { geom, .. }
+            | Self::RadiusDistance { geom, .. }
+            | Self::SignedPointLineRadius { geom, .. }
+            | Self::SignedPointLineLimit { geom, .. }
+            | Self::PointPointLimit { geom, .. }
+            | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. } => geom,
@@ -617,6 +736,12 @@ impl Constraint2D {
         g.body_b = g.body_b.map(&f);
         match self {
             Self::PointLineDistance {
+                point_body,
+                line1_body,
+                line2_body,
+                ..
+            }
+            | Self::PointLineLimit {
                 point_body,
                 line1_body,
                 line2_body,
@@ -977,6 +1102,94 @@ impl Constraint2D {
                 let target = if *internal { (r1 - r2).abs() } else { r1 + r2 };
                 out[0] = dist - target;
             }
+            Self::TangentLineCircle { geom, line1, line2 } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let l1 = pt(a, *line1);
+                let d = pt(a, *line2).minus(l1);
+                let c = ctx.pose(b).origin();
+                let r = ctx.radius(b);
+                let len = d.len();
+                let dist = if len.v() > 0.0 {
+                    c.minus(l1).cross(d) / len
+                } else {
+                    c.minus(l1).len()
+                };
+                out[0] = dist.abs() - r;
+            }
+            Self::PointOnCircle { geom, point } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let d = ctx.pose(b).origin().minus(pt(a, *point)).len();
+                out[0] = abs_if(d - ctx.radius(b));
+            }
+            Self::RadiusDistance {
+                geom,
+                local1,
+                local2,
+                radius_body,
+            } => {
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                out[0] = abs_if(p2.minus(p1).len() - ctx.radius(*radius_body));
+            }
+            Self::SignedPointLineRadius {
+                geom,
+                point,
+                line1,
+                line2,
+            } => {
+                let a = geom.body_a.unwrap();
+                let b = geom.body_b.unwrap();
+                let sd = signed_point_line(pt(a, *point), pt(b, *line1), pt(b, *line2));
+                out[0] = abs_if(sd - ctx.radius(a));
+            }
+            Self::SignedPointLineLimit {
+                geom,
+                point,
+                line1,
+                line2,
+                value,
+                at_most,
+            } => {
+                let b = geom.body_b.unwrap();
+                let p = pt(geom.body_a.unwrap(), *point);
+                let s = signed_point_line(p, pt(b, *line1), pt(b, *line2)) - *value;
+                let broken = if *at_most { s.v() > 0.0 } else { s.v() < 0.0 };
+                out[0] = if broken { abs_if(s) } else { R::c(0.0) };
+            }
+            Self::PointPointLimit {
+                geom,
+                local1,
+                local2,
+                value,
+                at_most,
+            } => {
+                let p1 = pt(geom.body_a.unwrap(), *local1);
+                let p2 = pt(geom.body_b.unwrap(), *local2);
+                let d = p2.minus(p1).len();
+                out[0] = one_sided(d, 1e-18, *value, *at_most, abs_if);
+            }
+            Self::PointLineLimit {
+                point_body,
+                point,
+                line1_body,
+                line1,
+                line2_body,
+                line2,
+                value,
+                at_most,
+                ..
+            } => {
+                let p = pt(*point_body, *point);
+                let l1 = pt(*line1_body, *line1);
+                let dl = pt(*line2_body, *line2).minus(l1);
+                let len = dl.len();
+                let d = if len.v() > 0.0 {
+                    p.minus(l1).cross(dl).abs() / len
+                } else {
+                    p.minus(l1).len()
+                };
+                out[0] = one_sided(d, 1e-9, *value, *at_most, abs_if);
+            }
             Self::PointOnLine {
                 geom,
                 point,
@@ -1055,6 +1268,30 @@ impl Constraint2D {
         self.residuals(row_offset, pose_total, out);
         Ok(())
     }
+}
+
+/// The signed distance of `p` from the line `l1 → l2`, positive on its left (the distance
+/// from `l1` when the line has no length).
+fn signed_point_line<R: Real>(p: V2<R>, l1: V2<R>, l2: V2<R>) -> R {
+    let d = l2.minus(l1);
+    let len = d.len();
+    if len.v() > 0.0 {
+        d.cross(p.minus(l1)) / len
+    } else {
+        p.minus(l1).len()
+    }
+}
+
+/// The row of a one-sided distance bound: `d − value` while it breaks the bound (above it
+/// for `at_most`, below it otherwise), zero while the bound holds or `d²` is below
+/// `floor`.
+fn one_sided<R: Real>(d: R, floor: f64, value: f64, at_most: bool, abs_if: impl Fn(R) -> R) -> R {
+    if d.v() * d.v() < floor {
+        return R::c(0.0);
+    }
+    let s = d - value;
+    let broken = if at_most { s.v() > 0.0 } else { s.v() < 0.0 };
+    if broken { abs_if(s) } else { R::c(0.0) }
 }
 
 /// Convenience: build the pose closure over a body slice with radii.
