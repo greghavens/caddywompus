@@ -1827,3 +1827,45 @@ fn symmetric_crossing_lines_on_one_body_put_their_bisector_on_the_axis() {
     assert!((b.y + b.angle.sin()).abs() < 1e-9, "{} {}", b.y, b.angle);
     assert!(b.angle.sin().abs() < 1e-9, "{}", b.angle);
 }
+
+fn ellipse_2_1() -> cw_solver::geom::Ellipse {
+    use cw_solver::geom::{Ellipse, V2};
+    Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0)
+}
+
+#[test]
+fn a_point_on_an_ellipse_lands_on_it() {
+    // Body 1's origin starts at (3, 2) off the ellipse x²/4 + y² = 1 of grounded body 0.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: ellipse_2_1(),
+        param: 0,
+        at_vertex: false,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x * x / 4.0 + y * y - 1.0).abs() < 1e-9, "({x}, {y})");
+}
+
+#[test]
+fn a_point_at_the_ellipse_vertex_lands_on_the_major_vertex() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: ellipse_2_1(),
+        param: 0,
+        at_vertex: true,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x - 2.0).abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+}
