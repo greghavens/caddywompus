@@ -409,6 +409,8 @@ pub enum Op {
     Config(crate::configurations::apply::ConfigOp),
     /// A contact-set operation.
     Contact(crate::assemblies::contact::ContactOp),
+    /// An attribute operation.
+    Attribute(crate::attributes::AttributeOp),
     /// A joint-origin, joint, rigid-group, motion-link or tangent-relationship operation.
     Assembly(crate::assemblies::record::AssemblyOp),
     /// Bodies without history added to a component of a direct design, each with its
