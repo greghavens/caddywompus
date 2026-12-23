@@ -115,7 +115,7 @@ fn flatten_conic(
         return Ok(match range {
             None => PlannedShape::Curve(
                 CurveKind::Circle,
-                CurveGeometry::Circle(Circle3D::create_by_center(c, Vector3::Z, a).map_err(bad)?),
+                CurveGeometry::Circle(Circle3D::create_proper(c, Vector3::Z, a).map_err(bad)?),
             ),
             Some((t0, t1)) => {
                 let angle = |t: f64| {
@@ -130,7 +130,7 @@ fn flatten_conic(
                 PlannedShape::Curve(
                     CurveKind::Arc,
                     CurveGeometry::Arc(
-                        Arc3D::create_by_center(c, Vector3::Z, Vector3::X, a, s, e).map_err(bad)?,
+                        Arc3D::create_proper(c, Vector3::Z, Vector3::X, a, s, e).map_err(bad)?,
                     ),
                 )
             }
@@ -144,7 +144,7 @@ fn flatten_conic(
     Ok(match range {
         None => PlannedShape::Curve(
             CurveKind::Ellipse,
-            CurveGeometry::Ellipse(Ellipse3D::create(c, Vector3::Z, m, a, b).map_err(bad)?),
+            CurveGeometry::Ellipse(Ellipse3D::create_proper(c, Vector3::Z, m, a, b).map_err(bad)?),
         ),
         Some((t0, t1)) => {
             let (s, e) = if counter_clockwise {
@@ -155,7 +155,7 @@ fn flatten_conic(
             PlannedShape::Curve(
                 CurveKind::EllipticalArc,
                 CurveGeometry::EllipticalArc(
-                    EllipticalArc3D::create(c, Vector3::Z, m, a, b, s, e).map_err(bad)?,
+                    EllipticalArc3D::create_proper(c, Vector3::Z, m, a, b, s, e).map_err(bad)?,
                 ),
             )
         }
@@ -808,12 +808,9 @@ mod tests {
         let mut s = sketch_at(Matrix4::IDENTITY);
         // A circle tilted 60° about X: an ellipse with major radius 2 along X, minor 1.
         let (sin, cos) = 60f64.to_radians().sin_cos();
-        let circle = Circle3D::create_by_center(
-            Point3::new(0.0, 0.0, 1.0),
-            Vector3::new(0.0, sin, cos),
-            2.0,
-        )
-        .unwrap();
+        let circle =
+            Circle3D::create_proper(Point3::new(0.0, 0.0, 1.0), Vector3::new(0.0, sin, cos), 2.0)
+                .unwrap();
         let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
         let ids = s.project2(&[id], true).expect("project");
         assert_eq!(ids.len(), 1);
@@ -826,8 +823,7 @@ mod tests {
         assert!(e.major_axis().cross(Vector3::X).length() < 1e-12);
         assert!((e.normal().z - 1.0).abs() < 1e-12);
         // Edge-on: the line across the diameter.
-        let circle =
-            Circle3D::create_by_center(Point3::new(0.0, 0.0, 1.0), Vector3::Y, 2.0).unwrap();
+        let circle = Circle3D::create_proper(Point3::new(0.0, 0.0, 1.0), Vector3::Y, 2.0).unwrap();
         let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
         let ids = s.project2(&[id], true).expect("project");
         let CurveGeometry::Line(l) = &curve_of(&s, ids[0]).curve else {
@@ -854,7 +850,7 @@ mod tests {
         // A quarter arc about −Z from (1, 0) to (0, −1): projected it runs counter-clockwise
         // from (0, −1) to (1, 0).
         let mut s = sketch_at(Matrix4::IDENTITY);
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             -Vector3::Z,
             Vector3::X,
@@ -874,7 +870,7 @@ mod tests {
         // Tilted 60° about X, the arc becomes an elliptical arc with the same ends.
         let (sin, cos) = 60f64.to_radians().sin_cos();
         let n = Vector3::new(0.0, sin, cos);
-        let arc = Arc3D::create_by_center(
+        let arc = Arc3D::create_proper(
             Point3::ORIGIN,
             n,
             Vector3::X,
@@ -1080,7 +1076,7 @@ mod tests {
     fn intersect_every_curve_kind() {
         let mut s = sketch_at(Matrix4::IDENTITY);
         // A circle standing in the Y-Z plane crosses at (0, ±2, 0).
-        let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::X, 2.0).unwrap();
+        let circle = Circle3D::create_proper(Point3::ORIGIN, Vector3::X, 2.0).unwrap();
         let id = tilted(&mut s, CurveGeometry::Circle(circle), CurveKind::Circle);
         let mut points = intersect_points(&mut s, &[id]);
         points.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -1094,7 +1090,7 @@ mod tests {
         assert_eq!(intersect_points(&mut s, &[flat_circle]).len(), 1);
         // A circle touching the plane from above: one point.
         let touching =
-            Circle3D::create_by_center(Point3::new(0.0, 0.0, 1.0), Vector3::X, 1.0).unwrap();
+            Circle3D::create_proper(Point3::new(0.0, 0.0, 1.0), Vector3::X, 1.0).unwrap();
         let id = tilted(&mut s, CurveGeometry::Circle(touching), CurveKind::Circle);
         let points = intersect_points(&mut s, &[id]);
         assert_eq!(points.len(), 1);
