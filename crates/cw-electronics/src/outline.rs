@@ -190,6 +190,40 @@ pub fn circle(cx: i32, cy: i32, diameter: i32, code: i32, start: f64, multiple: 
 /// clear bit giving a flat end.
 pub type Caps = u32;
 
+/// The caps a wire's outline gets ([`Caps`]).
+///
+/// `cap` is the wire's cap style and `joined_cap` the style it takes where it
+/// meets another wire (1 is round). Both round gives a round-ended outline.
+/// Otherwise `stored` is the wire's own cap setting; 16 means automatic: then each
+/// end is round when the style that applies there is 1 (`joined_cap` at an end
+/// that meets another wire of the drawing, `cap` elsewhere), bit 1 for the first
+/// point and bit 2 for the second, swapped for an arc of negative curve. Outside a
+/// drawing an automatic setting is round-ended when `cap` is 1, flat otherwise.
+#[must_use]
+pub fn wire_caps(
+    cap: i32,
+    joined_cap: i32,
+    stored: u32,
+    ends_joined: Option<(bool, bool)>,
+    curve: f64,
+) -> Caps {
+    if cap == 1 && joined_cap == 1 {
+        return 3;
+    }
+    if stored != 16 {
+        return stored;
+    }
+    let Some((start, end)) = ends_joined else {
+        return if cap == 1 { 3 } else { 0 };
+    };
+    let at = |joined: bool| if joined { joined_cap } else { cap };
+    let mut c = u32::from(at(start) == 1) | if at(end) == 1 { 2 } else { 0 };
+    if curve < 0.0 {
+        c = ((c & 1) * 2) | (c >> 1);
+    }
+    c
+}
+
 /// The outline of a line from `(x1, y1)` to `(x2, y2)` of `width`, grown by
 /// `offset` on every side (lengthwise too), with the ends `caps`.
 ///
@@ -364,5 +398,18 @@ mod tests {
             circle(5, 5, 20_000, -1, 0.0, 0)
         );
         assert_eq!(round(1e12), i32::MIN);
+    }
+
+    #[test]
+    fn wire_caps_follow_styles_and_joins() {
+        assert_eq!(wire_caps(1, 1, 0, None, 0.0), 3);
+        assert_eq!(wire_caps(0, 1, 2, Some((true, true)), 0.0), 2);
+        assert_eq!(wire_caps(1, 0, 16, None, 0.0), 3);
+        assert_eq!(wire_caps(0, 0, 16, None, 0.0), 0);
+        // Automatic: the start meets another wire (joined style 1), the end is free
+        // (style 0).
+        assert_eq!(wire_caps(0, 1, 16, Some((true, false)), 0.0), 1);
+        // A negative-curve arc swaps the ends.
+        assert_eq!(wire_caps(0, 1, 16, Some((true, false)), -90.0), 2);
     }
 }
