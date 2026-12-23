@@ -221,6 +221,8 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
     }
     out.push_str(",\"properties\":");
     w_list(out, &a.properties, w_property);
+    out.push_str(",\"other_aspects\":");
+    w_list(out, &a.other_aspects, w_asset);
     out.push_str(",\"parts\":");
     w_list(out, &a.parts, w_asset);
     out.push_str(",\"aspects\":");
@@ -228,6 +230,9 @@ fn w_asset(out: &mut String, a: &ApiAsset) {
         Aspect::Appearance => o.push_str("\"appearance\""),
         Aspect::Part(i) => {
             let _ = write!(o, "{i}");
+        }
+        Aspect::Other(i) => {
+            let _ = write!(o, "\"other:{i}\"");
         }
     });
     out.push_str(",\"appearance\":");
@@ -301,7 +306,7 @@ fn collect_images(a: &ApiAsset, paths: &mut Vec<String>) {
             }
         }
     }
-    for part in &a.parts {
+    for part in a.parts.iter().chain(&a.other_aspects) {
         collect_images(part, paths);
     }
     if let Some(app) = &a.appearance {
@@ -618,6 +623,10 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
             .iter()
             .map(r_property)
             .collect::<Result<_>>()?,
+        other_aspects: arr(j, "other_aspects")?
+            .iter()
+            .map(r_asset)
+            .collect::<Result<_>>()?,
         parts: arr(j, "parts")?
             .iter()
             .map(r_asset)
@@ -627,6 +636,9 @@ fn r_asset(j: &Json) -> Result<ApiAsset> {
             .iter()
             .map(|x| match x {
                 Json::Str(s) if s == "appearance" => Ok(Aspect::Appearance),
+                Json::Str(s) if s.starts_with("other:") => {
+                    Ok(Aspect::Other(s[6..].parse().map_err(|_| err("aspect"))?))
+                }
                 n => Ok(Aspect::Part(
                     usize::try_from(int(n)?).map_err(|_| err("aspect"))?,
                 )),
@@ -699,7 +711,7 @@ fn rewrite_images(a: &mut ApiAsset, map: &BTreeMap<String, String>) {
             }
         }
     }
-    for part in &mut a.parts {
+    for part in a.parts.iter_mut().chain(&mut a.other_aspects) {
         rewrite_images(part, map);
     }
     if let Some(app) = &mut a.appearance {
