@@ -478,6 +478,23 @@ pub enum Constraint2D {
         swap: bool,
         var: DimVar,
     },
+    /// Two point-line distances equal: one row `f(s1) − f(s2)`, with `s_i` the signed
+    /// distance of point `i` from its line (positive on the left of `a → b`) and `f` the
+    /// absolute value when `absolute` (else the identity). A piece of the symmetries.
+    EqualPointLineDistances {
+        geom: BodyPair,
+        point1: Local,
+        point1_body: usize,
+        line1a: Local,
+        line1b: Local,
+        line1_body: usize,
+        point2: Local,
+        point2_body: usize,
+        line2a: Local,
+        line2b: Local,
+        line2_body: usize,
+        absolute: bool,
+    },
 }
 
 impl Constraint2D {
@@ -513,7 +530,8 @@ impl Constraint2D {
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
             | Self::CircleVarDistance { geom, .. }
-            | Self::OffsetCirclesVar { geom, .. } => *geom,
+            | Self::OffsetCirclesVar { geom, .. }
+            | Self::EqualPointLineDistances { geom, .. } => *geom,
         }
     }
 
@@ -722,6 +740,7 @@ impl Constraint2D {
             | Self::SignedCircleDistance { .. }
             | Self::CircleVarDistance { .. } => 14,
             Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
+            Self::EqualPointLineDistances { .. } => 13,
         }
     }
 
@@ -759,6 +778,7 @@ impl Constraint2D {
             Self::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
             Self::CircleVarDistance { .. } => "CircleVarDistance",
             Self::OffsetCirclesVar { .. } => "OffsetCirclesVar",
+            Self::EqualPointLineDistances { .. } => "EqualPointLineDistances",
         }
     }
 
@@ -795,6 +815,15 @@ impl Constraint2D {
                 out.extend(geom.body_b);
                 out.push(*line1_body);
                 out.push(*line2_body);
+            }
+            Self::EqualPointLineDistances {
+                point1_body,
+                line1_body,
+                point2_body,
+                line2_body,
+                ..
+            } => {
+                out.extend([*point1_body, *line1_body, *point2_body, *line2_body]);
             }
             other => {
                 let g = other.geom();
@@ -837,7 +866,8 @@ impl Constraint2D {
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
             | Self::CircleVarDistance { geom, .. }
-            | Self::OffsetCirclesVar { geom, .. } => geom,
+            | Self::OffsetCirclesVar { geom, .. }
+            | Self::EqualPointLineDistances { geom, .. } => geom,
         };
         g.body_a = g.body_a.map(&f);
         g.body_b = g.body_b.map(&f);
@@ -862,6 +892,18 @@ impl Constraint2D {
             } => {
                 *point_body = f(*point_body);
                 *line1_body = f(*line1_body);
+                *line2_body = f(*line2_body);
+            }
+            Self::EqualPointLineDistances {
+                point1_body,
+                line1_body,
+                point2_body,
+                line2_body,
+                ..
+            } => {
+                *point1_body = f(*point1_body);
+                *line1_body = f(*line1_body);
+                *point2_body = f(*point2_body);
                 *line2_body = f(*line2_body);
             }
             Self::MirroredPoints {
@@ -978,6 +1020,37 @@ impl Constraint2D {
                 };
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
+            }
+            Self::EqualPointLineDistances {
+                point1,
+                point1_body,
+                line1a,
+                line1b,
+                line1_body,
+                point2,
+                point2_body,
+                line2a,
+                line2b,
+                line2_body,
+                absolute,
+                ..
+            } => {
+                let signed = |p: V2<R>, a: V2<R>, b: V2<R>| {
+                    let d = b.minus(a);
+                    let s = d.cross(p.minus(a)) / d.len();
+                    if *absolute { s.abs() } else { s }
+                };
+                let s1 = signed(
+                    pt(*point1_body, *point1),
+                    pt(*line1_body, *line1a),
+                    pt(*line1_body, *line1b),
+                );
+                let s2 = signed(
+                    pt(*point2_body, *point2),
+                    pt(*line2_body, *line2a),
+                    pt(*line2_body, *line2b),
+                );
+                out[0] = abs_if(s1 - s2);
             }
             Self::SignedLineLineDistance {
                 geom,
