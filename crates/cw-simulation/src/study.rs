@@ -622,8 +622,8 @@ impl Study {
                 .then(|| Connectors::new(owner, source.model)),
             // A cloned study gets a fresh mesh DB: the clone-support path
             // recreates the per-type setup containers, and results are not
-            // part of the setup clone (§5.1 clone; the reference does not
-            // trace result carrying — open spec question).
+            // part of the setup clone (§5.1 clone; the specification does not
+            // cover result carrying — open spec question).
             mesh_db: MeshDb::new(),
             load_cases,
             deleted: false,
