@@ -15,6 +15,7 @@ use cw_geom::kernel::spline_curve::Bs3;
 
 use crate::Result;
 use crate::fmax::find_maximum;
+use crate::hull::check_hull;
 use crate::interval::RESABS;
 use crate::lawcur::Evaluated;
 use crate::problem::{LawError, Problems};
@@ -753,6 +754,56 @@ pub(crate) fn find_pieces<'a, C: ApproxCurve + ?Sized>(
     Ok(Pieces { segm: s, ok, tol })
 }
 
+/// What one approximation gives: the spline with its form, the largest error the pieces
+/// showed, and where the search failed.
+pub(crate) struct Approx {
+    pub spline: Option<(Bs3, SplineForm)>,
+    pub max_err: f64,
+    pub fail: Option<Failure>,
+}
+
+/// The kernel's `bs3_curve_approximator::make_approx` with no clash list asked for: the piece
+/// search, then the spline through the pieces, dropped when its control polygon fails the hull
+/// test (unless the settings keep it).
+pub(crate) fn make_approx<C: ApproxCurve + ?Sized>(
+    curve: &C,
+    p: &mut dyn Problems,
+    range: (f64, f64),
+    tol: f64,
+    settings: Settings,
+) -> Result<Approx> {
+    let mut r = find_pieces(curve, p, range, tol, settings)?;
+    let mut spline = None;
+    let mut fail = None;
+    if r.segm.fail.is_none() {
+        spline = r.segm.build()?;
+        if let Some((bs, form)) = &spline
+            && !curve.has_illegal_points()
+        {
+            let closed = *form != SplineForm::Open;
+            if !settings.keep_on_hull_failure && !check_hull(bs, closed, settings.hull_resabs) {
+                spline = None;
+            }
+        }
+    } else {
+        fail = r.segm.fail;
+    }
+    let max_err = if r.ok {
+        let mut e = r.segm.maxerr;
+        if r.tol != tol {
+            e += RESABS * 5.0;
+        }
+        if 1e-11 > e { 0.0 } else { e }
+    } else {
+        0.0
+    };
+    Ok(Approx {
+        spline,
+        max_err,
+        fail,
+    })
+}
+
 impl ApproxCurve for crate::lawcur::LawCurve {
     fn evaluate(
         &self,
@@ -877,6 +928,26 @@ mod tests {
             }
         }
         assert!(worst(&c, &knots) <= 1e-5 * 1.01);
+    }
+
+    #[test]
+    fn make_approx_keeps_a_spline_passing_its_hull_test() {
+        let c = curve("VEC(COS(X),SIN(X),X)", 0.0, 3.0);
+        let s = &mut { Session::STOP };
+        let a = make_approx(&c, s, c.range(), 1e-5, SETTINGS).unwrap();
+        assert!(a.fail.is_none());
+        assert!(a.spline.is_some());
+        assert!(a.max_err > 0.0 && a.max_err <= 1e-5);
+    }
+
+    #[test]
+    fn make_approx_reports_where_it_failed() {
+        let c = curve("VEC(X^2,X^3,0)", -1.0, 1.0);
+        let s = &mut { Session::STOP };
+        let a = make_approx(&c, s, c.range(), 1e-3, SETTINGS).unwrap();
+        assert!(a.spline.is_none());
+        assert_eq!(a.fail.map(|f| f.code), Some(2));
+        assert_eq!(a.max_err, 0.0);
     }
 
     #[test]
