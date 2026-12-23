@@ -29,6 +29,7 @@ pub mod json_text;
 pub mod pim_blob;
 pub mod properties;
 pub mod schema;
+pub mod tag_info;
 pub mod tagging;
 pub mod tags;
 pub mod topology;
