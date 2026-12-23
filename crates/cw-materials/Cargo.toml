@@ -6,18 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# SPD segments are raw zlib streams (RFC 1950) inside a custom `spd!` container — not ZIP
-# members — so the container code talks to zlib directly (flate2's zlib backend, statically
-# linked), mirroring cw-zip's byte-exact zlib pinning. cw-zip is a dependency for the §7.4
-# material-library containers (`.matlib`), which are ZIP archives with every member deflated.
+# SPD segments are zlib-framed streams (RFC 1950) inside a custom `spd!` container — not ZIP
+# members. Reading inflates through flate2's zlib backend (statically linked), mirroring
+# cw-zip's byte-exact zlib pinning. cw-zip is a dependency for the §7.4
+# library packages, which are ZIP archives with every member deflated.
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 cw-zip = { path = "../cw-zip" }
+# Matrices and vectors of the texture map controls.
+cw-math = { path = "../cw-math" }
 # Stock zlib, built from source and linked statically (same pin as cw-zip): the system
-# zlib on some distros is zlib-ng, whose deflate output diverges from stock zlib. SPD
-# segments and index streams are byte-identical to this zlib's level-6 output
-# (verified against prism_library.spdc); library.spdc's `78 01` streams are a separate
-# zlib build/variant (see UNCERTAIN.md).
+# zlib on some distros is zlib-ng, whose deflate output diverges from stock zlib. Its
+# level-6 output reproduces prism_library.spdc byte for byte.
 libz-sys = { version = "1.1.33", default-features = false, features = ["static", "libc"] }
+# The default SPD writer deflate (greedy, 128 probes, `78 01` header): miniz_oxide's
+# core compressor with the same flags reproduces library.spdc byte for byte.
+miniz_oxide = "0.9.1"
 
 [lints]
 workspace = true
