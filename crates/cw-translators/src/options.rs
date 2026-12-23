@@ -565,7 +565,8 @@ impl Default for ObjConsumerOptions {
 /// `ATF::OBJProducerOptions`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObjProducerOptions {
-    /// `RespectHierarchy` (`HierarchyTypeEnum`).
+    /// `RespectHierarchy` (`HierarchyTypeEnum`): 0 one mesh for the file, 1 one mesh per
+    /// group, 2 one mesh per object; see [`crate::formats::obj::read_obj`].
     pub respect_hierarchy: i32,
     /// `UnitType`.
     pub unit_type: i32,
