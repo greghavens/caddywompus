@@ -327,7 +327,9 @@ pub(crate) fn value_of(i: Initial, encoding: &Encoding) -> Result<Value> {
         Initial::Flag(f) => Value::Flagged(f, None),
         Initial::Record(items) => {
             let Encoding::Struct(es) = encoding else {
-                return Err(invalid(format!("a record default for a {encoding:?} member")));
+                return Err(invalid(format!(
+                    "a record default for a {encoding:?} member"
+                )));
             };
             Value::Record(
                 es.iter()
@@ -338,7 +340,9 @@ pub(crate) fn value_of(i: Initial, encoding: &Encoding) -> Result<Value> {
         }
         Initial::Object(fields) => {
             let Encoding::Value(t) = encoding else {
-                return Err(invalid(format!("a value default for a {encoding:?} member")));
+                return Err(invalid(format!(
+                    "a value default for a {encoding:?} member"
+                )));
             };
             let mut o = fresh(t)?;
             set_fields(&mut o, fields)?;
@@ -353,7 +357,10 @@ fn set_fields(o: &mut Object, fields: &[(Field, Initial)]) -> Result<()> {
     for (f, i) in fields {
         if *f == Field::Base {
             let Initial::Object(inner) = i else {
-                return Err(invalid(format!("{}: a base default that is not a value", o.type_id)));
+                return Err(invalid(format!(
+                    "{}: a base default that is not a value",
+                    o.type_id
+                )));
             };
             let base = o
                 .base
