@@ -5,7 +5,8 @@ mod common;
 
 use common::{feature, scratch_dir};
 use cw_design::attributes::AttributeTarget;
-use cw_design::{Design, DesignResult, Document};
+use cw_design::recompute::{ComputeInput, ComputeOutput, EntityNaming, FeatureComputer};
+use cw_design::{Design, DesignResult, Document, EntryKind};
 use cw_features::FeatureClass;
 
 fn code<T: std::fmt::Debug>(r: DesignResult<T>) -> i32 {
@@ -120,4 +121,86 @@ fn faces_and_edges_carry_attributes_by_their_naming() {
     assert!(d.delete_object(entry).unwrap());
     assert_eq!(d.attribute_parent(a).unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A one-body compute whose faces carry naming tags: two faces, then the first split in
+/// two, then the second merged into the first, each stage made by the tag rules.
+struct Tracking(std::rc::Rc<std::cell::Cell<u8>>);
+
+fn naming(primary: &[u8]) -> cw_pim::tags::GenericTagAttribDef {
+    let mut tag = cw_pim::tags::GenericTagAttribDef {
+        tag_info: vec![cw_pim::tags::TagData {
+            primary_id_len: primary.len() as i32,
+            primary_id: primary.to_vec(),
+            operation_ids: vec![1],
+            ..cw_pim::tags::TagData::default()
+        }],
+        ..cw_pim::tags::GenericTagAttribDef::default()
+    };
+    tag.generate_shared_string();
+    tag
+}
+
+impl FeatureComputer for Tracking {
+    fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput {
+        use cw_pim::tags::CustomAttribute;
+        use cw_pim::topology::{AttributeSet, Duplication, NamingMergeMode};
+        let mut out = ComputeOutput::default();
+        if input.kind != EntryKind::Feature(FeatureClass::Box) {
+            return out;
+        }
+        let set = |tag| AttributeSet {
+            attributes: vec![CustomAttribute::GenericTag(tag)],
+            ..AttributeSet::default()
+        };
+        let (mut first, mut second) = (set(naming(b"side")), set(naming(b"top")));
+        let mut faces = vec![(1, first.clone()), (2, second.clone())];
+        match self.0.get() {
+            1 => faces.push((7, first.split_owner(7, Duplication::Split, None))),
+            2 => {
+                second.merge_owner_into(&mut first, 1, true, NamingMergeMode::Plain, None);
+                faces = vec![(1, first)];
+            }
+            _ => {}
+        }
+        out.bodies = 1;
+        out.naming = vec![
+            faces
+                .into_iter()
+                .map(|(id, s)| EntityNaming {
+                    edge: false,
+                    id,
+                    tag: s.naming().unwrap().clone(),
+                })
+                .collect(),
+        ];
+        out
+    }
+}
+
+#[test]
+fn face_attributes_follow_a_split_and_are_lost_in_a_merge() {
+    let stage = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut d = Design::new_parametric();
+    d.set_computer(Box::new(Tracking(stage.clone())));
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let body = d.feature_bodies(b).unwrap()[0];
+    let face = |id| AttributeTarget::Face { body, id };
+    let a = d.add_attribute(&face(1), "g", "n", "v").unwrap();
+    assert_eq!(d.attribute_parent(a).unwrap(), Some(face(1)));
+    assert!(d.attribute_other_parents(a).unwrap().is_empty());
+    assert!(d.attributes(&face(2)).unwrap().is_empty());
+
+    // Split: both pieces carry the attribute; the first is the parent.
+    stage.set(1);
+    d.compute_all().unwrap();
+    assert_eq!(d.attribute_parent(a).unwrap(), Some(face(1)));
+    assert_eq!(d.attribute_other_parents(a).unwrap(), [face(7)]);
+    assert_eq!(d.attributes(&face(7)).unwrap(), [a]);
+
+    // Merge: the merged face is named by both tags and is neither owner.
+    stage.set(2);
+    d.compute_all().unwrap();
+    assert_eq!(d.attribute_parent(a).unwrap(), None);
+    assert!(d.attributes(&face(1)).unwrap().is_empty());
 }
