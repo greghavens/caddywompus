@@ -275,9 +275,9 @@ fn shapes_of(vectors: &[Vec<f64>], nodes: usize) -> Vec<Vec<[f64; 3]>> {
         .collect()
 }
 
-/// The lowest `count` natural modes of the mesh under the supports, ties and
-/// blocks of `case` (its loads are ignored). Masses at extra nodes with no
-/// elements (coupling points) are zero.
+/// The lowest `count` natural modes of the mesh under the supports, ties,
+/// blocks and nodal masses of `case` (its loads are ignored). Extra nodes with
+/// no elements (coupling points) carry only their nodal masses.
 ///
 /// # Errors
 /// [`FemError`] for an unusable mesh or a solve that does not converge.
@@ -292,7 +292,14 @@ pub fn solve_modes(
     }
     let assembly = fem::assemble(mesh, materials, &case.blocks)?;
     let ndof = 3 * mesh.nodes.len();
-    let mass = lumped_mass(mesh, materials, &assembly.volumes);
+    let mut mass = lumped_mass(mesh, materials, &assembly.volumes);
+    for &(n, m) in &case.masses {
+        if n < mesh.nodes.len() && m.is_finite() && m > 0.0 {
+            for a in 0..3 {
+                mass[3 * n + a] += m;
+            }
+        }
+    }
     let k_rows = assembly.rows;
     // The shift s, small against the stiffness-to-mass ratio.
     let kd: f64 = (0..ndof)
@@ -544,6 +551,40 @@ mod tests {
             .map(|(n, u)| mass[3 * n] * u[0] * u[0])
             .sum();
         assert!((m - 1.0).abs() < 1e-9, "{m}");
+    }
+
+    /// A tip mass far heavier than the bar turns the axial mode into a
+    /// spring–mass oscillator: f ≈ √(k/M)/(2π) with k = M_c·A/L.
+    #[test]
+    fn nodal_masses_lower_the_frequency() {
+        let l = 10.0;
+        let mesh = box_mesh([l, 0.5, 0.5], [20, 1, 1]);
+        let mut case = StaticCase::default();
+        let tip: Vec<usize> = (0..mesh.nodes.len())
+            .filter(|&n| mesh.nodes[n][0] == l)
+            .collect();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert((n, 0), 0.0);
+            }
+            case.fixed.insert((n, 1), 0.0);
+            case.fixed.insert((n, 2), 0.0);
+        }
+        let bar_mass = STEEL.density * l * 0.25;
+        let big = 1000.0 * bar_mass;
+        for &n in &tip {
+            case.masses.push((n, big / tip.len() as f64));
+        }
+        let r = solve_modes(&mesh, &[STEEL], &case, 1).unwrap();
+        let nu = STEEL.poisson_ratio;
+        let modulus = STEEL.youngs_modulus * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        let k = modulus * 0.25 / l;
+        let exact = (k / big).sqrt() / (2.0 * std::f64::consts::PI);
+        assert!(
+            (r.frequencies[0] - exact).abs() < 0.01 * exact,
+            "{} {exact}",
+            r.frequencies[0]
+        );
     }
 
     /// A free body has six rigid modes at zero frequency before its first
