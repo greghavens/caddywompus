@@ -497,6 +497,7 @@ fn remove_freedoms(
             }
         }
         Constraint2D::TangentCircles { .. }
+        | Constraint2D::PointOnEllipse { .. }
         | Constraint2D::PointOnCircle { .. }
         | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
         // A one-sided bound takes no freedom; nor does a distance a free dimension
