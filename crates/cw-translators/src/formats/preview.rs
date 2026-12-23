@@ -144,7 +144,8 @@ pub fn find_in_archive<S: AsRef<str>>(names: &[S], small: bool) -> Option<usize>
 }
 
 /// The temporary file name for a source file: its name with everything from the last `.`
-/// replaced by `.png` (a name without a dot gains `.png`).
+/// replaced by `.png`. A name without a dot, or whose last dot is its last character, is
+/// kept as it is.
 #[must_use]
 pub fn temp_png_name(source: &Path) -> String {
     let name = source
@@ -152,10 +153,8 @@ pub fn temp_png_name(source: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     match name.rfind('.') {
-        // A name ending in a dot keeps it.
-        Some(i) if i + 1 == name.len() => format!("{name}.png"),
-        Some(i) => format!("{}.png", &name[..i]),
-        None => format!("{name}.png"),
+        Some(i) if i + 1 < name.len() => format!("{}.png", &name[..i]),
+        _ => name,
     }
 }
 
@@ -239,8 +238,8 @@ mod tests {
     fn temp_names() {
         assert_eq!(temp_png_name(Path::new("/x/Part 1.f3d")), "Part 1.png");
         assert_eq!(temp_png_name(Path::new("a.b.f3d")), "a.b.png");
-        assert_eq!(temp_png_name(Path::new("noext")), "noext.png");
-        assert_eq!(temp_png_name(Path::new("dot.")), "dot..png");
+        assert_eq!(temp_png_name(Path::new("noext")), "noext");
+        assert_eq!(temp_png_name(Path::new("dot.")), "dot.");
     }
 
     #[test]
