@@ -188,6 +188,13 @@ fn angle_of(centre: Point3, dir: Vector3, p: Point3) -> f64 {
 }
 
 impl Sketch {
+    /// §7.3 `SketchPoints.add(Point3D point)`: a visible, standalone sketch point at `point`
+    /// (sketch space), the same as the Point command. A null point fails with code 3.
+    pub fn add_point(&mut self, point: Option<Point3>) -> Result<EntityId, SketchError> {
+        let point = point.ok_or(SketchError::InvalidParameter("point"))?;
+        Ok(self.add_raw_point(point))
+    }
+
     // ------------------------------------------------------------------
     // §8.2 rectangles, chamfers, fillets, polygons
     // ------------------------------------------------------------------
@@ -2073,6 +2080,28 @@ mod tests {
     use crate::entity::SketchEntity;
     use crate::error::SketchErrorCode;
     use cw_math::Matrix4;
+
+    #[test]
+    fn a_point_is_added_standalone_and_visible_and_null_fails() {
+        let mut s = Sketch::new("Points", Matrix4::IDENTITY);
+        let before = s.points().count();
+        let id = s
+            .add_point(Some(Point3::new(2.0, 3.0, 1.0)))
+            .expect("point");
+        assert_eq!(s.points().count(), before + 1);
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => {
+                assert_eq!(p.geometry(), Point3::new(2.0, 3.0, 1.0));
+                assert!(p.is_visible());
+                assert!(!p.is_fixed());
+                assert!(!p.is_reference());
+            }
+            _ => panic!("not a point"),
+        }
+        let err = s.add_point(None).expect_err("null");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.points().count(), before + 1);
+    }
 
     fn sketch() -> Sketch {
         Sketch::new("Creators", Matrix4::IDENTITY)
