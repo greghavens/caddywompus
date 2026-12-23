@@ -9,7 +9,8 @@ use crate::ade_angular::ANGULAR_FOOTPRINT;
 use crate::ade_chamfer::CHAMFER_FOOTPRINT;
 use crate::ade_circular::CIRCULAR_FOOTPRINT;
 use crate::ade_constraint::{
-    ConstraintKind, DimensionRecipe, ZONE_LOCKED, ZONE_RED, ZONE_YELLOW, dimension_point_of,
+    ConstraintKind, DimensionRecipe, LinearDimension, ZONE_LOCKED, ZONE_RED, ZONE_YELLOW,
+    dimension_point_of,
 };
 use crate::ade_engine::EngineViewData;
 use crate::ade_hole_note::HOLE_NOTE_FOOTPRINT;
@@ -18,7 +19,9 @@ use crate::ade_linear::{
     EDGE_FOOTPRINT, HORIZONTAL_BASELINE, HORIZONTAL_CHAIN, TANGENCY_HORIZONTAL, VERTICAL_BASELINE,
     VERTICAL_CHAIN,
 };
-use crate::ade_linear::{curve_end_point, dimension_point_edges, tangency_point};
+use crate::ade_linear::{
+    curve_end_point, dimension_point_edges, sort_dimension_points, tangency_point,
+};
 use crate::ade_ordinate::{ORDINATE_FOOTPRINT, SYMMETRIC_ORDINATE_FOOTPRINT};
 use crate::ade_overall::OVERALL_FOOTPRINT;
 use crate::ade_symmetric::{SYMMETRIC_BASELINE_FOOTPRINT, SYMMETRIC_FOOTPRINT};
@@ -345,6 +348,354 @@ pub fn run_priority_by_strategy(recipe: &mut DimensionRecipe) {
     }
 }
 
+/// The small-dimension step's footprint bit.
+pub const SMALL_DIM_FOOTPRINT: u64 = 0x2000;
+
+/// `a` is below `b` by more than 1e-6.
+fn clearly_below(a: f64, b: f64) -> bool {
+    (a - b).abs() > 1e-6 && a < b
+}
+
+fn move_to_yellow_as_small(recipe: &mut DimensionRecipe, m: usize) {
+    let c = &mut recipe.constraints[m];
+    c.set_zone(ZONE_YELLOW);
+    c.set_footprint(&[SMALL_DIM_FOOTPRINT, 0, 0, 0]);
+}
+
+/// The linear dimension a constraint is, if any.
+fn linear_of(recipe: &DimensionRecipe, m: usize) -> Option<LinearDimension> {
+    match recipe.constraints[m].kind {
+        ConstraintKind::Linear(l) => Some(l),
+        _ => None,
+    }
+}
+
+/// Per loop of a view, the given dimensions that start and end on it (each in the first such
+/// loop).
+fn dimensions_per_loop(
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    view: usize,
+    dims: &[usize],
+) -> Vec<Vec<usize>> {
+    let Some(data) = &views[view].loops else {
+        return Vec::new();
+    };
+    let mut out = vec![Vec::new(); data.loops.len()];
+    for &m in dims {
+        let Some(l) = linear_of(recipe, m) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            dimension_point_of(views, l.start),
+            dimension_point_of(views, l.end),
+        ) else {
+            continue;
+        };
+        if let Some(i) = data
+            .loops
+            .iter()
+            .position(|lp| lp.points.contains(&a) && lp.points.contains(&b))
+        {
+            out[i].push(m);
+        }
+    }
+    out
+}
+
+/// A coordinate of a dimension's start or end point.
+fn end_coordinate(views: &[EngineViewData], l: &LinearDimension, start: bool, axis: usize) -> f64 {
+    let p = if start { l.start } else { l.end };
+    crate::ade_constraint::position(views, p)[axis]
+}
+
+/// Baseline dimensions of one loop by the coordinates they reach, when they share one origin
+/// coordinate: the lists below the origin and the lists above it, each in ascending order. A
+/// dimension running toward a lower coordinate is left out.
+fn sort_baseline(
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    dims: &[usize],
+    horizontal: bool,
+) -> Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> {
+    if dims.len() < 2 {
+        return None;
+    }
+    let axis = usize::from(!horizontal);
+    let mut by: Vec<(f64, Vec<usize>)> = Vec::new();
+    let mut backward = 0;
+    for &m in dims {
+        let l = linear_of(recipe, m)?;
+        let a = end_coordinate(views, &l, true, axis);
+        let b = end_coordinate(views, &l, false, axis);
+        if (a - b).abs() <= 1e-6 || b < a {
+            backward += 1;
+            continue;
+        }
+        push_by_radius(&mut by, a, 1e-6, m);
+        push_by_radius(&mut by, b, 1e-6, m);
+    }
+    let forward = dims.len() - backward;
+    let origin = by.iter().position(|(_, l)| l.len() == forward)?;
+    let below = by[..origin].iter().map(|(_, l)| l.clone()).collect();
+    let above = by[origin + 1..].iter().map(|(_, l)| l.clone()).collect();
+    Some((below, above))
+}
+
+/// Whether the start (or end) point of every dimension of a list is a tangency point whose
+/// tangent does not run along `along`.
+fn all_tangent_across(
+    views: &[EngineViewData],
+    recipe: &DimensionRecipe,
+    list: &[usize],
+    start: bool,
+    along: Vector3,
+) -> bool {
+    list.iter().all(|&m| {
+        let Some(l) = linear_of(recipe, m) else {
+            return false;
+        };
+        let p = if start { l.start } else { l.end };
+        dimension_point_of(views, p).is_some_and(|d| tangent_not_across(&views[p.view], d, along))
+    })
+}
+
+/// The baseline part of the small-dimension step on one view.
+fn small_baseline_gaps(views: &[EngineViewData], recipe: &mut DimensionRecipe, view: usize) {
+    let mut horizontal = Vec::new();
+    let mut vertical = Vec::new();
+    for g in 0..recipe.groups.len() {
+        for &m in &recipe.groups[g].members {
+            let c = &recipe.constraints[m];
+            let ConstraintKind::Linear(l) = c.kind else {
+                continue;
+            };
+            if !l.is_valid(views) || l.start.view != view {
+                continue;
+            }
+            if c.has_footprint_of(&[HORIZONTAL_BASELINE.footprint, 0, 0, 0]) {
+                horizontal.push(m);
+            } else if c.has_footprint_of(&[VERTICAL_BASELINE.footprint, 0, 0, 0]) {
+                vertical.push(m);
+            }
+        }
+    }
+    let threshold = recipe.settings.small_threshold;
+    for (dims, is_horizontal, along) in [
+        (horizontal, true, Vector3::Y),
+        (vertical, false, Vector3::X),
+    ] {
+        let axis = usize::from(!is_horizontal);
+        for list in dimensions_per_loop(views, recipe, view, &dims) {
+            if list.len() < 2 {
+                continue;
+            }
+            let Some((below, above)) = sort_baseline(views, recipe, &list, is_horizontal) else {
+                continue;
+            };
+            let first_coordinate = |recipe: &DimensionRecipe, l: &[usize], start: bool| {
+                linear_of(recipe, l[0]).map_or(0.0, |d| end_coordinate(views, &d, start, axis))
+            };
+            if let Some(last) = below.last() {
+                let mut reference = first_coordinate(recipe, last, false);
+                for list in below[1..].iter().rev() {
+                    if all_tangent_across(views, recipe, list, true, along) {
+                        continue;
+                    }
+                    let here = first_coordinate(recipe, list, true);
+                    let gap = reference - here;
+                    reference = here;
+                    if clearly_below(gap, threshold) {
+                        for &m in list {
+                            move_to_yellow_as_small(recipe, m);
+                        }
+                    }
+                }
+            }
+            if let Some(first) = above.first() {
+                let mut reference = first_coordinate(recipe, first, true);
+                for list in &above[..above.len() - 1] {
+                    if all_tangent_across(views, recipe, list, false, along) {
+                        continue;
+                    }
+                    let here = first_coordinate(recipe, list, false);
+                    let gap = here - reference;
+                    reference = here;
+                    if clearly_below(gap, threshold) {
+                        for &m in list {
+                            move_to_yellow_as_small(recipe, m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The symmetric part of the small-dimension step for one loop: dimensions spanning a mirrored
+/// pair of the loop's coordinates across the loop's axis of symmetry (`vertical_dims` for an
+/// axis that is horizontal) are listed by the coordinates they reach; walking the lower half
+/// of those coordinates, a coordinate too close to the last one taken moves its dimensions to
+/// the yellow zone. A coordinate is taken when one of its points is neither a tangency point
+/// nor on a chamfer, or is one whose direction runs along the other axis.
+fn small_symmetric_gaps(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    view: usize,
+    points: &[usize],
+    dims: &[usize],
+    vertical_dims: bool,
+) {
+    let data = &views[view];
+    let axis = usize::from(vertical_dims);
+    let sorted = sort_dimension_points(data, axis, points);
+    if sorted.len() <= 3 {
+        return;
+    }
+    let index_of = |x: f64| {
+        let at = sorted.partition_point(|(k, _)| clearly_below(*k, x));
+        (at < sorted.len() && !clearly_below(x, sorted[at].0)).then_some(at)
+    };
+    let measured = if vertical_dims {
+        Vector3::Y
+    } else {
+        Vector3::X
+    };
+    let mut by: Vec<(f64, Vec<(usize, usize)>)> = Vec::new();
+    let push = |by: &mut Vec<(f64, Vec<(usize, usize)>)>, x: f64, entry: (usize, usize)| {
+        let at = by.partition_point(|(k, _)| clearly_below(*k, x));
+        if at < by.len() && !clearly_below(x, by[at].0) {
+            by[at].1.push(entry);
+        } else {
+            by.insert(at, (x, vec![entry]));
+        }
+    };
+    for &m in dims {
+        let Some(l) = linear_of(recipe, m) else {
+            continue;
+        };
+        if !v3(l.direction(views)).is_parallel_to_with(measured, GLOBAL) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (
+            dimension_point_of(views, l.start),
+            dimension_point_of(views, l.end),
+        ) else {
+            continue;
+        };
+        let (x, y) = (data.dims[a].position[axis], data.dims[b].position[axis]);
+        let (lo, hi) = if y < x { (y, x) } else { (x, y) };
+        let (Some(i), Some(j)) = (index_of(lo), index_of(hi)) else {
+            continue;
+        };
+        if i != sorted.len() - j - 1 {
+            continue;
+        }
+        push(&mut by, x, (a, m));
+        push(&mut by, y, (b, m));
+    }
+    if by.len() <= 3 {
+        return;
+    }
+    let along = if vertical_dims {
+        Vector3::X
+    } else {
+        Vector3::Y
+    };
+    let taken = |d: usize| {
+        let direction = if let Some(t) = tangency_point(data, d) {
+            Vector3::new(t.x, t.y, 0.0)
+        } else if let Some(c) = crate::ade_chamfer::chamfer_point_direction(data, d) {
+            v3(c)
+        } else {
+            return true;
+        };
+        direction.is_parallel_to_with(along, GLOBAL)
+    };
+    let threshold = recipe.settings.small_threshold;
+    let mut previous: Option<f64> = None;
+    for (x, entries) in &by[..by.len() / 2] {
+        if !entries.iter().any(|&(d, _)| taken(d)) {
+            continue;
+        }
+        if let Some(p) = previous
+            && clearly_below(x - p, threshold)
+        {
+            for &(_, m) in entries {
+                move_to_yellow_as_small(recipe, m);
+            }
+        }
+        previous = Some(*x);
+    }
+}
+
+/// The small-dimension step. A linear dimension (not a chamfer's) measuring less than the
+/// recipe's small threshold goes to the yellow zone. Then, per view, the same holds for the
+/// gaps between neighbouring baseline dimensions of a loop, and between neighbouring
+/// symmetric dimensions of a symmetric loop.
+pub fn run_small_dimension_priority(views: &[EngineViewData], recipe: &mut DimensionRecipe) {
+    let threshold = recipe.settings.small_threshold;
+    for g in 0..recipe.groups.len() {
+        for k in 0..recipe.groups[g].members.len() {
+            let m = recipe.groups[g].members[k];
+            let c = &recipe.constraints[m];
+            let ConstraintKind::Linear(l) = c.kind else {
+                continue;
+            };
+            if c.has_footprint_of(&[CHAMFER_FOOTPRINT, 0, 0, 0]) {
+                continue;
+            }
+            if clearly_below(l.measuring_distance(views), threshold) {
+                move_to_yellow_as_small(recipe, m);
+            }
+        }
+    }
+    for view in 0..views.len() {
+        small_baseline_gaps(views, recipe, view);
+    }
+    let symmetric = [
+        SYMMETRIC_FOOTPRINT,
+        SYMMETRIC_BASELINE_FOOTPRINT,
+        SYMMETRIC_ORDINATE_FOOTPRINT,
+    ];
+    for view in 0..views.len() {
+        let Some(data) = &views[view].loops else {
+            continue;
+        };
+        if data.loops.len() != data.symmetry.len() {
+            continue;
+        }
+        let mut dims = Vec::new();
+        for g in 0..recipe.groups.len() {
+            for &m in &recipe.groups[g].members {
+                let c = &recipe.constraints[m];
+                let ConstraintKind::Linear(l) = c.kind else {
+                    continue;
+                };
+                if l.is_valid(views)
+                    && l.start.view == view
+                    && symmetric.iter().any(|&f| c.has_footprint_of(&[f, 0, 0, 0]))
+                {
+                    dims.push(m);
+                }
+            }
+        }
+        let per_loop = dimensions_per_loop(views, recipe, view, &dims);
+        for (i, list) in per_loop.iter().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            let points = data.loops[i].points.clone();
+            if data.symmetry[i] & 1 != 0 {
+                small_symmetric_gaps(views, recipe, view, &points, list, true);
+            }
+            if data.symmetry[i] & 2 != 0 {
+                small_symmetric_gaps(views, recipe, view, &points, list, false);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -592,5 +943,73 @@ pub(crate) mod tests {
         assert_eq!(run(0x1_0001), [false, true, false]);
         assert_eq!(run(0x2_0002), [true, false, false]);
         assert_eq!(run(0x2_0003), [true, true, false]);
+    }
+
+    /// Give a view one loop holding all its dimension points, with the given symmetry bits.
+    fn one_loop(view: &mut EngineViewData, symmetry: u8) {
+        view.loops = Some(crate::ade_loops::LoopData {
+            resolution: 1.0,
+            cellmaps: Vec::new(),
+            loops: vec![crate::ade_loops::EngineLoop {
+                curves: (0..view.view.curves.len()).collect(),
+                points: (0..view.dims.len()).collect(),
+                shape: crate::ade_loops::CanonicalShapeType::Unknown,
+                datum: None,
+            }],
+            same_loops: vec![vec![0]],
+            symmetry: vec![symmetry],
+        });
+    }
+
+    #[test]
+    fn a_small_dimension_goes_yellow_unless_it_is_a_chamfer_s() {
+        let views = vec![lines_view(&[
+            ((0.0, 0.0), (0.2, 0.0), [0.0; 3], [0.2, 0.0, 0.0]),
+            ((0.0, 5.0), (0.2, 5.0), [0.0, 5.0, 0.0], [0.2, 5.0, 0.0]),
+        ])];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let small = along_x(&views, &mut r, 0, 1);
+        let chamfer = along_x(&views, &mut r, 2, 3);
+        r.constraints[chamfer].footprint[0] = CHAMFER_FOOTPRINT;
+        run_small_dimension_priority(&views, &mut r);
+        assert_eq!(r.constraints[small].zone, ZONE_GREEN | ZONE_YELLOW);
+        assert_eq!(r.constraints[small].footprint[0], SMALL_DIM_FOOTPRINT);
+        assert_eq!(r.constraints[chamfer].zone, ZONE_GREEN);
+    }
+
+    #[test]
+    fn a_baseline_dimension_close_to_its_neighbour_goes_yellow() {
+        let mut views = vec![lines_view(&[
+            ((0.0, 0.0), (10.0, 0.0), [0.0; 3], [10.0, 0.0, 0.0]),
+            ((10.2, 0.0), (20.0, 0.0), [10.2, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        ])];
+        one_loop(&mut views[0], 0);
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let to = [1, 2, 3].map(|p| {
+            let c = along_x(&views, &mut r, 0, p);
+            r.constraints[c].footprint[0] = HORIZONTAL_BASELINE.footprint;
+            c
+        });
+        run_small_dimension_priority(&views, &mut r);
+        let zones = to.map(|c| r.constraints[c].zone);
+        assert_eq!(zones, [ZONE_GREEN, ZONE_GREEN | ZONE_YELLOW, ZONE_GREEN]);
+    }
+
+    #[test]
+    fn a_symmetric_dimension_close_to_the_one_outside_it_goes_yellow() {
+        let mut views = vec![lines_view(&[
+            ((0.0, 0.0), (0.2, 0.0), [0.0; 3], [0.2, 0.0, 0.0]),
+            ((9.8, 0.0), (10.0, 0.0), [9.8, 0.0, 0.0], [10.0, 0.0, 0.0]),
+        ])];
+        one_loop(&mut views[0], 2);
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let outer = along_x(&views, &mut r, 0, 3);
+        let inner = along_x(&views, &mut r, 1, 2);
+        for c in [outer, inner] {
+            r.constraints[c].footprint[0] = SYMMETRIC_FOOTPRINT;
+        }
+        run_small_dimension_priority(&views, &mut r);
+        assert_eq!(r.constraints[outer].zone, ZONE_GREEN);
+        assert_eq!(r.constraints[inner].zone, ZONE_GREEN | ZONE_YELLOW);
     }
 }
