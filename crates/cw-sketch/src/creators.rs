@@ -1632,7 +1632,10 @@ impl Sketch {
 
     /// The sketch points at an open curve's start and end (`None` for an end with no point);
     /// `None` for a closed curve or an id that names no curve.
-    fn curve_end_points(&self, id: EntityId) -> Option<(Option<EntityId>, Option<EntityId>)> {
+    pub(crate) fn curve_end_points(
+        &self,
+        id: EntityId,
+    ) -> Option<(Option<EntityId>, Option<EntityId>)> {
         let Some(crate::entity::SketchEntity::Curve(c)) = self.entity_by_id(id) else {
             return None;
         };
