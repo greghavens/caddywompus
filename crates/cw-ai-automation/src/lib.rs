@@ -32,6 +32,8 @@ pub mod feature_fillet;
 pub mod feature_fillet_finder;
 pub mod feature_hole;
 pub mod feature_hole_finder;
+pub mod feature_pattern;
+pub mod feature_pattern_finder;
 pub mod feature_revolve;
 pub mod feature_revolve_finder;
 pub mod filter_options;
