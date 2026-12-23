@@ -3341,8 +3341,11 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Flag(*internal));
             args.push(JournalArg::Number(*gap));
         }
+        Constraint2D::TangentLineCircle { geom, gap, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*gap));
+        }
         Constraint2D::PointOnLine { geom, .. }
-        | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnCircle { geom, .. }
         | Constraint2D::SignedPointLineRadius { geom, .. } => push_geom(*geom),
         Constraint2D::RadiusDistance {
