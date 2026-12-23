@@ -3,7 +3,10 @@
 
 use crate::feature_fillet::is_valid_face as is_valid_fillet_face;
 use crate::feature_hole::FeatureHole;
-use crate::fr_feature_manager::FrFeatureManager;
+use crate::feature_revolve_finder::FeatureRevolveFinder;
+use crate::found_feature::FoundFeature;
+use crate::fr_feature::types;
+use crate::fr_feature_manager::{FrFeatureManager, is_selective_fr};
 use crate::recognition_geometry::{
     Kernel, RESABS, RESNOR, V3, biparallel, circular_edge_definition, cone_base_point_and_axis,
     curve_type, is_exterior_face, points_equal, sub, surface_type,
@@ -331,10 +334,29 @@ impl FeatureHoleFinder {
     }
 
     /// Finds a hole in `data`, adding it to `out`; when there is none, the graph's
-    /// faces are not tried again.
-    pub fn find(&mut self, k: &dyn Kernel, data: &mut FaceGraph, out: &mut Vec<FeatureHole>) {
+    /// faces are not tried again. Outside a selective run, a hole that is not in a
+    /// closed region gives way to the revolve its faces belong to when revolves
+    /// are targeted.
+    pub fn find(
+        &mut self,
+        k: &dyn Kernel,
+        m: &FrFeatureManager,
+        data: &mut FaceGraph,
+        out: &mut Vec<FoundFeature>,
+    ) {
         match Self::find_hole(k, data) {
-            Some(hole) => out.push(hole),
+            Some(hole) => {
+                if !is_selective_fr()
+                    && !hole.is_in_closed_region(k)
+                    && m.is_in_target_features_map(types::REVOLVE)
+                    && let Some(revolve) =
+                        FeatureRevolveFinder::new().substitute(k, m, &hole.base.faces)
+                {
+                    out.push(FoundFeature::Revolve(revolve));
+                    return;
+                }
+                out.push(FoundFeature::Hole(hole));
+            }
             None => {
                 for n in data.nodes.values() {
                     if let Some(f) = n.data.face {
@@ -413,9 +435,11 @@ mod tests {
         assert_eq!(set, vec![wall, wall, floor]);
         let mut data = load(&k, &set).expect("graph");
         let mut found = Vec::new();
-        finder.find(&k, &mut data, &mut found);
+        finder.find(&k, &m, &mut data, &mut found);
         assert_eq!(found.len(), 1);
-        let hole = &found[0];
+        let FoundFeature::Hole(hole) = &found[0] else {
+            panic!("a hole");
+        };
         assert_eq!(hole.base.faces, vec![wall, floor]);
         assert_eq!(hole.base.face_roles[&floor], roles::HOLE_FLAT_BOTTOM);
         assert_eq!(hole.diameter, 1.0);
@@ -427,7 +451,7 @@ mod tests {
         let mut finder = FeatureHoleFinder::default();
         let mut data = load(&k, &[top]).expect("graph");
         let mut found = Vec::new();
-        finder.find(&k, &mut data, &mut found);
+        finder.find(&k, &FrFeatureManager::default(), &mut data, &mut found);
         assert!(found.is_empty());
         assert_eq!(finder.rejected, vec![top]);
         let mut set = Vec::new();
