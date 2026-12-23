@@ -61,9 +61,9 @@ pub(crate) fn face_at(body: &BRepBody, p: [f64; 3]) -> Option<FaceId> {
         }
         #[allow(clippy::cast_precision_loss)]
         let k = 1.0 / n as f64;
-        let s = pts
-            .iter()
-            .fold(Vector3::new(0.0, 0.0, 0.0), |s, q| s + Point3::ORIGIN.vector_to(*q));
+        let s = pts.iter().fold(Vector3::new(0.0, 0.0, 0.0), |s, q| {
+            s + Point3::ORIGIN.vector_to(*q)
+        });
         Some(Point3::ORIGIN + s * k)
     };
     body.faces()
@@ -120,12 +120,19 @@ pub(crate) fn revolve_body(
     input
         .set_angle_extent(false, Some(ValueInput::Real(angle)))
         .ok()?;
-    compute_revolve_input(&comp, &input).ok()?.topology.map(body_of)
+    compute_revolve_input(&comp, &input)
+        .ok()?
+        .topology
+        .map(body_of)
 }
 
 /// The bodies a shell of a body leaves: the faces at the open points removed (none: a
 /// closed hollow body) and the walls `thickness` thick inward.
-pub(crate) fn shell_bodies(body: &BRepBody, open: &[[f64; 3]], thickness: f64) -> Option<Vec<BRepBody>> {
+pub(crate) fn shell_bodies(
+    body: &BRepBody,
+    open: &[[f64; 3]],
+    thickness: f64,
+) -> Option<Vec<BRepBody>> {
     let mut comp = Component::new();
     let id = BodyId::new(1);
     comp.register_body_geometry(id, copy_body(body)?);
@@ -145,7 +152,12 @@ pub(crate) fn shell_bodies(body: &BRepBody, open: &[[f64; 3]], thickness: f64) -
         .ok()?;
     let fid = add_shell(&mut comp, &input).ok()?;
     let out = compute_shell(&comp, fid).ok()?;
-    Some(out.bodies.into_iter().map(|b| body_of(b.topology)).collect())
+    Some(
+        out.bodies
+            .into_iter()
+            .map(|b| body_of(b.topology))
+            .collect(),
+    )
 }
 
 /// A copy of a body moved by a 4×4 row-major transform.
