@@ -260,16 +260,20 @@ table can still override them elsewhere is not answered by the dumped bodies.
 
 ### SM-16 — `"ruleValue"` internal-validation literal
 §4.3: reading a stored expression that cannot be evaluated is an internal inconsistency the
-model surfaces as `InternalValidationError : ruleValue`. The condition literal is unverified;
-the path is unreachable through the public API (setters keep every stored expression
-evaluatable).
-**Modeled:** `"ruleValue"` (code 2).
-**Checked (2026-12-21, decompiled):** the literal `"ruleValue"` is absent from every string
-table under the decompiled native tree — no dumped throw site carries it. The pin stands on
-the modeled literal until an oracle capture of a corrupted-document read failure names the
-real condition text.
-**Needs:** oracle capture of a corrupted-document read failure.
-**Pin:** `rule_value_internal_literal`.
+model surfaces as `InternalValidationError : ruleValue`.
+**Refuted (2026-12-22, decompiled):** the product's read path never evaluates. The shared set
+routine evaluates through `RuleParameterizer::checkAndEvaluateExpression` (failure →
+`"Invalid expression"`, code 3) and stores the evaluated `ParameterValue<double>` (value plus
+expression) into the Na rule; the thickness refresh writes the re-evaluated dependents back.
+The `value()`/`expression()` getters return the stored parameter — the only read-path
+literals are `"InternalValidationError : rule_"` (value object without a rule, source line
+0x67, code 2) and `"InternalValidationError : 0"` (unknown kind, source line 0x85, code 2),
+both unrepresentable in this model. The model now stores the evaluated value with the
+expression at every commit (the refresh write-back included) and the read path returns it
+without evaluating.
+**Needs:** nothing further.
+**Pin:** `rule_value_internal_literal` (active; asserts the verified detached-setter literal
+and the stored-value read).
 
 ### SM-17 — corner-undefined override message literal (§5.6, U-23)
 The corner-relief override accessors of a `CornerClosureFeature` whose `closureType` is
