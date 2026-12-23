@@ -46,10 +46,14 @@ pub struct SchemaProperty {
     pub kind: String,
     /// The declaration's attributes, in document order.
     pub attrs: Vec<(String, String)>,
+    /// Child elements (`ChoiceValue` entries, `Bounds`), in document order.
+    pub children: Vec<Node>,
 }
 
 impl SchemaProperty {
-    pub(crate) fn attr(&self, key: &str) -> Option<&str> {
+    /// An attribute of the declaration.
+    #[must_use]
+    pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| k == key)
@@ -126,6 +130,7 @@ impl Schema {
                     id: id.to_owned(),
                     kind: c.name.clone(),
                     attrs: c.attrs.clone(),
+                    children: c.children.clone(),
                 })
             })
             .collect();
