@@ -878,7 +878,7 @@ mod tests {
             curve_of_geometry(
                 CurveKind::Circle,
                 CurveGeometry::Circle(
-                    Circle3D::create_by_center(center, normal, 1.0).expect("circle"),
+                    Circle3D::create_proper(center, normal, 1.0).expect("circle"),
                 ),
             )
         };
