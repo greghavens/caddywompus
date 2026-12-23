@@ -14,6 +14,7 @@ pub mod context;
 pub mod create;
 pub mod dialog;
 pub mod discovery;
+pub mod dispatch;
 pub mod enums;
 pub mod error;
 pub mod events;
