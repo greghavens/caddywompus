@@ -15,14 +15,14 @@ pub const MATCH_SECONDARY_IDS: u32 = 2;
 /// The match version of a new context.
 pub const DEFAULT_MATCH_VERSION: u32 = 2;
 
-/// One result of matching a naming information: the entity found and how well it
+/// One result of matching a naming information: the entity found and how confidently it
 /// matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RichMatchResult<E> {
     /// The entity found.
     pub entity: E,
-    /// How well it matched.
-    pub score: i32,
+    /// The confidence of the match: 1 exact, 2 a level-5 match, 4 partial.
+    pub confidence: u32,
 }
 
 /// What matching runs under.
@@ -294,7 +294,7 @@ mod tests {
         let info = TagInfo::from(vec![TagData::new(b"a", 0, vec![1], 0)]);
         let r = [RichMatchResult {
             entity: 4,
-            score: 1,
+            confidence: 1,
         }];
         c.record_tag_info_result_map(&info, &r);
         c.record_tag_info_result_map(&info, &[]);
