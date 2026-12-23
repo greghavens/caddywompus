@@ -235,7 +235,18 @@ fn apply_outcome(
         study.set_result_state(StudyResultStates::UpToDateResultState);
         study.set_last_solve_time_to_now();
     }
-    study.set_solve_details(SolveDetails::new("", messages.to_vec()));
+    study.set_solve_details(SolveDetails::new(
+        &timestamp_label(chrono::Local::now().naive_local()),
+        messages.to_vec(),
+    ));
+}
+
+/// The solve-details timestamp label of a run (§5.5): five underscores, a space,
+/// the local time as `YYYY-MM-DD HH:MM:SS` (24-hour, zero-padded), a space and five
+/// underscores.
+#[must_use]
+pub fn timestamp_label(time: chrono::NaiveDateTime) -> String {
+    format!("_____ {} _____", time.format("%Y-%m-%d %H:%M:%S"))
 }
 
 /// One full solver run: the solve folder, the job XML, the command line,
@@ -419,4 +430,18 @@ fn read_error_file(path: &Path) -> Vec<ErrorEntry> {
         .ok()
         .and_then(|bytes| crate::errfile::read_errors_file(&bytes).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_label_layout() {
+        let t = chrono::NaiveDate::from_ymd_opt(2026, 3, 7)
+            .unwrap()
+            .and_hms_opt(9, 5, 1)
+            .unwrap();
+        assert_eq!(timestamp_label(t), "_____ 2026-03-07 09:05:01 _____");
+    }
 }
