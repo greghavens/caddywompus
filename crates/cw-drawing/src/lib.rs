@@ -13,6 +13,7 @@ pub mod ade_algos;
 pub mod ade_aligned;
 pub mod ade_aligned_priority;
 pub mod ade_angular;
+pub mod ade_center_mark;
 pub mod ade_chamfer;
 pub mod ade_circular;
 pub mod ade_command;
