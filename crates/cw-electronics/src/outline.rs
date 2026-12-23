@@ -1712,6 +1712,64 @@ pub fn hole_outline(at: (i32, i32), drill: i32, offset: i32, flags: u32) -> Vec<
     ))]
 }
 
+/// A polygon's own outline (its vertices with curved edges already flattened),
+/// grown by `offset`.
+///
+/// The vertices are taken as the outline engine appends them ([`push_point`]).
+/// With an offset the run is turned counter-clockwise when it is not, offset as a
+/// closed line with round joins (miter limit 2, arc tolerance 320), the result
+/// simplified even-odd, and the path with the most vertices (the first of them)
+/// taken; when nothing is left the unoffset run is kept. The run is then finished
+/// into one contour, or none when it has two vertices or fewer.
+#[must_use]
+pub fn polygon_outline(points: &[(i32, i32)], offset: i32) -> Vec<Piece> {
+    use crate::clipper::{
+        ClipperOffset, EndType, IntPoint, JoinType, PolyFillType, orientation, simplify_polygons,
+    };
+    let mut run = Vec::new();
+    for &p in points {
+        push_point(&mut run, p);
+    }
+    if offset != 0 {
+        let mut path: Vec<IntPoint> = run
+            .iter()
+            .map(|&(x, y)| IntPoint::new(i64::from(x), i64::from(y)))
+            .collect();
+        if !orientation(&path) {
+            path.reverse();
+        }
+        let mut co = ClipperOffset::new(2.0, 0.25);
+        co.arc_tolerance = 320.0;
+        co.add_path(&path, JoinType::Round, EndType::ClosedLine);
+        let sol = co
+            .execute(f64::from(offset))
+            .and_then(|s| simplify_polygons(&s, PolyFillType::EvenOdd))
+            .unwrap_or_default();
+        let mut best = 0;
+        for (i, p) in sol.iter().enumerate() {
+            if i != best && sol[best].len() < p.len() {
+                best = i;
+            }
+        }
+        if let Some(p) = sol.get(best) {
+            let mut grown = Vec::new();
+            for q in p {
+                #[allow(clippy::cast_possible_truncation)]
+                push_point(&mut grown, (q.x as i32, q.y as i32));
+            }
+            if grown.len() > 1 && grown[grown.len() - 1] == grown[0] {
+                grown.pop();
+            }
+            run = grown;
+        }
+    }
+    let mut pts = Vec::new();
+    for p in run {
+        push_point(&mut pts, p);
+    }
+    finish(pts).map(Piece::Contour).into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2373,5 +2431,36 @@ mod tests {
             hole_outline((1, 2), 100, 5, 0),
             vec![Piece::Contour(circle(1, 2, 110, -1, 0.0, 0))]
         );
+    }
+
+    #[test]
+    fn polygons_are_their_run_or_its_offset_outer_edge() {
+        let sq = [(0, 0), (1000, 0), (1000, 1000), (1000, 1000), (0, 1000)];
+        let o = polygon_outline(&sq, 0);
+        assert_eq!(
+            o,
+            vec![Piece::Contour(Contour::close(vec![
+                (0, 0),
+                (1000, 0),
+                (1000, 1000),
+                (0, 1000)
+            ]))]
+        );
+        assert!(polygon_outline(&[(0, 0), (5, 5)], 0).is_empty());
+        // Grown by 100: the outer edge of the band, its corners cut by the arc
+        // tolerance (a quarter of the offset at most), so its
+        // extent is the square grown by 100 on every side.
+        let Piece::Contour(c) = &polygon_outline(&sq, 100)[0] else {
+            panic!("a contour");
+        };
+        let xs = c.points.iter().map(|p| p.0);
+        let ys = c.points.iter().map(|p| p.1);
+        assert_eq!((xs.clone().min(), xs.max()), (Some(-100), Some(1100)));
+        assert_eq!((ys.clone().min(), ys.max()), (Some(-100), Some(1100)));
+        assert!(c.points.len() >= 8);
+        // Clockwise input is turned first: the same outer edge results.
+        let mut cw = sq.to_vec();
+        cw.reverse();
+        assert_eq!(polygon_outline(&cw, 100), polygon_outline(&sq, 100));
     }
 }
