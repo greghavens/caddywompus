@@ -35,6 +35,19 @@ pub struct PlaneFrame {
     pub normal: Vector3,
 }
 
+/// The modeller's absolute resolution (cm): how far a point may lie from a face and still
+/// be on it.
+pub const FACE_POINT_TOLERANCE: f64 = 1e-6;
+
+/// A face's frame at a point, as [`ImageGeometryHost::face_frame_at`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFrame {
+    /// Unit normal.
+    pub normal: Vector3,
+    /// Unit first-parameter direction, or zero.
+    pub u_direction: Vector3,
+}
+
 /// What image features need from the design.
 pub trait ImageGeometryHost {
     /// The plane of a planar face or construction plane; `None` when the entity is not
@@ -42,8 +55,17 @@ pub trait ImageGeometryHost {
     fn planar_entity_plane(&self, entity: &EntityRef) -> Option<PlaneFrame>;
     /// Whether the entity is a live B-Rep face.
     fn is_face(&self, entity: &EntityRef) -> bool;
-    /// The face's outward normal at a point on it; `None` when the point is not on it.
-    fn face_normal_at(&self, face: &EntityRef, point: Point3) -> Option<Vector3>;
+    /// Whether a point lies on the face, within the modeller's absolute resolution
+    /// [`FACE_POINT_TOLERANCE`].
+    fn is_point_on_face(&self, face: &EntityRef, point: Point3) -> bool;
+    /// The face's frame at a point on it: the unit surface normal there (reversed when the
+    /// face is reversed on its surface) and the surface's unit first-parameter direction at
+    /// the point's parameters (zero where it vanishes, also reversed for a reversed face);
+    /// `None` when the surface cannot be evaluated there.
+    fn face_frame_at(&self, face: &EntityRef, point: Point3) -> Option<FaceFrame>;
+    /// The length of the diagonal of the face's bounding box; `None` when the box cannot be
+    /// computed.
+    fn face_box_diagonal(&self, face: &EntityRef) -> Option<f64>;
     /// Whether every face is connected to the first, directly or through the others.
     fn faces_connected(&self, faces: &[EntityRef]) -> bool;
     /// Whether an occurrence path resolves.
