@@ -3185,7 +3185,7 @@ mod tests {
         s.push_curve(
             CurveKind::Circle,
             CurveGeometry::Circle(
-                Circle3D::create_by_center(Point3::new(3.0, 0.0, 0.0), Vector3::X, 1.0)
+                Circle3D::create_proper(Point3::new(3.0, 0.0, 0.0), Vector3::X, 1.0)
                     .expect("circle"),
             ),
             vec![],
@@ -3268,7 +3268,7 @@ mod tests {
     #[test]
     fn arcs_cross_lines() {
         let mut s = sketch();
-        let arc = cw_geom::Arc3D::create_by_center(Point3::ORIGIN, Z, Vector3::X, 1.0, 0.0, PI)
+        let arc = cw_geom::Arc3D::create_proper(Point3::ORIGIN, Z, Vector3::X, 1.0, 0.0, PI)
             .expect("arc");
         s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
         push_line(
