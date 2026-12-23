@@ -673,6 +673,61 @@ pub enum Constraint2D {
         angle: f64,
         aux: [usize; 3],
     },
+    /// Host curve `curve1` (in body A's frame) tangent to host curve `curve2` (in body B's
+    /// frame) at parameters `aux[0]` and `aux[1]`, the tangents running the same way. Five
+    /// rows: the first curve point minus the second (two), the first derivative minus `σ`
+    /// (`aux[2]`) times the second (two), and while `σ` is below 1e-9 a row that raises it
+    /// by 1e-9 each step. The parameters start at the points closest to `bias1` and
+    /// `bias2` (each in its curve's frame). Before each solve, when the two points are at
+    /// least the linear tolerance apart, a 10 × 10 grid over both parameter ranges (when
+    /// every end is at most [`crate::geom::UNBOUNDED`]) picks the nearest pair (the last
+    /// of equals), a two-parameter refinement follows, and each parameter goes to its
+    /// curve's point closest to the refined point; then `σ = |C₁'|/|C₂'|` (1 for a second
+    /// derivative of length up to 1e-9). The met row is `|P₁ − P₂| + |1 − T̂₁·T̂₂|`, met at
+    /// or below the linear tolerance. A parameter on a closed curve is wrapped into the
+    /// range as the solve writes it.
+    TangentCurves {
+        geom: BodyPair,
+        curve1: Box<dyn crate::geom::HostCurve>,
+        curve2: Box<dyn crate::geom::HostCurve>,
+        bias1: Local,
+        bias2: Local,
+        aux: [usize; 3],
+    },
+    /// Circle of body A (its origin and radius) tangent to host curve `curve` (in body B's
+    /// frame) at parameter `aux[0]`, which starts at the point closest to `bias` (in the
+    /// curve's frame). Two rows, none while the curve's derivative is shorter than 1e-9:
+    /// the distance from the centre to the curve point minus the radius (no row while the
+    /// two are within 1e-9), and the centre's signed distance from the line through the
+    /// curve point normal to the curve. Before each solve, when the distance is off the
+    /// radius by at least the linear tolerance, twenty samples over the parameter range
+    /// (when both ends are at most [`crate::geom::UNBOUNDED`]) pick the point whose
+    /// distance is nearest the radius, Newton steps on the foot of the centre follow, and
+    /// the parameter goes to the curve point closest to the result. The met row is
+    /// `|T̂·û| + ||P − C| − r|` (`û` the unit direction from the centre to the curve point),
+    /// met at or below the linear tolerance.
+    TangentCircleCurve {
+        geom: BodyPair,
+        curve: Box<dyn crate::geom::HostCurve>,
+        bias: Local,
+        aux: [usize; 1],
+    },
+    /// Ellipse `ellipse` (in body A's frame) tangent to host curve `curve` (in body B's
+    /// frame) at ellipse parameter `aux[0]` and curve parameter `aux[1]`, both starting at
+    /// the points closest to `bias` (in each one's frame). Five rows: the curve point minus
+    /// the ellipse point (two), the curve's derivative minus `σ` (`aux[2]`) times the
+    /// ellipse tangent (two), and `σ² − lin²` while `|σ|` is below the linear tolerance.
+    /// Before each solve the ellipse parameter goes to the ellipse point closest to the
+    /// curve point (searching from zero) and `σ = ±|C'|/|T|` (1 for a tangent of length up
+    /// to 1e-9), negative when the unit tangents point apart. The met row is
+    /// `½·|1 − |T̂c·T̂e|| + ½·|P − E|`, met at or below the linear tolerance.
+    TangentEllipseCurve {
+        geom: BodyPair,
+        ellipse: crate::geom::Ellipse,
+        curve: Box<dyn crate::geom::HostCurve>,
+        bias: Local,
+        aux: [usize; 3],
+    },
     /// Line `line1 → line2` on body A perpendicular to B-spline `curve` (in body B's frame)
     /// at the curve point of parameter `param`, which starts at the point closest to `bias`
     /// (or, with `fixed` a fraction `f`, at `(1 − f)·lo + f·hi`). Three rows: the line's
@@ -813,6 +868,9 @@ impl Constraint2D {
             | Self::TangentLineEllipse { geom, .. }
             | Self::TangentCircleEllipse { geom, .. }
             | Self::TangentEllipses { geom, .. }
+            | Self::TangentCurves { geom, .. }
+            | Self::TangentCircleCurve { geom, .. }
+            | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
@@ -894,7 +952,11 @@ impl Constraint2D {
             | Self::PointOnBSpline { .. }
             | Self::PointOnCurve { .. } => 2,
             Self::PerpendicularLineBSpline { .. } => 3,
-            Self::TangentLineEllipse { .. } | Self::TangentEllipses { .. } => 5,
+            Self::TangentLineEllipse { .. }
+            | Self::TangentEllipses { .. }
+            | Self::TangentCurves { .. }
+            | Self::TangentEllipseCurve { .. } => 5,
+            Self::TangentCircleCurve { .. } => 2,
             Self::TangentCircleEllipse { anchor, .. } => {
                 if anchor.is_some() {
                     4
@@ -978,6 +1040,7 @@ impl Constraint2D {
                 | Self::OffsetCirclesVar { .. }
                 | Self::SymmetricCircles { .. }
                 | Self::TangentCircleEllipse { .. }
+                | Self::TangentCircleCurve { .. }
         )
     }
 
@@ -1004,7 +1067,10 @@ impl Constraint2D {
             }
             Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
             Self::TangentCircleEllipse { aux, .. } => aux,
-            Self::TangentEllipses { aux, .. } => aux,
+            Self::TangentEllipses { aux, .. }
+            | Self::TangentCurves { aux, .. }
+            | Self::TangentEllipseCurve { aux, .. } => aux,
+            Self::TangentCircleCurve { aux, .. } => aux,
             Self::PointOnPolyline { param, .. }
             | Self::PointOnBSpline { param, .. }
             | Self::PointOnCurve { param, .. }
@@ -1086,6 +1152,9 @@ impl Constraint2D {
             | Self::TangentLineEllipse { .. }
             | Self::TangentCircleEllipse { .. }
             | Self::TangentEllipses { .. }
+            | Self::TangentCurves { .. }
+            | Self::TangentCircleCurve { .. }
+            | Self::TangentEllipseCurve { .. }
             | Self::PerpendicularLineBSpline { .. } => 10,
         }
     }
@@ -1129,6 +1198,9 @@ impl Constraint2D {
             Self::TangentLineEllipse { .. } => "TangentLineEllipse",
             Self::TangentCircleEllipse { .. } => "TangentCircleEllipse",
             Self::TangentEllipses { .. } => "TangentEllipses",
+            Self::TangentCurves { .. } => "TangentCurves",
+            Self::TangentCircleCurve { .. } => "TangentCircleCurve",
+            Self::TangentEllipseCurve { .. } => "TangentEllipseCurve",
             Self::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
             Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
             Self::AngleLimit { .. } => "AngleLimit",
@@ -1266,6 +1338,9 @@ impl Constraint2D {
             | Self::TangentLineEllipse { geom, .. }
             | Self::TangentCircleEllipse { geom, .. }
             | Self::TangentEllipses { geom, .. }
+            | Self::TangentCurves { geom, .. }
+            | Self::TangentCircleCurve { geom, .. }
+            | Self::TangentEllipseCurve { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::SymmetricLines { geom, .. }
@@ -2093,6 +2168,104 @@ impl Constraint2D {
                     };
                 }
             }
+            Self::TangentCurves {
+                geom,
+                curve1,
+                curve2,
+                aux,
+                ..
+            } => {
+                let (pa, pb) = (
+                    ctx.pose(geom.body_a.unwrap()),
+                    ctx.pose(geom.body_b.unwrap()),
+                );
+                let (p1, d1) = host_point(&pa, curve1.as_ref(), ctx.aux(aux[0]));
+                let (p2, d2) = host_point(&pb, curve2.as_ref(), ctx.aux(aux[1]));
+                let sigma = ctx.aux(aux[2]);
+                if equations {
+                    let d = p1.minus(p2);
+                    out[0] = d.x;
+                    out[1] = d.y;
+                    out[2] = d1.x - sigma * d2.x;
+                    out[3] = d1.y - sigma * d2.y;
+                    // A step of 1e-9 on the factor while it is below 1e-9.
+                    out[4] = if sigma.v() < 1e-9 {
+                        sigma - R::c(sigma.v()) - 1e-9
+                    } else {
+                        R::c(0.0)
+                    };
+                } else {
+                    let (u1, u2) = (d1.unit(), d2.unit());
+                    out[0] = p1.minus(p2).len() + (R::c(1.0) - u1.dot(u2)).abs();
+                }
+            }
+            Self::TangentCircleCurve {
+                geom, curve, aux, ..
+            } => {
+                let (cb, kb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let c = ctx.pose(cb).origin();
+                let r = ctx.radius(cb);
+                let (p, d1) = host_point(&ctx.pose(kb), curve.as_ref(), ctx.aux(aux[0]));
+                let dp = p.minus(c);
+                let dl = dp.len();
+                if equations {
+                    if d1.val().len() >= 1e-9 {
+                        let q = dp.val();
+                        out[0] = if q.dot(q) >= 1e-18 { dl - r } else { R::c(0.0) };
+                        // The centre against the line through the curve point normal to
+                        // the curve.
+                        out[1] = c.minus(p).dot(d1.unit());
+                    } else {
+                        out[0] = R::c(0.0);
+                        out[1] = R::c(0.0);
+                    }
+                } else {
+                    let u = if dl.v() > 1e-9 {
+                        dp.scale(R::c(1.0) / dl)
+                    } else {
+                        dp
+                    };
+                    out[0] = d1.unit().dot(u).abs() + (dl - r).abs();
+                }
+            }
+            Self::TangentEllipseCurve {
+                geom,
+                ellipse,
+                curve,
+                aux,
+                ..
+            } => {
+                let (eb, kb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let ep = ctx.pose(eb);
+                let te = ctx.aux(aux[0]);
+                let e = ep.point_r(ellipse.point(te));
+                let tan = ep.point_r(ellipse.tangent(te)).minus(ep.origin());
+                let (p, d1) = host_point(&ctx.pose(kb), curve.as_ref(), ctx.aux(aux[1]));
+                let sigma = ctx.aux(aux[2]);
+                if equations {
+                    let d = p.minus(e);
+                    out[0] = d.x;
+                    out[1] = d.y;
+                    out[2] = d1.x - sigma * tan.x;
+                    out[3] = d1.y - sigma * tan.y;
+                    out[4] = if sigma.v().abs() < ctx.lin() {
+                        sigma * sigma - ctx.lin() * ctx.lin()
+                    } else {
+                        R::c(0.0)
+                    };
+                } else {
+                    let unit = |v: V2<R>| {
+                        let l = v.len();
+                        if l.v() > 1e-9 {
+                            v.scale(R::c(1.0) / l)
+                        } else {
+                            v
+                        }
+                    };
+                    out[0] = (R::c(1.0) - unit(tan).dot(d1.unit()).abs()).abs() * 0.5
+                        + p.minus(e).len() * 0.5;
+                }
+            }
             Self::TangentEllipses {
                 geom,
                 ellipse1,
@@ -2331,6 +2504,19 @@ pub fn pose_fn_checked(
         let b = bodies.get(i)?;
         Some((b.x, b.y, b.angle, radii.get(i).copied().unwrap_or(0.0)))
     }
+}
+
+/// A host curve's point and first derivative at parameter `t`, in world coordinates of
+/// `pose`, to first order in `t` (the host gives the point and its first two
+/// derivatives at the plain value).
+fn host_point<R: Real>(pose: &Pose<R>, curve: &dyn crate::geom::HostCurve, t: R) -> (V2<R>, V2<R>) {
+    let [c0, c1, c2] = curve.eval(t.v());
+    let dt = t - R::c(t.v());
+    let p = pose.point_r(V2::new(R::c(c0.x) + dt * c1.x, R::c(c0.y) + dt * c1.y));
+    let d = pose
+        .point_r(V2::new(R::c(c1.x) + dt * c2.x, R::c(c1.y) + dt * c2.y))
+        .minus(pose.origin());
+    (p, d)
 }
 
 #[cfg(test)]
