@@ -3,10 +3,11 @@
 //!
 //! A type's members are written in ascending byte order of their names (upper case before
 //! lower case), each in its own encoding ([`Encoding`]), with no header, count or separator;
-//! the members of the type's base type follow ([`TypeSchema::base`]). Which member set applies
-//! is chosen by the version the segment's type table records for the type, so a reader keeps
-//! one member set per version. A value type nested in another value is laid out the same way,
-//! at its own recorded version.
+//! the members of the type's base type follow ([`TypeSchema::base`]), unless the segment's type
+//! table records the type without a parent, as older files do for value types. Which member set
+//! applies is chosen by the version the segment's type table records for the type, so a reader
+//! keeps one member set per version. A value type nested in another value is laid out the same
+//! way, at its own recorded version.
 //!
 //! [`decode`] reads a value of a type into a [`Value`] tree and [`encode`] writes it back byte for
 //! byte.
@@ -238,6 +239,27 @@ impl TypeSchema {
             .find(|v| v.version == version)
             .map(|v| v.members)
     }
+
+    /// The field the member at `index` of the member set of `version` is stored in: the
+    /// member's own slot, or for a named member of a fixed layout ([`NAMED`]), the slot of the
+    /// member at the same position of the type's generated member set of that version, which
+    /// lays out the same fields under their numbers. `None` for a named member without such a
+    /// counterpart.
+    #[must_use]
+    pub fn slot_at(&self, version: u32, index: usize) -> Option<u16> {
+        let layout = self.layout(version)?;
+        let m = layout.get(index)?;
+        if m.slot != NAMED {
+            return Some(m.slot);
+        }
+        let g = crate::member_sets_generated::GENERATED;
+        let s = &g[g
+            .binary_search_by(|s| s.id.as_bytes().cmp(self.id.as_bytes()))
+            .ok()?];
+        let numbered = s.layout(version)?;
+        let n = numbered.get(index)?;
+        (numbered.len() == layout.len() && n.encoding == m.encoding).then_some(n.slot)
+    }
 }
 
 /// A decoded value.
@@ -316,7 +338,8 @@ pub struct Object {
     pub version: u32,
     /// The members, in wire order.
     pub members: Vec<(&'static str, Value)>,
-    /// The base type's part.
+    /// The base type's part; none for a type without a base, or for a value of an older file
+    /// whose type table records no parent for its type.
     pub base: Option<Box<Object>>,
 }
 
@@ -332,15 +355,27 @@ impl Object {
     }
 }
 
-/// What a value is decoded against: the reference grammar and the versions the segment's type
-/// table records.
+/// What a segment's type table records for one type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed<'a> {
+    /// The version the writer used.
+    pub version: u32,
+    /// The parent the writer recorded; empty for none.
+    pub parent: &'a [u8],
+}
+
+/// What a value is decoded against: the reference grammar and what the segment's type table
+/// records.
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     /// The reference grammar.
     pub grammar: Grammar,
-    /// The version the segment's type table records for a type id, if any. A type without one
-    /// is read at its registered version.
-    pub versions: &'a dyn Fn(&[u8]) -> Option<u32>,
+    /// What the segment's type table records for a type id, if it lists the type. A type it
+    /// lists is read at the recorded version, followed by the part of the recorded parent (none
+    /// when the parent is empty): value types of older files have no parent, and their values no
+    /// base part. A type it does not list is read at its registered version, with its schema's
+    /// base.
+    pub types: &'a dyn Fn(&[u8]) -> Option<Listed<'a>>,
 }
 
 impl std::fmt::Debug for Context<'_> {
@@ -348,12 +383,6 @@ impl std::fmt::Debug for Context<'_> {
         f.debug_struct("Context")
             .field("grammar", &self.grammar)
             .finish_non_exhaustive()
-    }
-}
-
-impl Context<'_> {
-    fn version_of(&self, id: &str) -> Option<u32> {
-        (self.versions)(id.as_bytes()).or_else(|| registered_version(id.as_bytes()))
     }
 }
 
@@ -442,7 +471,11 @@ pub(crate) fn decode(r: &mut Reader<'_>, id: &[u8], cx: Context<'_>) -> Result<O
     let lossy = || String::from_utf8_lossy(id).into_owned();
     let s = schema(id).ok_or_else(|| unknown(&lossy(), None))?;
     let id = s.id;
-    let version = cx.version_of(id).ok_or_else(|| unknown(id, None))?;
+    let listed = (cx.types)(id.as_bytes());
+    let version = listed
+        .map(|l| l.version)
+        .or_else(|| registered_version(id.as_bytes()))
+        .ok_or_else(|| unknown(id, None))?;
     let layout = s
         .layout(version)
         .ok_or_else(|| unknown(id, Some(version)))?;
@@ -450,8 +483,12 @@ pub(crate) fn decode(r: &mut Reader<'_>, id: &[u8], cx: Context<'_>) -> Result<O
     for m in layout {
         members.push((m.name, read(r, &m.encoding, cx)?));
     }
-    let base = match s.base {
-        Some(b) => Some(Box::new(decode(r, b.as_bytes(), cx)?)),
+    let base = match listed {
+        Some(l) => (!l.parent.is_empty()).then_some(l.parent),
+        None => s.base.map(str::as_bytes),
+    };
+    let base = match base {
+        Some(b) => Some(Box::new(decode(r, b, cx)?)),
         None => None,
     };
     Ok(Object {
@@ -585,7 +622,7 @@ fn read(r: &mut Reader<'_>, e: &Encoding, cx: Context<'_>) -> Result<Value> {
 /// # Errors
 ///
 /// [`F3dError::Invalid`] when the object does not match its type's layout (another member set,
-/// a value of another encoding, a missing or extra base part), or a count or string is too
+/// a value of another encoding, a base part its type does not have), or a count or string is too
 /// long.
 pub fn encode(out: &mut Vec<u8>, object: &Object, g: Grammar) -> Result<()> {
     let s = schema(object.type_id.as_bytes()).ok_or_else(|| unknown(object.type_id, None))?;
@@ -607,9 +644,11 @@ pub fn encode(out: &mut Vec<u8>, object: &Object, g: Grammar) -> Result<()> {
     for (m, (_, v)) in layout.iter().zip(&object.members) {
         write(out, &m.encoding, v, g)?;
     }
+    // A value of an older file has no base part ([`Context::types`]) and is written back
+    // without one.
     match (s.base, &object.base) {
         (Some(b), Some(part)) if part.type_id == b => encode(out, part, g),
-        (None, None) => Ok(()),
+        (_, None) => Ok(()),
         _ => Err(mismatch(format!(
             "the base part of {} does not match its type",
             object.type_id
