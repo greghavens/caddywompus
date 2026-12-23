@@ -63,7 +63,7 @@ pub fn reverse_loop(topo: &mut Topology, id: LoopId) {
 fn reversed_pcurve(curve: &Curve2D) -> Option<Curve2D> {
     let mut nurbs = curve.as_nurbs_curve().ok()?;
     let range = nurbs.parameter_range();
-    nurbs.reverse().ok()?;
+    nurbs.reverse();
     // Mirroring within the range maps `k` to `a + b - k`; shift by
     // `-(a + b)` to land on `-k`.
     let shift = range.start + range.end;
