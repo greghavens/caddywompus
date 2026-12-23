@@ -4,7 +4,7 @@
 //! tolerance table, and every outline is built from contours with a known
 //! orientation. Coordinates are internal units (320000 per millimetre).
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// The polygon tolerance in internal units for a tolerance code: a code of 0 or
 /// more stands for itself; -4 is 1600, -3 and -2 are 16000, any other negative
@@ -793,10 +793,181 @@ fn arc_segments(
     }
 }
 
+/// A wire's end styles: the style of an end that meets no other wire, the style
+/// of an end that does, and the cap setting (16 for automatic; otherwise the
+/// [`Caps`] bits themselves). 1 is round. A new wire has 1, 1 and 16.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapStyles {
+    /// The style of an end meeting no other wire.
+    pub end_cap: i32,
+    /// The style of an end meeting another wire.
+    pub join: i32,
+    /// The cap setting.
+    pub setting: u32,
+}
+
+impl Default for CapStyles {
+    fn default() -> Self {
+        Self {
+            end_cap: 1,
+            join: 1,
+            setting: 16,
+        }
+    }
+}
+
+/// A wire as its outline needs it: its ends, width, curve in millionths of a
+/// degree (positive anticlockwise) and end styles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WireShape {
+    /// First end.
+    pub start: (i32, i32),
+    /// Second end.
+    pub end: (i32, i32),
+    /// Width.
+    pub width: i32,
+    /// Curve, millionths of a degree.
+    pub curve: i32,
+    /// End styles.
+    pub styles: CapStyles,
+}
+
+/// A piece of an outline: a polygon contour, or a round-ended line kept exact
+/// (its ends and full width).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    /// A polygon contour.
+    Contour(Contour),
+    /// A line with round ends, kept as its two ends and width.
+    Stadium {
+        /// First end.
+        start: (i32, i32),
+        /// Second end.
+        end: (i32, i32),
+        /// Full width.
+        width: i32,
+    },
+}
+
+/// The angle of `(x, y)` in `[0, 2pi)` as the original measures it: from the
+/// arctangent of `y / x`, with the axes taken exactly.
+#[must_use]
+pub fn polar_angle(x: f64, y: f64) -> f64 {
+    if x != 0.0 {
+        if 0.0 < x && 0.0 <= y {
+            return (y / x).atan();
+        }
+        let a = (y / x).atan();
+        return if 0.0 <= x { a + TAU } else { a + PI };
+    }
+    if 0.0 < y {
+        FRAC_PI_2
+    } else if 0.0 <= y {
+        0.0
+    } else {
+        4.712_388_980_384_69
+    }
+}
+
+/// The centre of a curved wire, from its chord and curve.
+#[must_use]
+pub fn arc_centre(w: &WireShape) -> (f64, f64) {
+    let ((x1, y1), (x2, y2)) = (w.start, w.end);
+    let dx = f64::from(x2.wrapping_sub(x1));
+    let dy = f64::from(y2.wrapping_sub(y1));
+    let d = (dx * dx + dy * dy).sqrt();
+    let mut half = f64::from(w.curve) * 1.745_329_251_994_329_5e-8 * 0.5;
+    let mut nx = f64::from(y1.wrapping_sub(y2)) / d;
+    let mut ny = dx / d;
+    if half < 0.0 {
+        half = -half;
+        nx = -nx;
+        ny = -ny;
+    }
+    let hd = d * 0.5;
+    let r = hd / half.sin();
+    let mut h = (r * r - hd * hd).sqrt();
+    if FRAC_PI_2 < half {
+        h = -h;
+    }
+    (
+        f64::from(x2.wrapping_add(x1)) * 0.5 + h * nx,
+        f64::from(y2.wrapping_add(y1)) * 0.5 + h * ny,
+    )
+}
+
+/// The outline of a wire grown by `offset`, with the ends `caps` ([`wire_caps`]).
+///
+/// `flags` bit 1 keeps a straight wire whose end and join styles are both round
+/// as an exact [`Piece::Stadium`]; bit 4 coarsens the round parts' tolerance (to
+/// code -4 with bit 8, -2 without; -1 otherwise). A straight wire is a
+/// [`thick_line`] of its width, raised so the grown width is at least 2. A curved
+/// wire, unless its centre falls on one of its ends, is a segmented
+/// [`arc_band`] from the angle of its first end (of its second for a clockwise
+/// curve) round to the other.
+#[must_use]
+pub fn wire_outline(w: &WireShape, offset: i32, flags: u32, caps: Caps) -> Vec<Piece> {
+    let code = if flags & 4 == 0 {
+        -1
+    } else if flags & 8 != 0 {
+        -4
+    } else {
+        -2
+    };
+    if w.curve != 0 {
+        let (cx, cy) = arc_centre(w);
+        let centre = (trunc(cx), trunc(cy));
+        if centre != w.end && centre != w.start {
+            let ((x1, y1), (x2, y2)) = (w.start, w.end);
+            let r = ((cy - f64::from(y1)) * (cy - f64::from(y1))
+                + (cx - f64::from(x1)) * (cx - f64::from(x1)))
+            .sqrt();
+            let mut a = polar_angle(f64::from(x1) - cx, f64::from(y1) - cy);
+            let mut b = polar_angle(f64::from(x2) - cx, f64::from(y2) - cy);
+            if w.curve < 0 {
+                std::mem::swap(&mut a, &mut b);
+            }
+            if a >= b {
+                b += TAU;
+            }
+            return arc_band(
+                (cx, cy),
+                r,
+                w.width / 2,
+                offset,
+                a,
+                b - a,
+                true,
+                caps,
+                code,
+                code,
+            )
+            .into_iter()
+            .map(Piece::Contour)
+            .collect();
+        }
+    }
+    if flags & 1 != 0 && w.styles.end_cap == 1 && w.styles.join == 1 {
+        return vec![Piece::Stadium {
+            start: w.start,
+            end: w.end,
+            width: w.width.wrapping_add(offset.wrapping_mul(2)),
+        }];
+    }
+    let grown = w.width.wrapping_add(offset.wrapping_mul(2)).max(2);
+    vec![Piece::Contour(thick_line(
+        w.start,
+        w.end,
+        grown.wrapping_sub(offset.wrapping_mul(2)),
+        offset,
+        caps,
+        code,
+    ))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::FRAC_PI_2;
 
     #[test]
     fn segment_counts_follow_the_gap_table() {
@@ -1026,5 +1197,80 @@ mod tests {
         // Round ends as segments add a contour each.
         let c = arc_band((0.0, 0.0), 1000.0, 100, 0, 0.0, FRAC_PI_2, true, 3, -1, -1);
         assert_eq!(c.len(), 6);
+    }
+
+    #[test]
+    fn wires_are_lines_stadiums_or_segmented_arcs() {
+        let straight = WireShape {
+            start: (0, 0),
+            end: (100, 0),
+            width: 10,
+            curve: 0,
+            styles: CapStyles::default(),
+        };
+        assert_eq!(
+            wire_outline(&straight, 0, 0, 0),
+            [Piece::Contour(Contour {
+                points: vec![(100, 5), (100, -5), (0, -5), (0, 5)],
+                clockwise: true
+            })]
+        );
+        // Flag 1 with both styles round keeps the exact round-ended line.
+        assert_eq!(
+            wire_outline(&straight, 3, 1, 3),
+            [Piece::Stadium {
+                start: (0, 0),
+                end: (100, 0),
+                width: 16
+            }]
+        );
+        // A flat end style keeps the polygon; a zero width is raised to 2.
+        let thin = WireShape {
+            width: 0,
+            styles: CapStyles {
+                end_cap: 0,
+                ..CapStyles::default()
+            },
+            ..straight
+        };
+        let Piece::Contour(c) = &wire_outline(&thin, 0, 1, 0)[0] else {
+            panic!("a polygon")
+        };
+        assert_eq!(c.points, [(100, 1), (100, -1), (0, -1), (0, 1)]);
+        // A quarter arc anticlockwise from (1000, 0) to (0, 1000): one contour a
+        // step of the outer arc, from the end back.
+        let arc = WireShape {
+            start: (1000, 0),
+            end: (0, 1000),
+            width: 100,
+            curve: 90_000_000,
+            styles: CapStyles::default(),
+        };
+        let (cx, cy) = arc_centre(&arc);
+        assert!(cx.abs() < 1e-6 && cy.abs() < 1e-6);
+        let out = wire_outline(&arc, 0, 0, 0);
+        assert_eq!(out.len(), 4);
+        let Piece::Contour(first) = &out[0] else {
+            panic!("a polygon")
+        };
+        assert_eq!(first.points[..2], [(0, 950), (0, 1050)]);
+        // The same arc drawn clockwise from the other end has the same outline.
+        let back = WireShape {
+            start: (0, 1000),
+            end: (1000, 0),
+            curve: -90_000_000,
+            ..arc
+        };
+        assert_eq!(wire_outline(&back, 0, 0, 0), out);
+    }
+
+    #[test]
+    fn polar_angles_take_the_axes_exactly() {
+        assert_eq!(polar_angle(1.0, 0.0), 0.0);
+        assert_eq!(polar_angle(0.0, 1.0), FRAC_PI_2);
+        assert_eq!(polar_angle(-1.0, 0.0), PI);
+        assert_eq!(polar_angle(0.0, -1.0), 4.712_388_980_384_69);
+        assert_eq!(polar_angle(0.0, 0.0), 0.0);
+        assert!((polar_angle(1.0, -1.0) - (TAU - PI / 4.0)).abs() < 1e-12);
     }
 }
