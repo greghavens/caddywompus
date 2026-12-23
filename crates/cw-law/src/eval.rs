@@ -187,6 +187,7 @@ fn unary_data(
         Class::Curve | Class::MinrotRail if item.kind() != DataKind::Wire => {
             Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
         }
+        Class::Curvature => Ok(vec![g::path_curvature(item, input(x, 0)?)?]),
         Class::DistanceI | Class::IntersectI if item.kind() != DataKind::Wire => {
             let (a, b) = (input(x, 0)?, input(x, 1)?);
             let p = g::curve_eval(item, a, 0, side_of(side))?;

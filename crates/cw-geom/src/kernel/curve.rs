@@ -643,7 +643,7 @@ impl KernelCurve {
     ///   a component of `k` outside `±X/D`, or `|k/X|² > 1/D²` (`D = 1/√(3·10²⁰)`) gives
     ///   `(10¹⁰, 10¹⁰, 10¹⁰)`; otherwise `k/X`. A spline that cannot give two derivatives
     ///   gives zero. A curve evaluated outside the crate is taken as a spline.
-    pub(crate) fn eval_curvature(&self, t: f64) -> [f64; 3] {
+    pub fn eval_curvature(&self, t: f64) -> [f64; 3] {
         match self {
             Self::Straight { .. } => [0.0; 3],
             Self::Ellipse {

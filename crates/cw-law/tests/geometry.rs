@@ -51,10 +51,19 @@ fn a_curve_item_gives_points_and_derivatives() {
 }
 
 #[test]
-fn a_circle_item_and_chords() {
+fn a_circle_item_its_curvature_and_chords() {
     let t = 0.7f64;
     let p = evaluate(&law_over("CUR(EDGE1)", circle()), &[t], None).unwrap();
     assert!((p[0] - 2.0 * t.cos()).abs() < 1e-15 && (p[1] - 2.0 * t.sin()).abs() < 1e-15);
+    // The curvature law wants a path item: a curve item is a problem to build it over, and
+    // a session that carries on evaluates the curve's curvature.
+    let read = |s: &mut Session| str_to_law(b"CURC(EDGE1)", &[Some(circle())], s);
+    assert!(read(&mut { Session::STOP }).is_err());
+    let mut carry = Session::CARRY_ON;
+    let k = read(&mut carry).unwrap().unwrap();
+    assert!(carry.problem_found());
+    let k = evaluate(&k, &[t], None).unwrap();
+    assert!((k[0] - 0.5).abs() < 1e-15);
     let d = evaluate(
         &law_over("CURD(EDGE1)", circle()),
         &[0.0, std::f64::consts::PI],

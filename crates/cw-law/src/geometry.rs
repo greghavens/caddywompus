@@ -5,6 +5,8 @@
 //!   position evaluator; derivatives 1 and 2 come from its evaluator with derivatives, looked
 //!   at from below for side `-1`, from above for side `1` and from the curve's own choice
 //!   otherwise. Any other derivative is the kernel's error 96030.
+//! - **Curvature of a path item:** for a curve, the length of the curve's curvature vector;
+//!   a parameter curve has none (error 96060).
 //! - **Surface item:** the point and the first and second derivatives by the kernel's shorter
 //!   surface evaluator.
 //! - **Spline position of a surface item:** only a spline surface has one (else error 95049).
@@ -12,7 +14,7 @@
 use cw_geom::kernel::curve::KernelCurve;
 use cw_geom::kernel::surface::{KernelSurface, SurfaceDerivs};
 
-use crate::data::{Geometry, LawData};
+use crate::data::{DataKind, Geometry, LawData};
 use crate::problem::{LawError, Result};
 
 /// The kernel's error for a curve it cannot evaluate to the derivatives asked for.
@@ -58,6 +60,21 @@ pub(crate) fn curve_eval(item: &LawData, t: f64, which: i32, side: i32) -> Resul
             d.derivs.get(nd - 1).copied().ok_or(CURVE_NOT_EVALUATED)
         }
         _ => Err(BAD_DERIVATIVE),
+    }
+}
+
+/// The kernel's error for the curvature of a parameter curve.
+const NO_PCURVE_CURVATURE: LawError = LawError::Hard(0x1773c);
+
+/// The curvature of a path item at `t`.
+pub(crate) fn path_curvature(item: &LawData, t: f64) -> Result<f64> {
+    match item.kind() {
+        DataKind::Pcurve => Err(NO_PCURVE_CURVATURE),
+        DataKind::Wire => Err(LawError::Unported("the curvature of a wire item")),
+        _ => {
+            let k = curve_of(item)?.eval_curvature(t);
+            Ok((k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt())
+        }
     }
 }
 
