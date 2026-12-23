@@ -886,7 +886,9 @@ fn create_patch(
     if comp.is_parametric_component() {
         let mut state = PatchState::new(input);
         let (values, weights, flipped) = edge_continuity(comp, input, &edges);
-        state.set_continuity_arrays(values, weights, flipped);
+        state.continuity_values = values;
+        state.continuity_weights = weights;
+        state.continuity_flipped = flipped;
         comp.set_patch_state(id, state);
         if open {
             comp.store_computed(
@@ -1109,6 +1111,10 @@ impl<'a> PatchFeature<'a> {
         curve: Option<PatchBoundaryCurve>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        let curve = match curve {
+            Some(c) => Some(boundary_path(comp, c)?),
+            None => None,
+        };
         if let Some(s) = comp.patch_state_mut(feature) {
             s.set_boundary_curve(curve);
         }
@@ -1349,21 +1355,23 @@ mod tests {
         // §5.2: createInput rejects any operation
         // outside {3, 4} with the setter's code 3.
         for value in [0, 1, 2, 5, -1] {
-            let err = PatchFeatures::create_input_raw(Some(curve()), value).unwrap_err();
+            let err = PatchFeatures::new(&Component::new())
+                .create_input_raw(Some(curve()), value)
+                .unwrap_err();
             assert!(matches!(err, FeatureError::InvalidArgument("operation")));
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         }
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         assert_eq!(input.operation(), 3);
         assert_eq!(
             input.operation_typed(),
             Some(FeatureOperations::NewBodyFeatureOperation)
         );
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewComponentFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewComponentFeatureOperation)
+            .unwrap();
         assert_eq!(
             input.operation_typed(),
             Some(FeatureOperations::NewComponentFeatureOperation)
@@ -1374,7 +1382,9 @@ mod tests {
     fn create_input_null_boundary_first() {
         // §24.7 general rule: a null boundary curve fails with code 3, before
         // the operation rule (argument order).
-        let err = PatchFeatures::create_input_raw(None, 0).unwrap_err();
+        let err = PatchFeatures::new(&Component::new())
+            .create_input_raw(None, 0)
+            .unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("boundaryCurve")));
     }
 
@@ -1392,12 +1402,22 @@ mod tests {
             closed_path(),
         ];
         for form in forms {
-            let input = PatchFeatures::create_input(
-                form.clone(),
-                FeatureOperations::NewBodyFeatureOperation,
-            )
-            .unwrap();
-            assert_eq!(input.boundary_curve(), Some(&form));
+            let input = PatchFeatures::new(&Component::new())
+                .create_input(form.clone(), FeatureOperations::NewBodyFeatureOperation)
+                .unwrap();
+            let stored = match form {
+                PatchBoundaryCurve::SketchCurve(c) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(vec![PathEntity::SketchCurve(c)]))
+                }
+                PatchBoundaryCurve::BRepEdge(e) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(vec![PathEntity::BRepEdge(e)]))
+                }
+                PatchBoundaryCurve::Collection(v) => {
+                    PatchBoundaryCurve::Path(Path::from_entities(v))
+                }
+                other => other,
+            };
+            assert_eq!(input.boundary_curve(), Some(&stored));
         }
     }
 
@@ -1510,13 +1530,14 @@ mod tests {
         // §5.2 + §6.3: the parametric feature stores its state; the readbacks
         // report it.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
+        comp.roll_to(id).unwrap();
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.boundary_curve(), Some(&curve()));
+        assert_eq!(feature.boundary_curve().unwrap(), Some(vec![curve()]));
         assert_eq!(feature.operation(), Some(3));
         assert_eq!(
             feature.continuity(),
@@ -1532,15 +1553,15 @@ mod tests {
         // CF-136: §5.2 names no ModelParameter property and §24.6 has no patch
         // row — the family allocates no role parameters on either design kind.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         assert!(comp.feature(id).unwrap().parameters().is_empty());
         let mut comp = Component::new_direct();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         assert!(comp.feature(id).unwrap().parameters().is_empty());
     }
@@ -1550,16 +1571,16 @@ mod tests {
         // §6.3 state pattern: a direct feature has no state (the readbacks are
         // null), and the gated setters fail (no timeline object, §1.6).
         let mut comp = Component::new_direct();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let feature = PatchFeature::new(&comp, id);
-        assert!(feature.boundary_curve().is_none());
+        assert!(feature.boundary_curve().unwrap().is_none());
         assert!(feature.operation().is_none());
         assert!(feature.is_group_edges().is_none());
         assert!(feature.group_weight().is_none());
-        assert!(feature.continuity_values().is_none());
+        assert!(feature.get_continuity().unwrap().is_none());
         let err = PatchFeature::set_is_group_edges(&mut comp, id, false).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     }
@@ -1569,9 +1590,9 @@ mod tests {
         // §1.6/§21.1d: the marker is at the end — every gated member fails
         // with code 3; after the roll they store.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let err = PatchFeature::set_boundary_curve(
             &mut comp,
@@ -1638,8 +1659,8 @@ mod tests {
         .unwrap();
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
         assert_eq!(
-            feature.boundary_curve(),
-            Some(&PatchBoundaryCurve::SketchCurve(sketch_curve()))
+            feature.boundary_curve().unwrap(),
+            Some(vec![PatchBoundaryCurve::SketchCurve(sketch_curve())])
         );
         assert_eq!(feature.group_weight(), Some(0.25));
         assert_eq!(
@@ -1660,9 +1681,9 @@ mod tests {
         // gate's code 3 before the input-setter checks even run; after the
         // roll the input-setter checks apply.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         let err = PatchFeature::set_continuity(&mut comp, id, None, None, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1689,9 +1710,10 @@ mod tests {
             .unwrap()
         );
         let feature = PatchFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.continuity_values(), Some(&[1, 2][..]));
-        assert_eq!(feature.continuity_weights(), Some(&[0.5, 0.5][..]));
-        assert_eq!(feature.continuity_flipped(), Some(&[false, true][..]));
+        assert_eq!(
+            feature.get_continuity().unwrap(),
+            Some((&[1, 2][..], &[0.5, 0.5][..], &[false, true][..]))
+        );
     }
 
     #[test]
@@ -1700,9 +1722,9 @@ mod tests {
         // the feature readback reports it even though the input set
         // isGroupEdges true at create time.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         comp.roll_to(id).unwrap();
         assert_eq!(PatchFeature::new(&comp, id).is_group_edges(), Some(true));
@@ -1722,9 +1744,9 @@ mod tests {
     fn feature_group_weight_value_check_after_gate() {
         // §1.6 ordering: gate first, then the input setter's value check.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         let id = add_patch(&mut comp, &input).unwrap();
         comp.roll_to(id).unwrap();
         let err = PatchFeature::set_group_weight(&mut comp, id, 0.0).unwrap_err();
@@ -1743,9 +1765,9 @@ mod tests {
     fn interior_rails_state_gated() {
         // §5.2: interiorRailsAndPoints stores and reads back state-gated.
         let mut comp = Component::new();
-        let mut input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let mut input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         input.set_interior_rails_and_points(Some(vec![PatchInteriorEntity::SketchPoint(
             SketchPointId(ComponentId::NULL, 0),
         )]));
@@ -1772,15 +1794,16 @@ mod tests {
         // The display name is "SurfacePatch" with the per-class running
         // number appended.
         let mut comp = Component::new();
-        let input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         add_patch(&mut comp, &input).unwrap();
-        let input2 = PatchFeatures::create_input(
-            closed_path(),
-            FeatureOperations::NewComponentFeatureOperation,
-        )
-        .unwrap();
+        let input2 = PatchFeatures::new(&Component::new())
+            .create_input(
+                closed_path(),
+                FeatureOperations::NewComponentFeatureOperation,
+            )
+            .unwrap();
         add_patch(&mut comp, &input2).unwrap();
         let collection = PatchFeatures::new(&comp);
         assert_eq!(collection.count(), 2);
@@ -1804,9 +1827,9 @@ mod tests {
             Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
         )
         .unwrap();
-        let mut input =
-            PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
-                .unwrap();
+        let mut input = PatchFeatures::new(&Component::new())
+            .create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
+            .unwrap();
         input.set_creation_occurrence(Some(occurrence));
         let err = add_patch(&mut comp, &input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
