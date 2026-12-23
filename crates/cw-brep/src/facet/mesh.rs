@@ -201,6 +201,11 @@ impl UseSet {
         true
     }
 
+    /// How many uses are in use (made and not deleted).
+    pub fn live_count(&self) -> usize {
+        self.uses.iter().filter(|u| u.flags & DELETED == 0).count()
+    }
+
     /// The uses of the ring starting at `start`.
     pub fn ring(&self, start: UseId) -> Vec<UseId> {
         let mut out = vec![start];
