@@ -2493,22 +2493,128 @@ impl Board {
         let truetype =
             |r: &crate::rule::Rule| r.options & crate::rules::RuleOption::APPLY_TO_TRUETYPE.0 != 0;
         let mut found: Vec<Finding> = Vec::new();
-        for (i, w) in self.wires().iter().enumerate() {
-            if !self.copper_width_layer(w.layer()) {
-                continue;
+        // The board's own objects, in the order they were made.
+        enum Plain {
+            Wire(usize),
+            Rect(usize),
+            Text(usize),
+        }
+        let mut plain: Vec<(u64, Plain)> = Vec::new();
+        plain.extend(
+            self.wires()
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (w.id().value(), Plain::Wire(i))),
+        );
+        plain.extend(
+            self.objects
+                .rectangles()
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id().value(), Plain::Rect(i))),
+        );
+        plain.extend(
+            self.objects
+                .texts()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.id().value(), Plain::Text(i))),
+        );
+        plain.sort_by_key(|(id, _)| *id);
+        for (_, item) in plain {
+            match item {
+                Plain::Wire(i) => {
+                    let w = &self.wires()[i];
+                    if !self.copper_width_layer(w.layer()) {
+                        continue;
+                    }
+                    let obj = scope_facts::plain_wire(w);
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    found.extend(self.wire_width_finding(
+                        w.shape(),
+                        w.layer(),
+                        w.curve(),
+                        (false, i),
+                        r.value.unwrap_or(0),
+                        truetype(r),
+                    ));
+                }
+                Plain::Rect(i) => {
+                    let rc = &self.objects.rectangles()[i];
+                    if !self.copper_width_layer(rc.layer()) {
+                        continue;
+                    }
+                    let obj = scope_facts::rectangle(rc);
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    let min = r.value.unwrap_or(0);
+                    let (a, b) = (rc.lower_left(), rc.upper_right());
+                    let (a, b) = ((a.x(), a.y()), (b.x(), b.y()));
+                    if copper_width(min, &WidthObject::Rectangle { a, b }, truetype(r))
+                        != WidthVerdict::Fail
+                    {
+                        continue;
+                    }
+                    let steps = crate::outline::round(rc.angle() / 360.0 * 4096.0) & 0xfff;
+                    let marks =
+                        crate::drcpoly::marker_polygons(&crate::outline::rectangle_outline(
+                            a,
+                            b,
+                            u16::try_from(steps).unwrap_or(0),
+                            0,
+                            2,
+                        ));
+                    found.push(Finding::new(
+                        rule::COPPER_WIDTH,
+                        rc.layer(),
+                        marks,
+                        format!("{} < {}", (b.0 - a.0).abs().min((b.1 - a.1).abs()), min),
+                    ));
+                }
+                Plain::Text(i) => {
+                    let t = &self.objects.texts()[i];
+                    if !self.copper_width_layer(t.layer()) {
+                        continue;
+                    }
+                    let vector =
+                        self.always_vector_font || t.font() == crate::enums::Fonts::VectorFont;
+                    let pos = (t.position().x(), t.position().y());
+                    let obj = scope_facts::text(
+                        u16::try_from(t.layer()).unwrap_or(u16::MAX),
+                        (pos.0, pos.1, pos.0, pos.1),
+                    );
+                    // The rule's side refuses a text in another font unless it
+                    // applies to TrueType text.
+                    let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
+                        continue;
+                    };
+                    if !vector && !truetype(r) {
+                        continue;
+                    }
+                    let min = r.value.unwrap_or(0);
+                    let text = WidthObject::Text {
+                        empty: t.value().is_empty(),
+                        size: t.size(),
+                        ratio: u8::try_from(t.ratio().clamp(0, 255)).unwrap_or(0),
+                        vector_font: vector,
+                    };
+                    // A text in another font is measured from its drawn outline,
+                    // which waits on the font model.
+                    if copper_width(min, &text, truetype(r)) != WidthVerdict::Fail {
+                        continue;
+                    }
+                    // Until texts have outlines, the marker is the text's anchor.
+                    found.push(Finding::new(
+                        rule::COPPER_WIDTH,
+                        t.layer(),
+                        vec![vec![pos]],
+                        format!("{} < {}", t.ratio() * t.size() / 100, min),
+                    ));
+                }
             }
-            let obj = scope_facts::plain_wire(w);
-            let Some(r) = self.rules.select_one(kind, &obj, &ctx) else {
-                continue;
-            };
-            found.extend(self.wire_width_finding(
-                w.shape(),
-                w.layer(),
-                w.curve(),
-                (false, i),
-                r.value.unwrap_or(0),
-                truetype(r),
-            ));
         }
         let roundness = self.smd_roundness_rules();
         for el in self.elements() {
@@ -2894,6 +3000,23 @@ pub mod scope_facts {
                 a.y().min(b.y()) - h,
                 a.x().max(b.x()) + h,
                 a.y().max(b.y()) + h,
+            ),
+        )
+    }
+
+    /// A rectangle of the board's own drawing: on its layer, bounded by its corners.
+    #[must_use]
+    pub fn rectangle(r: &crate::primitives::Rectangle) -> ScopeObject {
+        let (a, b) = (r.lower_left(), r.upper_right());
+        plain(
+            ObjectKind::Other,
+            44,
+            layer(r.layer()),
+            (
+                a.x().min(b.x()),
+                a.y().min(b.y()),
+                a.x().max(b.x()),
+                a.y().max(b.y()),
             ),
         )
     }
@@ -3372,6 +3495,41 @@ mod tests {
         assert_eq!(b.class_width(c), 0);
         assert_eq!(b.rules().rules(crate::rule::RuleKind(7)).len(), 1);
         assert_eq!(b.set_class_width(c, 0), Ok(false));
+    }
+
+    #[test]
+    fn copper_width_takes_board_texts_and_rectangles_in_creation_order() {
+        use crate::primitives::TextInput;
+        let mut b = Board::new("b");
+        // A 4 mil wide rectangle on copper, then a vector text of stroke 8 % of
+        // 50 mil = 4 mil, then a proportional text that the rule only takes in
+        // the vector font.
+        b.edit_objects(|d, l| {
+            d.add_rectangle(l, p(0, 0), p(mil2u(4.0), mil2u(100.0)), 1, 0.0)
+                .unwrap();
+            let mut t = TextInput::new("V", p(mil2u(200.0), 0), mil2u(50.0), 1);
+            t.ratio = 8;
+            t.font = crate::enums::Fonts::VectorFont;
+            d.add_text_input(l, &t).unwrap();
+            let mut t = TextInput::new("P", p(mil2u(400.0), 0), mil2u(50.0), 1);
+            t.ratio = 8;
+            t.font = crate::enums::Fonts::ProportionalFont;
+            d.add_text_input(l, &t).unwrap();
+            // Off the copper layers: not taken.
+            d.add_rectangle(l, p(0, 0), p(mil2u(4.0), mil2u(100.0)), 21, 0.0)
+                .unwrap();
+        });
+        let xs = |b: &mut Board| -> Vec<i32> {
+            b.run_drc()
+                .iter()
+                .filter(|e| e.code == rule::COPPER_WIDTH)
+                .map(|e| e.x)
+                .collect()
+        };
+        assert_eq!(xs(&mut b), [mil2u(2.0), mil2u(200.0)]);
+        // alwaysvectorfont measures the proportional text by its stroke too.
+        b.set_always_vector_font(true);
+        assert_eq!(xs(&mut b), [mil2u(2.0), mil2u(200.0), mil2u(400.0)]);
     }
 
     #[test]
