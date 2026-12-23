@@ -1625,7 +1625,6 @@ mod tests {
             FeatureClass::OffsetFaces.class_type(),
             "cw::fusion::OffsetFacesFeature"
         );
-        // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
             FeatureClass::OffsetFaces.default_name_key(),
             "FeatureOffsetFaces"
@@ -1761,7 +1760,6 @@ mod tests {
             FeatureClass::ReplaceFace.class_type(),
             "cw::fusion::ReplaceFaceFeature"
         );
-        // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
             FeatureClass::ReplaceFace.default_name_key(),
             "FeatureReplaceFace"
@@ -1897,10 +1895,9 @@ mod tests {
             FeatureClass::ReverseNormal.class_type(),
             "cw::fusion::ReverseNormalFeature"
         );
-        // CF-209: the provisional default-name key (Revolve precedent).
         assert_eq!(
             FeatureClass::ReverseNormal.default_name_key(),
-            "FeatureReverseNormal"
+            "FusionSurfaceReverseNormal"
         );
         assert!(FeatureClass::ReverseNormal.is_proxyable());
         assert!(
@@ -1965,8 +1962,7 @@ mod tests {
             FeatureClass::Remove.class_type(),
             "cw::fusion::RemoveFeature"
         );
-        // CF-209: the provisional default-name key (Revolve precedent).
-        assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureRemove");
+        assert_eq!(FeatureClass::Remove.default_name_key(), "FeatureDeleteBody");
         assert!(FeatureClass::Remove.is_proxyable());
         assert!(FeatureClass::Remove.initial_parameter_roles().is_empty());
     }
