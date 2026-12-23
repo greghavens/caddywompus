@@ -164,6 +164,43 @@ pub fn ring_size(
     Some(out)
 }
 
+/// The `Vias` layer, on which a via has its own diameter.
+const VIAS: i32 = 18;
+
+/// The diameter of a via on `layer`. On the `Vias` layer it is the via's own
+/// diameter. Elsewhere it is the ring sizing's result, with the via a removed
+/// non-functional pad on an `inner` layer when rule 33 removes them and the via
+/// is not `connected` to copper of its signal there.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn via_diameter(
+    rules: &RuleSet,
+    top: i32,
+    bottom: i32,
+    layer: i32,
+    drill: i32,
+    diameter: i32,
+    micro: bool,
+    inner: bool,
+    connected: bool,
+) -> i32 {
+    if layer == VIAS {
+        return diameter;
+    }
+    let removes = rules
+        .builtin(NF_RULE)
+        .and_then(|r| r.sizing.as_ref())
+        .and_then(|s| s.remove_nf_pads)
+        .unwrap_or(false);
+    let input = RingInput {
+        object: RingObject::Via { micro },
+        drill,
+        diameter,
+        remove_nf: Some(inner && removes && !connected),
+    };
+    ring_size(rules, top, bottom, layer, input, None).map_or(0, |r| r.diameter)
+}
+
 /// The built-in annular ring rule for an object on a layer.
 fn builtin_rule(object: RingObject, top: i32, bottom: i32, layer: i32) -> u8 {
     match object {
@@ -303,6 +340,25 @@ mod tests {
             (r.status, r.diameter, r.rule),
             (RingStatus::Own, 45 * MIL, Some(28))
         );
+    }
+
+    #[test]
+    fn a_via_is_non_functional_only_where_unconnected() {
+        let mut set = builtin_rule_set();
+        let d = |set: &RuleSet, layer, inner, connected| {
+            via_diameter(set, 1, 16, layer, 40 * MIL, 0, false, inner, connected)
+        };
+        assert_eq!(d(&set, 18, false, false), 0);
+        assert_eq!(d(&set, 2, true, false), 60 * MIL);
+        set.builtin_mut(33)
+            .unwrap()
+            .sizing
+            .as_mut()
+            .unwrap()
+            .remove_nf_pads = Some(true);
+        assert_eq!(d(&set, 2, true, false), 40 * MIL);
+        assert_eq!(d(&set, 2, true, true), 60 * MIL);
+        assert_eq!(d(&set, 1, false, false), 60 * MIL);
     }
 
     #[test]
