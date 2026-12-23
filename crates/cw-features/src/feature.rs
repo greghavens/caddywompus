@@ -397,12 +397,8 @@ impl FeatureClass {
     #[must_use]
     pub const fn initial_parameter_roles(self) -> &'static [&'static str] {
         match self {
-            // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle (U-EX2 confirms).
             Self::Extrude => &["AlongDistance", "TaperAngle"],
-            // U-GEN4: HoleDepth, HoleDiameter, TipAngle.
             Self::Hole => &["HoleDepth", "HoleDiameter", "TipAngle"],
-            // §21.1 box primitive roles: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
-            // OffsetDistanceY in that order.
             Self::Box => &[
                 "DistanceX",
                 "DistanceY",
@@ -410,10 +406,12 @@ impl FeatureClass {
                 "OffsetDistanceX",
                 "OffsetDistanceY",
             ],
-            // §21.1 cylinder primitive roles: Height, Diameter.
             Self::Cylinder => &["Height", "Diameter"],
-            // U-HO9 (the tapped hole's hidden thread): roles ThreadOffset then
-            // ThreadDepth; §14.3: the partial-thread parameters always exist.
+            // A sphere exposes its diameter; a torus its minor then major
+            // diameter.
+            Self::Sphere => &["Diameter"],
+            Self::Torus => &["MinorDiameter", "MajorDiameter"],
+            // A tapped hole's hidden thread: offset then depth, always present.
             Self::Thread => &["ThreadOffset", "ThreadDepth"],
             _ => &[],
         }
