@@ -48,103 +48,7 @@ pub(crate) fn evaluate_sided(
     if c.is_periodic() {
         return None;
     }
-    let p = c.degree();
-    let n = c.control_point_count();
-    let kn = c.knots();
-    let range = c.parameter_range();
-    let side = if side == 0 {
-        side_towards_middle(t, range.start, range.end)
-    } else {
-        side
-    };
-    let i = kernel_span(kn, p, n, t, side);
-    let hw = c.homogeneous_points();
-    let rational = c.is_rational();
-    let (t0, t1) = (kn[i], kn[i + 1]);
-    let backwards = t1 - t < t - t0;
-    // K[k] for k in 1−p ..= p, stored at k + p.
-    let kk = |k: isize| -> f64 {
-        let idx = if backwards {
-            i as isize + 1 - k
-        } else {
-            i as isize + k
-        };
-        kn[idx as usize]
-    };
-    let mut pts: Vec<[f64; 4]> = (0..=p)
-        .map(|j| {
-            let q = if backwards { hw[i - j] } else { hw[i - p + j] };
-            if rational {
-                // Stored unweighted, weighted as `w·x`.
-                let w = q[3];
-                let inv = 1.0 / w;
-                [w * (q[0] * inv), w * (q[1] * inv), w * (q[2] * inv), w]
-            } else {
-                q
-            }
-        })
-        .collect();
-    for r in (1..=p).rev() {
-        for j in 0..r {
-            let a = kk(j as isize + 1 - r as isize);
-            let b = kk(j as isize + 1);
-            let den = b - a;
-            let al = if den.abs() <= KNOT_DIFFERENCE_TOLERANCE {
-                1.0
-            } else {
-                (t - a) / den
-            };
-            let be = 1.0 - al;
-            for c in 0..4 {
-                pts[j][c] = al * pts[j + 1][c] + be * pts[j][c];
-            }
-        }
-    }
-    let m = order.min(p);
-    for q in 1..=m {
-        for k in (q..=m).rev() {
-            let dk = kk(k as isize - q as isize + 1) - t;
-            let f = if dk.abs() <= KNOT_DIFFERENCE_TOLERANCE {
-                0.0
-            } else {
-                (p - q + 1) as f64 / dk
-            };
-            for c in 0..4 {
-                pts[k][c] = (pts[k][c] - pts[k - 1][c]) * f;
-            }
-        }
-    }
-    if rational {
-        let inv_w = 1.0 / pts[0][3];
-        for x in pts[0].iter_mut().take(3) {
-            *x *= inv_w;
-        }
-        for k in 1..=m {
-            let mut acc = pts[k];
-            for ii in 1..=k {
-                let f = binomial(k, ii) * pts[ii][3];
-                let sv = pts[k - ii];
-                for c in 0..3 {
-                    acc[c] -= f * sv[c];
-                }
-            }
-            for x in acc.iter_mut().take(3) {
-                *x *= inv_w;
-            }
-            pts[k] = acc;
-        }
-    }
-    Some(
-        (0..=order)
-            .map(|a| {
-                if a > m {
-                    [0.0; 3]
-                } else {
-                    [pts[a][0], pts[a][1], pts[a][2]]
-                }
-            })
-            .collect(),
-    )
+    Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
@@ -312,6 +216,104 @@ impl Bs3 {
             points,
             weights: rational.then(|| hw.iter().map(|q| q[3]).collect()),
         }
+    }
+
+    /// The point and derivatives up to `order` at `t`, as [`evaluate_sided`] works them out.
+    pub(crate) fn evaluate_sided(&self, t: f64, order: usize, side: i8) -> Vec<[f64; 3]> {
+        let p = self.degree;
+        let n = self.points.len();
+        let kn = &self.knots[..];
+        let side = if side == 0 {
+            side_towards_middle(t, kn[p], kn[n])
+        } else {
+            side
+        };
+        let i = kernel_span(kn, p, n, t, side);
+        let rational = self.weights.is_some();
+        let (t0, t1) = (kn[i], kn[i + 1]);
+        let backwards = t1 - t < t - t0;
+        // K[k] for k in 1−p ..= p, stored at k + p.
+        let kk = |k: isize| -> f64 {
+            let idx = if backwards {
+                i as isize + 1 - k
+            } else {
+                i as isize + k
+            };
+            kn[idx as usize]
+        };
+        let mut pts: Vec<[f64; 4]> = (0..=p)
+            .map(|j| {
+                let idx = if backwards { i - j } else { i - p + j };
+                let x = self.points[idx];
+                match &self.weights {
+                    // Stored unweighted, weighted as `w·x`.
+                    Some(ws) => {
+                        let w = ws[idx];
+                        [w * x[0], w * x[1], w * x[2], w]
+                    }
+                    None => [x[0], x[1], x[2], 1.0],
+                }
+            })
+            .collect();
+        for r in (1..=p).rev() {
+            for j in 0..r {
+                let a = kk(j as isize + 1 - r as isize);
+                let b = kk(j as isize + 1);
+                let den = b - a;
+                let al = if den.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                    1.0
+                } else {
+                    (t - a) / den
+                };
+                let be = 1.0 - al;
+                for c in 0..4 {
+                    pts[j][c] = al * pts[j + 1][c] + be * pts[j][c];
+                }
+            }
+        }
+        let m = order.min(p);
+        for q in 1..=m {
+            for k in (q..=m).rev() {
+                let dk = kk(k as isize - q as isize + 1) - t;
+                let f = if dk.abs() <= KNOT_DIFFERENCE_TOLERANCE {
+                    0.0
+                } else {
+                    (p - q + 1) as f64 / dk
+                };
+                for c in 0..4 {
+                    pts[k][c] = (pts[k][c] - pts[k - 1][c]) * f;
+                }
+            }
+        }
+        if rational {
+            let inv_w = 1.0 / pts[0][3];
+            for x in pts[0].iter_mut().take(3) {
+                *x *= inv_w;
+            }
+            for k in 1..=m {
+                let mut acc = pts[k];
+                for ii in 1..=k {
+                    let f = binomial(k, ii) * pts[ii][3];
+                    let sv = pts[k - ii];
+                    for c in 0..3 {
+                        acc[c] -= f * sv[c];
+                    }
+                }
+                for x in acc.iter_mut().take(3) {
+                    *x *= inv_w;
+                }
+                pts[k] = acc;
+            }
+        }
+        (0..=order)
+            .map(|a| {
+                if a > m {
+                    [0.0; 3]
+                } else {
+                    [pts[a][0], pts[a][1], pts[a][2]]
+                }
+            })
+            .collect()
     }
 
     /// Inserts the knot `t` until it has multiplicity `mult` (at most one more than the
