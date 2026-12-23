@@ -1512,6 +1512,127 @@ pub fn pad_outline(
     }
 }
 
+/// The SMD roundness a document's design rules ask for: a fraction of the shorter
+/// side, clamped to a minimum and maximum radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmdRoundness {
+    /// The radius as a fraction of the shorter side.
+    pub fraction: f64,
+    /// The smallest radius.
+    pub minimum: i32,
+    /// The largest radius.
+    pub maximum: i32,
+}
+
+/// The roundness (percent) an SMD of `dx` by `dy` and own roundness `own` has on a
+/// board: in a library, or when it is fully round, its own; otherwise the rules'
+/// radius (the shorter side times half the fraction, truncated, raised to the
+/// minimum, then lowered to the maximum) as a percentage of the shorter side,
+/// rounded and at most 100, but never below the own roundness.
+#[must_use]
+pub fn smd_roundness(rules: &SmdRoundness, library: bool, dx: i32, dy: i32, own: u8) -> u8 {
+    if library || own == 100 {
+        return own;
+    }
+    let m = dx.min(dy);
+    let r = trunc(f64::from(m) * rules.fraction * 0.5)
+        .max(rules.minimum)
+        .min(rules.maximum);
+    if m == 0 {
+        return own;
+    }
+    let pct = round(f64::from(r) * 200.0 / f64::from(m)).min(100);
+    if pct < i32::from(own) {
+        own
+    } else {
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        let b = pct as u8;
+        b
+    }
+}
+
+/// The roundness an SMD keeps once its shorter side `m` grows by `mask` on each
+/// side: the same corner radius as a percentage of the grown side, rounded and at
+/// most 100. Nothing is left round when the side is gone or the mask shrinks it
+/// away, or when it was not round.
+#[must_use]
+pub fn stop_roundness(m: i32, roundness: u8, mask: i32) -> u8 {
+    if m <= 0 || mask.wrapping_mul(-2) >= m || roundness == 0 {
+        return 0;
+    }
+    if mask == 0 {
+        return roundness;
+    }
+    if roundness > 99 {
+        return 100;
+    }
+    let grown = f64::from(roundness) / 100.0 * f64::from(m) + f64::from(mask.wrapping_mul(2));
+    if grown <= 0.0 {
+        return 0;
+    }
+    let den = f64::from(mask.wrapping_mul(2).wrapping_add(m));
+    if den <= 0.0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let b = (grown / den * 100.0).round() as i64 as u8;
+    b.min(100)
+}
+
+/// An SMD, for its outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmdGeometry {
+    /// The centre.
+    pub at: (i32, i32),
+    /// The width.
+    pub dx: i32,
+    /// The height.
+    pub dy: i32,
+    /// The roundness the design rules give it ([`smd_roundness`]).
+    pub roundness: u8,
+    /// The placed rotation and mirror ([`Transform`] flags).
+    pub flags: u16,
+}
+
+/// The outline of an SMD on a layer it is on, grown by `offset`: a rectangle of
+/// its size turned by it, its corners rounded. On a stop layer it grows by the
+/// mask on each side (with [`stop_roundness`]), or has no outline without an
+/// opening. A square SMD that is fully round, with `flags` bit 1, is an exact
+/// disc. An SMD with a half side of 0 has no outline.
+#[must_use]
+pub fn smd_outline(smd: &SmdGeometry, layer: ContactLayer, offset: i32, flags: u32) -> Vec<Piece> {
+    let (mut hw, mut hh) = (smd.dx / 2, smd.dy / 2);
+    if hw == 0 || hh == 0 {
+        return Vec::new();
+    }
+    let mut roundness = smd.roundness;
+    match layer {
+        ContactLayer::Stop(None) => return Vec::new(),
+        ContactLayer::Stop(Some(m)) => {
+            roundness = stop_roundness(smd.dx.min(smd.dy), roundness, m);
+            hw = hw.wrapping_add(m);
+            hh = hh.wrapping_add(m);
+        }
+        ContactLayer::Drill | ContactLayer::Copper => {}
+    }
+    if flags & 1 != 0 && hw == hh && roundness == 100 {
+        return vec![Piece::Disc {
+            centre: smd.at,
+            radius: hw.wrapping_add(offset),
+        }];
+    }
+    let t = Transform::new(smd.flags, (0, 0), None);
+    vec![Piece::Contour(rect_shape(
+        smd.at,
+        hw.wrapping_mul(2),
+        hh.wrapping_mul(2),
+        offset,
+        roundness,
+        &t,
+        flag_code(flags),
+    ))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2058,5 +2179,91 @@ mod tests {
             ))]
         );
         assert!(pad_outline(&pad(6, 0), &r, ContactLayer::Copper, 2000, 6, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn smd_roundness_follows_the_rules_and_the_mask() {
+        let r = SmdRoundness {
+            fraction: 0.5,
+            minimum: 0,
+            maximum: 1000,
+        };
+        // 1000 x 2000, fraction 0.5: radius 250, 50 % of the shorter side.
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 0), 50);
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 70), 70);
+        assert_eq!(smd_roundness(&r, true, 1000, 2000, 10), 10);
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 100), 100);
+        let tight = SmdRoundness { maximum: 100, ..r };
+        assert_eq!(smd_roundness(&tight, false, 1000, 2000, 0), 20);
+        let wide = SmdRoundness { minimum: 900, ..r };
+        assert_eq!(smd_roundness(&wide, false, 1000, 2000, 0), 100);
+        // The mask keeps the corner radius: 50 % of 1000 grown by 100 a side is
+        // (500 + 200) / 1200, 58 %.
+        assert_eq!(stop_roundness(1000, 50, 100), 58);
+        assert_eq!(stop_roundness(1000, 50, 0), 50);
+        assert_eq!(stop_roundness(1000, 100, 100), 100);
+        assert_eq!(stop_roundness(1000, 0, 100), 0);
+        assert_eq!(stop_roundness(1000, 50, -500), 0);
+        assert_eq!(stop_roundness(0, 50, 10), 0);
+    }
+
+    #[test]
+    fn smds_are_rounded_rectangles_or_discs() {
+        let smd = SmdGeometry {
+            at: (10, 20),
+            dx: 1000,
+            dy: 1000,
+            roundness: 100,
+            flags: 0,
+        };
+        let id = Transform::new(0, (0, 0), None);
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Copper, 5, 1),
+            vec![Piece::Disc {
+                centre: (10, 20),
+                radius: 505
+            }]
+        );
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Copper, 5, 0),
+            vec![Piece::Contour(rect_shape(
+                (10, 20),
+                1000,
+                1000,
+                5,
+                100,
+                &id,
+                -1
+            ))]
+        );
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Stop(Some(50)), 0, 1),
+            vec![Piece::Disc {
+                centre: (10, 20),
+                radius: 550
+            }]
+        );
+        assert!(smd_outline(&smd, ContactLayer::Stop(None), 0, 0).is_empty());
+        let thin = SmdGeometry { dx: 1, ..smd };
+        assert!(smd_outline(&thin, ContactLayer::Copper, 0, 0).is_empty());
+        let rect = SmdGeometry {
+            dy: 2000,
+            roundness: 50,
+            flags: 0x400,
+            ..smd
+        };
+        let t = Transform::new(0x400, (0, 0), None);
+        assert_eq!(
+            smd_outline(&rect, ContactLayer::Stop(Some(100)), 0, 4),
+            vec![Piece::Contour(rect_shape(
+                (10, 20),
+                1200,
+                2200,
+                0,
+                58,
+                &t,
+                -2
+            ))]
+        );
     }
 }
