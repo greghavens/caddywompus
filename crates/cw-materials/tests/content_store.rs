@@ -54,3 +54,49 @@ fn localization_tables_parse() {
     .unwrap();
     assert_eq!(deu.get("Granite"), Some("Granit"));
 }
+
+#[test]
+fn native_catalog_keeps_every_store_exactly() {
+    use cw_materials::native::{NativeCatalog, NativeStore};
+    let Some(dir) = std::env::var_os("CW_TEST_CONTENT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let mut catalog = NativeCatalog::default();
+    let mut originals = Vec::new();
+    for (name, ..) in STORES {
+        let data = std::fs::read(dir.join(name).join("data")).unwrap();
+        catalog.stores.push(NativeStore {
+            name: name.to_owned(),
+            store: Store::read(&data).unwrap(),
+            info: cw_materials::native::InfoIndex::default(),
+            localizations: Vec::new(),
+        });
+        originals.push(data);
+    }
+    let back = NativeCatalog::read(&catalog.write().unwrap()).unwrap();
+    for (s, data) in back.stores.iter().zip(&originals) {
+        assert!(s.store.to_bytes().unwrap() == *data, "{}", s.name);
+    }
+}
+
+#[test]
+fn embedded_native_catalog_loads() {
+    let catalog = cw_materials::native::native_catalog().unwrap();
+    let ids = [
+        ("advancedphysical", "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C"),
+        ("advancedappearance", "BA5EE55E-9982-449B-9D66-9F036540E140"),
+        ("physical", "AD121259-C03E-4A1D-92D8-59A22B4807AD"),
+        ("appearance", "314DE259-5443-4621-BFBD-1730C6CC9AE9"),
+    ];
+    for ((name, schemas, assets), (id_store, id)) in STORES.iter().zip(ids) {
+        let s = catalog.store(name).unwrap();
+        assert_eq!(*name, id_store);
+        assert_eq!(s.store.schemas().count(), *schemas, "{name}");
+        assert_eq!(s.store.assets().count(), *assets, "{name}");
+        assert_eq!(s.store.library_id(), Some(id), "{name}");
+        assert_eq!(s.localizations.len(), 15, "{name}");
+    }
+    let info = &catalog.store("advancedphysical").unwrap().info;
+    assert_eq!((info.master.len(), info.detail.len()), (327, 90));
+}
