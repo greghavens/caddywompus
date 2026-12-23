@@ -56,6 +56,9 @@ pub enum Kind {
     Tab,
     /// A colour with alpha: the default `AARRGGBB` text.
     Color(String),
+    /// A list filled from the material libraries: the default value and the list
+    /// (`material-category`, `material-name`, `appearance-category`, `appearance-name`).
+    Catalog(String, String),
 }
 
 /// One list item: its stored value, its text, and the (option, value) it is offered with.
@@ -103,7 +106,11 @@ impl Item {
             Kind::Bool(b) => json!(b),
             Kind::Int(v, _, _) => json!(v),
             Kind::Double(v, _, _, _) => json!(v),
-            Kind::Text(t) | Kind::Choice(t, _) | Kind::Label(t) | Kind::Color(t) => json!(t),
+            Kind::Text(t)
+            | Kind::Choice(t, _)
+            | Kind::Label(t)
+            | Kind::Color(t)
+            | Kind::Catalog(t, _) => json!(t),
             Kind::Heading | Kind::Tab => Value::Null,
         }
     }
@@ -226,6 +233,22 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
                     id,
                     label,
                     kind: Kind::Double(n(0), n(1), n(2), n(3)),
+                    parent: None,
+                    when: None,
+                })
+            }
+            "catalog" => {
+                let id = next();
+                let (head, label) = split_n(&next(), 2);
+                let d = if head[1] == "-" {
+                    String::new()
+                } else {
+                    head[1].replace('_', " ")
+                };
+                Some(Item {
+                    id,
+                    label,
+                    kind: Kind::Catalog(d, head[0].clone()),
                     parent: None,
                     when: None,
                 })
@@ -434,6 +457,7 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
                     ui.label(current.as_str().unwrap_or(""));
                     None
                 }
+                Kind::Catalog(_, list) => catalog_list(ui, &item.id, list, &current, items, values),
                 Kind::Color(_) => {
                     let argb = u32::from_str_radix(current.as_str().unwrap_or(""), 16).unwrap_or(0);
                     let [a, r, g, b] = argb.to_be_bytes();
@@ -458,6 +482,76 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
         }
     }
     changed
+}
+
+/// The material-library list `list` of option `id`: categories list the library's
+/// categories; names list the entries of the category option beside them (all entries
+/// while it is empty), storing the asset id. Returns the newly picked value.
+fn catalog_list(
+    ui: &mut Ui,
+    id: &str,
+    list: &str,
+    current: &Value,
+    items: &[Item],
+    values: &BTreeMap<String, Value>,
+) -> Option<Value> {
+    let libs = crate::materials::libraries();
+    let (entries, category_option) = if list.starts_with("material") {
+        (&libs.materials, "PhysicalMaterialCategoryID")
+    } else {
+        (&libs.appearances, "VisualMaterialCategoryID")
+    };
+    let value = current.as_str().unwrap_or("").to_owned();
+    // Only the Fusion libraries ship with the application; another library lists nothing.
+    let library = value_of(
+        if list.starts_with("material") {
+            "PhysicalMaterialLibraryID"
+        } else {
+            "VisualMaterialLibraryID"
+        },
+        items,
+        values,
+    );
+    let shipped = matches!(
+        library.as_str(),
+        Some(crate::materials::MATERIAL_LIBRARY | crate::materials::APPEARANCE_LIBRARY)
+    );
+    let offered: Vec<(String, String)> = if !shipped {
+        Vec::new()
+    } else if list.ends_with("category") {
+        crate::materials::categories(entries)
+            .into_iter()
+            .map(|c| (c.to_owned(), c.to_owned()))
+            .collect()
+    } else {
+        let category = value_of(category_option, items, values)
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        entries
+            .iter()
+            .filter(|e| category.is_empty() || e.category == category)
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .collect()
+    };
+    let shown = offered
+        .iter()
+        .find(|(v, _)| *v == value)
+        .map_or(value.as_str(), |(_, l)| l.as_str());
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(("pref", id))
+        .width(250.0)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                for (v, l) in &offered {
+                    if ui.selectable_label(*v == value, l).clicked() {
+                        picked = Some(json!(v));
+                    }
+                }
+            });
+        });
+    picked
 }
 
 /// The stored value of the page option `id`, or its default.
