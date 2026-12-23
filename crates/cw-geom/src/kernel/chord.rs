@@ -1,10 +1,13 @@
 //! The kernel's chords: stretches of a curve that a hull test keeps, trimmed plane by plane.
 
 use super::curve::KernelCurve;
+use super::curve_function::seek;
 use super::curve_function::{CurveFunction, CurveRoot};
+use super::cvec::RESNOR;
 use super::cvec::{Cvec, NULL_VALUE};
 use super::function::{Finder, RootFunction};
 use super::fval::Fval;
+use super::fval::RootType;
 use super::interval::Interval;
 
 /// The kernel's `PLANE_DISTANCE`: the signed distance along a curve from the plane through
@@ -87,6 +90,108 @@ impl<'a> CurveRoot<'a> for PlaneDistance<'a> {
     }
 }
 
+/// One stretch of a chord: the curve points at its ends.
+#[derive(Clone, Debug)]
+pub(crate) struct ChordPiece<'a> {
+    pub lo: Cvec<'a>,
+    pub hi: Cvec<'a>,
+}
+
+/// The kernel's `CHORD`: a list of stretches of one curve. The chord is null when its first
+/// stretch starts at the null parameter.
+#[derive(Clone, Debug)]
+pub(crate) struct Chord<'a> {
+    pub curve: &'a KernelCurve,
+    pub pieces: Vec<ChordPiece<'a>>,
+}
+
+impl<'a> Chord<'a> {
+    /// The chord of `curve` between the parameters `lo` and `hi`.
+    pub(crate) fn new(curve: &'a KernelCurve, lo: f64, hi: f64) -> Self {
+        Self {
+            curve,
+            pieces: vec![ChordPiece {
+                lo: Cvec::new(curve, lo, 0),
+                hi: Cvec::new(curve, hi, 0),
+            }],
+        }
+    }
+
+    /// Whether nothing is left of the chord.
+    pub(crate) fn is_null(&self) -> bool {
+        self.pieces[0].lo.t == NULL_VALUE
+    }
+
+    /// The kernel's `CHORD::trim_with_plane`: keeps the parts of each stretch on the inner
+    /// side of the plane through `point` with unit outward normal `normal`, moved `tol` along
+    /// the normal.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn trim_with_plane(&mut self, point: [f64; 3], normal: [f64; 3], tol: f64) {
+        let first = &self.pieces[0];
+        let range = Interval::new(first.lo.t, first.hi.t);
+        let origin = [
+            tol * normal[0] + point[0],
+            tol * normal[1] + point[1],
+            tol * normal[2] + point[2],
+        ];
+        let mut d = PlaneDistance::new(self.curve, range, RESNOR, origin, normal);
+        let mut out: Vec<ChordPiece<'a>> = Vec::new();
+        for mut piece in std::mem::take(&mut self.pieces) {
+            let lo = d
+                .sample(&mut piece.lo.clone())
+                .expect("plane distance sample");
+            let hi = d
+                .sample(&mut piece.hi.clone())
+                .expect("plane distance sample");
+            d.state.roots.clear();
+            d.state.fresh = true;
+            d.state.first_new = None;
+            seek(&mut d, &lo, &hi, 0);
+            let roots = d.state.roots.clone();
+            if roots.is_empty() {
+                if lo.f[0] > 0.0 {
+                    if out.is_empty() {
+                        piece.lo.overwrite(NULL_VALUE, 0);
+                        out.push(piece);
+                    }
+                    // Otherwise the stretch is dropped.
+                } else {
+                    out.push(piece);
+                }
+                continue;
+            }
+            if lo.f[0] > 0.0 && roots[0].entry == RootType::Positive {
+                piece.lo = d.cf.cvec(&roots[0].at);
+            }
+            let saved_hi = piece.hi.clone();
+            let mut i = 0;
+            while i < roots.len() {
+                if roots[i].leave == RootType::Positive {
+                    piece.hi = d.cf.cvec(&roots[i].at);
+                    i += 1;
+                    while i < roots.len() && roots[i].entry != RootType::Positive {
+                        i += 1;
+                    }
+                    if i >= roots.len() {
+                        break;
+                    }
+                    out.push(piece);
+                    piece = ChordPiece {
+                        lo: d.cf.cvec(&roots[i].at),
+                        hi: saved_hi.clone(),
+                    };
+                }
+                i += 1;
+            }
+            out.push(piece);
+        }
+        while out.len() > 1 && out[0].lo.t == NULL_VALUE {
+            out.remove(0);
+        }
+        self.pieces = out;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +214,27 @@ mod tests {
         );
         let v = d.fval(1.5, 0).unwrap();
         assert_eq!((v.t, v.f), (1.5, [1.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_chord_is_trimmed_to_the_inner_side_of_a_plane() {
+        let l = KernelCurve::Straight {
+            root: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        let mut c = Chord::new(&l, 0.0, 2.0);
+        c.trim_with_plane([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0);
+        assert_eq!(c.pieces.len(), 1);
+        assert!((c.pieces[0].lo.t - 0.0).abs() < 1e-12);
+        assert!((c.pieces[0].hi.t - 1.0).abs() < 1e-9);
+        c.trim_with_plane([0.5, 0.0, 0.0], [-1.0, 0.0, 0.0], 0.0);
+        assert!((c.pieces[0].lo.t - 0.5).abs() < 1e-9);
+        assert!((c.pieces[0].hi.t - 1.0).abs() < 1e-9);
+        assert!(!c.is_null());
+        // A plane with the whole chord outside it leaves nothing.
+        c.trim_with_plane([3.0, 0.0, 0.0], [-1.0, 0.0, 0.0], 0.0);
+        assert!(c.is_null());
     }
 }
