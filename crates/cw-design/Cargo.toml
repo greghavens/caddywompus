@@ -17,6 +17,7 @@ cw-math = { path = "../cw-math" }
 # The naming tags that name B-Rep faces and edges for their attributes.
 cw-pim = { path = "../cw-pim" }
 cw-sketch = { path = "../cw-sketch" }
+cw-topology = { path = "../cw-topology" }
 cw-units = { path = "../cw-units" }
 # The persisted design payload (journal and structure snapshot) is JSON; the same serde
 # versions cw-f3d already uses, so the lock file gains no new package.
