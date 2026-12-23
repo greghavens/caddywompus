@@ -363,6 +363,32 @@ impl BRepBody {
             kept.owner = owner;
             parts.coedges.push(kept);
         }
+        // The kept loops name their co-edges by the new numbering, and every edge's
+        // stored first co-edge follows it (or is cleared when its co-edge went).
+        let remap_coedge = |c: CoEdgeId| -> Option<CoEdgeId> {
+            let m = coedge_map.get(c.index() as usize).copied()?;
+            (m != u32::MAX).then(|| CoEdgeId::new(m))
+        };
+        for face in &mut parts.faces {
+            face.loops = face
+                .loops
+                .iter()
+                .filter_map(|l| {
+                    let m = loop_map.get(l.index() as usize).copied()?;
+                    (m != u32::MAX).then(|| LoopId::new(m))
+                })
+                .collect();
+        }
+        for loop_ in &mut parts.loops {
+            loop_.coedges = loop_
+                .coedges
+                .iter()
+                .filter_map(|c| remap_coedge(*c))
+                .collect();
+        }
+        for edge in &mut parts.edges {
+            edge.coedge = edge.coedge.and_then(remap_coedge);
+        }
         parts.wires = old
             .wires
             .iter()
