@@ -1,0 +1,828 @@
+//! Building a law of a class from the arguments the parser read, with the kernel's checks.
+//!
+//! Each class checks its arguments' count, kinds and sizes. A failed check is a problem
+//! ([`Problems::problem`]); a carrying-on caller goes on and builds the law anyway, sometimes
+//! into a hard error or input the kernel does not survive. Most size checks are skipped once a
+//! carrying-on caller has met a problem ([`Problems::checks_skipped`]).
+
+use crate::data::LawData;
+use crate::eval::{self, START};
+use crate::law::{Kind, Law};
+use crate::problem::{LawError, Problems, Result, safe_int, truncate};
+use crate::registry::Class;
+
+const NO_LAW: LawError = LawError::Crash("a missing law is used");
+
+fn toxic(p: &mut dyn Problems) -> Result<()> {
+    p.problem()
+}
+
+/// Whether `law` gives `n` outputs; a problem when not (or when there is no law).
+fn crd(p: &mut dyn Problems, law: Option<&Law>, n: i32) -> Result<bool> {
+    if let Some(l) = law
+        && l.return_dim()? == n
+    {
+        return Ok(true);
+    }
+    toxic(p)?;
+    Ok(false)
+}
+
+/// Whether `law` takes `n` inputs; a problem when not.
+fn ctd(p: &mut dyn Problems, law: Option<&Law>, n: i32) -> Result<bool> {
+    if let Some(l) = law
+        && l.take_dim()? == n
+    {
+        return Ok(true);
+    }
+    toxic(p)?;
+    Ok(false)
+}
+
+/// Whether `law` is of the class numbered `id`; a problem when not.
+fn check_type(p: &mut dyn Problems, law: Option<&Law>, id: i32) -> Result<bool> {
+    if let Some(l) = law
+        && l.id()? == id
+    {
+        return Ok(true);
+    }
+    toxic(p)?;
+    Ok(false)
+}
+
+/// Whether `data` is of the kind numbered `id`; a problem when not.
+fn cdt(p: &mut dyn Problems, data: Option<&LawData>, id: i32) -> Result<bool> {
+    if let Some(d) = data
+        && d.kind().type_id() == id
+    {
+        return Ok(true);
+    }
+    toxic(p)?;
+    Ok(false)
+}
+
+/// The kernel's constant test on an argument it calls into.
+fn constant(law: Option<&Law>) -> Result<bool> {
+    law.ok_or(NO_LAW)?.is_constant()
+}
+
+fn at(laws: &[Option<Law>], i: usize) -> Option<&Law> {
+    laws.get(i).and_then(Option::as_ref)
+}
+
+/// An argument the kernel reads, which may lie past the arguments given.
+fn read(laws: &[Option<Law>], i: usize) -> Result<Option<&Law>> {
+    match laws.get(i) {
+        Some(l) => Ok(l.as_ref()),
+        None => Err(LawError::Crash("an argument past the ones given is read")),
+    }
+}
+
+fn held(data: &LawData) -> Option<&Law> {
+    data.held_law()
+}
+
+fn unported(what: &'static str) -> Result<Option<Law>> {
+    Err(LawError::Unported(what))
+}
+
+/// A binary class over `left` and `right`.
+pub(crate) fn binary(
+    p: &mut dyn Problems,
+    class: Class,
+    left: Option<Law>,
+    right: Option<Law>,
+) -> Result<Option<Law>> {
+    use Class as C;
+    match class {
+        C::Composite => {
+            if left.is_none() || right.is_none() {
+                toxic(p)?;
+            }
+            if !p.checks_skipped() {
+                let r = right.as_ref().ok_or(NO_LAW)?.return_dim()?;
+                let t = left.as_ref().ok_or(NO_LAW)?.take_dim()?;
+                if r < t {
+                    toxic(p)?;
+                }
+            }
+        }
+        C::Division => {
+            if left.is_none() {
+                toxic(p)?;
+            }
+            if !p.checks_skipped() {
+                crd(p, right.as_ref(), 1)?;
+            }
+        }
+        C::Minus | C::Plus | C::Times => {
+            if left.is_none() || right.is_none() {
+                toxic(p)?;
+            }
+        }
+        _ => {
+            if !p.checks_skipped() {
+                crd(p, left.as_ref(), 1)?;
+                crd(p, right.as_ref(), 1)?;
+            }
+        }
+    }
+    let law = Law::new(Kind::Binary {
+        class,
+        left,
+        right: right.clone(),
+    });
+    if class == C::Division
+        && let Some(r) = &right
+        && r.return_dim()? > 1
+    {
+        return Err(LawError::Hard(0x1771b));
+    }
+    Ok(Some(law))
+}
+
+/// A unary class over `sub`.
+pub(crate) fn unary(p: &mut dyn Problems, class: Class, sub: Option<Law>) -> Result<Option<Law>> {
+    use Class as C;
+    match class {
+        C::Negate => {
+            if sub.is_none() {
+                toxic(p)?;
+            }
+        }
+        C::Norm | C::Size => {
+            if sub.is_none() {
+                toxic(p)?;
+            }
+            return unported("the laws a NORM or SIZE builds for itself");
+        }
+        C::Surfnorm => {
+            if sub.is_none() {
+                toxic(p)?;
+            }
+            if !p.checks_skipped() {
+                if sub.as_ref().ok_or(NO_LAW)?.take_dim()? > 2 {
+                    toxic(p)?;
+                }
+                crd(p, sub.as_ref(), 3)?;
+            }
+            return unported("the laws a SURFNORM builds for itself");
+        }
+        C::Frenet => {
+            if !p.checks_skipped() {
+                crd(p, sub.as_ref(), 3)?;
+            }
+            return unported("the laws a FRENET builds for itself");
+        }
+        _ => {
+            if !p.checks_skipped() {
+                crd(p, sub.as_ref(), 1)?;
+            }
+        }
+    }
+    Ok(Some(Law::new(Kind::Unary { class, sub })))
+}
+
+/// A named constant.
+pub(crate) fn constant_class(class: Class) -> Law {
+    let value = match class {
+        Class::True => 1.0,
+        Class::E => std::f64::consts::E,
+        Class::Pi => std::f64::consts::PI,
+        _ => 0.0,
+    };
+    Law::new(Kind::Constant {
+        class: Some(class),
+        value,
+    })
+}
+
+fn multiple_node(class: Class, laws: Vec<Option<Law>>) -> Option<Law> {
+    Some(Law::new(Kind::Multiple {
+        class,
+        subs: Some(laws),
+    }))
+}
+
+/// The checks of the conic lines: four arguments, two positions and two scalars.
+fn conic_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    if laws.len() == 4 {
+        if !p.checks_skipped() {
+            crd(p, at(laws, 0), 3)?;
+            crd(p, at(laws, 1), 3)?;
+            crd(p, at(laws, 2), 1)?;
+            crd(p, at(laws, 3), 1)?;
+        }
+    } else {
+        toxic(p)?;
+    }
+    Ok(())
+}
+
+/// The checks POSTRANS, VECTRANS and SCALETRANS share.
+fn postrans_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    if laws.len() == 2 {
+        if p.checks_skipped() {
+            return Ok(());
+        }
+        match at(laws, 0) {
+            None => toxic(p)?,
+            Some(l) => {
+                let r = l.return_dim()?;
+                if r != 1 && r != 3 {
+                    toxic(p)?;
+                }
+            }
+        }
+        if let Some(l) = at(laws, 1) {
+            let r = l.return_dim()?;
+            if r == 1 || r == 13 {
+                return Ok(());
+            }
+        }
+    }
+    toxic(p)
+}
+
+/// The constructor checks of the cyclides: at least `need` arguments, the first `need`
+/// constants, and the first two giving a real square root.
+fn cyclide_ctor(laws: &[Option<Law>], need: usize) -> Result<()> {
+    if laws.len() < need {
+        return Err(LawError::Hard(0x17716));
+    }
+    for i in 0..need {
+        if !constant(at(laws, i))? {
+            return Err(LawError::Hard(0x17711));
+        }
+    }
+    let a = eval::eval1(at(laws, 0).ok_or(NO_LAW)?, 0.0)?;
+    let b = eval::eval1(at(laws, 1).ok_or(NO_LAW)?, 0.0)?;
+    for i in 2..need {
+        eval::eval1(at(laws, i).ok_or(NO_LAW)?, 0.0)?;
+    }
+    if a * a - b * b < 0.0 {
+        return Err(LawError::Hard(0x1772c));
+    }
+    Ok(())
+}
+
+/// A multiple class over `laws`.
+pub(crate) fn multiple(
+    p: &mut dyn Problems,
+    class: Class,
+    laws: Vec<Option<Law>>,
+) -> Result<Option<Law>> {
+    use Class as C;
+    let n = laws.len();
+    match class {
+        C::Arctan => {
+            if n > 2 {
+                toxic(p)?;
+            }
+            if !p.checks_skipped() {
+                for l in &laws {
+                    crd(p, l.as_ref(), 1)?;
+                }
+            }
+            unported("the pieces an ARCTAN builds for itself")
+        }
+        C::Bend => {
+            if n != 4 {
+                toxic(p)?;
+            } else if !p.checks_skipped() {
+                crd(p, at(&laws, 0), 3)?;
+                crd(p, at(&laws, 1), 3)?;
+                crd(p, at(&laws, 2), 3)?;
+                if crd(p, at(&laws, 3), 1)? && at(&laws, 3).ok_or(NO_LAW)?.take_dim()? > 1 {
+                    toxic(p)?;
+                }
+            }
+            unported("the laws a BEND builds for itself")
+        }
+        C::ConicLine | C::ConicTroughLine => {
+            conic_check(p, &laws)?;
+            Ok(multiple_node(class, laws))
+        }
+        C::Cross | C::Dot => {
+            if class == C::Cross {
+                if n != 2 {
+                    toxic(p)?;
+                }
+                if read(&laws, 0)?.is_none() || read(&laws, 1)?.is_none() {
+                    toxic(p)?;
+                }
+                if n != 2 {
+                    return Err(LawError::Hard(0x1770f));
+                }
+            } else if n != 2 || at(&laws, 0).is_none() || at(&laws, 1).is_none() {
+                toxic(p)?;
+                if n != 2 {
+                    return Err(LawError::Hard(0x1770e));
+                }
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::Cyclide | C::CyclidePerp => {
+            cyclide_ctor(&laws, 3)?;
+            Ok(multiple_node(class, laws))
+        }
+        C::Dcyclide => {
+            if n != 5 {
+                toxic(p)?;
+            }
+            for l in &laws {
+                let ok = match l {
+                    None => false,
+                    Some(l) => l.is_constant()?,
+                };
+                if !ok {
+                    toxic(p)?;
+                    break;
+                }
+            }
+            cyclide_ctor(&laws, 5)?;
+            Ok(multiple_node(class, laws))
+        }
+        C::Derivative => derivative(p, laws),
+        C::Domain => {
+            if n == 0 || n.is_multiple_of(2) || at(&laws, 0).is_none() {
+                toxic(p)?;
+            } else if !p.checks_skipped() {
+                for l in &laws[1..] {
+                    crd(p, l.as_ref(), 1)?;
+                    ctd(p, l.as_ref(), 0)?;
+                }
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::Log => {
+            if n > 2 {
+                toxic(p)?;
+            } else if !p.checks_skipped() {
+                crd(p, at(&laws, 0), 1)?;
+                if n == 2 {
+                    crd(p, at(&laws, 1), 1)?;
+                }
+            }
+            let laws = match n {
+                1 => vec![laws[0].clone(), Some(Law::constant(10.0))],
+                2 => laws,
+                _ => return Err(LawError::Hard(0x17711)),
+            };
+            if !constant(at(&laws, 1))? {
+                return Err(LawError::Hard(0x17711));
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::Max | C::Min | C::Vector => {
+            if !p.checks_skipped() {
+                for l in &laws {
+                    crd(p, l.as_ref(), 1)?;
+                }
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::MinRotation => {
+            min_rotation_check(p, &laws)?;
+            unported("the frames a MINROT works out for itself")
+        }
+        C::Mod => {
+            if n == 2 {
+                if !p.checks_skipped() {
+                    crd(p, at(&laws, 0), 1)?;
+                    crd(p, at(&laws, 1), 1)?;
+                }
+            } else {
+                toxic(p)?;
+            }
+            let second = read(&laws, 1)?.cloned();
+            let subs = laws[0].clone().map(|first| vec![Some(first), second]);
+            Ok(Some(Law::new(Kind::Multiple { class, subs })))
+        }
+        C::MultipleCurve | C::MultipleCurveperp => {
+            multiple_curve_check(p, &laws)?;
+            unported("the pieces a multiple curve works out for itself")
+        }
+        C::PermanentDomain => {
+            if n.is_multiple_of(2) || at(&laws, 0).is_none() {
+                toxic(p)?;
+            } else if !p.checks_skipped() {
+                for l in &laws[1..] {
+                    crd(p, l.as_ref(), 1)?;
+                    ctd(p, l.as_ref(), 0)?;
+                }
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::Piecewise => {
+            match laws.last() {
+                Some(Some(last)) if n > 1 => {
+                    if !p.checks_skipped() {
+                        let r = last.return_dim()?;
+                        for (i, l) in laws[..n - 1].iter().enumerate() {
+                            crd(p, l.as_ref(), if i % 2 == 0 { 1 } else { r })?;
+                        }
+                    }
+                }
+                _ => toxic(p)?,
+            }
+            Ok(multiple_node(class, laws))
+        }
+        C::Postrans | C::Scaletrans | C::Vectrans => {
+            postrans_check(p, &laws)?;
+            if n != 2 {
+                return Err(LawError::Hard(match class {
+                    C::Postrans => 0x1775c,
+                    C::Scaletrans => 0x1775b,
+                    _ => 0x1775d,
+                }));
+            }
+            let subs = match (&laws[0], &laws[1]) {
+                (Some(_), Some(_)) => Some(laws),
+                _ => None,
+            };
+            Ok(Some(Law::new(Kind::Multiple { class, subs })))
+        }
+        C::Step => {
+            step(p, &laws)?;
+            Ok(multiple_node(class, laws))
+        }
+        C::Surfvec => {
+            if n == 3 {
+                if !p.checks_skipped() {
+                    crd(p, at(&laws, 0), 3)?;
+                    crd(p, at(&laws, 1), 3)?;
+                    crd(p, at(&laws, 2), 2)?;
+                }
+            } else {
+                toxic(p)?;
+            }
+            let (b, c) = (read(&laws, 1)?.cloned(), read(&laws, 2)?.cloned());
+            let subs = laws[0].clone().map(|a| vec![Some(a), b, c]);
+            Ok(Some(Law::new(Kind::Multiple { class, subs })))
+        }
+        C::Term => {
+            term(p, &laws)?;
+            Ok(multiple_node(class, laws))
+        }
+        C::TwistPath => {
+            if n == 3 {
+                if !p.checks_skipped() {
+                    crd(p, at(&laws, 0), 3)?;
+                    crd(p, at(&laws, 1), 3)?;
+                    crd(p, at(&laws, 2), 1)?;
+                }
+            } else {
+                toxic(p)?;
+                return Err(LawError::Hard(0x17710));
+            }
+            unported("the frame a TWIST builds for itself")
+        }
+        C::Unbend => {
+            if !(4..=5).contains(&n) {
+                toxic(p)?;
+            } else if !p.checks_skipped() {
+                match at(&laws, 0) {
+                    Some(l) if l.return_dim()? <= 3 => {}
+                    _ => toxic(p)?,
+                }
+                crd(p, at(&laws, 1), 3)?;
+                crd(p, at(&laws, 2), 3)?;
+                crd(p, at(&laws, 3), 1)?;
+                if n == 5 {
+                    crd(p, at(&laws, 4), 1)?;
+                }
+            }
+            unported("the laws an UNBEND builds for itself")
+        }
+        C::Draft => {
+            if n != 9 {
+                toxic(p)?;
+            } else {
+                check_type(p, at(&laws, 0), Class::Dcurve.id())?;
+                if !p.checks_skipped() {
+                    for (i, dim) in [3, 1, 1, 1, 3, 3, 3, 3].into_iter().enumerate() {
+                        crd(p, at(&laws, i + 1), dim)?;
+                    }
+                }
+            }
+            unported("the directions a DRAFT works out for itself")
+        }
+        _ => unreachable!("not a multiple class"),
+    }
+}
+
+fn derivative(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Option<Law>> {
+    let n = laws.len();
+    let mut ok = false;
+    if (2..=3).contains(&n) && at(&laws, 0).is_some() && at(&laws, 1).is_some() {
+        if p.checks_skipped() {
+            ok = true;
+        } else {
+            if at(&laws, 1).ok_or(NO_LAW)?.take_dim()? < 1 {
+                toxic(p)?;
+            }
+            if n != 3 || !crd(p, at(&laws, 2), 1)? {
+                ok = true;
+            } else {
+                let order = at(&laws, 2).ok_or(NO_LAW)?;
+                if order.take_dim()? > 1 {
+                    toxic(p)?;
+                }
+                let k = safe_int(p, eval::eval1(order, 1.0)?)?;
+                ok = (0..=1000).contains(&k);
+            }
+        }
+    }
+    if !ok {
+        toxic(p)?;
+    }
+    match n {
+        2 | 3 => {
+            if n == 3 {
+                safe_int(p, eval::eval1(read(&laws, 2)?.ok_or(NO_LAW)?, 1.0)?)?;
+            }
+            let index = read(&laws, 1)?.ok_or(NO_LAW)?.take_dim()?.wrapping_sub(1);
+            if index == 0
+                && let Some(f) = &laws[0]
+            {
+                eval::term_domain(f, 0, START)?;
+            }
+            unported("the derivative a D works out")
+        }
+        _ => Err(LawError::Hard(0x1770b)),
+    }
+}
+
+fn min_rotation_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    let n = laws.len();
+    if n == 2 || n == 4 {
+        if p.checks_skipped() {
+            return Ok(());
+        }
+        if n == 2 {
+            crd(p, at(laws, 1), 3)?;
+            if !crd(p, at(laws, 0), 3)? {
+                return Ok(());
+            }
+            let (_, d) = eval::term_domain(at(laws, 0).ok_or(NO_LAW)?, 0, START)?;
+            if d.kind == 1 {
+                return Ok(());
+            }
+            return toxic(p);
+        }
+        crd(p, at(laws, 0), 3)?;
+        crd(p, at(laws, 1), 3)?;
+        let third = crd(p, at(laws, 2), 1)?;
+        if !third || at(laws, 2).ok_or(NO_LAW)?.take_dim()? < 2 {
+            if !crd(p, at(laws, 3), 1)? {
+                return Ok(());
+            }
+            if at(laws, 3).ok_or(NO_LAW)?.take_dim()? < 2 {
+                return Ok(());
+            }
+        }
+    }
+    toxic(p)
+}
+
+fn multiple_curve_check(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    let n = laws.len();
+    if n < 2 {
+        return toxic(p);
+    }
+    if p.checks_skipped() {
+        return Ok(());
+    }
+    crd(p, at(laws, 0), 3)?;
+    for l in &laws[..n - 1] {
+        match l {
+            None => toxic(p)?,
+            Some(l) => {
+                let (_, d) = eval::term_domain(l, 0, START)?;
+                if d.kind != 1 || l.return_dim()? > 3 {
+                    toxic(p)?;
+                }
+            }
+        }
+    }
+    match &laws[n - 1] {
+        None => toxic(p)?,
+        Some(last) => {
+            let (_, d) = eval::term_domain(last, 0, START)?;
+            let r = last.return_dim()?;
+            if (d.kind != 1 && r != 1) || last.return_dim()? > 3 {
+                toxic(p)?;
+            }
+            if last.return_dim()? == 1 && last.take_dim()? > 1 {
+                toxic(p)?;
+            }
+            crd(p, at(laws, n - 2), 3)?;
+        }
+    }
+    Ok(())
+}
+
+fn step(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    let n = laws.len();
+    if n.is_multiple_of(2) {
+        toxic(p)?;
+    }
+    if laws.iter().any(Option::is_none) {
+        toxic(p)?;
+    } else if !p.checks_skipped() {
+        let mut i = 1;
+        while i < n {
+            let l = at(laws, i).ok_or(NO_LAW)?;
+            if !l.is_constant()? {
+                toxic(p)?;
+            }
+            if i > 1 {
+                let before = eval::eval1(at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
+                let this = eval::eval1(l, 0.0)?;
+                if this < before {
+                    toxic(p)?;
+                }
+            }
+            i += 2;
+        }
+    }
+    if n.is_multiple_of(2) {
+        return Err(LawError::Hard(0x17713));
+    }
+    let mut i = 1;
+    while i < n {
+        if !constant(at(laws, i))? {
+            return Err(LawError::Hard(0x17714));
+        }
+        if i > 1 {
+            let this = eval::eval1(at(laws, i).ok_or(NO_LAW)?, 0.0)?;
+            let before = eval::eval1(at(laws, i - 2).ok_or(NO_LAW)?, 0.0)?;
+            if this < before {
+                return Err(LawError::Hard(0x17715));
+            }
+        }
+        i += 2;
+    }
+    Ok(())
+}
+
+fn term(p: &mut dyn Problems, laws: &[Option<Law>]) -> Result<()> {
+    let n = laws.len();
+    if n == 2
+        && let Some(of) = at(laws, 0)
+    {
+        let ok = if !check_type(p, at(laws, 1), 0x17)? || p.checks_skipped() {
+            true
+        } else {
+            let k = safe_int(p, eval::eval1(at(laws, 1).ok_or(NO_LAW)?, 1.0)?)?;
+            k > 0 && k <= of.return_dim()?
+        };
+        if !ok {
+            toxic(p)?;
+        }
+    } else {
+        toxic(p)?;
+    }
+    if n != 2 {
+        return Err(LawError::Hard(0x1770c));
+    }
+    let index = read(laws, 1)?;
+    if !constant(index)? {
+        return Err(LawError::Hard(0x1770d));
+    }
+    let index = index.ok_or(NO_LAW)?;
+    let a = eval::eval1(index, 1.1)?;
+    let b = eval::eval1(index, 1.2)?;
+    if f64::from(truncate(a)) != b {
+        return Err(LawError::Hard(0x1770d));
+    }
+    Ok(())
+}
+
+/// A unary data class over `data`.
+pub(crate) fn unary_data(
+    p: &mut dyn Problems,
+    class: Class,
+    data: Option<LawData>,
+) -> Result<Option<Law>> {
+    use Class as C;
+    let kind = match class {
+        C::Bs3Surface
+        | C::GaussianCurvature
+        | C::MaxCurvature
+        | C::MeanCurvature
+        | C::MinCurvature
+        | C::Surface => 5,
+        C::Curvature => 1,
+        C::Curve | C::DistanceI | C::IntersectI | C::MinrotRail => 3,
+        C::Patterntrans => 9,
+        C::Pcurve => 4,
+        C::Spline => 10,
+        C::Wire => 2,
+        _ => unreachable!("not a unary data class"),
+    };
+    cdt(p, data.as_ref(), kind)?;
+    Ok(Some(Law::new(Kind::UnaryData { class, data })))
+}
+
+/// A multiple data class over `data`.
+pub(crate) fn multiple_data(
+    p: &mut dyn Problems,
+    class: Class,
+    data: Vec<LawData>,
+) -> Result<Option<Law>> {
+    use Class as C;
+    let n = data.len();
+    let d = |i: usize| data.get(i);
+    match class {
+        C::Curveperp | C::Surfperp => {
+            let (kind, last) = if class == C::Curveperp {
+                (3, 1)
+            } else {
+                (5, 2)
+            };
+            if !(2..=3).contains(&n) {
+                toxic(p)?;
+            } else {
+                cdt(p, d(0), kind)?;
+                if !p.checks_skipped() {
+                    if cdt(p, d(1), 6)? {
+                        crd(p, d(1).and_then(held), 3)?;
+                    }
+                    if n == 3 && cdt(p, d(2), 6)? {
+                        crd(p, d(2).and_then(held), last)?;
+                    }
+                }
+            }
+        }
+        C::Dcurve | C::Dpcurve | C::Dwire => {
+            let kind = match class {
+                C::Dcurve => 3,
+                C::Dpcurve => 4,
+                _ => 2,
+            };
+            let count_ok = if class == C::Dpcurve { n >= 2 } else { n == 2 };
+            if !count_ok {
+                toxic(p)?;
+            } else if cdt(p, d(0), kind)? && cdt(p, d(1), 6)? && !p.checks_skipped() {
+                let l = d(1).and_then(held);
+                if crd(p, l, 1)? && l.ok_or(NO_LAW)?.take_dim()? > 1 {
+                    toxic(p)?;
+                }
+            }
+        }
+        C::Dsurface | C::LengthParam => {
+            if n != 3 {
+                toxic(p)?;
+            } else {
+                cdt(p, d(0), if class == C::Dsurface { 5 } else { 3 })?;
+                if cdt(p, d(1), 6)? && cdt(p, d(2), 6)? && !p.checks_skipped() {
+                    let (a, b) = (d(1).and_then(held), d(2).and_then(held));
+                    let bad = if class == C::Dsurface {
+                        let first = crd(p, a, 1)?;
+                        if !first || a.ok_or(NO_LAW)?.take_dim()? < 2 {
+                            crd(p, b, 1)? && b.ok_or(NO_LAW)?.take_dim()? >= 2
+                        } else {
+                            true
+                        }
+                    } else {
+                        crd(p, a, 1)?
+                            && crd(p, b, 1)?
+                            && (a.ok_or(NO_LAW)?.take_dim()? >= 2
+                                || b.ok_or(NO_LAW)?.take_dim()? >= 2)
+                    };
+                    if bad {
+                        toxic(p)?;
+                    }
+                }
+            }
+        }
+        C::Map => {}
+        C::Rotate | C::Transform => {
+            if n == 1 {
+                cdt(p, d(0), 7)?;
+            } else if n != 2 {
+                toxic(p)?;
+            } else {
+                let mut skip_rest = false;
+                if cdt(p, d(0), 6)? {
+                    if p.checks_skipped() {
+                        skip_rest = true;
+                    } else {
+                        match d(0).and_then(held) {
+                            Some(l) if l.return_dim()? < 4 => {}
+                            _ => toxic(p)?,
+                        }
+                    }
+                }
+                if !skip_rest {
+                    cdt(p, d(1), 7)?;
+                }
+            }
+            return unported("the transform a ROTATE or TRANSFORM works out for itself");
+        }
+        _ => unreachable!("not a multiple data class"),
+    }
+    Ok(Some(Law::new(Kind::MultipleData { class, data })))
+}
