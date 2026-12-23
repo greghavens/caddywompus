@@ -29,6 +29,7 @@ mod make;
 mod minrot;
 mod multicur;
 mod ndiff;
+mod nmin;
 pub mod parse;
 mod poly;
 pub mod problem;
