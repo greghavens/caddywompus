@@ -563,18 +563,19 @@ fn pin_settings_defaults_and_display_snapshot() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_tolerance_storage() {
-    // U-PMI-10: turning tolerances off clears the type. U-PMI-11: symmetric stores −t/+t.
-    // U-PMI-12: limits are stored as the absolute values given.
+fn tolerance_storage() {
     let mut t = GeometricValueTolerance::create();
     t.set_symmetric(0.1);
     assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-0.1, 0.1));
+    t.set_symmetric(-0.1);
+    assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (0.1, -0.1));
     t.set_limits_stacked(5.9, 6.1);
     assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (5.9, 6.1));
+    t.set_limits_stacked(-1.0, -2.0);
+    assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-1.0, -2.0));
     t.set_has_tolerances(false);
-    assert_eq!(t.tolerance_type(), None);
     assert!(!t.has_tolerances());
+    assert_eq!(t.tolerance_type(), crate::enums::PmiToleranceType::LimitsStacked);
 }
 
 #[test]
