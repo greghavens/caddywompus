@@ -2304,3 +2304,57 @@ fn a_pinned_point_on_a_host_curve_goes_to_its_parameter() {
     s.solve().unwrap();
     assert!(close(pose(&s, 1), (0.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
 }
+
+#[test]
+fn the_ellipse_point_with_a_tangent_parallel_to_a_line_is_the_nearer_one() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 3.0, 2.0);
+    // A horizontal line above: the top vertex.
+    let t = e.closest_param_to_line(V2::new(0.0, 5.0), V2::new(1.0, 0.0));
+    assert!((t - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{t}");
+    // A vertical line on the left: the left vertex.
+    let t = e.closest_param_to_line(V2::new(-7.0, 0.0), V2::new(0.0, 1.0));
+    assert!((t - std::f64::consts::PI).abs() < 1e-12, "{t}");
+    // The line x + y = 20: the tangent there runs along (1, −1).
+    let t = e.closest_param_to_line(V2::new(10.0, 10.0), V2::new(1.0, -1.0));
+    let tan = e.tangent(t);
+    assert!(tan.cross(V2::new(1.0, -1.0)).abs() < 1e-9, "{t}");
+    assert!(e.point(t).x > 0.0 && e.point(t).y > 0.0, "{t}");
+}
+
+#[test]
+fn a_line_through_a_point_on_an_ellipse_turns_onto_the_normal() {
+    // Ellipse 3 × 2 at the origin, its vertex (3, 0) marked by a grounded point; the line
+    // passes through that point and turns onto the normal there (the x axis).
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 0.0, 0.3));
+    s.add_body(grounded(2, 3.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnLine {
+        geom: pair(2, 1),
+        point: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineEllipse {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            ellipse: cw_solver::geom::Ellipse::new(
+                cw_solver::geom::V2::new(0.0, 0.0),
+                cw_solver::geom::V2::new(1.0, 0.0),
+                3.0,
+                2.0,
+            ),
+            mate: Some((2, Local::pt(0.0, 0.0))),
+            angle: 0.0,
+            aux: [0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (_, y, a) = pose(&s, 1);
+    assert!(a.sin().abs() < 1e-7 && y.abs() < 1e-7, "{:?}", pose(&s, 1));
+}
