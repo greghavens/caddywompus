@@ -2243,3 +2243,64 @@ fn a_pinned_point_on_a_b_spline_goes_to_its_fraction_of_the_range() {
     s.solve().unwrap();
     assert!(close(pose(&s, 1), (4.0, 0.0, 0.0)), "{:?}", pose(&s, 1));
 }
+
+/// A host curve: the circle of radius 2 about the origin, by angle.
+#[derive(Clone, Debug)]
+struct HostRing;
+
+impl cw_solver::geom::HostCurve for HostRing {
+    fn eval(&self, t: f64) -> [cw_solver::geom::V2<f64>; 3] {
+        use cw_solver::geom::V2;
+        let (s, c) = t.sin_cos();
+        [
+            V2::new(2.0 * c, 2.0 * s),
+            V2::new(-2.0 * s, 2.0 * c),
+            V2::new(-2.0 * c, -2.0 * s),
+        ]
+    }
+    fn range(&self) -> (f64, f64) {
+        (0.0, 2.0 * std::f64::consts::PI)
+    }
+    fn box_clone(&self) -> Box<dyn cw_solver::geom::HostCurve> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn a_point_on_a_host_curve_ends_on_the_curve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 0.5, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::PointOnCurve {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(3.0, 0.5),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 2.0).abs() < 1e-7, "{x} {y}");
+}
+
+#[test]
+fn a_pinned_point_on_a_host_curve_goes_to_its_parameter() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnCurve {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        curve: Box::new(HostRing),
+        param: 0,
+        bias: Local::pt(0.0, 0.0),
+        fixed: Some(std::f64::consts::FRAC_PI_2),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (0.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
+}
