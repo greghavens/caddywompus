@@ -229,6 +229,16 @@ pub enum Shape {
     Polygon(Vec<Point3>),
 }
 
+/// The model points of a shape.
+#[must_use]
+pub fn shape_points(shape: &Shape) -> Vec<Point3> {
+    match shape {
+        Shape::Line(a, b) => vec![*a, *b],
+        Shape::Point(p) => vec![*p],
+        Shape::Polygon(ps) => ps.clone(),
+    }
+}
+
 /// One displayed primitive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Primitive {
