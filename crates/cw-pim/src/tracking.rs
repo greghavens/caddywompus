@@ -816,10 +816,8 @@ fn filter_by_negative_ids<K: TrackingKernel>(
             out.push(r);
         }
     }
-    if !strong {
-        if let Some(first) = by_id.into_values().next() {
-            out.extend(first);
-        }
+    if !strong && let Some(first) = by_id.into_values().next() {
+        out.extend(first);
     }
 }
 
@@ -894,10 +892,10 @@ pub fn match_face_data<K: TrackingKernel>(
     if exact.is_empty() {
         out = partial;
         for &f in main.iter().chain(more.iter()) {
-            if let Some(own) = kernel.attributes(f).and_then(entity_tag_info) {
-                if info.match_tag_info(own, 5, true, false) > 0 {
-                    out.push(result(f, 2));
-                }
+            if let Some(own) = kernel.attributes(f).and_then(entity_tag_info)
+                && info.match_tag_info(own, 5, true, false) > 0
+            {
+                out.push(result(f, 2));
             }
         }
         filter_by_negative_ids(kernel, ctx, &negative, &mut out);
