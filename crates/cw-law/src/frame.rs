@@ -45,16 +45,47 @@ fn three(v: &[f64]) -> Result<[f64; 3]> {
     }
 }
 
-/// The law's value at `t` as a position: a law of one value is first tried at the probe
-/// parameter; a law not of three values is refused.
+/// The law's value at `t` as a position (the kernel's `evaluateR_P`): a law of one value is
+/// first tried at the probe parameter and gives the origin when it is zero there; a law not of
+/// three values is refused.
 pub(crate) fn position_at(p: &mut dyn Problems, law: &Law, t: f64) -> Result<[f64; 3]> {
-    if law.return_dim()? == 1 {
-        eval_p(p, law, &[PROBE], None)?;
+    position_side(p, law, t, None)
+}
+
+/// As [`position_at`], evaluated from `side`.
+pub(crate) fn position_side(
+    p: &mut dyn Problems,
+    law: &Law,
+    t: f64,
+    side: Option<i32>,
+) -> Result<[f64; 3]> {
+    if law.return_dim()? == 1 && eval_p(p, law, &[PROBE], None)?.first().copied() == Some(0.0) {
+        return Ok([0.0; 3]);
     }
     if law.return_dim()? != 3 {
         return Err(hard(0x17703));
     }
-    three(&eval_p(p, law, &[t], None)?)
+    three(&eval_p(p, law, &[t], side)?)
+}
+
+/// The law's value at `t` as a vector (the kernel's `evaluateR_V`): as [`position_side`], and
+/// refused when the law takes more than one input.
+pub(crate) fn vector_side(
+    p: &mut dyn Problems,
+    law: &Law,
+    t: f64,
+    side: Option<i32>,
+) -> Result<[f64; 3]> {
+    if law.return_dim()? == 1 && eval_p(p, law, &[PROBE], None)?.first().copied() == Some(0.0) {
+        return Ok([0.0; 3]);
+    }
+    if law.return_dim()? != 3 {
+        return Err(hard(0x17703));
+    }
+    if law.take_dim()? > 1 {
+        return Err(hard(0x17704));
+    }
+    three(&eval_p(p, law, &[t], side)?)
 }
 
 /// The law's value at `t` as a unit vector: refused when the law gives one value that is zero
