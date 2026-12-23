@@ -26,6 +26,7 @@ pub mod document;
 pub mod error;
 pub mod interop;
 pub mod json_float;
+pub mod localization;
 pub mod matlib;
 pub mod migrator;
 pub mod model;
