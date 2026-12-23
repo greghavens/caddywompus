@@ -9804,47 +9804,37 @@ fn derive_add_destination_validation() {
     assert!(add_derive(&mut c, Some(&input_ca)).is_ok());
 }
 
-/// CF-227: M-Z §18 leaves the dimension exposure of the Sphere and Torus
-/// primitives UNCERTAIN (probably only through the feature's model
-/// parameters; storage evidence: the persisted sphere carries `rRadius`,
-/// the persisted torus carries `rMajor`/`rMinor`). The model allocates no
-/// initial parameter roles for the two classes; the fixture path records
-/// the feature with its default name and no parameters.
+/// A sphere owns one Diameter parameter; a torus owns MinorDiameter then
+/// MajorDiameter, all lengths.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn sphere_torus_dimension_exposure_open() {
+fn sphere_and_torus_parameters() {
     use cw_features::{Component, FeatureClass};
-
-    // The modelled state: no role parameters for either class.
-    assert!(FeatureClass::Sphere.initial_parameter_roles().is_empty());
-    assert!(FeatureClass::Torus.initial_parameter_roles().is_empty());
-
     let mut comp = Component::new();
     let sphere = comp.add_feature(FeatureClass::Sphere);
     let torus = comp.add_feature(FeatureClass::Torus);
-    assert!(comp.feature(sphere).unwrap().parameters().is_empty());
-    assert!(comp.feature(torus).unwrap().parameters().is_empty());
-    assert_eq!(comp.feature(sphere).unwrap().name(), "Sphere1");
-    assert_eq!(comp.feature(torus).unwrap().name(), "Torus1");
-
-    // The open question (differential confirmation): whether the API
-    // exposes the primitive dimensions (the sphere radius; the torus major
-    // and minor radii) as model parameters of the feature, and under which
-    // role names and collection order. M-Z §18 directs creating each
-    // primitive in the UI and listing its parameters.
+    let roles = |id| -> Vec<(String, String)> {
+        comp.feature(id)
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|p| {
+                let p = comp.param(*p).unwrap();
+                (p.role().to_owned(), p.units().to_owned())
+            })
+            .collect()
+    };
+    let cm = |r: &str| (r.to_owned(), "cm".to_owned());
+    assert_eq!(roles(sphere), vec![cm("Diameter")]);
+    assert_eq!(roles(torus), vec![cm("MinorDiameter"), cm("MajorDiameter")]);
+    assert_eq!(comp.feature(sphere).unwrap().name(), "SpherePrimitive1");
+    assert_eq!(comp.feature(torus).unwrap().name(), "TorusPrimitive1");
+    assert_eq!(FeatureClass::Sphere.default_name_key(), "FeatureSpherePrimitive");
+    assert_eq!(FeatureClass::Torus.default_name_key(), "FeatureTorusPrimitive");
 }
 
-/// CF-228: M-Z §6.2's `curve` getter first tests a flag of the
-/// PathEntity object:
-/// when it is set the getter returns null without recording an error. Which
-/// states set the flag was not traced. The model resolves the registered
-/// geometry for every entity of a settled path; the pin records the oracle
-/// §6.2 directs — read `curve` on every entity of a fixture path and assert
-/// non-null — and the open question of which state makes the original return
-/// null there.
+/// Every entity of a path built by `create` carries its curve.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn path_entity_curve_null_flag_state() {
+fn every_path_entity_carries_its_curve() {
     use cw_features::{
         ChainedCurveOptions, ChainedCurveSource, PathEntity, PathEntityGeometry,
         record_path_entity_geometry,
@@ -9853,8 +9843,6 @@ fn path_entity_curve_null_flag_state() {
     use cw_math::Point3;
     use cw_topology::EdgeId;
 
-    // The modelled state: a settled path whose entities all carry registered
-    // geometry — every `curve` readback resolves (the oracle's assertion).
     let a = PathEntity::BRepEdge(EdgeId::new(950_001));
     let b = PathEntity::BRepEdge(EdgeId::new(950_002));
     record_path_entity_geometry(
@@ -9883,11 +9871,6 @@ fn path_entity_curve_null_flag_state() {
     for index in 0..path.count() {
         assert!(path.entity_view(index).unwrap().curve().is_some());
     }
-
-    // The open question (differential confirmation): which PathEntity states
-    // set the offset-0x58 flag that makes the original's `curve` getter
-    // return null without an error, and whether a fixture path ever reaches
-    // one (§6.2's oracle: read `curve` on every entity and assert non-null).
 }
 
 /// CF-229: §4.6 `PatternElement.transform` (Matrix3D — the element's position
@@ -9933,37 +9916,22 @@ fn pattern_element_transform_values() {
     // pattern's base transform).
 }
 
-/// CF-230: §3.3 ReplaceFace stores `sourceFaces`/`targetFaces` as given
-/// (`ReplaceFaceState::new(input)` clones the lists). cw-features owns no
-/// face registry (CF-215: only the extrude `profiles` vector is resolved
-/// geometry), so the stored face ids are never resolved against live
-/// geometry: a stale id — one that no longer exists after a topology change
-/// — is stored and read back exactly as given, indistinguishable from a live
-/// face at this layer. Sol r3 finding 6: the adjacent direct-edit constructor
-/// still stores stale face ids without resolving them.
+/// With no body geometry registered, replace face keeps its face handles as
+/// given.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn replace_face_stores_face_ids_without_resolution() {
+fn replace_face_keeps_handles_without_geometry() {
     use cw_features::{Component, ReplaceFaceFeatures, ReplaceFaceTarget, add_replace_face};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    // A fabricated face id: no live geometry backs it, and the constructor
-    // stores it as given.
     let stale = FaceId::new(900_001);
     let input =
         ReplaceFaceFeatures::create_input(vec![stale], true, ReplaceFaceTarget::Face(stale));
     let id = add_replace_face(&mut comp, &input).unwrap();
 
-    // The modelled state: the stored faces read back exactly as given, with
-    // nothing resolved behind them (the family has no compute result).
     let state = comp.replace_face_state(id).unwrap();
     assert_eq!(state.source_faces(), &[stale]);
     assert_eq!(state.target_faces(), Some(ReplaceFaceTarget::Face(stale)));
-
-    // The open question (differential confirmation): what the original does
-    // with unresolvable source/target face ids at `add` and at compute (an
-    // error vs a silent acceptance), which no crate-layer fixture can observe.
 }
 
 /// CF-231: Sol r3 finding 6 records two compute-level observations the crate
