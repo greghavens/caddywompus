@@ -1130,11 +1130,11 @@ fn join_geometry_checks_unmodeled() {
     assert!(join_toolkit_relief_check(1, 1.0, 0.001, 0.0));
 }
 
-/// SM-40: the Fusion shape → toolkit relief kind mapping is unsettled — only the
-/// Tear depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2
-/// are the internal enum order.
+/// SM-40 settled 2026-12-22 (decompiled): the shape value passes through as the
+/// relief kind — Straight → 0, Tear → 1, Round → 2. The join compute replaces the
+/// depth for shape value 1 (Tear), matching the toolkit check's kind-1 "depth ≠ 0"
+/// requirement, and no shape → kind conversion appears in the compute.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn join_toolkit_kind_mapping() {
     use cw_sheetmetal::enums::BendReliefShapes;
     use cw_sheetmetal::join::join_shape_toolkit_kind;
