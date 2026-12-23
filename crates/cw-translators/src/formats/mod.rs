@@ -27,6 +27,7 @@ pub mod tmf;
 pub mod ttf;
 pub mod usd;
 pub mod usdc;
+pub mod view_styles;
 pub mod visual_styles;
 
 /// The name and version this crate writes where a file records the program that wrote it.
