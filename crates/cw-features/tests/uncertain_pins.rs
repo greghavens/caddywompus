@@ -7825,12 +7825,16 @@ fn trim_default_name() {
 
     let mut comp = Component::new();
     for _ in 0..2 {
-        let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+        let mut input =
+            TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
         input.b_rep_cells().set_selected(0, true).unwrap();
         TrimFeatures::add(&mut comp, &mut input).unwrap();
     }
     let trims = TrimFeatures::new(&comp);
-    assert_eq!(trims.item(0).unwrap().id(), trims.item_by_name("SurfaceTrim1").unwrap().id());
+    assert_eq!(
+        trims.item(0).unwrap().id(),
+        trims.item_by_name("SurfaceTrim1").unwrap().id()
+    );
     assert!(trims.item_by_name("Trim1").is_none());
     assert!(trims.item_by_name("SurfaceTrim2").is_some());
 }
@@ -7859,7 +7863,8 @@ fn trim_apply_cell_changes_needs_a_session() {
     use cw_features::trim::{TrimFeature, TrimFeatures, TrimTool};
 
     let mut comp = Component::new();
-    let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    let mut input =
+        TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
     input.b_rep_cells().set_selected(0, true).unwrap();
     let id = TrimFeatures::add(&mut comp, &mut input).unwrap();
 
@@ -7886,7 +7891,8 @@ fn trim_cancel_leaves_a_usable_input() {
     use cw_features::trim::{TrimFeatures, TrimRequest, TrimTool};
 
     let mut comp = Component::new();
-    let mut input = TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
+    let mut input =
+        TrimFeatures::create_input(TrimTool::ConstructionPlane(cw_features::PlaneId::new(1)));
     input.b_rep_cells().set_selected(0, true).unwrap();
     assert!(input.cancel());
     assert!(input.cancel());
