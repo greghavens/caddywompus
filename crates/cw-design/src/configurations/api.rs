@@ -1755,9 +1755,13 @@ impl Design {
         expression: &str,
     ) -> DesignResult<bool> {
         api(|| {
-            let (i, _) = self.param_cell(k)?;
+            let (i, current) = self.param_cell(k)?;
             if expression.is_empty() {
                 return Err(invalid("the expression is empty"));
+            }
+            // An unchanged expression succeeds before it is checked.
+            if current == expression {
+                return Ok(true);
             }
             if self
                 .probe_param(i, ParamEdit::Expression(expression.to_owned()))
