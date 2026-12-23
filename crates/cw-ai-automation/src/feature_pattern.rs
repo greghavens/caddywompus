@@ -1,11 +1,12 @@
 //! The pattern features of the validation library (§11.3): a pattern's occurrences,
 //! each a set of recognised features, the rectangular pattern that places them on a
-//! grid, and the circular pattern that places them about an axis.
+//! grid, the circular pattern that places them about an axis, and the mirror
+//! pattern that places two either side of a plane.
 
 use crate::found_feature::FoundFeature;
 use crate::fr_feature::{FrFeature, types};
 use crate::recognition_geometry::{
-    Affine, Kernel, V3, add, face_center, normalize, points_equal, scale,
+    Affine, EQUAL_VECTOR, Kernel, V3, add, face_center, normalize, points_equal, scale,
 };
 
 /// One occurrence of a pattern: the features it is made of.
@@ -416,5 +417,98 @@ impl FeatureCircularPattern {
             (Some(a), Some(b)) => a.compare(b),
             _ => 1,
         }
+    }
+}
+
+/// A mirror pattern: two occurrences either side of a plane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureMirrorPattern {
+    /// The pattern base.
+    pub pattern: FeaturePattern,
+    /// A point of the mirror plane.
+    pub plane_point: V3,
+    /// The mirror plane's normal.
+    pub plane_normal: V3,
+}
+
+impl Default for FeatureMirrorPattern {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FeatureMirrorPattern {
+    /// An empty mirror pattern in the XY plane, with the next feature id.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pattern: FeaturePattern::new(types::MIRROR_PATTERN),
+            plane_point: [0.0; 3],
+            plane_normal: [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// `setMirrorPlane`.
+    pub fn set_mirror_plane(&mut self, point: V3, normal: V3) {
+        self.plane_point = point;
+        self.plane_normal = normal;
+    }
+
+    /// `getTransform`: the mirror in the plane.
+    #[must_use]
+    pub fn get_transform(&self) -> Affine {
+        Affine::mirroring(self.plane_point, self.plane_normal)
+    }
+
+    /// `calculateFaceAssociation`: for each face of the first occurrence, the face
+    /// of the pattern at its mirror image. True when every face of the pattern is
+    /// associated.
+    pub fn calculate_face_association(&mut self, k: &dyn Kernel) -> bool {
+        let Some(first) = self.pattern.occurrences.first() else {
+            return false;
+        };
+        let occ_faces = first.get_faces();
+        let mut remaining: Vec<usize> = self.pattern.base.faces.clone();
+        remaining.retain(|f| !occ_faces.contains(f));
+        let m = self.get_transform();
+        for &face in &occ_faces {
+            let mut assoc = vec![face];
+            let p = m.point(k.face_point(face));
+            let q = k
+                .face_vertices(face)
+                .first()
+                .map(|v| m.point(k.vertex_position(*v)));
+            let hit = remaining.iter().copied().find(|g| {
+                k.check_position_on_face(p, *g)
+                    && q.is_none_or(|q| k.face_point_distance(*g, q) < 1e-6)
+            });
+            if let Some(g) = hit {
+                assoc.push(g);
+                remaining.retain(|f| *f != g);
+            }
+            self.pattern.face_association.push(assoc);
+        }
+        remaining.is_empty()
+    }
+
+    /// `parameterize`: with two occurrences, the plane half way between the first
+    /// pair of associated faces whose centres differ.
+    pub fn parameterize(&mut self, k: &dyn Kernel) -> bool {
+        if self.pattern.occurrences.len() != 2 {
+            return false;
+        }
+        for assoc in &self.pattern.face_association {
+            if assoc.len() != 2 {
+                continue;
+            }
+            let a = face_center(k, assoc[0]);
+            let d = crate::recognition_geometry::sub(face_center(k, assoc[1]), a);
+            if !crate::recognition_geometry::is_zero_length(d, EQUAL_VECTOR) {
+                self.plane_point = add(a, scale(d, 0.5));
+                self.plane_normal = normalize(d);
+                return true;
+            }
+        }
+        false
     }
 }
