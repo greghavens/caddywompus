@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 29] = [
+pub const IDS: [&str; 30] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -50,6 +50,7 @@ pub const IDS: [&str; 29] = [
     "ConstraintPerpendicular",
     "ConstraintConcentric",
     "SketchDimension",
+    "MirrorCommand",
 ];
 
 /// Segments drawn for a full circle.
@@ -279,6 +280,8 @@ pub enum FeatureDialog {
         /// The value as typed.
         value: String,
     },
+    /// Mirror of features across a plane.
+    Mirror,
     /// Rectangular Pattern.
     RectangularPattern {
         /// The Quantity fields of the two directions.
@@ -632,6 +635,7 @@ impl Shell {
                     keep_tools: false,
                 });
             }
+            "MirrorCommand" => self.feature_dialog = Some(FeatureDialog::Mirror),
             "PatternRectangular" => {
                 self.feature_dialog = Some(FeatureDialog::RectangularPattern {
                     quantity: ["2".to_owned(), "1".to_owned()],
@@ -1153,6 +1157,7 @@ impl Shell {
             FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
+            FeatureDialog::Mirror => "MirrorCommand",
             FeatureDialog::Combine { .. } => "FusionCombineCommand",
             FeatureDialog::SketchDimension { .. } => "SketchDimension",
             FeatureDialog::Primitive { shape, .. } => match shape {
@@ -1256,6 +1261,14 @@ impl Shell {
                             ui.end_row();
                             ui.label("Keep Tools");
                             ui.checkbox(keep_tools, "");
+                            ui.end_row();
+                        }
+                        FeatureDialog::Mirror => {
+                            ui.label("Objects");
+                            ui.label(selection_text(features.len()));
+                            ui.end_row();
+                            ui.label("Mirror Plane");
+                            ui.label(selection_text(usize::from(placement.is_some())));
                             ui.end_row();
                         }
                         FeatureDialog::RectangularPattern { quantity, distance } => {
@@ -1481,6 +1494,13 @@ impl Shell {
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned()),
                 _ => Err("Select a target body and tool bodies".to_owned()),
+            },
+            FeatureDialog::Mirror => match placement {
+                None => Err("Select a mirror plane".to_owned()),
+                Some(plane) => design
+                    .add_mirror(&features, plane.origin, plane.normal())
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
             },
             FeatureDialog::RectangularPattern { quantity, distance } => match lines.first() {
                 None => Err("Select a direction".to_owned()),
