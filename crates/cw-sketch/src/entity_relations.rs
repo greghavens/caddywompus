@@ -9,8 +9,12 @@
 //! `connectedEntities` lists the curves that use the point directly (as a start, end, centre
 //! or other defining point), in creation order. Constraint relationships do not count. A
 //! point no curve uses gives null rather than an empty list.
+//!
+//! `detach` gives one curve its own copy of a shared point (§7.3): the same coincidence
+//! removal as deleting a shared-point glyph, with the curve named by the caller.
 
-use crate::entity::{EntityId, SketchEntity};
+use crate::entity::{CurveKind, EntityId, SketchEntity};
+use crate::error::SketchError;
 use crate::lists::{GeometricConstraintList, SketchDimensionList, SketchEntityList};
 use crate::sketch::Sketch;
 
@@ -65,6 +69,58 @@ impl Sketch {
         } else {
             Some(SketchEntityList::new(users))
         }
+    }
+}
+
+impl Sketch {
+    /// §7.3 `SketchPoint.detach(curve)`: `curve` gets a new point at the shared point's
+    /// position in the role (start, end or centre) that held `point`; the other curves keep
+    /// `point`, and coincident constraints on `curve` go. Returns the new point.
+    ///
+    /// # Errors
+    /// In order: `point` is not a point of this sketch (code 2); fewer than two curves use
+    /// it (code 3); it is a projected point (code 3); `curve` is null (code 3); `curve` is
+    /// not a sketch curve (code 2); `curve` does not use `point` as its start, end or (for a
+    /// circle, arc, ellipse or elliptical arc) centre (code 3). Nothing changes on failure.
+    pub fn detach(
+        &mut self,
+        point: EntityId,
+        curve: Option<EntityId>,
+    ) -> Result<EntityId, SketchError> {
+        let Some(SketchEntity::Point(p)) = self.entity_by_id(point) else {
+            return Err(SketchError::InternalValidation("detach_point"));
+        };
+        let (position, projected) = (p.point, p.is_projected);
+        let users = self
+            .iter()
+            .filter(|e| matches!(e, SketchEntity::Curve(c) if c.point_refs.contains(&point)))
+            .count();
+        if users < 2 {
+            return Err(SketchError::InvalidGeometry("point_not_shared"));
+        }
+        if projected {
+            return Err(SketchError::InvalidGeometry("detach_projected_point"));
+        }
+        let curve = curve.ok_or(SketchError::InvalidGeometry("detach_curve"))?;
+        let Some(SketchEntity::Curve(c)) = self.entity_by_id(curve) else {
+            return Err(SketchError::InternalValidation("detach_not_a_curve"));
+        };
+        let (start, end) = self.curve_end_points(curve).unwrap_or((None, None));
+        let centre = match c.kind {
+            CurveKind::Circle | CurveKind::Arc | CurveKind::Ellipse | CurveKind::EllipticalArc => {
+                crate::solve::centre_of(&c.curve).and_then(|centre| {
+                    c.point_refs.iter().copied().find(|r| {
+                        matches!(self.entity_by_id(*r),
+                            Some(SketchEntity::Point(q)) if q.point.distance_to(centre) <= cw_math::Tolerance::GLOBAL.equal_point)
+                    })
+                })
+            }
+            _ => None,
+        };
+        if start != Some(point) && end != Some(point) && centre != Some(point) {
+            return Err(SketchError::InvalidGeometry("curve_does_not_use_point"));
+        }
+        Ok(self.give_curve_own_point(point, position, curve))
     }
 }
 
@@ -194,5 +250,80 @@ mod tests {
         let lone = s.add_raw_point(p(3.0, 3.0));
         assert!(s.connected_entities(lone).is_none());
         assert!(s.connected_entities(ab).is_none());
+    }
+
+    /// §22.4: detaching AB from the common point of AB and BD returns a new point at B; the
+    /// two lines' ends now differ and the sketch has one more point. §22.3: detaching an
+    /// unshared point fails with code 3.
+    #[test]
+    fn detach_gives_the_curve_its_own_point() {
+        use crate::error::SketchErrorCode;
+        let mut s = sketch();
+        let ab = line(
+            &mut s,
+            PointArg::Raw(p(1.0, 1.0)),
+            PointArg::Raw(p(5.0, 1.0)),
+        );
+        let b = end_point(&s, ab, 1);
+        let handle = SketchPointHandle::new(s.id(), b, p(5.0, 1.0));
+        let bd = line(&mut s, PointArg::Handle(handle), PointArg::Raw(p(5.0, 4.0)));
+        let points = s.points().count();
+        let fresh = s.detach(b, Some(ab)).expect("detached");
+        assert_ne!(fresh, b);
+        assert_eq!(s.points().count(), points + 1);
+        assert_eq!(end_point(&s, ab, 1), fresh);
+        assert_eq!(end_point(&s, bd, 0), b);
+        match s.entity_by_id(fresh) {
+            Some(SketchEntity::Point(q)) => assert_eq!(q.geometry(), p(5.0, 1.0)),
+            _ => panic!("not a point"),
+        }
+        // Now B is used by BD alone.
+        let err = s.detach(b, Some(bd)).expect_err("unshared");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        let a = end_point(&s, ab, 0);
+        assert_eq!(
+            s.detach(a, Some(ab)).expect_err("unshared").code(),
+            SketchErrorCode::BadApiCallError
+        );
+    }
+
+    /// The failure order: a missing curve, an entity that is not a curve, and a curve that
+    /// does not use the point; a circle detaches through its centre.
+    #[test]
+    fn detach_checks_the_curve() {
+        use crate::error::SketchErrorCode;
+        let mut s = sketch();
+        let ab = line(
+            &mut s,
+            PointArg::Raw(p(0.0, 0.0)),
+            PointArg::Raw(p(4.0, 0.0)),
+        );
+        let a = end_point(&s, ab, 0);
+        let handle = SketchPointHandle::new(s.id(), a, p(0.0, 0.0));
+        let circle = s
+            .add_circle_by_center_radius(Some(PointArg::Handle(handle)), 1.0)
+            .expect("circle");
+        let other = line(
+            &mut s,
+            PointArg::Raw(p(0.0, 5.0)),
+            PointArg::Raw(p(4.0, 5.0)),
+        );
+        let count = s.entity_count();
+        assert_eq!(
+            s.detach(a, None).expect_err("null").code(),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            s.detach(a, Some(a)).expect_err("a point").code(),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            s.detach(a, Some(other)).expect_err("unused").code(),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(s.entity_count(), count);
+        let fresh = s.detach(a, Some(circle)).expect("centre");
+        assert_eq!(end_point(&s, circle, 0), fresh);
+        assert_eq!(end_point(&s, ab, 0), a);
     }
 }
