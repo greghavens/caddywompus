@@ -3,6 +3,8 @@
 
 // Wired into the intersection code as each kernel routine lands.
 #[allow(dead_code)]
+pub(crate) mod bbox;
+#[allow(dead_code)]
 pub(crate) mod curve;
 #[allow(dead_code)]
 pub(crate) mod cvec;
