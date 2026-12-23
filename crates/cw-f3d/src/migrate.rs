@@ -78,22 +78,31 @@ pub struct TypeDefaults {
     pub fields: &'static [(Field, Initial)],
 }
 
-/// The constructor default of `member` of type `type_id`, when it is not its encoding's zero.
+/// The constructor default of the member at `index` of type `type_id`'s member set of
+/// `version`, when it is not its encoding's zero. The defaults name fields by number; a named
+/// member is also found by its name.
 #[must_use]
-pub fn initial(type_id: &str, member: &Member) -> Option<Initial> {
+pub fn initial(type_id: &str, version: u32, index: usize) -> Option<Initial> {
     let i = DEFAULTS
         .binary_search_by(|d| d.id.as_bytes().cmp(type_id.as_bytes()))
         .ok()?;
-    let want = if member.slot == NAMED {
-        Field::Name(member.name)
-    } else {
-        Field::Slot(member.slot)
-    };
+    let s = schema(type_id.as_bytes())?;
+    let member = s.layout(version)?.get(index)?;
+    let slot = s.slot_at(version, index);
     DEFAULTS[i]
         .fields
         .iter()
-        .find(|(f, _)| *f == want)
+        .find(|(f, _)| matches_field(*f, member, slot))
         .map(|(_, v)| *v)
+}
+
+/// Whether `f` names `member`, stored in field `slot` ([`crate::members::TypeSchema::slot_at`]).
+fn matches_field(f: Field, member: &Member, slot: Option<u16>) -> bool {
+    match f {
+        Field::Slot(n) => slot == Some(n),
+        Field::Name(n) => member.slot == NAMED && member.name == n,
+        Field::Base => false,
+    }
 }
 
 /// The result of migrating one type's members.
@@ -143,12 +152,12 @@ pub fn migrate_part(
     }
     let mut out = Vec::with_capacity(new.len());
     let mut assigned = Vec::new();
-    for m in new {
+    for (k, m) in new.iter().enumerate() {
         // the last stored member of the field wins, as when a load writes them in turn
         let carried = old.iter().zip(values).rev().find(|(o, _)| o.same_field(m));
         let v = match carried {
             Some((o, v)) => carry(&o.encoding, &m.encoding, v, versions)?,
-            None => match initial(type_id, m) {
+            None => match initial(type_id, to, k) {
                 Some(Initial::Assigned) => {
                     assigned.push(out.len());
                     zero(&m.encoding)?
@@ -369,15 +378,12 @@ fn set_fields(o: &mut Object, fields: &[(Field, Initial)]) -> Result<()> {
             set_fields(base, inner)?;
             continue;
         }
-        let layout = schema(o.type_id.as_bytes())
-            .and_then(|s| s.layout(o.version))
-            .unwrap_or(&[]);
-        let k = layout
-            .iter()
-            .position(|m| match f {
-                Field::Slot(n) => m.slot == *n,
-                Field::Name(n) => m.slot == NAMED && m.name == *n,
-                Field::Base => false,
+        let s = schema(o.type_id.as_bytes());
+        let layout = s.and_then(|s| s.layout(o.version)).unwrap_or(&[]);
+        let k = (0..layout.len())
+            .find(|&k| {
+                let slot = s.and_then(|s| s.slot_at(o.version, k));
+                matches_field(*f, &layout[k], slot)
             })
             .ok_or_else(|| invalid(format!("{} has no member {f:?}", o.type_id)))?;
         o.members[k].1 = value_of(*i, &layout[k].encoding)?;
@@ -468,8 +474,8 @@ fn fresh_members(type_id: &str) -> Result<FreshMembers> {
         .unwrap_or(0);
     let layout = s.layout(version).unwrap_or(&[]);
     let mut members = Vec::with_capacity(layout.len());
-    for m in layout {
-        let v = match initial(s.id, m) {
+    for (k, m) in layout.iter().enumerate() {
+        let v = match initial(s.id, version, k) {
             Some(Initial::Assigned) | None => zero(&m.encoding)?,
             Some(i) => value_of(i, &m.encoding)?,
         };
@@ -480,4 +486,31 @@ fn fresh_members(type_id: &str) -> Result<FreshMembers> {
 
 fn invalid(message: String) -> F3dError {
     F3dError::invalid("migration", None, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every constructor default names a member of its type at the registered version, among
+    /// fixed layouts too.
+    #[test]
+    fn every_default_names_a_member() {
+        for d in DEFAULTS {
+            let s = schema(d.id.as_bytes()).unwrap();
+            let version = registered_version(d.id.as_bytes()).unwrap();
+            let layout = s.layout(version).unwrap();
+            for (f, _) in d.fields {
+                if *f == Field::Base {
+                    assert!(s.base.is_some(), "{}: a base default without a base", d.id);
+                    continue;
+                }
+                assert!(
+                    (0..layout.len()).any(|k| matches_field(*f, &layout[k], s.slot_at(version, k))),
+                    "{} v{version} has no member {f:?}",
+                    d.id
+                );
+            }
+        }
+    }
 }

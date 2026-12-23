@@ -5194,10 +5194,7 @@ pub static DEFAULTS: &[TypeDefaults] = &[
     },
     TypeDefaults {
         id: "E9F2168E-EB4D-4547-9B47-449B294FA81C",
-        fields: &[
-            (F::Slot(0), I::F32(1065353216)),
-            (F::Name("alpha"), I::F32(1065353216)),
-        ],
+        fields: &[(F::Name("alpha"), I::F32(1065353216))],
     },
     TypeDefaults {
         id: "EA0E146E-3126-42F0-9280-0DE74AB17D78",
