@@ -68,7 +68,8 @@ impl Shell {
         let users: Vec<_> = design.user_parameters().into_iter().map(row).collect();
         let models: Vec<_> = design.model_parameters().into_iter().map(row).collect();
         let owner_name = |e: Option<cw_design::types::EntryKey>| {
-            e.and_then(|e| design.entry_name(e).ok()).unwrap_or_default()
+            e.and_then(|e| design.entry_name(e).ok())
+                .unwrap_or_default()
         };
         let filter = dialog.filter.to_lowercase();
         let shown = |name: &str, expr: &str, comment: &str| {
@@ -126,50 +127,55 @@ impl Shell {
                         .striped(true)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
-                            for h in ["Parameter", "Name", "Unit", "Expression", "Value", "Comments"] {
+                            for h in [
+                                "Parameter",
+                                "Name",
+                                "Unit",
+                                "Expression",
+                                "Value",
+                                "Comments",
+                            ] {
                                 ui.strong(h);
                             }
                             ui.end_row();
-                            let mut section = |ui: &mut egui::Ui,
-                                               title: &str,
-                                               rows: &[Row],
-                                               by_owner: bool| {
-                                ui.strong(title);
-                                ui.end_row();
-                                let mut last_owner = None;
-                                for (k, name, unit, expr, value, comment, owner) in rows {
-                                    if !shown(name, expr, comment) {
-                                        continue;
-                                    }
-                                    let group = if by_owner && last_owner != Some(*owner) {
-                                        last_owner = Some(*owner);
-                                        owner_name(*owner)
-                                    } else {
-                                        String::new()
-                                    };
-                                    ui.label(group);
-                                    ui.label(name);
-                                    ui.label(unit);
-                                    let i = dialog.edits.iter().position(|(e, _)| e == k);
-                                    let i = i.unwrap_or_else(|| {
-                                        dialog.edits.push((*k, expr.clone()));
-                                        dialog.edits.len() - 1
-                                    });
-                                    let r = ui.add(
-                                        egui::TextEdit::singleline(&mut dialog.edits[i].1)
-                                            .desired_width(160.0),
-                                    );
-                                    if r.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        && dialog.edits[i].1 != *expr
-                                    {
-                                        commit = Some(dialog.edits[i].clone());
-                                    }
-                                    ui.label(value);
-                                    ui.label(comment);
+                            let mut section =
+                                |ui: &mut egui::Ui, title: &str, rows: &[Row], by_owner: bool| {
+                                    ui.strong(title);
                                     ui.end_row();
-                                }
-                            };
+                                    let mut last_owner = None;
+                                    for (k, name, unit, expr, value, comment, owner) in rows {
+                                        if !shown(name, expr, comment) {
+                                            continue;
+                                        }
+                                        let group = if by_owner && last_owner != Some(*owner) {
+                                            last_owner = Some(*owner);
+                                            owner_name(*owner)
+                                        } else {
+                                            String::new()
+                                        };
+                                        ui.label(group);
+                                        ui.label(name);
+                                        ui.label(unit);
+                                        let i = dialog.edits.iter().position(|(e, _)| e == k);
+                                        let i = i.unwrap_or_else(|| {
+                                            dialog.edits.push((*k, expr.clone()));
+                                            dialog.edits.len() - 1
+                                        });
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(&mut dialog.edits[i].1)
+                                                .desired_width(160.0),
+                                        );
+                                        if r.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                            && dialog.edits[i].1 != *expr
+                                        {
+                                            commit = Some(dialog.edits[i].clone());
+                                        }
+                                        ui.label(value);
+                                        ui.label(comment);
+                                        ui.end_row();
+                                    }
+                                };
                             section(ui, "User Parameters", &users, false);
                             section(ui, "Model Parameters", &models, true);
                         });
