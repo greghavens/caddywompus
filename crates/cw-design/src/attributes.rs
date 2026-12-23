@@ -297,24 +297,26 @@ impl Design {
                 .assemblies
                 .kind(*i)
                 .map(|_| AttributeTarget::Assembly(self.assembly_key(*i))),
-            StoredOwner::ContactSet(i) => state.contacts.sets.contains_key(i).then(|| {
-                AttributeTarget::ContactSet(ContactSetKey {
-                    design: state.uid,
-                    index: *i,
-                })
-            }),
+            StoredOwner::ContactSet(i) => {
+                state
+                    .contacts
+                    .sets
+                    .contains_key(i)
+                    .then_some(AttributeTarget::ContactSet(ContactSetKey {
+                        design: state.uid,
+                        index: *i,
+                    }))
+            }
             StoredOwner::Constraint(set, id) => state
                 .assemblies
                 .sets
                 .get(set)
                 .is_some_and(|s| s.constraints.iter().any(|x| x.id == *id))
-                .then(|| {
-                    AttributeTarget::Constraint(ConstraintKey {
-                        design: state.uid,
-                        set: *set,
-                        id: *id,
-                    })
-                }),
+                .then_some(AttributeTarget::Constraint(ConstraintKey {
+                    design: state.uid,
+                    set: *set,
+                    id: *id,
+                })),
         }
     }
 
