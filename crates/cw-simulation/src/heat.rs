@@ -36,6 +36,11 @@ pub struct ThermalCase {
     /// Radiation: a boundary triangle, its emissivity and the ambient
     /// temperature (absolute).
     pub radiation: Vec<([usize; 3], f64, f64)>,
+    /// Conductances between nodes: a coefficient row `c` and a conductance
+    /// `g`, adding the heat flow `g·(Σ c·T)` (a thermal contact ties a node to
+    /// a point on the other side with `c` = 1 at the node and minus the
+    /// interpolation weights at the other side).
+    pub links: Vec<(Vec<(usize, f64)>, f64)>,
 }
 
 /// The result of one steady thermal analysis.
@@ -124,6 +129,16 @@ pub fn solve_thermal(
     for &(node, q) in &case.heat {
         if node < n {
             base_rhs[node] += q;
+        }
+    }
+    for (c, g) in &case.links {
+        if !g.is_finite() || *g <= 0.0 || c.iter().any(|&(d, _)| d >= n) {
+            continue;
+        }
+        for &(i, ci) in c {
+            for &(j, cj) in c {
+                *base[i].entry(j).or_insert(0.0) += g * ci * cj;
+            }
         }
     }
     for &(tri, h, t_inf) in &case.convection {
@@ -324,6 +339,51 @@ mod tests {
             .map(|n| r.temperature[n])
             .unwrap();
         assert!((t_far - exact).abs() < 1e-3, "{t_far} {exact}");
+    }
+
+    /// Two blocks joined only by stiff links across their shared face
+    /// conduct like one: the temperature runs linearly across both.
+    #[test]
+    fn links_join_two_meshes() {
+        let a = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
+        let mut mesh = a.clone();
+        let off = mesh.nodes.len();
+        for p in &a.nodes {
+            mesh.nodes.push([p[0] + 1.0, p[1], p[2]]);
+        }
+        for t in &a.tets {
+            mesh.tets.push(t.map(|n| n + off));
+            mesh.material.push(0);
+        }
+        let mut case = ThermalCase::default();
+        for (n, p) in a.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert(n, 400.0);
+            }
+            if p[0] == 1.0 {
+                // The second block's node at the same point.
+                let k = a
+                    .nodes
+                    .iter()
+                    .position(|q| q[0] == 0.0 && q[1] == p[1] && q[2] == p[2])
+                    .unwrap();
+                case.links.push((vec![(n, 1.0), (off + k, -1.0)], 1.0e6));
+            }
+        }
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 2.0 {
+                case.fixed.insert(n, 300.0);
+            }
+        }
+        let r = solve_thermal(&mesh, &[50.0], &case).unwrap();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            let exact = 400.0 - 50.0 * p[0];
+            assert!(
+                (r.temperature[n] - exact).abs() < 1e-2,
+                "{n} {p:?}: {}",
+                r.temperature[n]
+            );
+        }
     }
 
     #[test]
