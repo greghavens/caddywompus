@@ -22,7 +22,13 @@ fn box_edges_are_convex_at_a_right_angle() {
     assert!(body.concave_edges().is_empty());
     for e in edges {
         assert_eq!(body.edge_convexity(e), Ok(EdgeConvexity::Convex));
-        let range = body.edge(e).expect("edge").curve.parameter_range();
+        let range = body
+            .edge(e)
+            .expect("edge")
+            .curve
+            .as_ref()
+            .expect("curve")
+            .parameter_range();
         let mid = 0.5 * (range.start + range.end);
         let angle = body
             .edge_dihedral_angle(e, mid)
