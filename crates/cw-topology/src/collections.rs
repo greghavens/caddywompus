@@ -8,14 +8,36 @@
 //! order, each co-edge giving its edge. Vertices come from an edge list by
 //! chaining consecutive edges (see [`Topology::face_vertices`]).
 
-use crate::ids::{BodyId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
+use std::collections::{HashSet, VecDeque};
+use std::hash::Hash;
+
+use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
 use crate::topology::Topology;
 use crate::traversal;
 
-/// Appends `item` unless it is already listed.
-fn push_new<T: PartialEq>(list: &mut Vec<T>, item: T) {
-    if !list.contains(&item) {
-        list.push(item);
+/// A list that keeps each item once, at its first position.
+struct Listing<T> {
+    items: Vec<T>,
+    seen: HashSet<T>,
+}
+
+impl<T: Copy + Eq + Hash> Listing<T> {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            seen: HashSet::new(),
+        }
+    }
+
+    /// Appends `item` unless it is already listed.
+    fn push(&mut self, item: T) {
+        if self.seen.insert(item) {
+            self.items.push(item);
+        }
+    }
+
+    fn into_vec(self) -> Vec<T> {
+        self.items
     }
 }
 
@@ -35,13 +57,13 @@ impl Topology {
     /// included.
     #[must_use]
     pub fn face_edges(&self, id: FaceId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         for &l in self.face_loops(id) {
             for e in self.loop_edges(l) {
-                push_new(&mut edges, e);
+                edges.push(e);
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The vertices of a face, chained from its edges
@@ -60,15 +82,15 @@ impl Topology {
 
     /// The edges of a shell's wires, in wire walk order, each once.
     fn shell_wire_edges(&self, id: ShellId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         if let Some(shell) = self.shell(id) {
             for &w in &shell.wires {
                 for e in self.wire_edges(w) {
-                    push_new(&mut edges, e);
+                    edges.push(e);
                 }
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The edges of a body (`BRepBody.edges`): for each lump and shell, the
@@ -76,28 +98,28 @@ impl Topology {
     /// edges of the body's own wires. Each edge once.
     #[must_use]
     pub fn body_edges(&self, id: BodyId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         let Some(body) = self.body(id) else {
-            return edges;
+            return Vec::new();
         };
         for &lump in &body.lumps {
             for &shell in self.lump(lump).map_or(&[][..], |l| l.shells.as_slice()) {
                 for &face in self.shell_faces(shell) {
                     for e in self.face_edges(face) {
-                        push_new(&mut edges, e);
+                        edges.push(e);
                     }
                 }
                 for e in self.shell_wire_edges(shell) {
-                    push_new(&mut edges, e);
+                    edges.push(e);
                 }
             }
         }
         for &w in &body.wires {
             for e in self.wire_edges(w) {
-                push_new(&mut edges, e);
+                edges.push(e);
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The vertices of a body, chained from its edges like a face's
@@ -111,59 +133,59 @@ impl Topology {
     /// (`BRepBody.shells`).
     #[must_use]
     pub fn body_shells(&self, id: BodyId) -> Vec<ShellId> {
-        let mut shells = Vec::new();
+        let mut shells = Listing::new();
         if let Some(body) = self.body(id) {
             for &lump in &body.lumps {
                 for &s in self.lump(lump).map_or(&[][..], |l| l.shells.as_slice()) {
-                    push_new(&mut shells, s);
+                    shells.push(s);
                 }
             }
         }
-        shells
+        shells.into_vec()
     }
 
     /// The wires of a body: its own wires, then each shell's wires
     /// (`BRepBody.wires`).
     #[must_use]
     pub fn body_wires(&self, id: BodyId) -> Vec<WireId> {
-        let mut wires = Vec::new();
+        let mut wires = Listing::new();
         if let Some(body) = self.body(id) {
             for &w in &body.wires {
-                push_new(&mut wires, w);
+                wires.push(w);
             }
         }
         for shell in self.body_shells(id) {
             for &w in self.shell(shell).map_or(&[][..], |s| s.wires.as_slice()) {
-                push_new(&mut wires, w);
+                wires.push(w);
             }
         }
-        wires
+        wires.into_vec()
     }
 
     /// The faces of a lump: each shell's faces, each once
     /// (`BRepLump.faces`).
     #[must_use]
     pub fn lump_faces(&self, id: LumpId) -> Vec<FaceId> {
-        let mut faces = Vec::new();
+        let mut faces = Listing::new();
         for &s in self.lump(id).map_or(&[][..], |l| l.shells.as_slice()) {
             for &f in self.shell_faces(s) {
-                push_new(&mut faces, f);
+                faces.push(f);
             }
         }
-        faces
+        faces.into_vec()
     }
 
     /// The edges of a lump's faces, each once; wire edges are not included
     /// (`BRepLump.edges`).
     #[must_use]
     pub fn lump_edges(&self, id: LumpId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         for f in self.lump_faces(id) {
             for e in self.face_edges(f) {
-                push_new(&mut edges, e);
+                edges.push(e);
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The vertices of a lump's face edges, each once
@@ -177,13 +199,13 @@ impl Topology {
     /// (`BRepShell.edges`).
     #[must_use]
     pub fn shell_edges(&self, id: ShellId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         for &f in self.shell_faces(id) {
             for e in self.face_edges(f) {
-                push_new(&mut edges, e);
+                edges.push(e);
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The vertices of a shell's face edges, each once
@@ -202,13 +224,13 @@ impl Topology {
     /// The edges of a wire in walk order, each once (`BRepWire.edges`).
     #[must_use]
     pub fn wire_edges(&self, id: WireId) -> Vec<EdgeId> {
-        let mut edges = Vec::new();
+        let mut edges = Listing::new();
         for c in traversal::wire_coedges(self, id) {
             if let Some(c) = self.coedge(c) {
-                push_new(&mut edges, c.edge);
+                edges.push(c.edge);
             }
         }
-        edges
+        edges.into_vec()
     }
 
     /// The ends of a wire's edges, each once (`BRepWire.vertices`).
@@ -217,16 +239,89 @@ impl Topology {
         self.edge_end_vertices(&self.wire_edges(id))
     }
 
-    /// The start and end of each edge in turn, each vertex once.
-    fn edge_end_vertices(&self, edges: &[EdgeId]) -> Vec<VertexId> {
-        let mut vertices = Vec::new();
-        for &e in edges {
-            if let Some(edge) = self.edge(e) {
-                push_new(&mut vertices, edge.start);
-                push_new(&mut vertices, edge.end);
+    /// The edges meeting at a vertex (`BRepVertex.edges`): the walk starts
+    /// at the vertex's stored edges that end there, in stored order, from
+    /// each one's stored co-edge, and goes breadth first over co-edges. Each
+    /// co-edge gives its edge, then queues the other co-edges of its edge's
+    /// ring, its previous co-edge when it starts at the vertex and its next
+    /// when it ends there. A stored edge with no co-edge gives just itself.
+    /// Each edge once; curve-less and wire edges included.
+    #[must_use]
+    pub fn vertex_edges(&self, id: VertexId) -> Vec<EdgeId> {
+        let mut edges = Listing::new();
+        let Some(vertex) = self.vertex(id) else {
+            return Vec::new();
+        };
+        let mut queue: VecDeque<CoEdgeId> = VecDeque::new();
+        let mut queued: HashSet<CoEdgeId> = HashSet::new();
+        for &e in &vertex.edges {
+            let Some(edge) = self.edge(e) else { continue };
+            if edge.start != id && edge.end != id {
+                continue;
+            }
+            match edge.coedge {
+                Some(c) if self.coedge(c).is_some() => {
+                    if queued.insert(c) {
+                        queue.push_back(c);
+                    }
+                }
+                _ => edges.push(e),
             }
         }
-        vertices
+        while let Some(c) = queue.pop_front() {
+            let Some(coedge) = self.coedge(c) else {
+                continue;
+            };
+            edges.push(coedge.edge);
+            let Some(edge) = self.edge(coedge.edge) else {
+                continue;
+            };
+            let (start, end) = if coedge.forward {
+                (edge.start, edge.end)
+            } else {
+                (edge.end, edge.start)
+            };
+            let mut next = traversal::coedge_ring(self, coedge.edge);
+            next.retain(|&other| other != c);
+            if start == id {
+                next.extend(traversal::coedge_previous(self, c));
+            }
+            if end == id {
+                next.extend(traversal::coedge_next(self, c));
+            }
+            for other in next {
+                if queued.insert(other) {
+                    queue.push_back(other);
+                }
+            }
+        }
+        edges.into_vec()
+    }
+
+    /// The faces around a vertex: the faces of each of its edges in turn
+    /// ([`Topology::vertex_edges`], each edge's faces in ring order), each
+    /// face once (`BRepVertex.faces`).
+    #[must_use]
+    pub fn vertex_faces(&self, id: VertexId) -> Vec<FaceId> {
+        let mut faces = Listing::new();
+        for e in self.vertex_edges(id) {
+            for f in self.edge_faces(e) {
+                faces.push(f);
+            }
+        }
+        faces.into_vec()
+    }
+
+    /// The start and end of each edge in turn, each vertex once.
+    fn edge_end_vertices(&self, edges: &[EdgeId]) -> Vec<VertexId> {
+        let mut vertices = Listing::new();
+        for &e in edges {
+            if let Some(edge) = self.edge(e) {
+                vertices.push(edge.start);
+                vertices.push(edge.end);
+            }
+        }
+        vertices.into_vec()
     }
 
     /// The vertices of an edge list, chained as described at
@@ -236,7 +331,7 @@ impl Topology {
             .iter()
             .map(|&e| self.edge(e).map(|x| (x.start, x.end)))
             .collect();
-        let mut vertices = Vec::new();
+        let mut vertices = Listing::new();
         // Whether the edge before the current one is chained to its own
         // predecessor.
         let mut chained = false;
@@ -254,17 +349,17 @@ impl Topology {
             };
             if !chained {
                 let far = if prev.0 == shared { prev.1 } else { prev.0 };
-                push_new(&mut vertices, far);
-                push_new(&mut vertices, shared);
+                vertices.push(far);
+                vertices.push(shared);
             }
             let other = if cur.0 == shared { cur.1 } else { cur.0 };
-            push_new(&mut vertices, other);
+            vertices.push(other);
             chained = true;
         }
         if !chained && let Some(Some((start, end))) = ends.last() {
-            push_new(&mut vertices, *start);
-            push_new(&mut vertices, *end);
+            vertices.push(*start);
+            vertices.push(*end);
         }
-        vertices
+        vertices.into_vec()
     }
 }
