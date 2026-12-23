@@ -60,6 +60,7 @@ pub mod post;
 pub mod sandvik;
 pub mod selection;
 pub mod sim;
+pub mod spun_profile;
 pub mod strategy;
 pub mod template;
 pub mod tool;
