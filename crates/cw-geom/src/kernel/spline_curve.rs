@@ -423,6 +423,22 @@ impl Bs3 {
         (count, t)
     }
 
+    /// The curve's spans, between successive distinct knots of its parameter range, in
+    /// order.
+    pub(crate) fn spans(&self) -> Vec<Interval> {
+        let p = self.degree;
+        let range = &self.knots[p..self.knots.len() - p];
+        let mut out = Vec::new();
+        let mut lo = range[0];
+        for &u in &range[1..] {
+            if u != lo {
+                out.push(Interval::new(lo, u));
+                lo = u;
+            }
+        }
+        out
+    }
+
     /// Splits the curve at `t` as the kernel does, into the piece below and the piece above.
     ///
     /// - `t` no further than `tol` past the first knot: no piece below, the curve above.
@@ -608,6 +624,11 @@ mod tests {
             .map(|i| (at[i] - hi.points[0][i]).abs())
             .fold(0.0, f64::max);
         assert!(gap < 1e-12);
+        assert_eq!(b.spans().len(), 3);
+        assert_eq!(
+            lo.spans(),
+            vec![Interval::new(0.0, 0.25), Interval::new(0.25, 0.4)]
+        );
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
