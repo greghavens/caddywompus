@@ -12,7 +12,7 @@ const DISCONTINUITY_MARGIN: f64 = 95000.0;
 const DEGENERATE_FACTOR: f64 = 1.05;
 
 /// Whether `p` lies within `e` of `q`: each coordinate, then `(dy² + dx²) + dz² ≤ e²`.
-fn coincident(p: [f64; 3], q: [f64; 3], e: f64) -> bool {
+pub(crate) fn coincident(p: [f64; 3], q: [f64; 3], e: f64) -> bool {
     let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     for c in d {
         if !(c <= e) || !(-e <= c) {
