@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use cw_math::{Matrix4, Vector3};
 
 use super::action::{
-    self, Action, ActionId, ActionPayload, ActorKey, set_view_transition, set_visibility_transition,
+    self, Action, ActionId, ActionPayload, ActorKey, CameraPose, set_view_transition,
+    set_visibility_transition,
 };
 use super::storyboard::{Storyboard, play_interval};
 use crate::enums::{AnimationActionType, RecordingMode};
@@ -572,6 +573,36 @@ impl AnimationManager {
         if sb.trail_visible(&actor) != trail {
             sb.trails.insert(actor, trail);
         }
+        Ok(aid)
+    }
+
+    /// Records a camera move (a view action) on the camera actor over `[start, end]`, as
+    /// the Animation workspace does when the view changes with view recording on.
+    ///
+    /// # Errors
+    /// Code 3 for a negative start or `end < start`; code 2 for a deleted storyboard.
+    pub fn record_view(
+        &mut self,
+        id: &str,
+        camera: CameraPose,
+        start: f64,
+        end: f64,
+    ) -> ApiResult<ActionId> {
+        require_non_negative(start, "the start time")?;
+        if !(end >= start) {
+            return Err(ApiError::bad_call("the end time is before the start time"));
+        }
+        self.storyboard(id)?;
+        let aid = self.alloc_action();
+        self.storyboard_mut(id)?.add_action(Action {
+            id: aid,
+            actor: ActorKey::Camera,
+            payload: ActionPayload::View { camera },
+            start,
+            end,
+            instant: false,
+            enabled: true,
+        });
         Ok(aid)
     }
 
