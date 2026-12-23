@@ -575,6 +575,20 @@ pub struct BSpline {
 }
 
 impl BSpline {
+    /// The control point indices of the curve end nearer `bias`, the end point first and its
+    /// neighbour second: `[0, 1]` when the first control point is strictly nearer than the
+    /// last, else `[n − 1, n − 2]`.
+    #[must_use]
+    pub fn end_pair(&self, bias: V2<f64>) -> [usize; 2] {
+        let n = self.points.len();
+        if n < 2 {
+            return [0, 0];
+        }
+        let first = self.points[0].minus(bias).len();
+        let last = self.points[n - 1].minus(bias).len();
+        if first < last { [0, 1] } else { [n - 1, n - 2] }
+    }
+
     /// The parameter range `[knot[p], knot[m − 1 − p]]`.
     #[must_use]
     pub fn range(&self) -> (f64, f64) {
