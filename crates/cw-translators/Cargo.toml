@@ -19,6 +19,9 @@ cw-mesh = { path = "../cw-mesh" }
 cw-sheetmetal = { path = "../cw-sheetmetal" }
 # Drawing sheets for the drawing PDF and DWG exports, and the standard PDF faces.
 cw-drawing = { path = "../cw-drawing" }
+# The design the export manager hands the design exporter, and its display units.
+cw-design = { path = "../cw-design" }
+cw-units = { path = "../cw-units" }
 # ZIP containers: 3MF packages and the preview extractor.
 cw-zip = { path = "../cw-zip" }
 # PNG zlib streams and the .pc3 plotter configuration stream; stock zlib, as cw-zip pins it.
@@ -28,6 +31,10 @@ crc32fast = "1.5.0"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # 3MF metadata reading (the same XML crate cw-mesh uses).
 xml-rs = "0.8"
+
+[dev-dependencies]
+# Feature classes for the design exporter tests' boxes.
+cw-features = { path = "../cw-features" }
 
 [lints]
 workspace = true
