@@ -308,14 +308,9 @@ impl HoleGroup {
     /// `orderHoles`: by position (z, then y, then x), then by direction in the frame `wcs`
     /// (rows are the frame axes): the tilt from Z, then the turn, both in steps of 1e-4 rad.
     pub fn order_holes(&mut self, wcs: &[Vector3; 3]) {
-        self.holes.sort_by(|a, b| position_order(&a.signature, &b.signature));
-        let quantised = |n: Vector3| {
-            let v = Vector3::new(n.dot(wcs[0]), n.dot(wcs[1]), n.dot(wcs[2]));
-            let tilt = (v.z / v.length()).acos();
-            #[allow(clippy::cast_possible_truncation)]
-            ((tilt * 10000.0).floor() as i32, (v.y.atan2(v.x) * 10000.0).floor() as i32)
-        };
-        self.holes.sort_by(|a, b| quantised(a.signature.normal).cmp(&quantised(b.signature.normal)));
+        let order = hole_order(&self.holes, wcs);
+        let mut old: Vec<Option<GroupHole>> = std::mem::take(&mut self.holes).into_iter().map(Some).collect();
+        self.holes = order.iter().map(|&i| old[i].take().expect("each hole once")).collect();
     }
 
     /// `HoleGroup::matches(signature, options, allowReverse)`: the signature matches every
@@ -758,6 +753,72 @@ impl HoleGroup {
         }
         merged.name = first[..n].iter().collect();
         merged
+    }
+}
+
+/// The order `orderHoles` puts holes in, as indices into `holes`: by position (z, then y,
+/// then x), then by direction in the frame `wcs`.
+fn hole_order(holes: &[GroupHole], wcs: &[Vector3; 3]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..holes.len()).collect();
+    order.sort_by(|&a, &b| position_order(&holes[a].signature, &holes[b].signature));
+    let quantised = |n: Vector3| {
+        let v = Vector3::new(n.dot(wcs[0]), n.dot(wcs[1]), n.dot(wcs[2]));
+        let tilt = (v.z / v.length()).acos();
+        #[allow(clippy::cast_possible_truncation)]
+        ((tilt * 10000.0).floor() as i32, (v.y.atan2(v.x) * 10000.0).floor() as i32)
+    };
+    order.sort_by(|&a, &b| quantised(holes[a].signature.normal).cmp(&quantised(holes[b].signature.normal)));
+    order
+}
+
+impl HoleGroup {
+    /// [`HoleGroup::merge_groups`], also giving where each merged hole came from: (0 for
+    /// `target`, `k + 1` for `others[k]`; the hole's index there).
+    #[must_use]
+    pub fn merge_groups_with_sources(target: &HoleGroup, others: &[&HoleGroup]) -> (HoleGroup, Vec<(usize, usize)>) {
+        let mut all: Vec<GroupHole> = Vec::new();
+        let mut sources = Vec::new();
+        for (g, group) in std::iter::once(target).chain(others.iter().copied()).enumerate() {
+            for (i, h) in group.holes.iter().enumerate() {
+                all.push(h.clone());
+                sources.push((g, i));
+            }
+        }
+        let order = hole_order(&all, &identity());
+        let merged = Self::merge_groups(target, others);
+        (merged, order.iter().map(|&i| sources[i]).collect())
+    }
+
+    /// `splitByOrientation`: one group per orientation bucket, named `<name>.1`, `<name>.2`, …
+    /// in bucket order, each holding its bucket's holes in index order; with the indices the
+    /// holes had here.
+    #[must_use]
+    pub fn split_by_orientation(&self) -> Vec<(HoleGroup, Vec<usize>)> {
+        self.bucket_by_orientation()
+            .into_iter()
+            .enumerate()
+            .map(|(k, bucket)| {
+                let mut g = self.shallow_copy();
+                g.name = format!("{}.{}", self.name, k + 1);
+                let idx: Vec<usize> = bucket.into_iter().collect();
+                g.holes = idx.iter().map(|&i| self.holes[i].clone()).collect();
+                (g, idx)
+            })
+            .collect()
+    }
+
+    /// `standardizeCurrentDirection`: the holes are taken as they now face.
+    pub fn standardize_current_direction(&mut self) {
+        self.reversed = false;
+    }
+
+    /// `restoreHoles`: the holes replaced by `originals`, then, with `rematch`, the templates
+    /// matched again.
+    pub fn restore_holes(&mut self, originals: Vec<GroupHole>, rematch: bool) {
+        self.holes = originals;
+        if rematch {
+            self.match_templates();
+        }
     }
 }
 
