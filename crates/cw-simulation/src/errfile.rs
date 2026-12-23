@@ -125,8 +125,7 @@ pub fn escape_attr(value: &str) -> String {
 /// The error document as text, before encoding.
 #[must_use]
 pub fn errors_document_text(entries: &[ErrorEntry]) -> String {
-    let mut out =
-        String::from("<?xml version=\"1.0\" encoding=\"UTF-16\" standalone=\"no\" ?>\n");
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-16\" standalone=\"no\" ?>\n");
     if entries.is_empty() {
         out.push_str("<Errors/>\n");
         return out;
@@ -182,8 +181,10 @@ fn decode_text(bytes: &[u8]) -> Result<String, SimError> {
             return Err(bad());
         }
         let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         return String::from_utf16(&units).map_err(|_| bad());
     }
@@ -192,8 +193,10 @@ fn decode_text(bytes: &[u8]) -> Result<String, SimError> {
             return Err(bad());
         }
         let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
             .collect();
         return String::from_utf16(&units).map_err(|_| bad());
     }
@@ -252,7 +255,18 @@ pub fn read_errors_file(bytes: &[u8]) -> Result<Vec<ErrorEntry>, SimError> {
     let mut rest = text.as_str();
     while let Some(start) = rest.find("<error") {
         let body = &rest[start + "<error".len()..];
-        let Some(end) = body.find('>') else { break };
+        let mut quote = None;
+        let Some(end) = body.char_indices().find_map(|(i, c)| {
+            match (quote, c) {
+                (None, '"' | '\'') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                (None, '>') => return Some(i),
+                _ => {}
+            }
+            None
+        }) else {
+            break;
+        };
         let element = &body[..end];
         rest = &body[end + 1..];
         if !element.starts_with(|c: char| c.is_whitespace() || c == '/') {
@@ -267,7 +281,9 @@ pub fn read_errors_file(bytes: &[u8]) -> Result<Vec<ErrorEntry>, SimError> {
                 break;
             };
             let value = &after[1..];
-            let Some(close) = value.find(quote) else { break };
+            let Some(close) = value.find(quote) else {
+                break;
+            };
             let raw = &value[..close];
             match name {
                 "code" => code = raw.trim().parse::<i32>().ok(),
@@ -349,10 +365,19 @@ mod tests {
 
     #[test]
     fn descriptions() {
-        assert_eq!(build_description(1, 5028, None), "Mesh - mesh settings could not be parsed");
-        assert_eq!(build_description(0, 5034, Some(": detail")), "Brep - solver error: detail");
+        assert_eq!(
+            build_description(1, 5028, None),
+            "Mesh - mesh settings could not be parsed"
+        );
+        assert_eq!(
+            build_description(0, 5034, Some(": detail")),
+            "Brep - solver error: detail"
+        );
         assert_eq!(build_description(7, 4242, None), "4242");
-        assert_eq!(build_description(2, 12345678, None), "Result - 1.234568e+07");
+        assert_eq!(
+            build_description(2, 12345678, None),
+            "Result - 1.234568e+07"
+        );
     }
 
     #[test]
@@ -382,7 +407,13 @@ mod tests {
         append_errors_file(&dir, &[ErrorEntry::new(5000, "x", false)]).unwrap();
         append_errors_file(&dir, &[ErrorEntry::new(5003, "y", true)]).unwrap();
         let read = read_errors_file(&std::fs::read(dir.join(ERROR_FILE)).unwrap()).unwrap();
-        assert_eq!(read, [ErrorEntry::new(5000, "x", false), ErrorEntry::new(5003, "y", true)]);
+        assert_eq!(
+            read,
+            [
+                ErrorEntry::new(5000, "x", false),
+                ErrorEntry::new(5003, "y", true)
+            ]
+        );
         append_errors_file(&dir.join("missing"), &[ErrorEntry::new(1, "", false)]).unwrap();
         assert!(!dir.join("missing").exists());
         std::fs::remove_dir_all(&dir).unwrap();
