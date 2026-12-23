@@ -20,6 +20,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointPointDistance { .. } => "PointPointDistance",
         Constraint2D::PointLineDistance { .. } => "PointLineDistance",
         Constraint2D::LineLineDistance { .. } => "LineLineDistance",
+        Constraint2D::SignedPointLineDistance { .. } => "SignedPointLineDistance",
         Constraint2D::DirectionAngle { .. } => "DirectionAngle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
         Constraint2D::CoincidentPoints { .. } => "CoincidentPoints",
@@ -68,6 +69,16 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1_body: 1,
                 line2: Local::pt(1.0, 0.0),
                 line2_body: 1,
+                value: 1.0,
+            },
+        ),
+        (
+            "SignedPointLineDistance",
+            Constraint2D::SignedPointLineDistance {
+                geom: geom(),
+                point: Local::pt(0.0, 1.0),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
                 value: 1.0,
             },
         ),
@@ -158,10 +169,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 13);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 13);
 }
 
 #[test]
