@@ -97,6 +97,8 @@ pub mod document;
 pub mod error;
 pub mod f3z;
 pub mod manifest;
+pub mod member_sets;
+pub mod members;
 pub mod meta;
 pub mod prefix;
 pub mod preview;
