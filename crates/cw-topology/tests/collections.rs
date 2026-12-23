@@ -191,3 +191,78 @@ fn faces_sharing_two_edges_are_adjacent_twice() {
     topo.add_coedge(e, lb, false).unwrap();
     assert_eq!(traversal::adjacent_faces(&topo, a), vec![b, b]);
 }
+
+#[test]
+fn vertex_edges_walk_the_fan_from_the_stored_edge() {
+    // a box corner: three edges and three faces meet there, and the walk
+    // starts at the first edge built at the vertex
+    let model = build_box();
+    let topo = &model.topo;
+    let corner = cw_topology::VertexId::new(0);
+    let stored = topo.vertex(corner).unwrap().edges.clone();
+    assert_eq!(stored.len(), 1);
+    let first_built = topo
+        .parts()
+        .edges
+        .iter()
+        .position(|e| e.start == corner || e.end == corner)
+        .unwrap();
+    assert_eq!(stored[0].index() as usize, first_built);
+    let edges = topo.vertex_edges(corner);
+    assert_eq!(edges.len(), 3);
+    assert_eq!(edges[0], stored[0]);
+    for e in &edges {
+        let edge = topo.edge(*e).unwrap();
+        assert!(edge.start == corner || edge.end == corner);
+    }
+    assert_eq!(topo.vertex_faces(corner).len(), 3);
+}
+
+/// Two triangles of one open shell touching only at the origin, the second
+/// built after the first.
+fn bowtie() -> (Topology, cw_topology::VertexId, Vec<cw_topology::EdgeId>) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let o = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let mut second_fan = Vec::new();
+    for (k, (a, b)) in [
+        (p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)),
+        (p3(-1.0, 0.0, 0.0), p3(-1.0, -1.0, 0.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let face = topo.add_face(unit_z_plane(), shell).unwrap();
+        let l = topo.add_loop(face).unwrap();
+        let (va, vb) = (topo.add_vertex(a), topo.add_vertex(b));
+        let origin = p3(0.0, 0.0, 0.0);
+        for (s, e, ps, pe) in [(o, va, origin, a), (va, vb, a, b), (vb, o, b, origin)] {
+            let edge = topo.add_edge(line(ps, pe), s, e).unwrap();
+            topo.add_coedge(edge, l, true).unwrap();
+            if k == 1 && (s == o || e == o) {
+                second_fan.push(edge);
+            }
+        }
+    }
+    (topo, o, second_fan)
+}
+
+#[test]
+fn a_vertex_storing_one_fan_reaches_only_that_fan() {
+    let (mut topo, o, second_fan) = bowtie();
+    // the vertex stores the first edge built at it: only the first
+    // triangle's fan is reached
+    assert_eq!(topo.vertex_edges(o).len(), 2);
+    assert_eq!(topo.vertex_faces(o).len(), 1);
+    // storing the second fan as well reaches both
+    topo.add_vertex_edge(o, second_fan[0]).unwrap();
+    assert_eq!(topo.vertex_edges(o).len(), 4);
+    assert_eq!(topo.vertex_faces(o).len(), 2);
+    // setting the edge replaces what the vertex stored
+    topo.set_vertex_edge(o, second_fan[0]).unwrap();
+    let edges = topo.vertex_edges(o);
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().all(|e| second_fan.contains(e)));
+}
