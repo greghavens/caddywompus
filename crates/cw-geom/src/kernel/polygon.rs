@@ -817,6 +817,14 @@ pub(crate) fn winding_number(
     frame.adjust_ring(ring, false);
     state.winding
 }
+
+/// The ring's crossings with the iso line a little over a quarter (0.27) of the way along
+/// the range of parameter `k`, the ring made continuous meanwhile.
+pub(crate) fn seam_intersect(frame: &PsFrame, ring: &mut [PsLoc], k: usize) -> Vec<PsIntersect> {
+    let r = if k == 0 { frame.u_range } else { frame.v_range };
+    let c = r.length() * 0.27 + r.lo;
+    iso_intersect(frame, ring, k, c, false, true)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
