@@ -3,7 +3,7 @@
 //! group frames.
 
 use cw_solver::bridge::{DISTURBANCE_TOLERANCE, OVER_CONSTRAINED};
-use cw_solver::constraints::{BodyPair, Constraint2D, Local};
+use cw_solver::constraints::{BodyPair, Constraint2D, DistanceMode, Local};
 use cw_solver::rigid::{DofMode, KEEP_STILL, RigidBody};
 use cw_solver::system::solve_mode;
 use cw_solver::tol::Tolerances;
@@ -1200,4 +1200,99 @@ fn two_variable_circles_become_tangent() {
     let (x, y, _) = pose(&s, 1);
     let (r0, r1) = (s.radius(0).unwrap(), s.radius(1).unwrap());
     assert!((x.hypot(y) - (r0 + r1)).abs() < 1e-9, "{x} {y} {r0} {r1}");
+}
+
+fn point_distance(s: &mut ConstraintSystem, value: f64) -> usize {
+    s.add_constraint(Constraint2D::PointPointDistance {
+        geom: pair(0, 1),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        value,
+        signed: false,
+        dir: Local::pt(1.0, 0.0),
+    })
+    .unwrap()
+    .id
+}
+
+#[test]
+fn an_at_most_or_at_least_distance_moves_only_to_its_bound() {
+    // Body 1 starts 5 from the grounded origin.
+    for (mode, value, want) in [
+        (DistanceMode::AtMost, 3.0, 3.0),
+        (DistanceMode::AtMost, 10.0, 5.0),
+        (DistanceMode::AtLeast, 10.0, 10.0),
+        (DistanceMode::AtLeast, 2.0, 5.0),
+    ] {
+        let mut s = anchored_pair();
+        let id = point_distance(&mut s, value);
+        s.set_distance_mode(id, mode).unwrap();
+        s.solve().unwrap();
+        let (x, y, _) = pose(&s, 1);
+        assert!(
+            (x.hypot(y) - want).abs() < 1e-9,
+            "{mode:?} {value}: {x} {y}"
+        );
+        assert_eq!(s.distance_mode(id), mode);
+    }
+}
+
+#[test]
+fn a_distance_bound_is_the_value_when_the_mode_was_set() {
+    let mut s = anchored_pair();
+    let id = point_distance(&mut s, 10.0);
+    s.set_distance_mode(id, DistanceMode::AtMost).unwrap();
+    s.set_value(id, 1.0).unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
+}
+
+#[test]
+fn an_at_most_distance_of_value_zero_is_an_equal_distance() {
+    let mut s = anchored_pair();
+    let id = point_distance(&mut s, 0.0);
+    s.set_distance_mode(id, DistanceMode::AtMost).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!(x.hypot(y) < 1e-9);
+    assert_eq!(s.distance_mode(id), DistanceMode::Equal);
+}
+
+#[test]
+fn an_at_most_point_line_distance_moves_only_to_its_bound() {
+    let mut s = anchored_pair();
+    let id = s
+        .add_constraint(Constraint2D::PointLineDistance {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            point_body: 1,
+            line1: Local::pt(0.0, 0.0),
+            line1_body: 0,
+            line2: Local::pt(1.0, 0.0),
+            line2_body: 0,
+            value: 2.0,
+        })
+        .unwrap()
+        .id;
+    s.set_distance_mode(id, DistanceMode::AtMost).unwrap();
+    s.solve().unwrap();
+    let (_, y, _) = pose(&s, 1);
+    assert!((y - 2.0).abs() < 1e-9, "{y}");
+}
+
+#[test]
+fn only_unsigned_point_distances_take_a_mode() {
+    let mut s = anchored_pair();
+    let id = s
+        .add_constraint(Constraint2D::CoincidentPoints {
+            geom: pair(0, 1),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap()
+        .id;
+    assert_eq!(
+        s.set_distance_mode(id, DistanceMode::AtMost),
+        Err(SolverError::InvalidHandle)
+    );
 }
