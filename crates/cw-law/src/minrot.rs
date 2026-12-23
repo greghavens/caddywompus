@@ -110,10 +110,7 @@ pub(crate) fn frames(
     corrected: bool,
 ) -> Result<Vec<[f64; 3]>> {
     let missing = LawError::Crash("a MINROT is missing a law");
-    let curve = subs
-        .first()
-        .and_then(Option::as_ref)
-        .ok_or(missing)?;
+    let curve = subs.first().and_then(Option::as_ref).ok_or(missing)?;
     let start = subs.get(1).and_then(Option::as_ref).ok_or(missing)?;
     let v0 = three(&eval_p(p, start, &[0.0], None)?)?;
     let (t0, t1) = ends(p, subs)?;
