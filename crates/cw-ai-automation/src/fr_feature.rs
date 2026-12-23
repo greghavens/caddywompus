@@ -112,11 +112,7 @@ impl FrFeature {
     #[must_use]
     pub fn get_face_count(&self) -> i32 {
         let n = i32::try_from(self.faces.len()).unwrap_or(i32::MAX);
-        if n < 1 {
-            self.face_count
-        } else {
-            n
-        }
+        if n < 1 { self.face_count } else { n }
     }
 
     /// `setFaceCount`.
