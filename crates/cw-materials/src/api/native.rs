@@ -82,6 +82,8 @@ struct Source<'a> {
     version_guid: &'a str,
     properties: Vec<&'a StoreProperty>,
     thumbnail: Option<&'a [u8]>,
+    thumbnail_paths: &'a [String],
+    hidden: bool,
 }
 
 struct Converter<'a> {
@@ -273,6 +275,8 @@ impl<'a> Converter<'a> {
         a.version_guid = src.version_guid.to_owned();
         a.library_id = self.library_id.to_owned();
         a.thumbnail = src.thumbnail.map(<[u8]>::to_vec);
+        a.thumbnail_paths = src.thumbnail_paths.to_vec();
+        a.hidden = src.hidden;
         let stored: BTreeMap<&str, &StoreProperty> =
             src.properties.iter().map(|p| (p.id.as_str(), *p)).collect();
         let decls = chain_properties(self.schemas, src.schema).unwrap_or_default();
@@ -402,6 +406,8 @@ fn store_source(a: &StoreAsset) -> Source<'_> {
         version_guid: &a.version_guid,
         properties: a.properties.iter().collect(),
         thumbnail: None,
+        thumbnail_paths: &a.thumbnails,
+        hidden: a.hidden != 0,
     }
 }
 
@@ -523,6 +529,11 @@ pub fn package_content(pkg: &NativePackage, display_name: &str) -> LibraryConten
                 version_guid: text_of(a, "VersionGUID"),
                 properties: a.instance.iter().collect(),
                 thumbnail,
+                thumbnail_paths: &l[2],
+                hidden: matches!(
+                    a.property("Hidden").and_then(|p| p.value.as_ref()),
+                    Some(StoreValue::Bool(b)) if *b != 0
+                ),
             },
         );
         order.push(a.entry.id.as_str());
