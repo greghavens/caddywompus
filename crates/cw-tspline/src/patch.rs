@@ -1145,3 +1145,67 @@ pub(crate) fn add_faces(
         }
     }
 }
+
+impl PatchMesh {
+    /// Closes the patch's border: every half-edge without a face takes
+    /// the node its twin's successor starts at, and is linked after the
+    /// border half-edge that ends there. Where several border runs meet
+    /// at one node, their successors are passed round in turn. Returns
+    /// whether the patch is whole: no edge without a face on either side.
+    pub(crate) fn close_border(&mut self) -> bool {
+        let half_edges = 2 * self.edges.len() as i32;
+        let mut seen = BTreeSet::new();
+        let mut repeated = Vec::new();
+        for h in 0..half_edges {
+            if self.face_of(h) != NONE {
+                continue;
+            }
+            let t = PatchMesh::twin(h);
+            if self.face_of(t) == NONE {
+                return false;
+            }
+            let after = self.next(t);
+            if after == NONE {
+                continue;
+            }
+            let v = self.node_of(after);
+            let (p, s) = ((h >> 1) as usize, (h & 1) as usize);
+            self.edges[p].node[s] = v;
+            if seen.contains(&(v + 1)) {
+                repeated.push(v);
+            }
+            seen.insert(v + 1);
+            let mut u = after;
+            for _ in 0..half_edges {
+                if u == NONE {
+                    break;
+                }
+                let w = PatchMesh::twin(u);
+                if self.face_of(w) == NONE {
+                    self.set_next(w, h);
+                    break;
+                }
+                u = self.next(w);
+            }
+        }
+        for v in repeated {
+            let mut runs = Vec::new();
+            for h in 0..half_edges {
+                if self.face_of(h) != NONE {
+                    continue;
+                }
+                let after = self.next(h);
+                if after != NONE && self.node_of(after) == v {
+                    runs.push((h, after));
+                }
+            }
+            let k = runs.len();
+            for j in 0..k {
+                let (h, _) = runs[j];
+                let (_, to) = runs[(j + 1) % k];
+                self.set_next(h, to);
+            }
+        }
+        true
+    }
+}
