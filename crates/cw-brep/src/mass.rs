@@ -896,10 +896,10 @@ fn jacobi(a: &mut [f64; 9]) -> Option<([f64; 3], [f64; 9])> {
                 }
             }
         }
-        for k in 0..3 {
-            b[k] += z[k];
-            d[k] = b[k];
+        for (bk, zk) in b.iter_mut().zip(z) {
+            *bk += zk;
         }
+        d = b;
         sweep += 1;
         if sweep > 49 {
             return None;
