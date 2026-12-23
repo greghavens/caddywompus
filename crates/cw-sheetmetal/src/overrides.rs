@@ -145,6 +145,16 @@ impl BendRadiusOverride {
             .then_some(())
             .and(self.radius.as_ref())
     }
+
+    /// The stored radius regardless of context (raw member read). The §1.6
+    /// transfer and the cosmetic-bend feature-side override setter copy the
+    /// supplied override's radius gated only by [`Self::is_overridden`] — the
+    /// decompiled copy helper reads the radius member without a context gate
+    /// (`XLayerBendRadiusOverride.cpp` `1806e1700` line `0x2b` site).
+    #[must_use]
+    pub const fn stored_radius(&self) -> Option<&ValueInput> {
+        self.radius.as_ref()
+    }
 }
 
 /// §5.3 BendReliefOverride: shape plus width, depth and remnant. Straight and Round use all
