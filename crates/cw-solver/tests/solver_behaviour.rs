@@ -1205,6 +1205,7 @@ fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
             line1: Local::pt(0.0, 0.0),
             line2: Local::pt(1.0, 0.0),
             gap: 0.0,
+            tangent_point: None,
         })
         .unwrap();
         s.solve().unwrap();
@@ -1904,6 +1905,7 @@ fn a_line_circle_tangency_gap_keeps_the_circle_off_the_line() {
         line1: Local::pt(0.0, 0.0),
         line2: Local::pt(1.0, 0.0),
         gap: 0.5,
+        tangent_point: None,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1925,9 +1927,114 @@ fn a_line_circle_tangency_gap_with_a_variable_radius_holds_the_radius_offset() {
         line1: Local::pt(0.0, 0.0),
         line2: Local::pt(1.0, 0.0),
         gap: 0.5,
+        tangent_point: None,
     })
     .unwrap();
     s.solve().unwrap();
     let r = s.radius(1).unwrap();
     assert!((r - 4.5).abs() < 1e-9, "{r}");
+}
+
+/// A grounded x axis (body 0), a free circle of radius `r` at (2, 3) (body 1) and a point
+/// body at `tp` (body 2, grounded or free).
+fn tangent_point_system(r: f64, tp: (f64, f64), tp_grounded: bool) -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 3.0, 0.0));
+    s.set_radius(1, r).unwrap();
+    s.add_body(if tp_grounded {
+        grounded(2, tp.0, tp.1)
+    } else {
+        RigidBody::new(2, tp.0, tp.1, 0.0)
+    });
+    s
+}
+
+fn tangency_at_point(gap: f64) -> Constraint2D {
+    Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap,
+        tangent_point: Some((2, Local::pt(0.0, 0.0))),
+    }
+}
+
+#[test]
+fn a_line_circle_tangency_touches_at_its_tangent_point() {
+    // Radius 1 above the x axis, tangent point grounded at (5, 0): the centre ends at (5, 1).
+    let mut s = tangent_point_system(1.0, (5.0, 0.0), true);
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x - 5.0).abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "{x} {y}");
+}
+
+#[test]
+fn a_variable_radius_tangency_keeps_the_centre_over_its_tangent_point() {
+    // The centre stays on the normal through the tangent point (5, 0) and the radius
+    // follows the centre's height.
+    let mut s = tangent_point_system(1.0, (5.0, 0.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let r = s.radius(1).unwrap();
+    assert!(
+        (x - 5.0).abs() < 1e-9 && (y - r).abs() < 1e-9,
+        "{x} {y} {r}"
+    );
+}
+
+#[test]
+fn a_tangency_gap_holds_the_centre_and_the_crossing_at_the_tangent_point() {
+    // Radius 2 and gap 0.5. The helper holds the centre and the point `s = √1.75` back
+    // along the line from the tangent point's foot, at the distance they had at the build:
+    // from a circle touching the line over the grounded tangent point (2, 0), the centre
+    // drops to 1.5 and the circle passes through the tangent point.
+    let mut s = tangent_point_system(2.0, (2.0, 0.0), true);
+    s.body_mut(1).unwrap().y = 2.0;
+    s.add_constraint(tangency_at_point(0.5)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let to_point = ((x - 2.0).powi(2) + y * y).sqrt();
+    assert!(
+        (y - 1.5).abs() < 1e-9 && (to_point - 2.0).abs() < 1e-9,
+        "{x} {y}"
+    );
+}
+
+#[test]
+fn a_tangency_gap_keeps_the_helper_distance_from_a_start_off_the_line() {
+    // From the centre (2, 3) and the tangent point (4, 0), the helper keeps the centre
+    // √(0.6771² + 2.5²) from the tangent point, the centre 1.5 above the line.
+    let mut s = tangent_point_system(2.0, (4.0, 0.0), true);
+    s.add_constraint(tangency_at_point(0.5)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let t = 4.0 - 1.75f64.sqrt();
+    let held = ((t - 2.0).powi(2) + 2.5f64.powi(2)).sqrt();
+    let to_point = ((x - 4.0).powi(2) + y * y).sqrt();
+    assert!(
+        (y - 1.5).abs() < 1e-9 && (to_point - held).abs() < 1e-9,
+        "{x} {y}"
+    );
+}
+
+#[test]
+fn radii_held_fixed_put_a_free_tangent_point_on_the_line_and_the_circle() {
+    // With the radii held fixed by the solve mode and the tangent point's body free and
+    // otherwise unconstrained, the point ends on the line and on the circle.
+    let mut s = tangent_point_system(1.0, (6.0, 1.0), false);
+    s.set_solve_mode(solve_mode::RADII_AS_FIXED);
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (cx, cy, _) = pose(&s, 1);
+    let (px, py, _) = pose(&s, 2);
+    let to_centre = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+    assert!(
+        py.abs() < 1e-9 && (to_centre - 1.0).abs() < 1e-9,
+        "{px} {py}"
+    );
+    assert!((cy - 1.0).abs() < 1e-9, "{cy}");
 }
