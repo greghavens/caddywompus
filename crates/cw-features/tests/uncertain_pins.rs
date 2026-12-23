@@ -3768,34 +3768,69 @@ fn boundary_fill_has_no_compute() {
     );
 }
 
-/// CF-79: split and combine have no compute seam — creation records the
-/// target/tool body handles but the compute layer models neither family;
-/// the kernel boolean operations resolve full BRep bodies
-/// that the handle-only state cannot supply.
+/// CF-79: split and combine compute on registered bodies, checked against
+/// the reference results: the 4 × 4 × 2 box split by the YZ plane leaves two
+/// 16 cm³ halves (40 cm², 6/12/8 each, the x < 0 half keeping the body), and
+/// the box joined with the [0, 4] × [−1, 1] × [0, 1] block is one 36 cm³ body
+/// of 76 cm² with 10 faces, 24 edges and 16 vertices, the tool consumed.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn split_and_combine_have_no_compute() {
+fn split_and_combine_compute() {
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_features::body_ops::{extent, measure};
     use cw_features::combine::CombineFeatures;
+    use cw_features::extent::PlaneId;
     use cw_features::split::{SplitBodyFeatures, SplitTool, SplitToolSource};
     use cw_features::{add_combine, add_split_body};
     use cw_topology::BodyId;
 
+    let block = |lo: [f64; 3], hi: [f64; 3]| {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2]),
+            ),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            hi[2] - lo[2],
+        )
+        .unwrap();
+        TemporaryBRepManager::get().create_box(&obb).unwrap()
+    };
+
     let mut comp = Component::new();
-    let tool = SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1)));
-    let mut split_input = SplitBodyFeatures::create_input(vec![BodyId::new(0)], tool, false);
-    let split_id = add_split_body(&mut comp, &mut split_input).unwrap();
-    comp.roll_to(split_id).unwrap();
-    assert!(
-        comp.computed(split_id).is_none(),
-        "the compute layer models no split"
+    comp.register_body_geometry(BodyId::new(0), block([-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]));
+    comp.register_plane_geometry(
+        PlaneId::new(1),
+        cw_geom::Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
     );
+    let tool = SplitToolSource::Entity(SplitTool::ConstructionPlane(PlaneId::new(1)));
+    let mut split_input = SplitBodyFeatures::create_input(vec![BodyId::new(0)], tool, true);
+    let split_id = add_split_body(&mut comp, &mut split_input).unwrap();
+    assert!(comp.computed(split_id).is_some());
+    let pieces = comp.resolved_body_geometries();
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].0, BodyId::new(0));
+    assert!(extent(pieces[0].1).1.x.abs() < 1e-12, "the x < 0 half");
+    for (_, piece) in pieces {
+        let m = measure(piece).unwrap();
+        assert!((m.volume - 16.0).abs() < 1e-9 && (m.area - 40.0).abs() < 1e-9);
+        assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
+    }
+
+    let mut comp = Component::new();
+    comp.register_body_geometry(BodyId::new(0), block([-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]));
+    comp.register_body_geometry(BodyId::new(1), block([0.0, -1.0, 0.0], [4.0, 1.0, 1.0]));
     let mut combine_input = CombineFeatures::create_input(BodyId::new(0), vec![BodyId::new(1)]);
     let combine_id = add_combine(&mut comp, &mut combine_input).unwrap().unwrap();
-    comp.roll_to(combine_id).unwrap();
-    assert!(
-        comp.computed(combine_id).is_none(),
-        "the compute layer models no combine"
-    );
+    assert!(comp.computed(combine_id).is_some());
+    let bodies = comp.resolved_body_geometries();
+    assert_eq!(bodies.len(), 1);
+    let m = measure(bodies[0].1).unwrap();
+    assert!((m.volume - 36.0).abs() < 1e-9 && (m.area - 76.0).abs() < 1e-9);
+    assert_eq!([m.faces, m.edges, m.vertices], [10, 24, 16]);
 }
 
 /// Combine `itemByName`: the first exact, case-sensitive match in collection
