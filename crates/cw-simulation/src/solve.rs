@@ -1705,7 +1705,7 @@ done";
                  printf '%s\\n' \"$@\" > \"{dir}/argv.txt\"\n\
                  {loop}\n\
                  printf '%s\\n' '<?xml version=\"1.0\" encoding=\"UTF-8\"?>' '<Errors>' \
-                   '  <error code=\"5015\" type=\"error\" description=\"mesh failed &amp; contacts stuck\"/>' \
+                   '  <error code=\"5015\" description=\"mesh failed &amp; contacts stuck\" warning=\"0\"/>' \
                    '</Errors>' > \"$folder/feacsErrors.xml\"\n\
                  exit 7\n",
                 dir = dir.display(),
@@ -1810,7 +1810,7 @@ done";
                  printf '%s\\n' \"$@\" > \"{dir}/argv.txt\"\n\
                  {loop}\n\
                  printf '%s\\n' '<Errors>' \
-                   '  <error code=\"5026\" type=\"warning\" description=\"a warning only\"/>' \
+                   '  <error code=\"5026\" description=\"a warning only\" warning=\"1\"/>' \
                    '</Errors>' > \"$folder/feacsErrors.xml\"\n\
                  printf '\\002\\000\\000\\000\\010\\000\\000\\000\\002\\000\\000\\000\\110\\000\\151\\000'\n\
                  exit 0\n",

@@ -46,14 +46,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::document::Simulations;
 use crate::enums::{SolveDetailsMessageSeverities, StudyMeshStates, StudyResultStates};
-use crate::errfile::{ErrorEntry, ErrorKind};
+use crate::errfile::ErrorEntry;
+pub use crate::errfile::ERROR_FILE;
 use crate::error::{ErrorCode, SimError};
 use crate::jobxml;
 use crate::progress::{self, Frame, PayloadShape};
 use crate::study::{SolveDetails, SolveDetailsMessage, StudyFuture};
 
 /// The error file name (ext §6.3/§6.4).
-pub const ERROR_FILE: &str = "feacsErrors.xml";
 
 /// The local solver configuration (§6.1): the executable the local solve
 /// pipeline spawns. A document without one refuses [`Studies::solve`] and
@@ -302,7 +302,7 @@ fn run_pipeline(
     let entries = read_error_file(&folder.join(ERROR_FILE));
     // 7. The outcome: exit 0 without error entries succeeds (warning entries
     // do not block); the study's results are attached on success (§7.2).
-    let has_errors = entries.iter().any(|entry| entry.kind == ErrorKind::Error);
+    let has_errors = entries.iter().any(|entry| !entry.warning);
     if status.success() && !has_errors {
         match attach_results(sims, pos, &folder) {
             Ok(()) => return PipelineOutcome::Success(progress_messages(&frames)),
@@ -319,11 +319,10 @@ fn run_pipeline(
     let messages = entries
         .iter()
         .map(|entry| {
-            let severity = match entry.kind {
-                ErrorKind::Error => SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity,
-                ErrorKind::Warning => {
-                    SolveDetailsMessageSeverities::WarningSolveDetailsMessageSeverity
-                }
+            let severity = if entry.warning {
+                SolveDetailsMessageSeverities::WarningSolveDetailsMessageSeverity
+            } else {
+                SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity
             };
             SolveDetailsMessage::new(severity, entry.description.clone())
         })
@@ -402,87 +401,11 @@ fn read_if_present(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Reads and parses [`ERROR_FILE`] when present (ext §6.4). A missing,
-/// unreadable or malformed file yields no entries; the parser reads the
-/// shape [`crate::errfile::write_errors_xml`] writes: self-closing `error`
-/// elements with `code`, `type` and `description` attributes.
+/// Reads the error file when present (ext §6.4); a missing or unreadable file
+/// yields no records.
 fn read_error_file(path: &Path) -> Vec<ErrorEntry> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_error_entries(&text)
-}
-
-/// Parses the `error` elements of a `feacsErrors.xml` document. An element
-/// without a parsable `code` is skipped; `type` defaults to `error`.
-fn parse_error_entries(text: &str) -> Vec<ErrorEntry> {
-    let mut entries = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("<error") {
-        let body = &rest[start + "<error".len()..];
-        let Some(end) = body.find('>') else { break };
-        let element = &body[..end];
-        rest = &body[end + 1..];
-        let mut code = None;
-        let mut kind = ErrorKind::Error;
-        let mut description = String::new();
-        let mut attrs = element;
-        while let Some(eq) = attrs.find('=') {
-            let name = attrs[..eq].trim();
-            let after = attrs[eq + 1..].trim_start();
-            let Some(value) = after.strip_prefix('"') else {
-                break;
-            };
-            let Some(close) = value.find('"') else { break };
-            let raw = &value[..close];
-            match name {
-                "code" => code = raw.trim().parse::<u32>().ok(),
-                "type" => {
-                    kind = if raw == "warning" {
-                        ErrorKind::Warning
-                    } else {
-                        ErrorKind::Error
-                    }
-                }
-                "description" => description = unescape_attr(raw),
-                _ => {}
-            }
-            attrs = &value[close + 1..];
-        }
-        if let Some(code) = code {
-            entries.push(ErrorEntry::new(code, kind, description));
-        }
-    }
-    entries
-}
-
-/// Unescapes the four entities [`crate::errfile::escape_attr`] writes.
-fn unescape_attr(value: &str) -> String {
-    if !value.contains('&') {
-        return value.to_string();
-    }
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp..];
-        if let Some(r) = after.strip_prefix("&amp;") {
-            out.push('&');
-            rest = r;
-        } else if let Some(r) = after.strip_prefix("&lt;") {
-            out.push('<');
-            rest = r;
-        } else if let Some(r) = after.strip_prefix("&gt;") {
-            out.push('>');
-            rest = r;
-        } else if let Some(r) = after.strip_prefix("&quot;") {
-            out.push('"');
-            rest = r;
-        } else {
-            out.push('&');
-            rest = &after[1..];
-        }
-    }
-    out.push_str(rest);
-    out
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| crate::errfile::read_errors_file(&bytes).ok())
+        .unwrap_or_default()
 }
