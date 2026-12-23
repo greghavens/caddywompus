@@ -489,6 +489,19 @@ impl GeometricValue {
         self.is_overridden = true;
         true
     }
+
+    /// Takes a hole's modeled `value` when this one has `hasValue` and is essentially zero,
+    /// then flags the value as overridden unless it is essentially the modeled one.
+    pub(crate) fn resolve_against(&mut self, modeled: f64, may_take_modeled: bool) {
+        if may_take_modeled && self.has_value && essentially_equal(self.value, 0.0) {
+            self.value = modeled;
+            self.has_value = true;
+            self.is_overridden = false;
+        }
+        if !essentially_equal(self.value, modeled) {
+            self.is_overridden = true;
+        }
+    }
 }
 
 /// Checks a precision value.
@@ -570,7 +583,7 @@ impl DisplaySettings {
 /// The tolerance of the settings' "essentially" comparisons.
 const ESSENTIAL: f64 = 1e-8;
 
-fn essentially_equal(a: f64, b: f64) -> bool {
+pub(crate) fn essentially_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < ESSENTIAL
 }
 
