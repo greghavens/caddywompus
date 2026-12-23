@@ -1125,6 +1125,20 @@ impl ConstraintSystem {
             *param = self.aux.len();
             self.aux.push(ellipse.closest_param(local, 0.0));
         }
+        if let Constraint2D::PointOnPolyline {
+            polyline,
+            param,
+            bias,
+            ..
+        } = &mut c
+        {
+            // The parameter starts at the point closest to the bias point, or at zero.
+            *param = self.aux.len();
+            let t = bias.map_or(0.0, |b| {
+                polyline.closest_param(crate::geom::V2::new(b.x, b.y))
+            });
+            self.aux.push(t);
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2027,6 +2041,13 @@ impl ConstraintSystem {
                     }
                 }
             }
+            // A point on a polyline brings its parameter (its column stays zero).
+            if let Constraint2D::PointOnPolyline { param, .. } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
             // A point on an ellipse off its vertex brings its curve parameter.
             if let Constraint2D::PointOnEllipse {
                 param,
@@ -2701,7 +2722,10 @@ impl ConstraintSystem {
                 self.tol.linear_tolerance()
             };
             // A point on an ellipse is met at the tolerance itself.
-            let inclusive = matches!(c, Constraint2D::PointOnEllipse { .. });
+            let inclusive = matches!(
+                c,
+                Constraint2D::PointOnEllipse { .. } | Constraint2D::PointOnPolyline { .. }
+            );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
     }
@@ -3188,6 +3212,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::SymmetricDirections { geom, .. }
         | Constraint2D::SymmetricLines { geom, .. }
         | Constraint2D::PointOnEllipse { geom, .. }
+        | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
         | Constraint2D::SignedPointLineVarDistance { geom, .. }
@@ -3427,6 +3452,14 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         } => {
             push_geom(*geom);
             args.push(JournalArg::Body(*line_body));
+        }
+        Constraint2D::PointOnPolyline { geom, polyline, .. } => {
+            push_geom(*geom);
+            for v in &polyline.vertices {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Flag(polyline.closed));
         }
         Constraint2D::PointOnEllipse {
             geom,
