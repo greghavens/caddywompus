@@ -248,7 +248,7 @@ pub fn perspective_angle_for_focal_length(focal_mm: f64) -> f32 {
     (2.0 * (HALF_FRAME_MM / focal_mm).atan()) as f32
 }
 
-/// The focal length (mm) of a stored perspective angle (`UNCERTAIN.md` U-REN-2).
+/// The focal length (mm) of a stored perspective angle.
 #[must_use]
 pub fn focal_length_for_angle(angle: f32) -> f64 {
     HALF_FRAME_MM / (f64::from(angle) / 2.0).tan()
@@ -303,7 +303,7 @@ pub struct SceneSettings {
 
 impl SceneSettings {
     /// The record's constructor values. `up` is the design's up axis; the ground projection
-    /// position is 150 cm along it (`UNCERTAIN.md` U-RND-REN-GROUND).
+    /// position is 150 cm along it.
     #[must_use]
     pub fn constructed(up: Vector3) -> Self {
         let up = up.try_normalized().unwrap_or(Vector3::Y);
@@ -451,7 +451,7 @@ impl SceneSettings {
     }
 
     /// `backgroundType`: model environment → API environment, anything else → solid
-    /// colour (`UNCERTAIN.md` U-REN-4).
+    /// colour.
     #[must_use]
     pub const fn background_type(&self) -> RenderSceneBackgroundType {
         if self.background_type == MODEL_BACKGROUND_ENVIRONMENT {
