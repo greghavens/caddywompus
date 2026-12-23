@@ -432,6 +432,7 @@ fn remove_freedoms(
         // a symmetry, which the analysis reads in their place.
         Constraint2D::AngleLimit { .. } | Constraint2D::EqualPointLineDistances { .. } => {}
         Constraint2D::DirectionAngle { .. }
+        | Constraint2D::SymmetricDirections { .. }
         | Constraint2D::Perpendicular { .. }
         | Constraint2D::Parallel { .. } => {
             if *rot > 0 {
