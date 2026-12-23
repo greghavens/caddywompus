@@ -23,6 +23,7 @@ pub mod patterns;
 pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
+pub mod slots;
 mod solve;
 mod solver_context;
 mod spline_fit;
