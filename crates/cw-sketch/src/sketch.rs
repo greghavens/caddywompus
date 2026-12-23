@@ -1918,21 +1918,23 @@ pub(crate) fn upright(g: CurveGeometry) -> Option<CurveGeometry> {
         CurveGeometry::Arc(a) if a.normal().z < 0.0 => {
             let (centre, normal, reference, radius, start, end) = a.get_data();
             CurveGeometry::Arc(
-                Arc3D::create_by_center(centre, -normal, reference, radius, -end, -start).ok()?,
+                Arc3D::create_proper(centre, -normal, reference, radius, -end, -start).ok()?,
             )
         }
         CurveGeometry::Circle(c) if c.normal().z < 0.0 => {
             let (centre, normal, radius) = c.get_data();
-            CurveGeometry::Circle(Circle3D::create_by_center(centre, -normal, radius).ok()?)
+            CurveGeometry::Circle(Circle3D::create_proper(centre, -normal, radius).ok()?)
         }
         CurveGeometry::Ellipse(e) if e.normal().z < 0.0 => {
             let (centre, normal, major, a, b) = e.get_data();
-            CurveGeometry::Ellipse(cw_geom::Ellipse3D::create(centre, -normal, major, a, b).ok()?)
+            CurveGeometry::Ellipse(
+                cw_geom::Ellipse3D::create_proper(centre, -normal, major, a, b).ok()?,
+            )
         }
         CurveGeometry::EllipticalArc(e) if e.normal().z < 0.0 => {
             let (centre, normal, major, a, b, start, end) = e.get_data();
             CurveGeometry::EllipticalArc(
-                cw_geom::EllipticalArc3D::create(centre, -normal, major, a, b, -end, -start)
+                cw_geom::EllipticalArc3D::create_proper(centre, -normal, major, a, b, -end, -start)
                     .ok()?,
             )
         }
@@ -3449,7 +3451,7 @@ mod tests {
     #[test]
     fn a_late_mirror_failure_keeps_only_the_projected_axis_line() {
         let mut s = sketch();
-        let a = cw_geom::Arc3D::create_by_center(
+        let a = cw_geom::Arc3D::create_proper(
             Point3::new(1.5e308, 0.0, 0.0),
             Vector3::Z,
             Vector3::X,
@@ -3957,7 +3959,7 @@ mod tests {
     fn arc_split_full_turn_is_a_no_op() {
         let mut s = sketch();
         // A full-turn arc is geometrically closed (Arc3D accepts a 2π sweep).
-        let full = Arc3D::create_by_center(
+        let full = Arc3D::create_proper(
             Point3::ORIGIN,
             Vector3::Z,
             Vector3::X,
