@@ -324,6 +324,8 @@ pub struct Shell {
     pub(crate) priority: crate::select_tools::Priority,
     pub(crate) size_dialog: Option<crate::select_tools::SizeDialog>,
     pub(crate) params_dialog: Option<crate::params_dialog::ParamsDialog>,
+    /// Display Component Colors is on.
+    pub(crate) component_colors: bool,
     /// The Change Active Units dialog while open.
     pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
@@ -442,6 +444,7 @@ impl Shell {
             priority: crate::select_tools::Priority::None,
             size_dialog: None,
             params_dialog: None,
+            component_colors: false,
             picking_orbit_center: false,
             sketch: None,
             feature_dialog: None,
@@ -486,6 +489,8 @@ impl Shell {
             || crate::select_tools::IDS.contains(&id)
             || id == crate::params_dialog::ID
             || id == "MaterialCommand"
+            || id == "FusionViewColorCyclingToggleCmd"
+            || id == "FusionDragCompControlsCmd"
             || is_chrome_command(id)
             || self.app.definitions.contains(id)
     }
@@ -625,6 +630,10 @@ impl Shell {
             other if self.run_select_command(other) => {}
             other if self.run_params_command(other) => {}
             "MaterialCommand" => self.run_command("PhysicalMaterialCommand", "", prompter),
+            "FusionViewColorCyclingToggleCmd" => self.component_colors = !self.component_colors,
+            "FusionDragCompControlsCmd" => {
+                self.chrome.component_drag = !self.chrome.component_drag;
+            }
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
