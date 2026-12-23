@@ -21,8 +21,15 @@ use crate::recognition_graph::{ArcKind, EdgeArc, Elements, FaceGraph, FaceNode, 
 pub mod roles {
     /// Extrude floor.
     pub const EXTRUDE_FLOOR: i32 = 2;
+    /// Extrude limit.
+    pub const EXTRUDE_LIMIT: i32 = 3;
     /// Extrude side.
     pub const EXTRUDE_SIDE: i32 = 4;
+    /// Extrude side across a convex (cut) or non-convex (join) floor edge of a
+    /// side-interaction match.
+    pub const EXTRUDE_OTHER_SIDE: i32 = 5;
+    /// Extrude far side of a cut-through.
+    pub const EXTRUDE_FAR_SIDE: i32 = 6;
     /// Hole main cylinder.
     pub const HOLE_MAIN: i32 = 101;
     /// Hole flat bottom.
