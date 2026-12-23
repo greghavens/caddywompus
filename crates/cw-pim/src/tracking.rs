@@ -1724,6 +1724,72 @@ impl EdgeTrackerV1 {
     }
 }
 
+/// Which faces of an edge recipe [`match_edge_face_groups`] matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeFaceGroup {
+    /// One group per face next to the edge (code 0).
+    EdgeFaces,
+    /// One group per vertex of the edge, holding the faces at that vertex (any other code).
+    VertexFaces,
+}
+
+impl EdgeFaceGroup {
+    /// The group kind a code stands for.
+    pub fn from_code(code: i32) -> Self {
+        if code == 0 {
+            Self::EdgeFaces
+        } else {
+            Self::VertexFaces
+        }
+    }
+}
+
+/// Matches the faces an edge recipe describes, one group of found faces per face (or per
+/// vertex) in recipe order. `groups` is cleared first; a recipe without edge data leaves
+/// it empty.
+pub fn match_edge_face_groups<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    recipe: &Recipe,
+    group: EdgeFaceGroup,
+    groups: &mut Vec<Vec<K::Entity>>,
+) {
+    groups.clear();
+    let _scope = ReparentOperationIdsScope::new(&ctx.reparent_operation_ids);
+    ctx.tag_index_result_map.clear();
+    let Some(RecipeData::Edge(data)) = recipe.data() else {
+        return;
+    };
+    let tags = recipe.get_tags().cloned().unwrap_or_default();
+    let mut matched =
+        |ctx: &mut MatchContext<K::Entity>, face: &FaceRecipeData, out: &mut Vec<K::Entity>| {
+            out.extend(
+                match_face_data(kernel, ctx, callback, &tags, face)
+                    .into_iter()
+                    .map(|r| r.entity),
+            );
+        };
+    match group {
+        EdgeFaceGroup::EdgeFaces => {
+            for face in &data.adjacent_faces {
+                let mut g = Vec::new();
+                matched(ctx, face, &mut g);
+                groups.push(g);
+            }
+        }
+        EdgeFaceGroup::VertexFaces => {
+            for vertex in &data.adjacent_vertices {
+                let mut g = Vec::new();
+                for face in &vertex.adjacent_faces {
+                    matched(ctx, face, &mut g);
+                }
+                groups.push(g);
+            }
+        }
+    }
+}
+
 /// Makes the recipes of vertices.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VertexTrackerV1;
@@ -2453,5 +2519,59 @@ pub(crate) mod tests {
         );
         let verts = VertexTrackerV1.match_recipe(&m, &mut ctx, None, &vrec);
         assert_eq!(verts, vec![VertexTrackable::new(31, 1)]);
+    }
+
+    #[test]
+    fn edge_face_groups_follow_the_recipe_faces_or_vertices() {
+        let m = strip(&[(10, "f"), (11, "g")]);
+        let tags = names(&["f", "g", "none"]);
+        let d = edge_data(
+            -1,
+            vec![FaceRecipeData::new(1, -1), FaceRecipeData::new(2, -1)],
+            vec![
+                vertex_data(-1, vec![FaceRecipeData::new(0, -1)], vec![]),
+                vertex_data(
+                    -1,
+                    vec![FaceRecipeData::new(0, -1), FaceRecipeData::new(1, -1)],
+                    vec![],
+                ),
+            ],
+        );
+        let recipe = Recipe::with(tags, Vec::new(), Some(RecipeData::Edge(d)));
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let mut groups = vec![vec![99]];
+        match_edge_face_groups(
+            &m,
+            &mut ctx,
+            None,
+            &recipe,
+            EdgeFaceGroup::EdgeFaces,
+            &mut groups,
+        );
+        assert_eq!(groups, vec![vec![11], vec![]]);
+        match_edge_face_groups(
+            &m,
+            &mut ctx,
+            None,
+            &recipe,
+            EdgeFaceGroup::from_code(3),
+            &mut groups,
+        );
+        assert_eq!(groups, vec![vec![10], vec![10, 11]]);
+        let face = Recipe::with(
+            names(&["f"]),
+            Vec::new(),
+            Some(RecipeData::Face(FaceRecipeData::new(0, -1))),
+        );
+        match_edge_face_groups(
+            &m,
+            &mut ctx,
+            None,
+            &face,
+            EdgeFaceGroup::EdgeFaces,
+            &mut groups,
+        );
+        assert!(groups.is_empty());
+        assert_eq!(EdgeFaceGroup::from_code(0), EdgeFaceGroup::EdgeFaces);
     }
 }
