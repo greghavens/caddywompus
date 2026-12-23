@@ -4,7 +4,7 @@ use super::cvec::RESABS;
 
 /// Which ends of an interval are bounded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bounds {
+pub enum Bounds {
     /// Both ends; empty when `lo > hi`.
     Both = 1,
     /// Only the lower end.
@@ -18,7 +18,7 @@ pub(crate) enum Bounds {
 /// A parameter interval. Unbounded ends keep whatever value is stored there; only the
 /// bounded ends mean anything.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Interval {
+pub struct Interval {
     pub lo: f64,
     pub hi: f64,
     pub bounds: Bounds,
@@ -26,7 +26,7 @@ pub(crate) struct Interval {
 
 impl Interval {
     /// The bounded interval between `a` and `b`, whichever is lower first.
-    pub(crate) fn new(a: f64, b: f64) -> Self {
+    pub fn new(a: f64, b: f64) -> Self {
         if a <= b {
             Self {
                 lo: a,
@@ -79,7 +79,7 @@ impl Interval {
     }
 
     /// `hi − lo` when bounded, `-1` when empty and `-2` when not bounded.
-    pub(crate) fn length(&self) -> f64 {
+    pub fn length(&self) -> f64 {
         if self.bounds != Bounds::Both {
             return -2.0;
         }
@@ -91,7 +91,7 @@ impl Interval {
     }
 
     /// `(hi + lo) · 0.5`.
-    pub(crate) fn mid_pt(&self) -> f64 {
+    pub fn mid_pt(&self) -> f64 {
         (self.hi + self.lo) * 0.5
     }
 
