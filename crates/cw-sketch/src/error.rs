@@ -502,6 +502,14 @@ impl SketchError {
                 "base_arc_degenerate" => "the slot's centre arc has no radius",
                 "width_too_wide" => "the slot width must be less than twice the centre arc radius",
                 "collinear" => "the slot center, start and end points lie on one line",
+                "endPointRequired" => "the slot needs an end point",
+                "pointOnArc" => "the slot needs a point on its arc",
+                "start_on_arc_coincident" => "the slot start point and point on arc must differ",
+                "end_on_arc_coincident" => "the slot end point and point on arc must differ",
+                "three_points_collinear" => {
+                    "the slot start point, end point and point on arc lie on one line"
+                }
+                "invalid_arc" => "the three slot points do not define an arc",
                 _ => "the slot input is not usable",
             },
             Self::InternalValidation(cond) => match *cond {
