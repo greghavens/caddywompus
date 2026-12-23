@@ -276,38 +276,34 @@ fn value_setter_activates() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn override_placeholders_and_placement_return() {
-    // SM-19: the modeled reading — a never-activated override reads the first enum value of
-    // each kind; `setPlacement` returns true and changes nothing when the override is off
-    // or the shape is not Round/Square.
+    // SM-19 settled 2026-12-22 (decompiled): the never-activated placeholders are the
+    // constructor defaults, not the first enum value — BendRelief shape = Tear, TwoBend
+    // shape = Tear and placement = Intersection, ThreeBend shape = NoReplacement. The
+    // placement setter stores unconditionally in the input context (no override or shape
+    // gate) and returns true; only the feature context with the override off does nothing.
     let relief = BendReliefOverride::input();
     assert!(!relief.is_overridden());
-    assert_eq!(relief.shape(), BendReliefShapes::Straight);
+    assert_eq!(relief.shape(), BendReliefShapes::Tear);
 
     let mut two = TwoBendCornerOverride::input();
-    assert_eq!(two.shape(), TwoBendReliefShapes::Round);
-    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Tangent);
-    // Ineffective: the override is off.
-    assert!(two.set_placement(TwoBendCornerOverridePlacements::Intersection));
+    assert_eq!(two.shape(), TwoBendReliefShapes::Tear);
     assert_eq!(
         two.placement(),
-        TwoBendCornerOverridePlacements::Tangent,
-        "off override: the setter does nothing"
+        TwoBendCornerOverridePlacements::Intersection
     );
-    // Ineffective: the shape does not use placement.
+    // Input context: the setter stores even while the override is off, and returns true.
+    assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+    // ... and even when the shape does not use placement (Tear).
     assert!(two.set_override(
         TwoBendReliefShapes::Tear,
         None,
         TwoBendCornerOverridePlacements::Tangent,
     ));
     assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
-    assert_eq!(
-        two.placement(),
-        TwoBendCornerOverridePlacements::Tangent,
-        "Tear shape: the setter does nothing"
-    );
-    // Effective: active and Round.
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+    // Effective: active and Round — the setter still stores.
     assert!(two.set_override(
         TwoBendReliefShapes::Round,
         Some(ValueInput::Real(0.2)),
@@ -315,6 +311,20 @@ fn override_placeholders_and_placement_return() {
     ));
     assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
     assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+
+    // Feature context with the override off: the setter does nothing and returns true.
+    let mut feature = TwoBendCornerOverride::feature();
+    assert!(!feature.is_overridden());
+    assert_eq!(
+        feature.placement(),
+        TwoBendCornerOverridePlacements::Intersection
+    );
+    assert!(feature.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(
+        feature.placement(),
+        TwoBendCornerOverridePlacements::Intersection,
+        "feature context, override off: the setter does nothing"
+    );
 
     let three = ThreeBendCornerOverride::input();
     assert_eq!(three.shape(), ThreeBendReliefShapes::NoReplacement);
