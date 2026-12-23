@@ -11,6 +11,8 @@ pub(crate) mod bs;
 #[allow(dead_code)]
 pub(crate) mod chord;
 #[allow(dead_code)]
+pub(crate) mod coedge_angle;
+#[allow(dead_code)]
 pub(crate) mod cubic;
 #[allow(dead_code)]
 pub(crate) mod curve;
