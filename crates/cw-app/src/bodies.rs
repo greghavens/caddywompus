@@ -490,3 +490,37 @@ pub fn face_points(body: &BRepBody, face: FaceId) -> Vec<[f64; 3]> {
         })
         .unwrap_or_default()
 }
+
+/// The points of each edge round face `face` (by its index in the body's faces) of body
+/// `body`, one run per edge.
+#[must_use]
+pub fn face_edge_runs(bodies: &[BRepBody], body: usize, face: usize) -> Vec<Vec<[f64; 3]>> {
+    let Some(b) = bodies.get(body) else {
+        return Vec::new();
+    };
+    let topo = b.topology();
+    let Some(f) = b.faces().get(face).and_then(|id| topo.face(*id)) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    for l in &f.loops {
+        let Some(lp) = topo.loop_(*l) else {
+            continue;
+        };
+        for c in &lp.coedges {
+            let Some(edge) = topo.coedge(*c).and_then(|co| topo.edge(co.edge)) else {
+                continue;
+            };
+            let (Some(a), Some(z)) = (topo.vertex(edge.start), topo.vertex(edge.end)) else {
+                continue;
+            };
+            runs.push(
+                sample_curve(&edge.curve, a.point, z.point)
+                    .into_iter()
+                    .map(|p| [p.x, p.y, p.z])
+                    .collect(),
+            );
+        }
+    }
+    runs
+}
