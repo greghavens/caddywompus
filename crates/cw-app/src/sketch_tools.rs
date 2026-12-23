@@ -852,39 +852,20 @@ impl Shell {
                 })
             }
             "Offset" => {
-                if curves.is_empty() {
+                let Some((_, first)) = shapes.first() else {
                     return Err(want());
-                }
-                let d = value(0)?;
-                // The copies go away from the curves' middle for a positive offset and
-                // towards it for a negative one.
-                let pts: Vec<P> = shapes
-                    .iter()
-                    .flat_map(|(_, s)| match s {
-                        SketchCurve::Line { start, end } => vec![*start, *end],
-                        SketchCurve::Circle { center, radius } => {
-                            vec![add(*center, [*radius, 0.0])]
-                        }
-                        SketchCurve::Polyline(p) => p.clone(),
-                    })
-                    .collect();
-                #[allow(clippy::cast_precision_loss)]
-                let mid = scale(pts.iter().fold([0.0, 0.0], |s, q| add(s, *q)), 1.0 / pts.len().max(1) as f64);
-                let far = pts
-                    .iter()
-                    .copied()
-                    .max_by(|a, b| len(sub(*a, mid)).total_cmp(&len(sub(*b, mid))))
-                    .unwrap_or(mid);
-                let out = unit(sub(far, mid)).unwrap_or([1.0, 0.0]);
-                let side = if d >= 0.0 {
-                    add(far, scale(out, d.abs().max(1e-3)))
-                } else {
-                    mid
+                };
+                // The offset starts from a point on the first curve; its sign picks the
+                // side.
+                let base = match first {
+                    SketchCurve::Line { start, end } => scale(add(*start, *end), 0.5),
+                    SketchCurve::Circle { center, radius } => add(*center, [*radius, 0.0]),
+                    SketchCurve::Polyline(p) => *p.first().ok_or_else(want)?,
                 };
                 Do::Edit(SketchEdit::Offset {
                     curves: curves.clone(),
-                    distance: d.abs(),
-                    side: z(side),
+                    distance: value(0)?,
+                    base: z(base),
                 })
             }
             "SketchScaleCmd" => {
