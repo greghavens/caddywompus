@@ -223,3 +223,103 @@ pub fn matrix_product(a: &Matrix, b: &Matrix) -> Matrix {
         b[5] * a[7] + b[2] * a[6] + a[8] * b[8],
     ]
 }
+
+/// The determinant, summed as the kernel sums.
+pub fn determinant(m: &Matrix) -> f64 {
+    ((m[4] * m[8] - m[5] * m[7]) * m[0] - (m[1] * m[8] - m[2] * m[7]) * m[3])
+        + (m[1] * m[5] - m[2] * m[4]) * m[6]
+}
+
+/// The transpose.
+pub fn transpose(m: &Matrix) -> Matrix {
+    [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]
+}
+
+/// Below this version, a matrix of determinant within 1e-11 of 1 is inverted by transposing.
+const EXACT_INVERSE_FROM: i32 = 0x20_f580;
+
+/// The matrix inverse, by cofactors over the determinant (work at versions before 216 takes
+/// the transpose of a matrix of determinant 1).
+pub fn matrix_inverse(m: &Matrix, version: i32) -> Matrix {
+    let det = determinant(m);
+    if (det - 1.0).abs() < 1e-11 && version < EXACT_INVERSE_FROM {
+        return transpose(m);
+    }
+    let k = 1.0 / det;
+    [
+        (m[8] * m[4] - m[7] * m[5]) * k,
+        -(m[1] * m[8] - m[7] * m[2]) * k,
+        (m[1] * m[5] - m[2] * m[4]) * k,
+        -(m[3] * m[8] - m[6] * m[5]) * k,
+        (m[8] * m[0] - m[6] * m[2]) * k,
+        -(m[0] * m[5] - m[3] * m[2]) * k,
+        (m[7] * m[3] - m[6] * m[4]) * k,
+        -(m[7] * m[0] - m[1] * m[6]) * k,
+        k * (m[0] * m[4] - m[3] * m[1]),
+    ]
+}
+
+/// From this version on, a transform that cannot be inverted inverts to the identity with a
+/// warning rather than failing.
+const SINGULAR_WARNS_FROM: i32 = 0x21_dfe0;
+
+impl Transf {
+    /// The inverse, as the kernel works it out; `None` when the transform cannot be inverted
+    /// and the version makes that an error (the kernel's 0x2712), the identity when it makes
+    /// it a warning.
+    pub fn inverse(&self, version: i32) -> Option<Self> {
+        if self.identity {
+            return Some(Self::IDENTITY);
+        }
+        let det = determinant(&self.matrix);
+        if (det - 0.0).abs() < crate::interval::RESABS || 1e-11 > self.scale.abs() {
+            return if version < SINGULAR_WARNS_FROM {
+                None
+            } else {
+                Some(Self::IDENTITY)
+            };
+        }
+        if !self.shear {
+            let a = Self::new(
+                transpose(&self.matrix),
+                [0.0; 3],
+                1.0 / self.scale,
+                self.rotate,
+                self.reflect,
+                self.shear,
+            );
+            let t = self.translation;
+            let b = Self::new(
+                IDENTITY_MATRIX,
+                [-t[0], -t[1], -t[2]],
+                1.0,
+                false,
+                false,
+                false,
+            );
+            return Some(b.then(&a));
+        }
+        let mut inv = matrix_inverse(&self.matrix, version);
+        let s2 = if self.rotate {
+            let p = matrix_product(&transpose(&inv), &inv);
+            p[0] + p[4] + p[8]
+        } else {
+            inv[0] * inv[0] + inv[4] * inv[4] + inv[8] * inv[8]
+        };
+        let s = s2.sqrt();
+        let k = 1.0 / s;
+        for v in &mut inv {
+            *v *= k;
+        }
+        let scale = s / self.scale;
+        let v = row_times(self.translation, &inv);
+        Some(Self::new(
+            inv,
+            [-v[0] * scale, -v[1] * scale, -v[2] * scale],
+            scale,
+            self.rotate,
+            self.reflect,
+            self.shear,
+        ))
+    }
+}
