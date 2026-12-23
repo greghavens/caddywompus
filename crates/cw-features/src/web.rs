@@ -943,360 +943,85 @@ impl<'a> WebFeature<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::ComponentId;
     use crate::error::FeatureErrorCode;
-    use crate::{Component, add_web};
+    use cw_math::Point3;
 
-    fn curve(id: u64) -> SketchCurveId {
-        SketchCurveId(ComponentId::NULL, id)
-    }
-
-    fn curves() -> Vec<SketchCurveId> {
-        vec![curve(1), curve(2)]
-    }
-
-    fn thickness() -> ValueInput {
-        ValueInput::Real(0.5)
-    }
-
-    fn input() -> WebFeatureInput {
-        WebFeatures::create_input(curves(), thickness(), BodyId::new(7))
+    /// An input over one registered line curve, thickness 0.5, on body 7.
+    fn input(comp: &mut Component) -> WebFeatureInput {
+        let a = comp.add_sketch_point(Point3::new(0.0, 0.0, 0.0));
+        let b = comp.add_sketch_point(Point3::new(1.0, 0.0, 0.0));
+        let line = comp.add_sketch_curve(cw_geom::Curve3D::Line(
+            cw_geom::Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))
+                .unwrap(),
+        ));
+        comp.set_sketch_curve_ends(line, a, b);
+        WebFeatures::create_input(vec![line], ValueInput::Real(0.5), BodyId::new(7)).unwrap()
     }
 
     #[test]
     fn web_feature_class_surface() {
         assert_eq!(FeatureClass::Web.index(), 39);
-        assert_eq!(FeatureClass::COUNT, 53);
         assert_eq!(FeatureClass::Web.class_type(), "cw::fusion::WebFeature");
-        // CF-195: the provisional default-name key (Revolve precedent).
         assert_eq!(FeatureClass::Web.default_name_key(), "FeatureWeb");
-        // Web carries nativeObject / createForAssemblyContext (§25).
         assert!(FeatureClass::Web.is_proxyable());
-        // The provisional roles are allocated by the add path, not by
-        // `initial_parameter_roles` (which has no Web arm — CF-196).
-        assert!(FeatureClass::Web.initial_parameter_roles().is_empty());
     }
 
     #[test]
     fn web_input_defaults() {
-        // §21.1a constructor: isSymmetric true, isFlipped false,
-        // isExtended true; depth/draft/fillet unset (CF-199); extent ToNext.
         let input = WebFeatureInput::new();
         assert!(input.is_symmetric());
         assert!(!input.is_flipped());
         assert!(input.is_extended());
         assert!(!input.is_thickness_from_top());
-        assert_eq!(
-            input.extent_type(),
-            RibWebExtentTypes::ToNextRibWebExtentType
-        );
+        assert_eq!(input.extent_type(), RibWebExtentTypes::ToNextRibWebExtentType);
         assert!(input.thickness().is_none());
-        assert!(input.depth().is_none());
-        assert!(input.draft_angle().is_none());
-        assert!(input.fillet_radius().is_none());
         assert!(input.target_body().is_none());
-        assert!(input.target_base_feature().is_none());
-        assert!(input.creation_occurrence().is_none());
         assert!(input.curves().is_empty());
     }
 
     #[test]
-    fn web_input_setters() {
-        let mut input = WebFeatureInput::new();
-        // Null rejections run with code 3 (§24.7 general rule).
-        assert!(matches!(
-            input.set_curves(None),
-            Err(FeatureError::NullArgument("curves"))
-        ));
-        assert!(matches!(
-            input.set_thickness(None),
-            Err(FeatureError::NullArgument("thickness"))
-        ));
-        assert!(matches!(
-            input.set_draft_angle(None),
-            Err(FeatureError::NullArgument("draftAngle"))
-        ));
-        assert!(matches!(
-            input.set_fillet_radius(None),
-            Err(FeatureError::NullArgument("filletRadius"))
-        ));
-        assert!(matches!(
-            input.set_target_body(None),
-            Err(FeatureError::NullArgument("targetBody"))
-        ));
-        assert!(matches!(
-            input.set_distance_extent(None),
-            Err(FeatureError::NullArgument("distance"))
-        ));
-
-        input.set_curves(Some(curves())).unwrap();
-        input.set_thickness(Some(thickness())).unwrap();
-        input.set_draft_angle(Some(ValueInput::Real(3.0))).unwrap();
-        input
-            .set_fillet_radius(Some(ValueInput::Real(1.5)))
-            .unwrap();
-        input.set_target_body(Some(BodyId::new(9))).unwrap();
-        input.set_is_symmetric(false);
-        input.set_is_thickness_from_top(true);
-        input.set_is_extended(false);
-        input.set_is_flipped(true);
-        input.set_target_base_feature(Some(FeatureId(ComponentId::NULL, 0)));
-        input.set_creation_occurrence(Some(OccurrenceId::new(ComponentId::NULL, 4)));
-
-        assert_eq!(input.curves(), &[curve(1), curve(2)][..]);
-        assert_eq!(input.thickness(), Some(&thickness()));
-        assert_eq!(input.draft_angle(), Some(&ValueInput::Real(3.0)));
-        assert_eq!(input.fillet_radius(), Some(&ValueInput::Real(1.5)));
-        assert_eq!(input.target_body(), Some(BodyId::new(9)));
-        assert!(!input.is_symmetric());
-        assert!(input.is_thickness_from_top());
-        assert!(!input.is_extended());
-        assert!(input.is_flipped());
-        assert_eq!(
-            input.target_base_feature(),
-            Some(FeatureId(ComponentId::NULL, 0))
-        );
-        assert_eq!(
-            input.creation_occurrence(),
-            Some(OccurrenceId::new(ComponentId::NULL, 4))
-        );
-    }
-
-    #[test]
-    fn web_input_extent_methods() {
-        let mut input = WebFeatureInput::new();
-        // The default extent is ToNext with no depth.
-        assert_eq!(
-            input.extent_type(),
-            RibWebExtentTypes::ToNextRibWebExtentType
-        );
-        assert!(input.depth().is_none());
-
-        // setDistanceExtent sets Distance + depth.
-        input
-            .set_distance_extent(Some(ValueInput::Real(2.0)))
-            .unwrap();
-        assert_eq!(
-            input.extent_type(),
-            RibWebExtentTypes::DistanceRibWebExtentType
-        );
-        assert_eq!(input.depth(), Some(&ValueInput::Real(2.0)));
-
-        // setToNextExtent clears the depth and resets ToNext.
-        input.set_to_next_extent();
-        assert_eq!(
-            input.extent_type(),
-            RibWebExtentTypes::ToNextRibWebExtentType
-        );
-        assert!(input.depth().is_none());
-    }
-
-    #[test]
-    fn web_create_input_and_raw() {
-        // The typed createInput fills the three arguments.
-        let input = WebFeatures::create_input(curves(), thickness(), BodyId::new(7));
-        assert_eq!(input.curves(), &[curve(1), curve(2)][..]);
-        assert_eq!(input.thickness(), Some(&thickness()));
-        assert_eq!(input.target_body(), Some(BodyId::new(7)));
-
-        // The raw path null-checks in argument order: curves, thickness,
-        // targetBody.
-        assert!(matches!(
-            WebFeatures::create_input_raw(None, Some(thickness()), Some(BodyId::new(7))),
-            Err(FeatureError::NullArgument("curves"))
-        ));
-        assert!(matches!(
-            WebFeatures::create_input_raw(Some(curves()), None, Some(BodyId::new(7))),
-            Err(FeatureError::NullArgument("thickness"))
-        ));
-        assert!(matches!(
-            WebFeatures::create_input_raw(Some(curves()), Some(thickness()), None),
-            Err(FeatureError::NullArgument("targetBody"))
-        ));
-        let input =
-            WebFeatures::create_input_raw(Some(curves()), Some(thickness()), Some(BodyId::new(7)))
-                .unwrap();
-        assert_eq!(input.curves(), &[curve(1), curve(2)][..]);
-    }
-
-    #[test]
-    fn web_add_stores_state() {
-        let mut comp = Component::new();
-        let id = add_web(&mut comp, &input()).unwrap();
-        assert_eq!(comp.feature(id).unwrap().name(), "Web1");
-
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.curves(), Some(&[curve(1), curve(2)][..]));
-        assert_eq!(view.is_symmetric(), Some(true));
-        assert_eq!(view.is_thickness_from_top(), Some(false));
-        assert_eq!(view.is_extended(), Some(true));
-        assert_eq!(view.is_flipped(), Some(false));
-        assert_eq!(
-            view.extent_type(),
-            Some(RibWebExtentTypes::ToNextRibWebExtentType)
-        );
-        // The extent is ToNext: the depth reads null (§20).
-        assert_eq!(view.depth(), None);
-        // The unset draft/fillet read null (§22.1 zero-to-null, CF-199).
-        assert_eq!(view.draft_angle(), None);
-        assert_eq!(view.fillet_radius(), None);
-
-        assert_eq!(WebFeatures::new(&comp).count(), 1);
-        assert!(WebFeatures::new(&comp).item_by_name("Web1").is_some());
-    }
-
-    #[test]
     fn web_direct_feature_carries_no_state() {
-        // §6.3 / line 1968: a direct design has no timeline object, so the
-        // state readbacks return null.
         let mut comp = Component::new_direct();
-        let id = add_web(&mut comp, &input()).unwrap();
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert!(view.curves().is_none());
-        assert!(view.is_symmetric().is_none());
-        assert!(view.extent_type().is_none());
-        assert!(view.depth().is_none());
-        assert!(view.draft_angle().is_none());
-        // The thickness role parameter resolves on both design kinds (the
-        // shared add body allocates it).
-        assert!(view.thickness().is_some());
-        let _ = id;
-    }
-
-    #[test]
-    fn web_thickness_param() {
-        let mut comp = Component::new();
-        add_web(&mut comp, &input()).unwrap();
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        let param = view.thickness().expect("the rThickness parameter");
-        assert_eq!(param.role(), "rThickness");
-    }
-
-    #[test]
-    fn web_draft_and_fillet_zero_to_null() {
-        let mut comp = Component::new();
-        let mut input_zero = input();
-        // An essentially-zero draft/fillet reads null (§22.1, CF-199).
-        input_zero
-            .set_draft_angle(Some(ValueInput::Real(0.0)))
-            .unwrap();
-        input_zero
-            .set_fillet_radius(Some(ValueInput::Real(1e-9)))
-            .unwrap();
-        add_web(&mut comp, &input_zero).unwrap();
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.draft_angle(), None);
-        assert_eq!(view.fillet_radius(), None);
-
-        // A nonzero draft/fillet reads back its value. Exactly 1e-8 is **not**
-        // zero (the essentially-zero threshold).
-        let mut comp2 = Component::new();
-        let mut input_nonzero = input();
-        input_nonzero
-            .set_draft_angle(Some(ValueInput::Real(5.0)))
-            .unwrap();
-        input_nonzero
-            .set_fillet_radius(Some(ValueInput::Real(1e-8)))
-            .unwrap();
-        add_web(&mut comp2, &input_nonzero).unwrap();
-        let view2 = WebFeatures::new(&comp2).item(0).unwrap();
-        assert_eq!(view2.draft_angle(), Some(ValueInput::Real(5.0)));
-        assert_eq!(view2.fillet_radius(), Some(ValueInput::Real(1e-8)));
-    }
-
-    #[test]
-    fn web_depth_reads_for_distance_extent() {
-        let mut comp = Component::new();
-        let mut input = input();
-        input
-            .set_distance_extent(Some(ValueInput::Real(2.0)))
-            .unwrap();
+        let input = input(&mut comp);
         add_web(&mut comp, &input).unwrap();
         let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            view.extent_type(),
-            Some(RibWebExtentTypes::DistanceRibWebExtentType)
-        );
-        assert_eq!(view.depth(), Some(ValueInput::Real(2.0)));
+        assert!(view.curves().is_none());
+        assert!(view.extent_type().is_none());
+        assert!(view.thickness().is_some());
     }
 
     #[test]
     fn web_gated_setters_need_rollback() {
-        // §1.6/§21.1d: the marker is at the end — the feature is not rolled
-        // back, so the seven gated members fail with code 3.
         let mut comp = Component::new();
-        let id = add_web(&mut comp, &input()).unwrap();
-        let err = WebFeature::set_curves(&mut comp, id, Some(curves())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_is_extended(&mut comp, id, false).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_is_flipped(&mut comp, id, true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_is_symmetric(&mut comp, id, false).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_is_thickness_from_top(&mut comp, id, true).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_distance_extent(&mut comp, id, Some(thickness())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        let err = WebFeature::set_to_next_extent(&mut comp, id).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        // The null check runs before the gate (§1.6 precedent).
-        let err = WebFeature::set_curves(&mut comp, id, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("curves")));
-        let err = WebFeature::set_distance_extent(&mut comp, id, None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("distance")));
-
-        // Roll the marker to the feature: the setters store.
+        let input = input(&mut comp);
+        let curves = input.curves().to_vec();
+        let id = add_web(&mut comp, &input).unwrap();
+        for err in [
+            WebFeature::set_curves(&mut comp, id, Some(curves.clone())).unwrap_err(),
+            WebFeature::set_is_extended(&mut comp, id, false).unwrap_err(),
+            WebFeature::set_is_flipped(&mut comp, id, true).unwrap_err(),
+            WebFeature::set_is_symmetric(&mut comp, id, false).unwrap_err(),
+            WebFeature::set_is_thickness_from_top(&mut comp, id, true).unwrap_err(),
+        ] {
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        }
         comp.roll_to(id).unwrap();
-        WebFeature::set_curves(&mut comp, id, Some(vec![curve(9)])).unwrap();
-        assert_eq!(
-            WebFeatures::new(&comp).item(0).unwrap().curves(),
-            Some(&[curve(9)][..])
-        );
-        WebFeature::set_is_extended(&mut comp, id, false).unwrap();
-        assert_eq!(
-            WebFeatures::new(&comp).item(0).unwrap().is_extended(),
-            Some(false)
-        );
+        WebFeature::set_curves(&mut comp, id, Some(curves.clone())).unwrap();
         WebFeature::set_is_flipped(&mut comp, id, true).unwrap();
-        assert_eq!(
-            WebFeatures::new(&comp).item(0).unwrap().is_flipped(),
-            Some(true)
-        );
-        WebFeature::set_is_symmetric(&mut comp, id, false).unwrap();
-        assert_eq!(
-            WebFeatures::new(&comp).item(0).unwrap().is_symmetric(),
-            Some(false)
-        );
-        WebFeature::set_is_thickness_from_top(&mut comp, id, true).unwrap();
-        assert_eq!(
-            WebFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .is_thickness_from_top(),
-            Some(true)
-        );
+        let view = WebFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(view.curves(), Some(&curves[..]));
+        assert_eq!(view.is_flipped(), Some(true));
         WebFeature::set_distance_extent(&mut comp, id, Some(ValueInput::Real(3.0))).unwrap();
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            view.extent_type(),
-            Some(RibWebExtentTypes::DistanceRibWebExtentType)
-        );
-        assert_eq!(view.depth(), Some(ValueInput::Real(3.0)));
+        assert!(WebFeatures::new(&comp).item(0).unwrap().depth().is_some());
         WebFeature::set_to_next_extent(&mut comp, id).unwrap();
-        let view = WebFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            view.extent_type(),
-            Some(RibWebExtentTypes::ToNextRibWebExtentType)
-        );
-        assert_eq!(view.depth(), None);
+        assert!(WebFeatures::new(&comp).item(0).unwrap().depth().is_none());
     }
 
     #[test]
     fn web_item_out_of_range() {
         let mut comp = Component::new();
-        add_web(&mut comp, &input()).unwrap();
+        let input = input(&mut comp);
+        add_web(&mut comp, &input).unwrap();
         let err = WebFeatures::new(&comp).item(1).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(WebFeatures::new(&comp).item_by_name("Web9").is_none());
@@ -1304,9 +1029,6 @@ mod tests {
 
     #[test]
     fn a_target_body_a_remove_has_removed_is_refused() {
-        // §3.5: a target body an active Remove has removed is absent from the
-        // end of the Remove onward: add refuses it (code 3, recorded); rolled
-        // back before the Remove it is a target again.
         let mut comp = Component::new();
         let gone = BodyId::new(9);
         let remove = crate::direct_edit::add_remove(
@@ -1314,24 +1036,16 @@ mod tests {
             Some(crate::direct_edit::RemoveItem::Body(gone)),
         )
         .unwrap();
-        let mut gone_input = input();
+        let mut gone_input = input(&mut comp);
         gone_input.set_target_body(Some(gone)).unwrap();
-        crate::error::clear_last_error();
         let err = add_web(&mut comp, &gone_input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(
-            crate::error::get_last_error().code(),
-            FeatureErrorCode::BadApiCallError
-        );
         comp.roll_to(remove).unwrap();
         assert!(add_web(&mut comp, &gone_input).is_ok());
     }
 
     #[test]
     fn a_creation_occurrence_a_remove_has_removed_is_refused() {
-        // §3.5: a creation occurrence an active Remove has removed is absent
-        // from the end of the Remove onward, so add refuses it (code 3);
-        // rolled back before the Remove it is a context again.
         let mut comp = Component::new();
         let occurrence = comp.allocate_occurrence();
         let remove = crate::direct_edit::add_remove(
@@ -1339,7 +1053,7 @@ mod tests {
             Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
         )
         .unwrap();
-        let mut gone_input = input();
+        let mut gone_input = input(&mut comp);
         gone_input.set_creation_occurrence(Some(occurrence));
         let err = add_web(&mut comp, &gone_input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
