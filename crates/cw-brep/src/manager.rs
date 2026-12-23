@@ -208,6 +208,42 @@ impl TemporaryBRepManager {
         Ok(true)
     }
 
+    /// The non-regularized part of an intersection of two solids that only touch: the
+    /// faces of `body_one` lying on a face of `body_two` that faces the other way, as a
+    /// temporary open sheet with `body_one`'s outward normals. Each body is taken under
+    /// its assembly-context transform. `None` when the bodies do not touch over an area.
+    ///
+    /// # Errors
+    /// An internal error (code 2) for a pair outside the prismatic engine's class (both
+    /// prismatic along the axis of a cylinder face of one of them).
+    pub fn contact_sheet(
+        &self,
+        body_one: &BRepBody,
+        body_two: &BRepBody,
+    ) -> Result<Option<BRepBody>, BRepError> {
+        let mut one = kernel::copy_body(body_one);
+        kernel::transform_body(&mut one, &body_one.assembly_transform())?;
+        let mut two = kernel::copy_body(body_two);
+        kernel::transform_body(&mut two, &body_two.assembly_transform())?;
+        if !crate::prism::applies(&one, &two) {
+            return Err(BRepError::internal(
+                "contact: the bodies are not prismatic along a common cylinder axis",
+            ));
+        }
+        let result = crate::prism::contact(&one, &two)?;
+        one.replace_topology(result.topology);
+        for face in result.reversed {
+            one.mark_param_reversed(face);
+        }
+        if one.faces().is_empty() {
+            return Ok(None);
+        }
+        one.set_assembly_transform(cw_math::Matrix4::IDENTITY);
+        let extent = crate::extent::body_extent(&one);
+        one.set_bounding_box(extent);
+        Ok(Some(one))
+    }
+
     /// `createBox(box)` (§8): the temporary solid box from the oriented box
     /// (block then transform, done here in one construction).
     /// The faces are added in the recorded order (+height, −height, −width, −length,
