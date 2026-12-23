@@ -477,7 +477,7 @@ fn parallel_within(a: cw_math::Vector2, b: (f64, f64), tol: f64) -> bool {
 }
 
 /// The view point at one end of a curve.
-fn curve_end_point(
+pub(crate) fn curve_end_point(
     view: &EngineViewData,
     curve: usize,
     role: crate::ade::PointRole,
