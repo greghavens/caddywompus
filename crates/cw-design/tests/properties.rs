@@ -376,3 +376,28 @@ fn a_cylinder_has_the_exact_volume_from_its_b_rep() {
     let c = p.center_of_mass();
     close(c[2], 1.5);
 }
+
+#[test]
+fn a_box_and_a_cylinder_interfere_by_the_kernel_intersection() {
+    let mut d = Design::new_parametric();
+    // A 1 cm cube from the origin and a cylinder of radius 1 cm and height 1 cm on Z:
+    // they share a quarter of the cylinder.
+    let b = feature(&mut d, FeatureClass::Box, &["1 cm", "1 cm", "1 cm"]);
+    let c = feature(&mut d, FeatureClass::Cylinder, &["1 cm", "2 cm"]);
+    let entity = |d: &Design, e| InterferenceEntity::Body {
+        body: d.feature_bodies(e).unwrap()[0],
+        context: None,
+    };
+    let input = d
+        .create_interference_input(vec![entity(&d, b), entity(&d, c)])
+        .unwrap();
+    let results = d.analyze_interference(&input).unwrap();
+    assert_eq!(results.len(), 1);
+    let quarter = std::f64::consts::FRAC_PI_4;
+    assert!(
+        (results[0].volume - quarter).abs() < 1e-4,
+        "{}",
+        results[0].volume
+    );
+    assert!(results[0].kernel_body.is_some());
+}
