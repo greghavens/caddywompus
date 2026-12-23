@@ -495,6 +495,18 @@ pub enum Constraint2D {
         line2: Local,
         line_body: usize,
     },
+    /// Ellipse `ellipse1` on body A symmetric to `ellipse2` on body B about line
+    /// `line1 → line2` on body `line_body`. Built once as three pieces: equal ellipses, the
+    /// symmetry of the two major-axis lines (each through its centre) about the line, and
+    /// the symmetry of the two centres about the line. Met when every piece is met.
+    SymmetricEllipses {
+        geom: BodyPair,
+        ellipse1: crate::geom::Ellipse,
+        ellipse2: crate::geom::Ellipse,
+        line1: Local,
+        line2: Local,
+        line_body: usize,
+    },
     /// Symmetry of direction `dir1` on body A and `dir2` on body B about line
     /// `line1 → line2` on `line_body`: built from two helpers turning with the directions
     /// about the line's point, whose direction tips are symmetric. Its own row is zero (it
@@ -916,6 +928,7 @@ impl Constraint2D {
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::SymmetricCircles { geom, .. }
+            | Self::SymmetricEllipses { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricLines { geom, .. }
             | Self::PointOnEllipse { geom, .. }
@@ -1184,6 +1197,7 @@ impl Constraint2D {
             Self::Perpendicular { .. }
             | Self::MirroredPoints { .. }
             | Self::SymmetricCircles { .. }
+            | Self::SymmetricEllipses { .. }
             | Self::SymmetricDirections { .. }
             | Self::SymmetricLines { .. }
             | Self::AngleLimit { .. } => 2,
@@ -1259,6 +1273,7 @@ impl Constraint2D {
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
             Self::SymmetricCircles { .. } => "SymmetricCircles",
+            Self::SymmetricEllipses { .. } => "SymmetricEllipses",
             Self::SymmetricDirections { .. } => "SymmetricDirections",
             Self::SymmetricLines { .. } => "SymmetricLines",
             Self::PointOnEllipse { .. } => "PointOnEllipse",
@@ -1331,6 +1346,9 @@ impl Constraint2D {
                 out.extend([*point1_body, *line1_body, *point2_body, *line2_body]);
             }
             Self::SymmetricCircles {
+                geom, line_body, ..
+            }
+            | Self::SymmetricEllipses {
                 geom, line_body, ..
             }
             | Self::SymmetricDirections {
@@ -1423,6 +1441,7 @@ impl Constraint2D {
             | Self::SymmetricLines { geom, .. }
             | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
+            | Self::SymmetricEllipses { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
@@ -1477,6 +1496,7 @@ impl Constraint2D {
                 *line2_body = f(*line2_body);
             }
             Self::SymmetricCircles { line_body, .. }
+            | Self::SymmetricEllipses { line_body, .. }
             | Self::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
             Self::SymmetricLines { axis_body, .. } => *axis_body = f(*axis_body),
             Self::TangentLineCircle {
@@ -2046,6 +2066,7 @@ impl Constraint2D {
             }
             Self::SymmetricDirections { .. }
             | Self::SymmetricLines { .. }
+            | Self::SymmetricEllipses { .. }
             | Self::PerpendicularLineCurve { .. }
             | Self::TangentLineCurve { .. } => out[0] = R::c(0.0),
             Self::PerpendicularLineBSpline {
