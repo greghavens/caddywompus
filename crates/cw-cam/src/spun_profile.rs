@@ -498,6 +498,135 @@ pub fn spun_profile_segments(
     sp.segments
 }
 
+/// The frame that places a profile's (axial position, radius) coordinates in space:
+/// `origin + s * x + r * y`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfileFrame {
+    /// The axis point.
+    pub origin: V3,
+    /// The axis direction, as given.
+    pub x: V3,
+    /// The radial direction: the reference direction made perpendicular to the axis.
+    pub y: V3,
+    /// `x` cross `y`.
+    pub z: V3,
+}
+
+impl ProfileFrame {
+    /// The frame with `x` along `axis` and `y` the part of `reference` perpendicular to it
+    /// (the z direction when that part vanishes).
+    #[must_use]
+    pub fn new(origin: V3, axis: V3, reference: V3) -> Self {
+        let x = axis;
+        let d = reference[0] * x[0] + x[1] * reference[1] + x[2] * reference[2];
+        let mut y = [
+            reference[0] - d * x[0],
+            reference[1] - d * x[1],
+            reference[2] - d * x[2],
+        ];
+        let l2 = y[1] * y[1] + y[0] * y[0] + y[2] * y[2];
+        if l2 < 1e-18 {
+            y = [0.0, 0.0, 1.0];
+        } else {
+            let k = 1.0 / l2.sqrt();
+            y = [y[0] * k, y[1] * k, y[2] * k];
+        }
+        let z = [
+            x[1] * y[2] - x[2] * y[1],
+            -(x[0] * y[2] - x[2] * y[0]),
+            x[0] * y[1] - x[1] * y[0],
+        ];
+        ProfileFrame { origin, x, y, z }
+    }
+
+    /// The point in space of the profile point `p`.
+    #[must_use]
+    pub fn place(&self, p: V2) -> V3 {
+        let f = |k: usize| self.x[k] * p[0] + self.y[k] * p[1] + self.origin[k];
+        [f(0), f(1), f(2)]
+    }
+}
+
+/// Spun profiles with the frame that places them in space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpunProfiles {
+    /// Places the profile coordinates in space.
+    pub frame: ProfileFrame,
+    /// Closed counter-clockwise profiles in (axial position, radius) coordinates.
+    pub profiles: Vec<Vec<subdivision::ProfileEntity>>,
+}
+
+/// How [`spun_profile_of_facets`] runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpunProfileOptions {
+    /// Replace runs of straight pieces that follow a circle by arcs.
+    pub fit_arcs: bool,
+    /// Keep only the half profile on the positive radius side instead of mirroring it
+    /// about the axis.
+    pub half_profile: bool,
+}
+
+/// The spun profile of a faceted body about the axis through `origin` along `axis`, in the
+/// kernel's length units (millimetres).
+///
+/// The body's box, grown by 10 on every side, bounds the arrangement; facet corners are
+/// taken at single precision, as the facet stream stores them. Profiles are smoothed by
+/// merging nearly straight runs within a tenth of the tolerance, after the optional arc
+/// fitting.
+#[must_use]
+pub fn spun_profile_of_facets(
+    facets: &[[V3; 3]],
+    origin: V3,
+    axis: V3,
+    reference: V3,
+    tolerance: f64,
+    options: SpunProfileOptions,
+) -> SpunProfiles {
+    let frame = ProfileFrame::new(origin, axis, reference);
+    let mut sp = SpunProfile::new(origin, axis, tolerance, !options.half_profile, true);
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for t in facets {
+        for p in t {
+            for k in 0..3 {
+                if p[k] < min[k] {
+                    min[k] = p[k];
+                }
+                if p[k] > max[k] {
+                    max[k] = p[k];
+                }
+            }
+        }
+    }
+    let grow = 10.0;
+    sp.set_bounding_box(
+        [min[0] - grow, min[1] - grow, min[2] - grow],
+        [max[0] + grow, max[1] + grow, grow + max[2]],
+    );
+    let single = |p: V3| {
+        [
+            f64::from(p[0] as f32),
+            f64::from(p[1] as f32),
+            f64::from(p[2] as f32),
+        ]
+    };
+    for t in facets {
+        sp.add_triangle(single(t[0]), single(t[1]), single(t[2]));
+    }
+    sp.add_segments_to_add();
+    sp.on_close();
+    let mut profiles = sp.profiles();
+    if options.fit_arcs {
+        for p in &mut profiles {
+            smoothing::fit_arcs(p, tolerance);
+        }
+    }
+    for p in &mut profiles {
+        smoothing::fit_lines(p, tolerance * 0.1);
+    }
+    SpunProfiles { frame, profiles }
+}
+
 /// The closed spun profiles of a triangulated body about an axis: the outline in the
 /// (axial position, radius) plane, mirrored about the axis, each profile counter-clockwise.
 #[must_use]
@@ -507,33 +636,18 @@ pub fn spun_profile(
     axis_direction: V3,
     tolerance: f64,
 ) -> Vec<Vec<subdivision::ProfileEntity>> {
-    let mut sp = SpunProfile::new(
-        axis_point,
-        normalized(axis_direction),
-        tolerance,
-        true,
-        true,
-    );
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    for t in triangles {
-        for p in t {
-            for k in 0..3 {
-                min[k] = min[k].min(p[k]);
-                max[k] = max[k].max(p[k]);
-            }
-        }
-    }
     if triangles.is_empty() {
         return Vec::new();
     }
-    sp.set_bounding_box(min, max);
-    for t in triangles {
-        sp.add_triangle(t[0], t[1], t[2]);
-    }
-    sp.add_segments_to_add();
-    sp.on_close();
-    sp.profiles()
+    spun_profile_of_facets(
+        triangles,
+        axis_point,
+        normalized(axis_direction),
+        [0.0, 0.0, 1.0],
+        tolerance,
+        SpunProfileOptions::default(),
+    )
+    .profiles
 }
 
 #[cfg(test)]
@@ -624,9 +738,18 @@ mod tests {
             .zip([[0.0, -1.0], [0.0, 1.0], [2.0, -1.0], [2.0, 1.0]])
         {
             assert!(
-                (c[0] - e[0]).abs() < 1e-9 && (c[1] - e[1]).abs() < 1e-9,
+                (c[0] - e[0]).abs() < 1e-6 && (c[1] - e[1]).abs() < 1e-6,
                 "{corners:?}"
             );
         }
+    }
+    #[test]
+    fn profile_frame_takes_the_reference_perpendicular_to_the_axis() {
+        let f = ProfileFrame::new([1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+        assert_eq!(f.y, [0.0, 1.0, 0.0]);
+        assert_eq!(f.z, [0.0, 0.0, 1.0]);
+        assert_eq!(f.place([2.0, 5.0]), [3.0, 7.0, 3.0]);
+        let g = ProfileFrame::new([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+        assert_eq!(g.y, [0.0, 0.0, 1.0]);
     }
 }
