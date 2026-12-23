@@ -1523,6 +1523,32 @@ pub(crate) fn crawl<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> 
     }
 }
 
+/// The kernel's ordering of the roots: bubble passes over the list, swapping neighbours that
+/// are out of order, until a pass swaps nothing.
+pub(crate) fn order<F: RootFunction + ?Sized>(f: &mut F) {
+    if f.state().roots.is_empty() {
+        return;
+    }
+    loop {
+        let mut swapped = false;
+        let mut i = 0;
+        while i + 1 < f.state().roots.len() {
+            let (a, b) = {
+                let r = &f.state().roots;
+                (r[i].clone(), r[i + 1].clone())
+            };
+            if !f.in_order(&a, &b) {
+                swapped = true;
+                f.state().roots.swap(i, i + 1);
+            }
+            i += 1;
+        }
+        if !swapped {
+            break;
+        }
+    }
+}
+
 /// The kernel's cube root (the C library's `cbrt`).
 fn cube_root(x: f64) -> f64 {
     x.cbrt()
@@ -2141,5 +2167,20 @@ mod tests {
             0.01 * 1.1
         );
         assert_eq!(hint, 0.02);
+    }
+
+    #[test]
+    fn roots_are_ordered_by_parameter() {
+        let mut l = Line {
+            a: 0.0,
+            state: Finder::default(),
+        };
+        for t in [0.5, 0.1, 0.3, 0.1] {
+            let v = l.fval(t, 0).unwrap();
+            l.state.roots.push(Root::new(v, None));
+        }
+        order(&mut l);
+        let ts: Vec<f64> = l.state.roots.iter().map(Root::t).collect();
+        assert_eq!(ts, [0.1, 0.1, 0.3, 0.5]);
     }
 }
