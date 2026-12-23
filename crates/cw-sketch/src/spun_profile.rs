@@ -518,7 +518,7 @@ fn projected_arc(start: Point3, mid: Point3, end: Point3) -> Option<PlacedCurve>
     } else {
         (t, t + ccw(t, s), flat(end), flat(start))
     };
-    cw_geom::EllipticalArc3D::create(centre, Vector3::Z, u, major, minor, from, to)
+    cw_geom::EllipticalArc3D::create_proper(centre, Vector3::Z, u, major, minor, from, to)
         .ok()
         .map(|e| PlacedCurve::EllipticalArc(e, first, last))
 }
