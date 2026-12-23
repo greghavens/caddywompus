@@ -863,15 +863,9 @@ mod tests {
             FeatureClass::RuledSurface.class_type(),
             "cw::fusion::RuledSurfaceFeature"
         );
-        assert_eq!(
-            FeatureClass::Scale.class_type(),
-            "cw::fusion::ScaleFeature"
-        );
+        assert_eq!(FeatureClass::Scale.class_type(), "cw::fusion::ScaleFeature");
         assert_eq!(FeatureClass::Rib.class_type(), "cw::fusion::RibFeature");
-        assert_eq!(
-            FeatureClass::Shell.class_type(),
-            "cw::fusion::ShellFeature"
-        );
+        assert_eq!(FeatureClass::Shell.class_type(), "cw::fusion::ShellFeature");
     }
 
     #[test]
