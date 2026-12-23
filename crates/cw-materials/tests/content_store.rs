@@ -137,3 +137,27 @@ fn library_packages_decode() {
         assert_eq!(lib.assets.len(), assets, "{file}");
     }
 }
+
+#[test]
+fn library_package_streams_close_back_to_their_bytes() {
+    use cw_materials::libpackage::{BlockStreamWriter, members};
+    use cw_materials::matlib::MatLib;
+    let Some(dir) = std::env::var_os("CW_TEST_LIBRARY_PACKAGES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for (file, id) in [
+        ("Additive", "37F4D96F-FA9A-42A9-B954-B4E6A53A2515"),
+        (
+            "Nonlinear Material Library",
+            "3C7662D2-1441-4D2C-8CF9-1EC6E8BBF2FB",
+        ),
+    ] {
+        let zip = MatLib::parse(&std::fs::read(dir.join(file)).unwrap()).unwrap();
+        for m in [members::DEFINITIONS, members::INSTANCES] {
+            let bytes = zip.member(&format!("{id}/{m}")).unwrap().to_vec();
+            let w = BlockStreamWriter::open(bytes.clone()).unwrap();
+            assert_eq!(w.finish(), bytes, "{file} {m}");
+        }
+    }
+}
