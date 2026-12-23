@@ -455,6 +455,7 @@ pub(crate) fn insert_edges(
         }
     }
     pieces.mark_t_junctions(cage, &HashSet::new());
+    crate::grip_rows::line_up(cage, &TsmSurface::new())?;
     if let Some(mut r) = refiner {
         r.run(cage)?;
     }
@@ -1649,13 +1650,17 @@ mod tests {
         assert_eq!(extra, ["ver 64"]);
     }
 
-    /// Simple insertion across a whole row matches the expected description.
+    /// Simple insertion across a whole row matches the expected description,
+    /// the grip rows grown at the two split border vertices included; only
+    /// the edit counter differs.
     #[test]
     fn simple_insertion_across_a_row_matches_the_expected_text() {
         let ours = plane6_insertion(0, 6, 0.5, false);
-        let (missing, extra) =
-            line_differences(include_str!("../tests/data/plane6-row-simple-half.tsm"), &ours);
-        assert_eq!(missing, ["ver 0"], "{extra:?}");
+        let (missing, extra) = line_differences(
+            include_str!("../tests/data/plane6-row-simple-half.tsm"),
+            &ours,
+        );
+        assert_eq!(missing, ["ver 471"]);
         assert_eq!(extra, ["ver 64"]);
     }
 
