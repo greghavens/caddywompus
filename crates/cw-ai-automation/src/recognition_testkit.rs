@@ -236,6 +236,9 @@ impl Kernel for TableKernel {
     fn sphere_info(&self, face: usize) -> (V3, f64) {
         self.faces[face].sphere
     }
+    fn check_position_on_face(&self, _point: V3, _face: usize) -> bool {
+        true
+    }
     fn entity_extrema(&self, edge: usize, direction: V3) -> V3 {
         let e = &self.edges[edge];
         let d = |p: V3| p[0] * direction[0] + p[1] * direction[1] + p[2] * direction[2];
