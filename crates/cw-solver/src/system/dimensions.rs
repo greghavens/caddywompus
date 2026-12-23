@@ -2,14 +2,18 @@
 //! system.
 //!
 //! Before every solve the variables are sorted into determined ones and free ones. A
-//! variable named by no equation is a plain parameter; a linear system of equations that
-//! determines every variable is solved directly; either way those variables count as
-//! constants for this solve, and a distance they drive is a plain distance at the
-//! variable's value. A distance driven by a variable that stays free is solved with the
-//! variable as an extra unknown, and the equations then join the solve as rows. An
-//! equation system none of whose free variables drives a distance is solved on its own.
-//! After the solve the variables get their constant flags back; a failed solve also puts
-//! their values back.
+//! variable that no equation names and that never drove a distance is a plain
+//! parameter; a variable that drives a distance of the same kind between the same two
+//! leaf bodies as a variable already counting as a constant copies its value; a linear
+//! system of equations that determines every variable is solved directly. Those
+//! variables count as constants for this solve, and a distance they drive is an equal
+//! distance at the variable's value. A free variable that no equation names and that
+//! drives a single distance only measures it: the distance sits out the solve and the
+//! variable takes its measure after a successful solve. A distance driven by any other
+//! free variable is solved with the variable as an extra unknown, and the equations then
+//! join the solve as rows. An equation system none of whose free variables drives a
+//! distance is solved on its own. After the solve the variables get their constant flags
+//! back; a failed solve also puts their values back.
 
 use super::{ConstraintSystem, SolverError};
 use crate::constraints::Constraint2D;
@@ -59,6 +63,7 @@ impl ConstraintSystem {
             }
             Some(v) => {
                 self.dim_vars.insert(id, v);
+                self.equations.mark_drives(v);
             }
             None => {
                 self.dim_vars.remove(&id);
@@ -93,7 +98,9 @@ impl ConstraintSystem {
         loop {
             let mut changed = false;
             for v in self.equations.free_variables() {
-                if !self.equations.in_equation(v) {
+                if (!self.equations.in_equation(v) && !self.equations.drives(v))
+                    || self.copy_same_kind(v)
+                {
                     self.equations.set_constant(v, true);
                     changed = true;
                 }
@@ -113,8 +120,23 @@ impl ConstraintSystem {
             .filter(|(h, _)| h.active)
             .map(|(h, _)| h.id)
             .collect();
+        // A free variable no equation names that drives one distance only measures it:
+        // the distance sits out the solve and the variable takes its measure after.
+        self.dim_reference = self
+            .dim_vars
+            .iter()
+            .filter(|&(_, &v)| {
+                !self.equations.is_constant(v)
+                    && !self.equations.in_equation(v)
+                    && self.dim_vars.values().filter(|&&w| w == v).count() == 1
+            })
+            .map(|(&id, _)| id)
+            .collect();
         self.dims_in_solve = self.dim_vars.iter().any(|(id, &v)| {
-            active.contains(id) && !self.modes.contains_key(id) && !self.equations.is_constant(v)
+            active.contains(id)
+                && !self.modes.contains_key(id)
+                && !self.dim_reference.contains(id)
+                && !self.equations.is_constant(v)
         });
         if !self.dims_in_solve {
             self.equations.solve();
@@ -125,6 +147,7 @@ impl ConstraintSystem {
     /// values too.
     pub(super) fn finish_dimensions(&mut self, solved: bool) {
         self.dims_in_solve = false;
+        let reference = std::mem::take(&mut self.dim_reference);
         let Some(saved) = self.dims_saved.take() else {
             return;
         };
@@ -134,21 +157,153 @@ impl ConstraintSystem {
             }
             self.equations.set_constant(v, constant);
         }
+        if solved {
+            for id in reference {
+                if let (Some(&v), Some(m)) = (
+                    self.dim_vars.get(&id),
+                    self.constraint(id).and_then(|c| self.measure(c)),
+                ) {
+                    self.equations.set_value(v, m);
+                }
+            }
+        }
+    }
+
+    /// Whether distance `id` sits out the current solve (a reference distance without an
+    /// at-most or at-least mode).
+    pub(super) fn dimension_disabled(&self, id: usize) -> bool {
+        self.dim_reference.contains(&id) && !self.modes.contains_key(&id)
+    }
+
+    /// The current measure of a distance: the point-point or point-line distance, or the
+    /// signed distance (positive on the left of the line).
+    fn measure(&self, c: &Constraint2D) -> Option<f64> {
+        let st = self.state();
+        let ctx = st.ctx();
+        let pt = |b: usize, l: crate::constraints::Local| {
+            crate::constraints::Ctx::<f64>::pose(&ctx, b).point(l)
+        };
+        match c {
+            Constraint2D::PointPointDistance {
+                geom,
+                local1,
+                local2,
+                ..
+            } => Some(
+                pt(geom.body_b?, *local2)
+                    .minus(pt(geom.body_a?, *local1))
+                    .len(),
+            ),
+            Constraint2D::PointLineDistance {
+                point,
+                point_body,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+                ..
+            } => {
+                let p = pt(*point_body, *point);
+                let l1 = pt(*line1_body, *line1);
+                let u = pt(*line2_body, *line2).minus(l1).unit();
+                Some(p.minus(l1).cross(u).abs())
+            }
+            Constraint2D::SignedPointLineDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                ..
+            } => {
+                let (a, b) = (geom.body_a?, geom.body_b?);
+                let p = pt(a, *point);
+                let l1 = pt(b, *line1);
+                let u = pt(b, *line2).minus(l1).unit();
+                Some(u.cross(p.minus(l1)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The two bodies a distance measures between (the point's and the line's).
+    fn measured_pair(c: &Constraint2D) -> Option<(usize, usize)> {
+        match c {
+            Constraint2D::PointLineDistance {
+                point_body,
+                line1_body,
+                ..
+            } => Some((*point_body, *line1_body)),
+            other => {
+                let g = other.geom();
+                Some((g.body_a?, g.body_b?))
+            }
+        }
+    }
+
+    /// Whether `body` sits in a body group (a body inside a group is not a leaf body).
+    fn grouped(&self, body: usize) -> bool {
+        self.groups
+            .iter()
+            .flatten()
+            .any(|g| g.bodies.contains(&body))
+    }
+
+    /// The copy rule for free variable `v`: when another variable that counts as a
+    /// constant drives an active distance of the same kind between the same two leaf
+    /// bodies as an active distance `v` drives, `v` takes that variable's value.
+    fn copy_same_kind(&mut self, v: VarId) -> bool {
+        let driven = |var: VarId| -> Vec<(&'static str, (usize, usize))> {
+            self.dim_vars
+                .iter()
+                .filter(|&(_, &w)| w == var)
+                .filter_map(|(&id, _)| {
+                    let (h, c) = self.constraints.iter().find(|(h, _)| h.id == id)?;
+                    if !h.active {
+                        return None;
+                    }
+                    let (a, b) = Self::measured_pair(c)?;
+                    (!self.grouped(a) && !self.grouped(b)).then_some((c.kind_name(), (a, b)))
+                })
+                .collect()
+        };
+        let mine = driven(v);
+        if mine.is_empty() {
+            return false;
+        }
+        for w in 0..self.equations.variable_count() {
+            if w == v || !self.equations.is_constant(w) {
+                continue;
+            }
+            let theirs = driven(w);
+            let hit = mine.iter().any(|(k, (a, b))| {
+                theirs
+                    .iter()
+                    .any(|(k2, (c, d))| k == k2 && ((a == c && b == d) || (a == d && b == c)))
+            });
+            if hit {
+                let value = self.equations.value(w).unwrap_or(0.0);
+                self.equations.set_value(v, value);
+                return true;
+            }
+        }
+        false
     }
 
     /// The form distance `id` is solved in while a dimension variable drives it: at the
     /// variable's value while the variable counts as a constant, with the variable as an
-    /// unknown otherwise. `None` for a constraint no variable drives, or one whose
-    /// at-most or at-least mode takes precedence.
+    /// unknown otherwise. `None` for a constraint no variable drives, a reference
+    /// distance, or a free variable's distance with an at-most or at-least mode.
     pub(super) fn dimensioned(&self, id: usize, c: &Constraint2D) -> Option<Constraint2D> {
-        if self.modes.contains_key(&id) {
-            return None;
-        }
         let &var = self.dim_vars.get(&id)?;
         if self.equations.is_constant(var) {
+            // A variable that counts as a constant gives the distance its value, as an
+            // equal distance whatever its mode.
             let mut c = c.clone();
             *c.value_mut()? = self.equations.value(var)?;
             return Some(c);
+        }
+        if self.modes.contains_key(&id) || self.dim_reference.contains(&id) {
+            return None;
         }
         Some(match c.clone() {
             Constraint2D::PointPointDistance {
