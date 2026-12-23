@@ -626,7 +626,10 @@ impl Drawing {
         let (w, h) = self.sheet(sheet)?.paper_mm;
         let right = at.x > w / 2.0;
         let (top, bottom) = if right {
-            (TableLocationTypes::TopRight, TableLocationTypes::BottomRight)
+            (
+                TableLocationTypes::TopRight,
+                TableLocationTypes::BottomRight,
+            )
         } else {
             (TableLocationTypes::TopLeft, TableLocationTypes::BottomLeft)
         };
@@ -639,9 +642,7 @@ impl Drawing {
         let id = self.push_table(sheet, kind, at, direction)?;
         self.table_mut(id)?.corner = if lower { bottom } else { top };
         if !lower && requested == TableDirectionTypes::Up {
-            let height = self
-                .table_box_mm(id)?
-                .map_or(0.0, |(lo, hi)| hi.y - lo.y);
+            let height = self.table_box_mm(id)?.map_or(0.0, |(lo, hi)| hi.y - lo.y);
             let t = self.table_mut(id)?;
             t.anchor = Point2::new(at.x, at.y - height);
             t.corner = bottom;
@@ -1603,7 +1604,12 @@ mod tests {
         s: SheetId,
         at: Option<Point2>,
         direction: TableDirectionTypes,
-    ) -> ((Point2, Point2), TableLocationTypes, TableDirectionTypes, Point2) {
+    ) -> (
+        (Point2, Point2),
+        TableLocationTypes,
+        TableDirectionTypes,
+        Point2,
+    ) {
         let mut input = d.create_custom_table_input();
         input.row_count = 1;
         input.column_count = 1;
@@ -1641,7 +1647,8 @@ mod tests {
         assert_eq!((corner, dir), (TableLocationTypes::BottomLeft, up));
         assert!(near(lo, Point2::new(50.0, 50.0)));
 
-        let ((lo, hi), corner, dir, _) = custom_at(&mut d, s, Some(Point2::new(210.0, 148.5)), down);
+        let ((lo, hi), corner, dir, _) =
+            custom_at(&mut d, s, Some(Point2::new(210.0, 148.5)), down);
         assert_eq!((corner, dir), (TableLocationTypes::TopLeft, down));
         assert!(near(Point2::new(lo.x, hi.y), Point2::new(210.0, 148.5)));
 
