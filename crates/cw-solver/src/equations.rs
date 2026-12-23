@@ -38,6 +38,19 @@ pub enum EquationError {
     NoVariable = 10,
 }
 
+/// What [`EquationSystem::solve_determined`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeterminedStatus {
+    /// No free variable, or the equations contradict each other.
+    Inconsistent,
+    /// Every free variable is determined (and was written).
+    Unique,
+    /// A nonlinear equation or an inequality.
+    NotLinear,
+    /// No equation, or fewer independent equations than free variables.
+    Under,
+}
+
 /// A variable handle.
 pub type VarId = usize;
 
@@ -590,6 +603,76 @@ impl EquationSystem {
         self.newton(false) || self.newton(true)
     }
 
+    /// Whether any equation names `var`.
+    #[must_use]
+    pub fn in_equation(&self, var: VarId) -> bool {
+        self.eqs
+            .iter()
+            .any(|e| e.expr.rpn.contains(&Token::Var(var)))
+    }
+
+    /// The variables that are not constants, in creation order.
+    #[must_use]
+    pub fn free_variables(&self) -> Vec<VarId> {
+        self.free_vars()
+    }
+
+    /// The number of variables.
+    #[must_use]
+    pub fn variable_count(&self) -> usize {
+        self.vars.len()
+    }
+
+    /// The direct solve for the free variables when every equation is a linear equation
+    /// (tolerances `1e-15`). [`DeterminedStatus::Unique`] writes the values when `write`.
+    pub fn solve_determined(&mut self, write: bool) -> DeterminedStatus {
+        if self
+            .eqs
+            .iter()
+            .any(|e| !e.expr.linear || e.relation != Relation::Equal)
+        {
+            return DeterminedStatus::NotLinear;
+        }
+        self.prepare_linear();
+        let free = self.free_vars();
+        if free.is_empty() {
+            return DeterminedStatus::Inconsistent;
+        }
+        if self.eqs.is_empty() {
+            return DeterminedStatus::Under;
+        }
+        let (rows, cols) = (self.eqs.len(), free.len());
+        let mut a = vec![0.0; rows * cols];
+        let mut b = vec![0.0; rows];
+        for (r, eq) in self.eqs.iter().enumerate() {
+            let (coef, f0) = eq.linear.as_ref().unwrap();
+            for (c, &j) in free.iter().enumerate() {
+                a[r * cols + c] = coef[j];
+            }
+            let mut fixed = 0.0;
+            if free.len() < self.vars.len() {
+                for (j, v) in self.vars.iter().enumerate() {
+                    if v.constant {
+                        fixed += v.value * coef[j];
+                    }
+                }
+            }
+            b[r] = -f0 - fixed;
+        }
+        match linsolve::classify(&a, &b, rows, cols, 1e-15, 1e-15) {
+            linsolve::Determined::Inconsistent => DeterminedStatus::Inconsistent,
+            linsolve::Determined::Under => DeterminedStatus::Under,
+            linsolve::Determined::Unique(x) => {
+                if write {
+                    for (&j, v) in free.iter().zip(x) {
+                        self.vars[j].value = v;
+                    }
+                }
+                DeterminedStatus::Unique
+            }
+        }
+    }
+
     fn solve_linear(&mut self) -> bool {
         if self.is_met() {
             return true;
@@ -1035,6 +1118,25 @@ mod tests {
         s.add_equation("a = -2 + 3*2^2 - (-1)").unwrap();
         assert!(s.solve());
         assert!((s.value(a).unwrap() - 11.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn determined_solve_classifies_the_linear_system() {
+        let mut s = sys();
+        let (a, _) = s.create_variable("a", 0.0);
+        let (b, _) = s.create_variable("b", 0.0);
+        s.add_equation("a + b = 3").unwrap();
+        assert_eq!(s.solve_determined(true), DeterminedStatus::Under);
+        s.add_equation("a - b = 1").unwrap();
+        assert_eq!(s.solve_determined(true), DeterminedStatus::Unique);
+        assert!((s.value(a).unwrap() - 2.0).abs() < 1e-12);
+        assert!((s.value(b).unwrap() - 1.0).abs() < 1e-12);
+        s.add_equation("a = 5").unwrap();
+        assert_eq!(s.solve_determined(true), DeterminedStatus::Inconsistent);
+        let mut s = sys();
+        s.create_variable("x", 1.0);
+        s.add_equation("x*x = 4").unwrap();
+        assert_eq!(s.solve_determined(true), DeterminedStatus::NotLinear);
     }
 
     #[test]
