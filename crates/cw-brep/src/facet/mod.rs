@@ -3,6 +3,7 @@
 pub mod calculator;
 pub mod discontinuity;
 pub mod edge;
+pub mod grid;
 pub mod refinement;
 pub mod subdivide;
 
