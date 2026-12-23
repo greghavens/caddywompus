@@ -13,7 +13,7 @@ use super::{failed, invalid};
 use crate::acis::Result;
 
 /// The chord tolerance (cm) of the edge polylines the loop sides are judged from.
-const SENSE_CHORD: f64 = 1e-2;
+pub(crate) const SENSE_CHORD: f64 = 1e-2;
 
 /// One loop in the parameter plane: signed area, winding in u and v, mean u and v.
 type LoopShape = (f64, i64, i64, f64, f64);
@@ -48,7 +48,7 @@ pub fn loop_senses(topo: &Topology, face: FaceId) -> Result<Vec<bool>> {
         let pts = loop_polyline(topo, l, &strokes);
         if pts.len() < 2 {
             if let Some(p) = pts.first()
-                && let Ok(uv) = surface.parameter_at_point(*p)
+                && let Ok(uv) = surface_param(surface, *p)
             {
                 poles.push(uv);
             }
@@ -58,8 +58,7 @@ pub fn loop_senses(topo: &Topology, face: FaceId) -> Result<Vec<bool>> {
         let mut us = Vec::with_capacity(pts.len());
         let mut vs = Vec::with_capacity(pts.len());
         for &p in &pts {
-            let uv = surface
-                .parameter_at_point(p)
+            let uv = surface_param(surface, p)
                 .map_err(|e| failed(format!("surface parameter: {e:?}")))?;
             us.push(uv.x);
             vs.push(uv.y);
@@ -86,6 +85,14 @@ pub fn loop_senses(topo: &Topology, face: FaceId) -> Result<Vec<bool>> {
     let winding: Vec<usize> = (0..info.len())
         .filter(|&i| info[i].is_some_and(|x| x.1 != 0 || x.2 != 0))
         .collect();
+    // The rules below read "left" in the parameter plane, which is left about the normal
+    // only when the parameters are right-handed with it.
+    let probe = info
+        .iter()
+        .flatten()
+        .next()
+        .map_or(Point2::new(0.0, 0.0), |x| Point2::new(x.3, x.4));
+    let right_handed = uv_is_right_handed(surface, probe);
     let mut out = Vec::with_capacity(info.len());
     for (i, x) in info.iter().enumerate() {
         let Some((area, wu, wv, mu, mv)) = *x else {
@@ -94,7 +101,7 @@ pub fn loop_senses(topo: &Topology, face: FaceId) -> Result<Vec<bool>> {
         };
         if wu == 0 && wv == 0 {
             let is_outer = winding.is_empty() && Some(i) == outer;
-            out.push((area > 0.0) == is_outer);
+            out.push(((area > 0.0) == is_outer) == right_handed);
             continue;
         }
         let in_u = wu != 0;
@@ -120,9 +127,30 @@ pub fn loop_senses(topo: &Topology, face: FaceId) -> Result<Vec<bool>> {
         let face_higher = other > c_self;
         // Increasing u has +v on its left; increasing v has -u on its left.
         let left_is_higher = if in_u { w > 0 } else { w < 0 };
-        out.push(face_higher == left_is_higher);
+        out.push((face_higher == left_is_higher) == right_handed);
     }
     Ok(out)
+}
+
+/// Whether the surface's normal is `∂S/∂u × ∂S/∂v` (true) or the opposite (false): the
+/// kernel's surfaces of revolution and ruled surfaces take their normal the other way
+/// round from planes and splines. Sampled at `uv` and, where the derivatives vanish
+/// there (a pole), at points around it.
+#[must_use]
+pub fn uv_is_right_handed(surface: &Surface, uv: Point2) -> bool {
+    let probe = |p: Point2| -> Option<f64> {
+        let d = surface.evaluate(p, 1).ok()?;
+        let n = surface.normal_at_parameter(p).ok()?;
+        let x = d.du.cross(d.dv).dot(n);
+        (x.abs() > 1e-300 && x.is_finite()).then_some(x)
+    };
+    let mut tries = vec![uv];
+    for k in 1..=8 {
+        let a = f64::from(k) * 0.37;
+        let r = 1e-3 * f64::from(k);
+        tries.push(Point2::new(uv.x + r * a.cos(), uv.y + r * a.sin()));
+    }
+    tries.into_iter().find_map(probe).is_none_or(|x| x > 0.0)
 }
 
 /// The polyline of one edge from its start vertex to its end vertex, within `chord` of
@@ -278,4 +306,18 @@ pub fn unwrap_parameters(values: &mut [f64], period: Option<f64>) -> i64 {
         wrapped += p;
     }
     -(((close - wrapped) / p).round() as i64)
+}
+
+/// The parameters of a point on or near a surface. A spline surface answers its closest
+/// point's parameters (its own lookup refuses a point off the surface by more than the
+/// point tolerance, and boundary points sampled from edge curves can be); the analytic
+/// surfaces project.
+pub fn surface_param(
+    surface: &Surface,
+    p: Point3,
+) -> std::result::Result<Point2, cw_math::eval::EvalError> {
+    match surface {
+        Surface::Nurbs(n) => Ok(n.closest_parameters(p)),
+        other => other.parameter_at_point(p),
+    }
 }
