@@ -48,6 +48,7 @@ pub mod library;
 pub mod module;
 pub mod names;
 pub mod net;
+pub mod outline;
 pub mod primitives;
 pub mod rule;
 pub mod rules;
