@@ -30,6 +30,9 @@ pub(crate) struct Node {
     pub(crate) derivatives: RefCell<Vec<Option<Law>>>,
     /// The inverse, once one has been found.
     pub(crate) inverse: RefCell<Option<Law>>,
+    /// The law a FRENET, NORM, SIZE or SURFNORM builds for itself when it is made, and
+    /// evaluates, differentiates and simplifies through.
+    pub(crate) helper: Option<Law>,
 }
 
 /// A law's simplified form: the law itself or another.
@@ -77,8 +80,14 @@ pub(crate) fn need(law: &Option<Law>) -> Result<&Law> {
 
 impl Law {
     pub(crate) fn new(kind: Kind) -> Self {
+        Self::with_helper(kind, None)
+    }
+
+    /// A law that carries the law it built for itself.
+    pub(crate) fn with_helper(kind: Kind, helper: Option<Law>) -> Self {
         Self(Rc::new(Node {
             kind,
+            helper,
             take: Cell::new(None),
             ret: Cell::new(None),
             not_level: Cell::new(0),
@@ -87,6 +96,11 @@ impl Law {
             derivatives: RefCell::new(Vec::new()),
             inverse: RefCell::new(None),
         }))
+    }
+
+    /// The law the node built for itself, if any.
+    pub(crate) fn helper(&self) -> Option<&Law> {
+        self.0.helper.as_ref()
     }
 
     /// Whether `self` and `other` are the same node.
