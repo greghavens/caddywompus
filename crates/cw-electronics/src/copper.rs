@@ -42,10 +42,10 @@
 //! - `Drill Clearance`: two drills whose edges are closer than `mdDrill`.
 //! - `Air Wire`: every unrouted connection, of the airwire error type.
 //!
-//! Errors are numbered in the order found and at most `maxErrors` (default 50) are
-//! kept. An error's signature is `type,layer,hash` with the hash a 16-digit
-//! hexadecimal key over the finding's type, layer and position, so the same finding
-//! keeps its signature across runs.
+//! Errors are numbered in the order found and all of them are kept: the rules'
+//! `maxErrors` parameter (999999 in a new rule set) is carried with the rules but
+//! limits nothing. An error's signature is `type,layer,key` with the key a
+//! 16-digit hexadecimal hash over the finding's marker polygons.
 
 use crate::board::Board;
 use crate::drcpoly::{RULE_TYPES, centre, circle, round_half_away, rule, signature};
@@ -2341,11 +2341,9 @@ impl Board {
             f.airwire = true;
             out.push(f);
         }
-        // A count from the rules; a negative or absurd value keeps every finding.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let cap = rule_num(self, "maxErrors", 50.0).max(0.0) as usize;
+        // `maxErrors` is stored, read and written with the rules but no check reads
+        // it: every finding is kept.
         out.into_iter()
-            .take(if cap == 0 { usize::MAX } else { cap })
             .enumerate()
             .map(|(i, f)| f.into_error(i))
             .collect()
@@ -2997,6 +2995,10 @@ mod tests {
         assert!(errs.iter().any(|e| e.code == rule::OVERLAP));
         // Ids run 0.. in order, signatures are stable across runs.
         assert!(errs.iter().enumerate().all(|(i, e)| e.id == i));
+        // maxErrors limits nothing.
+        assert!(errs.len() > 1);
+        b.design_rules_mut().set("maxErrors", "1");
+        assert_eq!(b.run_drc().len(), errs.len());
         let again = b.run_drc().to_vec();
         assert_eq!(
             errs.iter().map(|e| &e.signature).collect::<Vec<_>>(),
