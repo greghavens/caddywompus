@@ -2,6 +2,7 @@
 //! staged edits), hole machining and the shared hole filters.
 
 pub mod dimension;
+pub mod fillet;
 pub mod filters;
 pub mod pmi;
 pub mod recognition;
