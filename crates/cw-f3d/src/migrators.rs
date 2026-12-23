@@ -6,7 +6,7 @@
 //! the current version, by field ([`crate::members::Member::slot`]).
 
 use crate::error::{F3dError, Result};
-use crate::members::{schema, Member, Value};
+use crate::members::{Member, Value, schema};
 use crate::migrate::{Field, Initial};
 use crate::registry::registered_version;
 
