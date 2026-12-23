@@ -12,7 +12,8 @@ use cw_math::Vector3;
 use super::dimension::DimensionConstraint as Dc;
 use super::pmi::{BadOptionalAccess, PmiDimension, PmiTolerance};
 use super::segment::{
-    passes_length_check, stoul, DimensionMatchingType, FilletType, HoleFaceType, RadialChange,
+    passes_length_check, stoul, ConeData, ConeDefinitionType, DimensionMatchingType, FilletType,
+    HoleFaceType, RadialChange, TopBottom,
     SegmentError, TemplateError, EPS_MM,
 };
 use super::thread::ThreadSignature;
@@ -484,6 +485,11 @@ impl CylinderData {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SegmentKind {
     Cylinder(CylinderData),
+    /// A plane across the hole axis between two radii.
+    Flat(TopBottom),
+    Cone(ConeData),
+    /// A cone that rounds off a neighbouring step; `upper` when it sits on the top edge.
+    Chamfer { cone: ConeData, upper: bool },
 }
 
 /// One segment of a hole signature.
@@ -503,61 +509,186 @@ impl SegmentSignature {
         }
     }
 
+    /// A flat segment with Undefined radii.
+    #[must_use]
+    pub fn flat(segment_id: u64) -> Self {
+        Self {
+            base: SegmentBase::new(segment_id, HoleFaceType::Flat),
+            kind: SegmentKind::Flat(TopBottom::default()),
+        }
+    }
+
+    /// A cone segment with default values.
+    #[must_use]
+    pub fn cone(segment_id: u64) -> Self {
+        Self {
+            base: SegmentBase::new(segment_id, HoleFaceType::Cone),
+            kind: SegmentKind::Cone(ConeData::default()),
+        }
+    }
+
+    /// A chamfer segment with default values.
+    #[must_use]
+    pub fn chamfer(segment_id: u64, upper: bool) -> Self {
+        Self {
+            base: SegmentBase::new(segment_id, HoleFaceType::Cone),
+            kind: SegmentKind::Chamfer { cone: ConeData::default(), upper },
+        }
+    }
+
     /// Reads a cylinder segment element written by template `version`.
     pub fn cylinder_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
         let mut s = Self::cylinder(segment_id);
         s.base.read_xml(e, version)?;
-        let SegmentKind::Cylinder(c) = &mut s.kind;
-        c.read_xml(e, version)?;
+        if let SegmentKind::Cylinder(c) = &mut s.kind {
+            c.read_xml(e, version)?;
+        }
         Ok(s)
     }
 
+    /// Reads a flat segment element written by template `version`.
+    pub fn flat_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+        let mut s = Self::flat(segment_id);
+        s.base.read_xml(e, version)?;
+        if let SegmentKind::Flat(r) = &mut s.kind {
+            r.read_xml(e, version)?;
+        }
+        Ok(s)
+    }
+
+    /// Reads a cone segment element written by template `version`.
+    pub fn cone_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+        let mut s = Self::cone(segment_id);
+        s.read_cone_xml(e, version)?;
+        Ok(s)
+    }
+
+    /// Reads a chamfer segment element written by template `version`.
+    pub fn chamfer_from_xml(
+        segment_id: u64,
+        upper: bool,
+        e: &Element,
+        version: i32,
+    ) -> Result<Self, TemplateError> {
+        let mut s = Self::chamfer(segment_id, upper);
+        s.read_cone_xml(e, version)?;
+        Ok(s)
+    }
+
+    /// The cone constructor from XML: the radii, then from version 11 the height, half
+    /// angle and definition (after which the derived value is worked out), then from
+    /// version 19 the PMI values.
+    fn read_cone_xml(&mut self, e: &Element, version: i32) -> Result<(), TemplateError> {
+        self.base.read_xml(e, version)?;
+        self.cone_data_mut().radii.read_xml(e, version)?;
+        if version > 10 {
+            let c = self.cone_data_mut();
+            for ch in &e.children {
+                match ch.name.as_str() {
+                    "height" => c.height = Dc::from_xml(ch, "")?,
+                    "halfAngle" => c.half_angle = Dc::from_xml(ch, "")?,
+                    _ => {}
+                }
+            }
+            if let Some(d) = e.get("definitionType") {
+                c.definition = ConeDefinitionType::from_name(d)?;
+            }
+            let valid = self.is_valid();
+            self.cone_data_mut().compute_dependent_value(valid);
+        }
+        if version > 18 {
+            let c = self.cone_data_mut();
+            for ch in &e.children {
+                match ch.name.as_str() {
+                    "pmiTopDiameter" => c.pmi_top_diameter = PmiDimension::from_xml(ch, version, "")?,
+                    "pmiConeAngle" => c.pmi_cone_angle = Dc::from_xml(ch, "")?,
+                    _ => {}
+                }
+            }
+            if let Some(m) = e.get("matchingType") {
+                c.matching = DimensionMatchingType::from_name(m, "matchingType")?;
+            }
+            if let Some(a) = e.get("hasAngle") {
+                c.has_angle = a == "True";
+            }
+        }
+        Ok(())
+    }
+
+    fn cone_data_mut(&mut self) -> &mut ConeData {
+        match &mut self.kind {
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => c,
+            _ => unreachable!("cone_data_mut on a segment that is not a cone"),
+        }
+    }
+
+    /// The cone values of a cone or chamfer.
+    #[must_use]
+    pub fn cone_data(&self) -> Option<&ConeData> {
+        match &self.kind {
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The top/bottom radii of a flat, cone or chamfer.
+    #[must_use]
+    pub fn top_bottom(&self) -> Option<&TopBottom> {
+        match &self.kind {
+            SegmentKind::Flat(r) => Some(r),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => Some(&c.radii),
+            SegmentKind::Cylinder(_) => None,
+        }
+    }
 
     /// `getFilletType`.
     #[must_use]
     pub fn fillet_type(&self) -> FilletType {
         match &self.kind {
-            SegmentKind::Cylinder(_) => FilletType::None,
+            SegmentKind::Chamfer { upper, .. } => {
+                if *upper {
+                    FilletType::Upper
+                } else {
+                    FilletType::Lower
+                }
+            }
+            _ => FilletType::None,
         }
     }
 
     /// `getRadialChange`.
     #[must_use]
     pub fn radial_change(&self) -> RadialChange {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => RadialChange::Constant,
+        match self.top_bottom() {
+            Some(r) => r.radial_change,
+            None => RadialChange::Constant,
         }
     }
 
     /// `isExpanding`.
     #[must_use]
     pub fn is_expanding(&self) -> bool {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => false,
-        }
+        self.top_bottom().is_some_and(|r| r.radial_change == RadialChange::Increasing)
     }
 
     /// `isContracting`.
     #[must_use]
     pub fn is_contracting(&self) -> bool {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => false,
-        }
+        self.top_bottom().is_some_and(|r| r.radial_change == RadialChange::Decreasing)
     }
 
     /// Whether the segment is shown as a step of the hole (a flat is not).
     #[must_use]
     pub fn is_display_segment(&self) -> bool {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => true,
-        }
+        !matches!(self.kind, SegmentKind::Flat(_))
     }
 
-    /// `canSimpleDrill`.
+    /// `canSimpleDrill`: a cylinder, or a radius step that does not widen downwards.
     #[must_use]
     pub fn can_simple_drill(&self) -> bool {
         match &self.kind {
             SegmentKind::Cylinder(_) => true,
+            _ => !self.is_expanding(),
         }
     }
 
@@ -566,6 +697,7 @@ impl SegmentSignature {
     pub fn is_threaded(&self) -> bool {
         match &self.kind {
             SegmentKind::Cylinder(c) => c.is_threaded(),
+            _ => false,
         }
     }
 
@@ -574,6 +706,7 @@ impl SegmentSignature {
     pub fn thread_signature(&self) -> ThreadSignature {
         match &self.kind {
             SegmentKind::Cylinder(c) => c.thread.clone(),
+            _ => ThreadSignature::default(),
         }
     }
 
@@ -590,6 +723,7 @@ impl SegmentSignature {
                     c.radius
                 }
             }
+            _ => self.top_bottom().map_or_else(Dc::undefined, |r| r.top),
         }
     }
 
@@ -598,14 +732,26 @@ impl SegmentSignature {
     pub fn bottom_radius(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.top_radius(),
+            _ => self.top_bottom().map_or_else(Dc::undefined, |r| r.bottom),
         }
     }
 
-    /// `getFullyBoundedTopRadius`.
+    /// `getFullyBoundedTopRadius`. A chamfer also bounds it by the bottom radius and its
+    /// width.
     #[must_use]
     pub fn fully_bounded_top_radius(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.top_radius().intersect(&Dc::minimum(2e-5), EPS_MM),
+            SegmentKind::Flat(r) | SegmentKind::Cone(ConeData { radii: r, .. }) => r.fully_bounded_top(),
+            SegmentKind::Chamfer { cone, .. } => {
+                let (top, bottom) = (cone.radii.fully_bounded_top(), cone.radii.fully_bounded_bottom());
+                let other = if self.is_expanding() {
+                    bottom.subtract(&cone.height)
+                } else {
+                    bottom.add(&cone.height)
+                };
+                top.intersect(&other, EPS_MM)
+            }
         }
     }
 
@@ -614,58 +760,95 @@ impl SegmentSignature {
     pub fn fully_bounded_bottom_radius(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.fully_bounded_top_radius(),
+            SegmentKind::Flat(r) | SegmentKind::Cone(ConeData { radii: r, .. }) => {
+                r.fully_bounded_bottom()
+            }
+            SegmentKind::Chamfer { cone, .. } => {
+                let (top, bottom) = (cone.radii.fully_bounded_top(), cone.radii.fully_bounded_bottom());
+                let other = if self.is_contracting() {
+                    top.subtract(&cone.height)
+                } else {
+                    top.add(&cone.height)
+                };
+                bottom.intersect(&other, EPS_MM)
+            }
         }
     }
 
-    /// `getTopRadiusNominal`.
+    /// `getTopRadiusNominal`: for a template that matches by PMI, half the PMI diameter.
     #[must_use]
     pub fn top_radius_nominal(&self) -> Option<f64> {
-        if let SegmentKind::Cylinder(c) = &self.kind {
-            if c.radius_matching == DimensionMatchingType::Pmi && !self.base.has_source_geometry() {
-                let d = &c.pmi_diameter.dimension;
-                return d.has_nominal_value().then(|| d.exact_or_nominal_value() * 0.5);
+        if !self.base.has_source_geometry() {
+            match &self.kind {
+                SegmentKind::Cylinder(c) if c.radius_matching == DimensionMatchingType::Pmi => {
+                    let d = &c.pmi_diameter.dimension;
+                    return d.has_nominal_value().then(|| d.exact_or_nominal_value() * 0.5);
+                }
+                SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. }
+                    if c.matching == DimensionMatchingType::Pmi =>
+                {
+                    let d = &c.pmi_top_diameter.dimension;
+                    return d.has_nominal_value().then(|| d.nominal * 0.5);
+                }
+                _ => {}
             }
         }
         let t = self.top_radius();
         t.has_nominal_value().then(|| t.exact_or_nominal_value())
     }
 
-    /// `getBottomRadiusNominal`.
+    /// `getBottomRadiusNominal`: none for a cone template that matches by PMI.
     #[must_use]
     pub fn bottom_radius_nominal(&self) -> Option<f64> {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.top_radius_nominal(),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. }
+                if c.matching == DimensionMatchingType::Pmi && !self.base.has_source_geometry() =>
+            {
+                None
+            }
+            _ => {
+                let b = self.bottom_radius();
+                b.has_nominal_value().then(|| b.exact_or_nominal_value())
+            }
         }
     }
 
     /// `getMinRadius`.
     #[must_use]
     pub fn min_radius(&self) -> Dc {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => self.top_radius(),
+        match self.top_bottom() {
+            Some(r) => r.min_radius(),
+            None => self.top_radius(),
         }
     }
 
     /// `getMaxRadius`.
     #[must_use]
     pub fn max_radius(&self) -> Dc {
-        match &self.kind {
-            SegmentKind::Cylinder(_) => self.top_radius(),
+        match self.top_bottom() {
+            Some(r) => r.max_radius(),
+            None => self.top_radius(),
         }
     }
 
-    /// `getHeight`.
+    /// `getHeight`: a flat has none.
     #[must_use]
     pub fn height(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(c) => c.height,
+            SegmentKind::Flat(_) => Dc::exact(0.0),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => c.height,
         }
     }
 
     /// `getWidth`: the radius step over the segment, at least zero; zero when the radius is
-    /// constant.
+    /// constant. A chamfer's width is its height.
     #[must_use]
     pub fn width(&self) -> Dc {
+        if let SegmentKind::Chamfer { cone, .. } = &self.kind {
+            return cone.height;
+        }
         if self.is_expanding() {
             return self.bottom_radius().subtract(&self.top_radius()).intersect(&Dc::minimum(0.0), EPS_MM);
         }
@@ -677,8 +860,14 @@ impl SegmentSignature {
 
     /// `reverseSegment`.
     pub fn reverse(&mut self) {
+        self.base.reverse();
         match &mut self.kind {
-            SegmentKind::Cylinder(_) => self.base.reverse(),
+            SegmentKind::Cylinder(_) => {}
+            SegmentKind::Flat(r) | SegmentKind::Cone(ConeData { radii: r, .. }) => r.reverse(),
+            SegmentKind::Chamfer { cone, upper } => {
+                cone.radii.reverse();
+                *upper = !*upper;
+            }
         }
     }
 
@@ -687,6 +876,10 @@ impl SegmentSignature {
     pub fn is_fully_defined(&self) -> bool {
         match &self.kind {
             SegmentKind::Cylinder(c) => !c.radius.is_undefined() && !c.height.is_undefined(),
+            SegmentKind::Flat(r) => r.is_fully_defined(),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => {
+                c.radii.is_fully_defined() && !c.height.is_undefined()
+            }
         }
     }
 
@@ -695,6 +888,9 @@ impl SegmentSignature {
     pub fn properties_using_ranges(&self) -> u64 {
         match &self.kind {
             SegmentKind::Cylinder(c) => c.properties_using_ranges(),
+            SegmentKind::Flat(_) => 0,
+            SegmentKind::Cone(c) => cone_properties_using_ranges(c),
+            SegmentKind::Chamfer { cone, .. } => u64::from(cone.height.is_range_like()),
         }
     }
 
@@ -705,8 +901,50 @@ impl SegmentSignature {
         self.base.errors(&mut out);
         match &self.kind {
             SegmentKind::Cylinder(c) => c.errors(&mut out),
+            SegmentKind::Flat(r) => r.errors(&mut out),
+            SegmentKind::Cone(c) => cone_errors(c, &mut out),
+            SegmentKind::Chamfer { cone, .. } => {
+                cone_errors(cone, &mut out);
+                if !self.is_chamfer_construction_valid() {
+                    out.push(SegmentError::ChamferConstruction);
+                }
+            }
         }
         out
+    }
+
+    /// `isChamferConstructionValid`: the radii differ by the width, in the direction the
+    /// chamfer changes, and the width is not zero.
+    #[must_use]
+    pub fn is_chamfer_construction_valid(&self) -> bool {
+        let upper = self.fillet_type() == FilletType::Upper;
+        let lower = self.fillet_type() == FilletType::Lower;
+        if upper == lower {
+            return false;
+        }
+        let h = self.height();
+        if h.has_nominal_value() {
+            let v = h.exact_or_nominal_value();
+            if -EPS_MM < v && v < EPS_MM {
+                return false;
+            }
+        }
+        let (top, bottom) = (self.top_radius(), self.bottom_radius());
+        if self.is_expanding() {
+            if upper {
+                top.is_equal(&bottom.subtract(&h), EPS_MM)
+            } else {
+                bottom.is_equal(&top.add(&h), EPS_MM)
+            }
+        } else if self.is_contracting() {
+            if upper {
+                top.is_equal(&bottom.add(&h), EPS_MM)
+            } else {
+                bottom.is_equal(&top.subtract(&h), EPS_MM)
+            }
+        } else {
+            false
+        }
     }
 
     /// `isValid`: no errors and a supported face type.
@@ -774,6 +1012,7 @@ impl SegmentSignature {
         }
         match (&self.kind, &o.kind) {
             (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => a.is_equal(b),
+            _ => Ok(true),
         }
     }
 
@@ -791,6 +1030,17 @@ impl SegmentSignature {
             (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => {
                 cylinder_dimensions_match(self, a, o, b, rc_ok, tol, symmetric, geometry_only)
             }
+            (SegmentKind::Flat(_), _) => Ok(rc_a == rc_b),
+            (SegmentKind::Cone(_) | SegmentKind::Chamfer { .. }, _) => {
+                if self.base.face_type != o.base.face_type {
+                    return Ok(false);
+                }
+                let (Some(a), Some(b)) = (self.cone_data(), o.cone_data()) else {
+                    return Ok(false);
+                };
+                cone_dimensions_match(self, a, o, b, rc_ok, tol, symmetric, geometry_only)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -825,6 +1075,7 @@ impl SegmentSignature {
         }
         match (&self.kind, &o.kind) {
             (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => cylinder_matches(self, a, o, b, opts),
+            _ => Ok(true),
         }
     }
 
@@ -845,8 +1096,220 @@ impl SegmentSignature {
         }
         match &self.kind {
             SegmentKind::Cylinder(c) => c.write_xml(e, version),
+            SegmentKind::Flat(r) => Ok(r.write_xml(e, version)),
+            SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => cone_write_xml(c, e, version),
         }
     }
+}
+
+/// `ConeSegmentSignature::hasAngle`: the PMI angle flag when matching by PMI, else whether
+/// the definition uses an angle.
+fn cone_has_angle(c: &ConeData) -> bool {
+    if c.matching == DimensionMatchingType::Pmi {
+        c.has_angle
+    } else {
+        c.definition.uses_angle()
+    }
+}
+
+/// `isHalfAngleValid`: the half angle (half the PMI cone angle when matching by PMI) lies
+/// strictly between 0 and a right angle, 1e-5 clear of both.
+fn cone_is_half_angle_valid(c: &ConeData) -> bool {
+    let a = if c.matching == DimensionMatchingType::Geometry {
+        c.half_angle
+    } else {
+        c.pmi_cone_angle.divide(2.0)
+    };
+    let right = std::f64::consts::FRAC_PI_2;
+    if !a.is_valid() {
+        return false;
+    }
+    if a.has_nominal_value() {
+        let n = a.nominal;
+        if !(n - 0.0 > EPS_MM && -EPS_MM > n - right) {
+            return false;
+        }
+    }
+    if a.has_minimum_value() {
+        let m = a.minimum;
+        if -EPS_MM > m - 0.0 || !(-EPS_MM > m - right) {
+            return false;
+        }
+    }
+    if a.has_maximum_value() {
+        let m = a.maximum;
+        if !(m - 0.0 > EPS_MM) || m - right > EPS_MM {
+            return false;
+        }
+    }
+    true
+}
+
+/// `isRadialChangeValid`: the cone narrows or widens, as its radii say, and the radii
+/// differ.
+fn cone_is_radial_change_valid(c: &ConeData) -> bool {
+    let r = &c.radii;
+    match r.radial_change {
+        RadialChange::Increasing => {
+            if r.top.greater_than(&r.bottom) {
+                return false;
+            }
+        }
+        RadialChange::Decreasing => {
+            if r.top.less_than(&r.bottom) {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    if r.top.has_nominal_value() && r.bottom.has_nominal_value() {
+        let d = r.top.exact_or_nominal_value() - r.bottom.exact_or_nominal_value();
+        if -EPS_MM < d && d < EPS_MM {
+            return false;
+        }
+    }
+    true
+}
+
+/// `ConeSegmentSignature::segmentErrors`, after the base errors.
+fn cone_errors(c: &ConeData, out: &mut Vec<SegmentError>) {
+    c.radii.errors(out);
+    if !c.height.is_valid() || !passes_length_check(&c.height) {
+        out.push(SegmentError::Height);
+    }
+    if c.definition.has_half_angle() {
+        if !c.half_angle.is_valid() {
+            out.push(SegmentError::HalfAngle);
+        } else if !cone_is_half_angle_valid(c) {
+            out.push(SegmentError::HalfAngleRange);
+        }
+    } else if c.definition.has_full_angle() {
+        if !c.half_angle.is_valid() {
+            out.push(SegmentError::FullAngle);
+        } else if !cone_is_half_angle_valid(c) {
+            out.push(SegmentError::FullAngleRange);
+        }
+    }
+    if !cone_is_radial_change_valid(c) {
+        out.push(SegmentError::RadialChange);
+    }
+    if c.matching == DimensionMatchingType::Pmi {
+        let d = &c.pmi_top_diameter.dimension;
+        if !d.is_valid() || !passes_length_check(d) {
+            out.push(SegmentError::PmiTopDiameter);
+        }
+        if !c.pmi_top_diameter.is_tolerance_valid() {
+            out.push(SegmentError::PmiTopDiameterTolerance);
+        }
+        if !c.pmi_cone_angle.is_valid() {
+            out.push(SegmentError::FullAngle);
+        } else if !cone_is_half_angle_valid(c) {
+            out.push(SegmentError::FullAngleRange);
+        }
+    }
+}
+
+/// `ConeSegmentSignature::propertiesUsingRanges`.
+fn cone_properties_using_ranges(c: &ConeData) -> u64 {
+    if c.matching != DimensionMatchingType::Geometry {
+        let mut n = u64::from(c.pmi_top_diameter.dimension.is_range_like());
+        if cone_has_angle(c) && c.pmi_cone_angle.is_range_like() {
+            n += 1;
+        }
+        return n;
+    }
+    let d = c.definition;
+    let mut n = 0;
+    n += u64::from(d.has_upper_radius() && c.radii.top.is_range_like());
+    n += u64::from(d.has_bottom_radius() && c.radii.bottom.is_range_like());
+    n += u64::from(d.has_height() && c.height.is_range_like());
+    n += u64::from(cone_has_angle(c) && c.half_angle.is_range_like());
+    n
+}
+
+/// `matchConeGeometry`: the three values the definition of `a` gives, radii at half the
+/// tolerance.
+fn match_cone_geometry(a: &ConeData, b: &ConeData, tol: f64) -> bool {
+    use ConeDefinitionType as D;
+    let top = || a.radii.top.matches(&b.radii.top, tol * 0.5);
+    let bottom = || a.radii.bottom.matches(&b.radii.bottom, tol * 0.5);
+    let angle = || a.half_angle.matches(&b.half_angle, tol);
+    let height = || a.height.matches(&b.height, tol);
+    match a.definition {
+        D::TopRadiusBottomRadiusHeight => top() && bottom() && height(),
+        D::TopRadiusHalfAngleHeight => top() && angle() && height(),
+        D::BottomRadiusHalfAngleHeight | D::ZeroBottomRadiusFullAngleHeight => {
+            bottom() && angle() && height()
+        }
+        D::TopRadiusBottomRadiusHalfAngle | D::TopRadiusZeroBottomRadiusFullAngle => {
+            top() && bottom() && angle()
+        }
+    }
+}
+
+/// `ConeSegmentSignature::dimensionsMatch` (shared by chamfers).
+#[allow(clippy::too_many_arguments)]
+fn cone_dimensions_match(
+    this: &SegmentSignature,
+    a: &ConeData,
+    other: &SegmentSignature,
+    b: &ConeData,
+    rc_ok: bool,
+    tol: f64,
+    symmetric: bool,
+    geometry_only: bool,
+) -> Result<bool, BadOptionalAccess> {
+    use DimensionMatchingType::Pmi;
+    let asymmetric =
+        !symmetric && !(this.base.has_source_geometry() && other.base.has_source_geometry());
+    let other_found = other.base.has_source_geometry();
+    let (t, d) = if other_found { (a, b) } else { (b, a) };
+    let (this_pmi, t_pmi, d_pmi) = if geometry_only {
+        (false, false, false)
+    } else {
+        (a.matching == Pmi, t.matching == Pmi, d.matching == Pmi)
+    };
+    if !asymmetric {
+        let ok = rc_ok && a.matching == b.matching && match_cone_geometry(a, b, tol);
+        if !this_pmi {
+            return Ok(ok);
+        }
+        let ok = ok
+            && a.pmi_top_diameter.matches(&b.pmi_top_diameter, tol, false)?
+            && cone_has_angle(a) == cone_has_angle(b);
+        if !cone_has_angle(a) {
+            return Ok(ok);
+        }
+        return Ok(ok && a.pmi_cone_angle.matches(&b.pmi_cone_angle, tol));
+    }
+    if !t_pmi {
+        return Ok(rc_ok && match_cone_geometry(t, d, tol));
+    }
+    let ok = rc_ok && d_pmi && t.pmi_top_diameter.matches(&d.pmi_top_diameter, tol, true)?;
+    if !cone_has_angle(t) {
+        return Ok(ok);
+    }
+    Ok(ok && cone_has_angle(d) && t.pmi_cone_angle.matches(&d.pmi_cone_angle, tol))
+}
+
+/// `ConeSegmentSignature::getAsXmlFragment`, after the base attributes.
+fn cone_write_xml(c: &ConeData, e: Element, version: i32) -> Result<Element, BadOptionalAccess> {
+    let mut e = c.radii.write_xml(e, version);
+    if version > 10 {
+        e = e.child(c.height.to_xml("height", "")).child(c.half_angle.to_xml("halfAngle", ""));
+        e.set_attr("definitionType", c.definition.as_str());
+    }
+    if version > 18 {
+        e.set_attr("matchingType", c.matching.as_str());
+        if c.matching == DimensionMatchingType::Pmi {
+            e = e.child(c.pmi_top_diameter.to_xml("pmiTopDiameter", "")?);
+            e.set_attr("hasAngle", if c.has_angle { "True" } else { "False" });
+            if c.has_angle {
+                e = e.child(c.pmi_cone_angle.to_xml("pmiConeAngle", ""));
+            }
+        }
+    }
+    Ok(e)
 }
 
 /// `CylinderSegmentSignature::dimensionsMatch`.
@@ -981,9 +1444,16 @@ fn cylinder_matches(
 mod tests {
     use super::*;
 
+    fn cyl_mut(s: &mut SegmentSignature) -> &mut CylinderData {
+        match &mut s.kind {
+            SegmentKind::Cylinder(c) => c,
+            _ => panic!("not a cylinder"),
+        }
+    }
+
     fn found(radius: f64, height: f64) -> SegmentSignature {
         let mut s = SegmentSignature::cylinder(1);
-        let SegmentKind::Cylinder(c) = &mut s.kind;
+        let c = cyl_mut(&mut s);
         c.radius = Dc::exact(radius);
         c.height = Dc::exact(height);
         c.full_height = Dc::exact(height);
@@ -1011,11 +1481,11 @@ mod tests {
     fn template_radius_range_matches_found_cylinder_at_half_tolerance() {
         let f = found(5.0, 10.0);
         let mut t = SegmentSignature::cylinder(2);
-        let SegmentKind::Cylinder(c) = &mut t.kind;
+        let c = cyl_mut(&mut t);
         c.radius = Dc::range(4.0, 5.0004);
         c.height = Dc::exact(10.0);
         assert!(t.matches(&f, &opts()).unwrap());
-        let SegmentKind::Cylinder(c) = &mut t.kind;
+        let c = cyl_mut(&mut t);
         c.radius = Dc::range(4.0, 4.9994);
         assert!(!t.matches(&f, &opts()).unwrap());
     }
@@ -1040,13 +1510,13 @@ mod tests {
         let mut t = found(5.0, 10.0);
         t.base.geometry = None;
         for s in [&mut f, &mut t] {
-            let SegmentKind::Cylinder(c) = &mut s.kind;
+            let c = cyl_mut(s);
             c.thread.is_threaded = true;
         }
-        let SegmentKind::Cylinder(c) = &mut f.kind;
+        let c = cyl_mut(&mut f);
         c.thread_depth = Dc::exact(10.0);
         assert!(t.matches(&f, &opts()).unwrap());
-        let SegmentKind::Cylinder(c) = &mut f.kind;
+        let c = cyl_mut(&mut f);
         c.thread_depth = Dc::exact(4.0);
         assert!(!t.matches(&f, &opts()).unwrap());
     }
@@ -1056,7 +1526,7 @@ mod tests {
         let mut s = SegmentSignature::cylinder(3);
         s.base.has_color = true;
         s.base.color = 0x00ff_00ff;
-        let SegmentKind::Cylinder(c) = &mut s.kind;
+        let c = cyl_mut(&mut s);
         c.radius = Dc::exact(2.5);
         c.height = Dc::exact(8.0);
         c.full_height = Dc::exact(8.0);
@@ -1066,5 +1536,56 @@ mod tests {
         let r = SegmentSignature::cylinder_from_xml(3, &e, 19).unwrap();
         assert_eq!(r, s);
         assert_eq!(e.get("pmiDepthThrough"), Some("True"));
+    }
+
+    #[test]
+    fn upper_chamfer_must_narrow_by_its_width() {
+        let mut s = SegmentSignature::chamfer(4, true);
+        let c = s.cone_data_mut();
+        c.radii.radial_change = RadialChange::Decreasing;
+        c.radii.top = Dc::exact(6.0);
+        c.radii.bottom = Dc::exact(5.0);
+        c.height = Dc::exact(1.0);
+        assert!(s.is_chamfer_construction_valid());
+        s.cone_data_mut().height = Dc::exact(0.5);
+        assert!(!s.is_chamfer_construction_valid());
+        assert!(s.segment_errors().contains(&SegmentError::ChamferConstruction));
+        s.reverse();
+        assert_eq!(s.fillet_type(), FilletType::Lower);
+        assert_eq!(s.radial_change(), RadialChange::Increasing);
+    }
+
+    #[test]
+    fn cone_read_from_xml_derives_the_half_angle() {
+        let mut s = SegmentSignature::cone(5);
+        let c = s.cone_data_mut();
+        c.radii.radial_change = RadialChange::Decreasing;
+        c.radii.top = Dc::exact(2.0);
+        c.radii.bottom = Dc::exact(1.0);
+        c.height = Dc::exact(1.0);
+        let e = s.to_xml(19).unwrap();
+        let r = SegmentSignature::cone_from_xml(5, &e, 19).unwrap();
+        let a = r.cone_data().unwrap().half_angle;
+        assert!(a.is_exact());
+        assert!((a.nominal - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        assert_eq!(r.type_for_display(), "Cone");
+        assert!(r.is_valid());
+    }
+
+    #[test]
+    fn flat_matches_on_radial_change_only() {
+        let mut a = SegmentSignature::flat(6);
+        let mut b = SegmentSignature::flat(7);
+        if let SegmentKind::Flat(r) = &mut a.kind {
+            r.radial_change = RadialChange::Decreasing;
+            r.top = Dc::exact(4.0);
+        }
+        if let SegmentKind::Flat(r) = &mut b.kind {
+            r.radial_change = RadialChange::Decreasing;
+            r.top = Dc::exact(9.0);
+        }
+        assert!(a.matches(&b, &opts()).unwrap());
+        assert!(!a.is_display_segment());
+        assert_eq!(a.height(), Dc::exact(0.0));
     }
 }
