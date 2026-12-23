@@ -435,6 +435,34 @@ impl ConstraintSystem {
                 }
                 self.mirrored_points(id, b1, o, b2, o, *line_body, *line1, *line2)
             }
+            Constraint2D::SymmetricLines {
+                geom,
+                line1a,
+                line1b,
+                line2a,
+                line2b,
+                axis1,
+                axis2,
+                axis_body,
+            } => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                if b1 == b2 {
+                    // Made at creation, never rebuilt.
+                    return match self.prepared.get(&id) {
+                        Some(p) if p.shape == Shape::Kept => (Shape::Kept, p.pieces.clone()),
+                        _ => (Shape::Empty, Vec::new()),
+                    };
+                }
+                self.symmetric_lines(
+                    id,
+                    [(b1, *line1a, *line1b), (b2, *line2a, *line2b)],
+                    *axis_body,
+                    *axis1,
+                    *axis2,
+                )
+            }
             Constraint2D::SymmetricDirections {
                 geom,
                 dir1,
@@ -1230,6 +1258,81 @@ impl ConstraintSystem {
         (Shape::Single, pieces)
     }
 
+    /// The symmetry of line `lines[0]` and line `lines[1]` (each a body and two local
+    /// points) about line `a → c` on body `lb`, on two bodies. Two helpers: the first
+    /// carries a point `A` on the first line and that line's normal `D1`, the second a
+    /// point `B` on the second line and its normal `D2`, with `A`/`B` and `A + D1`/`B + D2`
+    /// symmetric about the axis and each normal parallel to its helper's copy. When the
+    /// second line's body is grounded the second line seeds them (`B` its point, `A` that
+    /// point's mirror image), otherwise the first.
+    fn symmetric_lines(
+        &mut self,
+        id: usize,
+        lines: [(usize, Local, Local); 2],
+        lb: usize,
+        a: Local,
+        c: Local,
+    ) -> (Shape, Vec<(u64, Constraint2D)>) {
+        let la = self.world_point(lb, a);
+        let m = self.world_point(lb, c).minus(la).unit();
+        let mn = V2::new(-m.y, m.x);
+        let mirror_pt = |p: V2<f64>| p.minus(mn.scale(2.0 * m.cross(p.minus(la))));
+        let mirror_dir = |v: V2<f64>| v.minus(mn.scale(2.0 * v.dot(mn)));
+        let geo: Vec<(V2<f64>, V2<f64>)> = lines
+            .iter()
+            .map(|&(b, p, q)| {
+                let p = self.world_point(b, p);
+                let u = self.world_point(b, q).minus(p).unit();
+                (p, V2::new(-u.y, u.x))
+            })
+            .collect();
+        let (p1, n1) = geo[0];
+        let (q2, n2) = geo[1];
+        let (pa, pb, d1, d2) = if self.bodies[lines[1].0].grounded {
+            (mirror_pt(q2), q2, mirror_dir(n2), n2)
+        } else {
+            (p1, mirror_pt(p1), n1, mirror_dir(n1))
+        };
+        let s = [
+            HELPER_BASE + self.new_helper(id, false),
+            HELPER_BASE + self.new_helper(id, false),
+        ];
+        let mut pieces = Vec::new();
+        // The two point symmetries are made among the other pieces but build their own
+        // pieces after them.
+        self.next_seq();
+        for (k, at) in [pa, pb].into_iter().enumerate() {
+            let (body, la1, la2) = lines[k];
+            pieces.push((
+                self.next_seq(),
+                Constraint2D::PointOnLine {
+                    geom: pair(s[k], body),
+                    point: lp(at),
+                    line1: la1,
+                    line2: la2,
+                },
+            ));
+        }
+        self.next_seq();
+        for (k, (n, d)) in [(n1, d1), (n2, d2)].into_iter().enumerate() {
+            let body = lines[k].0;
+            pieces.push((
+                self.next_seq(),
+                Constraint2D::Parallel {
+                    geom: pair(body, s[k]),
+                    dir1: dir_to_local(self.pose_of(body), n),
+                    dir2: Local::dir(d.x, d.y),
+                },
+            ));
+        }
+        let (_, first) = self.mirrored_points(id, s[0], lp(pa), s[1], lp(pb), lb, a, c);
+        let (_, second) =
+            self.mirrored_points(id, s[0], lp(pa.plus(d1)), s[1], lp(pb.plus(d2)), lb, a, c);
+        pieces.extend(first);
+        pieces.extend(second);
+        (Shape::Single, pieces)
+    }
+
     /// The symmetry of direction `dirs[0]` on `bodies[0]` and `dirs[1]` on `bodies[1]`
     /// about line `a → c` on body `lb`: two helpers, each with the line's point `P`
     /// coincident with the line's, the helpers' points `P + v1` and `P + v2` symmetric
@@ -1281,32 +1384,122 @@ impl ConstraintSystem {
         (Shape::Single, pieces)
     }
 
+    /// The pieces of a symmetry of two lines on one body `b` about line `a → c` on `lb`:
+    /// two points fixed on `b` kept on the axis. Parallel lines: the midpoints between the
+    /// first line's point `P` (and `P + u1`) and their feet along the first line's normal on
+    /// the second line. Crossing lines: their intersection and the point at unit distance
+    /// along both lines on the bisector closer to the axis direction. `None` when an
+    /// intersection is missing.
+    fn one_body_line_symmetry(
+        &mut self,
+        b: usize,
+        l1: (V2<f64>, V2<f64>),
+        l2: (V2<f64>, V2<f64>),
+        lb: usize,
+        a: Local,
+        c: Local,
+    ) -> Option<Vec<(u64, Constraint2D)>> {
+        let lin = self.tol.linear_tolerance();
+        let ang = self.tol.angular_tolerance();
+        let u1 = l1.1.minus(l1.0).unit();
+        let u2 = l2.1.minus(l2.0).unit();
+        let perp = |v: V2<f64>| V2::new(-v.y, v.x);
+        let (first, second) = if parallel(u1, u2, ang) {
+            let a1 = l1.0;
+            let a2 = a1.plus(u1);
+            let x = intersect((l2.0, u2), (a1, perp(u1)), lin, ang)?;
+            let y = intersect((l2.0, u2), (a2, perp(u1)), lin, ang)?;
+            (a1.plus(x).scale(0.5), a2.plus(y).scale(0.5))
+        } else {
+            let x = intersect((l1.0, u1), (l2.0, u2), lin, ang)?;
+            let across = (x.plus(u2), perp(u2));
+            let i1 = intersect((x.plus(u1), perp(u1)), across, lin, ang)?;
+            let i2 = intersect((x.minus(u1), perp(u1)), across, lin, ang)?;
+            let m = self
+                .world_point(lb, c)
+                .minus(self.world_point(lb, a))
+                .unit();
+            let c1 = i1.minus(x).unit();
+            let c2 = i2.minus(x).unit();
+            let pick = if m.dot(c2).abs() > m.dot(c1).abs() {
+                i2
+            } else {
+                i1
+            };
+            (x, pick)
+        };
+        let pose = self.pose_of(b);
+        let mut pieces = Vec::new();
+        for p in [first, second] {
+            pieces.push((
+                self.next_seq(),
+                Constraint2D::PointOnLine {
+                    geom: pair(b, lb),
+                    point: to_local(pose, p),
+                    line1: a,
+                    line2: c,
+                },
+            ));
+        }
+        Some(pieces)
+    }
+
     /// The pieces a constraint makes when it is created. A symmetry of two points on one
     /// body (not the line's body) keeps the segment between them parallel to the line's
     /// normal (the segment's direction, or the normal itself when the points are within the
     /// linear tolerance of each other) and its midpoint on the line, from the geometry at
     /// creation; no later build replaces them.
     pub(super) fn build_at_creation(&mut self, id: usize, c: &Constraint2D) {
-        let Constraint2D::MirroredPoints {
-            geom,
-            local1,
-            local2,
-            line1,
-            line1_body,
-            line2,
-            line2_body,
-        } = c
-        else {
-            return;
+        let pieces = match c {
+            Constraint2D::MirroredPoints {
+                geom,
+                local1,
+                local2,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+            } => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                let lb = *line1_body;
+                if b1 != b2 || b1 == lb || *line2_body != lb {
+                    return;
+                }
+                self.one_body_symmetry(b1, *local1, *local2, lb, *line1, *line2)
+            }
+            Constraint2D::SymmetricLines {
+                geom,
+                line1a,
+                line1b,
+                line2a,
+                line2b,
+                axis1,
+                axis2,
+                axis_body,
+            } => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                if b1 != b2 {
+                    return;
+                }
+                let at = |l: Local| self.world_point(b1, l);
+                let Some(pieces) = self.one_body_line_symmetry(
+                    b1,
+                    (at(*line1a), at(*line1b)),
+                    (at(*line2a), at(*line2b)),
+                    *axis_body,
+                    *axis1,
+                    *axis2,
+                ) else {
+                    return;
+                };
+                pieces
+            }
+            _ => return,
         };
-        let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
-            return;
-        };
-        let lb = *line1_body;
-        if b1 != b2 || b1 == lb || *line2_body != lb {
-            return;
-        }
-        let pieces = self.one_body_symmetry(b1, *local1, *local2, lb, *line1, *line2);
         self.prepared.insert(
             id,
             Prepared {
@@ -1491,6 +1684,35 @@ impl ConstraintSystem {
 /// The tangent points of a circle tangency: the line through both centres (along `x` when
 /// they coincide) meets each circle twice, at `c − r·u` then `c + r·u`; of the four
 /// pairs the nearest is taken, an earlier pair winning a tie within `lin`.
+/// Whether two directions are parallel either way: their unit vectors (the second
+/// flipped onto the first's side) within `tol` of each other.
+fn parallel(u: V2<f64>, v: V2<f64>, tol: f64) -> bool {
+    let (u, mut v) = (u.unit(), v.unit());
+    if u.dot(v) < 0.0 {
+        v = v.scale(-1.0);
+    }
+    u.minus(v).len() <= tol
+}
+
+/// The intersection of line `(p, d)` with line `(q, e)` (unit directions): none for
+/// parallel lines, a near-singular system (below `1e-9`) or a point off the second line
+/// by the linear tolerance.
+fn intersect(l: (V2<f64>, V2<f64>), k: (V2<f64>, V2<f64>), lin: f64, ang: f64) -> Option<V2<f64>> {
+    let ((p, d), (q, e)) = (l, k);
+    if parallel(d, e, ang) {
+        return None;
+    }
+    let c = d.dot(e);
+    let den = c * c - 1.0;
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let w = q.minus(p);
+    let t = (c * w.dot(e) - w.dot(d)) / den;
+    let x = p.plus(d.scale(t));
+    (e.cross(x.minus(q)).abs() <= lin).then_some(x)
+}
+
 fn tangent_points(c1: V2<f64>, r1: f64, c2: V2<f64>, r2: f64, lin: f64) -> (V2<f64>, V2<f64>) {
     let d = c2.minus(c1);
     let u = if d.len() <= 1e-9 {
