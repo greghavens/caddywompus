@@ -285,7 +285,7 @@ impl MoveTransform {
         ];
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let lengths = columns.map(|c| dot(c, c).sqrt());
-        if lengths.iter().any(|l| *l == 0.0) {
+        if lengths.contains(&0.0) {
             return false;
         }
         let unit = |k: usize| columns[k].map(|v| v / lengths[k]);
