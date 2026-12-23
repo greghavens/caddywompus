@@ -82,6 +82,71 @@ impl Interval {
         (self.hi + self.lo) * 0.5
     }
 
+    /// The sum of two intervals; an empty one stays as it is, an empty `o` is the result.
+    /// An end is bounded when it is bounded in both.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn add(&self, o: &Interval) -> Interval {
+        let mut r = *self;
+        if self.bounds == Bounds::Both && !(self.lo <= self.hi) {
+            return r;
+        }
+        if o.empty() {
+            return *o;
+        }
+        r.lo += o.lo;
+        r.hi += o.hi;
+        let k = self.bounds;
+        let has_lo = matches!(k, Bounds::Both | Bounds::Below)
+            && matches!(o.bounds, Bounds::Both | Bounds::Below);
+        let has_hi = matches!(k, Bounds::Both | Bounds::Above)
+            && matches!(o.bounds, Bounds::Both | Bounds::Above);
+        r.bounds = match (has_lo, has_hi) {
+            (true, true) => Bounds::Both,
+            (true, false) => Bounds::Below,
+            (false, true) => Bounds::Above,
+            (false, false) => Bounds::Neither,
+        };
+        r
+    }
+
+    /// Both ends less `d`.
+    pub(crate) fn sub_scalar(&self, d: f64) -> Interval {
+        Interval {
+            lo: self.lo - d,
+            hi: self.hi - d,
+            bounds: self.bounds,
+        }
+    }
+
+    /// Both ends divided by `d`, swapped (with which end is bounded) when `d ≤ 0`; dividing
+    /// by zero leaves no bounds. An empty interval stays as it is.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn div(&self, d: f64) -> Interval {
+        let mut r = *self;
+        if self.bounds == Bounds::Both && !(self.lo <= self.hi) {
+            return r;
+        }
+        if d == 0.0 {
+            r.bounds = Bounds::Neither;
+            return r;
+        }
+        let a = self.lo / d;
+        let b = self.hi / d;
+        if d <= 0.0 {
+            r.lo = b;
+            r.hi = a;
+            r.bounds = match self.bounds {
+                Bounds::Below => Bounds::Above,
+                Bounds::Above => Bounds::Below,
+                k => k,
+            };
+        } else {
+            r.lo = a;
+            r.hi = b;
+        }
+        r
+    }
+
     /// Whether `t` lies within `tol` of the interval: never in an empty one, always in an
     /// unbounded one, otherwise no more than `tol` past a bounded end.
     // The negated comparison keeps the kernel's outcome for NaN.
