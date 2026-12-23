@@ -1088,6 +1088,11 @@ struct Plan<'a> {
     /// (0 in later releases, which carry the format version in the object).
     appid_mleaderver: u64,
     dimstyle: u64,
+    /// The annotative copies of the dimension style and text style "Standard", and the
+    /// application their annotative marks belong to.
+    dimstyle_annotative: u64,
+    style_annotative: u64,
+    appid_annotative: u64,
     vport: u64,
     ms: BlockH,
     ps: BlockH,
@@ -1155,6 +1160,9 @@ impl<'a> Plan<'a> {
         let appid = take();
         let appid_mleaderver = if ver == CadVersion::R2007 { take() } else { 0 };
         let dimstyle = take();
+        let dimstyle_annotative = take();
+        let style_annotative = take();
+        let appid_annotative = take();
         let vport = take();
         let block_h = |layout: bool, take: &mut dyn FnMut() -> u64| BlockH {
             record: take(),
@@ -1232,6 +1240,9 @@ impl<'a> Plan<'a> {
             appid,
             appid_mleaderver,
             dimstyle,
+            dimstyle_annotative,
+            style_annotative,
+            appid_annotative,
             vport,
             ms,
             ps,
@@ -1498,7 +1509,19 @@ fn object_with_eed(
 /// release 2007 the record carries neither the flag-64 bit (readers take it as always
 /// set) nor the xref-dependent bit, only the xref index plus one (0: not from an xref).
 fn record(p: &Plan, type_code: u16, handle: u64, owner: u64, name: &str) -> Streams {
-    let mut s = object(p, type_code, handle, owner, &[]);
+    record_with_eed(p, type_code, handle, owner, name, &[])
+}
+
+/// A symbol table record carrying extended data.
+fn record_with_eed(
+    p: &Plan,
+    type_code: u16,
+    handle: u64,
+    owner: u64,
+    name: &str,
+    eed: &[(u64, &[u8])],
+) -> Streams {
+    let mut s = object_with_eed(p, type_code, handle, owner, &[], eed);
     s.tv(name);
     s.d.bs(0);
     s
@@ -1582,7 +1605,12 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     out.push(rec(
         p.style_control,
         ty::STYLE_CONTROL,
-        table(p, ty::STYLE_CONTROL, p.style_control, &[p.style]),
+        table(
+            p,
+            ty::STYLE_CONTROL,
+            p.style_control,
+            &[p.style, p.style_annotative],
+        ),
     ));
     let mut lts = vec![p.ltype_continuous];
     lts.extend(p.ltype_extra.iter().map(|(_, h)| *h));
@@ -1605,7 +1633,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ty::VPORT_CONTROL,
         table(p, ty::VPORT_CONTROL, p.vport_control, &[p.vport]),
     ));
-    let appids: Vec<u64> = [p.appid, p.appid_mleaderver]
+    let appids: Vec<u64> = [p.appid, p.appid_annotative, p.appid_mleaderver]
         .into_iter()
         .filter(|&h| h != 0)
         .collect();
@@ -1615,10 +1643,11 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         table(p, ty::APPID_CONTROL, p.appid_control, &appids),
     ));
     let mut s = object(p, ty::DIMSTYLE_CONTROL, p.dimstyle_control, 0, &[]);
-    s.d.bl(1);
+    s.d.bl(2);
     // The count of further (unused) handles of releases 2000 and later.
     s.d.rc(0);
     s.hd(2, p.dimstyle);
+    s.hd(2, p.dimstyle_annotative);
     out.push(rec(p.dimstyle_control, ty::DIMSTYLE_CONTROL, s));
 
     // Linetypes.
@@ -1666,20 +1695,35 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
 
     // Text style, application, dimension style, viewport.
     let metric = p.metric();
-    let mut s = record(p, ty::STYLE, p.style, p.style_control, "Standard");
-    s.d.bit(false);
-    s.d.bit(false);
-    s.d.bd(0.0);
-    s.d.bd(1.0);
-    s.d.bd(0.0);
-    s.d.rc(0);
-    s.d.bd(if metric { 2.5 } else { 0.2 });
-    s.tv("txt");
-    s.tv("");
-    s.hd(5, 0);
-    out.push(rec(p.style, ty::STYLE, s));
+    let marked = annotative_eed();
+    for (h, name, annotative) in [
+        (p.style, "Standard", false),
+        (p.style_annotative, "Annotative", true),
+    ] {
+        let eed: &[(u64, &[u8])] = if annotative {
+            &[(p.appid_annotative, &marked)]
+        } else {
+            &[]
+        };
+        let mut s = record_with_eed(p, ty::STYLE, h, p.style_control, name, eed);
+        s.d.bit(false);
+        s.d.bit(false);
+        s.d.bd(0.0);
+        s.d.bd(1.0);
+        s.d.bd(0.0);
+        s.d.rc(0);
+        s.d.bd(if metric { 2.5 } else { 0.2 });
+        s.tv("txt");
+        s.tv("");
+        s.hd(5, 0);
+        out.push(rec(h, ty::STYLE, s));
+    }
 
-    for (h, name) in [(p.appid, "ACAD"), (p.appid_mleaderver, "ACAD_MLEADERVER")] {
+    for (h, name) in [
+        (p.appid, "ACAD"),
+        (p.appid_annotative, "AcadAnnotative"),
+        (p.appid_mleaderver, "ACAD_MLEADERVER"),
+    ] {
         if h != 0 {
             let mut s = record(p, ty::APPID, h, p.appid_control, name);
             s.d.rc(0);
@@ -1688,7 +1732,8 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         }
     }
 
-    out.push(dimstyle_record(p));
+    out.push(dimstyle_record(p, false));
+    out.push(dimstyle_record(p, true));
     out.push(vport_record(p));
 
     // Dictionaries.
@@ -2266,10 +2311,34 @@ fn dim_values(metric: bool) -> DimValues {
     }
 }
 
-fn dimstyle_record(p: &Plan) -> Rec {
+/// The extended data that marks a style annotative: the item "AnnotativeData" and, in
+/// braces, two 16-bit integers 1 (the data version and the annotative flag).
+fn annotative_eed() -> Vec<u8> {
+    let name: Vec<u16> = "AnnotativeData".encode_utf16().collect();
+    let mut b = vec![0u8];
+    b.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    for u in name {
+        b.extend_from_slice(&u.to_le_bytes());
+    }
+    b.extend_from_slice(&[2, 0, 70, 1, 0, 70, 1, 0, 2, 1]);
+    b
+}
+
+/// A dimension style: "Standard", or its annotative copy.
+fn dimstyle_record(p: &Plan, annotative: bool) -> Rec {
     let dv = dim_values(p.metric());
     let v = p.ver;
-    let mut s = record(p, ty::DIMSTYLE, p.dimstyle, p.dimstyle_control, "Standard");
+    let marked = annotative_eed();
+    let (h, name, eed): (u64, &str, &[(u64, &[u8])]) = if annotative {
+        (
+            p.dimstyle_annotative,
+            "Annotative",
+            &[(p.appid_annotative, &marked)],
+        )
+    } else {
+        (p.dimstyle, "Standard", &[])
+    };
+    let mut s = record_with_eed(p, ty::DIMSTYLE, h, p.dimstyle_control, name, eed);
     s.tv(""); // DIMPOST
     s.tv(""); // DIMAPOST
     s.d.bd(1.0); // DIMSCALE
@@ -2351,7 +2420,7 @@ fn dimstyle_record(p: &Plan) -> Rec {
     for _ in 0..3 {
         s.hd(5, 0); // DIMLTYPE, DIMLTEX1, DIMLTEX2
     }
-    rec(p.dimstyle, ty::DIMSTYLE, s)
+    rec(h, ty::DIMSTYLE, s)
 }
 
 /// The view of the model extents: centre and height.
@@ -5426,8 +5495,6 @@ mod tests {
                     ty::VPORT_CONTROL,
                     ty::APPID_CONTROL,
                     ty::DIMSTYLE_CONTROL,
-                    ty::STYLE,
-                    ty::DIMSTYLE,
                     ty::VPORT,
                     ty::MLINESTYLE,
                     ty::PLACEHOLDER,
@@ -5437,14 +5504,21 @@ mod tests {
                 ] {
                     assert_eq!(count(t), 1, "objects of type {t:#x}");
                 }
+                assert_eq!(count(ty::STYLE), 2, "Standard and Annotative text styles");
+                assert_eq!(
+                    count(ty::DIMSTYLE),
+                    2,
+                    "Standard and Annotative dimension styles"
+                );
                 assert_eq!(count(ty::LTYPE), 3 + db.extra_linetypes().len());
                 assert_eq!(count(ty::DICTIONARY), 12);
                 assert_eq!(count(ty::MATERIAL), DEFAULT_MATERIALS.len());
                 assert_eq!(count(ty::VISUALSTYLE), DEFAULT_VISUAL_STYLES.len());
                 assert_eq!(count(ty::SCALE), default_scales(db.measurement != 0).len());
                 assert_eq!(count(ty::DICTIONARYVAR), DEFAULT_VARIABLES.len());
-                // Release 2007 adds the application marking the multileader style format.
-                let apps = if v == CadVersion::R2007 { 2 } else { 1 };
+                // ACAD and the annotative marks; release 2007 adds the application marking the
+                // multileader style format.
+                let apps = if v == CadVersion::R2007 { 3 } else { 2 };
                 assert_eq!(count(ty::APPID), apps);
             }
         }
