@@ -128,8 +128,8 @@ const HISTORY_BASED_MSG: &str = "This is currently supported just with history b
 /// §10.2/§10.3: the kind-gate literals of the override getters (`0x13b`/`0x14b`
 /// input, `0x1dd`/`0x1f1` feature). The Undefined kind fails the same way — the
 /// raw check compares the kind to 1 and 2.
-const NOT_A_TWO_BEND_CLOSURE_MSG: &str = "Not a two-bend corner closure";
-const NOT_A_THREE_BEND_CLOSURE_MSG: &str = "Not a three-bend corner closure";
+pub(crate) const NOT_A_TWO_BEND_CLOSURE_MSG: &str = "Not a two-bend corner closure";
+pub(crate) const NOT_A_THREE_BEND_CLOSURE_MSG: &str = "Not a three-bend corner closure";
 /// `1806f2050` (`0x237`): an active two-bend override whose shape is Round or
 /// Square but whose size is null fails the record build with this literal
 /// (code 3). The state is reachable through the modeled API (`setOverride` on
