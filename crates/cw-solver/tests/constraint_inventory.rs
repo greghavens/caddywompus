@@ -20,6 +20,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::PointPointDistance { .. } => "PointPointDistance",
         Constraint2D::PointLineDistance { .. } => "PointLineDistance",
         Constraint2D::LineLineDistance { .. } => "LineLineDistance",
+        Constraint2D::SignedLineLineDistance { .. } => "SignedLineLineDistance",
         Constraint2D::SignedPointLineDistance { .. } => "SignedPointLineDistance",
         Constraint2D::DirectionAngle { .. } => "DirectionAngle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
@@ -79,6 +80,17 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 point: Local::pt(0.0, 1.0),
                 line1: Local::pt(0.0, 0.0),
                 line2: Local::pt(1.0, 0.0),
+                value: 1.0,
+            },
+        ),
+        (
+            "SignedLineLineDistance",
+            Constraint2D::SignedLineLineDistance {
+                geom: geom(),
+                a1: Local::pt(0.0, 0.0),
+                a2: Local::pt(1.0, 0.0),
+                b1: Local::pt(0.0, 0.0),
+                b2: Local::pt(1.0, 0.0),
                 value: 1.0,
             },
         ),
@@ -169,10 +181,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
 }
 
 #[test]
@@ -181,7 +193,7 @@ fn row_counts_and_bodies() {
     // coincidence is measured as one distance row).
     for (name, c) in modelled_reps() {
         let rows = match name {
-            "MirroredPoints" | "LineLineDistance" => 2,
+            "MirroredPoints" | "LineLineDistance" | "SignedLineLineDistance" => 2,
             _ => 1,
         };
         assert_eq!(c.rows(), rows, "{name} row count");
