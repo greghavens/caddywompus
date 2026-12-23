@@ -163,6 +163,13 @@ pub trait Kernel {
     fn vertex_edges(&self, vertex: usize) -> Vec<usize>;
     /// The distance from a point to the nearest point of an edge.
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
+    /// The edge of the coedge after the partner of the edge's first coedge.
+    fn edge_partner_next_edge(&self, edge: usize) -> Option<usize>;
+    /// The edge of the coedge before the partner of the edge's first coedge.
+    fn edge_partner_previous_edge(&self, edge: usize) -> Option<usize>;
+    /// The kernel's own blend radius of each face it reads as a blend; faces it does
+    /// not read as one are absent.
+    fn fillet_radius(&self, faces: &[usize]) -> std::collections::HashMap<usize, f64>;
 }
 
 /// The angle between two vectors, in `[0, π]`.
@@ -662,6 +669,48 @@ pub fn line_plane_intersection(line: Option<Line>, plane: Option<Plane>) -> Opti
     Some(add(scale(line.direction, t), line.point))
 }
 
+/// `twoFRLineIntersection`: where two lines meet, read off the first line; none when
+/// either is missing, when they are parallel or equal, or when their directions cross
+/// to a vector no longer than 1e-6 in every component.
+#[must_use]
+pub fn two_fr_line_intersection(a: Option<Line>, b: Option<Line>) -> Option<V3> {
+    let (a, b) = (a?, b?);
+    let (d1, d2) = (a.direction, b.direction);
+    if is_parallel_to(d1, d2, EQUAL_VECTOR) || vectors_equal(d1, d2, EQUAL_VECTOR) {
+        return None;
+    }
+    let c = cross(d1, d2);
+    let w = cross(sub(b.point, a.point), d2);
+    let t = (0..3).find(|i| (0.0 - c[*i]).abs() > 1e-6).map(|i| w[i] / c[i])?;
+    Some(add(a.point, scale(d1, t)))
+}
+
+/// `twoFRPlaneIntersection`: the line where two planes meet; none when either is
+/// missing. Parallel planes are not turned away: the point is then not finite.
+#[must_use]
+pub fn two_fr_plane_intersection(a: Option<Plane>, b: Option<Plane>) -> Option<Line> {
+    let (a, b) = (a?, b?);
+    let (n1, n2) = (a.normal, b.normal);
+    let d1 = dot(a.point, n1);
+    let d2 = dot(b.point, n2);
+    let direction = normalize(cross(n1, n2));
+    let n12 = dot(n2, n1);
+    let n22 = dot(n2, n2);
+    let det = n12 * n12 - dot(n1, n1) * n22;
+    let c1 = (d2 * n12 - d1 * n22) / det;
+    let c2 = (d1 * n12 - d2 * n22) / det;
+    Some(Line {
+        point: add(scale(n1, c1), scale(n2, c2)),
+        direction,
+    })
+}
+
+/// `twoLineIntersection`: where the lines of two edges meet.
+#[must_use]
+pub fn two_line_intersection(k: &dyn Kernel, a: usize, b: usize) -> Option<V3> {
+    two_fr_line_intersection(Some(line_of_edge(k, a)), Some(line_of_edge(k, b)))
+}
+
 /// `getNextFace`: the face across `edge` from `face`; the edge's first face when that
 /// is not `face`, else its second, else none.
 #[must_use]
@@ -1084,6 +1133,32 @@ mod tests {
             [0.0, 1.0, 0.0],
         );
         assert!((d - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_lines_meet_where_the_first_line_crosses_the_second_and_two_planes_meet_in_a_line() {
+        let a = Line {
+            point: [0.0, 0.0, 0.0],
+            direction: [1.0, 0.0, 0.0],
+        };
+        let b = Line {
+            point: [2.0, -3.0, 0.0],
+            direction: [0.0, 1.0, 0.0],
+        };
+        let p = two_fr_line_intersection(Some(a), Some(b)).expect("meet");
+        assert!(points_equal(p, [2.0, 0.0, 0.0], 1e-12));
+        assert!(two_fr_line_intersection(Some(a), Some(a)).is_none());
+        let floor = Plane {
+            normal: [0.0, 0.0, 1.0],
+            point: [0.0, 0.0, 1.0],
+        };
+        let wall = Plane {
+            normal: [1.0, 0.0, 0.0],
+            point: [4.0, 0.0, 0.0],
+        };
+        let l = two_fr_plane_intersection(Some(floor), Some(wall)).expect("line");
+        assert!(points_equal(l.point, [4.0, 0.0, 1.0], 1e-12));
+        assert!(vectors_equal(l.direction, [0.0, 1.0, 0.0], 1e-12));
     }
 
     #[test]
