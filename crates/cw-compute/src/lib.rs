@@ -69,6 +69,13 @@
 //! support. [`ComputeError::BackendNotCompiled`] means the requested GPU feature is not built
 //! in; [`ComputeError::NoDevice`] means it is built but no f64-capable device was found.
 //!
+//! # Release check
+//!
+//! [`record`] keeps, on request, the backend each completed batch ran on; [`release`] runs
+//! the eligible batches on the CPU reference and on the automatically selected backend and
+//! fails the accelerated case when a batch did not run on the machine's accelerator (or the
+//! machine has none). `cargo run -p cw-compute --example release_check` prints the report.
+//!
 //! # Environment
 //!
 //! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`, trimmed, case-insensitive): force the
@@ -96,6 +103,8 @@ pub mod cpu;
 mod error;
 #[cfg(any(feature = "cuda", feature = "wgpu"))]
 pub mod gpu;
+pub mod record;
+pub mod release;
 
 pub use backend::{Backend, DeviceInfo, Selected, Target};
 pub use cpu::MinPair;
@@ -130,7 +139,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_points(m, src, dst);
                 Ok(())
@@ -147,7 +156,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_points", selected.backend, result)
     }
 
     /// Transform each point of `src` by its own matrix (`16n` cells) into `dst`.
@@ -158,7 +168,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_points_multi(mats, src, dst);
                 Ok(())
@@ -175,7 +185,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_points_multi", selected.backend, result)
     }
 
     /// Transform `src` vectors by one 4×4 matrix (linear part only) into `dst`.
@@ -186,7 +197,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_vectors(m, src, dst);
                 Ok(())
@@ -203,7 +214,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_vectors", selected.backend, result)
     }
 
     /// Transform each vector of `src` by its own matrix (`16n` cells), linear part only.
@@ -214,7 +226,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_vectors_multi(mats, src, dst);
                 Ok(())
@@ -231,13 +243,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_vectors_multi", selected.backend, result)
     }
 
     /// Dot product of `n` pairs of 3D vectors into `n` scalars.
     pub fn dot(target: Target, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::dot(a, b, dst);
                 Ok(())
@@ -254,7 +267,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("dot", selected.backend, result)
     }
 
     /// Cross product of `n` pairs of 3D vectors into `3n` cells.
@@ -265,7 +279,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::cross(a, b, dst);
                 Ok(())
@@ -282,13 +296,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("cross", selected.backend, result)
     }
 
     /// Normalize `src` vectors into `dst` (zero-length vectors pass through unchanged).
     pub fn normalize(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::normalize(src, dst);
                 Ok(())
@@ -305,13 +320,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("normalize", selected.backend, result)
     }
 
     /// Euclidean length of `n` 3D vectors into `n` scalars.
     pub fn lengths(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::lengths(src, dst);
                 Ok(())
@@ -328,7 +344,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("lengths", selected.backend, result)
     }
 
     /// Batch 3×3 matrix multiply into `dst`.
@@ -339,7 +356,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::matmul3(a, b, dst);
                 Ok(())
@@ -356,7 +373,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("matmul3", selected.backend, result)
     }
 
     /// Batch 4×4 matrix multiply into `dst`.
@@ -367,7 +385,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::matmul4(a, b, dst);
                 Ok(())
@@ -384,7 +402,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("matmul4", selected.backend, result)
     }
 
     /// General matrix multiply `C = A · B` (row-major, `A` is `m × k`, `B` is `k × n`).
@@ -398,7 +417,7 @@ impl Compute {
         k: usize,
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::gemm(a, b, dst, m, n, k);
                 Ok(())
@@ -415,14 +434,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("gemm", selected.backend, result)
     }
 
     /// Determinant of `n` 3×3 matrices into `n` scalars: the upper-left 2×2 block, as
     /// `cw-math`'s `Matrix3::determinant` (see [`cpu::determinant3`]).
     pub fn determinant3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::determinant3(mats, dst);
                 Ok(())
@@ -439,14 +459,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("determinant3", selected.backend, result)
     }
 
     /// Determinant of `n` 4×4 matrices into `n` scalars: the upper-left 3×3 block, as
     /// `cw-math`'s `Matrix4::determinant` (see [`cpu::determinant4`]).
     pub fn determinant4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::determinant4(mats, dst);
                 Ok(())
@@ -463,7 +484,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("determinant4", selected.backend, result)
     }
 
     /// Inverse of `n` 3×3 matrices into `dst`, as `cw-math` inverts them (see
@@ -471,7 +493,7 @@ impl Compute {
     /// NaN cells.
     pub fn inverse3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::inverse3(mats, dst);
                 Ok(())
@@ -488,7 +510,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("inverse3", selected.backend, result)
     }
 
     /// Inverse of `n` 4×4 matrices into `dst`, as `cw-math` inverts them (see
@@ -496,7 +519,7 @@ impl Compute {
     /// NaN cells.
     pub fn inverse4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::inverse4(mats, dst);
                 Ok(())
@@ -513,7 +536,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("inverse4", selected.backend, result)
     }
 
     /// Euclidean distance of `n` pairs of 3D points into `n` scalars.
@@ -524,7 +548,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::pair_distances(a, b, dst);
                 Ok(())
@@ -541,14 +565,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("pair_distances", selected.backend, result)
     }
 
     /// Minimum Euclidean distance over pairs of 3D points, with the index of the winning pair
     /// (smallest index wins ties).
     pub fn min_distance(target: Target, a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => cpu::min_distance(a, b),
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
@@ -562,7 +587,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("min_distance", selected.backend, result)
     }
 
     /// Batch NURBS knot-span lookup. `dst[i]` is the knot span of `params[i]` as an f64 (spans
@@ -741,7 +767,7 @@ fn dispatch_find_spans(
     params: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
-    match selected.backend {
+    let result = match selected.backend {
         Backend::Cpu => {
             cpu::find_spans(degree, knots, n, params, dst);
             Ok(())
@@ -758,7 +784,8 @@ fn dispatch_find_spans(
                 unreachable!("GPU backends are not compiled in")
             }
         }
-    }
+    };
+    record::batch("find_spans", selected.backend, result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -771,7 +798,7 @@ fn dispatch_basis_derivatives(
     order: usize,
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
-    match selected.backend {
+    let result = match selected.backend {
         Backend::Cpu => {
             cpu::basis_derivatives(degree, knots, spans, params, order, dst);
             Ok(())
@@ -788,7 +815,8 @@ fn dispatch_basis_derivatives(
                 unreachable!("GPU backends are not compiled in")
             }
         }
-    }
+    };
+    record::batch("basis_derivatives", selected.backend, result)
 }
 
 /// The client a GPU selection carries, or an error when it does not (which cannot happen for a
