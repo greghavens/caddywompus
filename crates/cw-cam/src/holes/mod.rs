@@ -8,6 +8,7 @@ pub mod group_signature;
 pub mod hole_group;
 pub mod filters;
 pub mod hole_signature;
+pub mod modification;
 pub mod operation;
 pub mod pmi;
 pub mod recognition;
