@@ -2135,13 +2135,14 @@ impl Design {
         if !valid_name(name) {
             return Err(invalid("the theme table name is not valid"));
         }
+        // Every theme table counts, the renamed one included: its own name is taken.
         if self
             .configs()
             .tables
             .iter()
-            .any(|t| t.id != id && t.name == name)
+            .any(|t| t.kind != TableKind::Top && t.name == name)
         {
-            return Err(invalid("another table has that name"));
+            return Err(invalid("a theme table has that name"));
         }
         self.commit_config(
             "rename theme table",
@@ -2154,8 +2155,9 @@ impl Design {
     /// `ConfigurationCustomThemeTable.name` setter (the theme column's title follows).
     ///
     /// # Errors
-    /// Code 3 for a blank name, one with a reserved character or one another table uses,
-    /// or a table that is not a custom theme table; code 4 for a deleted table.
+    /// Code 3 for a blank name, one with a reserved character or one a theme table uses
+    /// (its own current name included), or a table that is not a custom theme table;
+    /// code 4 for a deleted table.
     pub fn set_custom_theme_table_name(
         &mut self,
         k: &ConfigTableKey,
@@ -2165,9 +2167,6 @@ impl Design {
             let t = self.config_table(k)?;
             if t.kind != TableKind::CustomTheme {
                 return Err(invalid("not a custom theme table"));
-            }
-            if t.name == name {
-                return Ok(true);
             }
             self.rename_theme_table(&k.id, name)
         })
