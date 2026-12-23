@@ -113,7 +113,7 @@ pub fn edge_span(e: &XEdge, vertices: &[Point3]) -> Option<(f64, f64)> {
 }
 
 /// Points along an edge between its vertices.
-fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
+pub(crate) fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
     let c = &e.curve;
     let Some((t0, t1)) = edge_span(e, vertices) else {
         return Vec::new();
