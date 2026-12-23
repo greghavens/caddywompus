@@ -30,7 +30,7 @@ fn two_faces(far: [Point3; 2], normal: Vector3) -> (Topology, EdgeId) {
     .map(|&p| topo.add_vertex(p))
     .collect();
     let pt = |topo: &Topology, i: usize| topo.vertex(v[i]).unwrap().point;
-    let mut edge = |topo: &mut Topology, a: usize, b: usize| {
+    let edge = |topo: &mut Topology, a: usize, b: usize| {
         let curve = line(pt(topo, a), pt(topo, b));
         topo.add_edge(curve, v[a], v[b]).unwrap()
     };
