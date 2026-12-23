@@ -571,7 +571,8 @@ impl PmiClass {
     }
 }
 
-/// `BaseComponent.pmiAnnotations`: every PMI of a component in creation order.
+/// `BaseComponent.pmiAnnotations`: the PMI of a component; top-level annotations in creation
+/// order, each folder followed by its contents.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PmiAnnotations {
     items: Vec<PmiAnnotation>,
