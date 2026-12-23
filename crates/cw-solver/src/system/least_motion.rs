@@ -230,7 +230,10 @@ impl ConstraintSystem {
                 disturbed: [None, None],
             }
         } else {
-            match self.least_motion_run(&news, excluded, check, tol, restore) {
+            self.least_motion_active = true;
+            let run = self.least_motion_run(&news, excluded, check, tol, restore);
+            self.least_motion_active = false;
+            match run {
                 Ok(o) => o,
                 Err(e) => LeastMotionOutcome {
                     status: e.status(),
@@ -332,13 +335,7 @@ impl ConstraintSystem {
             if h.id != id {
                 continue;
             }
-            if let Constraint2D::PointPointDistance { value: v, .. }
-            | Constraint2D::PointLineDistance { value: v, .. }
-            | Constraint2D::LineLineDistance { value: v, .. }
-            | Constraint2D::SignedLineLineDistance { value: v, .. }
-            | Constraint2D::SignedPointLineDistance { value: v, .. }
-            | Constraint2D::DirectionAngle { value: v, .. } = c
-            {
+            if let Some(v) = c.value_mut() {
                 *v = value;
             }
         }
