@@ -104,6 +104,34 @@ impl TableKernel {
     }
 }
 
+impl TableKernel {
+    /// The vertices: the distinct edge end positions, in edge order.
+    fn vertex_table(&self) -> Vec<V3> {
+        let mut out: Vec<V3> = Vec::new();
+        for e in &self.edges {
+            for p in [e.start, e.end] {
+                if !out.iter().any(|q| same_point(*q, p)) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// The vertex at a position.
+    fn vertex_at(&self, p: V3) -> usize {
+        self.vertex_table()
+            .iter()
+            .position(|q| same_point(*q, p))
+            .unwrap_or(usize::MAX)
+    }
+}
+
+/// Whether two table positions are the same vertex.
+fn same_point(a: V3, b: V3) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() <= 1e-9)
+}
+
 impl Kernel for TableKernel {
     fn face_edges(&self, face: usize) -> Vec<usize> {
         self.faces[face]
@@ -238,6 +266,48 @@ impl Kernel for TableKernel {
     }
     fn check_position_on_face(&self, _point: V3, _face: usize) -> bool {
         true
+    }
+    fn face_vertices(&self, face: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        for e in self.face_edges(face) {
+            for v in self.edge_vertices(e) {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+        }
+        out
+    }
+    fn edge_vertices(&self, edge: usize) -> Vec<usize> {
+        let e = &self.edges[edge];
+        let s = self.vertex_at(e.start);
+        let t = self.vertex_at(e.end);
+        if s == t { vec![s] } else { vec![s, t] }
+    }
+    fn vertex_position(&self, vertex: usize) -> V3 {
+        self.vertex_table()[vertex]
+    }
+    fn vertex_faces(&self, vertex: usize) -> Vec<usize> {
+        (0..self.faces.len())
+            .filter(|f| {
+                self.face_edges(*f)
+                    .into_iter()
+                    .any(|e| self.edge_vertices(e).contains(&vertex))
+            })
+            .collect()
+    }
+    fn edge_point_distance(&self, edge: usize, point: V3) -> f64 {
+        let e = &self.edges[edge];
+        let d = [e.end[0] - e.start[0], e.end[1] - e.start[1], e.end[2] - e.start[2]];
+        let w = [point[0] - e.start[0], point[1] - e.start[1], point[2] - e.start[2]];
+        let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        let t = if dd > 0.0 {
+            ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
+        (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
     }
     fn entity_extrema(&self, edge: usize, direction: V3) -> V3 {
         let e = &self.edges[edge];
