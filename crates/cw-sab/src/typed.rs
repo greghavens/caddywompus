@@ -38,6 +38,10 @@ pub struct Transform {
     pub shear: bool,
 }
 
+/// The value [`TypedReader::enumeration_in`] gives for a word that names no value of the
+/// field: the end marker of the kernel's enumeration tables.
+pub const UNDEFINED_ENUM: i64 = -9999;
+
 /// The C whitespace set the kernel skips in text: space, tab, line feed, vertical tab, form
 /// feed and carriage return.
 pub(crate) const fn is_space(b: u8) -> bool {
@@ -572,6 +576,44 @@ impl<'a> TypedReader<'a> {
             Source::Text => Ok(i64::from(
                 self.text_mut().long(ErrorKind::MissingEnum)? as i32
             )),
+            Source::Binary(tag::INT | tag::ENUM, at) => self.width_int(at),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingEnum, at)),
+        }
+    }
+
+    /// An enumeration value of the field whose names and values are `table`: tag 0x04 or
+    /// 0x15, a value of the stream's width. From text, a value starting with a digit or `-`
+    /// is a decimal integer; any other is a word, ended (and consumed) by whitespace or a zero
+    /// byte, looked up by exact name, the first match winning. A name not in the table gives
+    /// [`UNDEFINED_ENUM`]. Whether the value is defined is the caller's check.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingEnum`] for any other tag; [`ErrorKind::MissingInteger`] for a `-`
+    /// without digits; [`ErrorKind::IdentifierTooLong`] for a word of 50 bytes or more;
+    /// [`ErrorKind::UnexpectedEof`]; [`ErrorKind::IntegerOutOfRange`].
+    pub fn enumeration_in(&mut self, table: &[(&str, i64)]) -> Result<i64> {
+        match self.source()? {
+            Source::Text => {
+                let text = self.text_mut();
+                if text.at().is_ascii_digit() || text.at() == b'-' {
+                    return Ok(i64::from(text.long(ErrorKind::MissingInteger)? as i32));
+                }
+                let start = text.pos;
+                while text.at() != 0 && !is_space(text.at()) {
+                    text.pos += 1;
+                }
+                let word = &text.block[start..text.pos];
+                if word.len() >= 50 {
+                    text.pos = start;
+                    return Err(text.error(ErrorKind::IdentifierTooLong));
+                }
+                // The byte that ends the word is consumed.
+                text.pos += 1;
+                Ok(table
+                    .iter()
+                    .find(|(name, _)| name.as_bytes() == word)
+                    .map_or(UNDEFINED_ENUM, |&(_, v)| v))
+            }
             Source::Binary(tag::INT | tag::ENUM, at) => self.width_int(at),
             Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingEnum, at)),
         }
