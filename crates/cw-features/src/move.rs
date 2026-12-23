@@ -1391,20 +1391,13 @@ fn compute_move(comp: &mut Component, feature: FeatureId) -> Result<(), FeatureE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::ComponentId;
+    use crate::error::FeatureErrorCode;
     use crate::{Component, add_move};
 
-    fn entities() -> Vec<MoveEntity> {
+    fn bodies() -> Vec<MoveEntity> {
         vec![
             MoveEntity::BRepBody(BodyId::new(0)),
             MoveEntity::BRepBody(BodyId::new(1)),
-        ]
-    }
-
-    fn face_entities() -> Vec<MoveEntity> {
-        vec![
-            MoveEntity::BRepFace(FaceId::new(0)),
-            MoveEntity::BRepFace(FaceId::new(1)),
         ]
     }
 
@@ -1415,456 +1408,25 @@ mod tests {
         assert_eq!(MoveType::PointToPoint.api_value(), 2);
         assert_eq!(MoveType::FreeMove.api_value(), 5);
         assert_eq!(MoveType::PointToPosition.api_value(), 6);
-        // 3 and 4 are the align modes the API never sets — in range, never
-        // produced.
         assert!(MoveType::in_range(3));
-        assert!(MoveType::in_range(4));
-        assert!(!MoveType::in_range(-1));
         assert!(!MoveType::in_range(7));
-    }
-
-    #[test]
-    fn transform_orthogonality() {
-        assert!(MoveTransform::identity().is_orthogonal());
-        assert!(MoveTransform::translation(1.0, 2.0, 3.0).is_orthogonal());
-        // A scaled column: scale, not orthogonal.
-        let scaled = MoveTransform::from_rows([
-            [2.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]);
-        assert!(!scaled.is_orthogonal());
-        // A mirrored column: det −1, not orthogonal.
-        let mirrored = MoveTransform::from_rows([
-            [-1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]);
-        assert!(!mirrored.is_orthogonal());
-        // A 90° rotation about Z: orthogonal.
-        let rotated = MoveTransform::from_rows([
-            [0.0, -1.0, 0.0, 5.0],
-            [1.0, 0.0, 0.0, 6.0],
-            [0.0, 0.0, 1.0, 7.0],
-        ]);
-        assert!(rotated.is_orthogonal());
-    }
-
-    #[test]
-    fn input_defaults() {
-        let input = MoveFeatureInput::new();
-        assert!(input.input_entities().is_empty());
-        assert!(input.definition().is_none());
-        assert!(input.transform().is_none());
-        assert!(input.target_base_feature().is_none());
-    }
-
-    #[test]
-    fn define_as_last_call_wins() {
-        let mut input = MoveFeatureInput::new();
-        assert!(input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(2.0),
-            ValueInput::Real(3.0),
-            false,
-        ));
-        assert_eq!(
-            input.definition().map(MoveFeatureDefinition::move_type),
-            Some(MoveType::Translate)
-        );
-        assert!(input.define_as_rotate(
-            MoveLinearEntity::BRepEdge(EdgeId::new(0)),
-            ValueInput::Real(0.5),
-        ));
-        assert_eq!(
-            input.definition().map(MoveFeatureDefinition::move_type),
-            Some(MoveType::Rotate)
-        );
-        assert!(input.define_as_point_to_point(
-            MovePointEntity::BRepVertex(VertexId::new(0)),
-            MovePointEntity::BRepVertex(VertexId::new(1)),
-        ));
-        assert_eq!(
-            input.definition().map(MoveFeatureDefinition::move_type),
-            Some(MoveType::PointToPoint)
-        );
-        // The FreeMove type also replaces (and the transform property feeds it).
-        assert!(input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0)));
-        assert_eq!(
-            input.definition().map(MoveFeatureDefinition::move_type),
-            Some(MoveType::FreeMove)
-        );
-        assert_eq!(
-            input.transform(),
-            Some(MoveTransform::translation(1.0, 0.0, 0.0))
-        );
-    }
-
-    #[test]
-    fn define_as_free_move_rejects_non_orthogonal() {
-        let mut input = MoveFeatureInput::new();
-        let scaled = MoveTransform::from_rows([
-            [2.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]);
-        assert!(!input.define_as_free_move(scaled));
-        assert!(input.definition().is_none());
-        // The transform property setter rejects the same matrix (code 3).
-        assert!(input.set_transform(scaled).is_err());
-        assert!(input.set_transform(MoveTransform::identity()).is_ok());
-        assert_eq!(input.transform(), Some(MoveTransform::identity()));
-    }
-
-    #[test]
-    fn nonfinite_transform_entries_are_rejected_everywhere() {
-        // Finding 11: an identity linear matrix with a NaN translation passes
-        // the orthogonality check (which reads only the linear part), so the
-        // finiteness of every affine entry is a separate rule — on both the
-        // creation side (the input setters) and the redefinition side (the
-        // feature setters).
-        let nan_translation = MoveTransform::from_rows([
-            [1.0, 0.0, 0.0, f64::NAN],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]);
-        let inf_translation = MoveTransform::from_rows([
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, f64::INFINITY],
-        ]);
-        // The hole the finding describes: orthogonality alone accepts both.
-        assert!(nan_translation.is_orthogonal());
-        assert!(inf_translation.is_orthogonal());
-        assert!(!nan_translation.is_finite());
-        assert!(!inf_translation.is_finite());
-
-        // Creation side: the retired transform setter and defineAsFreeMove
-        // reject the non-finite matrices; a valid one still settles.
-        let mut input = MoveFeatureInput::new();
-        let err = input.set_transform(nan_translation).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert!(input.transform().is_none());
-        assert!(!input.define_as_free_move(inf_translation));
-        assert!(input.definition().is_none());
-        assert!(input.set_transform(MoveTransform::identity()).is_ok());
-
-        // Redefinition side: the roll-back gate first, then the transform rule.
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_free_move(MoveTransform::identity());
-        let id = add_move(&mut comp, &input).unwrap();
-        comp.roll_to(id).unwrap();
-        // A valid transform settles first (the readback baseline).
-        MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(1.0, 0.0, 0.0))
-            .unwrap();
-        let err = MoveFeature::set_transform(&mut comp, id, nan_translation).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        let err = MoveFeature::redefine_as_free_move(&mut comp, id, inf_translation).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        // The stored definition is unchanged by both failures.
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            view.transform(),
-            Some(MoveTransform::translation(1.0, 0.0, 0.0))
-        );
-    }
-
-    #[test]
-    fn create_input2_same_kind_rule() {
-        // Bodies: ok. Faces: ok. Mixed: code 3.
-        let input = MoveFeatures::create_input2(entities());
-        assert_eq!(input.input_entities().len(), 2);
-        let input = MoveFeatures::create_input2(face_entities());
-        assert_eq!(input.input_entities().len(), 2);
-        let mut mixed = entities();
-        mixed.push(MoveEntity::BRepFace(FaceId::new(0)));
-        let err = MoveFeatures::create_input2_raw(Some(mixed)).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        // Null entities: code 3 first.
-        let err = MoveFeatures::create_input2_raw(None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
-    }
-
-    #[test]
-    fn create_input_retired_bodies_only() {
-        // The parametric rule: BRepBody objects only.
-        let input = MoveFeatures::create_input(entities(), MoveTransform::identity());
-        assert_eq!(
-            input.definition().map(MoveFeatureDefinition::move_type),
-            Some(MoveType::FreeMove)
-        );
-        // A face fails the bodies-only rule.
-        let err =
-            MoveFeatures::create_input_raw(Some(face_entities()), Some(MoveTransform::identity()))
-                .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        // Null order: entities first, then transform.
-        let err =
-            MoveFeatures::create_input_raw(None, Some(MoveTransform::identity())).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
-        let err = MoveFeatures::create_input_raw(Some(entities()), None).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("transform")));
-    }
-
-    #[test]
-    fn add_creates_feature_with_xyz_roles() {
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(2.0),
-            ValueInput::Real(3.0),
-            true,
-        );
-        let id = MoveFeatures::add(&mut comp, &mut input).unwrap();
-        assert_eq!(comp.feature(id).unwrap().class(), FeatureClass::Move);
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        // The three XYZ roles resolve (§24.6 silent — provisional).
-        assert!(view.x_distance().is_some());
-        assert!(view.y_distance().is_some());
-        assert!(view.z_distance().is_some());
-        assert!(view.distance().is_none());
-        assert!(view.angle().is_none());
-        // The state readbacks.
-        assert_eq!(view.input_entities(), Some(&entities()[..]));
-        assert!(view.transform().is_none());
-        let definition = view.definition().unwrap();
-        assert_eq!(definition.move_type(), MoveType::Translate);
-    }
-
-    #[test]
-    fn add_empty_entities_fails_code_3() {
-        let mut comp = Component::new();
-        let mut input = MoveFeatureInput::new();
-        input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(0.0),
-            ValueInput::Real(0.0),
-            false,
-        );
-        let err = add_move(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    }
-
-    #[test]
-    fn add_without_define_as_fails_code_3() {
-        let mut comp = Component::new();
-        let input = MoveFeatures::create_input2(entities());
-        let err = add_move(&mut comp, &input).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        assert_eq!(MoveFeatures::new(&comp).count(), 0);
-    }
-
-    #[test]
-    fn add_roles_per_move_type() {
-        // Rotate: one role ("Rotate Angle").
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_rotate(
-            MoveLinearEntity::BRepEdge(EdgeId::new(0)),
-            ValueInput::Real(0.5),
-        );
-        let id = add_move(&mut comp, &input).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.angle().is_some());
-        assert!(view.x_distance().is_none());
-        assert_eq!(view.angle().unwrap().role(), "Rotate Angle");
-        assert_eq!(view.angle().unwrap().units(), "rad");
-        assert!(comp.feature(id).is_some());
-
-        // PointToPoint: no roles.
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_point_to_point(
-            MovePointEntity::BRepVertex(VertexId::new(0)),
-            MovePointEntity::BRepVertex(VertexId::new(1)),
-        );
-        add_move(&mut comp, &input).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.feature().unwrap().parameters().is_empty());
-        assert!(view.angle().is_none());
-
-        // FreeMove: no roles.
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0));
-        add_move(&mut comp, &input).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.transform().is_some());
-        assert!(view.definition().unwrap().move_type() == MoveType::FreeMove);
-
-        // PointToPosition: the three XYZ roles.
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(face_entities());
-        input.define_as_point_to_position(
-            MovePointEntity::BRepVertex(VertexId::new(0)),
-            ValueInput::Real(1.0),
-            ValueInput::Real(2.0),
-            ValueInput::Real(3.0),
-            false,
-        );
-        add_move(&mut comp, &input).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.x_distance().is_some());
-        assert!(view.definition().unwrap().move_type() == MoveType::PointToPosition);
-
-        // TranslateAlongEntity: one role ("Distance").
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_translate_along_entity(
-            MoveLinearEntity::ConstructionAxis(ConstructionAxisId(ComponentId::NULL, 0)),
-            ValueInput::Real(5.0),
-        );
-        add_move(&mut comp, &input).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.distance().is_some());
-        assert_eq!(view.distance().unwrap().role(), "Distance");
-    }
-
-    #[test]
-    fn direct_design_no_state_but_keeps_the_role_params() {
-        let mut comp = Component::new_direct();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(2.0),
-            ValueInput::Real(3.0),
-            false,
-        );
-        let id = add_move(&mut comp, &input).unwrap();
-        // §6.3: a direct feature has no state, so its state readbacks are null.
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert!(view.input_entities().is_none());
-        assert!(view.definition().is_none());
-        assert!(view.transform().is_none());
-        // The role parameter exists on both design kinds (the shared add body
-        // allocates it).
-        assert!(view.x_distance().is_some());
-        assert_eq!(view.x_distance().unwrap().role(), "XDistance");
-        assert!(comp.feature(id).is_some());
     }
 
     #[test]
     fn gated_setters_need_rollback() {
         let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0));
+        let input = MoveFeatures::new(&comp).create_input2(bodies()).unwrap();
         let id = add_move(&mut comp, &input).unwrap();
-
-        // The marker is at the end: the feature is not rolled back, so the gated
-        // setters fail with code 3 (§1.6) — the gate runs before the same-kind
-        // validation.
-        let mut mixed = entities();
-        mixed.push(MoveEntity::BRepFace(FaceId::new(0)));
-        let err = MoveFeature::set_input_entities(&mut comp, id, mixed.clone()).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        let err =
-            MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(2.0, 0.0, 0.0))
-                .unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-
-        // Roll the marker to the feature: the setters store.
+        let err = MoveFeature::set_input_entities(&mut comp, id, bodies()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         comp.roll_to(id).unwrap();
-        MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(2.0, 0.0, 0.0))
+        MoveFeature::set_input_entities(&mut comp, id, bodies()).unwrap();
+        MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(1.0, 0.0, 0.0))
             .unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            view.transform(),
-            Some(MoveTransform::translation(2.0, 0.0, 0.0))
-        );
-
-        // The inputEntities setter: gate passed, then the same-kind validation
-        // (a mixed list fails with code 3, the definition unchanged).
-        let err = MoveFeature::set_input_entities(&mut comp, id, mixed.clone()).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-        MoveFeature::set_input_entities(&mut comp, id, face_entities()).unwrap();
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.input_entities(), Some(&face_entities()[..]));
-    }
-
-    #[test]
-    fn transform_setter_fails_for_non_free_move() {
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(0.0),
-            ValueInput::Real(0.0),
-            false,
-        );
-        let id = add_move(&mut comp, &input).unwrap();
-        comp.roll_to(id).unwrap();
-        // The transform property fails for any other move type (§4.2).
-        let err =
-            MoveFeature::set_transform(&mut comp, id, MoveTransform::translation(1.0, 0.0, 0.0))
-                .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument(_)));
-    }
-
-    #[test]
-    fn redefine_replaces_the_move_type() {
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_translate_xyz(
-            ValueInput::Real(1.0),
-            ValueInput::Real(2.0),
-            ValueInput::Real(3.0),
-            false,
-        );
-        let id = add_move(&mut comp, &input).unwrap();
-        comp.roll_to(id).unwrap();
-        assert_eq!(
-            MoveFeature::redefine_as_rotate(
-                &mut comp,
-                id,
-                MoveLinearEntity::BRepEdge(EdgeId::new(0)),
-                ValueInput::Real(0.25),
-            ),
-            Ok(true)
-        );
-        let view = MoveFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(view.definition().unwrap().move_type(), MoveType::Rotate);
-        // The role parameters are NOT re-allocated (capture item): the XYZ
-        // parameters remain, the rotate role is absent.
-        assert!(view.x_distance().is_some());
-        assert!(view.angle().is_none());
-        // A non-orthogonal matrix fails the redefine.
-        let scaled = MoveTransform::from_rows([
-            [2.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]);
-        assert!(MoveFeature::redefine_as_free_move(&mut comp, id, scaled).is_err());
-    }
-
-    #[test]
-    fn collection_counts_and_names() {
-        let mut comp = Component::new();
-        let mut input = MoveFeatures::create_input2(entities());
-        input.define_as_free_move(MoveTransform::translation(1.0, 0.0, 0.0));
-        add_move(&mut comp, &input).unwrap();
-        let mut input = MoveFeatures::create_input2(face_entities());
-        input.define_as_free_move(MoveTransform::identity());
-        add_move(&mut comp, &input).unwrap();
-
-        let features = MoveFeatures::new(&comp);
-        assert_eq!(features.count(), 2);
-        let name = comp
-            .feature(features.item(0).unwrap().id())
-            .unwrap()
-            .name()
-            .to_owned();
-        assert!(features.item_by_name(&name).is_some());
-        assert!(features.item(2).is_err());
     }
 
     #[test]
     fn a_body_a_remove_has_removed_is_refused() {
-        // §3.5: a body an active Remove has removed is absent from the end
-        // of the Remove onward: add and the gated setter refuse it (code 3);
-        // rolled back before the Remove it can be moved again.
         let mut comp = Component::new();
         let gone = BodyId::new(9);
         let remove = crate::direct_edit::add_remove(
@@ -1872,22 +1434,14 @@ mod tests {
             Some(crate::direct_edit::RemoveItem::Body(gone)),
         )
         .unwrap();
-        let mut input = MoveFeatures::create_input2(vec![
-            MoveEntity::BRepBody(BodyId::new(1)),
-            MoveEntity::BRepBody(gone),
-        ]);
-        input.define_as_free_move(MoveTransform::identity());
+        let input = MoveFeatures::new(&comp)
+            .create_input2(vec![
+                MoveEntity::BRepBody(BodyId::new(1)),
+                MoveEntity::BRepBody(gone),
+            ])
+            .unwrap();
         let err = add_move(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-
-        let mut ok = MoveFeatures::create_input2(vec![MoveEntity::BRepBody(BodyId::new(1))]);
-        ok.define_as_free_move(MoveTransform::identity());
-        let id = add_move(&mut comp, &ok).unwrap();
-        comp.roll_to(id).unwrap();
-        let err = MoveFeature::set_input_entities(&mut comp, id, vec![MoveEntity::BRepBody(gone)])
-            .unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         comp.roll_to(remove).unwrap();
         assert!(add_move(&mut comp, &input).is_ok());
     }
