@@ -2358,3 +2358,62 @@ fn a_line_through_a_point_on_an_ellipse_turns_onto_the_normal() {
     let (_, y, a) = pose(&s, 1);
     assert!(a.sin().abs() < 1e-7 && y.abs() < 1e-7, "{:?}", pose(&s, 1));
 }
+
+#[test]
+fn a_line_perpendicular_to_a_b_spline_starts_on_it_across_the_tangent() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.2, 1.5, 0.2));
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(0.0, 1.0),
+            curve: arch(),
+            param: 0,
+            bias: Local::pt(2.2, 1.5),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The line's first point is on the arch (y = x − x²/4) and the line runs along the
+    // normal there.
+    let (x, y, a) = pose(&s, 1);
+    assert!((y - (x - x * x / 4.0)).abs() < 1e-7, "{:?}", pose(&s, 1));
+    let tangent = (1.0, 1.0 - x / 2.0);
+    let dir = (-a.sin(), a.cos());
+    assert!((tangent.0 * dir.0 + tangent.1 * dir.1).abs() < 1e-7);
+}
+
+#[test]
+fn a_line_perpendicular_to_a_host_curve_turns_onto_the_normal() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.5, 0.3, 0.4));
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineCurve {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(2.5, 0.3),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The ring point the build took stays where it was; the line passes through it along
+    // the radius.
+    let t = 0.3f64.atan2(2.5);
+    let (px, py) = (2.0 * t.cos(), 2.0 * t.sin());
+    let (x, y, a) = pose(&s, 1);
+    let dir = (a.cos(), a.sin());
+    assert!(
+        ((px - x) * dir.1 - (py - y) * dir.0).abs() < 1e-7,
+        "{:?}",
+        pose(&s, 1)
+    );
+    assert!((dir.0 * py - dir.1 * px).abs() < 1e-7, "{:?}", pose(&s, 1));
+}
