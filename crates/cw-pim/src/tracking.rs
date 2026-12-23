@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::match_context::MatchContext;
 use crate::recipe::Recipe;
 use crate::recipe_data::{
     BodyRecipeData, BoundedFaceRecipeData, EdgeRecipeData, FaceRecipeData, RecipeData, UvOrderData,
@@ -21,6 +22,7 @@ use crate::recipe_data::{
 };
 use crate::tag_info::TagInfo;
 use crate::tags::CustomAttribute;
+use crate::tags::ReparentOperationIdsScope;
 use crate::topology::AttributeSet;
 use crate::uv_data::{FaceUvDataComputer, UvKernel};
 
@@ -559,6 +561,88 @@ impl BodyTrackerV1 {
             Some(RecipeData::Body(BodyRecipeData::new(own, lwd))),
         ))
     }
+
+    /// The bodies of `ctx` that `recipe` matches.
+    ///
+    /// The recipe's body information is matched against each body's own naming
+    /// information, counting every matching entry with positive operation ids only. A body
+    /// whose every entry matches, and whose entry count equals the recipe's, is an exact
+    /// match with confidence 0. Of the partial matches, a body whose matched primary ids
+    /// meet the context's primary operation ids is kept when it meets all of them; one
+    /// meeting none is dropped; the rest are kept by their match count. With no exact
+    /// match the result is every body meeting all primary operation ids, or if there is
+    /// none, every partial match from the fewest matched entries up, each with
+    /// confidence 4.
+    pub fn match_recipe<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut MatchContext<K::Entity>,
+        recipe: &Recipe,
+    ) -> Vec<BodyTrackable<K::Entity>> {
+        let _scope = ReparentOperationIdsScope::new(&ctx.reparent_operation_ids);
+        ctx.tag_index_result_map.clear();
+        let mut out = Vec::new();
+        let Some(RecipeData::Body(body)) = recipe.data() else {
+            return out;
+        };
+        let index = body.base.tag_index;
+        if index == -1 {
+            return out;
+        }
+        let Some(recipe_tag) = recipe.get_tags().and_then(|t| t.get(index as usize)) else {
+            return out;
+        };
+        let primary_ops = ctx.primary_body_operation_ids.clone();
+        let mut by_count: BTreeMap<i32, Vec<K::Entity>> = BTreeMap::new();
+        let mut by_body: BTreeMap<K::Entity, usize> = BTreeMap::new();
+        for b in ctx.bodies.clone() {
+            let Some(own) = kernel.attributes(b).and_then(entity_tag_info) else {
+                continue;
+            };
+            let mut matched = Vec::new();
+            recipe_tag.match_tag_info_into(own, 7, true, &mut matched);
+            let n = matched.len();
+            if n == 0 {
+                continue;
+            }
+            if n == recipe_tag.get_number_of_tag_data() && n == own.get_number_of_tag_data() {
+                out.push(BodyTrackable::new(b, 0));
+                continue;
+            }
+            let mut found: Vec<Vec<u8>> = Vec::new();
+            let mut hits = 0usize;
+            for entry in &matched {
+                let id = entry.get_primary_id().to_vec();
+                if found.contains(&id) {
+                    continue;
+                }
+                for op in &primary_ops {
+                    if *op == id {
+                        hits += 1;
+                        found.push(id.clone());
+                    }
+                }
+            }
+            if primary_ops.is_empty() || (hits != 0 && hits != primary_ops.len()) {
+                by_count.entry(n as i32).or_default().push(b);
+            } else if hits != 0 {
+                by_body.insert(b, hits);
+            }
+        }
+        if out.is_empty() {
+            if !by_body.is_empty() {
+                out.extend(by_body.keys().map(|&b| BodyTrackable::new(b, 4)));
+            } else {
+                out.extend(
+                    by_count
+                        .values()
+                        .flatten()
+                        .map(|&b| BodyTrackable::new(b, 4)),
+                );
+            }
+        }
+        out
+    }
 }
 
 /// Makes the recipes of faces.
@@ -890,6 +974,74 @@ pub(crate) mod tests {
         let mut out = UvOrderData::default();
         computer.compute_uv_data_for_vertex(&m, 30, 11, &mut out, false);
         assert_eq!(out.u, 1);
+    }
+
+    fn body_with(entries: &[(&str, i32)]) -> AttributeSet {
+        let mut set = AttributeSet::new();
+        let g = GenericTagAttribDef {
+            tag_info: TagInfo::from(
+                entries
+                    .iter()
+                    .map(|&(n, op)| TagData::new(n.as_bytes(), 0, vec![op], 0))
+                    .collect::<Vec<_>>(),
+            ),
+            ..GenericTagAttribDef::default()
+        };
+        set.attributes.push(CustomAttribute::GenericTag(g));
+        set
+    }
+
+    fn body_recipe(m: &Model, body: u32) -> Recipe {
+        BodyTrackable::new(body, 0)
+            .make_recipe(m, &mut TrackContext::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_exact_body_match_wins_with_confidence_zero() {
+        let mut m = Model::default();
+        m.attrs.insert(1, body_with(&[("a", 1), ("b", 2)]));
+        m.attrs.insert(2, body_with(&[("a", 1), ("b", 2)]));
+        m.attrs.insert(3, body_with(&[("a", 1)]));
+        let r = body_recipe(&m, 1);
+        let mut ctx = MatchContext::new(None, vec![3, 2], 5, |_| None);
+        let out = BodyTrackerV1.match_recipe(&m, &mut ctx, &r);
+        assert_eq!(out, vec![BodyTrackable::new(2, 0)]);
+    }
+
+    #[test]
+    fn partial_body_matches_come_back_fewest_matches_first() {
+        let mut m = Model::default();
+        m.attrs
+            .insert(1, body_with(&[("a", 1), ("b", 2), ("c", 3)]));
+        m.attrs.insert(2, body_with(&[("a", 1), ("b", 2)]));
+        m.attrs.insert(3, body_with(&[("c", 3)]));
+        m.attrs.insert(4, body_with(&[("z", 9)]));
+        let r = body_recipe(&m, 1);
+        let mut ctx = MatchContext::new(None, vec![2, 3, 4], 5, |_| None);
+        let out = BodyTrackerV1.match_recipe(&m, &mut ctx, &r);
+        assert_eq!(
+            out,
+            vec![BodyTrackable::new(3, 4), BodyTrackable::new(2, 4)]
+        );
+    }
+
+    #[test]
+    fn bodies_meeting_every_primary_operation_id_are_preferred() {
+        let mut m = Model::default();
+        m.attrs
+            .insert(1, body_with(&[("a", 1), ("b", 2), ("c", 3)]));
+        m.attrs.insert(2, body_with(&[("a", 1), ("b", 2)]));
+        m.attrs.insert(3, body_with(&[("a", 1), ("c", 3)]));
+        m.attrs.insert(4, body_with(&[("b", 2)]));
+        let r = body_recipe(&m, 1);
+        let mut ctx = MatchContext::new(None, vec![2, 3, 4], 5, |_| None);
+        ctx.set_primary_body_operation_ids(vec![b"a".to_vec(), b"c".to_vec()]);
+        let out = BodyTrackerV1.match_recipe(&m, &mut ctx, &r);
+        // Body 3 meets both; body 2 meets one (kept by count only); body 4 meets none.
+        assert_eq!(out, vec![BodyTrackable::new(3, 4)]);
+        ctx.set_primary_body_operation_ids(vec![b"q".to_vec()]);
+        assert!(BodyTrackerV1.match_recipe(&m, &mut ctx, &r).is_empty());
     }
 
     #[test]
