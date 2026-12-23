@@ -27,8 +27,20 @@ use super::spline_surface::{binomial, kernel_span, side_towards_middle};
 const KNOT_DIFFERENCE_TOLERANCE: f64 = 1e-11;
 
 /// Evaluates a non-periodic curve at `t`: the point and derivatives up to `order`, in the
-/// kernel's arithmetic. `None` for a periodic curve.
+/// kernel's arithmetic, looking from the side facing the middle of the range. `None` for a
+/// periodic curve.
 pub(crate) fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<Vec<[f64; 3]>> {
+    evaluate_sided(c, t, order, 0)
+}
+
+/// As [`evaluate`], looking from above (`side` `1`), from below (`-1`) or, for `0`, from the
+/// side facing the middle of the range.
+pub(crate) fn evaluate_sided(
+    c: &NurbsCurve<Point3>,
+    t: f64,
+    order: usize,
+    side: i8,
+) -> Option<Vec<[f64; 3]>> {
     if c.is_periodic() {
         return None;
     }
@@ -36,7 +48,12 @@ pub(crate) fn evaluate(c: &NurbsCurve<Point3>, t: f64, order: usize) -> Option<V
     let n = c.control_point_count();
     let kn = c.knots();
     let range = c.parameter_range();
-    let i = kernel_span(kn, p, n, t, side_towards_middle(t, range.start, range.end));
+    let side = if side == 0 {
+        side_towards_middle(t, range.start, range.end)
+    } else {
+        side
+    };
+    let i = kernel_span(kn, p, n, t, side);
     let hw = c.homogeneous_points();
     let rational = c.is_rational();
     let (t0, t1) = (kn[i], kn[i + 1]);
