@@ -1098,13 +1098,12 @@ impl Design {
         })
     }
 
-    /// `ConfigurationColumns.addPropertyColumn(property)`: the part number of a
-    /// component other than the root (whose column exists from the start); top table
-    /// only.
+    /// `ConfigurationColumns.addPropertyColumn(property)`: the part number or the
+    /// description of a component other than the root (whose columns exist from the
+    /// start); top table only.
     ///
     /// # Errors
-    /// Code 3 for the root component, a property other than the part number, a theme
-    /// table or a stale component.
+    /// Code 3 for the root component, a theme table or a stale component.
     pub fn add_config_property_column(
         &mut self,
         k: &ConfigTableKey,
@@ -1120,9 +1119,6 @@ impl Design {
                 return Err(invalid(
                     "the root component's property columns already exist",
                 ));
-            }
-            if property != PropertyKind::PartNumber {
-                return Err(invalid("the property cannot be configured"));
             }
             self.add_config_column(k, Target::Property(c, property))
         })
