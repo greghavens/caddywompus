@@ -747,6 +747,12 @@ impl MetaStream {
         self.types.iter().position(|t| t.id.as_bytes() == id)
     }
 
+    /// The version the type table records for the type with id `id` (byte comparison).
+    #[must_use]
+    pub fn type_version(&self, id: &[u8]) -> Option<u32> {
+        self.type_index(id).map(|i| self.types[i].version)
+    }
+
     /// The type hierarchy view of the table.
     ///
     /// # Errors
