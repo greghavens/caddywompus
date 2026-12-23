@@ -21,6 +21,7 @@ pub mod error;
 pub mod events;
 pub mod globals;
 pub mod hosts;
+pub mod javascript;
 pub mod json;
 pub mod manager;
 pub mod manifest;

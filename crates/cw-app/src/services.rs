@@ -5,8 +5,8 @@
 //!
 //! 1. The compute backend is selected for automatic targets and reported in the log.
 //! 2. The embedded Python interpreter starts, the API class table and the host session are
-//!    installed, and the script manager is built with the Python and native hosts (a
-//!    failed interpreter start leaves Python programs unloadable and is logged).
+//!    installed, and the script manager is built with the Python, JavaScript and native
+//!    hosts (a failed interpreter start leaves Python programs unloadable and is logged).
 //! 3. The program table is built from every root, the run-on-startup pass runs, start-up
 //!    is marked complete and the UI-ready notification fires.
 //! 4. The MCP server settings are read from their file, the command-line switches are
@@ -33,6 +33,7 @@ use cw_addins::discovery::ScanScope;
 use cw_addins::dispatch::install_schema;
 use cw_addins::enums::{HostType, LogLevel};
 use cw_addins::hosts::ModuleLoader;
+use cw_addins::javascript::{self, JavaScriptLoader};
 use cw_addins::manager::{ScriptManager, SharedManager};
 use cw_addins::manifest::ReaderSettings;
 use cw_addins::native::native_loaders;
@@ -243,6 +244,7 @@ impl Services {
         if python.is_ok() {
             loaders.insert(HostType::Python, Rc::new(PythonLoader));
         }
+        loaders.insert(HostType::TypeScript, Rc::new(JavaScriptLoader));
         let manager: SharedManager = Rc::new(RefCell::new(ScriptManager::new(
             folders.host_paths(),
             ReaderSettings::default(),
@@ -256,6 +258,8 @@ impl Services {
             let console = manager.borrow().console().clone();
             python::native::set_report(Some(Rc::new(move |text: &str| console.write(text))));
         }
+        let console = manager.borrow().console().clone();
+        javascript::set_report(Some(Rc::new(move |text: &str| console.write(text))));
 
         manager.borrow_mut().load(ScanScope::Full);
         let ran = manager.borrow_mut().run_scripts_on_startup();
@@ -349,6 +353,7 @@ impl Drop for Services {
         if self.python.is_ok() {
             python::native::set_report(None);
         }
+        javascript::set_report(None);
     }
 }
 
