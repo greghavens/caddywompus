@@ -5,5 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
+cw-nurbs = { path = "../cw-nurbs" }
+
 [lints]
 workspace = true
