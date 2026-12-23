@@ -101,7 +101,7 @@ fn connected_edges(view: &EngineViewData, c: usize, start: bool) -> Vec<usize> {
 
 /// The direction of an edge: its start point less its end point (the x axis when it has
 /// no ends).
-fn edge_direction(view: &EngineViewData, c: usize) -> V3 {
+pub(crate) fn edge_direction(view: &EngineViewData, c: usize) -> V3 {
     match (
         curve_end_point(view, c, PointRole::Start),
         curve_end_point(view, c, PointRole::End),
