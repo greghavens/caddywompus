@@ -506,6 +506,239 @@ pub(crate) fn monotonic<F: RootFunction + ?Sized>(
     }
 }
 
+/// The kernel's evaluation side codes: from the right of the parameter, from the left, or
+/// either.
+const SIDE_RIGHT: i32 = 0x52;
+const SIDE_LEFT: i32 = 0x4c;
+const SIDE_ANY: i32 = 0x55;
+
+/// The kernel's root of the function between `a` and `b`, whose values have opposite signs
+/// (or one is zero): Halley-like quadratic steps, Newton steps, secant steps and bisection,
+/// switching between them as each makes or fails to make progress. `None` when a sample
+/// aborts the search.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+pub(crate) fn get_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> Option<Fval> {
+    let tol = RESNOR;
+    let mut cur = if a.f[0].abs() > b.f[0].abs() { *b } else { *a };
+    let (mut lo_t, mut flo) = (a.t, a.f[0]);
+    let (mut hi_t, mut fhi) = (b.t, b.f[0]);
+    let lo_lim = a.t + tol;
+    let hi_lim = b.t - tol;
+    let biggest = if b.f[0].abs() > a.f[0].abs() {
+        b.f[0].abs()
+    } else {
+        a.f[0].abs()
+    };
+    let mut mode = 3;
+    if cur.f[0].abs() > biggest * 0.9 {
+        mode = 1;
+    }
+    let mut step = 0.0;
+    let mut stalls = 0;
+    let mut x = cur.t;
+    let mut fv = cur.f[0];
+    let side_of = |t: f64| {
+        if lo_lim > t {
+            SIDE_RIGHT
+        } else if t > hi_lim {
+            SIDE_LEFT
+        } else {
+            SIDE_ANY
+        }
+    };
+    let mut iter = 0;
+    loop {
+        if fv == 0.0 {
+            break;
+        }
+        let d1 = cur.f[1];
+        let t0 = x;
+        // Each arm sets `x` to the next parameter and leaves the loop, or ends the search.
+        let mut accept = false;
+        if mode == 3 {
+            let d2 = cur.f[2];
+            if d2 == NULL_VALUE || d2 == 0.0 {
+                mode = 0;
+            } else {
+                let tf = fv + fv;
+                let disc = d1 * d1 - tf * d2;
+                if !(0.0 < disc) {
+                    if d1.abs() > (d2 * tol).abs() {
+                        step = d1 / d2;
+                    } else {
+                        mode = 2;
+                    }
+                } else if disc > tol || d1.abs() > (d2 * tol).abs() {
+                    let sq = disc.sqrt();
+                    let den = if d1 > 0.0 { sq + d1 } else { d1 - sq };
+                    step = tf / den;
+                } else {
+                    let sq = disc.sqrt();
+                    step = if 0.0 > d1 {
+                        (sq + d1) / d2
+                    } else {
+                        (d1 - sq) / d2
+                    };
+                }
+                if mode == 3 {
+                    x = t0 - step;
+                    if lo_t < x && x < hi_t {
+                        accept = true;
+                    } else {
+                        if x == t0 {
+                            break;
+                        }
+                        if disc > 0.0 {
+                            let sq = disc.sqrt();
+                            let den = if d1 > 0.0 { sq + d1 } else { d1 - sq };
+                            step = den / d2;
+                            x = t0 - step;
+                            if lo_t < x && x < hi_t {
+                                accept = true;
+                            }
+                        }
+                        if !accept {
+                            mode = 0;
+                        }
+                    }
+                }
+            }
+        }
+        if !accept && mode == 0 {
+            if d1 == NULL_VALUE {
+                mode = 1;
+            } else if d1 == 0.0 {
+                mode = 2;
+            } else {
+                step = fv / d1;
+                // From wherever the quadratic step left the parameter.
+                x -= step;
+                if lo_t < x && x < hi_t {
+                    accept = true;
+                } else if 0.0 > (fhi - flo) * d1 {
+                    mode = 2;
+                } else {
+                    mode = 1;
+                }
+            }
+        }
+        if !accept && mode == 1 {
+            let dt = hi_t - lo_t;
+            let df = fhi - flo;
+            if cur.t == lo_t {
+                step = (dt * flo) / df;
+                x = lo_t - step;
+                accept = x < hi_t;
+            } else {
+                step = (dt * fhi) / df;
+                x = hi_t - step;
+                accept = lo_t < x;
+            }
+            if !accept {
+                mode = 2;
+            }
+        } else if !accept && mode == 5 {
+            x -= step;
+            step += step;
+            if lo_t > x || x > hi_t {
+                mode = 2;
+            } else {
+                accept = true;
+            }
+        }
+        if !accept && mode == 2 {
+            step = (lo_t - hi_t) * 0.5;
+            x = lo_t - step;
+        }
+        if x == t0 {
+            break;
+        }
+        let new = f.fval(x, side_of(x));
+        if f.state().abort != 0 {
+            return None;
+        }
+        let new = new?;
+        let fn_ = new.f[0];
+        if !(step.abs() > tol) {
+            if fn_.abs() > fv.abs() {
+                let back = f.fval(t0, side_of(t0));
+                if f.state().abort == 0 {
+                    let mut r = back?;
+                    r.set_root();
+                    return Some(r);
+                }
+                f.state().abort = 0;
+                let again = f.fval(x, side_of(x));
+                if f.state().abort != 0 {
+                    return None;
+                }
+                let mut r = again?;
+                r.set_root();
+                return Some(r);
+            }
+            cur = new;
+            break;
+        }
+        let prod = fn_ * fv;
+        let stalled =
+            prod > 0.0 && (d1 == NULL_VALUE || new.f[1] == NULL_VALUE || new.f[1] * d1 > 0.0);
+        let mut to_bracket = false;
+        if stalled {
+            stalls += 1;
+            if stalls >= 6 && mode != 2 {
+                mode = 5;
+                to_bracket = true;
+            }
+        } else {
+            stalls = 0;
+        }
+        if !to_bracket {
+            mode = match mode {
+                0 => {
+                    if stalled && fn_.abs() > fv.abs() * 0.75 {
+                        1
+                    } else {
+                        3
+                    }
+                }
+                1 => {
+                    if stalled && fn_.abs() > fv.abs() * 0.3 {
+                        2
+                    } else {
+                        3
+                    }
+                }
+                2 => 3,
+                5 => {
+                    if stalled {
+                        5
+                    } else if 0.0 > prod {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                m => m,
+            };
+        }
+        if fn_ * flo > 0.0 {
+            lo_t = x;
+            flo = fn_;
+        } else {
+            hi_t = x;
+            fhi = fn_;
+        }
+        cur = new;
+        fv = fn_;
+        iter += 1;
+        if iter >= 100 {
+            break;
+        }
+    }
+    cur.set_root();
+    Some(cur)
+}
+
 /// [`monotonic`] where both ends are flat: `df` is the change in value across the stretch.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn monotonic_flat_ends<F: RootFunction + ?Sized>(
@@ -830,6 +1063,19 @@ mod tests {
         // The sample lies where the slope has turned against the ends'.
         assert!(m.t > 0.0 && m.t < 1.0);
         assert!(against(m.f[1], search_slope(&a, &b)));
+    }
+
+    #[test]
+    fn roots_are_polished_to_the_kernel_tolerance() {
+        let mut p = Parabola {
+            state: Finder::default(),
+        };
+        // u³ − 0.05u has a root at u = 0, that is t = 0.5, between these samples.
+        let a = p.fval(0.4, 0).unwrap();
+        let b = p.fval(0.6, 0).unwrap();
+        let r = get_root(&mut p, &a, &b).expect("a root");
+        assert!((r.t - 0.5).abs() < 1e-12, "{}", r.t);
+        assert!(r.is_root());
     }
 
     #[test]
