@@ -163,6 +163,8 @@ pub trait Kernel {
     fn vertex_edges(&self, vertex: usize) -> Vec<usize>;
     /// The distance from a point to the nearest point of an edge.
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
+    /// The distance from `point` to `face` (`getEntityPointDistance` on a face).
+    fn face_point_distance(&self, face: usize, point: V3) -> f64;
     /// The edge of the coedge after the partner of the edge's first coedge.
     fn edge_partner_next_edge(&self, edge: usize) -> Option<usize>;
     /// The edge of the coedge before the partner of the edge's first coedge.
@@ -289,6 +291,12 @@ pub fn biparallel(a: V3, b: V3, tol: f64) -> bool {
     !essentially_zero(length(a)) && !essentially_zero(length(b)) && is_parallel_to(a, b, tol)
 }
 
+/// `antiparallel`: parallel and not codirectional, both within `tol`.
+#[must_use]
+pub fn antiparallel(a: V3, b: V3, tol: f64) -> bool {
+    is_parallel_to(a, b, tol) && !is_codirectional_to(a, b, tol)
+}
+
 /// The surface type of a face: 0 plane, 1 cylinder, 2 elliptical cylinder, 3 cone,
 /// 4 elliptical cone, 5 torus, 6 sphere, 7 spline, 8 other.
 #[must_use]
@@ -337,6 +345,34 @@ pub fn curve_type(k: &dyn Kernel, edge: usize) -> i32 {
 pub fn line_direction(k: &dyn Kernel, edge: usize) -> Option<V3> {
     k.is_edge_linear(edge)
         .then(|| sub(k.edge_start(edge), k.edge_end(edge)))
+}
+
+/// `getFaceCenter`: a sphere's or torus's centre; otherwise the mean, over the
+/// face's edges, of each circle's or ellipse's centre and each other edge's middle.
+#[must_use]
+pub fn face_center(k: &dyn Kernel, face: usize) -> V3 {
+    if k.is_face_spherical(face) {
+        return k.sphere_info(face).0;
+    }
+    if k.is_face_toroidal(face) {
+        return k.torus_info(face).map_or([0.0; 3], |t| t.centre);
+    }
+    let edges = k.face_edges(face);
+    let mut sum = [0.0; 3];
+    for e in &edges {
+        let p = if k.is_edge_elliptical(*e) || k.is_edge_circular(*e) {
+            k.ellipse_parameters(*e).centre
+        } else {
+            edge_middle_position(k, *e)
+        };
+        sum = add(sum, p);
+    }
+    let n = if edges.is_empty() {
+        1.0
+    } else {
+        edges.len() as f64
+    };
+    scale(sum, 1.0 / n)
 }
 
 /// `getEdgeMiddlePosition`: the midpoint of a straight edge, else the kernel's
