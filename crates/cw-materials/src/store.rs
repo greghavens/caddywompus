@@ -306,24 +306,24 @@ impl<'a> Reader<'a> {
 }
 
 #[derive(Default)]
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub(crate) Vec<u8>);
 
 impl Writer {
-    fn u32(&mut self, v: u32) {
+    pub(crate) fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    fn len(&mut self, n: usize) -> Result<()> {
+    pub(crate) fn len(&mut self, n: usize) -> Result<()> {
         let n = u32::try_from(n)
             .map_err(|_| MaterialsError::MalformedDocument("store field too long".into()))?;
         self.u32(n);
         Ok(())
     }
-    fn bytes(&mut self, b: &[u8]) -> Result<()> {
+    pub(crate) fn bytes(&mut self, b: &[u8]) -> Result<()> {
         self.len(b.len())?;
         self.0.extend_from_slice(b);
         Ok(())
     }
-    fn strings(&mut self, v: &[String]) -> Result<()> {
+    pub(crate) fn strings(&mut self, v: &[String]) -> Result<()> {
         self.len(v.len())?;
         for s in v {
             self.bytes(s.as_bytes())?;
@@ -418,7 +418,7 @@ pub(crate) fn read_value(r: &mut Reader<'_>, p: &SchemaProperty) -> Result<Store
     }
 }
 
-fn write_value(w: &mut Writer, v: &StoreValue) -> Result<()> {
+pub(crate) fn write_value(w: &mut Writer, v: &StoreValue) -> Result<()> {
     match v {
         StoreValue::Text(s) => w.bytes(s.as_bytes())?,
         StoreValue::TextList(l) => w.strings(l)?,

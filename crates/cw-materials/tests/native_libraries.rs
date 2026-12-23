@@ -86,3 +86,39 @@ fn starters_come_from_the_appearance_library() {
     .map(|s| pick(&store, s).unwrap().id.clone());
     assert_eq!(picked, ["Prism-1169", "Prism-1171", "Prism-1170"]);
 }
+
+#[test]
+fn texture_templates_come_from_the_appearance_store() {
+    use cw_materials::api::context::FavoritesStore;
+    use cw_materials::api::design::DesignMaterials;
+    use cw_materials::api::library::LibraryContent;
+    struct NoFavorites;
+    impl FavoritesStore for NoFavorites {
+        fn commit(&mut self, _: &LibraryContent) -> bool {
+            false
+        }
+        fn new_id(&mut self) -> String {
+            String::new()
+        }
+    }
+    let api =
+        cw_materials::api::native::native_api(DesignMaterials::new(), Box::new(NoFavorites), "eng")
+            .unwrap();
+    let scale = |t: &cw_materials::api::asset::ApiAsset| {
+        t.property("texture_RealWorldScaleX")
+            .and_then(|p| p.float())
+    };
+    let bitmap = api.templates.bitmap.as_ref().unwrap();
+    let bump = api.templates.bump.as_ref().unwrap();
+    assert_eq!(
+        (bitmap.id.as_str(), bitmap.kind),
+        ("UnifiedBitmap", AssetKind::Texture)
+    );
+    assert_eq!(
+        (bump.id.as_str(), bump.kind),
+        ("BumpMap", AssetKind::Texture)
+    );
+    assert_eq!((scale(bitmap), scale(bump)), (Some(12.0), Some(1.0)));
+    assert!(bitmap.property("unifiedbitmap_Bitmap").is_some());
+    assert!(bump.property("bumpmap_Type").is_some());
+}

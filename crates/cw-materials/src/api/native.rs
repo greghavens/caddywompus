@@ -10,8 +10,8 @@
 //!   `physmat_aspects` connections give its appearance and its Structural, Thermal and
 //!   Fatigue parts (in that order); connections of other properties give texture assets;
 //! - the name is the stored UI name translated through the language's table; the
-//!   description is the stored text; keywords and categories are the stored lists joined
-//!   with `,`;
+//!   description is the stored text; keywords and categories are the stored lists, in stored
+//!   order;
 //! - the schema is the stored schema name without its `Schema` suffix;
 //! - properties are every declaration of the schema chain except the header fields, in byte
 //!   order of their ids, with the stored value, or the declared default for a property that
@@ -245,10 +245,6 @@ fn limits(p: &SchemaProperty) -> (Option<(f64, f64)>, bool) {
     )
 }
 
-fn joined(list: &[String]) -> String {
-    list.join(",")
-}
-
 impl<'a> Converter<'a> {
     fn translate(&self, text: &'a str) -> &'a str {
         match self.language {
@@ -267,8 +263,8 @@ impl<'a> Converter<'a> {
         );
         a.name = Wide::from(self.translate(src.ui_name));
         a.description = src.description.to_owned();
-        a.keywords = joined(src.keywords);
-        a.category = joined(src.categories);
+        a.keywords = src.keywords.to_vec();
+        a.categories = src.categories.to_vec();
         a.version_guid = src.version_guid.to_owned();
         a.library_id = self.library_id.to_owned();
         a.thumbnail = src.thumbnail.map(<[u8]>::to_vec);
@@ -406,14 +402,12 @@ fn list_of<'a>(a: &'a PackageAsset, id: &str) -> &'a [String] {
     }
 }
 
-/// Build the content of one content store.
-#[must_use]
-pub fn store_content(
+fn with_store<R>(
     store: &NativeStore,
     library_id: &str,
-    display_name: &str,
     language: &str,
-) -> LibraryContent {
+    f: impl FnOnce(&Converter<'_>, &[&str]) -> R,
+) -> R {
     let schemas: BTreeMap<String, Schema> = store
         .store
         .schemas()
@@ -436,7 +430,35 @@ pub fn store_content(
         types,
         language: store.localization(language),
     };
-    c.content(&order, display_name)
+    f(&c, &order)
+}
+
+/// Build the content of one content store.
+#[must_use]
+pub fn store_content(
+    store: &NativeStore,
+    library_id: &str,
+    display_name: &str,
+    language: &str,
+) -> LibraryContent {
+    with_store(store, library_id, language, |c, order| {
+        c.content(order, display_name)
+    })
+}
+
+/// One asset of a content store, converted as a texture: used for the image-texture
+/// templates (`UnifiedBitmap`, `BumpMap`) new textures are copied from. `None` when the
+/// store has no asset with that id.
+#[must_use]
+pub fn store_texture(
+    store: &NativeStore,
+    library_id: &str,
+    language: &str,
+    id: &str,
+) -> Option<ApiAsset> {
+    with_store(store, library_id, language, |c, _| {
+        c.convert(id, AssetKind::Texture, 0)
+    })
 }
 
 /// Build the content of one library package.
@@ -540,7 +562,9 @@ pub fn native_api(
     favorites: Box<dyn super::context::FavoritesStore>,
     language: &str,
 ) -> Result<super::context::MaterialsApi> {
-    let libraries = native_libraries(language)?;
+    let catalog = crate::native::native_catalog()?;
+    let mut libraries = MaterialLibraries::new();
+    add_native_libraries(&mut libraries, &catalog, language);
     let starters: Vec<ApiAsset> = libraries
         .assets(ids::APPEARANCE, AssetKind::Appearance)
         .into_iter()
@@ -548,5 +572,13 @@ pub fn native_api(
         .collect();
     let mut api = super::context::MaterialsApi::new(libraries, design, favorites);
     api.starter_store = starters;
+    // New image textures copy the appearance store's own `UnifiedBitmap` and `BumpMap`
+    // assets.
+    if let Some(s) = catalog.store("advancedappearance") {
+        api.templates = super::appearance::TextureTemplates {
+            bitmap: store_texture(s, ids::APPEARANCE, language, "UnifiedBitmap"),
+            bump: store_texture(s, ids::APPEARANCE, language, "BumpMap"),
+        };
+    }
     Ok(api)
 }

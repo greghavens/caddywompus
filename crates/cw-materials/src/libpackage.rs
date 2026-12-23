@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 
 use crate::error::{MaterialsError, Result};
 use crate::store::{
-    Connection, Reader, Schema, SchemaProperty, StoreProperty, StoreValue, UNSTORED,
-    chain_properties, read_single,
+    Connection, Reader, Schema, SchemaProperty, StoreProperty, StoreValue, UNSTORED, Writer,
+    chain_properties, read_single, write_value,
 };
 
 /// The only block size a stream may have.
@@ -111,6 +111,182 @@ pub fn stream_records(data: &[u8]) -> Result<BTreeMap<u32, Vec<u8>>> {
         }
     }
     Ok(out)
+}
+
+/// Payload bytes per block.
+const PAYLOAD: usize = 0x80;
+
+/// A block stream being written: records are laid out in blocks of [`BLOCK_SIZE`] bytes.
+///
+/// A record of `n` bytes takes `ceil(n / 128)` consecutive blocks. Space comes from the first
+/// free run (by start block) long enough to hold it, taken from the run's start; when none
+/// is, the stream grows at its end. Freed runs merge with their neighbours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockStreamWriter {
+    data: Vec<u8>,
+    /// Free runs as `[start, end)` block ranges, ordered by start.
+    free: Vec<(u32, u32)>,
+}
+
+impl Default for BlockStreamWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BlockStreamWriter {
+    /// An empty stream: the header alone, with no free blocks.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut data = Vec::with_capacity(16);
+        for w in [BLOCK_SIZE, u32::MAX, u32::MAX, 0] {
+            data.extend_from_slice(&w.to_le_bytes());
+        }
+        Self {
+            data,
+            free: Vec::new(),
+        }
+    }
+
+    fn blocks(&self) -> u32 {
+        u32::try_from((self.data.len() - 16) / BLOCK_SIZE as usize).unwrap_or(u32::MAX)
+    }
+
+    /// Write a record and return its first block.
+    ///
+    /// # Panics
+    /// The record is empty (the product never writes one).
+    pub fn write(&mut self, record: &[u8]) -> u32 {
+        assert!(!record.is_empty(), "empty block-stream record");
+        let need = u32::try_from(record.len().div_ceil(PAYLOAD)).unwrap_or(u32::MAX);
+        let first = if let Some(i) = self.free.iter().position(|(s, e)| e - s >= need) {
+            let (s, e) = self.free[i];
+            if s + need == e {
+                self.free.remove(i);
+            } else {
+                self.free[i].0 = s + need;
+            }
+            s
+        } else {
+            let s = self.blocks();
+            self.data
+                .resize(self.data.len() + need as usize * BLOCK_SIZE as usize, 0);
+            s
+        };
+        for (k, chunk) in record.chunks(PAYLOAD).enumerate() {
+            let at = first + u32::try_from(k).unwrap_or(u32::MAX);
+            let last = (k + 1) * PAYLOAD >= record.len();
+            let o = 16 + at as usize * BLOCK_SIZE as usize;
+            let next = if last { u32::MAX } else { at + 1 };
+            let used = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+            self.data[o..o + 4].copy_from_slice(&next.to_le_bytes());
+            self.data[o + 4..o + 6].copy_from_slice(&used.to_le_bytes());
+            self.data[o + 6..o + 8].copy_from_slice(&u16::from(k == 0).to_le_bytes());
+            self.data[o + 8..o + 8 + chunk.len()].copy_from_slice(chunk);
+        }
+        first
+    }
+
+    /// Free the record starting at `first`, following its chain; each run of consecutive
+    /// blocks is returned to the free set and merged with its neighbours.
+    ///
+    /// # Errors
+    /// A block of the chain is out of range or the chain loops.
+    pub fn free(&mut self, first: u32) -> Result<()> {
+        let mut at = first;
+        let mut run = first;
+        for _ in 0..=self.blocks() {
+            if at >= self.blocks() {
+                return Err(bad("block index out of range"));
+            }
+            let o = 16 + at as usize * BLOCK_SIZE as usize;
+            let next = u32::from_le_bytes([
+                self.data[o],
+                self.data[o + 1],
+                self.data[o + 2],
+                self.data[o + 3],
+            ]);
+            if next != at + 1 {
+                self.release(run, at + 1);
+                if next == u32::MAX {
+                    return Ok(());
+                }
+                run = next;
+            }
+            at = next;
+        }
+        Err(bad("block chain loops"))
+    }
+
+    fn release(&mut self, start: u32, end: u32) {
+        let i = self.free.partition_point(|(s, _)| *s < start);
+        self.free.insert(i, (start, end));
+        if i + 1 < self.free.len() && self.free[i].1 == self.free[i + 1].0 {
+            self.free[i].1 = self.free[i + 1].1;
+            self.free.remove(i + 1);
+        }
+        if i > 0 && self.free[i - 1].1 == self.free[i].0 {
+            self.free[i - 1].1 = self.free[i].1;
+            self.free.remove(i);
+        }
+    }
+
+    /// The free runs, as `[start, end)` block ranges ordered by start.
+    #[must_use]
+    pub fn free_runs(&self) -> &[(u32, u32)] {
+        &self.free
+    }
+
+    /// The stream bytes as they stand: the header's free-list words are only brought up to
+    /// date by [`Self::finish`].
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Close the stream: chain every free block in ascending order (each free block's header
+    /// becomes the next free block, or -1 for the last, with 0 bytes used and no start flag;
+    /// its payload is left as it was) and write the header (block size, first free block,
+    /// last free block, 0; both -1 when nothing is free).
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        let blocks: Vec<u32> = self.free.iter().flat_map(|&(s, e)| s..e).collect();
+        for (k, &b) in blocks.iter().enumerate() {
+            let next = blocks.get(k + 1).copied().unwrap_or(u32::MAX);
+            let o = 16 + b as usize * BLOCK_SIZE as usize;
+            self.data[o..o + 4].copy_from_slice(&next.to_le_bytes());
+            self.data[o + 4..o + 8].fill(0);
+        }
+        let head = blocks.first().copied().unwrap_or(u32::MAX);
+        let tail = blocks.last().copied().unwrap_or(u32::MAX);
+        self.data[4..8].copy_from_slice(&head.to_le_bytes());
+        self.data[8..12].copy_from_slice(&tail.to_le_bytes());
+        self.data
+    }
+
+    /// Open an existing stream for writing: its free chain (from the header's first free
+    /// block) becomes the free runs.
+    ///
+    /// # Errors
+    /// The header is wrong, or the free chain runs out of the stream or repeats a block.
+    pub fn open(data: Vec<u8>) -> Result<Self> {
+        stream_records(&data)?;
+        let mut w = Self {
+            data,
+            free: Vec::new(),
+        };
+        let word = |d: &[u8], o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let mut at = word(&w.data, 4);
+        let mut seen = std::collections::BTreeSet::new();
+        while at != u32::MAX {
+            if at >= w.blocks() || !seen.insert(at) {
+                return Err(bad("free chain is broken"));
+            }
+            w.release(at, at + 1);
+            at = word(&w.data, 16 + at as usize * BLOCK_SIZE as usize);
+        }
+        Ok(w)
+    }
 }
 
 /// One table-of-contents entry.
@@ -223,6 +399,97 @@ fn read_properties(r: &mut Reader<'_>, props: &[&SchemaProperty]) -> Result<Vec<
     Ok(out)
 }
 
+/// The declarations of a schema chain stored in a definition record and in an instance
+/// record, in byte order of their ids.
+///
+/// # Errors
+/// A schema of the chain is missing or loops.
+pub fn record_properties<'s>(
+    schemas: &'s BTreeMap<String, Schema>,
+    schema: &str,
+) -> Result<(Vec<&'s SchemaProperty>, Vec<&'s SchemaProperty>)> {
+    let chain = chain_properties(schemas, schema)?;
+    let def = chain
+        .iter()
+        .copied()
+        .filter(|p| p.is_definition_data() && p.id != "BaseSchema")
+        .collect();
+    let inst = chain
+        .iter()
+        .copied()
+        .filter(|p| {
+            !p.is_definition_data() && !p.is_read_only() && !UNSTORED.contains(&p.id.as_str())
+        })
+        .collect();
+    Ok((def, inst))
+}
+
+fn write_properties(
+    w: &mut Writer,
+    decls: &[&SchemaProperty],
+    props: &[StoreProperty],
+) -> Result<()> {
+    if decls.len() != props.len() {
+        return Err(bad("property list does not match the schema chain"));
+    }
+    for (d, p) in decls.iter().zip(props) {
+        if d.id != p.id {
+            return Err(bad(&format!("property {} out of place", p.id)));
+        }
+        if let Some(v) = &p.value {
+            write_value(w, v)?;
+        }
+        if d.allows_connections() {
+            match &p.connection {
+                Some(c) => {
+                    w.0.push(1);
+                    w.0.push(c.enabled);
+                    w.strings(&c.assets)?;
+                }
+                None => w.0.push(0),
+            }
+        }
+    }
+    Ok(())
+}
+
+impl PackageAsset {
+    /// Encode the definition record (schema name, then the definition-data properties) and
+    /// the instance record (schema name, asset id, then the other stored properties).
+    ///
+    /// # Errors
+    /// The properties do not follow the schema chain, or a value is too long.
+    pub fn encode(&self, schemas: &BTreeMap<String, Schema>) -> Result<(Vec<u8>, Vec<u8>)> {
+        let (def, inst) = record_properties(schemas, &self.entry.schema)?;
+        let mut d = Writer(Vec::new());
+        d.bytes(self.entry.schema.as_bytes())?;
+        write_properties(&mut d, &def, &self.definition)?;
+        let mut i = Writer(Vec::new());
+        i.bytes(self.entry.schema.as_bytes())?;
+        i.bytes(self.entry.id.as_bytes())?;
+        write_properties(&mut i, &inst, &self.instance)?;
+        Ok((d.0, i.0))
+    }
+}
+
+/// Encode a table of contents. Entries are written in byte order of their asset ids, each as
+/// the id, the asset type, the definition block, the instance block and the schema name.
+///
+/// # Errors
+/// A string is too long.
+pub fn encode_table_of_contents(entries: &[TocEntry]) -> Result<Vec<u8>> {
+    let mut sorted: Vec<&TocEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    let mut w = Writer(Vec::new());
+    for e in sorted {
+        w.bytes(e.id.as_bytes())?;
+        w.bytes(e.kind.as_bytes())?;
+        w.u32(e.definition_block);
+        w.u32(e.instance_block);
+        w.bytes(e.schema.as_bytes())?;
+    }
+    Ok(w.0)
+}
 /// A decoded package library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageLibrary {
@@ -267,21 +534,7 @@ impl PackageLibrary {
         }
         let mut assets = Vec::new();
         for entry in toc {
-            let chain = chain_properties(&schemas, &entry.schema)?;
-            let def_props: Vec<_> = chain
-                .iter()
-                .copied()
-                .filter(|p| p.is_definition_data() && p.id != "BaseSchema")
-                .collect();
-            let inst_props: Vec<_> = chain
-                .iter()
-                .copied()
-                .filter(|p| {
-                    !p.is_definition_data()
-                        && !p.is_read_only()
-                        && !UNSTORED.contains(&p.id.as_str())
-                })
-                .collect();
+            let (def_props, inst_props) = record_properties(&schemas, &entry.schema)?;
             let record = |map: &BTreeMap<u32, Vec<u8>>, at: u32| {
                 map.get(&at)
                     .cloned()
@@ -350,6 +603,53 @@ mod tests {
             }
         }
         d
+    }
+
+    #[test]
+    fn writer_lays_records_out_in_consecutive_blocks_and_reuses_freed_runs() {
+        let mut w = BlockStreamWriter::new();
+        let a: Vec<u8> = (0..=255u8).cycle().take(300).collect();
+        let fa = w.write(&a);
+        let fb = w.write(b"bb");
+        let fc = w.write(&[7u8; 128]);
+        assert_eq!((fa, fb, fc), (0, 3, 4));
+        assert_eq!(w.bytes().len(), 16 + 5 * 0x88);
+        let r = stream_records(w.bytes()).unwrap();
+        assert_eq!(
+            (&r[&0], &r[&3][..], &r[&4][..]),
+            (&a, &b"bb"[..], &[7u8; 128][..])
+        );
+        // Block 2 holds the last 44 bytes of the first record.
+        let o = 16 + 2 * 0x88;
+        assert_eq!(&w.bytes()[o..o + 8], &[0xff, 0xff, 0xff, 0xff, 44, 0, 0, 0]);
+        w.free(fb).unwrap();
+        w.free(fa).unwrap();
+        assert_eq!(w.free_runs(), &[(0, 4)]);
+        // First fit, from the run's start.
+        assert_eq!(w.write(b"x"), 0);
+        assert_eq!(w.free_runs(), &[(1, 4)]);
+        assert_eq!(w.write(&[1u8; 400]), 5);
+    }
+
+    #[test]
+    fn closing_chains_the_free_blocks_and_opening_reads_them_back() {
+        let mut w = BlockStreamWriter::new();
+        let a = w.write(&[1u8; 200]);
+        w.write(b"keep");
+        let c = w.write(b"c");
+        w.free(a).unwrap();
+        w.free(c).unwrap();
+        let d = w.finish();
+        let word = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        assert_eq!((word(4), word(8)), (0, 3));
+        let h = |b: usize| &d[16 + b * 0x88..16 + b * 0x88 + 8];
+        assert_eq!(h(0), &[1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(h(1), &[3, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(h(3), &[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]);
+        assert_eq!(stream_records(&d).unwrap().len(), 1);
+        let w = BlockStreamWriter::open(d).unwrap();
+        assert_eq!(w.free_runs(), &[(0, 2), (3, 4)]);
+        assert_eq!(BlockStreamWriter::new().finish()[4..12], [0xff; 8]);
     }
 
     #[test]
