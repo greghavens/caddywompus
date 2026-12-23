@@ -1047,3 +1047,35 @@ fn polylines() {
     assert_eq!(c2.curve_type(), Curve2DType::Polyline2D);
     assert_eq!(c2.parameter_range(), Interval::new(0.0, 1.0));
 }
+
+/// Lengths and the parameters found back from them on an eccentric elliptical arc, as the
+/// reference reports them. The lengths match to the bit. The search for a parameter at a
+/// length takes Newton steps on the speed at the current point and stops after 24, so for the
+/// first length it oscillates across the arc and ends near its start; the reference returns
+/// the same. The parameters are matched to 1e-9: the speed comes from sines and cosines, which
+/// the reference's runtime does not round correctly.
+#[test]
+fn eccentric_arc_length_search_does_not_invert() {
+    let e = EllipticalArc3D::create(
+        Point3::ORIGIN,
+        -Vector3::Z,
+        -Vector3::Y,
+        0.5,
+        0.1696634521778879,
+        -0.42978670654393686,
+        5.3520522947147775,
+    )
+    .unwrap();
+    let c = Curve3D::EllipticalArc(e);
+    let t0 = -0.1406947564810011;
+    for (t, len, back) in [
+        (1.5757461888339936, 0.5854026788672759, -0.13161440099266608),
+        (0.7265810937078061, 0.20299207406617722, 0.7265810936196626),
+        (2.4611327940854206, 0.9789299335564998, 2.461132794176136),
+        (4.195684494463035, 1.451497656101531, 4.195684494658619),
+    ] {
+        assert_eq!(c.length_between(t0, t).unwrap(), len);
+        let got = c.parameter_at_length(t0, len).unwrap();
+        assert!((got - back).abs() <= 1e-9, "{got} vs {back}");
+    }
+}
