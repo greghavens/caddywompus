@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 30] = [
+pub const IDS: [&str; 31] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -51,6 +51,7 @@ pub const IDS: [&str; 30] = [
     "ConstraintConcentric",
     "SketchDimension",
     "MirrorCommand",
+    "FusionSplitBodyCommand",
 ];
 
 /// Segments drawn for a full circle.
@@ -282,6 +283,8 @@ pub enum FeatureDialog {
     },
     /// Mirror of features across a plane.
     Mirror,
+    /// Split Body: the first selected body by the selected plane or planar face.
+    SplitBody,
     /// Rectangular Pattern.
     RectangularPattern {
         /// The Quantity fields of the two directions.
@@ -636,6 +639,7 @@ impl Shell {
                 });
             }
             "MirrorCommand" => self.feature_dialog = Some(FeatureDialog::Mirror),
+            "FusionSplitBodyCommand" => self.feature_dialog = Some(FeatureDialog::SplitBody),
             "PatternRectangular" => {
                 self.feature_dialog = Some(FeatureDialog::RectangularPattern {
                     quantity: ["2".to_owned(), "1".to_owned()],
@@ -1121,6 +1125,55 @@ impl Shell {
         let axis = self.selected_axis();
         let lines = self.selected_lines();
         let picked_bodies = self.selected_bodies();
+        // Split Body: a selected construction plane is the tool, else the last selected
+        // planar face; the body is the first selected one apart from that face's.
+        let (split_body, split_plane) = {
+            let tool_face = if matches!(self.selected_sketch_plane(), Some(PlaceOn::Plane(_))) {
+                None
+            } else {
+                self.app.documents.active().and_then(|d| {
+                    d.selection
+                        .iter()
+                        .filter(|s| s.entity.id().starts_with("face:"))
+                        .last()
+                        .map(|s| s.entity.id().to_owned())
+                })
+            };
+            let plane = match self.selected_sketch_plane() {
+                Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
+                    d.design().construction_plane_geometry(&k).ok().map(|f| SketchPlane {
+                        origin: f.origin,
+                        x_axis: f.u_direction,
+                        y_axis: f.v_direction,
+                    })
+                }),
+                _ => self
+                    .selected_planar_faces()
+                    .last()
+                    .and_then(|(at, n)| SketchPlane::from_normal(*at, *n)),
+            };
+            let bodies: Vec<usize> = self
+                .app
+                .documents
+                .active()
+                .map(|d| {
+                    let mut out = Vec::new();
+                    for s in d.selection.iter() {
+                        let id = s.entity.id();
+                        if Some(id) == tool_face.as_deref() && out.is_empty() && d.selection.iter().count() > 1 {
+                            continue;
+                        }
+                        if let Some(b) = crate::select_tools::body_of(id)
+                            && !out.contains(&b)
+                        {
+                            out.push(b);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            (bodies, plane)
+        };
         let curves = self.selected_curves();
         let sketch_key = self.sketch.as_ref().map(|s| s.sketch);
         let curve_shapes = self.curve_shapes(&curves);
@@ -1158,6 +1211,7 @@ impl Shell {
             FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
             FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
             FeatureDialog::Mirror => "MirrorCommand",
+            FeatureDialog::SplitBody => "FusionSplitBodyCommand",
             FeatureDialog::Combine { .. } => "FusionCombineCommand",
             FeatureDialog::SketchDimension { .. } => "SketchDimension",
             FeatureDialog::Primitive { shape, .. } => match shape {
@@ -1261,6 +1315,14 @@ impl Shell {
                             ui.end_row();
                             ui.label("Keep Tools");
                             ui.checkbox(keep_tools, "");
+                            ui.end_row();
+                        }
+                        FeatureDialog::SplitBody => {
+                            ui.label("Body to Split");
+                            ui.label(selection_text(split_body.len().min(1)));
+                            ui.end_row();
+                            ui.label("Splitting Tool");
+                            ui.label(selection_text(usize::from(split_plane.is_some())));
                             ui.end_row();
                         }
                         FeatureDialog::Mirror => {
@@ -1494,6 +1556,13 @@ impl Shell {
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned()),
                 _ => Err("Select a target body and tool bodies".to_owned()),
+            },
+            FeatureDialog::SplitBody => match (split_body.first(), split_plane) {
+                (Some(b), Some(plane)) => design
+                    .add_split_body(*b, plane.origin, plane.normal())
+                    .map(|_| ())
+                    .map_err(|e| e.message().to_owned()),
+                _ => Err("Select a body and a splitting plane".to_owned()),
             },
             FeatureDialog::Mirror => match placement {
                 None => Err("Select a mirror plane".to_owned()),
