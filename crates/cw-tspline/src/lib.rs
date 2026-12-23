@@ -35,6 +35,8 @@ pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
 pub mod ops;
+#[allow(dead_code)]
+pub(crate) mod refine;
 pub mod relations;
 pub mod symmetry;
 pub mod texture;
