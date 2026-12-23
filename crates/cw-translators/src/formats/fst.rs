@@ -1098,7 +1098,15 @@ impl Walk<'_, '_> {
                     let frame = flags & 4 != 0;
                     let pts: Vec<Point3> = verts
                         .iter()
-                        .filter(|v| !frame || int(v, 70).unwrap_or(0) & 16 != 0)
+                        .filter(|v| {
+                            // Control vertices of a spline-fit one, simple vertices otherwise.
+                            let f = int(v, 70).unwrap_or(0);
+                            if frame {
+                                f & 16 != 0
+                            } else {
+                                f & (8 | 16) == 0
+                            }
+                        })
                         .map(|v| point(v, 10))
                         .collect();
                     if pts.len() < 2 {
@@ -2445,7 +2453,14 @@ mod tests {
             (20, "4"),
             (30, "0"),
         ];
-        let d = entities(&[&fit, &spl, &xd, ell, per]);
+        // A plain 3D polyline takes only its simple vertices.
+        let mut p3: Vec<(i32, &str)> =
+            vec![(0, "POLYLINE"), (5, "16"), (8, "E"), (66, "1"), (70, "8")];
+        p3.extend(vertex("0", "0", "32"));
+        p3.extend(vertex("7", "7", "40"));
+        p3.extend(vertex("0", "5", "32"));
+        p3.push((0, "SEQEND"));
+        let d = entities(&[&fit, &spl, &xd, ell, per, &p3]);
         let fst = translate(d.as_bytes(), &[5], 5, false).unwrap();
         let e = &fst.sketches[0];
         let by = |h: u64| -> Vec<&FstCurve> {
@@ -2463,6 +2478,12 @@ mod tests {
             (Point3::new(1.0, 1.0, 0.0), Point3::new(2.0, 0.0, 0.0))
         );
         assert!(by(0x12).is_empty() && by(0x13).is_empty());
+        let p3 = by(0x16);
+        assert_eq!(p3.len(), 1);
+        assert_eq!(
+            line(p3[0]),
+            (Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 5.0, 0.0))
+        );
         // The ellipse is bounded by its angles, used as parameters.
         let [FstCurve::EllipticalArc { start, end, .. }] = by(0x14)[..] else {
             panic!("{:?}", by(0x14))
