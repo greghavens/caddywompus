@@ -2162,27 +2162,29 @@ impl PatchMesh {
     /// The two spans along a ring's current spoke and whether the knot
     /// each ends at is marked: the spoke's edge and the one straight on,
     /// or past the border the knot intervals the edges beside it carry.
-    fn spoke_spans(&self, ring: &NodeRing) -> ([f64; 2], [bool; 2]) {
+    fn spoke_spans(&self, ring: &NodeRing) -> ([(i32, f64); 2], [bool; 2]) {
         let mut spans = [-1.0; 2];
+        let mut ids = [NONE; 2];
         let mut marks = [false; 2];
         if ring.cur == NONE {
-            return (spans, marks);
+            return ([(NONE, -1.0); 2], marks);
         }
         marks[0] = self.crease_at(ring);
         let mut it = *ring;
         let mut first = false;
         if it.sub == 0 {
             first = true;
+            ids[0] = it.cur;
             spans[0] = self.pair_length(it.cur >> 1);
             let (far, end) = it.across_full(self);
             if end {
                 spans[1] = self.zero_ring(far);
-                return (spans, marks);
+                return ([(ids[0], spans[0]), (NONE, spans[1])], marks);
             }
             if far.sub == 0 && far.cur != NONE {
                 spans[1] = self.pair_length(far.cur >> 1);
                 marks[1] = self.crease_at(&far);
-                return (spans, marks);
+                return ([(ids[0], spans[0]), (far.cur, spans[1])], marks);
             }
             it = far;
         }
@@ -2221,13 +2223,13 @@ impl PatchMesh {
                 marks[1] = edge_mark(pa, true);
             }
         }
-        (spans, marks)
+        ([(ids[0], spans[0]), (ids[1], spans[1])], marks)
     }
 
     /// The spans and marks along every spoke round the home node, from
     /// its first half-edge `h` taken as spoke `slot`: two per spoke, in
     /// spoke order.
-    pub(crate) fn home_spans(&self, h: i32, slot: i32) -> (Vec<f64>, Vec<bool>) {
+    pub(crate) fn home_spans(&self, h: i32, slot: i32) -> (Vec<(i32, f64)>, Vec<bool>) {
         let mut ring = NodeRing::new(self, self.home);
         if ring.start == NONE {
             return (Vec::new(), Vec::new());
@@ -2239,7 +2241,7 @@ impl PatchMesh {
         }
         ring.k = (ring.k + slot - ring.idx).rem_euclid(total);
         ring.idx = slot;
-        let mut spans = vec![-1.0; 2 * total as usize];
+        let mut spans = vec![(NONE, -1.0); 2 * total as usize];
         let mut marks = vec![false; 2 * total as usize];
         loop {
             let (s, m) = self.spoke_spans(&ring);
@@ -2542,6 +2544,34 @@ impl PatchMesh {
             }
             let target = (ring.idx + 2).rem_euclid(4);
             self.creases.insert(n, (one, !target));
+        }
+    }
+}
+
+impl PatchMesh {
+    /// Seats a sub-patch's home node on the first even spoke of the larger
+    /// patch's home whose edge (`ids`, larger patch half-edges, two per
+    /// spoke) carries over through `pairs` to an edge of the home node
+    /// here; that spoke becomes the slot.
+    pub(crate) fn seat_home(&mut self, ids: &[i32], pairs: &std::collections::BTreeMap<i32, i32>) {
+        let home = self.home;
+        for (j, &he) in ids.iter().enumerate() {
+            if he == NONE || j % 2 != 0 || self.slot != NONE {
+                continue;
+            }
+            let Some(&rp) = pairs.get(&(he >> 1)) else {
+                continue;
+            };
+            let e = &self.edges[rp as usize];
+            let h = if e.node[0] == home {
+                2 * rp
+            } else if e.node[1] == home {
+                2 * rp + 1
+            } else {
+                continue;
+            };
+            self.slot = (j / 2) as i32;
+            self.nodes[home as usize].half_edge = h;
         }
     }
 }
