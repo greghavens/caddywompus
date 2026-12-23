@@ -8,6 +8,9 @@ locally, in files the user owns.
 Publishing rules (this repository is public):
 - Never commit the reference product's code, text, assets, or any reverse-engineering
   material or reference to it. Specs derived from studying Fusion are not published.
+- Exception: data the reference product ships (material and appearance libraries, default
+  rule sets, catalogues and the like) belongs in our product once it is converted into our
+  own format. The vendor's name must not appear anywhere in the converted data.
 - Never commit personal data: no absolute home-directory paths, user names, machine names or
   emails. Use repo-relative paths or environment variables.
 
