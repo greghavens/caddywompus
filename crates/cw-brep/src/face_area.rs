@@ -128,14 +128,14 @@ pub(crate) fn simpson(
 /// extension.
 const G7_WEIGHTS: [f64; 4] = [
     0.417_959_183_673_469_4,
-    0.381_830_050_505_118_94,
+    0.381_830_050_505_118_9,
     0.279_705_391_489_276_7,
     0.129_484_966_168_869_7,
 ];
 const K15_NODES: [f64; 8] = [
     0.0,
     0.207_784_955_007_898_47,
-    0.405_845_151_377_397_17,
+    0.405_845_151_377_397_2,
     0.586_087_235_467_691_1,
     0.741_531_185_599_394_4,
     0.864_864_423_359_769_1,
@@ -327,28 +327,22 @@ struct ConeForm {
 
 impl ConeForm {
     fn of(surface: &Surface) -> Option<Self> {
-        let cone = |root: Point3,
-                    axis: Vector3,
-                    major: Vector3,
-                    radius: f64,
-                    ratio: f64,
-                    half: f64,
-                    apex: Point3| {
-            let axis = axis.normalized();
-            // The apex lies at root − (radius·cos/sin)·axis.
-            let towards_apex = (apex - root).dot(axis);
-            let (s, c) = half.sin_cos();
-            let sine = if towards_apex <= 0.0 { s } else { -s };
-            Self {
-                root,
-                axis,
-                major: major.normalized(),
-                radius,
-                ratio,
-                sine,
-                cosine: c,
-            }
-        };
+        let cone =
+            |root: Point3, axis: Vector3, major: Vector3, radius: f64, ratio: f64, half: f64| {
+                let axis = axis.normalized();
+                // The half angle is signed as the kernel stores it: the apex lies at
+                // root − (radius·cos/sin)·axis.
+                let (sine, c) = half.sin_cos();
+                Self {
+                    root,
+                    axis,
+                    major: major.normalized(),
+                    radius,
+                    ratio,
+                    sine,
+                    cosine: c,
+                }
+            };
         match surface {
             Surface::Cylinder(c) => Some(Self {
                 root: c.origin(),
@@ -375,7 +369,6 @@ impl ConeForm {
                 c.radius(),
                 1.0,
                 c.half_angle(),
-                c.apex(),
             )),
             Surface::EllipticalCone(c) => Some(cone(
                 c.origin(),
@@ -384,7 +377,6 @@ impl ConeForm {
                 c.major_radius(),
                 c.minor_radius() / c.major_radius(),
                 c.half_angle(),
-                c.apex(),
             )),
             _ => None,
         }
