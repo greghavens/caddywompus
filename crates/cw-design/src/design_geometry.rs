@@ -18,8 +18,9 @@ use crate::sketch_geometry::SketchOp;
 use crate::state::EntryData;
 use crate::types::EntryKey;
 
-/// Built bodies of one design state: the design uid, the state revision and the bodies.
-type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>);
+/// Built bodies of one design state: the design uid, the state revision, the bodies and
+/// the component index each body belongs to.
+type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>);
 
 thread_local! {
     /// The bodies last built.
@@ -200,16 +201,32 @@ impl Design {
         })
     }
 
-    /// The solid bodies the live timeline builds, in build order.
+    /// The solid bodies the live timeline builds, in build order. Each component's
+    /// features build its own bodies (the features of one component never combine with
+    /// another's), the components in the order their first feature appears.
     #[must_use]
     pub fn solid_bodies(&self) -> std::rc::Rc<Vec<BRepBody>> {
+        self.built_bodies().0
+    }
+
+    /// The component each of [`Self::solid_bodies`] belongs to, in the same order.
+    #[must_use]
+    pub fn solid_body_components(&self) -> Vec<crate::types::ComponentKey> {
+        self.built_bodies()
+            .1
+            .iter()
+            .map(|c| self.component_key(*c))
+            .collect()
+    }
+
+    fn built_bodies(&self) -> (std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>) {
         let key = (self.state.uid, self.state.revision);
         if let Some(found) = BODIES.with(|cache| {
             cache
                 .borrow()
                 .iter()
-                .find(|(u, r, _)| (*u, *r) == key)
-                .map(|(_, _, b)| b.clone())
+                .find(|(u, r, _, _)| (*u, *r) == key)
+                .map(|(_, _, b, o)| (b.clone(), o.clone()))
         }) {
             return found;
         }
@@ -230,7 +247,7 @@ impl Design {
                 )
             })
             .collect();
-        let live: Vec<LiveFeature<'_>> = self
+        let live: Vec<(u64, LiveFeature<'_>)> = self
             .state
             .entries
             .iter()
@@ -242,11 +259,14 @@ impl Design {
                     .feature_geometry
                     .get(&e.index)
                     .or_else(|| extrudes.get(&e.index))?;
-                Some(LiveFeature {
-                    index: e.index,
-                    geometry,
-                    parameters: self.state.entry_parameters(e.index),
-                })
+                Some((
+                    e.component,
+                    LiveFeature {
+                        index: e.index,
+                        geometry,
+                        parameters: self.state.entry_parameters(e.index),
+                    },
+                ))
             })
             .collect();
         let state = &self.state;
@@ -254,17 +274,37 @@ impl Design {
             let g = state.sketches.sketches.get(&index)?;
             Some((g.frame.into(), profiles_of(&g.sketch)))
         };
-        let bodies = std::rc::Rc::new(build_bodies(&live, &lookup));
+        let mut components: Vec<u64> = Vec::new();
+        for (c, _) in &live {
+            if !components.contains(c) {
+                components.push(*c);
+            }
+        }
+        let mut all = Vec::new();
+        let mut owners = Vec::new();
+        for c in components {
+            let features: Vec<LiveFeature<'_>> = live
+                .iter()
+                .filter(|(owner, _)| *owner == c)
+                .map(|(_, f)| f.clone())
+                .collect();
+            for b in build_bodies(&features, &lookup) {
+                all.push(b);
+                owners.push(c);
+            }
+        }
+        let bodies = std::rc::Rc::new(all);
+        let owners = std::rc::Rc::new(owners);
         BODIES.with(|cache| {
             let mut cache = cache.borrow_mut();
-            cache.retain(|(u, _, _)| *u != key.0);
-            cache.push((key.0, key.1, bodies.clone()));
+            cache.retain(|(u, _, _, _)| *u != key.0);
+            cache.push((key.0, key.1, bodies.clone(), owners.clone()));
             // Only the designs drawn recently stay cached.
             if cache.len() > 8 {
                 cache.remove(0);
             }
         });
-        bodies
+        (bodies, owners)
     }
 
     /// The geometric inputs of a feature entry, when it has them.
