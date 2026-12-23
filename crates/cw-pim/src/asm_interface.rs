@@ -149,9 +149,10 @@ impl<'a> TextIn<'a> {
         self.skip_ws();
         let start = self.pos;
         while self.pos - start + 1 < capacity
-            && self.text.get(self.pos).is_some_and(|b| {
-                !matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r' | 0)
-            })
+            && self
+                .text
+                .get(self.pos)
+                .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r' | 0))
         {
             self.pos += 1;
         }
