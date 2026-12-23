@@ -158,6 +158,13 @@ impl<'a> CurveFunction<'a> {
                     self.range
                 }
             }),
+            KernelCurve::Evaluated { curve, .. } => curve.turning_angle(&{
+                if self.reversed {
+                    self.range.negated()
+                } else {
+                    self.range
+                }
+            }),
         };
         self.turning = Some(a);
         a
@@ -268,9 +275,14 @@ pub(crate) fn seek<'a, F: CurveRoot<'a> + ?Sized>(f: &mut F, lo: &Fval, hi: &Fva
     let curve = f.curve_fn().curve;
     let (knots, cubic_check): (Vec<f64>, bool) = match curve {
         KernelCurve::Spline { curve, .. } => (curve.knots().to_vec(), curve.degree() > 3),
+        KernelCurve::Evaluated { curve, .. } => curve.seek_knots().unwrap_or_default(),
         _ => (Vec::new(), false),
     };
-    let knots_on = matches!(curve, KernelCurve::Spline { .. });
+    let knots_on = match curve {
+        KernelCurve::Spline { .. } => true,
+        KernelCurve::Evaluated { curve, .. } => curve.seek_knots().is_some(),
+        _ => false,
+    };
     let mut step0 = hi.t - lo.t;
     if parts > 0 {
         step0 /= f64::from(parts);
