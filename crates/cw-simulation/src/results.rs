@@ -6,50 +6,22 @@
 //! [`MeshDb`] is the one-per-study-result result database: it owns domains,
 //! domain points, sample points, meshes, mesh fragments, fields, values
 //! fragments, the results descriptor, the solver data payloads, the element
-//! dimensions and the revision id (§7.1). The viewport-side classes of §7.1
-//! (`SimSceneMesh`, `SimProbeBase`, `SimClippingPlane`, `SimResultsLegendSettings`
-//! and the rest) are name-level only in the reference and are not modelled.
+//! dimensions and the revision id (§7.1). The viewport-side result display
+//! (scene meshes, probes, clipping planes, legend settings and the display
+//! filter pipeline of §7.4) belongs to the rendering layer and is not part
+//! of this crate.
 //!
 //! [`BinaryFile`] is the seekable binary stream the blob layer is built on
-//! (§7.1); it is an in-memory port of the reference's document-stream primitive
-//! and returns `std::io::Result` — the blob layer maps failures onto the named
-//! §7.2 errors.
+//! (§7.1); it is an in-memory stream and returns `std::io::Result` — the
+//! blob layer maps failures onto the named §7.2 errors.
 //!
-//! §7.4 (the the result display layer display pipeline) is name-level: the module
-//! wraps VTK 9.6 and `SimRltFilter` turns one unstructured grid with
-//! result arrays into tagged polydata sets — the coloured outer surface
-//! and its back faces, surface mesh edges, face boundary and feature
-//! edges, iso-line contours, vector glyphs, cutting planes with their
-//! mesh edges and mapping grids, min/max threshold clipping (with mesh
-//! edge variants) and min/max area highlight regions (with back-face
-//! variants) — plus colour and warp application (the deformed shape is
-//! `warpVector` × `warpScaleFactor` with the original points kept),
-//! incremental `update*` rebuild driven by modified flags, the cells
-//! left after element-status filtering and the output list. The traced
-//! defaults worth recording: `SimRltFilterOptions` starts with gouraud
-//! shading off, surface and feature edges on, mesh edges, glyphs and
-//! the area highlights off, glyph type 2, scale factors 1.0, edge
-//! width 1 and black, scale/clip sentinels meaning automatic, node
-//! average on, and its setters OR the modified-flag bits even when the
-//! value is unchanged; `SimRltPlane` starts with cut type 1, mesh
-//! edges and faces on, glyph display on (scale −1 meaning automatic)
-//! and the mapping grid off, and its setters change state only when
-//! the value differs. The contour, clip and cutting-plane builders
-//! allocate a two-output-port cutter subclass (not a stock VTK filter)
-//! and choose it from the input dataset type and the first cell's
-//! dimension; an empty dataset returns success without dispatch, and a
-//! set-bypass byte short-circuits dispatch entirely. The shipped unit
-//! tests probe min/max area thresholds such as 0.02/0.03/0.05 and
-//! 55/60/80. The pipeline is viewport-side; only the names and these
-//! traced facts are recorded here.
-//!
-//! §7.6 (the consolidated generative-design result XML) is EXCLUDED
+//! §7.6 (the consolidated generative-design result XML) is excluded
 //! (cloud): stored generative payloads are preserved unchanged through
 //! document round trips (see [`crate::persist`]), with no generative
 //! setup, result parser or viewer required.
 //!
-//! Error-code mapping for the named blob errors (a judgement call, reported
-//! with the build): the *doesnt-exist* errors are caller-triggerable state
+//! Error-code mapping for the named blob errors (a port choice): the
+//! *missing-file* errors are caller-triggerable state
 //! checks, so code 3; the read/write failures are operation failures, code 5.
 
 use std::cell::RefCell;
@@ -72,37 +44,38 @@ pub const VALUES_FRAGMENT_BLOB_EXTENSION: &str = ".res_frag";
 /// The manifest file a mesh preview requires (§7.2).
 pub const MESH_PREVIEW_MANIFEST_FILE: &str = "meshManifest.xml";
 
-/// `SimMeshFragmentBlobFileDoesntExist`: the mesh fragment blob file is missing.
-pub const MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST: &str = "SimMeshFragmentBlobFileDoesntExist";
-/// `SimValuesFragmentBlobFileDoesntExist`: the values fragment blob file is missing.
-pub const VALUES_FRAGMENT_BLOB_FILE_DOESNT_EXIST: &str = "SimValuesFragmentBlobFileDoesntExist";
-/// `SimFailUnableToReadMeshFragmentBlobData`: a mesh fragment blob read failed.
+/// The error message when the mesh fragment blob file is missing.
+pub const MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST: &str = "the mesh fragment blob file does not exist";
+/// The error message when the values fragment blob file is missing.
+pub const VALUES_FRAGMENT_BLOB_FILE_DOESNT_EXIST: &str =
+    "the values fragment blob file does not exist";
+/// The error message when a mesh fragment blob cannot be read.
 pub const FAIL_UNABLE_TO_READ_MESH_FRAGMENT_BLOB_DATA: &str =
-    "SimFailUnableToReadMeshFragmentBlobData";
-/// `SimFailUnableToWriteMeshFragmentBlobData`: a mesh fragment blob write failed.
+    "the mesh fragment blob data could not be read";
+/// The error message when a mesh fragment blob cannot be written.
 pub const FAIL_UNABLE_TO_WRITE_MESH_FRAGMENT_BLOB_DATA: &str =
-    "SimFailUnableToWriteMeshFragmentBlobData";
-/// `SimFailUnableToReadValuesFragmentBlobData`: a values fragment blob read failed.
+    "the mesh fragment blob data could not be written";
+/// The error message when a values fragment blob cannot be read.
 pub const FAIL_UNABLE_TO_READ_VALUES_FRAGMENT_BLOB_DATA: &str =
-    "SimFailUnableToReadValuesFragmentBlobData";
-/// `SimFailUnableToWriteValuesFragmentBlobData`: a values fragment blob write failed.
+    "the values fragment blob data could not be read";
+/// The error message when a values fragment blob cannot be written.
 pub const FAIL_UNABLE_TO_WRITE_VALUES_FRAGMENT_BLOB_DATA: &str =
-    "SimFailUnableToWriteValuesFragmentBlobData";
-/// The manifest-missing error text of `SimMissingMeshPreviewManifest`.
-pub const MESH_PREVIEW_MANIFEST_MISSING: &str = "SimMissingMeshPreviewManifest";
+    "the values fragment blob data could not be written";
+/// The error message when a mesh preview has no manifest file.
+pub const MESH_PREVIEW_MANIFEST_MISSING: &str = "the mesh preview manifest file is missing";
 /// The status entry a failed blob adds while the blobs zip is packed (§7.2:
 /// the failure adds an "archiving failed" error to the status and continues).
 pub const ARCHIVING_FAILED: &str = "archiving failed";
-
-/// A seekable binary stream over a shared byte buffer (§7.1: `SimBinaryFile`
-/// is the I/O primitive for blobs, implementing the binary read/write stream
+/// A seekable binary stream over a shared byte buffer (§7.1: the I/O
+/// primitive for blobs, implementing the binary read/write stream
+/// interfaces).
 /// interfaces).
 ///
 /// Sub-streams made with [`BinaryFile::make_sub_stream`] share the bytes with
 /// their parent but keep an independent cursor. `read_s` reads a length-prefixed
 /// (u32 little-endian) UTF-8 string and `read_byte_array` / `write_byte_array`
-/// transfer a u32 little-endian length followed by the raw bytes; the reference
-/// does not trace the exact prefix encoding (U-19), so this is the direct
+/// transfer a u32 little-endian length followed by the raw bytes; the specification
+/// does not fix the exact prefix encoding, so this is the direct
 /// reading.
 #[derive(Debug, Clone)]
 pub struct BinaryFile {
@@ -324,7 +297,7 @@ pub fn blobs_zip_name(revision: &str, mesh_db_bytes: &[u8; 16], asset_guid: &[u8
 /// exist in `folder` for a mesh preview.
 ///
 /// # Errors
-/// `SimMissingMeshPreviewManifest` (code 3) when the manifest file is absent.
+/// [`MESH_PREVIEW_MANIFEST_MISSING`] (code 3) when the manifest file is absent.
 pub fn check_mesh_preview_manifest(folder: &Path) -> Result<(), SimError> {
     if folder.join(MESH_PREVIEW_MANIFEST_FILE).exists() {
         Ok(())
@@ -547,7 +520,7 @@ pub struct ValuesFragment {
 }
 
 /// The kind of a result field (§7.1). This is not one of the 35 §20 API
-/// enums; the reference does not trace numeric values for it.
+/// enums; the specification gives no numeric values for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldKind {
     /// A scalar field: one value per entry.
@@ -568,7 +541,7 @@ pub enum FieldValues {
     /// One vector per entry.
     Vector(Vec<Vector3>),
     /// One tensor per entry, six independent components in Reissner order
-    /// xx, yy, zz, xy, yz, zx. The component count is not traced by the
+    /// xx, yy, zz, xy, yz, zx. The component count is not specified by the
     /// reference (open spec question).
     Tensor2(Vec<[f64; 6]>),
     /// One displacement vector per entry.
@@ -599,18 +572,18 @@ pub struct Field {
 /// folder when external blobs are on.
 #[derive(Debug, Clone)]
 pub struct MeshDb {
-    /// The entity's meta type (§7.1: a document entity with a meta type).
-    /// The reference's migration helpers are not traced and are not modelled.
+    /// The entity version (§7.1).
+    /// Migration of older result layouts is not specified and is not modelled.
     version: u32,
     /// The `ContentRevision` string member (§7.2); absent or empty gives the
     /// empty blobs zip name.
     content_revision: Option<String>,
-    /// The 16 bytes the reference stores at offset `0x08` of the mesh DB
+    /// The 16 identity bytes of the mesh DB
     /// entity (§7.2: one of the three values the blobs zip name combines).
     entity_bytes: [u8; 16],
     /// The revision id (§7.1).
     revision_id: u64,
-    /// The results descriptor payload (§7.1); the reference does not trace its
+    /// The results descriptor payload (§7.1); the specification does not fix its
     /// structure, so it is stored opaquely.
     results_descriptor: Vec<u8>,
     /// The element dimensions payload (§7.1); likewise stored opaquely.
@@ -684,7 +657,7 @@ impl MeshDb {
     /// The entity's meta type (§7.1).
     #[must_use]
     pub const fn meta_type(&self) -> &'static str {
-        "SimMeshDB"
+        "MeshDatabase"
     }
 
     /// The entity version (§7.1). A fresh entity carries version 1.
@@ -783,7 +756,7 @@ impl MeshDb {
     }
 
     /// True when the blobs live as separate files in the `.Blobs` side folder
-    /// (§7.2: the `SimPostProcessing.UseExternalBlobs` text command's on state).
+    /// (§7.2: the on state of the external-blobs text command).
     #[must_use]
     pub const fn use_external_blobs(&self) -> bool {
         self.blobs.use_external()
@@ -977,7 +950,7 @@ impl MeshDb {
     /// Writes the mesh fragment blob `id` as a `.msh_frag` blob (§7.2).
     ///
     /// # Errors
-    /// `SimFailUnableToWriteMeshFragmentBlobData` (code 5) when the write
+    /// [`FAIL_UNABLE_TO_WRITE_MESH_FRAGMENT_BLOB_DATA`] (code 5) when the write
     /// fails.
     pub fn write_mesh_fragment_blob(&mut self, id: u32, data: &[u8]) -> Result<(), SimError> {
         let name = format!("{id}{MESH_FRAGMENT_BLOB_EXTENSION}");
@@ -989,8 +962,8 @@ impl MeshDb {
     /// Reads the mesh fragment blob `id` (§7.2).
     ///
     /// # Errors
-    /// `SimMeshFragmentBlobFileDoesntExist` (code 3) when the blob is
-    /// missing; `SimFailUnableToReadMeshFragmentBlobData` (code 5) when the
+    /// [`MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST`] (code 3) when the blob is
+    /// missing; [`FAIL_UNABLE_TO_READ_MESH_FRAGMENT_BLOB_DATA`] (code 5) when the
     /// read fails.
     pub fn read_mesh_fragment_blob(&mut self, id: u32) -> Result<Vec<u8>, SimError> {
         let name = format!("{id}{MESH_FRAGMENT_BLOB_EXTENSION}");
@@ -1002,7 +975,7 @@ impl MeshDb {
     /// Writes the values fragment blob `id` as a `.res_frag` blob (§7.2).
     ///
     /// # Errors
-    /// `SimFailUnableToWriteValuesFragmentBlobData` (code 5) when the write
+    /// [`FAIL_UNABLE_TO_WRITE_VALUES_FRAGMENT_BLOB_DATA`] (code 5) when the write
     /// fails.
     pub fn write_values_fragment_blob(&mut self, id: u32, data: &[u8]) -> Result<(), SimError> {
         let name = format!("{id}{VALUES_FRAGMENT_BLOB_EXTENSION}");
@@ -1014,8 +987,8 @@ impl MeshDb {
     /// Reads the values fragment blob `id` (§7.2).
     ///
     /// # Errors
-    /// `SimValuesFragmentBlobFileDoesntExist` (code 3) when the blob is
-    /// missing; `SimFailUnableToReadValuesFragmentBlobData` (code 5) when the
+    /// [`VALUES_FRAGMENT_BLOB_FILE_DOESNT_EXIST`] (code 3) when the blob is
+    /// missing; [`FAIL_UNABLE_TO_READ_VALUES_FRAGMENT_BLOB_DATA`] (code 5) when the
     /// read fails.
     pub fn read_values_fragment_blob(&mut self, id: u32) -> Result<Vec<u8>, SimError> {
         let name = format!("{id}{VALUES_FRAGMENT_BLOB_EXTENSION}");
@@ -1117,8 +1090,8 @@ impl Default for MeshDb {
 ///
 /// Each setter applies the command's clamping and stores the result; the
 /// setters return the stored value. The factory defaults come from the
-/// `SimDefaultResult*` setting keys (§7.3). The external-blobs default is not
-/// traced by the reference; the port keeps it off (blobs inside the document
+/// default-result settings (§7.3). The external-blobs default is not
+/// specified; the port keeps it off (blobs inside the document
 /// stream), the direct reading of "otherwise inside the document stream".
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostProcessingSettings {
@@ -1143,20 +1116,20 @@ impl PostProcessingSettings {
         }
     }
 
-    /// `SimPostProcessing.UseExternalBlobs` state: non-zero stores on.
+    /// The external-blobs state: non-zero stores on.
     #[must_use]
     pub const fn use_external_blobs(&self) -> bool {
         self.use_external_blobs
     }
 
-    /// Stores the `UseExternalBlobs` command value: any integer, non-zero =
+    /// Stores the external-blobs command value: any integer, non-zero =
     /// on (§7.3). Returns the stored state.
     pub fn set_use_external_blobs(&mut self, value: i32) -> bool {
         self.use_external_blobs = value != 0;
         self.use_external_blobs
     }
 
-    /// `SimPostProcessing.DefaultRenderStyle`: 0 = exact colour bands,
+    /// The default render style: 0 = exact colour bands,
     /// 1 = lightly shaded, 2 = presentation (§7.3).
     #[must_use]
     pub const fn default_render_style(&self) -> u8 {
@@ -1170,7 +1143,7 @@ impl PostProcessingSettings {
         self.default_render_style
     }
 
-    /// `SimPostProcessing.DefaultShadingStyle`: the registered handler
+    /// The default shading style: the registered handler
     /// documents 0 = smooth, 1 = banded (§7.3; whether the renderer honours
     /// this mapping is UNCERTAIN U-20).
     #[must_use]
@@ -1185,7 +1158,7 @@ impl PostProcessingSettings {
         self.default_shading_style
     }
 
-    /// `SimPostProcessing.DefaultDisplacementScale`: 0 none, 1 actual, 2 = 5 %,
+    /// The default displacement scale: 0 none, 1 actual, 2 = 5 %,
     /// 3 = 10 %, 4 = 25 %, 5 = 50 % (§7.3).
     #[must_use]
     pub const fn default_displacement_scale(&self) -> u8 {
@@ -1204,7 +1177,7 @@ impl PostProcessingSettings {
         self.default_displacement_scale
     }
 
-    /// `SimPostProcessing.DefaultNumberOfShadingIntervals`: the number of
+    /// The default number of shading intervals: the number of
     /// legend shading intervals (§7.3).
     #[must_use]
     pub const fn default_number_of_shading_intervals(&self) -> u8 {
@@ -1491,7 +1464,7 @@ mod tests {
         assert_eq!(settings.set_default_number_of_shading_intervals(5), 5);
     }
 
-    /// `UseExternalBlobs` stores any integer, non-zero = on.
+    /// The external-blobs command stores any integer, non-zero = on.
     #[test]
     fn settings_use_external_blobs_any_integer() {
         let mut settings = PostProcessingSettings::new();
@@ -1508,7 +1481,7 @@ mod tests {
     #[test]
     fn mesh_db_meta_and_defaults() {
         let db = MeshDb::new();
-        assert_eq!(db.meta_type(), "SimMeshDB");
+        assert_eq!(db.meta_type(), "MeshDatabase");
         assert_eq!(db.version(), 1);
         assert_eq!(db.revision_id(), 0);
         assert_eq!(db.content_revision(), None);
@@ -1693,7 +1666,7 @@ mod tests {
     }
 
     /// A blob path occupied by a directory makes the read fail, mapping to
-    /// `SimFailUnableToReadMeshFragmentBlobData` (code 5).
+    /// [`FAIL_UNABLE_TO_READ_MESH_FRAGMENT_BLOB_DATA`] (code 5).
     #[test]
     fn external_read_failure_maps() {
         let scratch = ScratchDir::new("read-fail");
@@ -1707,7 +1680,7 @@ mod tests {
     }
 
     /// A blob path occupied by a directory makes the write fail, mapping to
-    /// `SimFailUnableToWriteMeshFragmentBlobData` (code 5).
+    /// [`FAIL_UNABLE_TO_WRITE_MESH_FRAGMENT_BLOB_DATA`] (code 5).
     #[test]
     fn external_write_failure_maps() {
         let scratch = ScratchDir::new("write-fail");
@@ -1840,7 +1813,7 @@ mod tests {
     // ------------------------------------------------- §7.2 mesh preview manifest
 
     /// A mesh preview without its `meshManifest.xml` raises
-    /// `SimMissingMeshPreviewManifest` (code 3); with it, the check passes.
+    /// [`MESH_PREVIEW_MANIFEST_MISSING`] (code 3); with it, the check passes.
     #[test]
     fn mesh_preview_manifest_check() {
         let scratch = ScratchDir::new("manifest");
@@ -1877,7 +1850,7 @@ mod tests {
     #[test]
     fn study_owns_one_mesh_db() {
         let mut study = lss_study(1);
-        assert_eq!(study.mesh_db().meta_type(), "SimMeshDB");
+        assert_eq!(study.mesh_db().meta_type(), "MeshDatabase");
         assert_eq!(study.mesh_db().version(), 1);
         assert!(study.mesh_db().domains().is_empty());
         study.mesh_db_mut().make_domain();

@@ -295,8 +295,9 @@ impl MeshBodies {
     ///    `coordinateIndexList`/`normalVectors`/`normalIndexList` (unrepresentable
     ///    in Rust — empty slices are the null case); a `normalIndexList` whose
     ///    length differs from `coordinateIndexList`; a `coordinates` length that
-    ///    is not a multiple of 3; any index that is negative or not smaller than
-    ///    the node count;
+    ///    is not a multiple of 3; any `coordinateIndexList` index that is
+    ///    negative or not smaller than the node count (only that list is
+    ///    range-checked);
     /// 2. **normals are ignored**: once validated, `normalVectors` and
     ///    `normalIndexList` have no effect; the stored mesh gets the normals
     ///    the mesh layer computes;
@@ -325,7 +326,9 @@ impl MeshBodies {
         coordinates: &[f64],
         coordinate_index_list: &[i32],
         // §7.1 item 2: after validation the normal vectors are not passed on —
-        // only the index list is checked (length match, index range).
+        // the normal index list is checked for null and length match only, its
+        // indices are never range-checked (the product discards normals with
+        // `verticesAndIndices` receiving vertices and indices alone).
         _normal_vectors: &[f64],
         normal_index_list: &[i32],
     ) -> Result<MeshBody, MeshError> {
@@ -344,8 +347,12 @@ impl MeshBodies {
             return Err(MeshError::validation("coordinates"));
         }
         let node_count = coordinates.len() / 3;
-        // Item 1: any index negative or not smaller than the node count.
-        for &index in coordinate_index_list.iter().chain(normal_index_list.iter()) {
+        // Item 1: any coordinateIndexList index negative or not smaller than
+        // the node count. The product range-checks only coordinateIndexList:
+        // normalIndexList gets the null and length-match checks above and is
+        // then discarded with the normal vectors, so its indices are never
+        // range-checked.
+        for &index in coordinate_index_list.iter() {
             if index < 0 || index as usize >= node_count {
                 return Err(MeshError::validation("coordinateIndexList"));
             }
@@ -501,6 +508,25 @@ mod tests {
             .add_by_triangle_mesh_data(&coords, &[-1, 1, 2], &[], &[])
             .expect_err("negative index");
         assert_eq!(err.code(), ErrorCode::BadApiCallError);
+    }
+
+    /// The product range-checks only coordinateIndexList: a normalIndexList
+    /// index outside the node range is accepted (normals are discarded after
+    /// the null and length-match checks).
+    #[test]
+    fn out_of_range_normal_index_is_accepted() {
+        let mut bodies = MeshBodies::new();
+        let coords = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let body = bodies
+            .add_by_triangle_mesh_data(&coords, &[0, 1, 2], &[0.0; 9], &[99, 0, 1])
+            .expect("normal index not range-checked");
+        assert_eq!(
+            body.display_meshes()
+                .item(0)
+                .expect("mesh")
+                .triangle_count(),
+            1
+        );
     }
 
     /// §7.1 item 3: empty coordinateIndexList keeps no node → code 2 (the

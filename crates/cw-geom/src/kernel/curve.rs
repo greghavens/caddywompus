@@ -25,24 +25,67 @@ use super::spline_curve::evaluate_sided;
 /// A curve as the kernel holds it. `subset` is the part of the parameter line the curve is
 /// limited to; unbounded when it is not limited.
 #[derive(Clone, Debug)]
-pub(crate) enum KernelCurve {
+pub enum KernelCurve {
+    /// A straight line.
     Straight {
+        /// The point at parameter `0`.
         root: Point3,
+        /// The unit direction.
         direction: Vector3,
+        /// The parameter scale.
         scale: f64,
+        /// The part of the parameter line the curve is limited to.
         subset: Interval,
     },
+    /// An ellipse.
     Ellipse {
+        /// The centre.
         centre: Point3,
+        /// The unit normal.
         normal: Vector3,
+        /// The major axis, its length the major radius.
         major: Vector3,
+        /// The ratio of the minor radius to the major.
         ratio: f64,
+        /// The part of the parameter line the curve is limited to.
         subset: Interval,
     },
+    /// A spline curve.
     Spline {
+        /// The spline.
         curve: NurbsCurve<Point3>,
+        /// The part of the parameter line the curve is limited to.
         subset: Interval,
     },
+    /// A curve evaluated outside this crate, such as a curve defined by a law.
+    Evaluated {
+        /// The evaluator.
+        curve: std::sync::Arc<dyn CurveEvaluator>,
+        /// The part of the parameter line the curve is limited to.
+        subset: Interval,
+    },
+}
+
+/// A curve the kernel's root finder works on but does not evaluate itself: the evaluation
+/// and the queries the root finder makes of a curve, answered as the kernel's own curve of
+/// that kind answers them.
+pub trait CurveEvaluator: std::fmt::Debug + Send + Sync {
+    /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
+    /// below, `0` the curve's own choice); `None` where the kernel reports an error.
+    fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs>;
+    /// The curve's whole parameter range.
+    fn param_range(&self) -> Interval;
+    /// Whether the curve is periodic.
+    fn periodic(&self) -> bool;
+    /// The period, or `0` for a curve that is not periodic.
+    fn param_period(&self) -> f64;
+    /// Whether the curve is closed.
+    fn closed(&self) -> bool;
+    /// How far the curve's direction turns over `range`.
+    fn turning_angle(&self, range: &Interval) -> f64;
+    /// The knots the marching search pulls its steps back to and whether it checks each
+    /// step against a cubic, or `None` when it does neither.
+    fn seek_knots(&self) -> Option<(Vec<f64>, bool)>;
 }
 
 /// Takes an angle by whole turns into the turn centred on the middle of `subset` (on 0 when
@@ -67,14 +110,17 @@ fn map_angle_into(t: f64, subset: &Interval) -> Option<f64> {
 
 /// A cone of directions: a unit axis and a half-angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TangentCone {
+pub struct TangentCone {
+    /// The cone's axis.
     pub axis: [f64; 3],
+    /// The cone's half-angle.
     pub angle: f64,
 }
 
 /// A point and its derivatives.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CurveDerivs {
+pub struct CurveDerivs {
+    /// The point.
     pub point: [f64; 3],
     /// `derivs[k]` is the `(k + 1)`-th derivative.
     pub derivs: Vec<[f64; 3]>,
@@ -86,17 +132,18 @@ fn v(a: Vector3) -> [f64; 3] {
 
 impl KernelCurve {
     /// The part of the parameter line the curve is limited to.
-    pub(crate) fn subset(&self) -> &Interval {
+    pub fn subset(&self) -> &Interval {
         match self {
             Self::Straight { subset, .. }
             | Self::Ellipse { subset, .. }
-            | Self::Spline { subset, .. } => subset,
+            | Self::Spline { subset, .. }
+            | Self::Evaluated { subset, .. } => subset,
         }
     }
 
     /// The parameter range: the subset; for an ellipse not limited to a bounded subset,
     /// `[−π, π]`; for a spline not limited at all, its knot range.
-    pub(crate) fn param_range(&self) -> Interval {
+    pub fn param_range(&self) -> Interval {
         match self {
             Self::Straight { subset, .. } => *subset,
             Self::Ellipse { subset, .. } => {
@@ -114,6 +161,13 @@ impl KernelCurve {
                     Interval::new(r.start, r.end)
                 }
             }
+            Self::Evaluated { curve, subset } => {
+                if subset.bounds != Bounds::Neither {
+                    *subset
+                } else {
+                    curve.param_range()
+                }
+            }
         }
     }
 
@@ -121,7 +175,7 @@ impl KernelCurve {
     /// (grown by the absolute resolution) along each axis its direction is not within
     /// `1000 · 1e-10` of square to. A box empty along x narrows it to nothing.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn param_range_in(&self, bx: Option<&Bbox>) -> Interval {
+    pub fn param_range_in(&self, bx: Option<&Bbox>) -> Interval {
         let mut r = self.param_range();
         let (
             Self::Straight {
@@ -153,12 +207,12 @@ impl KernelCurve {
     }
 
     /// Whether the parameter is periodic: an ellipse not limited to a bounded subset.
-    pub(crate) fn periodic(&self) -> bool {
+    pub fn periodic(&self) -> bool {
         matches!(self, Self::Ellipse { subset, .. } if subset.bounds != Bounds::Both)
     }
 
     /// The parameter period, zero when not periodic.
-    pub(crate) fn param_period(&self) -> f64 {
+    pub fn param_period(&self) -> f64 {
         if self.periodic() {
             std::f64::consts::TAU
         } else {
@@ -168,11 +222,12 @@ impl KernelCurve {
 
     /// Whether the curve closes on itself: an ellipse not limited to less than a full turn
     /// (within `1e-10`).
-    pub(crate) fn closed(&self) -> bool {
+    pub fn closed(&self) -> bool {
         match self {
             Self::Ellipse { subset, .. } => {
                 subset.bounds != Bounds::Both || subset.length() > std::f64::consts::TAU - RESNOR
             }
+            Self::Evaluated { curve, .. } => curve.closed(),
             _ => false,
         }
     }
@@ -181,7 +236,7 @@ impl KernelCurve {
     /// tangent cones. A straight gives `(t·s)·D + R` and `s·D`; an ellipse gives
     /// `(M·c + C) + m·s` and `m·c − s·M`, rounding the point differently from
     /// [`Self::evaluate`]. `None` for a spline, which does not take this path here.
-    pub(crate) fn eval(&self, t: f64) -> Option<([f64; 3], [f64; 3])> {
+    pub fn eval(&self, t: f64) -> Option<([f64; 3], [f64; 3])> {
         match self {
             Self::Straight {
                 root,
@@ -230,7 +285,7 @@ impl KernelCurve {
                     ],
                 ))
             }
-            Self::Spline { .. } => None,
+            Self::Spline { .. } | Self::Evaluated { .. } => None,
         }
     }
 
@@ -246,7 +301,7 @@ impl KernelCurve {
     ///   `((N × (a − b))·sin(θ/2) + (a + b)·cos(θ/2)) · 0.5` and the half-angle `θ/2`.
     // The negated comparisons keep the kernel's outcome for NaN.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn tangent_cone(&self, within: Option<&Interval>) -> Option<TangentCone> {
+    pub fn tangent_cone(&self, within: Option<&Interval>) -> Option<TangentCone> {
         let (normal, subset) = match self {
             Self::Straight { direction, .. } => {
                 return Some(TangentCone {
@@ -255,7 +310,7 @@ impl KernelCurve {
                 });
             }
             Self::Ellipse { normal, subset, .. } => (normal, subset),
-            Self::Spline { .. } => return None,
+            Self::Spline { .. } | Self::Evaluated { .. } => return None,
         };
         let mut range = *subset;
         if let Some(w) = within {
@@ -316,7 +371,7 @@ impl KernelCurve {
     /// range with `0`. `None` where the kernel reports an error.
     // The negated comparison keeps the kernel's outcome for NaN.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn find_extrema(&self, u: [f64; 3]) -> Option<Vec<(f64, u8)>> {
+    pub fn find_extrema(&self, u: [f64; 3]) -> Option<Vec<(f64, u8)>> {
         let Self::Ellipse {
             normal: n,
             major: m,
@@ -385,7 +440,7 @@ impl KernelCurve {
     /// reports an error.
     // The negated comparisons keep the kernel's outcome for NaN.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub(crate) fn bound(&self, within: Option<&Interval>) -> Option<Bbox> {
+    pub fn bound(&self, within: Option<&Interval>) -> Option<Bbox> {
         let mut range = *self.subset();
         if let Some(w) = within {
             range.intersect(w);
@@ -439,13 +494,13 @@ impl KernelCurve {
                 }
                 Some(b)
             }
-            Self::Spline { .. } => None,
+            Self::Spline { .. } | Self::Evaluated { .. } => None,
         }
     }
 
     /// The point and its first `nd` derivatives at `t`, looking from `side` (`1` above, `-1`
     /// below, `0` the curve's default). `None` when the curve cannot be evaluated there.
-    pub(crate) fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs> {
+    pub fn evaluate(&self, t: f64, nd: usize, side: i8) -> Option<CurveDerivs> {
         match self {
             Self::Straight {
                 root,
@@ -516,6 +571,7 @@ impl KernelCurve {
                     derivs: e[1..].to_vec(),
                 })
             }
+            Self::Evaluated { curve, .. } => curve.evaluate(t, nd, side),
         }
     }
 }

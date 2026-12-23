@@ -12,8 +12,8 @@
 //! The body follows and runs to the next record. For objects with a secondary-index entry the
 //! body is split: the application part comes first, then, at the secondary offset, an embedded
 //! base section with its own header (the tag of the core ancestor type, the same id and root
-//! name) followed by the core part. The per-member encoding of bodies is not specified here:
-//! bodies are opaque bytes and are written back exactly.
+//! name) followed by the core part. Bodies are kept as bytes and written back exactly;
+//! [`crate::typed`] decodes them member by member.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -370,9 +370,27 @@ impl<'a> Design<'a> {
     /// repeat the record's root name. A segment built without error satisfies [`Self::check`].
     pub fn build(
         header: MetaHeader,
+        types: Vec<TypeEntry>,
+        records: &[RecordData<'_>],
+        next_object_id: u64,
+    ) -> Result<Design<'static>> {
+        Self::build_over(header, types, records, next_object_id, &[])
+    }
+
+    /// Write a segment from its records over the stream it was loaded from, as Fusion re-saves
+    /// a loaded segment: the new stream is written into a buffer as long as `loaded`, so when
+    /// the records are shorter the stream keeps that length, and the bytes past the records are
+    /// those of `loaded` at the same offsets. Building over an empty stream is [`Self::build`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build`].
+    pub fn build_over(
+        header: MetaHeader,
         mut types: Vec<TypeEntry>,
         records: &[RecordData<'_>],
         next_object_id: u64,
+        loaded: &[u8],
     ) -> Result<Design<'static>> {
         let invalid = |detail: String| F3dError::invalid(BULK, None, detail);
         let hierarchy = TypeHierarchy::new(&types)?;
@@ -450,6 +468,9 @@ impl<'a> Design<'a> {
                 write_header(&mut bulk, s.type_index, r.id, &s.root_name)?;
                 bulk.extend_from_slice(&s.data);
             }
+        }
+        if let Some(rest) = loaded.get(bulk.len()..) {
+            bulk.extend_from_slice(rest);
         }
         if previous.is_some_and(|max| next_object_id <= max) {
             return Err(F3dError::invalid(
@@ -989,6 +1010,27 @@ mod tests {
             again.record_at_offset(r.offset as usize + 3).unwrap().id(),
             4
         );
+    }
+
+    #[test]
+    fn building_over_a_longer_stream_keeps_its_length_and_tail() {
+        let plain = Design::build(MetaHeader::design(1), types(), &records(), 7).unwrap();
+        let n = plain.bulk().len();
+        // A stream longer than the records: the rebuilt one keeps its length, and the bytes
+        // past the records are the loaded stream's at the same offsets.
+        let mut loaded = vec![0xEE; n];
+        loaded.extend_from_slice(b"tail");
+        let over =
+            Design::build_over(MetaHeader::design(1), types(), &records(), 7, &loaded).unwrap();
+        assert_eq!(&over.bulk()[..n], plain.bulk());
+        assert_eq!(&over.bulk()[n..], b"tail");
+        // The last record runs to the end of the stream, as the reader frames it.
+        let last = over.records().last().unwrap();
+        assert!(last.bytes.ends_with(b"tail"));
+        // A shorter loaded stream changes nothing.
+        let short = Design::build_over(MetaHeader::design(1), types(), &records(), 7, &loaded[..3])
+            .unwrap();
+        assert_eq!(short.bulk(), plain.bulk());
     }
 
     #[test]

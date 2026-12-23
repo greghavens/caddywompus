@@ -1182,14 +1182,14 @@ impl FeatureExtrudeFinder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::recognition_loader::load;
     use crate::recognition_testkit::TableKernel;
 
     /// A square pocket 2 wide and 1 deep cut down from z = 0 into a top face: the
     /// faces are the top, the floor, then the walls at y = −1, x = 1, y = 1, x = −1.
-    fn pocket() -> (TableKernel, Vec<usize>) {
+    pub(crate) fn pocket() -> (TableKernel, Vec<usize>) {
         let mut k = TableKernel::default();
         let corner = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let ring = |k: &mut TableKernel, z: f64, s: f64, convex: bool| -> Vec<usize> {

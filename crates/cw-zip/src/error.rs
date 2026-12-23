@@ -47,7 +47,7 @@ pub enum ZipError {
     Inconsistent(&'static str),
     /// A member name given to the writer is not acceptable.
     InvalidName(String),
-    /// A size, offset or entry count does not fit the classic (non-ZIP64) format.
+    /// A size or offset does not fit the classic (non-ZIP64) header field that holds it.
     TooLarge(&'static str),
     /// A date or time cannot be represented as an MS-DOS timestamp.
     InvalidDateTime,

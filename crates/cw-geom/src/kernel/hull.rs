@@ -2,6 +2,7 @@
 //! another curve that can come close to it.
 
 use super::bbox::Bbox;
+use super::chord::Chord;
 use super::curve::KernelCurve;
 use super::cvec::normalise;
 use super::span::SpanTree;
@@ -122,7 +123,21 @@ impl Hull {
                 }
                 Some(h)
             }
-            KernelCurve::Spline { .. } => None,
+            KernelCurve::Spline { .. } | KernelCurve::Evaluated { .. } => None,
+        }
+    }
+
+    /// The kernel's `SPAN::hull_clash` with a chord: a span with no hull (a spline's) clashes
+    /// with everything; otherwise the chord is trimmed to the span's hull.
+    pub(crate) fn span_clash_chord(
+        tree: &mut SpanTree,
+        s: usize,
+        chord: &mut Chord<'_>,
+        tol: f64,
+    ) -> bool {
+        match Self::of_span(tree, s) {
+            Some(h) => h.clash_chord(chord, tol),
+            None => true,
         }
     }
 
@@ -140,6 +155,44 @@ impl Hull {
             }
         }
         true
+    }
+
+    /// The kernel's `HULL::clash` with a chord: trims the chord by each plane in turn, the
+    /// plane farthest below the midpoint of the chord's first stretch first, until nothing
+    /// is left; returns whether anything is.
+    pub(crate) fn clash_chord(&self, chord: &mut Chord<'_>, tol: f64) -> bool {
+        let lo = chord.pieces[0].lo.p();
+        let hi = chord.pieces[0].hi.p();
+        let m = [
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        ];
+        let mut d = [0.0; 6];
+        for (i, di) in d.iter_mut().enumerate() {
+            let (p, n) = (self.p[i], self.n[i]);
+            *di = ((m[1] - p[1]) * n[1] + (m[0] - p[0]) * n[0]) + (m[2] - p[2]) * n[2];
+        }
+        let mut idx = [0usize, 1, 2, 3, 4, 5];
+        loop {
+            let mut swapped = false;
+            for i in 0..5 {
+                if d[idx[i + 1]] > d[idx[i]] {
+                    idx.swap(i, i + 1);
+                    swapped = true;
+                }
+            }
+            if !swapped {
+                break;
+            }
+        }
+        for &i in &idx {
+            chord.trim_with_plane(self.p[i], self.n[i], tol);
+            if chord.is_null() {
+                break;
+            }
+        }
+        !chord.is_null()
     }
 
     /// Whether the point lies within `tol` of the inside of every plane.
@@ -208,5 +261,45 @@ mod tests {
         let hw = Hull::of_span(&mut w, 0).unwrap();
         assert!(hw.clash_point([0.0, 0.0, 0.0], 1e-9));
         assert!(!hw.clash_point([1.5, 0.0, 0.0], 1e-9));
+    }
+
+    #[test]
+    fn a_chord_is_cut_down_to_the_hull() {
+        let l = KernelCurve::Straight {
+            root: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        let mut t = SpanTree::new(&l, &Interval::new(0.0, 2.0));
+        let h = Hull::of_span(&mut t, 0).unwrap();
+        // A line along the same axis, from -1 to 3: what lies in the hull is [0, 2].
+        let other = KernelCurve::Straight {
+            root: Point3::new(-1.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        let mut c = Chord::new(&other, 0.0, 4.0);
+        assert!(h.clash_chord(&mut c, 1e-6));
+        assert!(
+            (c.pieces[0].lo.t - (1.0 - 1e-6)).abs() < 1e-9,
+            "{}",
+            c.pieces[0].lo.t
+        );
+        assert!(
+            (c.pieces[0].hi.t - (3.0 + 1e-6)).abs() < 1e-9,
+            "{}",
+            c.pieces[0].hi.t
+        );
+        // A parallel line off to the side misses it.
+        let off = KernelCurve::Straight {
+            root: Point3::new(-1.0, 1.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        let mut c = Chord::new(&off, 0.0, 4.0);
+        assert!(!h.clash_chord(&mut c, 1e-6));
     }
 }

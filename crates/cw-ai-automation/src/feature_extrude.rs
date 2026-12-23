@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use crate::fr_feature::{FrFeature, types};
 use crate::recognition_geometry::{
-    EQUAL_VECTOR, Kernel, V3, curve_type, dot, edge_middle_position, is_codirectional_to, sub,
+    EQUAL_VECTOR, Kernel, V3, dot, edge_middle_position, is_codirectional_to, is_parallel_to, sub,
 };
 
 /// Extrude operations.
@@ -16,26 +16,7 @@ pub mod operations {
     pub const CUT: i32 = 1;
 }
 
-/// A profile data object: an edge the profile runs along, with its curve type
-/// (1 open line, 2 full circle, 3 circular arc, 4 full ellipse, 5 elliptical arc).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProfileData {
-    /// The curve type.
-    pub curve_type: i32,
-    /// The edge the data was made from.
-    pub edge: usize,
-}
-
-/// `convertEdgeToFRData`: profile data for an edge whose curve is an open line, a
-/// circle, a circular arc, an ellipse or an elliptical arc; none otherwise.
-#[must_use]
-pub fn convert_edge_to_data(k: &dyn Kernel, edge: usize) -> Option<ProfileData> {
-    let t = curve_type(k, edge);
-    (1..=5).contains(&t).then_some(ProfileData {
-        curve_type: t,
-        edge,
-    })
-}
+pub use crate::fr_data::{ProfileData, convert_edge_to_data};
 
 /// A recognised extrude.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +52,18 @@ impl Default for FeatureExtrude {
 }
 
 impl FeatureExtrude {
+    /// `isMirrorToFeature`: whether `other` is an extrude along a parallel direction
+    /// with the same distance, operation, taper and number of profile objects.
+    #[must_use]
+    pub fn is_mirror_to_feature(&self, other: &Self) -> bool {
+        self.base.feature_type == other.base.feature_type
+            && is_parallel_to(self.direction, other.direction, EQUAL_VECTOR)
+            && (self.distance - other.distance).abs() <= 1e-6
+            && self.operation == other.operation
+            && (self.taper_angle - other.taper_angle).abs() <= 1e-6
+            && self.profile.len() == other.profile.len()
+    }
+
     /// `compare`: by type code; then, for extrudes along the same direction at
     /// different heights, by the direction's Z, and for extrudes along different
     /// directions, by profile face; then by distance, operation, taper and the number

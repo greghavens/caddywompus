@@ -8,7 +8,9 @@ use crate::feature_chamfer::FeatureChamfer;
 use crate::feature_extrude::FeatureExtrude;
 use crate::feature_fillet::FeatureFillet;
 use crate::feature_hole::FeatureHole;
-use crate::feature_pattern::FeatureRectangularPattern;
+use crate::feature_pattern::{
+    FeatureCircularPattern, FeatureMirrorPattern, FeatureRectangularPattern,
+};
 use crate::feature_revolve::FeatureRevolve;
 use crate::fr_feature::FrFeature;
 
@@ -27,6 +29,10 @@ pub enum FoundFeature {
     Fillet(FeatureFillet),
     /// A rectangular pattern.
     RectangularPattern(Box<FeatureRectangularPattern>),
+    /// A circular pattern.
+    CircularPattern(Box<FeatureCircularPattern>),
+    /// A mirror pattern.
+    MirrorPattern(Box<FeatureMirrorPattern>),
 }
 
 impl FoundFeature {
@@ -40,6 +46,8 @@ impl FoundFeature {
             Self::Chamfer(f) => &f.base,
             Self::Fillet(f) => &f.base,
             Self::RectangularPattern(f) => &f.pattern.base,
+            Self::CircularPattern(f) => &f.pattern.base,
+            Self::MirrorPattern(f) => &f.pattern.base,
         }
     }
 
@@ -52,16 +60,25 @@ impl FoundFeature {
             Self::Chamfer(f) => &mut f.base,
             Self::Fillet(f) => &mut f.base,
             Self::RectangularPattern(f) => &mut f.pattern.base,
+            Self::CircularPattern(f) => &mut f.pattern.base,
+            Self::MirrorPattern(f) => &mut f.pattern.base,
         }
     }
 
-    /// `compare`, by the feature's own rule: holes and extrudes compare their
-    /// parameters, every other feature its type code and id.
+    /// `compare`, by the feature's own rule: holes, extrudes and circular patterns
+    /// compare their parameters, every other feature its type code and id.
     #[must_use]
     pub fn compare(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Hole(a), Self::Hole(b)) => a.compare(b),
             (Self::Extrude(a), Self::Extrude(b)) => a.compare(b),
+            (Self::CircularPattern(a), b) => {
+                let pattern = match b {
+                    Self::CircularPattern(p) => Some(p.as_ref()),
+                    _ => None,
+                };
+                a.compare(b.base(), pattern).cmp(&0)
+            }
             _ => self.base().compare(other.base()),
         }
     }

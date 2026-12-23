@@ -333,6 +333,47 @@ impl FeatureHoleFinder {
         None
     }
 
+    /// The mode-1 search: tries the hole templates in order on `data`, each but the
+    /// first on freshly freed data, and adds the first hole a match builds. The
+    /// data is freed after each template that does not give a hole.
+    pub fn find_first(k: &dyn Kernel, data: &mut FaceGraph, out: &mut Vec<FoundFeature>) -> bool {
+        let mut elements = TemplateElements::new(k);
+        for t in HOLE_TEMPLATE_ORDER {
+            if t != Template::HoleCBoreAngle {
+                data.reset();
+            }
+            let mut template = t.graph();
+            if let Some(matched) = find_match(data, &mut template, &mut elements)
+                && let Some(hole) = t.build_hole(k, &matched)
+            {
+                out.push(FoundFeature::Hole(hole));
+                return true;
+            }
+            data.reset();
+        }
+        false
+    }
+
+    /// Searches `data` in `mode`: 0 is [`Self::find`], which always reports more
+    /// to find; 1 is [`Self::find_first`]; any other mode finds nothing.
+    pub fn find_mode(
+        &mut self,
+        k: &dyn Kernel,
+        m: &FrFeatureManager,
+        data: &mut FaceGraph,
+        mode: i32,
+        out: &mut Vec<FoundFeature>,
+    ) -> bool {
+        match mode {
+            0 => {
+                self.find(k, m, data, out);
+                true
+            }
+            1 => Self::find_first(k, data, out),
+            _ => false,
+        }
+    }
+
     /// Finds a hole in `data`, adding it to `out`; when there is none, the graph's
     /// faces are not tried again. Outside a selective run, a hole that is not in a
     /// closed region gives way to the revolve its faces belong to when revolves
@@ -462,5 +503,24 @@ mod tests {
             &mut set,
         );
         assert_eq!(set, vec![wall, wall, floor]);
+    }
+
+    #[test]
+    fn mode_one_finds_the_hole_on_already_marked_data_and_other_modes_find_nothing() {
+        let (k, _top, wall, floor) = blind_hole();
+        let m = FrFeatureManager::default();
+        let mut finder = FeatureHoleFinder::default();
+        let mut data = load(&k, &[wall, floor]).expect("graph");
+        for n in data.nodes.values_mut() {
+            n.flag = true;
+        }
+        let mut found = Vec::new();
+        assert!(finder.find_mode(&k, &m, &mut data, 1, &mut found));
+        let FoundFeature::Hole(hole) = &found[0] else {
+            panic!("a hole");
+        };
+        assert_eq!(hole.base.faces, vec![wall, floor]);
+        assert!(!finder.find_mode(&k, &m, &mut data, 2, &mut found));
+        assert_eq!(found.len(), 1);
     }
 }

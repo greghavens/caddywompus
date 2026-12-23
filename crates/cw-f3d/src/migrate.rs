@@ -1,0 +1,460 @@
+//! Migrating decoded members from an older member set of their type to the current one.
+//!
+//! Loading an object stored at an older version writes each stored member into the object field
+//! that version's member set names; every other field keeps the value the type's constructor
+//! gave it. Saving then writes the current member set. [`migrate_part`] does the same on decoded
+//! values: a member of the current set takes the stored value of the member in the same field
+//! ([`Member::same_field`]), and otherwise its constructor default ([`initial`]). Defaults the
+//! constructor does not set by itself (an identifier or a reference the application fills in
+//! when it creates the object) are left at their encoding's zero value and reported, for the
+//! design model to supply.
+
+use crate::codec::{NarrowString, WideString};
+use crate::error::{F3dError, Result};
+use crate::member_defaults::DEFAULTS;
+use crate::members::{Encoding, Member, NAMED, Object, Value, schema};
+use crate::prefix::Reference;
+use crate::registry::registered_version;
+
+/// A constructor default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Initial {
+    /// A boolean.
+    Bool(u8),
+    /// An `i8`.
+    I8(i8),
+    /// A `u8`.
+    U8(u8),
+    /// An `i16`.
+    I16(i16),
+    /// A `u16`.
+    U16(u16),
+    /// An `i32`.
+    I32(i32),
+    /// A `u32`.
+    U32(u32),
+    /// An `i64`.
+    I64(i64),
+    /// A `u64`.
+    U64(u64),
+    /// An `f32`, as its bits.
+    F32(u32),
+    /// An `f64`, as its bits.
+    F64(u64),
+    /// A narrow string.
+    Narrow(&'static [u8]),
+    /// A wide string.
+    Wide(&'static str),
+    /// A UUID, as its canonical text.
+    Uuid(&'static str),
+    /// A value of the member's value type: the type's own defaults, with these members (of the
+    /// type, or of its base types for the members those name) set otherwise.
+    Object(&'static [(Field, Initial)]),
+    /// A fixed-size group of values ([`Encoding::Struct`]), one per element.
+    Record(&'static [Initial]),
+    /// A guarded value ([`Encoding::IfSet`], [`Encoding::IfClear`]) whose flag leaves it out.
+    Flag(u8),
+    /// A value the application assigns when it creates the object; not a constructor default.
+    Assigned,
+}
+
+/// The member a default belongs to: a generated member's field number, or a named member's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// [`Member::slot`] of a generated member set.
+    Slot(u16),
+    /// [`Member::name`] of a named member set.
+    Name(&'static str),
+    /// The base type's part, whose default is an [`Initial::Object`] of its own members.
+    Base,
+}
+
+/// The defaults of one type that are not their encoding's zero value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeDefaults {
+    /// The type id.
+    pub id: &'static str,
+    /// The members and their defaults.
+    pub fields: &'static [(Field, Initial)],
+}
+
+/// The constructor default of `member` of type `type_id`, when it is not its encoding's zero.
+#[must_use]
+pub fn initial(type_id: &str, member: &Member) -> Option<Initial> {
+    let i = DEFAULTS
+        .binary_search_by(|d| d.id.as_bytes().cmp(type_id.as_bytes()))
+        .ok()?;
+    let want = if member.slot == NAMED {
+        Field::Name(member.name)
+    } else {
+        Field::Slot(member.slot)
+    };
+    DEFAULTS[i]
+        .fields
+        .iter()
+        .find(|(f, _)| *f == want)
+        .map(|(_, v)| *v)
+}
+
+/// The result of migrating one type's members.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Migrated {
+    /// The members at the current version, in wire order.
+    pub values: Vec<Value>,
+    /// The version they are laid out at.
+    pub version: u32,
+    /// Indices into `values` of members the application assigns when it creates an object;
+    /// they hold their encoding's zero value.
+    pub assigned: Vec<usize>,
+}
+
+/// Migrate `values`, the members of type `type_id` laid out at `from`, to the type's registered
+/// version. Values of value types inside them are migrated too, from the versions `versions`
+/// gives (the segment's type table).
+///
+/// # Errors
+///
+/// [`F3dError::Invalid`] for a type without a schema, a version without a member set, a value
+/// count that does not match the member set, or a carried member whose encoding changed in a way
+/// a field cannot hold.
+pub fn migrate_part(
+    type_id: &str,
+    from: u32,
+    values: &[Value],
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<Migrated> {
+    let s = schema(type_id.as_bytes())
+        .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
+    let to = registered_version(type_id.as_bytes()).unwrap_or(from);
+    let old = s.layout(from).ok_or_else(|| {
+        invalid(format!(
+            "type {type_id} has no member set at version {from}"
+        ))
+    })?;
+    let new = s
+        .layout(to)
+        .ok_or_else(|| invalid(format!("type {type_id} has no member set at version {to}")))?;
+    if old.len() != values.len() {
+        return Err(invalid(format!(
+            "type {type_id} version {from} has {} members, not {}",
+            old.len(),
+            values.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(new.len());
+    let mut assigned = Vec::new();
+    for m in new {
+        // the last stored member of the field wins, as when a load writes them in turn
+        let carried = old.iter().zip(values).rev().find(|(o, _)| o.same_field(m));
+        let v = match carried {
+            Some((o, v)) => carry(&o.encoding, &m.encoding, v, versions)?,
+            None => match initial(type_id, m) {
+                Some(Initial::Assigned) => {
+                    assigned.push(out.len());
+                    zero(&m.encoding)?
+                }
+                Some(i) => value_of(i, &m.encoding)?,
+                None => zero(&m.encoding)?,
+            },
+        };
+        out.push(v);
+    }
+    if from != to {
+        crate::migrators::apply(type_id, from, values, &mut out)?;
+    }
+    Ok(Migrated {
+        values: out,
+        version: to,
+        assigned,
+    })
+}
+
+/// Migrate a decoded value object (and its base types' parts) to the registered versions.
+///
+/// # Errors
+///
+/// As [`migrate_part`].
+pub fn migrate_object(object: &Object, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Object> {
+    let values: Vec<Value> = object.members.iter().map(|(_, v)| v.clone()).collect();
+    let m = migrate_part(object.type_id, object.version, &values, versions)?;
+    object_from(
+        object.type_id,
+        m.version,
+        m.values,
+        object.base.as_deref(),
+        versions,
+    )
+}
+
+fn object_from(
+    type_id: &'static str,
+    version: u32,
+    values: Vec<Value>,
+    base: Option<&Object>,
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<Object> {
+    let s = schema(type_id.as_bytes())
+        .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
+    let layout = s.layout(version).unwrap_or(&[]);
+    let members = layout.iter().map(|m| m.name).zip(values).collect();
+    let base = match base {
+        Some(b) => Some(Box::new(migrate_object(b, versions)?)),
+        None => None,
+    };
+    Ok(Object {
+        type_id,
+        version,
+        members,
+        base,
+    })
+}
+
+fn carry(
+    from: &Encoding,
+    to: &Encoding,
+    v: &Value,
+    versions: &dyn Fn(&str) -> Option<u32>,
+) -> Result<Value> {
+    if from == to {
+        return nested(v, versions);
+    }
+    // a field keeps its storage: a stored number of another width or sign is converted
+    let n = match v {
+        Value::Bool(x) | Value::U8(x) => Some(i128::from(*x)),
+        Value::I8(x) => Some(i128::from(*x)),
+        Value::I16(x) => Some(i128::from(*x)),
+        Value::U16(x) => Some(i128::from(*x)),
+        Value::I32(x) => Some(i128::from(*x)),
+        Value::U32(x) => Some(i128::from(*x)),
+        Value::I64(x) => Some(i128::from(*x)),
+        Value::U64(x) => Some(i128::from(*x)),
+        _ => None,
+    };
+    if let Some(n) = n {
+        // the conversions truncate as a store of the wider value into the field would
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let c = match to {
+            Encoding::Bool => Some(Value::Bool(u8::from(n != 0))),
+            Encoding::U8 => Some(Value::U8(n as u8)),
+            Encoding::I8 => Some(Value::I8(n as i8)),
+            Encoding::I16 => Some(Value::I16(n as i16)),
+            Encoding::U16 => Some(Value::U16(n as u16)),
+            Encoding::I32 => Some(Value::I32(n as i32)),
+            Encoding::U32 => Some(Value::U32(n as u32)),
+            Encoding::I64 => Some(Value::I64(n as i64)),
+            Encoding::U64 => Some(Value::U64(n as u64)),
+            _ => None,
+        };
+        if let Some(c) = c {
+            return Ok(c);
+        }
+    }
+    match (from, to, v) {
+        (
+            Encoding::Strong | Encoding::Passive,
+            Encoding::Strong,
+            Value::Strong(r) | Value::Passive(r),
+        ) => Ok(Value::Strong(r.clone())),
+        (
+            Encoding::Strong | Encoding::Passive,
+            Encoding::Passive,
+            Value::Strong(r) | Value::Passive(r),
+        ) => Ok(Value::Passive(r.clone())),
+        _ => Err(invalid(format!(
+            "a field changed from {from:?} to {to:?}, which a stored value cannot be carried across"
+        ))),
+    }
+}
+
+/// `v` with the value objects inside it migrated.
+fn nested(v: &Value, versions: &dyn Fn(&str) -> Option<u32>) -> Result<Value> {
+    Ok(match v {
+        Value::Object(o) => {
+            let at = versions(o.type_id).unwrap_or(o.version);
+            let o = Object {
+                version: at,
+                ..o.clone()
+            };
+            Value::Object(migrate_object(&o, versions)?)
+        }
+        Value::Seq(items) => Value::Seq(
+            items
+                .iter()
+                .map(|x| nested(x, versions))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Pairs(items) => Value::Pairs(
+            items
+                .iter()
+                .map(|(a, b)| Ok((nested(a, versions)?, nested(b, versions)?)))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Optional(x) => Value::Optional(match x {
+            Some(x) => Some(Box::new(nested(x, versions)?)),
+            None => None,
+        }),
+        Value::Pair(a, b) => Value::Pair(
+            Box::new(nested(a, versions)?),
+            Box::new(nested(b, versions)?),
+        ),
+        Value::Record(items) => Value::Record(
+            items
+                .iter()
+                .map(|x| nested(x, versions))
+                .collect::<Result<_>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// The value of default `i` for a member of `encoding`.
+pub(crate) fn value_of(i: Initial, encoding: &Encoding) -> Result<Value> {
+    Ok(match i {
+        Initial::Bool(x) => Value::Bool(x),
+        Initial::I8(x) => Value::I8(x),
+        Initial::U8(x) => Value::U8(x),
+        Initial::I16(x) => Value::I16(x),
+        Initial::U16(x) => Value::U16(x),
+        Initial::I32(x) => Value::I32(x),
+        Initial::U32(x) => Value::U32(x),
+        Initial::I64(x) => Value::I64(x),
+        Initial::U64(x) => Value::U64(x),
+        Initial::F32(x) => Value::F32(x),
+        Initial::F64(x) => Value::F64(x),
+        Initial::Narrow(x) => Value::Narrow(NarrowString::from_bytes(x)),
+        Initial::Wide(x) => Value::Wide(WideString::from(x)),
+        Initial::Uuid(x) => Value::Uuid(WideString::from(x)),
+        Initial::Flag(f) => Value::Flagged(f, None),
+        Initial::Record(items) => {
+            let Encoding::Struct(es) = encoding else {
+                return Err(invalid(format!(
+                    "a record default for a {encoding:?} member"
+                )));
+            };
+            Value::Record(
+                es.iter()
+                    .zip(items)
+                    .map(|(e, i)| value_of(*i, e))
+                    .collect::<Result<_>>()?,
+            )
+        }
+        Initial::Object(fields) => {
+            let Encoding::Value(t) = encoding else {
+                return Err(invalid(format!(
+                    "a value default for a {encoding:?} member"
+                )));
+            };
+            let mut o = fresh(t)?;
+            set_fields(&mut o, fields)?;
+            Value::Object(o)
+        }
+        Initial::Assigned => zero(encoding)?,
+    })
+}
+
+/// Set the members `fields` name in `o`'s own part, and in its base part for [`Field::Base`].
+fn set_fields(o: &mut Object, fields: &[(Field, Initial)]) -> Result<()> {
+    for (f, i) in fields {
+        if *f == Field::Base {
+            let Initial::Object(inner) = i else {
+                return Err(invalid(format!(
+                    "{}: a base default that is not a value",
+                    o.type_id
+                )));
+            };
+            let base = o
+                .base
+                .as_deref_mut()
+                .ok_or_else(|| invalid(format!("{} has no base part", o.type_id)))?;
+            set_fields(base, inner)?;
+            continue;
+        }
+        let layout = schema(o.type_id.as_bytes())
+            .and_then(|s| s.layout(o.version))
+            .unwrap_or(&[]);
+        let k = layout
+            .iter()
+            .position(|m| match f {
+                Field::Slot(n) => m.slot == *n,
+                Field::Name(n) => m.slot == NAMED && m.name == *n,
+                Field::Base => false,
+            })
+            .ok_or_else(|| invalid(format!("{} has no member {f:?}", o.type_id)))?;
+        o.members[k].1 = value_of(*i, &layout[k].encoding)?;
+    }
+    Ok(())
+}
+
+/// The value a freshly constructed object holds in a member of `encoding` whose constructor
+/// leaves it at its type's empty state.
+///
+/// # Errors
+///
+/// [`F3dError::Invalid`] for an encoding whose empty state is not defined by its layout.
+pub fn zero(encoding: &Encoding) -> Result<Value> {
+    Ok(match encoding {
+        Encoding::Bool => Value::Bool(0),
+        Encoding::I8 => Value::I8(0),
+        Encoding::U8 => Value::U8(0),
+        Encoding::I16 => Value::I16(0),
+        Encoding::U16 => Value::U16(0),
+        Encoding::I32 => Value::I32(0),
+        Encoding::U32 => Value::U32(0),
+        Encoding::I64 => Value::I64(0),
+        Encoding::U64 => Value::U64(0),
+        Encoding::F32 => Value::F32(0),
+        Encoding::F64 => Value::F64(0),
+        Encoding::Narrow => Value::Narrow(NarrowString::from_bytes(Vec::new())),
+        Encoding::Wide => Value::Wide(WideString::from("")),
+        Encoding::Uuid => Value::Uuid(WideString::from("00000000-0000-0000-0000-000000000000")),
+        Encoding::Strong => Value::Strong(Reference::Null),
+        Encoding::Passive => Value::Passive(Reference::Null),
+        Encoding::Value(t) => Value::Object(fresh(t)?),
+        Encoding::Seq(_) => Value::Seq(Vec::new()),
+        Encoding::Pairs(..) => Value::Pairs(Vec::new()),
+        Encoding::Optional(_) => Value::Optional(None),
+        Encoding::Pair(a, b) => Value::Pair(Box::new(zero(a)?), Box::new(zero(b)?)),
+        Encoding::Struct(es) => Value::Record(es.iter().map(zero).collect::<Result<_>>()?),
+        other => {
+            return Err(invalid(format!(
+                "{other:?} has no empty state defined by its layout"
+            )));
+        }
+    })
+}
+
+/// A value of type `type_id` as its constructor makes it, at the registered version.
+///
+/// # Errors
+///
+/// [`F3dError::Invalid`] for a type without a schema or a member without a defined empty state.
+pub fn fresh(type_id: &str) -> Result<Object> {
+    let s = schema(type_id.as_bytes())
+        .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
+    let version = registered_version(type_id.as_bytes())
+        .or_else(|| s.versions.last().map(|v| v.version))
+        .unwrap_or(0);
+    let layout = s.layout(version).unwrap_or(&[]);
+    let mut members = Vec::with_capacity(layout.len());
+    for m in layout {
+        let v = match initial(s.id, m) {
+            Some(Initial::Assigned) | None => zero(&m.encoding)?,
+            Some(i) => value_of(i, &m.encoding)?,
+        };
+        members.push((m.name, v));
+    }
+    let base = match s.base {
+        Some(b) => Some(Box::new(fresh(b)?)),
+        None => None,
+    };
+    Ok(Object {
+        type_id: s.id,
+        version,
+        members,
+        base,
+    })
+}
+
+fn invalid(message: String) -> F3dError {
+    F3dError::invalid("migration", None, message)
+}

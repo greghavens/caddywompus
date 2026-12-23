@@ -640,35 +640,85 @@ impl PolygonMesh {
     }
 
     /// The signed-distance comparison against another mesh (§9.5
-    /// `compareWith`, preview).
+    /// `compareWith`).
     ///
     /// Output element *i* is the signed distance from node *i* of this mesh to
     /// its nearest point on the other mesh: **positive** on the side the other
     /// mesh's normal points to, negative on the opposite side; exactly
     /// `nodeCount` entries. `transform`/`transformOther` are applied first (null
-    /// means identity).
+    /// means identity): both meshes' vertices are widened f32→f64 and
+    /// transformed in f64 before the comparison.
     ///
-    /// The settled validation: a null `otherMesh` is an error (code 3); the other
-    /// mesh must be a mesh-body `PolygonMesh` (a mesh of another implementation
-    /// class is an error, code 2). The comparison itself runs in Fusion's
-    /// mesh-comparison library: a known gap, recorded as such.
+    /// The comparison pipeline (kernel `meshCompare` → `computeVertexDistances`
+    /// → per-vertex nearest-triangle lookup): the other mesh contributes one
+    /// surface record per **triangle** face (quads and n-gons do not
+    /// contribute); each record holds the three transformed vertices and the
+    /// face normal computed from the transformed vertices — the cross product
+    /// of the two edge vectors, rescaled to unit length only when its length is
+    /// strictly above the 1e-12 tolerance. Every node of this mesh is a query
+    /// point; the distance to the query is the unsigned point-triangle distance
+    /// to the nearest record, signed by the dot product of (query − closest
+    /// point) with the record's normal (negative dot product flips the sign).
+    ///
+    /// A vertex whose distance computation yields no finite result (every
+    /// candidate NaN or infinite) reports `0.0`. Faces with out-of-range node
+    /// indices are skipped (the kernel's own meshes never carry them).
     ///
     /// # Errors
-    /// Code 3 for a null `other`; code 2 because the mesh comparison is not reproduced
-    /// (known gap).
+    /// Code 3 for a null `other`; code 2 when the other mesh has no triangle
+    /// faces (the kernel's empty-record failure).
     pub fn compare_with(
         &self,
         other: Option<&PolygonMesh>,
-        _transform: Option<&cw_math::Matrix4>,
-        _transform_other: Option<&cw_math::Matrix4>,
+        transform: Option<&cw_math::Matrix4>,
+        transform_other: Option<&cw_math::Matrix4>,
     ) -> Result<Vec<f32>, MeshError> {
         let other = other.ok_or_else(|| MeshError::validation("otherMesh"))?;
-        // The "other implementation class" code-2 case cannot be expressed in
-        // Rust (no runtime class tag); noted here for the differential hook.
-        let _ = other;
-        Err(MeshError::internal(
-            "compareWith: mesh comparison is not reproduced (known gap, section 14)",
-        ))
+
+        // Effective matrices: the product composes the caller transform with
+        // the mesh body's placement; this layer has no body placement, so the
+        // effective matrix is the caller's transform or the identity.
+        let eff_self = transform.copied().unwrap_or_default();
+        let eff_other = transform_other.copied().unwrap_or_default();
+
+        // Surface records from the other mesh, in face order.
+        let records = build_compare_records(other, &eff_other);
+        if records.is_empty() {
+            return Err(MeshError::internal(
+                "compareWith: the other mesh has no triangle faces",
+            ));
+        }
+
+        // One signed distance per node of this mesh, in node order.
+        let mut out = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let query = transform_point_f64(&eff_self, *node);
+            // Nearest record: linear scan keeping the strict minimum, matching
+            // the kernel's tree scan except that an exact tie could resolve to
+            // a different record (the tree orders candidate subtrees by
+            // bounding-box distance first).
+            let mut best_dist = f64::MAX;
+            let mut best: Option<([f64; 3], [f64; 3])> = None;
+            for record in &records {
+                let (dist, closest) = distance_vertex_triangle(query, record);
+                if dist < best_dist {
+                    best_dist = dist;
+                    best = Some((closest, record.normal));
+                }
+            }
+            match best {
+                None => out.push(0.0),
+                Some((closest, normal)) => {
+                    // Sign: ((q.y − c.y)·N.y + (q.x − c.x)·N.x) + (q.z − c.z)·N.z.
+                    let dot = ((query[1] - closest[1]) * normal[1]
+                        + (query[0] - closest[0]) * normal[0])
+                        + (query[2] - closest[2]) * normal[2];
+                    let dist = if dot < 0.0 { -best_dist } else { best_dist };
+                    out.push(dist as f32);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The 3-D convex hull (§9.5 `convexHull`).
@@ -749,6 +799,173 @@ impl PolygonMesh {
             .collect();
 
         Ok((positions, triangles))
+    }
+}
+
+/// The kernel's surface-triangle record: three transformed vertices plus the
+/// face normal computed from them.
+struct CompareRecord {
+    v0: [f64; 3],
+    v1: [f64; 3],
+    v2: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// Builds the surface records from `mesh`'s triangle faces, in face order,
+/// transforming every vertex by `eff` (widened f32→f64 first). The normal is
+/// the cross product of the two transformed edge vectors — rescaled to unit
+/// length only when its length is positive and strictly above the 1e-12
+/// normalization tolerance. Faces with out-of-range node indices are skipped
+/// (the kernel's own meshes never carry them).
+fn build_compare_records(mesh: &PolygonMesh, eff: &cw_math::Matrix4) -> Vec<CompareRecord> {
+    let mut records = Vec::new();
+    for face in &mesh.faces {
+        let PolygonFace::Triangle(indices) = face else {
+            continue;
+        };
+        let (Some(v0), Some(v1), Some(v2)) = (
+            transformed_node(mesh, indices[0], eff),
+            transformed_node(mesh, indices[1], eff),
+            transformed_node(mesh, indices[2], eff),
+        ) else {
+            continue;
+        };
+        let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+        let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+        let mut normal = cross_product(e1, e2);
+        if 0.0 < vector_length(normal) {
+            normalize_vector(&mut normal);
+        }
+        records.push(CompareRecord { v0, v1, v2, normal });
+    }
+    records
+}
+
+/// One node of `mesh`, widened f32→f64 and transformed by `eff`; `None` when
+/// the index is out of range.
+fn transformed_node(mesh: &PolygonMesh, index: i32, eff: &cw_math::Matrix4) -> Option<[f64; 3]> {
+    let idx = usize::try_from(index).ok()?;
+    Some(transform_point_f64(eff, *mesh.nodes.get(idx)?))
+}
+
+/// A node widened f32→f64 and transformed by an affine matrix in f64.
+fn transform_point_f64(m: &cw_math::Matrix4, node: [f32; 3]) -> [f64; 3] {
+    let p = m.transform_point(Point3::new(
+        f64::from(node[0]),
+        f64::from(node[1]),
+        f64::from(node[2]),
+    ));
+    [p.x, p.y, p.z]
+}
+
+/// The kernel's point-triangle distance: the unsigned distance from `p` to
+/// the record's triangle and the closest point on it, in the kernel's exact
+/// f64 operation order.
+fn distance_vertex_triangle(p: [f64; 3], record: &CompareRecord) -> (f64, [f64; 3]) {
+    let v0 = record.v0;
+    let e1 = [
+        record.v1[0] - v0[0],
+        record.v1[1] - v0[1],
+        record.v1[2] - v0[2],
+    ];
+    let e2 = [
+        record.v2[0] - v0[0],
+        record.v2[1] - v0[1],
+        record.v2[2] - v0[2],
+    ];
+    let d = [p[0] - v0[0], p[1] - v0[1], p[2] - v0[2]];
+    let normal = record.normal;
+    let c0 = cross_product(e2, normal);
+    let denominator = dot_product(e1, c0);
+    if denominator.abs() <= 0.0 {
+        // Degenerate triangle (or NaN denominator): closest is v0.
+        return (vector_length(d), v0);
+    }
+    let u = dot_product(d, c0) / denominator;
+    let c1 = cross_product(d, normal);
+    let v = dot_product(e1, c1) / denominator;
+    let closest = if u < 0.0 || v < 0.0 {
+        if u <= 0.0 && v <= 0.0 {
+            // Corner region at v0.
+            v0
+        } else if u <= 0.0 {
+            closest_point_on_segment(e2, v0, p)
+        } else {
+            closest_point_on_segment(e1, v0, p)
+        }
+    } else if 1.0 <= u + v {
+        let far_edge = [
+            record.v2[0] - record.v1[0],
+            record.v2[1] - record.v1[1],
+            record.v2[2] - record.v1[2],
+        ];
+        closest_point_on_segment(far_edge, record.v1, p)
+    } else {
+        // Interior: (u·e1 + v0) + v·e2.
+        [
+            (e1[0] * u + v0[0]) + e2[0] * v,
+            (e1[1] * u + v0[1]) + e2[1] * v,
+            (e1[2] * u + v0[2]) + e2[2] * v,
+        ]
+    };
+    let diff = [p[0] - closest[0], p[1] - closest[1], p[2] - closest[2]];
+    (vector_length(diff), closest)
+}
+
+/// The closest point on the segment `base → base + edge`: the edge direction
+/// is the edge divided by its length (only when the length is positive), and
+/// the segment parameter is the projection of (p − base) clamped to [0, len].
+fn closest_point_on_segment(edge: [f64; 3], base: [f64; 3], p: [f64; 3]) -> [f64; 3] {
+    let d = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
+    let len = vector_length(edge);
+    let dir = if 0.0 < len {
+        [edge[0] / len, edge[1] / len, edge[2] / len]
+    } else {
+        edge
+    };
+    let dot = dot_product(dir, d);
+    let t = if dot <= len {
+        if 0.0 <= dot { dot } else { 0.0 }
+    } else {
+        len
+    };
+    [
+        t * dir[0] + base[0],
+        t * dir[1] + base[1],
+        t * dir[2] + base[2],
+    ]
+}
+
+/// The vector length: `sqrt((y·y + x·x) + z·z)`.
+fn vector_length(v: [f64; 3]) -> f64 {
+    ((v[1] * v[1] + v[0] * v[0]) + v[2] * v[2]).sqrt()
+}
+
+/// The cross product `a × b`: out.x = b.z·a.y − b.y·a.z; out.y = b.x·a.z −
+/// a.x·b.z; out.z = a.x·b.y − b.x·a.y.
+fn cross_product(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        b[2] * a[1] - b[1] * a[2],
+        b[0] * a[2] - a[0] * b[2],
+        a[0] * b[1] - b[0] * a[1],
+    ]
+}
+
+/// The dot product: (b.y·a.y + b.x·a.x) + b.z·a.z.
+fn dot_product(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (b[1] * a[1] + b[0] * a[0]) + b[2] * a[2]
+}
+
+/// Rescales a vector to unit length, but only when its length is strictly
+/// above the 1e-12 normalization tolerance; otherwise it is left unchanged.
+fn normalize_vector(v: &mut [f64; 3]) {
+    const NORMALIZE_TOL: f64 = 1e-12;
+    let len = vector_length(*v);
+    if NORMALIZE_TOL < len {
+        let inv = 1.0 / len;
+        v[0] *= inv;
+        v[1] *= inv;
+        v[2] *= inv; // the product computes inv·z; multiplication is commutative
     }
 }
 
@@ -1032,6 +1249,111 @@ mod tests {
         let mesh = PolygonMesh::new();
         let err = mesh.compare_with(None, None, None).expect_err("null other");
         assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
+    }
+
+    /// Builds the unit reference triangle (0,0,0), (10,0,0), (0,10,0) with
+    /// normal +z, and a query mesh with one node above and one below.
+    fn compare_fixtures() -> (PolygonMesh, PolygonMesh) {
+        let mut other = PolygonMesh::new();
+        other.add_node([0.0, 0.0, 0.0]);
+        other.add_node([10.0, 0.0, 0.0]);
+        other.add_node([0.0, 10.0, 0.0]);
+        other.add_face(PolygonFace::Triangle([0, 1, 2]));
+        let mut mesh = PolygonMesh::new();
+        mesh.add_node([0.0, 0.0, 5.0]);
+        mesh.add_node([0.0, 0.0, -3.0]);
+        (mesh, other)
+    }
+
+    /// §9.5: signed distance to the nearest point — positive above the
+    /// triangle's normal side, negative below; the closest point is the v0
+    /// corner for both queries.
+    #[test]
+    fn compare_with_signed_distance() {
+        let (mesh, other) = compare_fixtures();
+        let out = mesh
+            .compare_with(Some(&other), None, None)
+            .expect("compare");
+        assert_eq!(out, vec![5.0, -3.0]);
+    }
+
+    /// §9.5: the other mesh's transform moves its surface: the plane is now
+    /// z=10, so both queries are on the negative side.
+    #[test]
+    fn compare_with_applies_other_transform() {
+        let (mesh, other) = compare_fixtures();
+        let t = cw_math::Matrix4::from_translation(cw_math::Vector3::new(0.0, 0.0, 10.0));
+        let out = mesh
+            .compare_with(Some(&other), None, Some(&t))
+            .expect("compare");
+        assert_eq!(out, vec![-5.0, -13.0]);
+    }
+
+    /// §9.5: the normal comes from the face winding — reversing the face
+    /// flips both signs (the distances themselves are unchanged).
+    #[test]
+    fn compare_with_winding_flips_sign() {
+        let (mesh, _) = compare_fixtures();
+        let mut flipped = PolygonMesh::new();
+        flipped.add_node([0.0, 0.0, 0.0]);
+        flipped.add_node([10.0, 0.0, 0.0]);
+        flipped.add_node([0.0, 10.0, 0.0]);
+        flipped.add_face(PolygonFace::Triangle([0, 2, 1]));
+        let out = mesh
+            .compare_with(Some(&flipped), None, None)
+            .expect("compare");
+        assert_eq!(out, vec![-5.0, 3.0]);
+    }
+
+    /// §9.5: quads and n-gons do not contribute surface records; a mesh
+    /// without triangle faces fails with code 2.
+    #[test]
+    fn compare_with_no_triangles_is_code_2() {
+        let mesh = PolygonMesh::new();
+        let mut quad_only = PolygonMesh::new();
+        quad_only.add_node([0.0, 0.0, 0.0]);
+        quad_only.add_node([1.0, 0.0, 0.0]);
+        quad_only.add_node([1.0, 1.0, 0.0]);
+        quad_only.add_node([0.0, 1.0, 0.0]);
+        quad_only.add_face(PolygonFace::Quad([0, 1, 2, 3]));
+        for other in [&quad_only, &PolygonMesh::new()] {
+            let err = mesh
+                .compare_with(Some(other), None, None)
+                .expect_err("no triangles");
+            assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+        }
+    }
+
+    /// §9.5: a NaN query yields no finite candidate distance, so the entry
+    /// is 0.0; other queries are unaffected.
+    #[test]
+    fn compare_with_nan_query_is_zero() {
+        let (_, other) = compare_fixtures();
+        let mut mesh = PolygonMesh::new();
+        mesh.add_node([f32::NAN, 0.0, 0.0]);
+        mesh.add_node([0.0, 0.0, 5.0]);
+        let out = mesh
+            .compare_with(Some(&other), None, None)
+            .expect("compare");
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 5.0);
+    }
+
+    /// §9.5: a collinear (zero-area) face keeps its zero normal and takes
+    /// the degenerate path: distance to v0, unsigned when the sign dot is 0.
+    #[test]
+    fn compare_with_degenerate_triangle() {
+        let mut other = PolygonMesh::new();
+        other.add_node([0.0, 0.0, 0.0]);
+        other.add_node([5.0, 0.0, 0.0]);
+        other.add_node([10.0, 0.0, 0.0]);
+        other.add_face(PolygonFace::Triangle([0, 1, 2]));
+        let mut mesh = PolygonMesh::new();
+        mesh.add_node([0.0, 0.0, 3.0]);
+        let out = mesh
+            .compare_with(Some(&other), None, None)
+            .expect("compare");
+        assert_eq!(out, vec![3.0]);
     }
 
     /// §9.5: convexHull fails (false) with no vertices.

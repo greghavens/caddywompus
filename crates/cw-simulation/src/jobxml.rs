@@ -4,7 +4,7 @@
 //!
 //! Element and attribute names come from the controller's string data (the
 //! §6.6 vocabulary); the nesting and ordering are the settled reading of
-//! §6.1/§6.3 (transcribing the writer vfunctions' order is open spec
+//! §6.1/§6.3 (the exact order of each writer is an open spec
 //! question U-16). The conventions below are the port's documented reading:
 //!
 //! - `<?xml version="1.0" encoding="UTF-8"?>` declaration, two-space

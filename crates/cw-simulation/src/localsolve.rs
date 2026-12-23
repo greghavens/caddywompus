@@ -17,7 +17,7 @@
 //!
 //! * The solve folder is created under [`std::env::temp_dir`], named by
 //!   the process id and a per-process sequence (the spec fixes no location);
-//!   it is kept after the run.
+//!   it is removed once the run has copied its results into the study.
 //! * `/ind:` carries the pipe's two file descriptors as the parent sees
 //!   them, the write side second (ext §6.2 leaves which side writes open —
 //!   U-15); the writer end is wired to the child's stdout, so the pipe
@@ -191,16 +191,53 @@ pub(crate) fn run_local_pipeline(
         .executable()
         .to_path_buf();
     let outcome = run_pipeline(sims, pos, mesh_only, &executable);
-    let (messages, failed) = match &outcome {
-        PipelineOutcome::Success(messages) => (messages.clone(), false),
-        PipelineOutcome::Failure(messages) => (messages.clone(), true),
+    let (messages, failed) = match outcome {
+        PipelineOutcome::Success(messages) => (messages, false),
+        PipelineOutcome::Failure(messages) => (messages, true),
     };
+    finish_run(sims, pos, mesh_only, messages, failed)
+}
+
+/// Runs the study at `pos` through the in-process mesher and solver
+/// ([`crate::insolve`]), with no external executable, and returns the
+/// completed job future. The caller has run the §5.2 checks and entered the
+/// in-progress state; the outcome is committed exactly as for an external
+/// run.
+#[must_use]
+pub(crate) fn run_in_process_pipeline(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+) -> StudyFuture {
+    let outcome = crate::insolve::run(sims, pos, mesh_only);
+    finish_run(sims, pos, mesh_only, outcome.messages, outcome.failed)
+}
+
+/// Commits a run's outcome and builds its future: a failure is recorded as
+/// the document's last error with code 5, and the failed future carries the
+/// error messages joined with "; ".
+fn finish_run(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+    messages: Vec<SolveDetailsMessage>,
+    failed: bool,
+) -> StudyFuture {
     apply_outcome(sims, pos, mesh_only, &messages, failed);
     let mut future = StudyFuture::new();
     if failed {
-        let detail = messages
+        let is_error = |m: &&SolveDetailsMessage| {
+            m.severity() == SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity
+        };
+        let errors: Vec<&SolveDetailsMessage> = messages.iter().filter(is_error).collect();
+        let shown: Vec<&SolveDetailsMessage> = if errors.is_empty() {
+            messages.iter().collect()
+        } else {
+            errors
+        };
+        let detail = shown
             .iter()
-            .map(SolveDetailsMessage::message)
+            .map(|m| m.message())
             .collect::<Vec<_>>()
             .join("; ");
         sims.record_last_error(SimError::new(ErrorCode::OperationFailed, detail.clone()));
@@ -273,8 +310,30 @@ fn run_pipeline(
             return failure(format!("the solve folder could not be created: {e}"));
         }
     };
+    let outcome = run_in_folder(sims, pos, mesh_only, executable, &folder);
+    // The results were copied into the study's mesh database, so the solve
+    // folder is not needed afterwards; it is removed so solves leave nothing
+    // behind in the temp dir.
+    let _ = std::fs::remove_dir_all(&folder);
+    outcome
+}
+
+/// Steps 2 to 7 of [`run_pipeline`] in an existing solve folder.
+fn run_in_folder(
+    sims: &mut Simulations,
+    pos: usize,
+    mesh_only: bool,
+    executable: &Path,
+    folder: &Path,
+) -> PipelineOutcome {
+    let failure = |message: String| {
+        PipelineOutcome::Failure(vec![SolveDetailsMessage::new(
+            SolveDetailsMessageSeverities::ErrorSolveDetailsMessageSeverity,
+            message,
+        )])
+    };
     // 2. The job XML (§6.1/§6.6).
-    if let Err(message) = write_job_files(sims, pos, &folder) {
+    if let Err(message) = write_job_files(sims, pos, folder) {
         return failure(message);
     }
     // 3. The progress pipe and the command line (ext §6.2).
@@ -285,7 +344,7 @@ fn run_pipeline(
         }
     };
     let ind = (reader.as_fd().as_raw_fd(), writer.as_fd().as_raw_fd());
-    let args = solver_args(&folder, ind, mesh_only);
+    let args = solver_args(folder, ind, mesh_only);
     // A start that fails with "text file busy" (the executable was just
     // written and another process still holds it open for writing during a
     // fork) is retried a bounded number of times before it is reported.
@@ -335,7 +394,7 @@ fn run_pipeline(
     // do not block); the study's results are attached on success (§7.2).
     let has_errors = entries.iter().any(|entry| !entry.warning);
     if status.success() && !has_errors {
-        match attach_results(sims, pos, &folder) {
+        match attach_results(sims, pos, folder) {
             Ok(()) => return PipelineOutcome::Success(progress_messages(&frames)),
             Err(e) => return failure(e.message().to_string()),
         }

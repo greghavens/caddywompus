@@ -142,20 +142,20 @@ fn thickness_refresh_report_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn empty_rename_message() {
-    // SM-12: the modeled reading — an empty rename fails with the null-check literal
-    // "Invalid name" (code 3) and preserves the name; the exact Fusion literal is not in
-    // the dumped string table.
+fn empty_rename_succeeds() {
+    // SM-12 settled 2026-12-22: the rename setter's only name rejection is the NULL
+    // pointer gate ("Invalid name", code 3). An empty string is a valid non-NULL pointer
+    // on every bridge (C++ wrapper c_str(), JS binding buffer, JSON asHString fills a
+    // std::string), so "" passes the gate, the by-name lookup finds no empty-named rule,
+    // and the rename succeeds — the rule takes the empty name. §22.1's "empty rename
+    // fails code 3" is not reproducible from the dumped bodies.
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
         .add_by_copy(&library.item(0).expect("BuiltInRule1"), "R")
         .expect("added");
-    let err = rule.set_name("").expect_err("empty fails");
-    assert_eq!(err.message(), "Invalid name");
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert_eq!(rule.name(), "R");
+    rule.set_name("").expect("empty rename accepted");
+    assert_eq!(rule.name(), "");
 }
 
 #[test]
@@ -255,57 +255,55 @@ fn corner_undefined_message() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn value_setter_does_not_activate() {
-    // SM-18: the modeled reading — setting an `*Value` on an inactive input override only
-    // stores the value; the override stays off and the value accessor reads null until
-    // `setOverride` turns it on.
+fn value_setter_activates() {
+    // SM-18 settled 2026-12-22: the decompiled *Value setter stores the value and then
+    // writes the overridden flag (`field_0x40 = 1`), which `isOverridden` reads in the input
+    // context — so setting an *Value on an inactive input override turns the override on and
+    // the value accessor reads it back. The modeled "stores without activating" reading is
+    // refuted. (The shape-gated relief setters behave differently — `widthValue` does not set
+    // the flag — but this pin is the bend-radius case.)
     let mut radius = BendRadiusOverride::input();
     assert!(
         radius
             .set_bend_radius_value(ValueInput::Real(0.5))
             .expect("input context")
     );
-    assert!(!radius.is_overridden());
-    assert!(radius.bend_radius_value().is_none());
+    assert!(radius.is_overridden());
+    assert_eq!(radius.bend_radius_value(), Some(&ValueInput::Real(0.5)));
     assert!(radius.set_override(Some(ValueInput::Real(0.25))));
     assert!(radius.is_overridden());
     assert_eq!(radius.bend_radius_value(), Some(&ValueInput::Real(0.25)));
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn override_placeholders_and_placement_return() {
-    // SM-19: the modeled reading — a never-activated override reads the first enum value of
-    // each kind; `setPlacement` returns true and changes nothing when the override is off
-    // or the shape is not Round/Square.
+    // SM-19 settled 2026-12-22 (decompiled): the never-activated placeholders are the
+    // constructor defaults, not the first enum value — BendRelief shape = Tear, TwoBend
+    // shape = Tear and placement = Intersection, ThreeBend shape = NoReplacement. The
+    // placement setter stores unconditionally in the input context (no override or shape
+    // gate) and returns true; only the feature context with the override off does nothing.
     let relief = BendReliefOverride::input();
     assert!(!relief.is_overridden());
-    assert_eq!(relief.shape(), BendReliefShapes::Straight);
+    assert_eq!(relief.shape(), BendReliefShapes::Tear);
 
     let mut two = TwoBendCornerOverride::input();
-    assert_eq!(two.shape(), TwoBendReliefShapes::Round);
-    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Tangent);
-    // Ineffective: the override is off.
-    assert!(two.set_placement(TwoBendCornerOverridePlacements::Intersection));
+    assert_eq!(two.shape(), TwoBendReliefShapes::Tear);
     assert_eq!(
         two.placement(),
-        TwoBendCornerOverridePlacements::Tangent,
-        "off override: the setter does nothing"
+        TwoBendCornerOverridePlacements::Intersection
     );
-    // Ineffective: the shape does not use placement.
+    // Input context: the setter stores even while the override is off, and returns true.
+    assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+    // ... and even when the shape does not use placement (Tear).
     assert!(two.set_override(
         TwoBendReliefShapes::Tear,
         None,
         TwoBendCornerOverridePlacements::Tangent,
     ));
     assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
-    assert_eq!(
-        two.placement(),
-        TwoBendCornerOverridePlacements::Tangent,
-        "Tear shape: the setter does nothing"
-    );
-    // Effective: active and Round.
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+    // Effective: active and Round — the setter still stores.
     assert!(two.set_override(
         TwoBendReliefShapes::Round,
         Some(ValueInput::Real(0.2)),
@@ -313,6 +311,20 @@ fn override_placeholders_and_placement_return() {
     ));
     assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
     assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+
+    // Feature context with the override off: the setter does nothing and returns true.
+    let mut feature = TwoBendCornerOverride::feature();
+    assert!(!feature.is_overridden());
+    assert_eq!(
+        feature.placement(),
+        TwoBendCornerOverridePlacements::Intersection
+    );
+    assert!(feature.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(
+        feature.placement(),
+        TwoBendCornerOverridePlacements::Intersection,
+        "feature context, override off: the setter does nothing"
+    );
 
     let three = ThreeBendCornerOverride::input();
     assert_eq!(three.shape(), ThreeBendReliefShapes::NoReplacement);
@@ -400,19 +412,23 @@ fn change_flange_type_renames() {
 /// SM-22: the modeled distanceTwo messages — the verified fragment for the wrong mode and
 /// the definition-side literal for the null rejection.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn contour_distance_two_messages() {
+    // SM-22 settled 2026-12-22: both message texts are verified verbatim from the
+    // input-side distanceTwo(value) body. The wrong-mode literal is the full string
+    // (the string-dump tool split it on the em dash, leaving only the tail fragment
+    // " call setTwoSidesDirection() first" in the dumped table); the null-rejection
+    // literal is the input body's own inline string, not borrowed from the definition.
     let features = FlangeFeatures::new();
     let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
     let err = input
         .set_distance_two(Some(ValueInput::Real(2.0)))
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // Verified fragment (leading space verbatim); the message prefix is unsettled.
-    assert_eq!(err.message(), " call setTwoSidesDirection() first");
+    assert_eq!(
+        err.message(),
+        "distanceTwo only applies to a two-sided direction — call setTwoSidesDirection() first"
+    );
     input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
-    // No verified input-side message for the null rejection; modeled with the verified
-    // definition-side literal.
     let err = input.set_distance_two(None).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(err.message(), "distanceTwo must not be null");
@@ -622,16 +638,18 @@ fn lofted_facet_parameter_modeling() {
     assert!(feature.facet_control_parameter().is_none());
 }
 
-/// SM-28: the Undefined-type add rejection literal is unverified (the modeled candidate
-/// sits in the HemFeature string region) and the hem naming convention is flange
-/// analogy — no hem-name measurement exists.
+/// SM-28 settled: the Undefined-type add rejection throws the verified literal
+/// "Unsupported Hem Feature Definition Type" (code 3) — the input-side type
+/// dispatch rejects any definition type outside 1..6. The hem base name is
+/// "Hem" (verified from the flange-type name resolver's hem-flagged case); the
+/// first instance is plain, later instances compose the base name with the
+/// per-type counter ("Hem2", …).
 #[test]
-#[ignore = "needs differential confirmation"]
 fn hem_undefined_type_literal_and_naming() {
     use cw_sheetmetal::enums::BendPositionTypes;
     use cw_sheetmetal::hem::{HemFeatureInput, HemFeatures};
 
-    // Undefined type → add fails with the modeled literal (code 3).
+    // Undefined type → add fails with the verified literal (code 3).
     let mut features = HemFeatures::new();
     let err = features
         .add(features.create_hem_feature_input())
@@ -639,7 +657,7 @@ fn hem_undefined_type_literal_and_naming() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     assert_eq!(err.message(), "Unsupported Hem Feature Definition Type");
 
-    // Naming by flange analogy: first plain, nth "Hem{n}" (unmeasured).
+    // Verified base name "Hem": first plain, nth "Hem{n}" per the counter.
     let mut input = HemFeatureInput::new();
     assert!(
         input
@@ -668,17 +686,18 @@ fn hem_undefined_type_literal_and_naming() {
     assert_eq!(second.name(), "Hem2");
 }
 
-/// SM-29: the null-value literals on the `set*Hem` path are modeled with the add-path
-/// "Invalid … distance" family; only the flat bend-position and rolled radius setter
-/// literals were verified, and "Invalid edge." has ambiguous attribution.
+/// SM-29 settled: all six `set*Hem` vfunctions throw the verified "Invalid …
+/// argument" family (each setter checked against its decompiled body), and
+/// `redefineAs*Hem` delegates to the setters, so it throws the same literals.
+/// The double-hem setback reuses the length literal; teardrop is checked in
+/// product order edge→length→gap→radius.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn hem_null_value_literal_attribution() {
     use cw_sheetmetal::enums::BendPositionTypes;
     use cw_sheetmetal::hem::HemFeatureInput;
 
     let mut input = HemFeatureInput::new();
-    // Flat null length → the modeled "Invalid … distance" family.
+    // Flat null length → "Invalid length argument" (flat setter body).
     let err = input
         .set_flat_hem(
             Some(EdgeId::new(7)),
@@ -687,10 +706,20 @@ fn hem_null_value_literal_attribution() {
             BendPositionTypes::StartEdge,
         )
         .unwrap_err();
-    assert_eq!(err.message(), "Invalid length distance");
+    assert_eq!(err.message(), "Invalid length argument");
 
-    // Rolled null radius: the verified setter literal is "Invalid radius argument";
-    // the model uses the distance family instead.
+    // Null edge → "Invalid edge argument" (verified on every setter).
+    let err = input
+        .set_flat_hem(
+            None,
+            Some(ValueInput::Real(2.0)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid edge argument");
+
+    // Rolled null radius: the verified setter literal is "Invalid radius argument".
     let err = input
         .set_rolled_hem(
             Some(EdgeId::new(7)),
@@ -700,7 +729,46 @@ fn hem_null_value_literal_attribution() {
             BendPositionTypes::StartEdge,
         )
         .unwrap_err();
-    assert_eq!(err.message(), "Invalid radius distance");
+    assert_eq!(err.message(), "Invalid radius argument");
+
+    // Double null setback reuses the length literal — no "Invalid setback
+    // argument" literal exists in the product's string region.
+    let err = input
+        .set_double_hem(
+            Some(EdgeId::new(7)),
+            Some(ValueInput::Real(0.2)),
+            Some(ValueInput::Real(2.0)),
+            None,
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid length argument");
+
+    // Teardrop null length and gap: the product checks length before gap
+    // (source lines 0x218/0x219), so the length literal wins.
+    let err = input
+        .set_teardrop_hem(
+            Some(EdgeId::new(7)),
+            None,
+            None,
+            Some(ValueInput::Real(0.5)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid length argument");
+    let err = input
+        .set_teardrop_hem(
+            Some(EdgeId::new(7)),
+            None,
+            Some(ValueInput::Real(2.0)),
+            None,
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid gap argument");
 
     // The verified flat bend-position literal.
     let err = input
@@ -824,11 +892,12 @@ fn hem_redefine_residue_u70() {
     assert!(feature.definition().is_flipped());
 }
 
-/// SM-32: the rip naming convention is flange/hem analogy — no rip-name
-/// measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
-/// rips).
+/// SM-32 settled: the rip base name is "Rip" — verified from the rip feature
+/// constructor (immediate in the `DcRipFeature` constructor, string-table key
+/// "FeatureSheetMetalRip", stored in the same name member as the flange names).
+/// The per-metatype counter composition yields "Rip2", … for later instances;
+/// the first instance is plain, matching the flange/hem convention.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rip_default_naming() {
     use cw_sheetmetal::rip::RipFeatures;
 
@@ -851,12 +920,13 @@ fn rip_default_naming() {
     assert_eq!(second.name(), "Rip2");
 }
 
-/// SM-33: the raw `setBetweenPoints` has no null check for point two — it
-/// dereferences the pointer directly (no "Invalid pointTwoEntity argument"
-/// string exists in the binary). The modeled rejection carries the verified
-/// second type literal.
+/// SM-33 settled: the raw `setBetweenPoints` has no null check for point two —
+/// it dereferences the pointer directly (no "Invalid pointTwoEntity argument"
+/// string exists), so a null crashes the raw host; the scripted binding's
+/// entity unwrap throws "could not get Object Argument." first. The modeled
+/// rejection carries the verified second type literal — what the raw type check
+/// would throw for a pointer that is neither vertex nor edge.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rip_null_point_two_rejection() {
     use cw_sheetmetal::rip::{RipFeatureInput, RipPointEntity};
     use cw_topology::VertexId;
@@ -985,11 +1055,11 @@ fn rip_geometry_checks_unmodeled() {
     assert!(features.add(input).is_ok());
 }
 
-/// SM-36: corner closure naming is modeled by convention — first plain
-/// `Corner`, nth `Corner{n}` — the flange/hem analogy; no corner-name
-/// measurement exists.
+/// SM-36: corner closure default naming — base name `Corner Closure` verified
+/// (the `DcCornerFeature::make` factory resolves the string-table key
+/// `CornerFeature` with the built-in fallback `Corner Closure`); first plain,
+/// nth `Corner Closure{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn corner_default_naming() {
     use cw_sheetmetal::corner::CornerClosureFeatures;
     use cw_sheetmetal::enums::CornerClosureTypes;
@@ -1002,14 +1072,14 @@ fn corner_default_naming() {
     let mut input = input;
     input.set_closure_type(CornerClosureTypes::TwoBend);
     let first = features.add(input).unwrap();
-    assert_eq!(first.name(), "Corner");
+    assert_eq!(first.name(), "Corner Closure");
 
     let mut input = features
         .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     input.set_closure_type(CornerClosureTypes::TwoBend);
     let second = features.add(input).unwrap();
-    assert_eq!(second.name(), "Corner2");
+    assert_eq!(second.name(), "Corner Closure2");
 }
 
 /// SM-37: the corner geometry checks and the kind recompute are unmodeled —
@@ -1118,11 +1188,11 @@ fn join_geometry_checks_unmodeled() {
     assert!(join_toolkit_relief_check(1, 1.0, 0.001, 0.0));
 }
 
-/// SM-40: the Fusion shape → toolkit relief kind mapping is unsettled — only the
-/// Tear depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2
-/// are the internal enum order.
+/// SM-40 settled 2026-12-22 (decompiled): the shape value passes through as the
+/// relief kind — Straight → 0, Tear → 1, Round → 2. The join compute replaces the
+/// depth for shape value 1 (Tear), matching the toolkit check's kind-1 "depth ≠ 0"
+/// requirement, and no shape → kind conversion appears in the compute.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn join_toolkit_kind_mapping() {
     use cw_sheetmetal::enums::BendReliefShapes;
     use cw_sheetmetal::join::join_shape_toolkit_kind;
@@ -1132,10 +1202,11 @@ fn join_toolkit_kind_mapping() {
     assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 2);
 }
 
-/// SM-41: join naming is modeled by convention — first plain `JoinByBend`, nth
-/// `JoinByBend{n}` — the flange/hem analogy; no join-name measurement exists.
+/// SM-41: join default naming — base name `Join by bend` verified (the
+/// `DcJoinByBendFeature::make` factory resolves the string-table key
+/// `JoinByBendFeature` with the built-in fallback `Join by bend`); first plain,
+/// nth `Join by bend{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn join_default_naming() {
     use cw_sheetmetal::join::JoinByBendFeatures;
     use cw_topology::EdgeId;
@@ -1145,18 +1216,19 @@ fn join_default_naming() {
         .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     let first = features.add(input).unwrap();
-    assert_eq!(first.name(), "JoinByBend");
+    assert_eq!(first.name(), "Join by bend");
     let input = features
         .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
         .unwrap();
     let second = features.add(input).unwrap();
-    assert_eq!(second.name(), "JoinByBend2");
+    assert_eq!(second.name(), "Join by bend2");
 }
 
-/// SM-42: fold naming is modeled by convention — first plain `Fold`, nth
-/// `Fold{n}` — the flange/hem analogy; no fold-name measurement exists.
+/// SM-42: fold default naming — base name `Fold` verified (the
+/// `DcSheetMetalFoldFeature::make` factory resolves the string-table key
+/// `FeatureSheetmetalSheetMetalFold` with the built-in fallback `Fold`); first
+/// plain, nth `Fold{n}` per the inherited per-metatype counter.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn fold_default_naming() {
     use cw_sheetmetal::enums::FoldBendLinePositionTypes;
     use cw_sheetmetal::fold::{FoldFeatures, FoldSketchLineId};

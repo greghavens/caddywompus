@@ -8,7 +8,7 @@
 /// moved first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 
-pub(crate) enum MapSetting {
+pub enum MapSetting {
     /// Up past `lo` (onto `lo` counts as below), then down to `hi`.
     AboveLoOpen = 0,
     /// Up to `lo`, then down to `hi`.
@@ -98,13 +98,7 @@ fn down_past(hi: f64, p: &mut f64, per: f64) -> Option<f64> {
 /// Moves `*p` into `[lo, hi]` by whole periods `per`, following `setting`. When nothing
 /// moves, `*p` is left as it was (except under [`MapSetting::Open`], see there). Returns the
 /// number of periods moved; `None` when the kernel would report a non-finite division.
-pub(crate) fn map_into_range(
-    lo: f64,
-    hi: f64,
-    p: &mut f64,
-    per: f64,
-    setting: MapSetting,
-) -> Option<f64> {
+pub fn map_into_range(lo: f64, hi: f64, p: &mut f64, per: f64, setting: MapSetting) -> Option<f64> {
     use MapSetting::*;
     let v = *p;
     let moved = match setting {
@@ -210,12 +204,7 @@ pub(crate) fn map_into_range(
 }
 
 /// Moves `*p` by whole periods into the period centred on `target`.
-pub(crate) fn map_near_target(
-    target: f64,
-    p: &mut f64,
-    per: f64,
-    setting: MapSetting,
-) -> Option<f64> {
+pub fn map_near_target(target: f64, p: &mut f64, per: f64, setting: MapSetting) -> Option<f64> {
     map_into_range(target - per * 0.5, per * 0.5 + target, p, per, setting)
 }
 

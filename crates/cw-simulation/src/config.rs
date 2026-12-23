@@ -1125,18 +1125,18 @@ mod tests {
         String::from(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <Resource>
-  <label commandName="SimNoStructuralConstraintDefined"
-         devLabel="At least one &lt;b&gt;constraint&lt;/b&gt; is required for load case %1%."
-         translation="Mindestens eine constraint für Lastfall %1%."/>
-  <label commandName="SimLoadMagnitudeMustBeNonZero"
-         devLabel="The magnitude must be non-zero."
+  <label commandName="NeedsConstraint"
+         devLabel="Load case %1% needs a &lt;b&gt;constraint&lt;/b&gt;."
+         translation="Lastfall %1% braucht eine Lagerung."/>
+  <label commandName="NonZeroMagnitude"
+         devLabel="A zero magnitude is not allowed."
          translation=""/>
-  <label commandName="SimPointMassInvalidMass"
-         devLabel="Enter %1% or a larger mass."
+  <label commandName="PointMassTooSmall"
+         devLabel="Use a mass of at least %1%."
          translation="Gib %2% ein."/>
-  <label commandName="SimOnlyOneGravityAllowed"
-         devLabel="Only one gravity load is allowed."
-         translation="Nur eine Schwerkraftlast erlaubt."/>
+  <label commandName="SingleGravity"
+         devLabel="Use a single gravity load."
+         translation="Nur eine Schwerkraft verwenden."/>
 </Resource>"#,
         )
     }
@@ -1145,15 +1145,9 @@ mod tests {
     fn string_table_parse_decodes_markup() {
         let table = StringTable::parse(&string_table_fixture()).unwrap();
         // The escaped-HTML markup and the line-feed reference decode.
-        let entry = table.entry("SimNoStructuralConstraintDefined").unwrap();
-        assert_eq!(
-            entry.dev_label,
-            "At least one <b>constraint</b> is required for load case %1%."
-        );
-        assert_eq!(
-            entry.translation,
-            "Mindestens eine constraint für Lastfall %1%."
-        );
+        let entry = table.entry("NeedsConstraint").unwrap();
+        assert_eq!(entry.dev_label, "Load case %1% needs a <b>constraint</b>.");
+        assert_eq!(entry.translation, "Lastfall %1% braucht eine Lagerung.");
         // Numeric character references decode too.
         let numeric = StringTable::parse(
             r#"<Resource><label commandName="K" devLabel="a&#10;b&#x41;c" translation=""/></Resource>"#,
@@ -1197,38 +1191,30 @@ mod tests {
         table.set_startup_running(true);
         assert!(table.startup_running());
         assert_eq!(
-            table.get_localized_string(
-                "SimPointMassInvalidMass",
-                "Enter %1% or a larger mass.",
-                false
-            ),
-            "Enter %1% or a larger mass."
+            table.get_localized_string("PointMassTooSmall", "Use a mass of at least %1%.", false),
+            "Use a mass of at least %1%."
         );
         table.set_startup_running(false);
 
         // A missing key returns the caller's English default.
         assert_eq!(
-            table.get_localized_string("SimNoSuchKey", "The default.", false),
+            table.get_localized_string("NoSuchKey", "The default.", false),
             "The default."
         );
         // A fresh translation (same highest placeholder number) is used.
         assert_eq!(
             table.get_localized_string(
-                "SimNoStructuralConstraintDefined",
-                "At least one constraint for load case %1%.",
+                "NeedsConstraint",
+                "Load case %1% needs a constraint.",
                 false
             ),
-            "Mindestens eine constraint für Lastfall %1%."
+            "Lastfall %1% braucht eine Lagerung."
         );
         // A stale translation (highest placeholder number larger than
         // the default's) falls back to the default.
         assert_eq!(
-            table.get_localized_string(
-                "SimPointMassInvalidMass",
-                "Enter %1% or a larger mass.",
-                false
-            ),
-            "Enter %1% or a larger mass."
+            table.get_localized_string("PointMassTooSmall", "Use a mass of at least %1%.", false),
+            "Use a mass of at least %1%."
         );
         // A translation whose highest placeholder is lower is not
         // caught.
@@ -1239,20 +1225,12 @@ mod tests {
         // An empty translation returns the default, and with the flag
         // set the string kept in the table entry instead.
         assert_eq!(
-            table.get_localized_string(
-                "SimLoadMagnitudeMustBeNonZero",
-                "A different default.",
-                false
-            ),
+            table.get_localized_string("NonZeroMagnitude", "A different default.", false),
             "A different default."
         );
         assert_eq!(
-            table.get_localized_string(
-                "SimLoadMagnitudeMustBeNonZero",
-                "A different default.",
-                true
-            ),
-            "The magnitude must be non-zero."
+            table.get_localized_string("NonZeroMagnitude", "A different default.", true),
+            "A zero magnitude is not allowed."
         );
         // The en-US table has empty translations everywhere.
         let english = StringTable::parse(

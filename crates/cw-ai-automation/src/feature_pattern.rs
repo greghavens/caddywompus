@@ -1,10 +1,13 @@
 //! The pattern features of the validation library (§11.3): a pattern's occurrences,
-//! each a set of recognised features, and the rectangular pattern that places them
-//! on a grid.
+//! each a set of recognised features, the rectangular pattern that places them on a
+//! grid, the circular pattern that places them about an axis, and the mirror
+//! pattern that places two either side of a plane.
 
 use crate::found_feature::FoundFeature;
 use crate::fr_feature::{FrFeature, types};
-use crate::recognition_geometry::{Kernel, V3, add, face_center, points_equal, scale};
+use crate::recognition_geometry::{
+    Affine, EQUAL_VECTOR, Kernel, V3, add, face_center, normalize, points_equal, scale,
+};
 
 /// One occurrence of a pattern: the features it is made of.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,5 +254,261 @@ impl FeatureRectangularPattern {
             self.pattern.face_association.push(assoc);
         }
         remaining.is_empty()
+    }
+}
+
+/// A circular pattern: occurrences at equal angles about an axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureCircularPattern {
+    /// The pattern base.
+    pub pattern: FeaturePattern,
+    /// The centre of the circle.
+    pub center: V3,
+    /// The radius of the circle.
+    pub radius: f64,
+    /// The unit axis.
+    pub normal: V3,
+    /// The number of occurrences.
+    pub unit_count: i32,
+    /// The angle the pattern spans.
+    pub angle: f64,
+    /// The angle between neighbouring occurrences.
+    pub unit_angle: f64,
+    /// Whether the occurrences go all the way round.
+    pub full: bool,
+    /// Whether the pattern is symmetric about its root.
+    pub mid: bool,
+    /// Whether the occurrences turn with the pattern.
+    pub rotate: bool,
+    /// The root point.
+    pub root: V3,
+}
+
+impl Default for FeatureCircularPattern {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FeatureCircularPattern {
+    /// An empty circular pattern spanning a full turn, with the next feature id.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pattern: FeaturePattern::new(types::CIRCULAR_PATTERN),
+            center: [0.0; 3],
+            radius: 0.0,
+            normal: [0.0; 3],
+            unit_count: 0,
+            angle: std::f64::consts::TAU,
+            unit_angle: 0.0,
+            full: false,
+            mid: false,
+            rotate: true,
+            root: [0.0; 3],
+        }
+    }
+
+    /// `setCircleData`: the radius, the centre and the axis, made a unit vector.
+    pub fn set_circle_data(&mut self, radius: f64, center: V3, normal: V3) {
+        self.center = center;
+        self.radius = radius;
+        self.normal = normalize(normal);
+    }
+
+    /// The rotation by `steps` unit angles about the axis.
+    #[must_use]
+    pub fn step_transform(&self, steps: i32) -> Affine {
+        Affine::rotation(f64::from(steps) * self.unit_angle, self.normal, self.center)
+    }
+
+    /// `calculateFaceAssociation`: for each face of the first occurrence, the faces
+    /// of the pattern at each whole number of unit angles either way, until as many
+    /// faces as occurrences are found. True when every face of the pattern is
+    /// associated.
+    pub fn calculate_face_association(&mut self, k: &dyn Kernel) -> bool {
+        let Some(first) = self.pattern.occurrences.first() else {
+            return false;
+        };
+        let occ_faces = first.get_faces();
+        let mut remaining: Vec<usize> = self.pattern.base.faces.clone();
+        remaining.retain(|f| !occ_faces.contains(f));
+        let n = self.unit_count;
+        for &face in &occ_faces {
+            let mut assoc = vec![face];
+            let fp = k.face_point(face);
+            let vp = k.face_vertices(face).first().map(|v| k.vertex_position(*v));
+            let mut i = 1 - n;
+            while i < n {
+                if i != 0 {
+                    let m = self.step_transform(i);
+                    let p = m.point(fp);
+                    let q = vp.map(|v| m.point(v));
+                    let hit = remaining.iter().copied().find(|g| {
+                        k.check_position_on_face(p, *g)
+                            && q.is_none_or(|q| k.face_point_distance(*g, q) < 1e-6)
+                    });
+                    if let Some(g) = hit {
+                        assoc.push(g);
+                        remaining.retain(|f| *f != g);
+                    }
+                    if assoc.len() == usize::try_from(n).unwrap_or(0) {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            self.pattern.face_association.push(assoc);
+        }
+        remaining.is_empty()
+    }
+
+    /// `calculateBaseOccurrence`: renumbers the occurrences from the smallest id,
+    /// and lowers the occurrence count by that id as well.
+    pub fn calculate_base_occurrence(&mut self) -> bool {
+        let least = self
+            .pattern
+            .occurrences
+            .iter()
+            .map(|o| o.id)
+            .fold(i32::MAX, i32::min);
+        self.unit_count -= least;
+        for o in &mut self.pattern.occurrences {
+            o.id -= least;
+        }
+        true
+    }
+
+    /// `compare`: by type code; then by radius, unit angle and occurrence count;
+    /// then the first occurrences decide.
+    #[must_use]
+    pub fn compare(&self, other: &FrFeature, other_pattern: Option<&Self>) -> i32 {
+        let t = self.pattern.base.feature_type;
+        if t < other.feature_type {
+            return -1;
+        }
+        let Some(o) = other_pattern.filter(|_| t <= other.feature_type) else {
+            return 1;
+        };
+        let by = |d: f64| {
+            if d < -1e-6 {
+                Some(-1)
+            } else if d > 1e-6 {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        if let Some(r) = by(self.radius - o.radius) {
+            return r;
+        }
+        if let Some(r) = by(self.unit_angle - o.unit_angle) {
+            return r;
+        }
+        match self.unit_count.cmp(&o.unit_count) {
+            std::cmp::Ordering::Less => return -1,
+            std::cmp::Ordering::Greater => return 1,
+            std::cmp::Ordering::Equal => {}
+        }
+        match (
+            self.pattern.occurrences.first(),
+            o.pattern.occurrences.first(),
+        ) {
+            (Some(a), Some(b)) => a.compare(b),
+            _ => 1,
+        }
+    }
+}
+
+/// A mirror pattern: two occurrences either side of a plane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureMirrorPattern {
+    /// The pattern base.
+    pub pattern: FeaturePattern,
+    /// A point of the mirror plane.
+    pub plane_point: V3,
+    /// The mirror plane's normal.
+    pub plane_normal: V3,
+}
+
+impl Default for FeatureMirrorPattern {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FeatureMirrorPattern {
+    /// An empty mirror pattern in the XY plane, with the next feature id.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pattern: FeaturePattern::new(types::MIRROR_PATTERN),
+            plane_point: [0.0; 3],
+            plane_normal: [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// `setMirrorPlane`.
+    pub fn set_mirror_plane(&mut self, point: V3, normal: V3) {
+        self.plane_point = point;
+        self.plane_normal = normal;
+    }
+
+    /// `getTransform`: the mirror in the plane.
+    #[must_use]
+    pub fn get_transform(&self) -> Affine {
+        Affine::mirroring(self.plane_point, self.plane_normal)
+    }
+
+    /// `calculateFaceAssociation`: for each face of the first occurrence, the face
+    /// of the pattern at its mirror image. True when every face of the pattern is
+    /// associated.
+    pub fn calculate_face_association(&mut self, k: &dyn Kernel) -> bool {
+        let Some(first) = self.pattern.occurrences.first() else {
+            return false;
+        };
+        let occ_faces = first.get_faces();
+        let mut remaining: Vec<usize> = self.pattern.base.faces.clone();
+        remaining.retain(|f| !occ_faces.contains(f));
+        let m = self.get_transform();
+        for &face in &occ_faces {
+            let mut assoc = vec![face];
+            let p = m.point(k.face_point(face));
+            let q = k
+                .face_vertices(face)
+                .first()
+                .map(|v| m.point(k.vertex_position(*v)));
+            let hit = remaining.iter().copied().find(|g| {
+                k.check_position_on_face(p, *g)
+                    && q.is_none_or(|q| k.face_point_distance(*g, q) < 1e-6)
+            });
+            if let Some(g) = hit {
+                assoc.push(g);
+                remaining.retain(|f| *f != g);
+            }
+            self.pattern.face_association.push(assoc);
+        }
+        remaining.is_empty()
+    }
+
+    /// `parameterize`: with two occurrences, the plane half way between the first
+    /// pair of associated faces whose centres differ.
+    pub fn parameterize(&mut self, k: &dyn Kernel) -> bool {
+        if self.pattern.occurrences.len() != 2 {
+            return false;
+        }
+        for assoc in &self.pattern.face_association {
+            if assoc.len() != 2 {
+                continue;
+            }
+            let a = face_center(k, assoc[0]);
+            let d = crate::recognition_geometry::sub(face_center(k, assoc[1]), a);
+            if !crate::recognition_geometry::is_zero_length(d, EQUAL_VECTOR) {
+                self.plane_point = add(a, scale(d, 0.5));
+                self.plane_normal = normalize(d);
+                return true;
+            }
+        }
+        false
     }
 }

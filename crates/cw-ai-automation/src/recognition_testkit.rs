@@ -326,6 +326,18 @@ impl Kernel for TableKernel {
             .filter(|e| self.edge_vertices(*e).contains(&vertex))
             .collect()
     }
+    fn edge_face_distance(&self, edge: usize, face: usize) -> f64 {
+        let e = &self.edges[edge];
+        let mid = [
+            (e.start[0] + e.end[0]) / 2.0,
+            (e.start[1] + e.end[1]) / 2.0,
+            (e.start[2] + e.end[2]) / 2.0,
+        ];
+        [e.start, e.end, mid]
+            .iter()
+            .map(|p| self.face_point_distance(face, *p))
+            .fold(f64::INFINITY, f64::min)
+    }
     fn face_point_distance(&self, face: usize, point: V3) -> f64 {
         let Some((lo, hi)) = self.faces[face].extent else {
             return 0.0;

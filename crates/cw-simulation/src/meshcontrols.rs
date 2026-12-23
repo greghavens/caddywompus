@@ -26,7 +26,7 @@
 //!   default mesh-control names (there is exactly one kind, so no per-kind
 //!   counter is needed).
 //! * The overlap rule is the documented one: a body **and a face** of the same
-//!   body (string key `SimMeshRefinementBodyAndEntityOverlap`). A body and an
+//!   body. A body and an
 //!   edge of the same body are not documented as overlapping and are allowed.
 //! * No simulation-model ownership rule is documented for mesh controls (unlike
 //!   loads §8.1 or point masses §11.3): an entity resolves when the registry
@@ -90,7 +90,7 @@ pub fn size_type_from_raw(value: u32) -> Result<LocalMeshSizeTypes, SimError> {
 }
 
 /// The §12 overlap rule: an entity list containing a body **and** a face of
-/// that same body fails (string key `SimMeshRefinementBodyAndEntityOverlap`).
+/// that same body fails.
 /// A body and an edge of the same body are not documented and are allowed (see
 /// the module notes).
 fn check_overlap(entities: &[EntityRef]) -> Result<(), SimError> {
@@ -104,7 +104,7 @@ fn check_overlap(entities: &[EntityRef]) -> Result<(), SimError> {
         .any(|e| e.kind == EntityKind::Face && bodies.contains(&e.body))
     {
         return Err(bad_api(
-            "the control contains a body and a face of the same body (SimMeshRefinementBodyAndEntityOverlap)",
+            "the control contains a body and a face of the same body",
         ));
     }
     Ok(())
@@ -806,10 +806,7 @@ mod tests {
             .unwrap();
         let err = mc.add(Some(&overlap), &r).unwrap_err();
         assert_eq!(err.code(), bad);
-        assert!(
-            err.message()
-                .contains("SimMeshRefinementBodyAndEntityOverlap")
-        );
+        assert!(err.message().contains("a body and a face of the same body"));
 
         // An invalid mesh size fails at add: the input setter refuses invalid
         // values, so the reachable path is a directly built input whose size

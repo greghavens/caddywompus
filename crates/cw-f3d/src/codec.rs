@@ -207,6 +207,11 @@ impl<'a> Reader<'a> {
         self.pos
     }
 
+    /// The number of bytes left.
+    pub(crate) const fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+
     /// The next `n` bytes.
     pub(crate) fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self

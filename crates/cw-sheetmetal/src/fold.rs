@@ -59,8 +59,11 @@
 //! tolerance `resabs` (`Ns::ASMInterface::getResabs`), default **1e-6**
 //! (geometry-kernel §tolerances); the model takes it as a parameter.
 //!
-//! Naming by the flange/hem convention (first plain `Fold`, nth `Fold{n}`) —
-//! unmeasured for folds (UNCERTAIN SM-42). The standard feature members
+//! Naming: base name `Fold` verified (the `DcSheetMetalFoldFeature::make`
+//! factory resolves the string-table key "FeatureSheetmetalSheetMetalFold" with
+//! the built-in fallback "Fold" and writes it to the feature's name member);
+//! first plain, nth `Fold{n}` per the inherited per-metatype counter. The
+//! standard feature members
 //! (`nativeObject`, `createForAssemblyContext`) are not modeled, mirroring the
 //! crate's other feature types. Fusion's ModelParameters are not modeled (U-4,
 //! U-30): the `bendAngle` ModelParameter getter of §12.4 is unmodeled.
@@ -568,7 +571,8 @@ impl FoldFeature {
         self.id
     }
 
-    /// The timeline name (modeled by convention — UNCERTAIN SM-42).
+    /// The timeline name (base name "Fold" verified; first plain, nth
+    /// "Fold{n}" per the per-metatype counter).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -764,8 +768,8 @@ impl FoldFeatures {
             bend_lines.next_serial += 1;
         }
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Fold{n}") —
-        // unmeasured for folds (UNCERTAIN SM-42).
+        // Base name "Fold" verified (the make-factory fallback for the
+        // "FeatureSheetmetalSheetMetalFold" key); first plain, nth "Fold{n}".
         let name = if self.count <= 1 {
             "Fold".to_owned()
         } else {
@@ -1103,8 +1107,8 @@ mod tests {
 
     #[test]
     fn add_success_naming_and_transfer() {
-        // §12.1/§12.5: the feature carries the input snapshot; naming by
-        // convention (UNCERTAIN SM-42); the overrides transfer.
+        // §12.1/§12.5: the feature carries the input snapshot; base name "Fold"
+        // verified (first plain, nth "Fold{n}"); the overrides transfer.
         let mut features = FoldFeatures::new();
         let mut input = one_line_input(&features);
         assert!(

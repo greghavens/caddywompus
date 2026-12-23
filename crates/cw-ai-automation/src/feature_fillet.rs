@@ -34,6 +34,77 @@ pub struct ConstantRadiusEdge {
     pub radius: f64,
 }
 
+impl ConstantRadiusEdge {
+    /// `getASMEdge`: the edge of the body with faces `body_faces` this fillet
+    /// rounded off.
+    #[must_use]
+    pub fn get_asm_edge(&self, k: &dyn Kernel, body_faces: &[usize]) -> Option<usize> {
+        get_fillet_edge(k, body_faces, self.face1, self.face2, self.fillet_face)
+    }
+}
+
+/// `getFilletEdge`: the edge of the body with faces `body_faces` where the faces
+/// matching `face1` and `face2` meet, which a fillet face rounds off. The two body
+/// faces are found at the middles of the fillet face's edges with `face1` and
+/// `face2`, or failing that at the faces' own points. Without a fillet face the
+/// first edge joining the two is taken; with one, the first touching it, else the
+/// nearest to it.
+#[must_use]
+pub fn get_fillet_edge(
+    k: &dyn Kernel,
+    body_faces: &[usize],
+    face1: Option<usize>,
+    face2: Option<usize>,
+    fillet_face: Option<usize>,
+) -> Option<usize> {
+    use crate::recognition_geometry::{
+        edge_middle_position, equivalent_double_values, face_face_intersection, locate_face_by_pos,
+    };
+    let (face1, face2) = (face1?, face2?);
+    let mut located = None;
+    if let Some(ff) = fillet_face
+        && let (Some(e1), Some(e2)) = (
+            face_face_intersection(k, ff, face1),
+            face_face_intersection(k, ff, face2),
+        )
+    {
+        let g1 = locate_face_by_pos(k, edge_middle_position(k, e1), body_faces);
+        let g2 = locate_face_by_pos(k, edge_middle_position(k, e2), body_faces);
+        if let (Some(g1), Some(g2)) = (g1, g2) {
+            located = Some((g1, g2));
+        }
+    }
+    let (g1, g2) = match located {
+        Some(g) => g,
+        None => {
+            let g1 = locate_face_by_pos(k, k.face_point(face1), body_faces)?;
+            let g2 = locate_face_by_pos(k, k.face_point(face2), body_faces)?;
+            (g1, g2)
+        }
+    };
+    let mut best: Option<(usize, f64)> = None;
+    for e in k.face_edges(g1) {
+        let faces = k.edge_faces(e);
+        if faces.len() != 2
+            || !((faces[0] == g1 && faces[1] == g2) || (faces[0] == g2 && faces[1] == g1))
+        {
+            continue;
+        }
+        let Some(ff) = fillet_face else {
+            return Some(e);
+        };
+        let d = k.edge_face_distance(e, ff);
+        if equivalent_double_values(d, 0.0) {
+            return Some(e);
+        }
+        if best.is_some_and(|(_, bd)| d - bd >= -1e-6) {
+            continue;
+        }
+        best = Some((e, d));
+    }
+    best.map(|(e, _)| e)
+}
+
 /// A point of a variable-radius edge: two entity references and two values.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VariableRadiusPoint {
@@ -1196,5 +1267,58 @@ mod tests {
         let (mut c1, mut c2) = (9.0, 9.0);
         assert!(get_cone_bspline_face_radius(&k, fillet, &mut c1, &mut c2));
         assert_eq!((c1, c2), (r1, r2));
+    }
+
+    /// A body whose floor and wall meet at an edge along y at x = z = 0, and a
+    /// recognised fillet (floor, wall, rounding face) of radius 0.5 standing in
+    /// for it: (kernel, body faces, the edge, floor, wall, rounding face).
+    fn corner_and_fillet() -> (TableKernel, Vec<usize>, usize, usize, usize, usize) {
+        let mut k = TableKernel::default();
+        let boxed = |k: &mut TableKernel, f: usize, lo: V3, hi: V3| {
+            k.faces[f].extent = Some((lo, hi));
+            k.faces[f].point = [
+                (lo[0] + hi[0]) / 2.0,
+                (lo[1] + hi[1]) / 2.0,
+                (lo[2] + hi[2]) / 2.0,
+            ];
+        };
+        let e = k.line([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let floor_body = k.face(0, &[e]);
+        boxed(&mut k, floor_body, [0.0, 0.0, 0.0], [2.0, 1.0, 0.0]);
+        let wall_body = k.face(0, &[e]);
+        boxed(&mut k, wall_body, [0.0, 0.0, 0.0], [0.0, 1.0, 2.0]);
+        let fa = k.line([0.5, 0.0, 0.0], [0.5, 1.0, 0.0]);
+        let fb = k.line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5]);
+        let floor = k.face(0, &[fa]);
+        boxed(&mut k, floor, [0.5, 0.0, 0.0], [2.0, 1.0, 0.0]);
+        let wall = k.face(0, &[fb]);
+        boxed(&mut k, wall, [0.0, 0.0, 0.5], [0.0, 1.0, 2.0]);
+        let round = k.face(1, &[fa, fb]);
+        boxed(&mut k, round, [0.0, 0.0, 0.0], [0.5, 1.0, 0.5]);
+        (k, vec![floor_body, wall_body], e, floor, wall, round)
+    }
+
+    #[test]
+    fn a_fillet_edge_is_found_where_its_faces_meet_on_the_body() {
+        let (k, body, e, floor, wall, round) = corner_and_fillet();
+        let edge = ConstantRadiusEdge {
+            face1: Some(floor),
+            face2: Some(wall),
+            fillet_face: Some(round),
+            radius: 0.5,
+        };
+        assert_eq!(edge.get_asm_edge(&k, &body), Some(e));
+        assert_eq!(
+            get_fillet_edge(&k, &body, Some(floor), Some(wall), None),
+            Some(e)
+        );
+        assert_eq!(
+            get_fillet_edge(&k, &body, None, Some(wall), Some(round)),
+            None
+        );
+        assert_eq!(
+            get_fillet_edge(&k, &body[..1], Some(floor), Some(wall), None),
+            None
+        );
     }
 }

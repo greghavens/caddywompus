@@ -243,8 +243,12 @@ impl RipFeatureInput {
     /// argument" (code 3), a null gap throws "Invalid gapDistance argument"
     /// (code 3), then the entity-type checks ("Invalid pointOneEntity type" /
     /// "Invalid pointTwoEntity type", code 3). The raw code has **no** null
-    /// check for point two — it dereferences the pointer directly; the modeled
-    /// rejection uses the second type literal (UNCERTAIN SM-33).
+    /// check for point two — it dereferences the pointer directly, so a null
+    /// point two crashes the raw host. The scripted binding's entity unwrap
+    /// throws "could not get Object Argument." for a null or undefined
+    /// argument first, so the script path never reaches the crash. The modeled
+    /// rejection uses the second type literal — what the raw type check would
+    /// throw for a pointer that is neither a vertex nor an edge.
     ///
     /// Storage residue: the vertex branch stores the vertex slot only; the edge
     /// branch stores the edge slot and the matching offset only when the offset
@@ -753,8 +757,9 @@ impl RipFeatures {
             }
         }
         self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
-        // unmeasured for rips (UNCERTAIN SM-32).
+        // Base name "Rip" verified (the rip constructor resolves it from the
+        // FeatureSheetMetalRip string-table key); first plain, nth "Rip{n}"
+        // per the per-metatype counter composition.
         let name = if self.count <= 1 {
             "Rip".to_owned()
         } else {
@@ -1084,7 +1089,7 @@ mod tests {
 
     #[test]
     fn naming_is_modeled_by_convention() {
-        // UNCERTAIN SM-32: first plain, nth "Rip{n}" (unmeasured).
+        // Base name "Rip" verified; first plain, nth "Rip{n}" per the counter.
         let mut features = RipFeatures::new();
         let first = features.add(along_edge_input()).unwrap();
         assert_eq!(first.name(), "Rip");

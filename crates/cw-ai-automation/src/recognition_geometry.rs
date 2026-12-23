@@ -165,6 +165,8 @@ pub trait Kernel {
     fn edge_point_distance(&self, edge: usize, point: V3) -> f64;
     /// The distance from `point` to `face` (`getEntityPointDistance` on a face).
     fn face_point_distance(&self, face: usize, point: V3) -> f64;
+    /// The least distance between an edge and a face (`getEntityEntityDistance`).
+    fn edge_face_distance(&self, edge: usize, face: usize) -> f64;
     /// The edge of the coedge after the partner of the edge's first coedge.
     fn edge_partner_next_edge(&self, edge: usize) -> Option<usize>;
     /// The edge of the coedge before the partner of the edge's first coedge.
@@ -385,6 +387,31 @@ pub fn edge_middle_position(k: &dyn Kernel, edge: usize) -> V3 {
         return add(s, scale(sub(e, s), 0.5));
     }
     k.edge_middle_position(edge).unwrap_or([0.0; 3])
+}
+
+/// `getFaceFaceIntersection`: the first edge of `a` that `b` also has.
+#[must_use]
+pub fn face_face_intersection(k: &dyn Kernel, a: usize, b: usize) -> Option<usize> {
+    let theirs = k.face_edges(b);
+    k.face_edges(a).into_iter().find(|e| theirs.contains(e))
+}
+
+/// `locateFaceByPos`: the face of `faces` nearest `point` among those the point
+/// lies on; the first of equally near faces wins.
+#[must_use]
+pub fn locate_face_by_pos(k: &dyn Kernel, point: V3, faces: &[usize]) -> Option<usize> {
+    let mut best = None;
+    let mut best_d = 2_147_483_647.0;
+    for &f in faces {
+        if k.check_position_on_face(point, f) {
+            let d = k.face_point_distance(f, point);
+            if d < best_d {
+                best = Some(f);
+                best_d = d;
+            }
+        }
+    }
+    best
 }
 
 /// `calculateAggregateLength`: the summed edge lengths.
@@ -1130,6 +1157,90 @@ pub fn is_exterior_face(k: &dyn Kernel, face: usize) -> bool {
         _ => false,
     }
 }
+
+/// A rigid or mirroring transform: `p ↦ m·p + t`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    /// The linear part, row by row.
+    pub m: [[f64; 3]; 3],
+    /// The translation.
+    pub t: V3,
+}
+
+impl Affine {
+    /// The identity.
+    #[must_use]
+    pub fn identity() -> Self {
+        Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            t: [0.0; 3],
+        }
+    }
+
+    /// The rotation by `angle` (radians, right-handed) about the line through
+    /// `centre` along `axis`.
+    #[must_use]
+    pub fn rotation(angle: f64, axis: V3, centre: V3) -> Self {
+        let [x, y, z] = normalize(axis);
+        let (s, c) = angle.sin_cos();
+        let v = 1.0 - c;
+        let m = [
+            [c + x * x * v, x * y * v - z * s, x * z * v + y * s],
+            [y * x * v + z * s, c + y * y * v, y * z * v - x * s],
+            [z * x * v - y * s, z * y * v + x * s, c + z * z * v],
+        ];
+        let r = Self { m, t: [0.0; 3] };
+        Self {
+            m,
+            t: sub(centre, r.vector(centre)),
+        }
+    }
+
+    /// The mirror in the plane through `point` with `normal`.
+    #[must_use]
+    pub fn mirroring(point: V3, normal: V3) -> Self {
+        let n = normalize(normal);
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, e) in row.iter_mut().enumerate() {
+                *e = f64::from(u8::from(i == j)) - 2.0 * n[i] * n[j];
+            }
+        }
+        Self {
+            m,
+            t: scale(n, 2.0 * dot(point, n)),
+        }
+    }
+
+    /// The transform of a direction.
+    #[must_use]
+    pub fn vector(&self, v: V3) -> V3 {
+        [dot(self.m[0], v), dot(self.m[1], v), dot(self.m[2], v)]
+    }
+
+    /// The transform of a point.
+    #[must_use]
+    pub fn point(&self, p: V3) -> V3 {
+        add(self.vector(p), self.t)
+    }
+
+    /// The inverse; the linear part of every transform made here is orthogonal.
+    #[must_use]
+    pub fn inverse(&self) -> Self {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, e) in row.iter_mut().enumerate() {
+                *e = self.m[j][i];
+            }
+        }
+        let r = Self { m, t: [0.0; 3] };
+        Self {
+            m,
+            t: scale(r.vector(self.t), -1.0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

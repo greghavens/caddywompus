@@ -1069,6 +1069,79 @@ impl Cage {
         Ok(CageGripId::new(self.uid, index))
     }
 
+    /// Grows a vertex's grip group by one row along ring position `k`. Every
+    /// existing grip keeps its cell. The new cells are filled sector by
+    /// sector, row by row and then across, each with a new extra grip
+    /// standing on the nearest existing grip of its sector. A new cell of a
+    /// sector marked in `empty`, past its first column, would stay without a
+    /// grip, which a cage cannot hold, so that is refused. Returns the new
+    /// grips in creation order.
+    pub(crate) fn grow_grip_row(
+        &mut self,
+        vertex: u32,
+        k: usize,
+        empty: [bool; 4],
+    ) -> Result<Vec<u32>, TsplineError> {
+        let (old_rows, old_grips) = {
+            let v = self.raw_vertex(vertex).expect("live vertex");
+            (v.grip_rows, v.grips.clone())
+        };
+        let old = |s: usize, a: u32, b: u32| -> u32 {
+            if a == 0 && b == 0 {
+                return old_grips[0];
+            }
+            let (s, a0, b) = if a == 0 {
+                ((s + 1) % 4, b - 1, 0)
+            } else {
+                (s, a - 1, b)
+            };
+            let start: u32 = (0..s)
+                .map(|t| old_rows[t] * (old_rows[(t + 1) % 4] + 1))
+                .sum();
+            old_grips[1 + (start + b * old_rows[s] + a0) as usize]
+        };
+        let mut rows = old_rows;
+        rows[k] += 1;
+        let mut cells: Vec<u32> = Vec::new();
+        let mut created = Vec::new();
+        for s in 0..4 {
+            let next = (s + 1) % 4;
+            let a_end = old_rows[s].max(rows[s]) + 1;
+            let b_end = old_rows[next].max(rows[next]) + 1;
+            let mut block = vec![u32::MAX; (rows[s] * (rows[next] + 1)) as usize];
+            for a in 1..a_end {
+                for b in 0..b_end {
+                    if a > rows[s] || b > rows[next] {
+                        continue;
+                    }
+                    let at = (b * rows[s] + a - 1) as usize;
+                    if a <= old_rows[s] && b <= old_rows[next] {
+                        block[at] = old(s, a, b);
+                        continue;
+                    }
+                    if empty[s] && b > 0 {
+                        return Err(invalid("a grip row would leave a cell without a grip"));
+                    }
+                    let source = old(s, a.min(old_rows[s]), b.min(old_rows[next]));
+                    let (position, weight) = {
+                        let g = self.raw_grip(source).expect("live grip");
+                        (g.position, g.weight)
+                    };
+                    let grip = self.push_grip(vertex, position, true);
+                    self.grip_mut(grip).weight = weight;
+                    block[at] = grip;
+                    created.push(grip);
+                }
+            }
+            cells.extend(block);
+        }
+        let v = self.vertex_mut(vertex);
+        v.grip_rows = rows;
+        v.grips.truncate(1);
+        v.grips.extend(cells);
+        Ok(created)
+    }
+
     /// The loop checks of [`Cage::add_face`] on raw indices.
     pub(crate) fn check_face_loop(&self, raw: &[u32]) -> Result<(), TsplineError> {
         if raw.len() < 3 {
@@ -1515,6 +1588,21 @@ impl Cage {
         }
     }
 
+    /// Sets one control point outright, its weight included: a position
+    /// grip moves its vertex but not the vertex's other grips.
+    pub(crate) fn place_grip(&mut self, grip: u32, position: Point3, weight: f64) {
+        let (vertex, is_tangency) = {
+            let g = self.raw_grip(grip).expect("live grip");
+            (g.vertex, g.is_tangency)
+        };
+        if !is_tangency {
+            self.vertex_mut(vertex).position = position;
+        }
+        let g = self.grip_mut(grip);
+        g.position = position;
+        g.weight = weight;
+    }
+
     pub(crate) fn set_grip_linked(&mut self, grip: u32, value: bool) {
         self.grip_mut(grip).is_linked = value;
     }
@@ -1622,10 +1710,11 @@ impl Cage {
         if self.raw_vertex(end).expect("live vertex").orientation == Some(twin) {
             self.vertex_mut(end).orientation = Some(tail_twin);
         }
-        let direction = if faces.len() == 2 {
-            VertexDirection::North
-        } else {
+        // The new vertex faces north unless the edge was a loop.
+        let direction = if start == end {
             VertexDirection::Invalid
+        } else {
+            VertexDirection::North
         };
         self.set_orientation(middle, Some(tail_link), direction);
         for face in faces {
@@ -1747,6 +1836,27 @@ impl Cage {
             flags,
         }));
         (new_edge, new_face)
+    }
+
+    /// Joins two vertices of a face by a new edge the way edge insertion
+    /// does: the face splits as in [`Self::split_face`], but the new edge
+    /// starts at the second corner `c2`, on the new face's side, and the new
+    /// face starts with it. The links keep their numbers. Returns the new
+    /// edge and the new face.
+    pub(crate) fn connect(&mut self, face: u32, a: u32, b: u32) -> (u32, u32) {
+        let (edge, new_face) = self.split_face(face, a, b);
+        let start = {
+            let e = self.edge_mut(edge);
+            std::mem::swap(&mut e.start, &mut e.end);
+            e.links.swap(0, 1);
+            e.start
+        };
+        let f = self.face_mut(new_face);
+        if let Some(shift) = f.vertices.iter().position(|&v| v == start) {
+            f.vertices.rotate_left(shift);
+            f.edges.rotate_left(shift);
+        }
+        (edge, new_face)
     }
 
     /// Appends another cage's entities after this cage's tables: every slot

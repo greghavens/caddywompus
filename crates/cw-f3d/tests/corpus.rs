@@ -124,6 +124,69 @@ struct Totals {
     prefixes: usize,
     subjects: usize,
     map_entries: usize,
+    /// Records of every segment decoded member by member and encoded back byte for byte.
+    typed_records: usize,
+    /// Segments whose stream ends with the bytes of a re-save into a longer buffer.
+    padded_segments: usize,
+}
+
+/// Decode every record of a segment member by member, encode each back, and rebuild the
+/// stream over itself: the result must be the stream as stored. Only the last record may be
+/// followed by bytes the members do not take.
+fn check_typed(
+    design: &Design<'_>,
+    manifest_revision: u32,
+    totals: &mut Totals,
+) -> Result<(), String> {
+    let n = design.len();
+    let mut records = Vec::with_capacity(n);
+    for (i, r) in design.records().enumerate() {
+        let typed = design
+            .decode_record(&r, manifest_revision)
+            .map_err(|e| format!("object {}: {e}", r.id()))?;
+        if !typed.padding.is_empty() {
+            if i + 1 != n {
+                return Err(format!(
+                    "object {}: {} bytes after its members, but it is not the last record",
+                    r.id(),
+                    typed.padding.len()
+                ));
+            }
+            totals.padded_segments += 1;
+        }
+        let data = design
+            .encode_record(&typed, manifest_revision)
+            .map_err(|e| format!("object {}: encode: {e}", r.id()))?;
+        let mut want = r.to_data().map_err(|e| e.to_string())?;
+        if let Some(sec) = want.section.as_mut() {
+            let cut = sec.data.len() - typed.padding.len();
+            sec.data = std::borrow::Cow::Owned(sec.data[..cut].to_vec());
+        } else {
+            let cut = want.body.len() - typed.padding.len();
+            want.body = std::borrow::Cow::Owned(want.body[..cut].to_vec());
+        }
+        if data != want {
+            return Err(format!(
+                "object {}: members do not encode identically",
+                r.id()
+            ));
+        }
+        records.push(data);
+        totals.typed_records += 1;
+    }
+    let meta = design.meta();
+    let rebuilt = Design::build_over(
+        meta.header.clone(),
+        meta.types.clone(),
+        &records,
+        meta.next_object_id,
+        design.bulk(),
+    )
+    .map_err(|e| format!("rebuild: {e}"))?;
+    if rebuilt.bulk() != design.bulk() {
+        return Err("the stream rebuilt from its typed records differs".to_owned());
+    }
+    Ok(())
 }
 
 /// Check everything about one design segment; returns an error description.
@@ -146,7 +209,7 @@ fn check_design(
         manifest_revision: sm.format_constant,
     };
     for r in design.records() {
-        let prefix = RecordPrefix::parse(r.body, grammar)
+        let prefix = RecordPrefix::parse_in(r.body, grammar, &|id| meta.type_version(id))
             .map_err(|e| format!("object {}: prefix: {e}", r.id()))?;
         let again = prefix.to_vec(grammar).map_err(|e| e.to_string())?;
         if again[..] != r.body[..prefix.len] {
@@ -429,6 +492,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                 "segment folders {folders:?} do not match {:?}",
                 sm.segments
             ));
+        }
+        for folder in &folders {
+            let segment = sub.design_in(folder).map_err(s)?;
+            check_typed(segment, sm.format_constant, totals)
+                .map_err(|e| format!("{}/{folder}: {e}", sub.folder()))?;
         }
         let design = sub.design().map_err(s)?;
         let meta_bytes = doc

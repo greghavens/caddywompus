@@ -27,7 +27,24 @@
 //! the program synchronously with the API stop context (true for a program that is not
 //! running) and, with `/unload`, takes the record out of the table (an unknown path
 //! fails). It succeeds with an empty output.
+//!
+//! **`APIDebug.Objects`** takes no argument and dumps every alive API object's class
+//! type. The host tracks no API object instances, so the dump is empty — the words the
+//! product writes while no API object is alive.
+//!
+//! **`APIDebug.RecordType <type>`** records a type: `<type>` is a signed 32-bit number,
+//! and a missing, empty, non-numeric or out-of-range argument fails. The command stores
+//! the number in a thread-local record slot — the product's analytics record slot, which
+//! this host has no subsystem for — and succeeds with an empty output. Further
+//! arguments are ignored.
+//!
+//! **`APIData.Dump`** takes no argument and dumps the API data into the app xml file:
+//! the product requires the file to exist and hold a `RuntimeInformation` node, then
+//! writes an `APIObjects` node (holding the `live_instances` count) and an `APIScripts`
+//! node (holding the active, running and last-run scripts) into it. This host has no
+//! app xml file, so the dump fails the way the product fails without the file.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -60,11 +77,17 @@ pub enum TextCommand {
     LoadScript,
     /// `APIDebug.stopScript <path> [/unload]`.
     StopScript,
+    /// `APIDebug.Objects` (dumps the alive API objects; this host tracks none).
+    Objects,
+    /// `APIDebug.RecordType <type>` (further arguments are ignored).
+    RecordType,
+    /// `APIData.Dump` (dumps the API data into the app xml file).
+    Dump,
 }
 
 impl TextCommand {
     /// Every command with its subject area and name.
-    pub const ALL: [(Self, &'static str, &'static str); 9] = [
+    pub const ALL: [(Self, &'static str, &'static str); 12] = [
         (Self::Run, "Scripts", "Run"),
         (Self::Stop, "Scripts", "Stop"),
         (Self::StopAll, "Scripts", "StopAll"),
@@ -78,6 +101,9 @@ impl TextCommand {
         ),
         (Self::LoadScript, "APIDebug", "loadScript"),
         (Self::StopScript, "APIDebug", "stopScript"),
+        (Self::Objects, "APIDebug", "Objects"),
+        (Self::RecordType, "APIDebug", "RecordType"),
+        (Self::Dump, "APIData", "Dump"),
     ];
 
     /// The full command name, `<Area>.<Command>`.
@@ -299,6 +325,30 @@ impl<'a> TextCommands<'a> {
             }
             TextCommand::LoadScript => self.load_script(arguments),
             TextCommand::StopScript => self.stop_script(arguments),
+            TextCommand::Objects => {
+                // The product walks the alive API objects and writes each one's class
+                // type into its output. The host tracks no API object instances, so the
+                // dump is what the product writes while none is alive: empty.
+                Ok(String::new())
+            }
+            TextCommand::RecordType => {
+                let argument = arguments
+                    .first()
+                    .ok_or_else(|| "a record type is needed".to_owned())?;
+                let value: i32 = argument
+                    .parse()
+                    .map_err(|_| format!("{argument} is not a valid record type"))?;
+                RECORDED_TYPE.with(|slot| slot.set(Some(value)));
+                Ok(String::new())
+            }
+            TextCommand::Dump => {
+                // The product writes the API data into the app xml file: it must exist
+                // and hold a RuntimeInformation node, then gains an APIObjects node
+                // (live_instances) and an APIScripts node (active, running and last-run
+                // scripts). This host has no app xml file, so the dump fails the way the
+                // product fails without the file.
+                Err("the app xml file does not exist".to_owned())
+            }
         }
     }
 
@@ -420,6 +470,20 @@ pub fn event_handler_report(manager: &ScriptManager) -> String {
         report.push('\n');
     }
     report
+}
+
+// The record slot `APIDebug.RecordType` writes. The product stores the recorded type in
+// a thread-local analytics record slot; this host has no analytics subsystem, so the
+// slot is the whole record.
+thread_local! {
+    static RECORDED_TYPE: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+/// The type the last `APIDebug.RecordType` recorded on this thread, or `None` when this
+/// thread has recorded none.
+#[must_use]
+pub fn recorded_type() -> Option<i32> {
+    RECORDED_TYPE.with(|slot| slot.get())
 }
 
 /// The test-data folder relative command paths resolve against.
@@ -804,5 +868,66 @@ mod tests {
                 .unwrap_err()
                 .ends_with("does not exist")
         );
+    }
+
+    #[test]
+    fn objects_record_type_and_dump() {
+        let mut fixture = Fixture::new();
+        let mut commands = TextCommands::new(&mut fixture.manager);
+        // Objects takes no argument and dumps nothing: no API object instance is tracked.
+        assert_eq!(commands.execute("APIDebug.Objects"), Ok(String::new()));
+        assert_eq!(
+            commands.execute("APIDebug.Objects /extra"),
+            Ok(String::new())
+        );
+        // RecordType stores the number and outputs nothing.
+        assert_eq!(commands.execute("APIDebug.RecordType 2"), Ok(String::new()));
+        assert_eq!(recorded_type(), Some(2));
+        assert_eq!(
+            commands.execute("apidebug.RecordType -2147483648"),
+            Ok(String::new())
+        );
+        assert_eq!(recorded_type(), Some(i32::MIN));
+        assert_eq!(
+            commands.execute("APIDebug.RecordType +7 extra"),
+            Ok(String::new())
+        );
+        assert_eq!(recorded_type(), Some(7));
+        // A missing, empty, non-numeric or out-of-range type fails and keeps the last one.
+        assert_eq!(
+            commands.execute("APIDebug.RecordType"),
+            Err("a record type is needed".to_owned())
+        );
+        assert!(commands.execute("APIDebug.RecordType \"\"").is_err());
+        assert!(commands.execute("APIDebug.RecordType x").is_err());
+        assert!(commands.execute("APIDebug.RecordType 2147483648").is_err());
+        assert!(commands.execute("APIDebug.RecordType -2147483649").is_err());
+        assert_eq!(recorded_type(), Some(7));
+        // Dump: this host has no app xml file.
+        assert_eq!(
+            commands.execute("APIData.Dump"),
+            Err("the app xml file does not exist".to_owned())
+        );
+        assert_eq!(TextCommand::Objects.full_name(), "APIDebug.Objects");
+        assert_eq!(TextCommand::RecordType.full_name(), "APIDebug.RecordType");
+        assert_eq!(TextCommand::Dump.full_name(), "APIData.Dump");
+    }
+
+    #[test]
+    fn the_two_api_debug_areas_stay_separate_for_prefixes() {
+        let table: Vec<CommandName<'_>> = TextCommand::ALL
+            .iter()
+            .map(|(_, area, name)| CommandName {
+                area,
+                name,
+                hidden_area: false,
+            })
+            .collect();
+        // Two areas start with `apid`, so only an exact area name or a longer prefix
+        // finds a command; within APIDebug `o` is unique but `r` is not.
+        assert_eq!(lookup("apid.dump", &table), None);
+        assert_eq!(lookup("apidata.dump", &table), Some(11));
+        assert_eq!(lookup("apidebug.o", &table), Some(9));
+        assert_eq!(lookup("apidebug.r", &table), None);
     }
 }

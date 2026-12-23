@@ -37,12 +37,8 @@ pub const EXPRESSION_ERROR_CODE: i32 = 6;
 /// The tag every code-2 message starts with, followed by the failing expression.
 pub const INTERNAL_VALIDATION_TAG: &str = "Internal validation error: ";
 
-/// The one fixed developer message the not-implemented members share.
-///
-/// The message texts are developer English literals in the reference binary's read-only
-/// data; the differential harness takes the byte-parity texts from the binary as
-/// fixtures. This constant is the port's copy of that single shared message.
-pub const NOT_IMPLEMENTED_MESSAGE: &str = "The operation is not implemented.";
+/// The one message all not-implemented members share.
+pub const NOT_IMPLEMENTED_MESSAGE: &str = "this operation is not implemented";
 
 /// The six error codes of the simulation API, with their numeric values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

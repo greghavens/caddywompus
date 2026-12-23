@@ -1,4 +1,4 @@
-//! The Krypton mouldability engine (ext §2): voxel-based draft-angle, undercut,
+//! The mouldability engine (ext §2): voxel-based draft-angle, undercut,
 //! knife-edge and wall-thickness inspections plus the mould-result model that
 //! carries their verdicts.
 //!
@@ -17,13 +17,13 @@
 //! [`parse_divisions`]), the voxel codes of §2.7, the four inspections of
 //! §2.8, the result model of §2.9 (26-connectivity LIFO grouping with the
 //! unbounded neighbour walk) and the caller ordering of §2.2 follow the
-//! traced algorithm literally, including the truncations, the thickness-
+//! specified algorithm literally, including the truncations, the thickness-
 //! variation unit quirk and the NaN-sensitive branch structure of the wall-
 //! thickness classification.
 //!
-//! The exact voxel-in/out test, the per-voxel thickness algorithm and the
-//! individual class-B codes are UNCERTAIN U-2; this module implements the
-//! most direct reading of each (documented at the implementation sites).
+//! The voxel codes, the inside/outside fill and the per-voxel thickness come
+//! from [`crate::voxeliser`]; a run whose voxel mesh cannot be built returns
+//! [`RunResult::MeshFailed`] and stores no results.
 
 use std::collections::{HashMap, HashSet};
 
@@ -105,17 +105,18 @@ const WALL_TOL_MM: f64 = 0.01;
 /// Millimetres → metres (ext §2.5, `CADToSILength`).
 const MM_TO_M: f64 = 0.001;
 
-/// The voxel codes that mark solid cells (ext §2.7): class A is the interior
-/// (`0xF0`), class B the surface layer (`0xF1..=0xFF` in the product; the
-/// exact per-code rules are U-2, so the port writes a single class-B code
-/// [`VOXEL_SURFACE`] for the whole surface layer).
-pub const VOXEL_SOLID_A: u8 = 0xF0;
-/// The port's single class-B (surface) code.
-pub const VOXEL_SURFACE: u8 = 0xF1;
-/// `0xFB` is the valid knife-edge hit marker after at least one gap voxel
-/// (ext §2.7); the product writes it at a supplied point, a mechanism the
-/// inspections do not need.
-pub const VOXEL_KNIFE_MARKER: u8 = 0xFB;
+/// The voxel codes that mark solid cells (ext §2.7): the interior (`0xF0`)
+/// and the surface layer above it, `0xFB` for a voxel a triangle passes
+/// through and `0xFA` for a surface voxel of a one-voxel fin. Outside
+/// voxels are `1`.
+pub const VOXEL_SOLID_A: u8 = crate::voxeliser::SOLID;
+/// The surface code.
+pub const VOXEL_SURFACE: u8 = crate::voxeliser::SURFACE;
+/// The fin surface code.
+pub const VOXEL_FIN: u8 = crate::voxeliser::FIN;
+/// The knife-edge inspection accepts a surface voxel (`0xFB`) as a hit
+/// after at least one gap voxel (ext §2.7).
+pub const VOXEL_KNIFE_MARKER: u8 = crate::voxeliser::SURFACE;
 
 /// Per-voxel verdict bits OR-ed into the mould results (§2.9).
 pub mod bit {
@@ -159,23 +160,25 @@ impl RuleInput {
 }
 
 /// The run result of [`Engine::run`] (§2.4): 0 = success, 1 = no input or no
-/// model. Value 2 is handled by the caller but no path in the body of `run`
-/// returns it (U-1), so it is absent here.
+/// model, 2 = the mesh-and-solve step failed (no results stored).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunResult {
-    /// Success (product value 0).
+    /// Success (value 0).
     Ok,
-    /// No input or no model (product value 1).
+    /// No input or no model (value 1).
     NoInput,
+    /// The voxel mesh could not be built (value 2).
+    MeshFailed,
 }
 
 impl RunResult {
-    /// The product's integer value.
+    /// The integer value.
     #[must_use]
     pub const fn code(self) -> u32 {
         match self {
             Self::Ok => 0,
             Self::NoInput => 1,
+            Self::MeshFailed => 2,
         }
     }
 }
@@ -262,7 +265,7 @@ impl InspectorConfig {
 }
 
 /// The config the Design-Advice caller builds (ext §2.2 step 2), with the
-/// writes in the traced order. Inputs: the draft angle in radians, the
+/// writes in the specified order. Inputs: the draft angle in radians, the
 /// knife-edge threshold in cm, the min/max thickness in cm, the wall
 /// variation in cm, the (unitless) pull direction and the (cm) pull
 /// location.
@@ -317,7 +320,7 @@ pub struct MouldInput {
 // §2.4 Engine
 // ---------------------------------------------------------------------------
 
-/// The Krypton engine (§2.2): aligns the body to the pull direction, converts
+/// The mouldability engine (§2.2): aligns the body to the pull direction, converts
 /// units, recomputes the nominal thickness (engine state), builds the voxel
 /// grid, voxelizees and runs the enabled inspections.
 #[derive(Debug, Clone)]
@@ -327,7 +330,7 @@ pub struct Engine {
     nominal: f64,
     /// The rule enablement state (§2.4 step 4): rules keep their previous
     /// state across runs; a fresh engine starts with every rule disabled
-    /// (the traced default is not recorded; Design Advice always passes all
+    /// (the default is not specified; Design Advice always passes all
     /// four pairs).
     rule_enabled: [bool; 4],
     /// The mould-results type (§2.4): 0 = normal, 1 = extended. The extended
@@ -418,8 +421,8 @@ impl Engine {
     /// Run the engine on one body (§2.4).
     ///
     /// Returns [`RunResult::NoInput`] when the vertex or triangle list is
-    /// empty; a voxelisation failure returns an error (the product throws and
-    /// the exception propagates). The cancelled flag is checked by the
+    /// empty and [`RunResult::MeshFailed`] when the voxel mesh could not be
+    /// built (no results are stored). The cancelled flag is checked by the
     /// caller, not here (§2.2 step 8).
     pub fn run(
         &mut self,
@@ -487,8 +490,14 @@ impl Engine {
         // §2.5: build and size the voxel grid.
         let mut grid = build_grid(&tris_m, self.nominal, cfg_divisions(cfg));
 
-        // Voxelise (U-2 reading: even-odd +Z ray casting at voxel centres).
-        grid.voxelize(&tris_m)?;
+        // Voxelise with the thickness passes. The mesh-and-solve step runs
+        // under a catch-all: a failure here frees the buffers, stores no
+        // results and returns 2.
+        if grid.voxelize(&tris_m, self.nominal).is_err() {
+            self.grid = None;
+            self.results_ext = None;
+            return Ok(RunResult::MeshFailed);
+        }
 
         // §2.8: undercut statistics always run inside the extended path; the
         // four workers run only when their rule is enabled.
@@ -539,11 +548,20 @@ impl Engine {
     }
 }
 
+/// The environment variable that overrides the largest grid division count.
+pub const MAX_DIVISIONS_VAR: &str = "CW_MOULD_MAX_MESH_DIVISIONS";
+/// The environment variable that overrides the smallest grid division count.
+pub const MIN_DIVISIONS_VAR: &str = "CW_MOULD_MIN_MESH_DIVISIONS";
+
 /// The division limits the grid sizing uses (§2.6): the caller's config does
-/// not carry them; they come from the environment.
+/// not carry them; they come from [`MAX_DIVISIONS_VAR`] and
+/// [`MIN_DIVISIONS_VAR`], with the defaults when unset or rejected.
 fn cfg_divisions(cfg: &InspectorConfig) -> (usize, usize) {
     let _ = cfg;
-    env_bounds(None, None).unwrap_or((DEFAULT_MAX_DIVISIONS, DEFAULT_MIN_DIVISIONS))
+    let max = std::env::var(MAX_DIVISIONS_VAR).ok();
+    let min = std::env::var(MIN_DIVISIONS_VAR).ok();
+    env_bounds(max.as_deref(), min.as_deref())
+        .unwrap_or((DEFAULT_MAX_DIVISIONS, DEFAULT_MIN_DIVISIONS))
 }
 
 // ---------------------------------------------------------------------------
@@ -619,10 +637,10 @@ fn parse_divisions(
 }
 
 /// The grid-division limits from the environment (ext §2.6):
-/// `MFLO_KRYPTON_MAX_MESH_DIVISIONS` (default 1024, accepted [64, 2048]) and
-/// `MFLO_KRYPTON_MIN_MESH_DIVISIONS` (default 96, accepted [32, 256]).
-/// [`std::env::var`] is read directly; pass explicit values through
-/// [`parse_divisions`] for tests.
+/// [`MAX_DIVISIONS_VAR`] (default 1024, accepted [64, 2048]) and
+/// [`MIN_DIVISIONS_VAR`] (default 96, accepted [32, 256]), given their raw
+/// values (`None` when unset); each value is checked by
+/// [`parse_divisions`].
 pub fn env_bounds(
     max_raw: Option<&str>,
     min_raw: Option<&str>,
@@ -895,184 +913,23 @@ impl VoxelGrid {
         self.codes.get(index).copied().unwrap_or(0) >= VOXEL_SOLID_A
     }
 
-    /// Voxelise the metre-space triangles into this grid (U-2 reading:
-    /// even-odd ray casting in +Z at every voxel centre), then run the class-A
-    /// row walk of §2.7 and the thickness payload.
+    /// Voxelise the metre-space triangles into this grid with the nominal
+    /// thickness `nominal` (metres): surface marking, the inside/outside
+    /// fill and the wall-thickness passes of [`crate::voxeliser`]. The
+    /// codes become `1` outside, `0xF0` interior, `0xFB` surface and `0xFA`
+    /// fin surface; the thickness is in metres, 0 where not solid.
     ///
-    /// Voxelize succeeds iff at least one voxel is classified solid; the
-    /// product throws a "voxel mesh could not be built" error otherwise and
-    /// the exception propagates out of [`Engine::run`].
-    pub fn voxelize(&mut self, tris_m: &[[f64; 9]]) -> Result<(), SimError> {
-        self.codes = vec![0; self.n[0] * self.n[1] * self.n[2]];
-        let (nx, ny, nz) = (self.n[0], self.n[1], self.n[2]);
-        // Even-odd +Z ray casting at the voxel centres.
-        for z in 0..nz {
-            let pz = self.origin[2] + (z as f64 + 0.5) * self.h;
-            for y in 0..ny {
-                let py = self.origin[1] + (y as f64 + 0.5) * self.h;
-                for x in 0..nx {
-                    let px = self.origin[0] + (x as f64 + 0.5) * self.h;
-                    let mut crossings = 0usize;
-                    for row in tris_m {
-                        // Project the triangle into XY; skip degenerate
-                        // projections (measure-zero grazes). Count only the
-                        // crossings above the voxel centre: a +Z ray from the
-                        // centre meets the closed surface an odd number of
-                        // times exactly inside. The crossing z is the
-                        // barycentric blend of the vertex z's.
-                        let (x1, y1) = (row[0], row[1]);
-                        let (x2, y2) = (row[3], row[4]);
-                        let (x3, y3) = (row[6], row[7]);
-                        let den = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
-                        if den == 0.0 {
-                            continue;
-                        }
-                        let a = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / den;
-                        let b = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / den;
-                        if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
-                            // A centre exactly on an edge shared by two
-                            // coplanar triangles would be claimed by both and
-                            // flip the parity into a hole; the triangle whose
-                            // traversal of the claimed edge runs in the
-                            // canonical direction (+x, or +y when x is equal)
-                            // owns it, a strictly interior point owns it
-                            // unconditionally.
-                            let (ex, ey) = if a == 0.0 {
-                                (x3 - x2, y3 - y2)
-                            } else if b == 0.0 {
-                                (x1 - x3, y1 - y3)
-                            } else if a + b == 1.0 {
-                                (x2 - x1, y2 - y1)
-                            } else {
-                                (1.0, 0.0)
-                            };
-                            if ex > 0.0 || (ex == 0.0 && ey > 0.0) {
-                                let zc = a * row[2] + b * row[5] + (1.0 - a - b) * row[8];
-                                if zc > pz {
-                                    crossings += 1;
-                                }
-                            }
-                        }
-                    }
-                    if crossings % 2 == 1 {
-                        let idx = self.index(x, y, z);
-                        self.codes[idx] = VOXEL_SURFACE;
-                    }
-                }
-            }
-        }
-        // §2.7 success test: at least one solid voxel, else the voxel mesh
-        // could not be built.
-        if !self.codes.iter().any(|&c| c >= VOXEL_SOLID_A) {
-            return Err(SimError::new(
-                ErrorCode::OperationFailed,
-                "the voxel mesh could not be built",
-            ));
-        }
-        self.row_walk();
-        self.compute_thickness();
+    /// # Errors
+    /// The voxel mesh could not be built: no voxel ended up solid.
+    pub fn voxelize(&mut self, tris_m: &[[f64; 9]], nominal: f64) -> Result<(), SimError> {
+        let voxels = crate::voxeliser::voxelise(tris_m, self.origin, self.h, self.n, nominal)?;
+        self.thickness = voxels
+            .thickness
+            .iter()
+            .map(|&t| f64::from(t) * self.h)
+            .collect();
+        self.codes = voxels.codes;
         Ok(())
-    }
-
-    /// The §2.7 class-A walk: lower any voxel with code `> 0xF0` to exactly
-    /// `0xF0` when all six axis neighbours have codes ≥ `0xF0`.
-    ///
-    /// The product walks only the rows carrying a row marker of 1 and skips
-    /// index 0 on each axis (U-2: the marker is a voxeliser-internal VTK
-    /// artifact); the port walks every voxel and treats an out-of-range
-    /// neighbour as non-solid, which leaves the grid-boundary layer at its
-    /// class-B code exactly as the skip does. Lowering never changes a code
-    /// that stays ≥ `0xF0`, so the walk is order-independent.
-    fn row_walk(&mut self) {
-        let (nx, ny) = (self.n[0], self.n[1]);
-        let total = self.codes.len();
-        for i in 0..total {
-            if self.codes[i] <= VOXEL_SOLID_A {
-                continue;
-            }
-            let six = [
-                self.code_at(i as isize - 1),
-                self.code_at(i as isize + 1),
-                self.code_at(i as isize - nx as isize),
-                self.code_at(i as isize + nx as isize),
-                self.code_at(i as isize - (nx * ny) as isize),
-                self.code_at(i as isize + (nx * ny) as isize),
-            ];
-            if six.iter().all(|&c| c >= VOXEL_SOLID_A) {
-                self.codes[i] = VOXEL_SOLID_A;
-            }
-        }
-    }
-
-    /// The per-voxel thickness payload (U-2 reading).
-    ///
-    /// The product's thickness search is a backed-up marching search with an
-    /// evaluator (U-2); this port writes, for every solid voxel, the length of
-    /// the **shortest axis-aligned solid run** through the voxel times `h` —
-    /// the wall thickness of a plate along its thin axis, which is what the
-    /// §2.8.4 classes and the differential box tests need. Non-solid voxels
-    /// get 0.
-    fn compute_thickness(&mut self) {
-        let (nx, ny, nz) = (self.n[0], self.n[1], self.n[2]);
-        self.thickness = vec![0.0; self.codes.len()];
-        if nx == 0 || ny == 0 || nz == 0 {
-            return;
-        }
-        // Shortest solid-run length through each voxel, over the three axes.
-        let mut min_run = vec![usize::MAX; self.codes.len()];
-        // Lines along X, one per (y, z).
-        for z in 0..nz {
-            for y in 0..ny {
-                let base = self.index(0, y, z);
-                let mut start = 0usize;
-                for x in 0..=nx {
-                    let solid = x < nx && self.is_solid(base + x);
-                    if !solid {
-                        for k in start..x {
-                            min_run[base + k] = (x - start).min(min_run[base + k]);
-                        }
-                        start = x + 1;
-                    }
-                }
-            }
-        }
-        // Lines along Y, one per (x, z).
-        for z in 0..nz {
-            for x in 0..nx {
-                let mut start = 0usize;
-                for y in 0..=ny {
-                    let solid = y < ny && self.is_solid(self.index(x, y, z));
-                    if !solid {
-                        for k in start..y {
-                            let idx = self.index(x, k, z);
-                            min_run[idx] = (y - start).min(min_run[idx]);
-                        }
-                        start = y + 1;
-                    }
-                }
-            }
-        }
-        // Lines along Z, one per (x, y).
-        for y in 0..ny {
-            for x in 0..nx {
-                let mut start = 0usize;
-                for z in 0..=nz {
-                    let solid = z < nz && self.is_solid(self.index(x, y, z));
-                    if !solid {
-                        for k in start..z {
-                            let idx = self.index(x, y, k);
-                            min_run[idx] = (z - start).min(min_run[idx]);
-                        }
-                        start = z + 1;
-                    }
-                }
-            }
-        }
-        for i in 0..self.codes.len() {
-            if self.is_solid(i) {
-                self.thickness[i] = min_run[i] as f64 * self.h;
-            }
-        }
     }
 }
 
@@ -1360,7 +1217,7 @@ fn centroid(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
 /// The recursive sample-point generator (§2.8.3): for the
 /// triangle ABC with the midpoints D (AB), E (BC) and F (CA), the long edges
 /// (`edge_length / spacing > 1.5`, strict) select the ordered child triples
-/// from the traced table; a triangle with no long edge is a leaf and emits its
+/// from the specified table; a triangle with no long edge is a leaf and emits its
 /// centroid. The recursion re-evaluates the three edges at every level.
 fn emit_samples(a: [f64; 3], b: [f64; 3], c: [f64; 3], spacing: f64, out: &mut Vec<[f64; 3]>) {
     let long_ab = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]) / spacing > KNIFE_EDGE_SPLIT_RATIO;
@@ -1373,7 +1230,7 @@ fn emit_samples(a: [f64; 3], b: [f64; 3], c: [f64; 3], spacing: f64, out: &mut V
     let d = midpoint(a, b);
     let e = midpoint(b, c);
     let f = midpoint(c, a);
-    // The ordered child triples of the traced table (depth-first); each child
+    // The ordered child triples of the specified table (depth-first); each child
     // is itself re-evaluated by the recursion.
     match (long_ab, long_bc, long_ca) {
         (true, false, false) => {
@@ -1503,7 +1360,7 @@ fn run_knife_edge(
 
 /// The §2.8.4 wall-thickness inspection. The engine-side parameters are
 /// computed in double and converted to `float`; every comparison runs on the
-/// `float` values, and the traced branch structure decides the NaN behaviour:
+/// `float` values, and the specified branch structure decides the NaN behaviour:
 /// a NaN thickness falls into "far too thin" (the else of `p3 <= t`) and into
 /// extreme thin (the else of `p7 <= t`), and is never flagged for variation.
 /// Voxels outside `[n_x·n_y, total − n_x·n_y)` (the first and last Z layers)
@@ -2047,7 +1904,7 @@ impl MouldResultsExt {
 // §2.10 Rule framework
 // ---------------------------------------------------------------------------
 
-/// The base rule (§2.10 `RuleBase`): the nine traced members — name,
+/// The base rule (§2.10 `RuleBase`): the nine specified members — name,
 /// description, key factor, id, run switch, indicator value, dominant value
 /// and weight, plus the run action. `executeRules` runs each enabled rule's
 /// `run` to produce the indicator results; the host never reads them, so the
@@ -2299,7 +2156,7 @@ pub struct DesignAdvice {
     pub run_undercuts: bool,
     pub run_wall_thickness: bool,
     /// The feature rule data blob (opaque; the shape is not part of the
-    /// traced surface).
+    /// specified surface).
     pub feature_rule_data: Vec<u8>,
     /// The angle unit of `minimum_draft`.
     pub angle_unit: u32,
@@ -2406,7 +2263,7 @@ impl DesignAdvice {
     /// mesh's solid predicate and has none of the bits 0x700 (extreme thin,
     /// extreme thick, large variation); undercut and knife-edge bits are not
     /// excluded. Without stored results or grid the call is a no-op that
-    /// clears the group (the traced guard).
+    /// clears the group (the specified guard).
     pub fn update_non_problematic_thickness_groups(&mut self) {
         self.non_problematic_thickness_groups.clear();
         let (Some(results), Some(grid)) = (self.mould_results.as_ref(), self.grid.as_ref()) else {
@@ -2681,6 +2538,28 @@ mod tests {
         assert_eq!(engine.nominal_thickness(), first);
     }
 
+    /// A body whose voxel mesh cannot be built (every point coincides, so
+    /// the grid has no extent) returns 2 and stores no results.
+    #[test]
+    fn run_returns_two_when_the_voxel_mesh_fails() {
+        let mut engine = Engine::new();
+        engine.set_mould_results_to_create(1);
+        let p = Vector3::new(0.0, 0.0, 0.0);
+        let input = MouldInput {
+            unit: 2,
+            points: vec![p, p, p],
+            triangles: vec![[0, 1, 2]],
+            vertex_count: 3,
+            facet_count: 1,
+        };
+        let cfg = InspectorConfig::default();
+        let result = engine.run(&input, &cfg, &[]).unwrap();
+        assert_eq!(result, RunResult::MeshFailed);
+        assert_eq!(result.code(), 2);
+        assert!(engine.results().is_none());
+        assert!(engine.grid().is_none());
+    }
+
     #[test]
     fn run_result_codes() {
         assert_eq!(RunResult::Ok.code(), 0);
@@ -2768,9 +2647,9 @@ mod tests {
     #[test]
     fn voxelize_class_a_and_b_counts() {
         // A grid of 0.5 m cells over [−2, 2)³ and a 2.6 m cube centred on the
-        // origin: the voxel centres at ±0.25, ±0.75, ±1.25 are inside (six per
-        // axis, 216 solid), and the 4³ = 64 voxels whose six axis neighbours
-        // are all solid lower from 0xF1 to 0xF0.
+        // origin: the faces at ±1.3 mark voxel layers 1 and 6, the fill makes
+        // the 6³ = 216 voxels between them solid, and the 4³ = 64 voxels away
+        // from the faces are interior (0xF0), the rest surface.
         let mut grid = manual_grid([8, 8, 8], 0.5, [-2.0, -2.0, -2.0], 0);
         let pts = cube_points(1.3, -1.3, 1.3);
         let tris_m: Vec<[f64; 9]> = cube_triangles()
@@ -2786,13 +2665,13 @@ mod tests {
                 row
             })
             .collect();
-        grid.voxelize(&tris_m).unwrap();
+        grid.voxelize(&tris_m, 2.6).unwrap();
         let mut class_a = 0;
         let mut class_b = 0;
         for &c in &grid.codes {
             match c {
                 VOXEL_SOLID_A => class_a += 1,
-                VOXEL_SURFACE => class_b += 1,
+                VOXEL_SURFACE | VOXEL_FIN => class_b += 1,
                 _ => {}
             }
         }
@@ -2806,7 +2685,7 @@ mod tests {
         // centre, so no voxel is solid and the voxel mesh cannot be built.
         let mut grid = manual_grid([10, 10, 10], 1.0, [0.0, 0.0, 0.0], 0);
         let far = [[100.0, 0.0, 0.0, 101.0, 0.0, 0.0, 100.0, 1.0, 0.0]];
-        let err = grid.voxelize(&far).unwrap_err();
+        let err = grid.voxelize(&far, 1.0).unwrap_err();
         assert_eq!(err.code(), ErrorCode::OperationFailed);
     }
 

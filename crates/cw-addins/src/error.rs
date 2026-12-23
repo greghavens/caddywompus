@@ -17,6 +17,8 @@ use cw_features::error::{CallScope, FeatureErrorCode, get_last_error, log_error}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum ErrorCode {
+    /// No error occurred.
+    Ok = 0,
     /// An unexpected failure.
     Unexpected = 1,
     /// An internal consistency check failed.
@@ -46,6 +48,7 @@ impl ErrorCode {
 
     const fn sink_code(self) -> FeatureErrorCode {
         match self {
+            Self::Ok => FeatureErrorCode::Ok,
             Self::Unexpected => FeatureErrorCode::UnexpectedError,
             Self::InternalValidation => FeatureErrorCode::InternalValidationError,
             Self::BadApiCall => FeatureErrorCode::BadApiCallError,
@@ -188,6 +191,7 @@ mod tests {
     #[test]
     fn every_code_is_recorded_with_its_public_value() {
         for (code, value) in [
+            (ErrorCode::Ok, 0),
             (ErrorCode::Unexpected, 1),
             (ErrorCode::InternalValidation, 2),
             (ErrorCode::BadApiCall, 3),

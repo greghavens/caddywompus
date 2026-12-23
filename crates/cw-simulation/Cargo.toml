@@ -1,6 +1,6 @@
 [package]
 name = "cw-simulation"
-description = "Local simulation kernel: study model, settled setup objects, solve pipeline, results, Krypton mouldability."
+description = "Local simulation kernel: study model, settled setup objects, solve pipeline, results, mouldability checks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ rust-version.workspace = true
 # Local wall-clock time for the solve-details timestamp label.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 cw-expr = { path = "../cw-expr" }
-# Vector and matrix math for the Krypton mouldability engine.
+# Vector and matrix math for the mouldability engine.
 cw-math = { path = "../cw-math" }
 # Force units, unit systems and the API failure value used by the units manager.
 cw-units = { path = "../cw-units" }

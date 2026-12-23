@@ -918,9 +918,9 @@ impl<'a> Manager<'a> {
                 ));
             };
             let index = collection.add_blank_body();
-            return match self.bodies[index].edit_cage(transaction, |cage| {
-                Ok(ops::add_points_face(cage, &positions))
-            }) {
+            return match self.bodies[index]
+                .edit_cage(transaction, |cage| ops::add_points_face(cage, &positions))
+            {
                 Ok(face) => {
                     let cage = self.bodies[index].cage();
                     Ok(Entity::face(cage.face_id(face).expect("new face")))
@@ -1910,10 +1910,13 @@ mod tests {
                     .collect()
             })
             .collect();
+        let mut oriented = std::collections::HashSet::new();
         for j in 0..ny {
             for i in 0..nx {
-                cage.add_face(&[ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]])
-                    .unwrap();
+                let corners = [ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]];
+                cage.add_face(&corners).unwrap();
+                let raw: Vec<u32> = corners.iter().map(|v| v.index()).collect();
+                crate::ops::orient_built_face(&mut cage, &raw, &mut oriented);
             }
         }
         (
