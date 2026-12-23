@@ -239,6 +239,11 @@ fn motion_spec(d: &Design, m: Option<&InputMotion>) -> DesignResult<MotionSpec> 
             InputDirection::Y => Direction::Y,
             InputDirection::Z => Direction::Z,
             InputDirection::Custom(e) => Direction::Custom(Box::new(d.ref_spec(e)?)),
+            InputDirection::Other(_) => {
+                return Err(DesignError::internal(
+                    "InternalValidationError : the joint direction is not a JointDirections value",
+                ));
+            }
         })
     };
     Ok(match m {
