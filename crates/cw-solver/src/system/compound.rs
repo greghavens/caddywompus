@@ -243,6 +243,9 @@ impl ConstraintSystem {
         let circles = match c {
             Constraint2D::PointOnCircle { geom, .. }
             | Constraint2D::TangentLineCircle { geom, .. } => geom.body_b.into_iter().collect(),
+            Constraint2D::SymmetricCircles { geom, .. } => {
+                geom.body_a.into_iter().chain(geom.body_b).collect()
+            }
             _ => c.bodies(),
         };
         self.solve_mode & crate::system::solve_mode::RADII_AS_FIXED != 0
@@ -403,6 +406,27 @@ impl ConstraintSystem {
                     (self.next_seq(), coincidence(s, lp(end), b, *local2)),
                 ];
                 (Shape::Stick { value: v }, pieces)
+            }
+            Constraint2D::SymmetricCircles {
+                geom,
+                line1,
+                line2,
+                line_body,
+            } => {
+                let (Some(b1), Some(b2)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let o = Local::pt(0.0, 0.0);
+                if b1 == b2 && b1 != *line_body {
+                    // The centres' symmetry is made on one body: its pieces stand alone and
+                    // outlive the rebuild.
+                    if let Some(p) = self.prepared.get(&id).filter(|p| p.shape == Shape::Kept) {
+                        return (Shape::Kept, p.pieces.clone());
+                    }
+                    let pieces = self.one_body_symmetry(b1, o, o, *line_body, *line1, *line2);
+                    return (Shape::Kept, pieces);
+                }
+                self.mirrored_points(id, b1, o, b2, o, *line_body, *line1, *line2)
             }
             Constraint2D::MirroredPoints {
                 geom,
@@ -1211,33 +1235,7 @@ impl ConstraintSystem {
         if b1 != b2 || b1 == lb || *line2_body != lb {
             return;
         }
-        let lin = self.tol.linear_tolerance();
-        let (p1, p2) = (self.world_point(b1, *local1), self.world_point(b2, *local2));
-        let la = self.world_point(lb, *line1);
-        let dir = self.world_point(lb, *line2).minus(la).unit();
-        let n = V2::new(-dir.y, dir.x);
-        let seg = p2.minus(p1);
-        let u = if seg.len() >= lin { seg.unit() } else { n };
-        let mid = p1.plus(seg.scale(0.5));
-        let pieces = vec![
-            (
-                self.next_seq(),
-                Constraint2D::Parallel {
-                    geom: pair(b1, lb),
-                    dir1: dir_to_local(self.pose_of(b1), u),
-                    dir2: dir_to_local(self.pose_of(lb), n),
-                },
-            ),
-            (
-                self.next_seq(),
-                Constraint2D::PointOnLine {
-                    geom: pair(b1, lb),
-                    point: to_local(self.pose_of(b1), mid),
-                    line1: *line1,
-                    line2: *line2,
-                },
-            ),
-        ];
+        let pieces = self.one_body_symmetry(b1, *local1, *local2, lb, *line1, *line2);
         self.prepared.insert(
             id,
             Prepared {
@@ -1249,6 +1247,48 @@ impl ConstraintSystem {
                 shape: Shape::Kept,
             },
         );
+    }
+
+    /// The symmetry pieces of points `l1` and `l2` on one body `b` about line `a → c` on
+    /// body `lb`: the segment between them parallel to the line's normal (the segment's
+    /// direction, or the normal itself when the points are within the linear tolerance of
+    /// each other) and its midpoint on the line.
+    fn one_body_symmetry(
+        &mut self,
+        b: usize,
+        l1: Local,
+        l2: Local,
+        lb: usize,
+        a: Local,
+        c: Local,
+    ) -> Vec<(u64, Constraint2D)> {
+        let lin = self.tol.linear_tolerance();
+        let (p1, p2) = (self.world_point(b, l1), self.world_point(b, l2));
+        let la = self.world_point(lb, a);
+        let dir = self.world_point(lb, c).minus(la).unit();
+        let n = V2::new(-dir.y, dir.x);
+        let seg = p2.minus(p1);
+        let u = if seg.len() >= lin { seg.unit() } else { n };
+        let mid = p1.plus(seg.scale(0.5));
+        vec![
+            (
+                self.next_seq(),
+                Constraint2D::Parallel {
+                    geom: pair(b, lb),
+                    dir1: dir_to_local(self.pose_of(b), u),
+                    dir2: dir_to_local(self.pose_of(lb), n),
+                },
+            ),
+            (
+                self.next_seq(),
+                Constraint2D::PointOnLine {
+                    geom: pair(b, lb),
+                    point: to_local(self.pose_of(b), mid),
+                    line1: a,
+                    line2: c,
+                },
+            ),
+        ]
     }
 
     /// Whether each point already sits on a line perpendicular to direction `dir`: the
@@ -1305,8 +1345,9 @@ impl ConstraintSystem {
 
     /// Whether an active constraint was built as never met (see [`Shape::Empty`]).
     pub(super) fn has_never_met(&self) -> bool {
-        self.constraints.iter().any(|(h, _)| {
+        self.constraints.iter().any(|(h, c)| {
             h.active
+                && !self.own_met_applies(h.id, c)
                 && self
                     .prepared
                     .get(&h.id)
@@ -1314,9 +1355,34 @@ impl ConstraintSystem {
         })
     }
 
+    /// Whether constraint `id` is met by its own row rather than by its pieces: a circle
+    /// symmetry whose radii count as fixed.
+    pub(super) fn own_met_applies(&self, _id: usize, c: &Constraint2D) -> bool {
+        matches!(c, Constraint2D::SymmetricCircles { .. }) && self.radii_fixed(c)
+    }
+
+    /// Whether every active constraint met by its own row is met at `ctx`: the row below
+    /// the linear tolerance.
+    pub(super) fn own_rows_met<C: Ctx<f64> + Copy>(&self, ctx: C) -> bool {
+        let lin = self.tol.linear_tolerance();
+        let mut rows = Vec::new();
+        self.constraints.iter().all(|(h, c)| {
+            !h.active || !self.own_met_applies(h.id, c) || {
+                c.residuals(0, ctx, &mut rows);
+                rows[0] < lin && -lin < rows[0]
+            }
+        })
+    }
+
     /// Whether the constraint behind handle `id` is met: every piece of a compound, or the
     /// constraint itself; never for one built as never met.
     pub(super) fn handle_met(&self, id: usize, c: &Constraint2D) -> bool {
+        if self.own_met_applies(id, c) {
+            let mut rows = Vec::new();
+            c.residuals(0, self.state().ctx(), &mut rows);
+            let lin = self.tol.linear_tolerance();
+            return rows[0] < lin && -lin < rows[0];
+        }
         if self
             .prepared
             .get(&id)
