@@ -163,6 +163,16 @@ impl LawData {
         self.kind
     }
 
+    /// A new item like this one (not a copy of it in [`same_item`](Self::same_item)'s sense),
+    /// holding `law` in place of its law.
+    pub(crate) fn fresh_copy(&self, law: Option<Law>) -> Self {
+        Self {
+            law,
+            token: Rc::new(()),
+            ..self.clone()
+        }
+    }
+
     /// Whether `self` and `other` are copies of one item.
     pub fn same_item(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.token, &other.token)
