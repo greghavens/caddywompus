@@ -1188,7 +1188,9 @@ impl Shell {
             {
                 return p.entity.clone().map(|e| Selection::new(e, None));
             }
-            crate::modeling::pick_face(&meshes, &camera, rect, px).or_else(|| {
+            crate::modeling::pick_edge(&meshes, &camera, rect, px)
+                .or_else(|| crate::modeling::pick_face(&meshes, &camera, rect, px))
+                .or_else(|| {
                 prim.and_then(|p| p.entity.clone())
                     .map(|e| Selection::new(e, None))
             })
