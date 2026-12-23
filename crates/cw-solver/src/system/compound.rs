@@ -66,7 +66,7 @@ pub(super) struct Prepared {
 pub(super) enum Shape {
     /// No pieces: the constraint is solved as itself.
     Direct,
-    /// One piece that is never re-snapped.
+    /// Pieces that are never re-snapped.
     Single,
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
     Stick { value: f64 },
@@ -413,6 +413,24 @@ impl ConstraintSystem {
                     }
                 };
                 let pieces = vec![(self.next_seq(), piece), (self.next_seq(), parallel)];
+                (Shape::Single, pieces)
+            }
+            // The offset of two circles: their radius difference, then their centres (the
+            // body origins) at distance zero, which is a coincidence.
+            Constraint2D::OffsetCircles { geom, value, swap } => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let origin = Local::pt(0.0, 0.0);
+                let radii = Constraint2D::CircleDistance {
+                    geom: *geom,
+                    value: *value,
+                    swap: *swap,
+                };
+                let pieces = vec![
+                    (self.next_seq(), radii),
+                    (self.next_seq(), coincidence(a, origin, b, origin)),
+                ];
                 (Shape::Single, pieces)
             }
             _ => (Shape::Direct, Vec::new()),
