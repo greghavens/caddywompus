@@ -37,7 +37,8 @@ fn ulps(a: f64, b: f64) -> u64 {
 
 type V = [f64; 3];
 
-/// The recorded values at `(0, 0)`, `(1.5, 0.5)` and `(−1, 2)` are matched exactly. At
+/// The recorded values at `(0, 0)`, `(1.5, 0.5)` and `(−1, 2)` are matched to the bit, the
+/// signs of zero components included. At
 /// `(0.5, −2.5)` the recorded sine of the angle is one unit in the last place from the
 /// correctly rounded value this build's runtime gives, so that sample is matched to two units
 /// in the last place.
@@ -427,7 +428,9 @@ fn mirrors_keep_points_and_normals_and_reverse_the_reported_axis() {
             [0.0, 0.0, r[2], 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]);
-        s.transform_by(&m).unwrap();
+        if mn != "before" {
+            s.transform_by(&m).unwrap();
+        }
         for (i, (u, v)) in uvs.iter().enumerate() {
             let uv = Point2::new(*u, *v);
             let q = s.point_at(uv).unwrap();
@@ -435,8 +438,9 @@ fn mirrors_keep_points_and_normals_and_reverse_the_reported_axis() {
             let limit = if i == 3 { 2 } else { 0 };
             for (got, want) in [([q.x, q.y, q.z], pts[i]), ([n.x, n.y, n.z], normals[i])] {
                 for k in 0..3 {
+                    let exact = got[k].to_bits() == want[k].to_bits();
                     assert!(
-                        ulps(got[k], want[k]) <= limit,
+                        exact || (limit > 0 && ulps(got[k], want[k]) <= limit),
                         "{nm} {mn} sample {i}: {got:?} vs {want:?}"
                     );
                 }
