@@ -38,6 +38,7 @@ pub mod command;
 pub mod copper;
 pub mod document;
 pub mod drcpoly;
+pub mod eagle;
 pub mod enums;
 pub mod error;
 pub mod frame;

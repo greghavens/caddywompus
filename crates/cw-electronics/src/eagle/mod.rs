@@ -1,0 +1,197 @@
+//! EAGLE files: the XML form in which boards, schematics, libraries and design
+//! rules are saved, opened and exported.
+//!
+//! - [`xml`]: the element tree with the engine's reader and writer layout;
+//! - [`number`]: exact millimetre text of internal units.
+
+pub mod number;
+pub mod xml;
+
+use std::path::Path;
+
+use xml::{Element, XmlDocument, XmlError};
+
+/// What an EAGLE file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawingKind {
+    /// `drawing/board` (`.brd`).
+    Board,
+    /// `drawing/schematic` (`.sch`).
+    Schematic,
+    /// `drawing/library` (`.lbr`).
+    Library,
+}
+
+/// The line terminator the reference writes.
+pub const REFERENCE_EOL: &str = "\r\n";
+
+/// A loaded EAGLE file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EagleFile {
+    /// The XML document.
+    pub doc: XmlDocument,
+}
+
+/// Failure to read or write an EAGLE file.
+#[derive(Debug)]
+pub enum EagleFileError {
+    /// The file could not be read or written.
+    Io(std::io::Error),
+    /// The text is not well-formed XML.
+    Xml(XmlError),
+    /// The root element is not `eagle`.
+    NotEagle(String),
+}
+
+impl std::fmt::Display for EagleFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Xml(e) => write!(f, "{e}"),
+            Self::NotEagle(n) => write!(f, "root element is <{n}>, not <eagle>"),
+        }
+    }
+}
+
+impl std::error::Error for EagleFileError {}
+
+impl EagleFile {
+    /// Parses EAGLE XML text.
+    pub fn parse(text: &str) -> Result<Self, EagleFileError> {
+        let doc = XmlDocument::parse(text).map_err(EagleFileError::Xml)?;
+        if doc.root.name != "eagle" {
+            return Err(EagleFileError::NotEagle(doc.root.name.clone()));
+        }
+        Ok(Self { doc })
+    }
+
+    /// Reads and parses a file.
+    pub fn load(path: &Path) -> Result<Self, EagleFileError> {
+        let bytes = std::fs::read(path).map_err(EagleFileError::Io)?;
+        let doc = XmlDocument::parse_bytes(&bytes).map_err(EagleFileError::Xml)?;
+        if doc.root.name != "eagle" {
+            return Err(EagleFileError::NotEagle(doc.root.name.clone()));
+        }
+        Ok(Self { doc })
+    }
+
+    /// The text of the file with the given line terminator.
+    pub fn to_text(&self, eol: &str) -> String {
+        self.doc.write(eol)
+    }
+
+    /// Writes the file with the reference line terminator.
+    pub fn save(&self, path: &Path) -> Result<(), EagleFileError> {
+        std::fs::write(path, self.to_text(REFERENCE_EOL)).map_err(EagleFileError::Io)
+    }
+
+    /// The `version` attribute of the root.
+    pub fn version(&self) -> &str {
+        self.doc.root.attr("version").unwrap_or("")
+    }
+
+    /// The `drawing` element.
+    pub fn drawing(&self) -> Option<&Element> {
+        self.doc.root.child("drawing")
+    }
+
+    /// Mutable `drawing` element.
+    pub fn drawing_mut(&mut self) -> Option<&mut Element> {
+        self.doc.root.child_mut("drawing")
+    }
+
+    /// What the drawing holds.
+    pub fn kind(&self) -> Option<DrawingKind> {
+        let d = self.drawing()?;
+        if d.child("board").is_some() {
+            Some(DrawingKind::Board)
+        } else if d.child("schematic").is_some() {
+            Some(DrawingKind::Schematic)
+        } else if d.child("library").is_some() {
+            Some(DrawingKind::Library)
+        } else {
+            None
+        }
+    }
+
+    /// `drawing/board`.
+    pub fn board(&self) -> Option<&Element> {
+        self.drawing()?.child("board")
+    }
+
+    /// `drawing/schematic`.
+    pub fn schematic(&self) -> Option<&Element> {
+        self.drawing()?.child("schematic")
+    }
+
+    /// `drawing/library`.
+    pub fn library(&self) -> Option<&Element> {
+        self.drawing()?.child("library")
+    }
+
+    /// `drawing/layers/layer` elements in order.
+    pub fn layers(&self) -> Vec<&Element> {
+        match self.drawing().and_then(|d| d.child("layers")) {
+            Some(l) => l.children_named("layer").collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every engine-written XML file under `CW_EAGLE_SAMPLES_DIR` (a folder of
+    /// `.brd`, `.sch`, `.lbr`, `.edru` files, searched recursively) reads and
+    /// writes back byte for byte.
+    #[test]
+    fn engine_files_round_trip() {
+        let Some(dir) = std::env::var_os("CW_EAGLE_SAMPLES_DIR") else {
+            return;
+        };
+        let mut stack = vec![std::path::PathBuf::from(dir)];
+        let mut n = 0;
+        while let Some(p) = stack.pop() {
+            for e in std::fs::read_dir(&p).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
+                if !["brd", "sch", "lbr", "edru"].contains(&ext) {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap();
+                let text = String::from_utf8(bytes).unwrap();
+                // Files another tool wrote (character references for line breaks,
+                // a bare `>` in an attribute value) are read, but only
+                // engine-written files must round-trip.
+                if text.contains("&#x") || has_bare_gt_in_attribute(&text) {
+                    EagleFile::parse(&text).unwrap();
+                    continue;
+                }
+                let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                let f = EagleFile::parse(&text).unwrap();
+                assert!(
+                    f.to_text(eol) == text,
+                    "round trip differs: {}",
+                    path.display()
+                );
+                n += 1;
+            }
+        }
+        assert!(n > 0);
+    }
+
+    fn has_bare_gt_in_attribute(text: &str) -> bool {
+        text.lines().any(|l| {
+            let l = l.trim_start();
+            l.starts_with('<')
+                && l[1..]
+                    .find('>')
+                    .is_some_and(|i| l[..i + 1].matches('"').count() % 2 == 1)
+        })
+    }
+}

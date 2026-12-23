@@ -2105,6 +2105,9 @@ dependencies = [
 [[package]]
 name = "cw-electronics"
 version = "0.1.0"
+dependencies = [
+ "roxmltree",
+]
 
 [[package]]
 name = "cw-expr"
@@ -5739,6 +5742,15 @@ checksum = "18bd8a37d17a58532776dcdf6041ce64929adca78e8489d5cacbafe99229d3e1"
 dependencies = [
  "bytemuck",
  "byteorder",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
