@@ -11,6 +11,7 @@
 use cw_geom::kernel::cvec::{NULL_VALUE, RESNOR, is_zero};
 use cw_geom::kernel::function::{Finder, RootFunction};
 use cw_geom::kernel::fval::Fval;
+use cw_geom::kernel::spline_curve::Bs3;
 
 use crate::Result;
 use crate::fmax::find_maximum;
@@ -43,6 +44,8 @@ pub(crate) trait ApproxCurve {
     fn param_range(&self) -> (f64, f64);
     /// Whether the curve's ends meet.
     fn closed(&self) -> bool;
+    /// Whether the curve also runs on smoothly through its ends.
+    fn periodic(&self) -> bool;
     /// The order of the curve's discontinuity at `t`; 0 where it is smooth.
     fn discontinuous_at(&self, t: f64) -> i32;
     /// The parameters at which the curve is not smooth, in order.
@@ -523,6 +526,91 @@ impl<C: ApproxCurve + ?Sized> RootFunction for Segm<'_, C> {
     }
 }
 
+/// How the ends of a built spline meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplineForm {
+    /// Apart.
+    Open,
+    /// Meeting.
+    Closed,
+    /// Meeting, the curve running on smoothly through them.
+    Periodic,
+}
+
+/// The kernel's error for a spline whose knot range is empty.
+const BAD_KNOTS: u32 = 0x157c1;
+
+impl<C: ApproxCurve + ?Sized> Segm<'_, C> {
+    /// The form the built spline is given: periodic with the curve, closed when the curve is
+    /// closed and approximated whole, otherwise open.
+    fn spline_form(&self) -> SplineForm {
+        if self.curve.periodic() {
+            return SplineForm::Periodic;
+        }
+        let (clo, chi) = self.curve.param_range();
+        if self.curve.closed() && (self.range.1 - self.range.0) > (chi - clo) - RESNOR {
+            SplineForm::Closed
+        } else {
+            SplineForm::Open
+        }
+    }
+
+    /// The kernel's cubic spline through the pieces: each knot of multiplicity three (four at
+    /// the ends), each piece's inner control points a third of the piece along the curve's
+    /// derivatives at its ends. Nothing is built where a point fails on the way.
+    pub(crate) fn build(&mut self) -> Result<Option<(Bs3, SplineForm)>> {
+        if self.settings.allow_kinks {
+            return Err(LawError::Unported(
+                "the spline's end tangents at kinks of a curve approximated with kinks allowed",
+            ));
+        }
+        let n = self.knots.len();
+        let mut points = vec![[0.0; 3]; 3 * n - 2];
+        let mut knots = vec![0.0; 3 * n + 2];
+        for k in knots.iter_mut().take(4) {
+            *k = self.knots[0];
+        }
+        let mut hint: Option<usize> = None;
+        for i in 1..n {
+            for j in 0..3 {
+                knots[3 * i + 1 + j] = self.knots[i];
+            }
+            let lo = self.point(self.knots[i - 1], 1, hint)?;
+            self.lo = lo;
+            let hi = self.point(self.knots[i], -1, Some(lo))?;
+            self.hi = hi;
+            let a = self.nodes[lo].clone();
+            let b = self.nodes[hi].clone();
+            if i == 1 {
+                points[0] = a.p;
+            }
+            let c = (b.t - a.t) * (1.0 / 3.0);
+            let ca = [c * a.d[0][0], c * a.d[0][1], c * a.d[0][2]];
+            let cb = [c * b.d[0][0], c * b.d[0][1], c * b.d[0][2]];
+            points[3 * i - 2] = [ca[0] + a.p[0], ca[1] + a.p[1], ca[2] + a.p[2]];
+            points[3 * i - 1] = sub(b.p, cb);
+            points[3 * i] = b.p;
+            hint = Some(hi);
+        }
+        knots[3 * n + 1] = self.knots[n - 1];
+        let form = self.spline_form();
+        if self.fail.is_some() {
+            return Ok(None);
+        }
+        let span = knots[knots.len() - 1] - knots[0];
+        if span.abs() < RESNOR && span <= 1e-10 {
+            return Err(LawError::Hard(BAD_KNOTS));
+        }
+        let spline = Bs3 {
+            degree: 3,
+            knots,
+            points,
+            weights: None,
+        };
+        Ok(Some((spline, form)))
+    }
+}
+
 /// The version from which a piece that collapses with only two knots left fails.
 const TWO_KNOT_FAILURE_FROM: i32 = 0x216ab0;
 
@@ -684,6 +772,10 @@ impl ApproxCurve for crate::lawcur::LawCurve {
         self.form() != crate::lawcur::Form::Open
     }
 
+    fn periodic(&self) -> bool {
+        self.form() == crate::lawcur::Form::Periodic
+    }
+
     fn discontinuous_at(&self, _t: f64) -> i32 {
         0
     }
@@ -763,6 +855,28 @@ mod tests {
         assert_eq!(*knots.last().unwrap(), std::f64::consts::PI);
         assert!(knots.windows(2).all(|w| w[0] < w[1]));
         assert!(worst(&c, &knots) <= 1e-4 * 1.01, "{}", worst(&c, &knots));
+    }
+
+    #[test]
+    fn the_spline_runs_through_the_curve_at_its_knots() {
+        let c = curve("VEC(COS(X),SIN(X),X)", 0.0, 3.0);
+        let s = &mut { Session::STOP };
+        let mut r = find_pieces(&c, s, c.range(), 1e-5, SETTINGS).unwrap();
+        let knots = r.segm.knots.clone();
+        let (bs, form) = r.segm.build().unwrap().unwrap();
+        assert_eq!(form, SplineForm::Open);
+        assert_eq!(bs.points.len(), 3 * knots.len() - 2);
+        assert_eq!(bs.knots.len(), 3 * knots.len() + 2);
+        let s2 = &mut { Session::STOP };
+        for &k in &knots[1..knots.len() - 1] {
+            let e = c.evaluate(s2, k, 1, 1).unwrap().unwrap();
+            let v = bs.evaluate_sided(k, 1, 1);
+            for j in 0..3 {
+                assert!((v[0][j] - e.point[j]).abs() < 1e-12);
+                assert!((v[1][j] - e.derivs[0][j]).abs() < 1e-9);
+            }
+        }
+        assert!(worst(&c, &knots) <= 1e-5 * 1.01);
     }
 
     #[test]
