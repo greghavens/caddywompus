@@ -710,7 +710,11 @@ impl UvLoop {
     /// on the right, `None` when `p` lies within twice the resolution of the
     /// nearest crossing segment's line.
     pub(crate) fn side_of(&self, p: Point2) -> Option<bool> {
-        match self.crossing(p, true).or_else(|| self.crossing(p, false)) {
+        match self
+            .crossing(p, true)
+            .or_else(|| self.crossing(p, false))
+            .map(|(_, c)| c)
+        {
             Some(Crossing::Side(left)) => Some(left),
             Some(Crossing::Touch) => Some(true),
             Some(Crossing::Boundary) => None,
@@ -721,9 +725,9 @@ impl UvLoop {
     }
 
     /// The nearest crossing of the constant-v line (`along_u`) or the
-    /// constant-u line through `p`, or `None` when the line meets the loop
-    /// nowhere.
-    fn crossing(&self, p: Point2, along_u: bool) -> Option<Crossing> {
+    /// constant-u line through `p` and its distance along the line, or
+    /// `None` when the line meets the loop nowhere.
+    fn crossing(&self, p: Point2, along_u: bool) -> Option<(f64, Crossing)> {
         let boundary_tol = if self.apex { 0.0 } else { 2.0 * RESOLUTION };
         // (distance along the line, the segment, its direction across the
         // line)
@@ -761,18 +765,18 @@ impl UvLoop {
                 }
             }
         }
-        let (_, a, b, _) = best?;
+        let (distance, a, b, _) = best?;
         if touch {
-            return Some(Crossing::Touch);
+            return Some((distance, Crossing::Touch));
         }
         let q = self.shifted_near(p, a, b);
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cross = dx * (q.y - a.y) - dy * (q.x - a.x);
         let len = dx.hypot(dy);
         if len > 0.0 && (cross / len).abs() < boundary_tol {
-            return Some(Crossing::Boundary);
+            return Some((distance, Crossing::Boundary));
         }
-        Some(Crossing::Side(cross * self.sign > 0.0))
+        Some((distance, Crossing::Side(cross * self.sign > 0.0)))
     }
 
     /// Where `p` lies against this loop by itself: `Some(true)` on its
@@ -856,6 +860,30 @@ impl UvLoop {
 type LineCrossing = (Point2, Point2, Point2);
 
 /// The outcome at the nearest crossing.
+/// Where `p` lies in the face the loops bound: the nearest boundary
+/// crossing over every loop decides, along the constant-v line through `p`
+/// and then the constant-u line. `Some(true)` inside, `Some(false)` outside,
+/// `None` on the boundary. A point whose lines meet no loop is inside only
+/// when every loop is a hole. Unlike testing each loop alone, this holds for
+/// loops that separate a periodic surface, whose sides are only defined by
+/// the face as a whole.
+pub(crate) fn point_in_face(loops: &[UvLoop], p: Point2) -> Option<bool> {
+    for along_u in [true, false] {
+        let nearest = loops
+            .iter()
+            .filter_map(|l| l.crossing(p, along_u))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, crossing)) = nearest {
+            return match crossing {
+                Crossing::Side(left) => Some(left),
+                Crossing::Touch => Some(true),
+                Crossing::Boundary => None,
+            };
+        }
+    }
+    Some(loops.iter().all(|l| l.kind == LoopType::Hole))
+}
+
 enum Crossing {
     /// The test point is on the left (`true`) or the right.
     Side(bool),
