@@ -78,6 +78,12 @@ pub trait SolidSource {
     /// The solid of a body in its component's space, `None` when unknown.
     fn body_solid(&self, design: &Design, body: BodyKey) -> Option<BodySolid>;
 
+    /// The exact B-Rep body of a body in its component's space, when there is one; mass
+    /// properties prefer it to the solid.
+    fn body_brep(&self, _design: &Design, _body: BodyKey) -> Option<cw_brep::BRepBody> {
+        None
+    }
+
     /// The density of a body's physical material (kg/cm³).
     fn body_density(&self, _design: &Design, _body: BodyKey) -> f64 {
         DEFAULT_DENSITY
@@ -91,6 +97,10 @@ pub struct ComputedSolids;
 impl SolidSource for ComputedSolids {
     fn body_solid(&self, design: &Design, body: BodyKey) -> Option<BodySolid> {
         design.computed_solid(body)
+    }
+
+    fn body_brep(&self, design: &Design, body: BodyKey) -> Option<cw_brep::BRepBody> {
+        design.computed_brep(body)
     }
 }
 
@@ -280,6 +290,28 @@ impl Design {
         (!solid.is_empty()).then_some(solid)
     }
 
+    /// The exact B-Rep body a compute reported for a body, when it reported one.
+    pub(crate) fn computed_brep(&self, body: BodyKey) -> Option<cw_brep::BRepBody> {
+        if body.design != self.state().uid || self.state().direct_solids.contains_key(&body.source)
+        {
+            return None;
+        }
+        let live = self
+            .state()
+            .bodies()
+            .into_iter()
+            .any(|b| b.source == body.source && b.ordinal == body.ordinal);
+        if !live {
+            return None;
+        }
+        self.state()
+            .results
+            .get(&body.source)?
+            .breps
+            .get(body.ordinal as usize)?
+            .clone()
+    }
+
     fn mass_component(
         &self,
         component: u64,
@@ -317,13 +349,16 @@ impl Design {
         source: &dyn SolidSource,
         out: &mut PhysicalProperties,
     ) {
-        let Some(solid) = source.body_solid(self, body) else {
-            return;
+        // The kernel computes the body's moments on its B-Rep, to the query's accuracy:
+        // the exact body when there is one, else the body built from its solid.
+        let accuracy = out.accuracy.relative_tolerance();
+        let moments = match source.body_brep(self, body) {
+            Some(b) => crate::properties::brep::body_moments(&b, accuracy),
+            None => source
+                .body_solid(self, body)
+                .and_then(|s| crate::properties::brep::solid_moments(&s, accuracy)),
         };
-        // The kernel computes the body's moments on its B-Rep, to the query's accuracy.
-        let Some(moments) =
-            crate::properties::brep::solid_moments(&solid, out.accuracy.relative_tolerance())
-        else {
+        let Some(moments) = moments else {
             return;
         };
         let density = source.body_density(self, body);
