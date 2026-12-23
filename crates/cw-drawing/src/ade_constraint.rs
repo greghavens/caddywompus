@@ -254,6 +254,9 @@ pub struct RecipeSettings {
     pub offset_twins: bool,
     /// Whether holes and threads get notes (their circles then get no circular dimension).
     pub hole_notes: bool,
+    /// Whether an overall dimension spanning the whole view takes the overall step's
+    /// extent priority.
+    pub overall_extent_priority: bool,
 }
 
 impl Default for RecipeSettings {
@@ -270,6 +273,7 @@ impl Default for RecipeSettings {
             limit: 1000,
             offset_twins: false,
             hole_notes: true,
+            overall_extent_priority: false,
         }
     }
 }
@@ -402,7 +406,7 @@ impl LinearDimension {
 }
 
 /// The box around a view's curves, as the engine measures it.
-fn view_extents(views: &[EngineViewData], view: usize) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn view_extents(views: &[EngineViewData], view: usize) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::MAX; 3];
     let mut hi = [f64::MIN_POSITIVE; 3];
     for c in &views[view].view.curves {
