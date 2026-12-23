@@ -60,8 +60,8 @@ mod vertex_checks;
 mod topology;
 
 pub use entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, TopologyParts, Vertex,
-    Wire, WireOwner,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, FaceSides, Loop, Lump, Shell, SingularSide,
+    TopologyParts, Vertex, Wire, WireOwner,
 };
 pub use error::{ChainBreak, EntityKind, FaceLoopProblem, TopologyError};
 pub use ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};
