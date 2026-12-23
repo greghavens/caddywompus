@@ -2,10 +2,13 @@
 //! to one list, and a finder may report a feature of another kind in place of its
 //! own, as the extrude and hole finders do with a revolve.
 
+use std::cmp::Ordering;
+
 use crate::feature_chamfer::FeatureChamfer;
 use crate::feature_extrude::FeatureExtrude;
 use crate::feature_fillet::FeatureFillet;
 use crate::feature_hole::FeatureHole;
+use crate::feature_pattern::FeatureRectangularPattern;
 use crate::feature_revolve::FeatureRevolve;
 use crate::fr_feature::FrFeature;
 
@@ -22,6 +25,8 @@ pub enum FoundFeature {
     Chamfer(FeatureChamfer),
     /// A fillet.
     Fillet(FeatureFillet),
+    /// A rectangular pattern.
+    RectangularPattern(Box<FeatureRectangularPattern>),
 }
 
 impl FoundFeature {
@@ -34,6 +39,30 @@ impl FoundFeature {
             Self::Hole(f) => &f.base,
             Self::Chamfer(f) => &f.base,
             Self::Fillet(f) => &f.base,
+            Self::RectangularPattern(f) => &f.pattern.base,
+        }
+    }
+
+    /// The feature base, to change.
+    pub fn base_mut(&mut self) -> &mut FrFeature {
+        match self {
+            Self::Extrude(f) => &mut f.base,
+            Self::Revolve(f) => &mut f.base,
+            Self::Hole(f) => &mut f.base,
+            Self::Chamfer(f) => &mut f.base,
+            Self::Fillet(f) => &mut f.base,
+            Self::RectangularPattern(f) => &mut f.pattern.base,
+        }
+    }
+
+    /// `compare`, by the feature's own rule: holes and extrudes compare their
+    /// parameters, every other feature its type code and id.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Hole(a), Self::Hole(b)) => a.compare(b),
+            (Self::Extrude(a), Self::Extrude(b)) => a.compare(b),
+            _ => self.base().compare(other.base()),
         }
     }
 }
