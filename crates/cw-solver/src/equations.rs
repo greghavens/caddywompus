@@ -673,6 +673,56 @@ impl EquationSystem {
         }
     }
 
+    /// Writes the free variables' values (in [`Self::free_variables`] order) for the
+    /// next evaluation, which moves the expression histories on when a value changed.
+    pub(crate) fn load_free(&mut self, x: &[f64]) {
+        let free = self.free_vars();
+        let same = free.iter().zip(x).all(|(&j, &v)| self.vars[j].value == v);
+        if !same {
+            self.set_free(&free, x);
+        }
+    }
+
+    /// Sets the linear tolerance the met test compares against.
+    pub fn set_linear_tolerance(&mut self, tol: f64) {
+        self.linear_tol = tol;
+    }
+
+    /// The rows the equations add to a sketch solve, one per equation: the value and its
+    /// derivatives along every variable. An inequality that holds gives an empty row.
+    pub(crate) fn sketch_rows(&mut self) -> Vec<(f64, Vec<f64>)> {
+        self.prepare_linear();
+        let fad = !self.all_linear();
+        let n = self.vars.len();
+        let mut out = Vec::with_capacity(self.eqs.len());
+        for i in 0..self.eqs.len() {
+            let rotate = std::mem::take(&mut self.rotate);
+            let (v, g) = self
+                .equation_value(i, fad, rotate)
+                .unwrap_or((0.0, vec![0.0; n]));
+            let keep = match self.eqs[i].relation {
+                Relation::Equal => true,
+                Relation::Greater => v < 0.0,
+                Relation::Less => v > 0.0,
+            };
+            out.push(if keep { (v, g) } else { (0.0, vec![0.0; n]) });
+        }
+        out
+    }
+
+    /// The residual sum the met test compares against the linear tolerance.
+    pub(crate) fn residual_sum(&mut self) -> f64 {
+        let fad = !self.all_linear();
+        self.prepare_linear();
+        self.residual(fad)
+    }
+
+    /// The number of equations.
+    #[must_use]
+    pub fn equation_count(&self) -> usize {
+        self.eqs.len()
+    }
+
     fn solve_linear(&mut self) -> bool {
         if self.is_met() {
             return true;
