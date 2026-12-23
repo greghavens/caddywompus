@@ -540,7 +540,7 @@ fn rules_of<'a>(table: &'a [Rule], type_id: &'a str) -> impl Iterator<Item = &'a
     table[first..].iter().take_while(move |r| r.id == type_id)
 }
 
-fn position(layout: &[Member], f: Field) -> Option<usize> {
+pub(crate) fn position(layout: &[Member], f: Field) -> Option<usize> {
     layout.iter().position(|m| match f {
         Field::Slot(n) => m.slot == n,
         Field::Name(n) => m.slot == crate::members::NAMED && m.name == n,
