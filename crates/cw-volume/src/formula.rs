@@ -16,7 +16,8 @@
 //! **Structure.** A function name followed by a group takes the group as its argument list;
 //! the arguments are every operand the group's comma-separated pieces reduce to, operands that
 //! do not compile are dropped, then the count is checked (one-argument functions need 1,
-//! `atan2`/`pow`/`mod` 2, `clamp` 3, `select` 4; extra arguments are ignored). A variadic
+//! `atan2`/`pow`/`mod` 2, `clamp` 3, `select` 4; a fixed-arity call with any other count,
+//! extras included, does not compile). A variadic
 //! function without a group takes no arguments; a variadic argument list that ends up empty
 //! does not compile, and so does a fixed-arity name without a group (the constants `pi`, `pi2`
 //! and `e` stand alone). In each piece a prefix `-` (first, or right after another operator)
@@ -413,11 +414,11 @@ fn convert(items: &[Raw]) -> Vec<Node> {
                     if let Some(Raw::Group(g)) = items.get(i + 1) {
                         i += 1;
                         let args = compile_args(g);
-                        let enough = match f.arity() {
-                            Some(want) => args.len() >= want,
+                        let exact = match f.arity() {
+                            Some(want) => args.len() == want,
                             None => !args.is_empty(),
                         };
-                        enough.then_some(Formula::Call(f, args))
+                        exact.then_some(Formula::Call(f, args))
                     } else if f.arity().is_none() {
                         Some(Formula::Call(f, Vec::new()))
                     } else {
@@ -581,7 +582,8 @@ pub fn eval(f: &Formula, env: &FormulaEnv) -> f64 {
     }
 }
 
-/// Evaluates one function call; the argument list holds at least the function's arity.
+/// Evaluates one function call; a compiled call holds exactly the function's arity, except
+/// for the variadic family, which holds any number of arguments.
 fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
     match f {
         Function::Min | Function::Max => {
@@ -824,13 +826,21 @@ mod tests {
     }
 
     #[test]
-    fn argument_lists_drop_failures_and_ignore_extras() {
-        assert_eq!(ev("sqrt(4,9)"), 2.0);
-        assert_eq!(ev("pow(2,3,4)"), 8.0);
+    fn argument_lists_drop_failures_and_reject_extras() {
+        // The product evaluator throws "Operator had too many operands" on every
+        // fixed-arity operator; an over-long argument list does not compile here.
+        assert!(parse("sqrt(4,9)").is_err());
+        assert!(parse("pow(2,3,4)").is_err());
+        assert!(parse("sin(x,1)").is_err());
+        assert!(parse("atan2(1,2,3)").is_err());
+        assert!(parse("mod(1,2,3)").is_err());
+        assert!(parse("clamp(1,0,2,3)").is_err());
+        assert!(parse("select(1,2,3,4,5)").is_err());
+        // Two operands in one comma-free piece still fill a two-argument call.
         assert_eq!(ev("pow(2 3)"), 8.0);
+        // A dropped non-compiling argument still leaves the exact count.
         assert_eq!(ev("pow(2, sin, 3)"), 8.0);
         assert_eq!(ev("min()"), 0.0);
-        assert_eq!(ev("sin(x,1)"), 3f64.sin());
         assert_eq!(ev("1/0"), f64::INFINITY);
     }
 
