@@ -1534,11 +1534,112 @@ pub fn match_vertex_data<K: TrackingKernel>(
     out
 }
 
+/// The faces of the context that bounded face data `data` matches. The face part gives
+/// the candidates; with several, each candidate face is scored by how many of its edges
+/// (seams left out) match a different bounding edge of the recipe, and the face with the
+/// most such edges, and of those the fewest others, is taken: with confidence 8 when
+/// every bounding edge was met, otherwise 0x10.
+pub fn match_bounded_face_data<K: TrackingKernel>(
+    kernel: &K,
+    ctx: &mut MatchContext<K::Entity>,
+    callback: Option<&dyn TagManagerCallback<K::Entity>>,
+    tags: &[TagInfo],
+    data: &BoundedFaceRecipeData,
+) -> Vec<RichMatchResult<K::Entity>> {
+    let faces = match_face_data(kernel, ctx, callback, tags, &data.face);
+    if faces.len() < 2 || data.adjacent_edges.is_empty() {
+        return faces;
+    }
+    let mut lists = Vec::new();
+    for e in &data.adjacent_edges {
+        let mut unused = Vec::new();
+        let found = match_edge_data(kernel, ctx, callback, tags, e, &mut unused);
+        if !found.is_empty() {
+            lists.push(found);
+        }
+    }
+    if lists.is_empty() {
+        return faces;
+    }
+    let mut by_hits: BTreeMap<i32, BTreeMap<i32, K::Entity>> = BTreeMap::new();
+    for f in &faces {
+        let edges: Vec<K::Entity> = kernel
+            .face_edges(f.entity)
+            .into_iter()
+            .filter(|&e| !is_seam(kernel, e))
+            .collect();
+        let mut used = BTreeSet::new();
+        let mut hits = 0i32;
+        for &e in &edges {
+            for (i, l) in lists.iter().enumerate() {
+                if used.contains(&i) {
+                    continue;
+                }
+                if find_result(l, e).is_some() {
+                    hits += 1;
+                    used.insert(i);
+                    break;
+                }
+            }
+        }
+        let misses = edges.len() as i32 - hits;
+        by_hits
+            .entry(hits)
+            .or_default()
+            .entry(misses)
+            .or_insert(f.entity);
+    }
+    let mut out = Vec::new();
+    if let Some((&hits, inner)) = by_hits.iter().next_back()
+        && let Some((_, &face)) = inner.iter().next()
+    {
+        let confidence = if hits as usize == data.adjacent_edges.len() {
+            8
+        } else {
+            0x10
+        };
+        out.push(rich(face, confidence));
+    }
+    out
+}
+
+/// Whether an edge is a seam: it bounds exactly two faces, and they are the same face.
+fn is_seam<K: TrackingKernel>(kernel: &K, edge: K::Entity) -> bool {
+    let faces = kernel.edge_faces(edge);
+    faces.len() == 2 && faces[0] == faces[1]
+}
+
 /// Makes the recipes of faces.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceTrackerV1;
 
 impl FaceTrackerV1 {
+    /// The faces of the context the recipe's face or bounded face data matches, each with
+    /// the confidence of its match. The reparent operation ids of the context apply while
+    /// matching, and the results recorded per tag index are cleared first.
+    pub fn match_recipe<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut MatchContext<K::Entity>,
+        callback: Option<&dyn TagManagerCallback<K::Entity>>,
+        recipe: &Recipe,
+    ) -> Vec<FaceTrackable<K::Entity>> {
+        let _scope = ReparentOperationIdsScope::new(&ctx.reparent_operation_ids);
+        ctx.tag_index_result_map.clear();
+        let tags = recipe.get_tags().cloned().unwrap_or_default();
+        let found = match recipe.data() {
+            Some(RecipeData::Face(f)) => match_face_data(kernel, ctx, callback, &tags, f),
+            Some(RecipeData::BoundedFace(b)) => {
+                match_bounded_face_data(kernel, ctx, callback, &tags, b)
+            }
+            _ => Vec::new(),
+        };
+        found
+            .into_iter()
+            .map(|r| FaceTrackable::new(r.entity, r.confidence))
+            .collect()
+    }
+
     /// The recipe of a face: with bounded-face tracking on, the face with its bounding
     /// edges; otherwise its own and second naming information. A face without own naming
     /// information has no recipe.
@@ -1572,6 +1673,40 @@ impl FaceTrackerV1 {
 pub struct EdgeTrackerV1;
 
 impl EdgeTrackerV1 {
+    /// The edges of the context the recipe's edge data matches. Each comes with the face
+    /// it is seen from: the only face matched for the recipe's reference face, or, with
+    /// several, the first face of the edge among them.
+    pub fn match_recipe<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut MatchContext<K::Entity>,
+        callback: Option<&dyn TagManagerCallback<K::Entity>>,
+        recipe: &Recipe,
+    ) -> Vec<EdgeTrackable<K::Entity>> {
+        let _scope = ReparentOperationIdsScope::new(&ctx.reparent_operation_ids);
+        ctx.tag_index_result_map.clear();
+        let Some(RecipeData::Edge(data)) = recipe.data() else {
+            return Vec::new();
+        };
+        let tags = recipe.get_tags().cloned().unwrap_or_default();
+        let mut extra = Vec::new();
+        let found = match_edge_data(kernel, ctx, callback, &tags, data, &mut extra);
+        found
+            .into_iter()
+            .map(|r| {
+                let ref_face = match extra.len() {
+                    1 => Some(extra[0].entity),
+                    n if n > 1 => kernel
+                        .edge_faces(r.entity)
+                        .into_iter()
+                        .find(|&f| find_result(&extra, f).is_some()),
+                    _ => None,
+                };
+                EdgeTrackable::new(r.entity, ref_face, r.confidence)
+            })
+            .collect()
+    }
+
     /// The recipe of an edge seen from the trackable's reference face.
     pub fn track<K: TrackingKernel>(
         &self,
@@ -1594,6 +1729,27 @@ impl EdgeTrackerV1 {
 pub struct VertexTrackerV1;
 
 impl VertexTrackerV1 {
+    /// The vertices of the context the recipe's vertex data matches, each with the
+    /// confidence of its match.
+    pub fn match_recipe<K: TrackingKernel>(
+        &self,
+        kernel: &K,
+        ctx: &mut MatchContext<K::Entity>,
+        callback: Option<&dyn TagManagerCallback<K::Entity>>,
+        recipe: &Recipe,
+    ) -> Vec<VertexTrackable<K::Entity>> {
+        let _scope = ReparentOperationIdsScope::new(&ctx.reparent_operation_ids);
+        ctx.tag_index_result_map.clear();
+        let Some(RecipeData::Vertex(data)) = recipe.data() else {
+            return Vec::new();
+        };
+        let tags = recipe.get_tags().cloned().unwrap_or_default();
+        match_vertex_data(kernel, ctx, callback, &tags, data)
+            .into_iter()
+            .map(|r| VertexTrackable::new(r.entity, r.confidence))
+            .collect()
+    }
+
     /// The recipe of a vertex.
     pub fn track<K: TrackingKernel>(
         &self,
@@ -2241,5 +2397,61 @@ pub(crate) mod tests {
         let out = match_vertex_data(&m, &mut ctx, None, &tags, &d);
         // Both shared vertices are left; without orders they come back with confidence 0.
         assert_eq!(out, vec![r(31, 0), r(32, 0)]);
+    }
+
+    #[test]
+    fn a_bounded_face_is_the_candidate_meeting_most_bounding_edges() {
+        let mut m = strip(&[(20, "e")]);
+        m.attrs.insert(10, body_with(&[("f", 1)]));
+        m.attrs.insert(11, body_with(&[("f", 1)]));
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        let tags = names(&["f", "e"]);
+        let d = BoundedFaceRecipeData {
+            face: FaceRecipeData::new(0, -1),
+            adjacent_edges: vec![edge_data(1, vec![], vec![])],
+        };
+        assert_eq!(
+            match_bounded_face_data(&m, &mut ctx, None, &tags, &d),
+            vec![r(10, 8)]
+        );
+        // Through the face tracker the same face comes back.
+        let recipe = Recipe::with(tags.clone(), Vec::new(), Some(RecipeData::BoundedFace(d)));
+        let mut fresh = MatchContext::new(None, vec![1], 5, |_| None);
+        let found = FaceTrackerV1.match_recipe(&m, &mut fresh, None, &recipe);
+        assert_eq!(found, vec![FaceTrackable::new(10, 8)]);
+    }
+
+    #[test]
+    fn a_seam_is_an_edge_with_the_same_face_on_both_sides() {
+        let mut m = strip(&[]);
+        m.edge_faces.insert(20, vec![10, 10]);
+        assert!(is_seam(&m, 20));
+        assert!(!is_seam(&m, 21));
+    }
+
+    #[test]
+    fn the_edge_and_vertex_trackers_return_trackables() {
+        let m = strip(&[(10, "f"), (11, "g"), (31, "v")]);
+        let tags = names(&["f", "g", "v"]);
+        let mut d = edge_data(
+            -1,
+            vec![FaceRecipeData::new(0, -1), FaceRecipeData::new(1, -1)],
+            vec![],
+        );
+        d.reference_face = 1;
+        let recipe = Recipe::with(tags.clone(), Vec::new(), Some(RecipeData::Edge(d)));
+        let mut ctx = MatchContext::new(None, vec![1], 5, |_| None);
+        // Stale per-index results are cleared before matching.
+        ctx.record_tag_index_result_map(-2, &[r(99, 1)]);
+        let edges = EdgeTrackerV1.match_recipe(&m, &mut ctx, None, &recipe);
+        assert_eq!(edges, vec![EdgeTrackable::new(21, Some(11), 1)]);
+        assert!(ctx.find_tag_index_result_map(-2).is_none());
+        let vrec = Recipe::with(
+            tags,
+            Vec::new(),
+            Some(RecipeData::Vertex(vertex_data(2, vec![], vec![]))),
+        );
+        let verts = VertexTrackerV1.match_recipe(&m, &mut ctx, None, &vrec);
+        assert_eq!(verts, vec![VertexTrackable::new(31, 1)]);
     }
 }
