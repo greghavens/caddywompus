@@ -7063,107 +7063,114 @@ fn surface_delete_face_add_empty_faces() {
     cw_features::error::clear_last_error();
     assert_eq!(add_surface_delete_face(&mut comp, Vec::new()), Ok(None));
     assert_eq!(SurfaceDeleteFaceFeatures::new(&comp).count(), 0);
-    assert_eq!(cw_features::error::get_last_error().code(), cw_features::error::FeatureErrorCode::Ok);
+    assert_eq!(
+        cw_features::error::get_last_error().code(),
+        cw_features::error::FeatureErrorCode::Ok
+    );
 }
 
-/// CF-159: §23.3 settles the key as `FeatureCopyPasteBodies`, but the
-/// alternate `FeatureCopyPaste` belongs to the paste-instance class — which
-/// of the two modeling classes names the API feature's timeline node is not
-/// settled. The model names the feature from the `*Bodies` class.
+/// Copy and cut pastes are named from their own keys.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn paste_timeline_name_source() {
+    use cw_features::{
+        Component, CopyPasteBodies, CutPasteBodies, FeatureClass, add_copy_paste_bodies,
+        add_cut_paste_bodies,
+    };
+    use cw_topology::BodyId;
+
+    assert_eq!(
+        FeatureClass::CopyPasteBodies.default_name_key(),
+        "FeatureCopyPasteBodies"
+    );
+    assert_eq!(
+        FeatureClass::CutPasteBodies.default_name_key(),
+        "FeatureCutPasteBodies"
+    );
+    let mut comp = Component::new();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
+    add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
+    add_copy_paste_bodies(&mut comp, vec![BodyId::new(2)]).unwrap();
+    let copies = CopyPasteBodies::new(&comp);
+    assert_eq!(
+        copies.item(0).unwrap().feature().unwrap().name(),
+        "CopyPasteBodies1"
+    );
+    assert_eq!(
+        copies.item(1).unwrap().feature().unwrap().name(),
+        "CopyPasteBodies2"
+    );
+    let cut = CutPasteBodies::new(&comp).item(0).unwrap();
+    assert_eq!(cut.feature().unwrap().name(), "CutPasteBodies1");
+}
+
+/// An empty source list creates no feature (code 2); a direct design is
+/// refused first (code 3).
+#[test]
+fn paste_add_empty_source_bodies() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{
         Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
     };
     use cw_topology::BodyId;
 
     let mut comp = Component::new();
-    add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
-    add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
-    let copy = CopyPasteBodies::new(&comp).item(0).unwrap();
-    let cut = CutPasteBodies::new(&comp).item(0).unwrap();
-    // The model's provisional names: the display string plus the running
-    // number. Which Dc class actually owns the timeline name is the open
-    // question.
-    assert_eq!(copy.feature().unwrap().name(), "Paste Bodies1");
-    assert_eq!(cut.feature().unwrap().name(), "Cut Bodies1");
+    let err = add_copy_paste_bodies(&mut comp, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let err = add_cut_paste_bodies(&mut comp, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(CopyPasteBodies::new(&comp).count(), 0);
+    assert_eq!(CutPasteBodies::new(&comp).count(), 0);
+
+    let mut direct = Component::new_direct();
+    let err = add_copy_paste_bodies(&mut direct, vec![BodyId::new(0)]).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = add_cut_paste_bodies(&mut direct, Vec::new()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // A cut skips the bodies already in the target, and with none left
+    // creates nothing.
+    comp.register_body(BodyId::new(4));
+    let err = add_cut_paste_bodies(&mut comp, vec![BodyId::new(4)]).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-/// CF-160: §19 states no empty-list rule for either paste family; the model
-/// accepts an empty source list at `add`.
+/// An empty face list makes nothing: `add` returns no feature and records no
+/// error.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn paste_add_empty_source_bodies() {
-    use cw_features::{
-        Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
-    };
-
-    let mut comp = Component::new();
-    add_copy_paste_bodies(&mut comp, Vec::new()).unwrap();
-    add_cut_paste_bodies(&mut comp, Vec::new()).unwrap();
-    // The copy readback is ungated (§1.6): the empty list reads directly.
-    assert_eq!(
-        CopyPasteBodies::new(&comp)
-            .item(0)
-            .unwrap()
-            .source_body()
-            .unwrap(),
-        &[][..]
-    );
-    // The cut readback is gated (§1.6/§24.7): roll back first.
-    let id = CutPasteBodies::new(&comp).item(0).unwrap().id();
-    comp.roll_to(id).unwrap();
-    assert_eq!(
-        CutPasteBodies::new(&comp)
-            .item(0)
-            .unwrap()
-            .source_body()
-            .unwrap(),
-        &[][..]
-    );
-}
-
-/// CF-161: §20 states no empty-list rule for the family; the model accepts
-/// an empty face list at `add` (the surface delete face precedent, CF-158).
-#[test]
-#[ignore = "needs differential confirmation"]
 fn delete_face_add_empty_faces() {
     use cw_features::{Component, DeleteFaceFeatures, add_delete_face};
 
     let mut comp = Component::new();
-    add_delete_face(&mut comp, Vec::new()).unwrap();
-    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
-    // The getter is gated (§1.6): roll back first.
-    comp.roll_to(id).unwrap();
+    cw_features::error::clear_last_error();
+    assert_eq!(add_delete_face(&mut comp, Vec::new()), Ok(None));
+    assert_eq!(DeleteFaceFeatures::new(&comp).count(), 0);
     assert_eq!(
-        DeleteFaceFeatures::new(&comp)
-            .item(0)
-            .unwrap()
-            .deleted_faces()
-            .unwrap(),
-        &[][..]
+        cw_features::error::get_last_error().code(),
+        cw_features::error::FeatureErrorCode::Ok
     );
 }
 
-/// CF-162: §20 states that `add` returns null when healing fails and that
-/// the setter can fail if the result cannot be healed. Healing is geometry:
-/// the API-layer model always succeeds at both paths.
+/// The face setter runs a null check and the full edit gate before the edit.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn delete_face_heal_failure_unmodelled() {
+    use cw_features::error::FeatureErrorCode;
     use cw_features::{Component, DeleteFaceFeature, DeleteFaceFeatures, add_delete_face};
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    // Any face list — including one a heal could plausibly fail on — is
-    // accepted by the model.
-    add_delete_face(&mut comp, vec![FaceId::new(0), FaceId::new(1)]).unwrap();
-    let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
+    let id = add_delete_face(&mut comp, vec![FaceId::new(0), FaceId::new(1)])
+        .unwrap()
+        .unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
     comp.roll_to(id).unwrap();
-    // The setter succeeds whenever the gate passes; whether a failed heal
-    // keeps the old face set is unsettled (CF-162).
-    DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(
+        DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(5)])),
+        Ok(true)
+    );
     assert_eq!(
         DeleteFaceFeatures::new(&comp)
             .item(0)
@@ -7172,13 +7179,16 @@ fn delete_face_heal_failure_unmodelled() {
             .unwrap(),
         &[FaceId::new(5)][..]
     );
+    comp.set_suppressed(id, true).unwrap();
+    comp.roll_to(id).unwrap();
+    let err = DeleteFaceFeature::set_deleted_faces(&mut comp, id, Some(vec![FaceId::new(6)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-163: §1.6's gated-getter list includes `CutPasteBody.sourceBody` but
-/// not `CopyPasteBody.sourceBody`, and §24.7 agrees. The model gates the cut
-/// readback and leaves the copy readback ungated.
+/// The copy `sourceBody` read is ungated; the cut read needs the timeline
+/// rolled to the feature.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn paste_source_body_gate_asymmetry() {
     use cw_features::{
         Component, CopyPasteBodies, CutPasteBodies, add_copy_paste_bodies, add_cut_paste_bodies,
@@ -7187,10 +7197,7 @@ fn paste_source_body_gate_asymmetry() {
 
     let mut comp = Component::new();
     add_copy_paste_bodies(&mut comp, vec![BodyId::new(0)]).unwrap();
-    let cut_id = { add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap() };
-
-    // The marker sits at the end — neither feature is rolled back.
-    // The copy read succeeds ungated.
+    let cut_id = add_cut_paste_bodies(&mut comp, vec![BodyId::new(1)]).unwrap();
     assert_eq!(
         CopyPasteBodies::new(&comp)
             .item(0)
@@ -7199,15 +7206,12 @@ fn paste_source_body_gate_asymmetry() {
             .unwrap(),
         &[BodyId::new(0)][..]
     );
-    // The cut read fails with code 3.
     let err = CutPasteBodies::new(&comp)
         .item(0)
         .unwrap()
         .source_body()
         .unwrap_err();
     assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
-
-    // After rollTo the cut read succeeds.
     comp.roll_to(cut_id).unwrap();
     assert_eq!(
         CutPasteBodies::new(&comp)
@@ -9080,7 +9084,7 @@ fn delete_face_have_no_compute() {
     use cw_topology::FaceId;
 
     let mut comp = Component::new();
-    let id = add_delete_face(&mut comp, vec![FaceId::new(1)]).unwrap();
+    let id = add_delete_face(&mut comp, vec![FaceId::new(1)]).unwrap().unwrap();
 
     comp.roll_to(id).unwrap();
     assert!(
