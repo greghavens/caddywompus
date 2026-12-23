@@ -83,6 +83,8 @@ pub struct WorkingFace<'a> {
     pub has_hole: bool,
     /// The face's area, measured to 128 times the absolute resolution.
     pub face_area: f64,
+    /// The points of the face's vertices.
+    pub vertex_points: Vec<Point3>,
     /// Each coedge's edge curve, by coedge index (none for an edge without geometry).
     pub coedge_curve: Vec<Option<&'a Curve3D>>,
     /// Whether a face of the body grids to its edges, so seam splits move onto edge curves.
@@ -127,6 +129,7 @@ impl<'a> WorkingFace<'a> {
             has_periphery: false,
             has_hole: false,
             face_area: 0.0,
+            vertex_points: Vec::new(),
             coedge_curve: Vec::new(),
             project_splits: false,
             split_count: 0,
@@ -202,11 +205,15 @@ impl<'a> WorkingFace<'a> {
     /// Whether the surface is singular at the low and the high u end of the box.
     pub fn singular_u_ends(&self) -> (bool, bool) {
         let (mut a, mut b) = self.box_u_ends();
-        if let Surface::Cone(c) = self.surface
-            && RESNOR <= c.half_angle().sin().abs()
+        let cone = match self.surface {
+            Surface::Cone(c) => Some((c.half_angle(), c.u_range())),
+            Surface::EllipticalCone(c) => Some((c.half_angle(), c.u_range())),
+            _ => None,
+        };
+        if let Some((half, r)) = cone
+            && RESNOR <= half.sin().abs()
         {
-            let r = c.u_range();
-            let apex = if 0.0 < c.half_angle() { r.start } else { r.end };
+            let apex = if 0.0 < half { r.start } else { r.end };
             if 2.0 * (a - apex).abs() < RESABS {
                 a = apex;
             }
@@ -214,7 +221,32 @@ impl<'a> WorkingFace<'a> {
                 b = apex;
             }
         }
-        (self.singular_u(a), self.singular_u(b))
+        let (mut lo, mut hi) = (self.singular_u(a), self.singular_u(b));
+        if let Surface::Torus(t) = self.surface
+            && super::closure::vortex(t.major_radius(), t.minor_radius())
+            && (!lo || !hi)
+        {
+            // A tube touching its axis: an end is singular when a vertex of the face
+            // sits at the apex just off the centre on that side.
+            let d = (RESABS * t.major_radius().abs() * 0.5).sqrt();
+            let (c, ax) = (t.origin(), t.axis());
+            let up = c + ax * d;
+            let down = c - ax * d;
+            let (top, bottom) = if self.sense < 0 {
+                (&mut lo, &mut hi)
+            } else {
+                (&mut hi, &mut lo)
+            };
+            for &p in &self.vertex_points {
+                if !*top && same_point(p, up, RESABS) {
+                    *top = true;
+                }
+                if !*bottom && same_point(p, down, RESABS) {
+                    *bottom = true;
+                }
+            }
+        }
+        (lo, hi)
     }
 
     /// The box's v ends.
