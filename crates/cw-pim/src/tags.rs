@@ -2129,6 +2129,21 @@ impl Default for GenericTagAttribDef {
 }
 
 impl GenericTagAttribDef {
+    /// Moves each of `ids` to the end of every entry's operation ids, negated first when
+    /// `negate` is set. `false` when `ids` is empty.
+    pub fn prepend_operation_ids(&mut self, ids: &[i32], negate: bool) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        if negate {
+            let negated: Vec<i32> = ids.iter().map(|id| id.wrapping_neg()).collect();
+            self.tag_info.prepend_operation_ids(&negated);
+        } else {
+            self.tag_info.prepend_operation_ids(ids);
+        }
+        true
+    }
+
     /// Sets the shared string to [`GENERIC_TAG_SHARED_STRING`] when it is missing or empty;
     /// an existing shared string is kept.
     pub fn generate_shared_string(&mut self) {
