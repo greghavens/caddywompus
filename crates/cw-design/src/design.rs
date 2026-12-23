@@ -2119,6 +2119,40 @@ impl Design {
             .map(|index| format!("component-{index}"))
     }
 
+    /// Whether `token` names a live design entity: a timeline entry, a component or a
+    /// profile of a placed sketch. B-rep tokens are not the design's to answer.
+    #[must_use]
+    pub fn is_design_token_live(&self, token: &str) -> bool {
+        if !self
+            .find_entity_by_token(Some(token))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .all_components()
+            .into_iter()
+            .any(|c| self.component_token(c).as_deref() == Some(token))
+        {
+            return true;
+        }
+        let Some((sketch, index)) = token.rsplit_once("/profile-") else {
+            return false;
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
+        self.find_entity_by_token(Some(sketch))
+            .unwrap_or_default()
+            .into_iter()
+            .any(|key| {
+                self.sketch_profile_count(key)
+                    .is_ok_and(|count| index < count)
+                    && self.sketch_profile_token(key, index).as_deref() == Some(token)
+            })
+    }
+
     /// `Profile.entityToken` of the sketch's profile at `index`. `None` for a stale
     /// sketch handle.
     #[must_use]
