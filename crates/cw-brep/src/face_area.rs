@@ -263,7 +263,10 @@ pub(crate) fn plane_area(
                     + ((s.z * 0.5 + e.z * 0.5) - origin.z) * v.z;
                 -y_mid * dx
             }
-            Curve3D::Arc(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_) => {
+            Curve3D::Arc(_)
+            | Curve3D::Circle(_)
+            | Curve3D::Ellipse(_)
+            | Curve3D::EllipticalArc(_) => {
                 let (centre, major, minor) = conic_axes(tr.curve)?;
                 // Against the edge the curve runs at −s: the minor axis turns over.
                 let minor = if tr.forward { minor } else { -minor };
@@ -324,7 +327,13 @@ struct ConeForm {
 
 impl ConeForm {
     fn of(surface: &Surface) -> Option<Self> {
-        let cone = |root: Point3, axis: Vector3, major: Vector3, radius: f64, ratio: f64, half: f64, apex: Point3| {
+        let cone = |root: Point3,
+                    axis: Vector3,
+                    major: Vector3,
+                    radius: f64,
+                    ratio: f64,
+                    half: f64,
+                    apex: Point3| {
             let axis = axis.normalized();
             // The apex lies at root − (radius·cos/sin)·axis.
             let towards_apex = (apex - root).dot(axis);
