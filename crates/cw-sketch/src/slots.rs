@@ -69,6 +69,16 @@ fn is_codirectional(a: Vector3, b: Vector3, tol: f64) -> bool {
     (a * (1.0 / la) - b * (1.0 / lb)).length() <= tol
 }
 
+/// The angle from `a` to `b` measured counter-clockwise about `axis`, in `[0, 2π)`.
+fn angle_about(a: Vector3, b: Vector3, axis: Vector3) -> f64 {
+    let angle = a.angle_to(b);
+    if a.cross(b).dot(axis) < 0.0 {
+        std::f64::consts::TAU - angle
+    } else {
+        angle
+    }
+}
+
 /// The slot direction for an angle input: the sketch x axis turned by `angle` about the
 /// sketch normal, on the side `direction` lies (the angle is negated when `direction` turns
 /// clockwise from the x axis, or points against it when the two are parallel).
@@ -683,6 +693,276 @@ impl Sketch {
         )?;
         Ok(Self::slot_result(&built, hline, dims))
     }
+    /// `addCenterPointArcSlot(centerPoint, startPoint, endPoint, width, radius, angle,
+    /// createWidthDimension, createRadiusDimension, createAngleDimension)`: a slot bent
+    /// along a centre arc about `centerPoint`.
+    ///
+    /// - A given radius moves the start point along the ray from the centre to that
+    ///   distance.
+    /// - A given angle turns the start point to that angle from the sketch x axis, keeping
+    ///   its distance from the centre; the end point keeps its angle from the start point
+    ///   and its own distance. Without an end point (allowed only when both the radius and
+    ///   the angle are given) the end lies a quarter turn counter-clockwise from the start,
+    ///   at the radius.
+    /// - The centre arc runs from the start the shorter way round to the end point's
+    ///   direction; the slot's two side arcs lie half the width either side of it, and an
+    ///   arc about each end of the centre arc closes the outline.
+    /// - No constraint ties the outline together, and SketchPoint inputs are not tied to the
+    ///   slot.
+    /// - `createWidthDimension` puts a diameter dimension on the start end's arc,
+    ///   `createRadiusDimension` a radial dimension on the centre arc, and
+    ///   `createAngleDimension` a construction line from the centre to the centre arc's
+    ///   start, a horizontal construction line from the centre as long as the radius, and
+    ///   an angular dimension between the two.
+    ///
+    /// The result holds the start end's arc, the end end's arc, the two side arcs, the
+    /// centre arc, the two construction lines when the angle dimension was made, then the
+    /// width, radius and angle dimensions that were made.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_center_point_arc_slot(
+        &mut self,
+        center_point: Option<PointArg>,
+        start_point: Option<PointArg>,
+        end_point: Option<PointArg>,
+        width: Option<&ValueInput>,
+        radius: Option<&ValueInput>,
+        angle: Option<&ValueInput>,
+        create_width_dimension: bool,
+        create_radius_dimension: bool,
+        create_angle_dimension: bool,
+    ) -> Result<Vec<SlotItem>, SketchError> {
+        let center_arg = center_point.ok_or(SketchError::SlotInput("centerPoint"))?;
+        let start_arg = start_point.ok_or(SketchError::SlotInput("startPoint"))?;
+        let width = width.ok_or(SketchError::SlotInput("width"))?;
+        let (center, _) = self.slot_point(center_arg, "center_not_on_sketch")?;
+        let (mut start, _) = self.slot_point(start_arg, "start_not_on_sketch")?;
+        let mut end = match end_point {
+            Some(arg) => Some(self.slot_point(arg, "end_not_on_sketch")?.0),
+            None => None,
+        };
+        let width = width.evaluate_in(&self.parameters, "DefaultDistance")?;
+        if width <= 0.0 {
+            return Err(SketchError::SlotInput("width_not_positive"));
+        }
+        let half = width * 0.5;
+        let radius = match radius {
+            Some(v) => {
+                let r = v.evaluate_in(&self.parameters, "DefaultDistance")?;
+                if r <= 0.0 {
+                    return Err(SketchError::SlotInput("radius_not_positive"));
+                }
+                Some(r)
+            }
+            None => None,
+        };
+        let angle = match angle {
+            Some(v) => {
+                let a = v.evaluate_in(&self.parameters, "deg")?;
+                if std::f64::consts::PI <= a || a <= 0.0 {
+                    return Err(SketchError::SlotInput("angle_out_of_range"));
+                }
+                Some(a)
+            }
+            None => None,
+        };
+        if (radius.is_none() || angle.is_none()) && end.is_none() {
+            return Err(SketchError::SlotInput("endPoint"));
+        }
+        let tol = resabs();
+        let normal = Vector3::Z;
+        if let Some(r) = radius {
+            let v = start - center;
+            if v.length() <= tol {
+                return Err(SketchError::SlotInput("center_start_coincident_radius"));
+            }
+            start = center + unit(v) * r;
+        }
+        if let Some(a) = angle {
+            let v = start - center;
+            let l = v.length();
+            if l <= tol {
+                return Err(SketchError::SlotInput("center_start_coincident_angle"));
+            }
+            let dir = unit(rotate_by(Vector3::X, a, normal));
+            match end {
+                None => {
+                    let quarter = unit(rotate_by(dir, std::f64::consts::FRAC_PI_2, normal));
+                    end = Some(center + quarter * radius.unwrap_or(0.0));
+                }
+                Some(e) => {
+                    let w = e - center;
+                    let lw = w.length();
+                    if tol < lw {
+                        let turn = angle_about(unit(v), unit(w), normal);
+                        let turned = unit(rotate_by(dir, turn, normal));
+                        end = Some(center + turned * lw);
+                    }
+                }
+            }
+            start = center + dir * l;
+        }
+        let end = end.ok_or(SketchError::SlotInput("endPoint"))?;
+        if center.distance_to(start) <= tol {
+            return Err(SketchError::SlotInput("center_start_coincident"));
+        }
+        if center.distance_to(end) <= tol {
+            return Err(SketchError::SlotInput("center_end_coincident"));
+        }
+        if start.distance_to(end) <= tol {
+            return Err(SketchError::SlotInput("start_end_coincident"));
+        }
+        // The end point on the ray from the centre through the start.
+        let ray = start - center;
+        let ray_len_sq = ray.dot(ray);
+        let along = (end - center).dot(ray) / ray_len_sq;
+        let foot = center + ray * along;
+        if foot.distance_to(end) <= tol && 0.0 <= along {
+            return Err(SketchError::SlotInput("end_on_start_ray"));
+        }
+        let u = start - center;
+        let w = end - center;
+        let r = u.length();
+        if r <= tol {
+            return Err(SketchError::SlotInput("base_arc_degenerate"));
+        }
+        let u = unit(u);
+        if r - tol <= half {
+            return Err(SketchError::SlotInput("width_too_wide"));
+        }
+        let mut sweep = angle_about(u, w, normal);
+        let counter_clockwise = sweep <= std::f64::consts::PI;
+        let arc_normal = if counter_clockwise {
+            normal
+        } else {
+            sweep = std::f64::consts::TAU - sweep;
+            -normal
+        };
+        if sweep <= tol {
+            return Err(SketchError::SlotInput("collinear"));
+        }
+        let spine_start = center + u * r;
+        let spine_end = center + unit(rotate_by(u, sweep, arc_normal)) * r;
+        let du = unit(spine_start - center);
+        let de = unit(spine_end - center);
+        let outer = r + half;
+        let inner = r - half;
+        let start_outer = center + du * outer;
+        let start_inner = center + du * inner;
+        let end_outer = center + de * outer;
+        let end_inner = center + de * inner;
+        let points = if counter_clockwise {
+            [
+                end_inner,
+                start_inner,
+                start_outer,
+                end_outer,
+                spine_end,
+                spine_start,
+                center,
+            ]
+        } else {
+            [
+                start_outer,
+                end_outer,
+                end_inner,
+                start_inner,
+                spine_start,
+                spine_end,
+                center,
+            ]
+        };
+        let ids = points.map(|p| self.add_raw_point(p));
+        // Each arc runs counter-clockwise about the sketch normal from its second point
+        // to its third, its radius the distance from its centre to its start.
+        let plan: [(usize, usize, usize); 4] =
+            if points[3].distance_to(center) < points[0].distance_to(center) {
+                [(6, 1, 0), (5, 2, 1), (6, 2, 3), (4, 0, 3)]
+            } else {
+                [(6, 1, 0), (5, 1, 2), (6, 2, 3), (4, 3, 0)]
+            };
+        let mut curves = [EntityId::default(); 4];
+        for (slot, (c, s, e)) in plan.into_iter().enumerate() {
+            let geometry = ccw_arc(points[c], points[s], points[e])?;
+            curves[slot] = self.push_curve(
+                CurveKind::Arc,
+                CurveGeometry::Arc(geometry),
+                vec![ids[c], ids[s], ids[e]],
+            );
+        }
+        let spine = ccw_arc(points[6], points[5], points[4])?;
+        let spine_id = self.push_curve(
+            CurveKind::Arc,
+            CurveGeometry::Arc(spine),
+            vec![ids[6], ids[5], ids[4]],
+        );
+        self.set_construction_flag(spine_id);
+        let (start_cap, end_cap) = if counter_clockwise {
+            (curves[1], curves[3])
+        } else {
+            (curves[3], curves[1])
+        };
+        let mut width_dims = Vec::new();
+        if create_width_dimension {
+            let text = self
+                .curve_start_point(start_cap)
+                .ok_or(SketchError::InternalValidation("slot_arc"))?;
+            width_dims.push(self.add_diameter_dimension(start_cap, text, true)?.id());
+        }
+        let mut radius_dims = Vec::new();
+        if create_radius_dimension {
+            let text = self
+                .curve_start_point(spine_id)
+                .ok_or(SketchError::InternalValidation("slot_arc"))?;
+            radius_dims.push(self.add_radial_dimension(spine_id, text, true)?.id());
+        }
+        let mut lines = Vec::new();
+        let mut angle_dims = Vec::new();
+        if create_angle_dimension {
+            let radius_start = self.add_raw_point(center);
+            let radius_end = self.add_raw_point(spine_start);
+            let radius_line = self.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(center, spine_start)),
+                vec![radius_start, radius_end],
+            );
+            self.set_construction_flag(radius_line);
+            let h_end_pos = center + Vector3::X * r;
+            let h_end = self.add_raw_point(h_end_pos);
+            let hline = self.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(center, h_end_pos)),
+                vec![radius_start, h_end],
+            );
+            self.set_construction_flag(hline);
+            let mid = |a: Point3, b: Point3| {
+                Point3::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, (a.z + b.z) / 2.0)
+            };
+            let text = mid(mid(center, spine_start), mid(center, h_end_pos));
+            angle_dims.push(
+                self.add_angular_dimension(radius_line, hline, text, true)?
+                    .id(),
+            );
+            self.add_solved_constraint(GeometricConstraint::Horizontal { line: hline })?;
+            lines.push(radius_line);
+            lines.push(hline);
+        }
+        let mut out = vec![
+            SlotItem::Curve(start_cap),
+            SlotItem::Curve(end_cap),
+            SlotItem::Curve(curves[0]),
+            SlotItem::Curve(curves[2]),
+            SlotItem::Curve(spine_id),
+        ];
+        out.extend(lines.into_iter().map(SlotItem::Curve));
+        out.extend(
+            width_dims
+                .into_iter()
+                .chain(radius_dims)
+                .chain(angle_dims)
+                .map(SlotItem::Dimension),
+        );
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -725,6 +1005,231 @@ mod tests {
 
     fn near(a: Point3, b: Point3) -> bool {
         a.distance_to(b) < 1e-9
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn arc_slot(
+        s: &mut Sketch,
+        c: (f64, f64),
+        st: (f64, f64),
+        e: Option<(f64, f64)>,
+        width: f64,
+        radius: Option<f64>,
+        angle: Option<f64>,
+        flags: (bool, bool, bool),
+    ) -> Result<Vec<SlotItem>, SketchError> {
+        let w = ValueInput::Real(width);
+        let r = radius.map(ValueInput::Real);
+        let a = angle.map(ValueInput::Real);
+        s.add_center_point_arc_slot(
+            raw(c.0, c.1),
+            raw(st.0, st.1),
+            e.and_then(|e| raw(e.0, e.1)),
+            Some(&w),
+            r.as_ref(),
+            a.as_ref(),
+            flags.0,
+            flags.1,
+            flags.2,
+        )
+    }
+
+    fn p(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    #[test]
+    fn center_point_arc_slot_counter_clockwise() {
+        let mut s = sketch();
+        let out = arc_slot(
+            &mut s,
+            (0.0, 0.0),
+            (2.0, 0.0),
+            Some((0.0, 2.0)),
+            0.5,
+            None,
+            None,
+            (false, false, false),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 5);
+        // The start end's arc bulges back from the start, below the x axis.
+        let start_cap = arc(&curve(&s, out[0]));
+        assert!(near(start_cap.center(), p(2.0, 0.0)));
+        assert!(near(start_cap.start_point(), p(1.75, 0.0)));
+        assert!(near(start_cap.end_point(), p(2.25, 0.0)));
+        assert!((start_cap.radius() - 0.25).abs() < 1e-12);
+        assert!((start_cap.sweep() - std::f64::consts::PI).abs() < 1e-12);
+        let end_cap = arc(&curve(&s, out[1]));
+        assert!(near(end_cap.center(), p(0.0, 2.0)));
+        assert!(near(end_cap.start_point(), p(0.0, 2.25)));
+        assert!(near(end_cap.end_point(), p(0.0, 1.75)));
+        let inner = arc(&curve(&s, out[2]));
+        assert!(near(inner.center(), p(0.0, 0.0)));
+        assert!(near(inner.start_point(), p(1.75, 0.0)));
+        assert!(near(inner.end_point(), p(0.0, 1.75)));
+        let outer = arc(&curve(&s, out[3]));
+        assert!(near(outer.start_point(), p(2.25, 0.0)));
+        assert!(near(outer.end_point(), p(0.0, 2.25)));
+        let spine_curve = curve(&s, out[4]);
+        assert!(spine_curve.is_construction());
+        let spine = arc(&spine_curve);
+        assert!(near(spine.start_point(), p(2.0, 0.0)));
+        assert!(near(spine.end_point(), p(0.0, 2.0)));
+        assert!((spine.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        // No constraint ties the outline together.
+        assert!(s.constraints().is_empty());
+    }
+
+    #[test]
+    fn center_point_arc_slot_clockwise() {
+        let mut s = sketch();
+        let out = arc_slot(
+            &mut s,
+            (0.0, 0.0),
+            (2.0, 0.0),
+            Some((0.0, -2.0)),
+            0.5,
+            None,
+            None,
+            (false, false, false),
+        )
+        .unwrap();
+        let start_cap = arc(&curve(&s, out[0]));
+        assert!(near(start_cap.center(), p(2.0, 0.0)));
+        assert!(near(start_cap.start_point(), p(2.25, 0.0)));
+        assert!(near(start_cap.end_point(), p(1.75, 0.0)));
+        let end_cap = arc(&curve(&s, out[1]));
+        assert!(near(end_cap.center(), p(0.0, -2.0)));
+        assert!(near(end_cap.start_point(), p(0.0, -1.75)));
+        assert!(near(end_cap.end_point(), p(0.0, -2.25)));
+        let outer = arc(&curve(&s, out[2]));
+        assert!(near(outer.start_point(), p(0.0, -2.25)));
+        assert!(near(outer.end_point(), p(2.25, 0.0)));
+        let inner = arc(&curve(&s, out[3]));
+        assert!(near(inner.start_point(), p(0.0, -1.75)));
+        assert!(near(inner.end_point(), p(1.75, 0.0)));
+        // The centre arc always runs counter-clockwise: here from the end to the start.
+        let spine = arc(&curve(&s, out[4]));
+        assert!(near(spine.start_point(), p(0.0, -2.0)));
+        assert!(near(spine.end_point(), p(2.0, 0.0)));
+    }
+
+    #[test]
+    fn center_point_arc_slot_radius_and_angle() {
+        let mut s = sketch();
+        // The radius moves the start along its ray; the angle turns it from the x axis
+        // and, with no end point, puts the end a quarter turn further on.
+        let out = arc_slot(
+            &mut s,
+            (0.0, 0.0),
+            (5.0, 0.0),
+            None,
+            0.5,
+            Some(2.0),
+            Some(std::f64::consts::FRAC_PI_2),
+            (true, true, true),
+        )
+        .unwrap();
+        let spine = arc(&curve(&s, out[4]));
+        assert!(near(spine.start_point(), p(0.0, 2.0)));
+        assert!(near(spine.end_point(), p(-2.0, 0.0)));
+        // Radius line from the centre to the centre arc's start, then the horizontal line.
+        let (a, b) = line_ends(&curve(&s, out[5]));
+        assert!(near(a, p(0.0, 0.0)) && near(b, p(0.0, 2.0)));
+        let (a, b) = line_ends(&curve(&s, out[6]));
+        assert!(near(a, p(0.0, 0.0)) && near(b, p(2.0, 0.0)));
+        assert!(matches!(out[7], SlotItem::Dimension(_)));
+        assert!(matches!(out[8], SlotItem::Dimension(_)));
+        assert!(matches!(out[9], SlotItem::Dimension(_)));
+        assert_eq!(out.len(), 10);
+        let SlotItem::Curve(h) = out[6] else {
+            unreachable!()
+        };
+        assert_eq!(
+            s.constraints(),
+            &[GeometricConstraint::Horizontal { line: h }]
+        );
+        // An end point keeps its angle from the start and its own distance.
+        let mut s = sketch();
+        let out = arc_slot(
+            &mut s,
+            (0.0, 0.0),
+            (3.0, 0.0),
+            Some((0.0, 4.0)),
+            0.5,
+            None,
+            Some(std::f64::consts::FRAC_PI_4),
+            (false, false, false),
+        )
+        .unwrap();
+        let spine = arc(&curve(&s, out[4]));
+        let h = 3.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(near(spine.start_point(), p(h, h)));
+        let e = spine.end_point();
+        assert!(near(e, p(-h, h)), "{e:?}");
+    }
+
+    #[test]
+    fn center_point_arc_slot_checks() {
+        let mut s = sketch();
+        let none = (false, false, false);
+        let fail = |s: &mut Sketch, st, e, w, r, a| {
+            arc_slot(s, (0.0, 0.0), st, e, w, r, a, none).unwrap_err()
+        };
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), None, 0.5, Some(2.0), None),
+            SketchError::SlotInput("endPoint")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((0.0, 2.0)), 0.0, None, None),
+            SketchError::SlotInput("width_not_positive")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((0.0, 2.0)), 0.5, Some(-1.0), None),
+            SketchError::SlotInput("radius_not_positive")
+        );
+        assert_eq!(
+            fail(
+                &mut s,
+                (2.0, 0.0),
+                Some((0.0, 2.0)),
+                0.5,
+                None,
+                Some(std::f64::consts::PI)
+            ),
+            SketchError::SlotInput("angle_out_of_range")
+        );
+        assert_eq!(
+            fail(&mut s, (0.0, 0.0), Some((0.0, 2.0)), 0.5, Some(1.0), None),
+            SketchError::SlotInput("center_start_coincident_radius")
+        );
+        assert_eq!(
+            fail(&mut s, (0.0, 0.0), Some((0.0, 2.0)), 0.5, None, Some(1.0)),
+            SketchError::SlotInput("center_start_coincident_angle")
+        );
+        assert_eq!(
+            fail(&mut s, (0.0, 0.0), Some((0.0, 2.0)), 0.5, None, None),
+            SketchError::SlotInput("center_start_coincident")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((0.0, 0.0)), 0.5, None, None),
+            SketchError::SlotInput("center_end_coincident")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((2.0, 0.0)), 0.5, None, None),
+            SketchError::SlotInput("start_end_coincident")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((3.0, 0.0)), 0.5, None, None),
+            SketchError::SlotInput("end_on_start_ray")
+        );
+        assert_eq!(
+            fail(&mut s, (2.0, 0.0), Some((0.0, 2.0)), 4.0, None, None),
+            SketchError::SlotInput("width_too_wide")
+        );
+        // Nothing was created by the failures.
+        assert_eq!(s.entity_count(), sketch().entity_count());
     }
 
     #[test]
