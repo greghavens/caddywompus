@@ -93,6 +93,10 @@ pub struct StaticCase {
     /// (beams and springs that are not tetrahedra, such as a bolt shank).
     /// A block whose matrix does not match its dof list is ignored.
     pub blocks: Vec<(Vec<usize>, Vec<Vec<f64>>)>,
+    /// An initial strain per element in Voigt order (engineering shears), such
+    /// as the thermal strain α·ΔT on the normal components; the stress is
+    /// D·(ε − ε₀). Elements past the end of the list have none.
+    pub initial_strain: Vec<[f64; 6]>,
 }
 
 /// The penalty of a linear constraint, relative to the largest diagonal
@@ -181,7 +185,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// The shape-function gradients of a tetrahedron (one row per node) and its
 /// volume.
-fn gradients(p: [[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
+pub(crate) fn gradients(p: [[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
     let u = sub(p[1], p[0]);
     let v = sub(p[2], p[0]);
     let w = sub(p[3], p[0]);
@@ -200,7 +204,7 @@ fn gradients(p: [[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
 }
 
 /// The 6×12 strain–displacement matrix of a tetrahedron.
-fn b_matrix(g: &[[f64; 3]; 4]) -> [[f64; 12]; 6] {
+pub(crate) fn b_matrix(g: &[[f64; 3]; 4]) -> [[f64; 12]; 6] {
     let mut b = [[0.0; 12]; 6];
     for (a, gr) in g.iter().enumerate() {
         let c = 3 * a;
@@ -236,14 +240,14 @@ fn element_stiffness(b: &[[f64; 12]; 6], d: &[[f64; 6]; 6], vol: f64) -> [[f64; 
 
 /// A symmetric sparse matrix in compressed sparse row form.
 #[derive(Debug, Clone)]
-struct Csr {
+pub(crate) struct Csr {
     row_start: Vec<usize>,
     cols: Vec<usize>,
     vals: Vec<f64>,
 }
 
 impl Csr {
-    fn from_rows(rows: Vec<BTreeMap<usize, f64>>) -> Self {
+    pub(crate) fn from_rows(rows: Vec<BTreeMap<usize, f64>>) -> Self {
         let mut row_start = Vec::with_capacity(rows.len() + 1);
         let mut cols = Vec::new();
         let mut vals = Vec::new();
@@ -262,7 +266,7 @@ impl Csr {
         }
     }
 
-    fn mul(&self, x: &[f64], y: &mut [f64]) {
+    pub(crate) fn mul(&self, x: &[f64], y: &mut [f64]) {
         for (i, yi) in y.iter_mut().enumerate() {
             let mut s = 0.0;
             for k in self.row_start[i]..self.row_start[i + 1] {
@@ -272,7 +276,7 @@ impl Csr {
         }
     }
 
-    fn diagonal(&self) -> Vec<f64> {
+    pub(crate) fn diagonal(&self) -> Vec<f64> {
         (0..self.row_start.len() - 1)
             .map(|i| {
                 (self.row_start[i]..self.row_start[i + 1])
@@ -285,7 +289,7 @@ impl Csr {
 
 /// Jacobi-preconditioned conjugate gradient for `A x = b`, from `x0`. The
 /// tolerance is relative to `|b|`.
-fn pcg(
+pub(crate) fn pcg(
     a: &Csr,
     b: &[f64],
     x0: &[f64],
@@ -384,6 +388,8 @@ pub fn solve_static(
     let ndof = 3 * mesh.nodes.len();
     let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); ndof];
     let mut f = vec![0.0; ndof];
+    // The initial-strain loads, kept apart for the reactions.
+    let mut f_initial = vec![0.0; ndof];
     let mut bmats = Vec::with_capacity(mesh.tets.len());
     let mut vols = Vec::with_capacity(mesh.tets.len());
     for (e, tet) in mesh.tets.iter().enumerate() {
@@ -414,6 +420,18 @@ pub fn solve_static(
                 for a in 0..3 {
                     f[3 * n + a] += w * acc[a];
                 }
+            }
+        }
+        if let Some(eps0) = case.initial_strain.get(e) {
+            // The equivalent load of an initial strain: V Bᵀ D ε₀.
+            let d = m.d_matrix();
+            let s0: Vec<f64> = (0..6)
+                .map(|i| (0..6).map(|j| d[i][j] * eps0[j]).sum())
+                .collect();
+            for i in 0..12 {
+                let fi = vol * (0..6).map(|k| b[k][i] * s0[k]).sum::<f64>();
+                f[dofs[i]] += fi;
+                f_initial[dofs[i]] += fi;
             }
         }
         bmats.push((b, m.d_matrix()));
@@ -541,7 +559,10 @@ pub fn solve_static(
         let (b, d) = &bmats[e];
         let ue: Vec<f64> = tet.iter().flat_map(|&n| displacement[n]).collect();
         let strain: Vec<f64> = (0..6)
-            .map(|i| (0..12).map(|j| b[i][j] * ue[j]).sum())
+            .map(|i| {
+                (0..12).map(|j| b[i][j] * ue[j]).sum::<f64>()
+                    - case.initial_strain.get(e).map_or(0.0, |s| s[i])
+            })
             .collect();
         let mut s = [0.0; 6];
         for i in 0..6 {
@@ -578,7 +599,7 @@ pub fn solve_static(
     // Reactions: K u − f at the fixed components.
     let mut ku = vec![0.0; ndof];
     full.mul(&u, &mut ku);
-    let mut f_ext = vec![0.0; ndof];
+    let mut f_ext = f_initial;
     for (n, force) in &case.forces {
         for a in 0..3 {
             f_ext[3 * n + a] += force[a];
@@ -1157,6 +1178,45 @@ mod tests {
             ux_held > 0.0 && ux_held < 0.1 * ux_free,
             "{ux_held} {ux_free}"
         );
+    }
+
+    /// A uniform initial strain on a cube held only on its three symmetry
+    /// planes expands it freely (u = ε₀·x, no stress); holding both x ends
+    /// as well gives σx = −E·ε₀ and σy = σz = 0.
+    #[test]
+    fn initial_strain_free_and_restrained() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
+        let eps = 1.0e-4;
+        let symmetric = |also_x_end: bool| {
+            let mut case = StaticCase::default();
+            for (n, p) in mesh.nodes.iter().enumerate() {
+                for a in 0..3 {
+                    if p[a] == 0.0 || (also_x_end && a == 0 && p[0] == 1.0) {
+                        case.fixed.insert((n, a), 0.0);
+                    }
+                }
+            }
+            case.initial_strain = vec![[eps, eps, eps, 0.0, 0.0, 0.0]; mesh.tets.len()];
+            case
+        };
+        let free = solve_static(&mesh, &[STEEL], &symmetric(false)).unwrap();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            for a in 0..3 {
+                assert!(
+                    (free.displacement[n][a] - eps * p[a]).abs() < 1e-12,
+                    "{n} {a}"
+                );
+            }
+        }
+        assert!(free.von_mises.iter().all(|v| v.abs() < 1e-3));
+        let rx: f64 = free.reactions.iter().map(|(_, f)| f[0]).sum();
+        assert!(rx.abs() < 1e-3, "{rx}");
+        let held = solve_static(&mesh, &[STEEL], &symmetric(true)).unwrap();
+        // y and z are free to expand, so the stress is uniaxial: σx = −E ε₀.
+        for s in &held.stress {
+            assert!((s[0] + STEEL.youngs_modulus * eps).abs() < 1e-6 * STEEL.youngs_modulus * eps);
+            assert!(s[1].abs() < 1e-6 * STEEL.youngs_modulus * eps);
+        }
     }
 
     #[test]
