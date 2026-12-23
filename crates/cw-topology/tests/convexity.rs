@@ -135,3 +135,40 @@ fn a_range_limits_the_stretches_to_the_edge() {
     // A range off the edge gives nothing.
     assert!(calc_cvty_segments(&topo, e, TOL, Some(Interval::new(2.0, 3.0))).is_empty());
 }
+
+#[test]
+fn tangent_faces_cross_only_tangent_edges_and_leave_out_the_seed() {
+    use cw_topology::convexity::tangent_faces;
+    let (topo, _) = two_faces([p3(0.0, -1.0, 0.0), p3(1.0, -1.0, 0.0)], v3(0.0, 0.0, 1.0));
+    let (top, wall) = (cw_topology::FaceId::new(0), cw_topology::FaceId::new(1));
+    assert_eq!(tangent_faces(&topo, top), vec![wall]);
+    assert_eq!(tangent_faces(&topo, wall), vec![top]);
+    let (topo, _) = two_faces([p3(0.0, 0.0, -1.0), p3(1.0, 0.0, -1.0)], v3(0.0, -1.0, 0.0));
+    assert!(tangent_faces(&topo, top).is_empty());
+}
+
+#[test]
+fn a_stored_class_overrides_the_computed_one() {
+    use cw_topology::convexity::{
+        EdgeConvexityType, edge_convexity, edge_convexity_type, tangent_faces,
+    };
+    let (mut topo, e) = two_faces([p3(0.0, -1.0, 0.0), p3(1.0, -1.0, 0.0)], v3(0.0, 0.0, 1.0));
+    assert_eq!(edge_convexity(&topo, e), EdgeConvexity::Tangent);
+    assert_eq!(edge_convexity_type(&topo, e), EdgeConvexityType::Tangent);
+    topo.set_edge_convexity(e, EdgeConvexity::Convex).unwrap();
+    assert_eq!(edge_convexity(&topo, e), EdgeConvexity::Convex);
+    assert_eq!(edge_convexity_type(&topo, e), EdgeConvexityType::Convex);
+    assert!(tangent_faces(&topo, cw_topology::FaceId::new(0)).is_empty());
+}
+
+#[test]
+fn an_edge_with_one_face_has_no_class() {
+    use cw_topology::convexity::{EdgeConvexityType, edge_convexity, edge_convexity_type};
+    let (topo, _) = two_faces([p3(0.0, 0.0, -1.0), p3(1.0, 0.0, -1.0)], v3(0.0, -1.0, 0.0));
+    let boundary = cw_topology::EdgeId::new(1);
+    assert_eq!(edge_convexity(&topo, boundary), EdgeConvexity::Unknown);
+    assert_eq!(
+        edge_convexity_type(&topo, boundary),
+        EdgeConvexityType::Undefined
+    );
+}
