@@ -419,7 +419,7 @@ impl HoleNoteData {
             primary_display_settings: DisplaySettings::create(preferences),
             has_secondary: false,
             secondary: DisplaySettings::create(preferences),
-            want_quantity: facts.quantity > 1,
+            want_quantity: true,
             diameter: modeled(facts.diameter),
             shaft_tolerance: GeometricValueTolerance::create(),
             is_through: facts.is_through,
