@@ -10,6 +10,7 @@
 //! millimetres internally (paper space).
 pub mod ade;
 pub mod ade_aligned;
+pub mod ade_aligned_priority;
 pub mod ade_angular;
 pub mod ade_chamfer;
 pub mod ade_circular;
