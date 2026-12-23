@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use cw_math::Matrix4;
 
-use super::action::{Action, ActionId, ActionPayload, ActorKey};
+use super::action::{Action, ActionId, ActionPayload, ActorKey, CameraPose};
 use super::interpolate::{interpolate, normalized_time};
 use crate::enums::AnimationActionType;
 use crate::host::{AssemblyView, OccurrencePath};
@@ -184,6 +184,44 @@ impl Storyboard {
     #[must_use]
     pub fn transform_at(&self, view: &dyn AssemblyView, path: &OccurrencePath, t: f64) -> Matrix4 {
         self.animation_transform(path, t) * view.original_transform(path)
+    }
+
+    /// The camera at time `t` from the view actions: `None` before the first one ends or
+    /// starts; inside an action, the pose between the previous action's pose (or `from`,
+    /// the pose before any view action) and its own, linearly; after it, its pose.
+    #[must_use]
+    pub fn camera_at(&self, from: CameraPose, t: f64) -> Option<CameraPose> {
+        let mut current = from;
+        let mut any = false;
+        for a in self.actions.iter().filter(|a| a.enabled) {
+            let ActionPayload::View { camera } = a.payload else {
+                continue;
+            };
+            if t < a.start {
+                break;
+            }
+            any = true;
+            let p = normalized_time(t, a.start, a.end);
+            let mix = |x: f64, y: f64| x + (y - x) * p;
+            current = CameraPose {
+                eye: cw_math::Point3::new(
+                    mix(current.eye.x, camera.eye.x),
+                    mix(current.eye.y, camera.eye.y),
+                    mix(current.eye.z, camera.eye.z),
+                ),
+                target: cw_math::Point3::new(
+                    mix(current.target.x, camera.target.x),
+                    mix(current.target.y, camera.target.y),
+                    mix(current.target.z, camera.target.z),
+                ),
+                up: cw_math::Vector3::new(
+                    mix(current.up.x, camera.up.x),
+                    mix(current.up.y, camera.up.y),
+                    mix(current.up.z, camera.up.z),
+                ),
+            };
+        }
+        any.then_some(current)
     }
 
     /// The visibility of a component at time `t`: the design visibility, then each
