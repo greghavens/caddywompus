@@ -62,7 +62,7 @@ use cw_topology::{BodyId, EdgeId, FaceId, VertexId};
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
-use crate::extent::ValueInput;
+use crate::extent::{PlaneId, ValueInput};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::{ConstructionPointId, SketchCurveId, SketchPointId};
 use crate::parameter::ModelParameter;
@@ -115,25 +115,62 @@ impl MoveType {
 // The entity sets (§4.2)
 // ---------------------------------------------------------------------------
 
-/// One input entity of a move (§4.2 `createInput2`): a BRepBody or a BRepFace
-/// in a parametric design, **not both**.
+/// One input entity of a move. A parametric design moves bodies, faces,
+/// edges and mesh bodies; a direct design, or a parametric one during a base
+/// feature edit, also takes sketch entities, features and construction
+/// geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MoveEntity {
     /// A BRepBody.
     BRepBody(BodyId),
     /// A BRepFace.
     BRepFace(FaceId),
+    /// A BRepEdge (moved as its body).
+    BRepEdge(EdgeId),
+    /// A feature.
+    Feature(FeatureId),
+    /// A sketch curve.
+    SketchCurve(SketchCurveId),
+    /// A sketch point.
+    SketchPoint(SketchPointId),
+    /// A construction point.
+    ConstructionPoint(ConstructionPointId),
+    /// A construction axis.
+    ConstructionAxis(ConstructionAxisId),
+    /// A construction plane.
+    ConstructionPlane(PlaneId),
 }
 
 impl MoveEntity {
-    /// The kind discriminator the same-kind rule compares: `"body"` or
-    /// `"face"`.
+    /// The kind name of the entity.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::BRepBody(_) => "body",
             Self::BRepFace(_) => "face",
+            Self::BRepEdge(_) => "edge",
+            Self::Feature(_) => "feature",
+            Self::SketchCurve(_) => "sketch curve",
+            Self::SketchPoint(_) => "sketch point",
+            Self::ConstructionPoint(_) => "construction point",
+            Self::ConstructionAxis(_) => "construction axis",
+            Self::ConstructionPlane(_) => "construction plane",
         }
+    }
+
+    /// Whether the entity can be moved: bodies, faces and edges always, the
+    /// rest only where entities may be edited directly.
+    const fn is_movable(self, direct_edits: bool) -> bool {
+        matches!(
+            self,
+            Self::BRepBody(_) | Self::BRepFace(_) | Self::BRepEdge(_)
+        ) || direct_edits
+    }
+
+    /// Whether the move request keeps the entity: faces and features are
+    /// left to the face tweak.
+    const fn is_kept_by_move(self) -> bool {
+        !matches!(self, Self::BRepFace(_) | Self::Feature(_))
     }
 }
 
@@ -152,12 +189,9 @@ pub enum MoveLinearEntity {
     SketchLine(SketchCurveId),
 }
 
-/// The point entity of point-to-point and point-to-position (§4.2 + §22.1):
-/// a SketchPoint, a ConstructionPoint or a BRepVertex. The headers do not list
-/// the accepted point classes for point-to-point (they do for
-/// point-to-position); §22.1 only settles that BRepEdge and BRepFace failed in
-/// both slots — the type system enforces the accepted set (the full accepted
-/// set is a capture item, `UNCERTAIN.md`).
+/// The point entity of point-to-point and point-to-position. A sketch line
+/// (its midpoint) and a sketch arc or circle (its centre) are accepted by
+/// point-to-point only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MovePointEntity {
     /// A SketchPoint.
@@ -166,16 +200,30 @@ pub enum MovePointEntity {
     ConstructionPoint(ConstructionPointId),
     /// A BRepVertex.
     BRepVertex(VertexId),
+    /// A sketch line: its midpoint.
+    SketchLine(SketchCurveId),
+    /// A sketch circular arc or circle: its centre.
+    SketchArc(SketchCurveId),
+}
+
+impl MovePointEntity {
+    /// Whether point-to-position takes the entity (a point, not a curve).
+    const fn is_point(self) -> bool {
+        matches!(
+            self,
+            Self::SketchPoint(_) | Self::ConstructionPoint(_) | Self::BRepVertex(_)
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The FreeMove transform (§4.2)
 // ---------------------------------------------------------------------------
 
-/// The FreeMove transform (§4.2): the API takes a Matrix3D that must be
-/// **orthogonal — no scale, no mirror**. The matrix layout is a capture item
-/// (`UNCERTAIN.md`); the model stores the row-major entries of a 3×4 affine
-/// matrix (three rows of `[r00 r01 r02 tx]`, ...).
+/// The FreeMove transform: a row-major 4×4 matrix whose upper-left 3×3
+/// columns are the moved x, y and z axes, with the translation in the last
+/// column. Only the top three rows are stored; the bottom row is
+/// `[0 0 0 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveTransform {
     /// The row-major 3×4 affine rows (layout capture item).
@@ -215,62 +263,56 @@ impl MoveTransform {
         &self.rows
     }
 
-    /// Whether every entry of the 3×4 affine rows is finite (finding 11): a NaN
-    /// or infinite **translation** column passes [`is_orthogonal`], which reads
-    /// only the linear part — so the finiteness of all twelve entries is a
-    /// separate rule.
+    /// Whether the linear part is a rotation, ignoring the translation:
+    /// with the global equal-vector tolerance, the normalised columns are
+    /// pairwise perpendicular, the column lengths agree and the largest is
+    /// one, and x × y equals z (no mirror). A NaN entry fails.
     #[must_use]
-    pub fn is_finite(&self) -> bool {
-        self.rows.iter().flatten().all(|v| v.is_finite())
-    }
-
-    /// Whether the 3×3 linear part is orthogonal with unit columns and a
-    /// positive determinant (§4.2: no scale, no mirror). The tolerance is
-    /// 1e-9 — the API's tolerance is a capture item (`UNCERTAIN.md`).
     pub fn is_orthogonal(&self) -> bool {
-        const TOL: f64 = 1e-9;
+        const TOL: f64 = 1e-12;
         let r = &self.rows;
-        // The columns of the linear part.
-        let c0 = [r[0][0], r[1][0], r[2][0]];
-        let c1 = [r[0][1], r[1][1], r[2][1]];
-        let c2 = [r[0][2], r[1][2], r[2][2]];
+        if r.iter().flatten().any(|v| v.is_nan()) {
+            return false;
+        }
+        let columns = [
+            [r[0][0], r[1][0], r[2][0]],
+            [r[0][1], r[1][1], r[2][1]],
+            [r[0][2], r[1][2], r[2][2]],
+        ];
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        // Unit columns (no scale).
-        if (dot(c0, c0) - 1.0).abs() > TOL
-            || (dot(c1, c1) - 1.0).abs() > TOL
-            || (dot(c2, c2) - 1.0).abs() > TOL
-        {
+        let lengths = columns.map(|c| dot(c, c).sqrt());
+        if lengths.iter().any(|l| *l == 0.0) {
             return false;
         }
-        // Pairwise orthogonality.
-        if dot(c0, c1).abs() > TOL || dot(c0, c2).abs() > TOL || dot(c1, c2).abs() > TOL {
+        let unit = |k: usize| columns[k].map(|v| v / lengths[k]);
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            if dot(unit(a), unit(b)).abs() > TOL || (lengths[a] - lengths[b]).abs() > TOL {
+                return false;
+            }
+        }
+        let largest = lengths.iter().copied().fold(0.0, f64::max);
+        if (largest - 1.0).abs() > TOL {
             return false;
         }
-        // Positive determinant (no mirror).
-        let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
-            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
-            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
-        (det - 1.0).abs() <= TOL
+        let [x, y, z] = columns;
+        let cross = [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ];
+        (0..3).all(|k| (cross[k] - z[k]).abs() <= TOL)
     }
 }
 
-/// The full FreeMove transform rule (§4.2) as one gate (finding 11): every
-/// affine entry finite — a NaN or infinite translation passes
-/// [`MoveTransform::is_orthogonal`], which reads only the linear part — and
-/// the 3×3 linear part orthogonal (no scale, no mirror). Both violations fail
-/// with [`FeatureError::InvalidArgument`] (code 3).
+/// The matrix check of the input and feature setters: a matrix that is not a
+/// rotation plus translation is an internal failure (code 2).
 fn check_transform(transform: &MoveTransform) -> Result<(), FeatureError> {
-    if !transform.is_finite() {
-        return Err(FeatureError::InvalidArgument(
-            "the matrix entries must be finite (§4.2)",
-        ));
+    if transform.is_orthogonal() {
+        return Ok(());
     }
-    if !transform.is_orthogonal() {
-        return Err(FeatureError::InvalidArgument(
-            "the matrix must be orthogonal: no scale, no mirror (§4.2)",
-        ));
-    }
-    Ok(())
+    Err(FeatureError::InternalValidation(
+        "the move matrix must be a rotation and translation, without scale or mirror",
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -358,100 +400,130 @@ impl MoveFeatureDefinition {
 }
 
 // ---------------------------------------------------------------------------
-// The input (§4.2)
+// The input
 // ---------------------------------------------------------------------------
 
-/// The `MoveFeatureInput` request builder (§4.2): the input entities, the one
-/// move type (set by the last `defineAs*` call) and `targetBaseFeature`.
-#[derive(Clone, Debug, Default)]
+/// The move input. A fresh input is a FreeMove with the identity matrix.
+#[derive(Clone, Debug)]
 pub struct MoveFeatureInput {
-    /// `inputEntities` (§4.2): BRepBody or BRepFace in a parametric design,
-    /// not both. The input-side setter stores without validating (the checks
-    /// run at `createInput2` and at `add`, the mirror precedent).
     input_entities: Vec<MoveEntity>,
-    /// The one move type, set by the last `defineAs*` call (§4.2); null until
-    /// one runs. The RETIRED `transform` property feeds the FreeMove
-    /// definition.
-    definition: Option<MoveFeatureDefinition>,
-    /// `targetBaseFeature` (§4.2): null by default.
+    definition: MoveFeatureDefinition,
+    /// The FreeMove matrix the face tweak uses: stored only by `transform`,
+    /// `defineAsFreeMove` and `createInput`.
+    tweak_matrix: Option<MoveTransform>,
+    /// Whether the design allowed direct edits when the input was made.
+    direct_edits: bool,
     target_base_feature: Option<FeatureId>,
 }
 
+impl Default for MoveFeatureInput {
+    fn default() -> Self {
+        Self {
+            input_entities: Vec::new(),
+            definition: MoveFeatureDefinition::FreeMove {
+                transform: MoveTransform::identity(),
+            },
+            tweak_matrix: None,
+            direct_edits: false,
+            target_base_feature: None,
+        }
+    }
+}
+
+/// The `inputEntities` check: the first entity the design can move accepts
+/// the collection; with none (an empty list included) it fails with code 3.
+fn check_move_entities(entities: &[MoveEntity], direct_edits: bool) -> Result<(), FeatureError> {
+    if entities.iter().any(|e| e.is_movable(direct_edits)) {
+        return Ok(());
+    }
+    Err(FeatureError::InvalidArgument("inputEntities"))
+}
+
 impl MoveFeatureInput {
-    /// The input constructor (§4.2): no defaults for the move type — it is set
-    /// by the last `defineAs*` call (all arguments are required, no defaults).
+    /// A fresh input for a parametric design.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// `inputEntities` (§4.2).
+    fn for_design(comp: &Component) -> Self {
+        Self {
+            direct_edits: comp.allows_direct_edits(),
+            ..Self::default()
+        }
+    }
+
+    /// `inputEntities`.
     #[must_use]
     pub fn input_entities(&self) -> &[MoveEntity] {
         &self.input_entities
     }
 
-    /// `inputEntities` (set, §4.2): stores without validating (the checks run
-    /// at `createInput2` and at `add`).
-    pub fn set_input_entities(&mut self, input_entities: Vec<MoveEntity>) {
+    /// `inputEntities` (set): the entities are checked, then stored, and the
+    /// FreeMove matrix of the definition returns to the identity.
+    ///
+    /// # Errors
+    /// Code 3 when no entity can be moved in this design.
+    pub fn set_input_entities(
+        &mut self,
+        input_entities: Vec<MoveEntity>,
+    ) -> Result<(), FeatureError> {
+        check_move_entities(&input_entities, self.direct_edits)?;
         self.input_entities = input_entities;
+        if let MoveFeatureDefinition::FreeMove { transform } = &mut self.definition {
+            *transform = MoveTransform::identity();
+        }
+        Ok(())
     }
 
-    /// The current definition (the last `defineAs*` call), when one has run.
+    /// The definition the last `defineAs*` call set (FreeMove identity when
+    /// none ran).
     #[must_use]
-    pub const fn definition(&self) -> Option<&MoveFeatureDefinition> {
-        self.definition.as_ref()
+    pub const fn definition(&self) -> &MoveFeatureDefinition {
+        &self.definition
     }
 
-    /// `transform` (get, §4.2, **RETIRED**, same as FreeMove): the FreeMove
-    /// transform when the definition is a FreeMove, otherwise null.
+    /// `transform`: the FreeMove matrix, `None` for any other move type.
     #[must_use]
     pub fn transform(&self) -> Option<MoveTransform> {
         match &self.definition {
-            Some(MoveFeatureDefinition::FreeMove { transform }) => Some(*transform),
+            MoveFeatureDefinition::FreeMove { transform } => Some(*transform),
             _ => None,
         }
     }
 
-    /// `transform` (set, §4.2, **RETIRED**, same as FreeMove): the transform
-    /// rule applies (a non-finite or non-orthogonal matrix is rejected with
-    /// code 3 and the definition is left unchanged).
+    /// `transform` (set): defines the input as a FreeMove.
     ///
     /// # Errors
-    /// [`FeatureError::InvalidArgument`] for a non-finite or non-orthogonal
-    /// matrix.
+    /// Code 2 for a matrix that is not a rotation plus translation.
     pub fn set_transform(&mut self, transform: MoveTransform) -> Result<(), FeatureError> {
         check_transform(&transform)?;
-        self.definition = Some(MoveFeatureDefinition::FreeMove { transform });
+        self.definition = MoveFeatureDefinition::FreeMove { transform };
+        self.tweak_matrix = Some(transform);
         Ok(())
     }
 
-    /// `targetBaseFeature` (§4.2).
+    /// `targetBaseFeature`.
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
     }
 
-    /// `targetBaseFeature` (set, §4.2).
+    /// `targetBaseFeature` (set).
     pub const fn set_target_base_feature(&mut self, target: Option<FeatureId>) {
         self.target_base_feature = target;
     }
 
-    /// `defineAsFreeMove(transform)` (§4.2): the matrix must be finite and
-    /// orthogonal — no scale, no mirror. Returns true on success; a
-    /// non-finite or non-orthogonal matrix returns false and leaves the
-    /// definition unchanged.
-    pub fn define_as_free_move(&mut self, transform: MoveTransform) -> bool {
-        if check_transform(&transform).is_err() {
-            return false;
-        }
-        self.definition = Some(MoveFeatureDefinition::FreeMove { transform });
-        true
+    /// `defineAsFreeMove`.
+    ///
+    /// # Errors
+    /// Code 2 for a matrix that is not a rotation plus translation.
+    pub fn define_as_free_move(&mut self, transform: MoveTransform) -> Result<bool, FeatureError> {
+        self.set_transform(transform)?;
+        Ok(true)
     }
 
-    /// `defineAsTranslateXYZ(x, y, z, isDesignSpace)` (§4.2): real values in
-    /// cm; `isDesignSpace=true` measures in the root component's space, false
-    /// in the owning component's space. Returns true on success.
+    /// `defineAsTranslateXYZ`.
     pub fn define_as_translate_xyz(
         &mut self,
         x: ValueInput,
@@ -459,61 +531,51 @@ impl MoveFeatureInput {
         z: ValueInput,
         is_design_space: bool,
     ) -> bool {
-        self.definition = Some(MoveFeatureDefinition::TranslateXYZ {
+        self.definition = MoveFeatureDefinition::TranslateXYZ {
             x,
             y,
             z,
             is_design_space,
-        });
+        };
         true
     }
 
-    /// `defineAsTranslateAlongEntity(linearEntity, distance)` (§4.2): the
-    /// entity's natural direction gives the sign; its length is ignored.
-    /// Returns true on success (the entity set is enforced by
-    /// [`MoveLinearEntity`]).
+    /// `defineAsTranslateAlongEntity`.
     pub fn define_as_translate_along_entity(
         &mut self,
         linear_entity: MoveLinearEntity,
         distance: ValueInput,
     ) -> bool {
-        self.definition = Some(MoveFeatureDefinition::TranslateAlongEntity {
+        self.definition = MoveFeatureDefinition::TranslateAlongEntity {
             linear_entity,
             distance,
-        });
+        };
         true
     }
 
-    /// `defineAsRotate(axisEntity, angle)` (§4.2): direction follows the
-    /// right-hand rule about the entity's natural direction; real values in
-    /// radians. Returns true on success.
+    /// `defineAsRotate`.
     pub fn define_as_rotate(&mut self, axis_entity: MoveLinearEntity, angle: ValueInput) -> bool {
-        self.definition = Some(MoveFeatureDefinition::Rotate { axis_entity, angle });
+        self.definition = MoveFeatureDefinition::Rotate { axis_entity, angle };
         true
     }
 
-    /// `defineAsPointToPoint(originPoint, targetPoint)` (§4.2): the
-    /// translation equals target minus origin. The headers do not list the
-    /// accepted point classes; §22.1 settles that BRepEdge and BRepFace failed
-    /// in both slots — the type system enforces the accepted set
-    /// ([`MovePointEntity`]). Returns true on success.
+    /// `defineAsPointToPoint`.
     pub fn define_as_point_to_point(
         &mut self,
         origin_point: MovePointEntity,
         target_point: MovePointEntity,
     ) -> bool {
-        self.definition = Some(MoveFeatureDefinition::PointToPoint {
+        self.definition = MoveFeatureDefinition::PointToPoint {
             origin_point,
             target_point,
-        });
+        };
         true
     }
 
-    /// `defineAsPointToPosition(point, x, y, z, isDesignSpace)` (§4.2): the
-    /// point is a SketchPoint, ConstructionPoint or BRepVertex; x, y, z are
-    /// the absolute target coordinates (the point's current coordinates mean
-    /// "no move"); `isDesignSpace` as for TranslateXYZ. Returns true on
-    /// success.
+    /// `defineAsPointToPosition`.
+    ///
+    /// # Errors
+    /// Code 3 when the point is a sketch curve.
     pub fn define_as_point_to_position(
         &mut self,
         point: MovePointEntity,
@@ -521,138 +583,103 @@ impl MoveFeatureInput {
         y: ValueInput,
         z: ValueInput,
         is_design_space: bool,
-    ) -> bool {
-        self.definition = Some(MoveFeatureDefinition::PointToPosition {
+    ) -> Result<bool, FeatureError> {
+        if !point.is_point() {
+            return Err(FeatureError::InvalidArgument("point"));
+        }
+        self.definition = MoveFeatureDefinition::PointToPosition {
             point,
             x,
             y,
             z,
             is_design_space,
-        });
-        true
+        };
+        Ok(true)
     }
 }
 
 // ---------------------------------------------------------------------------
-// The state (§6.3)
+// The state
 // ---------------------------------------------------------------------------
 
-/// The stored move state (§4.2 + §6.3): the input entities, the definition and
-/// the role parameters allocated at `add`. Stored on parametric designs only;
-/// a direct feature has no state (its state readbacks return null).
+/// The stored state of a move feature.
 #[derive(Clone, Debug)]
 pub struct MoveState {
     input_entities: Vec<MoveEntity>,
     definition: MoveFeatureDefinition,
-    /// The role parameter(s) allocated at `add`, in allocation order.
     param_ids: Vec<crate::parameter::ParamId>,
 }
 
 impl MoveState {
-    fn new(input: &MoveFeatureInput) -> Self {
-        // `create_move` rejects an unset definition before the state is
-        // stored, so the fallback is unreachable.
-        let definition = input
-            .definition
-            .clone()
-            .unwrap_or(MoveFeatureDefinition::FreeMove {
-                transform: MoveTransform::identity(),
-            });
-        Self {
-            input_entities: input.input_entities.clone(),
-            definition,
-            param_ids: Vec::new(),
-        }
-    }
-
-    /// Sets the role parameters (the `add` path after the allocation).
-    pub(crate) fn set_param_ids(&mut self, param_ids: Vec<crate::parameter::ParamId>) {
-        self.param_ids = param_ids;
-    }
-
-    /// The input entities (§4.2).
+    /// The input entities.
     #[must_use]
     pub fn input_entities(&self) -> &[MoveEntity] {
         &self.input_entities
     }
 
-    /// The definition (§4.2).
+    /// The definition.
     #[must_use]
     pub const fn definition(&self) -> &MoveFeatureDefinition {
         &self.definition
     }
 
-    /// The role parameters, in allocation order.
+    /// The role parameters of the current move type, in creation order.
     #[must_use]
     pub fn param_ids(&self) -> &[crate::parameter::ParamId] {
         &self.param_ids
     }
-
-    fn set_input_entities(&mut self, input_entities: Vec<MoveEntity>) {
-        self.input_entities = input_entities;
-    }
-
-    fn set_definition(&mut self, definition: MoveFeatureDefinition) {
-        self.definition = definition;
-    }
 }
 
 // ---------------------------------------------------------------------------
-// The validation and the role allocation (§4.2)
+// The role parameters
 // ---------------------------------------------------------------------------
 
-/// The `createInput2` same-kind rule (§4.2): the collection holds BRepBody or
-/// BRepFace objects, **not both**. An empty collection passes here (the §4.2
-/// empty-entity failure is settled for `add`, not for the input path).
-fn validate_move_entity_kinds(entities: &[MoveEntity]) -> Result<(), FeatureError> {
-    let Some(&first_entity) = entities.first() else {
-        return Ok(());
+const MOVE_ROLES_XYZ: &[&str] = &["TranslateX", "TranslateY", "TranslateZ"];
+const MOVE_ROLES_POSITION: &[&str] = &["PositionX", "PositionY", "PositionZ"];
+const MOVE_ROLES_DISTANCE: &[&str] = &["TranslateDistance"];
+const MOVE_ROLES_ANGLE: &[&str] = &["RotateAngle"];
+
+/// The parameters of a move definition: each role with its input value, in
+/// creation order. FreeMove and point-to-point have none.
+fn move_parameters(definition: &MoveFeatureDefinition) -> Vec<(&'static str, ValueInput)> {
+    let zip = |roles: &'static [&'static str], values: Vec<ValueInput>| {
+        roles.iter().copied().zip(values).collect()
     };
-    let first = first_entity.kind();
-    if entities.iter().all(|e| e.kind() == first) {
-        return Ok(());
-    }
-    Err(FeatureError::InvalidArgument(
-        "the input entities must be BRepBody or BRepFace, not both (§4.2)",
-    ))
-}
-
-/// The role parameters a move allocates at `add` (§4.2: parameters appear in
-/// the model parameter table). §24.6 is silent on the move families, so the
-/// role strings are provisional (capture item, `UNCERTAIN.md`); the API member
-/// names supply them — `XDistance`/`YDistance`/`ZDistance` for the two
-/// XYZ-style types, `Distance` for translate-along-entity and the existing
-/// §24.6 role `Rotate Angle` for rotate (the header wrongly calls it a
-/// distance). FreeMove and PointToPoint carry no parameter.
-const MOVE_ROLES_XYZ: &[&str] = &["XDistance", "YDistance", "ZDistance"];
-const MOVE_ROLES_DISTANCE: &[&str] = &["Distance"];
-const MOVE_ROLES_ANGLE: &[&str] = &["Rotate Angle"];
-const MOVE_ROLES_NONE: &[&str] = &[];
-
-/// The roles for a move definition (§4.2), in allocation order.
-fn move_roles(definition: &MoveFeatureDefinition) -> &'static [&'static str] {
     match definition {
-        MoveFeatureDefinition::TranslateXYZ { .. }
-        | MoveFeatureDefinition::PointToPosition { .. } => MOVE_ROLES_XYZ,
-        MoveFeatureDefinition::TranslateAlongEntity { .. } => MOVE_ROLES_DISTANCE,
-        MoveFeatureDefinition::Rotate { .. } => MOVE_ROLES_ANGLE,
+        MoveFeatureDefinition::TranslateXYZ { x, y, z, .. } => {
+            zip(MOVE_ROLES_XYZ, vec![x.clone(), y.clone(), z.clone()])
+        }
+        MoveFeatureDefinition::PointToPosition { x, y, z, .. } => {
+            zip(MOVE_ROLES_POSITION, vec![x.clone(), y.clone(), z.clone()])
+        }
+        MoveFeatureDefinition::TranslateAlongEntity { distance, .. } => {
+            zip(MOVE_ROLES_DISTANCE, vec![distance.clone()])
+        }
+        MoveFeatureDefinition::Rotate { angle, .. } => zip(MOVE_ROLES_ANGLE, vec![angle.clone()]),
         MoveFeatureDefinition::FreeMove { .. } | MoveFeatureDefinition::PointToPoint { .. } => {
-            MOVE_ROLES_NONE
+            Vec::new()
         }
     }
 }
 
+/// Whether two definitions keep the same parameters (the same type and, for
+/// translate, the same direction kind).
+fn same_parameter_set(a: &MoveFeatureDefinition, b: &MoveFeatureDefinition) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
 // ---------------------------------------------------------------------------
-// The creation routine (§4.2)
+// The creation routine
 // ---------------------------------------------------------------------------
 
-/// §4.2 `add(input)`: the failed calls are recorded into the last-error sink
-/// (§24) before they are returned.
+/// `add(input)`: creates the move. Failures are recorded into the last-error
+/// sink before they are returned.
 ///
 /// # Errors
-/// Code 3 for an empty entity collection, a same-kind violation or an unset
-/// move type (no `defineAs*` call — the request's initial value is FreeMove,
-/// capture item, `UNCERTAIN.md`).
+/// Code 3 for an input entity list that no entity of the design can be moved
+/// from, or for a failed face tweak; code 2 when the move creates no feature
+/// (no entities set, or faces and features only) or when the face tweak has
+/// no FreeMove matrix.
 pub fn add_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<FeatureId, FeatureError> {
     match create_move(comp, input) {
         Ok(id) => Ok(id),
@@ -663,80 +690,126 @@ pub fn add_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Featur
     }
 }
 
-/// The creation checks and the feature creation (§4.2): the entity list and
-/// the move type are validated, the feature is created with the role
-/// parameters of its move type, and the state is stored on parametric designs
-/// only. In a direct design the real helper first sorts the input into faces
-/// and features and runs a face-tweak step before the move (compute
-/// layer — not modelled at this layer, `UNCERTAIN.md`).
-/// The bodies among move entities (§3.5: the removed-body check reads them).
+/// The bodies among the entities.
 fn entity_bodies(entities: &[MoveEntity]) -> Vec<BodyId> {
     entities
         .iter()
         .filter_map(|entity| match entity {
             MoveEntity::BRepBody(body) => Some(*body),
-            MoveEntity::BRepFace(_) => None,
+            _ => None,
         })
         .collect()
 }
 
 fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<FeatureId, FeatureError> {
-    // §4.2: `add` fails with code 3 when `inputEntities` is empty.
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+    }
     if input.input_entities.is_empty() {
-        return Err(FeatureError::InvalidArgument(
-            "inputEntities is empty (§4.2)",
+        return Err(FeatureError::InternalValidation(
+            "the move has no input entities",
         ));
     }
-    // The `createInput2` same-kind rule (BRepBody or BRepFace, not both).
-    validate_move_entity_kinds(&input.input_entities)?;
-    // §3.5: a body an active Remove has removed is absent (code 3).
+    let direct_edits = comp.allows_direct_edits();
+    check_move_entities(&input.input_entities, direct_edits)?;
     comp.check_body_inputs(&entity_bodies(&input.input_entities))?;
-    // The move type comes from the last `defineAs*` call; with none the model
-    // fails (the request's initial value is FreeMove — capture item,
-    // `UNCERTAIN.md`).
-    let Some(definition) = input.definition.as_ref() else {
-        return Err(FeatureError::InvalidArgument(
-            "the move type is unset: no defineAs* call (§4.2)",
+    // Where entities may be edited directly, faces and features are moved by
+    // a face tweak with the stored FreeMove matrix before the move runs.
+    if direct_edits
+        && input.input_entities.iter().any(|e| !e.is_kept_by_move())
+        && input.tweak_matrix.is_none()
+    {
+        return Err(FeatureError::InternalValidation(
+            "the face tweak has no FreeMove matrix",
         ));
-    };
-    let roles = move_roles(definition);
-
-    // The request executes: the role parameters are allocated in the fixed
-    // source order. A direct design gets no timeline node (§3.1).
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::Move, roles)
-    } else {
-        comp.add_feature_without_timeline(FeatureClass::Move, roles)
-    };
-
-    // The state is stored on parametric designs only (the §6.3 state pattern):
-    // a direct feature has no timeline object, so its state readbacks return
-    // null. The role parameters exist on both design kinds (the shared add
-    // body allocates them).
-    if comp.is_parametric_component() {
-        let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh move feature is not live",
-                ));
-            }
-        };
-        let mut state = MoveState::new(input);
-        state.set_param_ids(param_ids);
-        comp.set_move_state(id, state);
+    }
+    let kept: Vec<MoveEntity> = input
+        .input_entities
+        .iter()
+        .copied()
+        .filter(|e| e.is_kept_by_move() && e.is_movable(direct_edits))
+        .collect();
+    if kept.is_empty() {
+        return Err(FeatureError::InternalValidation(
+            "the move created no feature",
+        ));
     }
 
+    let id = if comp.is_parametric_component() {
+        comp.add_feature_with_roles(FeatureClass::Move, &[])
+    } else {
+        comp.add_feature_without_timeline(FeatureClass::Move, &[])
+    };
+    let param_ids = allocate_move_parameters(comp, id, &input.definition);
+    comp.set_move_state(
+        id,
+        MoveState {
+            input_entities: kept,
+            definition: input.definition.clone(),
+            param_ids,
+        },
+    );
     Ok(id)
 }
 
+/// Creates the definition's parameters on the feature, in creation order.
+fn allocate_move_parameters(
+    comp: &mut Component,
+    feature: FeatureId,
+    definition: &MoveFeatureDefinition,
+) -> Vec<crate::parameter::ParamId> {
+    let ids: Vec<crate::parameter::ParamId> = move_parameters(definition)
+        .into_iter()
+        .map(|(role, value)| comp.allocate_value_param(role, &value))
+        .collect();
+    if let Some(f) = comp.feature_mut(feature) {
+        f.param_ids.extend(ids.iter().copied());
+    }
+    ids
+}
+
+/// Re-runs a move with a new definition: parameters of the same type are
+/// updated in place; otherwise the old ones are deleted and the new type's
+/// are created.
+fn redefine(
+    comp: &mut Component,
+    feature: FeatureId,
+    definition: MoveFeatureDefinition,
+) -> Result<bool, FeatureError> {
+    let Some(state) = comp.move_state(feature) else {
+        return Err(FeatureError::InternalValidation(
+            "the move has no stored state",
+        ));
+    };
+    let old_ids = state.param_ids.clone();
+    if same_parameter_set(&state.definition, &definition) {
+        for (id, (_, value)) in old_ids.iter().zip(move_parameters(&definition)) {
+            comp.write_value(*id, &value);
+        }
+    } else {
+        for id in &old_ids {
+            comp.remove_param(*id);
+        }
+        if let Some(f) = comp.feature_mut(feature) {
+            f.param_ids.retain(|p| !old_ids.contains(p));
+        }
+        let ids = allocate_move_parameters(comp, feature, &definition);
+        if let Some(s) = comp.move_state_mut(feature) {
+            s.param_ids = ids;
+        }
+    }
+    if let Some(s) = comp.move_state_mut(feature) {
+        s.definition = definition;
+    }
+    comp.record_undo_label("Edit move");
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------
-// The collection view (§4.2)
+// The collection view
 // ---------------------------------------------------------------------------
 
-/// The `MoveFeatures` collection (§4.2): `item`, `count`, `itemByName`,
-/// `createInput` (RETIRED), `createInput2` and `add` (listed in the order item,
-/// count, createInput, add, itemByName, createInput2).
+/// The `MoveFeatures` collection view.
 #[derive(Clone, Copy, Debug)]
 pub struct MoveFeatures<'a> {
     comp: &'a Component,
@@ -749,7 +822,6 @@ impl<'a> MoveFeatures<'a> {
         Self { comp }
     }
 
-    /// The Move features in creation order (§4.2).
     fn live_ids(&self) -> Vec<FeatureId> {
         self.comp
             .iter_creation_order()
@@ -758,7 +830,11 @@ impl<'a> MoveFeatures<'a> {
             .collect()
     }
 
-    /// `item(index)` (§4.2): index out of range → code 3 (§1.2).
+    /// `item(index)`.
+    ///
+    /// # Errors
+    /// [`FeatureError::BadIndex`] out of range; [`FeatureError::EmptySlot`]
+    /// for a dead entry.
     pub fn item(&self, index: usize) -> Result<MoveFeature<'a>, FeatureError> {
         let Some(&id) = self.live_ids().get(index) else {
             return Err(FeatureError::BadIndex);
@@ -769,13 +845,13 @@ impl<'a> MoveFeatures<'a> {
         Ok(MoveFeature::new(self.comp, id))
     }
 
-    /// `count` (§4.2): the live Move features.
+    /// `count`.
     #[must_use]
     pub fn count(&self) -> usize {
         self.live_ids().len()
     }
 
-    /// `itemByName` (§4.2).
+    /// `itemByName`.
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<MoveFeature<'a>> {
         let id = self
@@ -785,92 +861,73 @@ impl<'a> MoveFeatures<'a> {
         Some(MoveFeature::new(self.comp, id))
     }
 
-    /// §4.2 `createInput(inputEntities, transform)` — **RETIRED**: its effect
-    /// is the same as `createInput2` followed by `defineAsFreeMove(transform)`,
-    /// but in a parametric design it takes **BRepBody objects only** (no
-    /// faces).
-    #[must_use]
-    pub fn create_input(
-        input_entities: Vec<MoveEntity>,
-        transform: MoveTransform,
-    ) -> MoveFeatureInput {
-        let mut input = MoveFeatureInput::new();
-        input.input_entities = input_entities;
-        input.definition = Some(MoveFeatureDefinition::FreeMove { transform });
-        input
-    }
-
-    /// §4.2 `createInput` from the raw API: a null entity list fails with code
-    /// 3 first, then a null transform (the argument order is a capture item,
-    /// `UNCERTAIN.md`), then the parametric bodies-only rule.
+    /// The retired `createInput(inputEntities, transform)`: a FreeMove input.
     ///
     /// # Errors
-    /// [`FeatureError::NullArgument`] for a null entity list or transform;
-    /// [`FeatureError::InvalidArgument`] for a face entity (the parametric
-    /// rule takes BRepBody objects only).
+    /// Code 3 for a null argument, a matrix that is not a rotation plus
+    /// translation, or entities the design cannot move.
     pub fn create_input_raw(
+        &self,
         input_entities: Option<Vec<MoveEntity>>,
         transform: Option<MoveTransform>,
     ) -> Result<MoveFeatureInput, FeatureError> {
-        // The null checks run in argument order: entities, then transform.
         let Some(input_entities) = input_entities else {
             return Err(FeatureError::NullArgument("inputEntities"));
         };
         let Some(transform) = transform else {
             return Err(FeatureError::NullArgument("transform"));
         };
-        // The parametric entity set: BRepBody objects only (no faces).
-        if input_entities
-            .iter()
-            .any(|e| !matches!(e, MoveEntity::BRepBody(_)))
-        {
-            return Err(FeatureError::InvalidArgument(
-                "createInput takes BRepBody objects only (§4.2)",
-            ));
+        if !transform.is_orthogonal() {
+            return Err(FeatureError::InvalidArgument("transform"));
         }
-        Ok(MoveFeatures::create_input(input_entities, transform))
+        let mut input = MoveFeatureInput::for_design(self.comp);
+        input.set_input_entities(input_entities)?;
+        input.definition = MoveFeatureDefinition::FreeMove { transform };
+        input.tweak_matrix = Some(transform);
+        Ok(input)
     }
 
-    /// §4.2 `createInput2(inputEntities)`: in a parametric design the
-    /// collection holds BRepBody or BRepFace objects, **not both** (the
-    /// same-kind rule runs here and again at `add`).
-    #[must_use]
-    pub fn create_input2(input_entities: Vec<MoveEntity>) -> MoveFeatureInput {
-        let mut input = MoveFeatureInput::new();
-        input.input_entities = input_entities;
-        input
-    }
-
-    /// §4.2 `createInput2` from the raw API: a null entity list fails with
-    /// code 3 first, then the same-kind validation.
+    /// `createInput2(inputEntities)`: a FreeMove identity input.
     ///
     /// # Errors
-    /// [`FeatureError::NullArgument`] for a null entity list;
-    /// [`FeatureError::InvalidArgument`] for a mixed-kind list.
+    /// Code 3 for a null list or entities the design cannot move.
     pub fn create_input2_raw(
+        &self,
         input_entities: Option<Vec<MoveEntity>>,
     ) -> Result<MoveFeatureInput, FeatureError> {
         let Some(input_entities) = input_entities else {
             return Err(FeatureError::NullArgument("inputEntities"));
         };
-        validate_move_entity_kinds(&input_entities)?;
-        Ok(MoveFeatures::create_input2(input_entities))
+        let mut input = MoveFeatureInput::for_design(self.comp);
+        input.set_input_entities(input_entities)?;
+        Ok(input)
     }
 
-    /// §4.2 `add(input)`: creates the move. See [`add_move`].
-    pub fn add(
-        comp: &mut Component,
-        input: &mut MoveFeatureInput,
-    ) -> Result<FeatureId, FeatureError> {
+    /// `createInput2(inputEntities)` for a list that is present.
+    ///
+    /// # Errors
+    /// As [`Self::create_input2_raw`].
+    pub fn create_input2(
+        &self,
+        input_entities: Vec<MoveEntity>,
+    ) -> Result<MoveFeatureInput, FeatureError> {
+        self.create_input2_raw(Some(input_entities))
+    }
+
+    /// `add(input)`. See [`add_move`].
+    ///
+    /// # Errors
+    /// As [`add_move`].
+    pub fn add(comp: &mut Component, input: &MoveFeatureInput) -> Result<FeatureId, FeatureError> {
         add_move(comp, input)
     }
 }
 
 // ---------------------------------------------------------------------------
-// The feature view (§4.2)
+// The feature view
 // ---------------------------------------------------------------------------
 
-/// The `MoveFeature` readback surface (§4.2).
+/// The `MoveFeature` readback view.
 #[derive(Clone, Copy, Debug)]
 pub struct MoveFeature<'a> {
     comp: &'a Component,
@@ -882,13 +939,13 @@ impl<'a> MoveFeature<'a> {
         Self { comp, feature }
     }
 
-    /// The underlying feature record.
+    /// The underlying feature.
     #[must_use]
     pub fn feature(&self) -> Option<&'a Feature> {
         self.comp.feature(self.feature)
     }
 
-    /// The feature id.
+    /// The feature handle.
     #[must_use]
     pub const fn id(&self) -> FeatureId {
         self.feature
@@ -898,146 +955,117 @@ impl<'a> MoveFeature<'a> {
         self.comp.move_state(self.feature)
     }
 
-    /// The feature parameter with `role`, when the feature carries it. The
-    /// move parameters resolve on **both design kinds** (§4.2: parameters
-    /// appear in the model parameter table; the shared add body allocates
-    /// them) — the mirror precedent.
     fn param_by_role(&self, role: &'static str) -> Option<&'a ModelParameter> {
-        let feature = self.comp.feature(self.feature)?;
-        let pid = feature
-            .parameters()
+        let state = self.state()?;
+        state
+            .param_ids
             .iter()
-            .copied()
-            .find(|pid| self.comp.param(*pid).is_some_and(|p| p.role() == role))?;
-        self.comp.param(pid)
+            .filter_map(|id| self.comp.param(*id))
+            .find(|p| p.role() == role)
     }
 
-    /// `inputEntities` (get, §4.2): null for a direct feature (§6.3).
+    /// `inputEntities`.
     #[must_use]
     pub fn input_entities(&self) -> Option<&'a [MoveEntity]> {
         self.state().map(|s| s.input_entities.as_slice())
     }
 
-    /// `transform` (get, §4.2, **RETIRED**, same as FreeMove): the FreeMove
-    /// transform; null for any other move type (the property works only for
-    /// FreeMove) and for a direct feature (§6.3).
+    /// `transform`: the FreeMove matrix.
     #[must_use]
     pub fn transform(&self) -> Option<MoveTransform> {
-        let s = self.state()?;
-        match s.definition() {
+        match self.state()?.definition() {
             MoveFeatureDefinition::FreeMove { transform } => Some(*transform),
             _ => None,
         }
     }
 
-    /// `definition` (§4.2): the definition object chosen by the move type —
-    /// modelled as the enum itself. Null for a direct feature (§6.3 state
-    /// pattern). The API places the ModelParameter getters
-    /// (`xDistance`/`yDistance`/`zDistance`/`distance`/`angle`) on the
-    /// definition subclasses; the model resolves them on the feature view
-    /// (they need no rollTo and exist on both design kinds).
+    /// `definition`.
     #[must_use]
     pub fn definition(&self) -> Option<MoveFeatureDefinition> {
         self.state().map(|s| s.definition().clone())
     }
 
-    /// The definition's `xDistance` parameter (§4.2,
-    /// `MoveFeatureTranslateXYZDefinition` / `MoveFeaturePointToPositionDefinition`):
-    /// `None` when the move type carries no such parameter.
+    /// The x parameter of a translate-XYZ or point-to-position move.
     #[must_use]
     pub fn x_distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("XDistance")
+        self.param_by_role("TranslateX")
+            .or_else(|| self.param_by_role("PositionX"))
     }
 
-    /// The definition's `yDistance` parameter (§4.2).
+    /// The y parameter of a translate-XYZ or point-to-position move.
     #[must_use]
     pub fn y_distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("YDistance")
+        self.param_by_role("TranslateY")
+            .or_else(|| self.param_by_role("PositionY"))
     }
 
-    /// The definition's `zDistance` parameter (§4.2).
+    /// The z parameter of a translate-XYZ or point-to-position move.
     #[must_use]
     pub fn z_distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("ZDistance")
+        self.param_by_role("TranslateZ")
+            .or_else(|| self.param_by_role("PositionZ"))
     }
 
-    /// The definition's `distance` parameter (§4.2,
-    /// `MoveFeatureTranslateAlongEntityDefinition`).
+    /// The distance parameter of a translate-along-entity move.
     #[must_use]
     pub fn distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("Distance")
+        self.param_by_role("TranslateDistance")
     }
 
-    /// The definition's `angle` parameter (§4.2, `MoveFeatureRotateDefinition`;
-    /// the header's description wrongly calls it a distance — it is the
-    /// rotation angle).
+    /// The angle parameter of a rotate move.
     #[must_use]
     pub fn angle(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("Rotate Angle")
+        self.param_by_role("RotateAngle")
     }
 
-    // -----------------------------------------------------------------------
-    // The gated setters (§4.2): associated functions over the component, the
-    // house pattern for feature-side setters (chamfer §8.4 precedent).
-    // -----------------------------------------------------------------------
-
-    /// `inputEntities` (set [RB], §4.2): the roll-back gate first (code 3 when
-    /// not editable), then the same-kind validation as `createInput2`.
+    /// `inputEntities` (set): the roll-back gate, then the entity check.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited or no entity can be moved.
     pub fn set_input_entities(
         comp: &mut Component,
         feature: FeatureId,
         entities: Vec<MoveEntity>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
-        validate_move_entity_kinds(&entities)?;
+        check_move_entities(&entities, comp.allows_direct_edits())?;
         comp.check_body_inputs(&entity_bodies(&entities))?;
         if let Some(s) = comp.move_state_mut(feature) {
-            s.set_input_entities(entities);
+            s.input_entities = entities;
         }
         Ok(())
     }
 
-    /// `transform` (set [RB], §4.2, **RETIRED**, same as FreeMove): the
-    /// roll-back gate first, then the FreeMove-only rule (code 3 for any other
-    /// move type), then the transform rule (finite entries, orthogonal linear
-    /// part). Stores the FreeMove definition.
+    /// `transform` (set): FreeMove only.
     ///
     /// # Errors
-    /// Code 3 from the roll-back gate when not editable;
-    /// [`FeatureError::InvalidArgument`] for a non-FreeMove feature or a
-    /// non-finite or non-orthogonal matrix.
+    /// Code 3 when the feature cannot be edited or is not a FreeMove; code 2
+    /// for a matrix that is not a rotation plus translation.
     pub fn set_transform(
         comp: &mut Component,
         feature: FeatureId,
         transform: MoveTransform,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
-        // The FreeMove-only rule (§4.2): fails for any other move type.
         let is_free_move = comp
             .move_state(feature)
             .is_some_and(|s| s.definition().move_type() == MoveType::FreeMove);
         if !is_free_move {
             return Err(FeatureError::InvalidArgument(
-                "transform works only when the feature is a FreeMove (§4.2)",
+                "the matrix can be set only on a FreeMove",
             ));
         }
         check_transform(&transform)?;
         if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::FreeMove { transform });
+            s.definition = MoveFeatureDefinition::FreeMove { transform };
         }
         Ok(())
     }
 
-    /// `redefineAsFreeMove(transform)` (§4.2): the roll-back gate first, then
-    /// the transform rule (finite entries, orthogonal linear part); replaces
-    /// the move type. Returns `Ok(true)` on success (the API bool return; a
-    /// failure is the Err). The role parameters are **not** re-allocated
-    /// (capture item, `UNCERTAIN.md`).
+    /// `redefineAsFreeMove`.
     ///
     /// # Errors
-    /// Code 3 from the roll-back gate when not editable;
-    /// [`FeatureError::InvalidArgument`] for a non-finite or non-orthogonal
-    /// matrix.
+    /// Code 3 when the feature cannot be edited; code 2 for a bad matrix.
     pub fn redefine_as_free_move(
         comp: &mut Component,
         feature: FeatureId,
@@ -1045,14 +1073,13 @@ impl<'a> MoveFeature<'a> {
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
         check_transform(&transform)?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::FreeMove { transform });
-        }
-        Ok(true)
+        redefine(comp, feature, MoveFeatureDefinition::FreeMove { transform })
     }
 
-    /// `redefineAsTranslateXYZ(x, y, z, isDesignSpace)` (§4.2): the roll-back
-    /// gate first; replaces the move type. Returns `Ok(true)` on success.
+    /// `redefineAsTranslateXYZ`.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited.
     pub fn redefine_as_translate_xyz(
         comp: &mut Component,
         feature: FeatureId,
@@ -1062,20 +1089,22 @@ impl<'a> MoveFeature<'a> {
         is_design_space: bool,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::TranslateXYZ {
+        redefine(
+            comp,
+            feature,
+            MoveFeatureDefinition::TranslateXYZ {
                 x,
                 y,
                 z,
                 is_design_space,
-            });
-        }
-        Ok(true)
+            },
+        )
     }
 
-    /// `redefineAsTranslateAlongEntity(linearEntity, distance)` (§4.2): the
-    /// roll-back gate first; replaces the move type. Returns `Ok(true)` on
-    /// success.
+    /// `redefineAsTranslateAlongEntity`.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited.
     pub fn redefine_as_translate_along_entity(
         comp: &mut Component,
         feature: FeatureId,
@@ -1083,17 +1112,20 @@ impl<'a> MoveFeature<'a> {
         distance: ValueInput,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::TranslateAlongEntity {
+        redefine(
+            comp,
+            feature,
+            MoveFeatureDefinition::TranslateAlongEntity {
                 linear_entity,
                 distance,
-            });
-        }
-        Ok(true)
+            },
+        )
     }
 
-    /// `redefineAsRotate(axisEntity, angle)` (§4.2): the roll-back gate first;
-    /// replaces the move type. Returns `Ok(true)` on success.
+    /// `redefineAsRotate`.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited.
     pub fn redefine_as_rotate(
         comp: &mut Component,
         feature: FeatureId,
@@ -1101,14 +1133,17 @@ impl<'a> MoveFeature<'a> {
         angle: ValueInput,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::Rotate { axis_entity, angle });
-        }
-        Ok(true)
+        redefine(
+            comp,
+            feature,
+            MoveFeatureDefinition::Rotate { axis_entity, angle },
+        )
     }
 
-    /// `redefineAsPointToPoint(originPoint, targetPoint)` (§4.2): the roll-back
-    /// gate first; replaces the move type. Returns `Ok(true)` on success.
+    /// `redefineAsPointToPoint`.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited.
     pub fn redefine_as_point_to_point(
         comp: &mut Component,
         feature: FeatureId,
@@ -1116,18 +1151,21 @@ impl<'a> MoveFeature<'a> {
         target_point: MovePointEntity,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::PointToPoint {
+        redefine(
+            comp,
+            feature,
+            MoveFeatureDefinition::PointToPoint {
                 origin_point,
                 target_point,
-            });
-        }
-        Ok(true)
+            },
+        )
     }
 
-    /// `redefineAsPointToPosition(point, x, y, z, isDesignSpace)` (§4.2): the
-    /// roll-back gate first; replaces the move type. Returns `Ok(true)` on
-    /// success.
+    /// `redefineAsPointToPosition`.
+    ///
+    /// # Errors
+    /// Code 3 when the feature cannot be edited or the point is a sketch
+    /// curve.
     pub fn redefine_as_point_to_position(
         comp: &mut Component,
         feature: FeatureId,
@@ -1138,16 +1176,20 @@ impl<'a> MoveFeature<'a> {
         is_design_space: bool,
     ) -> Result<bool, FeatureError> {
         comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.move_state_mut(feature) {
-            s.set_definition(MoveFeatureDefinition::PointToPosition {
+        if !point.is_point() {
+            return Err(FeatureError::InvalidArgument("point"));
+        }
+        redefine(
+            comp,
+            feature,
+            MoveFeatureDefinition::PointToPosition {
                 point,
                 x,
                 y,
                 z,
                 is_design_space,
-            });
-        }
-        Ok(true)
+            },
+        )
     }
 }
 
