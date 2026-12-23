@@ -61,7 +61,10 @@ fn attributes_upsert_search_and_survive_a_save() {
     assert!(d.set_attribute_value(a, "3").unwrap());
     assert!(d.undo().unwrap());
     assert_eq!(d.attribute_value(a).unwrap(), "2");
-    let other = d.attribute_by_name(&ext, "alpha", "other").unwrap().unwrap();
+    let other = d
+        .attribute_by_name(&ext, "alpha", "other")
+        .unwrap()
+        .unwrap();
     assert!(d.delete_attribute(other).unwrap());
     assert_eq!(code(d.attribute_value(other)), 3);
     assert!(d.undo().unwrap());

@@ -232,18 +232,22 @@ impl Design {
                 StoredOwner::JointOrigin(self.origin_index(*o).map_err(invalid)?)
             }
             AttributeTarget::Assembly(a) => StoredOwner::Assembly(
-                self.assembly_index(a, &[
-                    AssemblyKind::Joint,
-                    AssemblyKind::AsBuiltJoint,
-                    AssemblyKind::RigidGroup,
-                    AssemblyKind::MotionLink,
-                    AssemblyKind::TangentRelationship,
-                    AssemblyKind::ConstraintSet,
-                ])
+                self.assembly_index(
+                    a,
+                    &[
+                        AssemblyKind::Joint,
+                        AssemblyKind::AsBuiltJoint,
+                        AssemblyKind::RigidGroup,
+                        AssemblyKind::MotionLink,
+                        AssemblyKind::TangentRelationship,
+                        AssemblyKind::ConstraintSet,
+                    ],
+                )
                 .map_err(invalid)?,
             ),
             AttributeTarget::ContactSet(s) => {
-                if s.design != self.state().uid || !self.state().contacts.sets.contains_key(&s.index)
+                if s.design != self.state().uid
+                    || !self.state().contacts.sets.contains_key(&s.index)
                 {
                     return Err(bad("the owner of the attributes is no longer valid"));
                 }
@@ -552,13 +556,15 @@ impl Design {
             let (gp, np) = (Pattern::parse(group)?, Pattern::parse(name)?);
             let mut found: Vec<&AttributeRecord> = Vec::new();
             for a in &self.state().attributes.items {
-                if a.owner != StoredOwner::Design && gp.matches(&a.group)? && np.matches(&a.name)?
-                {
+                if a.owner != StoredOwner::Design && gp.matches(&a.group)? && np.matches(&a.name)? {
                     found.push(a);
                 }
             }
             found.sort_by(|a, b| (&a.group, &a.name, a.id).cmp(&(&b.group, &b.name, b.id)));
-            Ok(found.into_iter().map(|a| self.attribute_key(a.id)).collect())
+            Ok(found
+                .into_iter()
+                .map(|a| self.attribute_key(a.id))
+                .collect())
         })
     }
 }
