@@ -975,6 +975,275 @@ impl ConstraintSystem {
         }
         picked
     }
+
+    /// The bodies related to `seed` for the minimum-movement solve: the body graph (one
+    /// vertex per body, one edge per active constraint other than `new`) is split into its
+    /// biconnected blocks; the walk starts at the blocks holding `seed` (when it is not
+    /// grounded) and passes from a block to the other blocks of an articulation body
+    /// unless that body is grounded, or is a point held on the next block by exactly one
+    /// zero point-on-line constraint. The side is every body of the blocks reached.
+    fn related_bodies(&self, seed: usize, new: usize) -> Vec<usize> {
+        let n = self.bodies.len();
+        let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+        for (h, c) in self.active_iter(&[]) {
+            if h.id == new {
+                continue;
+            }
+            let bs = sorted_unique(c.bodies().into_iter().filter(|&b| b < n).collect());
+            for i in 0..bs.len() {
+                for j in i + 1..bs.len() {
+                    edges.push((bs[i], bs[j], h.id));
+                }
+            }
+        }
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (k, &(a, b, _)) in edges.iter().enumerate() {
+            adj[a].push(k);
+            adj[b].push(k);
+        }
+        // Tarjan's biconnected components over the edges.
+        let mut disc = vec![0usize; n];
+        let mut low = vec![0usize; n];
+        let mut time = 0usize;
+        let mut stack: Vec<usize> = Vec::new();
+        let mut block_of = vec![usize::MAX; edges.len()];
+        let mut blocks: Vec<Vec<usize>> = Vec::new();
+        for root in 0..n {
+            if disc[root] != 0 {
+                continue;
+            }
+            time += 1;
+            disc[root] = time;
+            low[root] = time;
+            // (vertex, edge it was entered by, next adjacency index)
+            let mut dfs: Vec<(usize, usize, usize)> = vec![(root, usize::MAX, 0)];
+            while let Some(&mut (v, via, ref mut next)) = dfs.last_mut() {
+                if *next < adj[v].len() {
+                    let k = adj[v][*next];
+                    *next += 1;
+                    if k == via {
+                        continue;
+                    }
+                    let (a, b, _) = edges[k];
+                    let w = if a == v { b } else { a };
+                    if disc[w] == 0 {
+                        stack.push(k);
+                        time += 1;
+                        disc[w] = time;
+                        low[w] = time;
+                        dfs.push((w, k, 0));
+                    } else if disc[w] < disc[v] {
+                        stack.push(k);
+                        low[v] = low[v].min(disc[w]);
+                    }
+                } else {
+                    dfs.pop();
+                    if let Some(&(u, _, _)) = dfs.last() {
+                        low[u] = low[u].min(low[v]);
+                        if low[v] >= disc[u] {
+                            let id = blocks.len();
+                            let mut members: Vec<usize> = Vec::new();
+                            while let Some(k) = stack.pop() {
+                                block_of[k] = id;
+                                members.push(edges[k].0);
+                                members.push(edges[k].1);
+                                if k == via {
+                                    break;
+                                }
+                            }
+                            blocks.push(sorted_unique(members));
+                        }
+                    }
+                }
+            }
+        }
+        // A body without edges is a block of its own.
+        for (b, a) in adj.iter().enumerate() {
+            if a.is_empty() {
+                blocks.push(vec![b]);
+            }
+        }
+        let grounded = |b: usize| !self.movable_body(b);
+        // Whether `v` may carry the walk into block `to`.
+        let passes = |v: usize, to: usize| -> bool {
+            if grounded(v) {
+                return false;
+            }
+            let into: Vec<usize> = adj[v]
+                .iter()
+                .copied()
+                .filter(|&k| block_of[k] == to)
+                .map(|k| edges[k].2)
+                .collect();
+            let into = sorted_unique(into);
+            if into.len() != 1 {
+                return true;
+            }
+            !matches!(self.constraint(into[0]), Some(c) if is_zero_point_on_line(c, v))
+        };
+        let mut reached = vec![false; blocks.len()];
+        let mut queue: Vec<usize> = Vec::new();
+        if !grounded(seed) {
+            for (i, blk) in blocks.iter().enumerate() {
+                if blk.contains(&seed) {
+                    reached[i] = true;
+                    queue.push(i);
+                }
+            }
+        }
+        while let Some(i) = queue.pop() {
+            for &v in &blocks[i] {
+                for (j, blk) in blocks.iter().enumerate() {
+                    if !reached[j] && blk.contains(&v) && passes(v, j) {
+                        reached[j] = true;
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<usize> = vec![seed];
+        for (i, blk) in blocks.iter().enumerate() {
+            if reached[i] {
+                out.extend(blk.iter().copied());
+            }
+        }
+        sorted_unique(out)
+    }
+    /// The number of constraints, active or not, that act on `body`.
+    fn constraint_count(&self, body: usize) -> usize {
+        self.constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().contains(&body))
+            .count()
+    }
+
+    /// The number of distinct bodies joined to `body` by an active constraint.
+    fn neighbour_count(&self, body: usize) -> usize {
+        let mut seen: Vec<usize> = Vec::new();
+        for (_, c) in self.active_iter(&[]) {
+            let bs = c.bodies();
+            if !bs.contains(&body) {
+                continue;
+            }
+            for b in bs {
+                if b != body && !seen.contains(&b) {
+                    seen.push(b);
+                }
+            }
+        }
+        seen.len()
+    }
+
+    /// The minimum-movement solve of the new constraint `new`: every body starts held
+    /// except the start body, and each failed solve frees one more ring of the bodies
+    /// sharing an active constraint with a free one (at most 20 rings, 5 when the system
+    /// holds more than 249 bodies). The first trial starts from the constraint's second
+    /// body with its first body held; when that fails the second trial starts from the
+    /// first body with the second held; when both fail the whole system is solved once.
+    /// Grounded and externally driven bodies never move. On failure every body is back at
+    /// its pose from before the call.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown handle; numerical failures of the
+    /// solve.
+    pub fn min_movement_solve(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
+        let bodies = self
+            .constraint(new)
+            .ok_or(SolverError::InvalidHandle)?
+            .bodies();
+        self.validate_poses(None)?;
+        let start = self.poses();
+        let cons = self.active_solve_list();
+        let first = bodies.iter().copied().min();
+        let second = bodies.iter().copied().max();
+        let max_rings = if self.bodies.len() > 249 { 5 } else { 20 };
+        let mut trials: Vec<(usize, Option<usize>)> = Vec::new();
+        if let (Some(b1), Some(b2)) = (first, second)
+            && b1 != b2
+        {
+            // A body with a single neighbour moves and nothing is held; otherwise the
+            // body carrying fewer constraints moves and the other is held, the second
+            // body moving on a tie.
+            let (n1, n2) = (self.neighbour_count(b1), self.neighbour_count(b2));
+            if n1 == 1 && n2 >= 2 {
+                trials.push((b1, None));
+            } else if n1 >= 2 && n2 == 1 {
+                trials.push((b2, None));
+            } else if self.constraint_count(b1) < self.constraint_count(b2) {
+                trials.push((b1, Some(b2)));
+                trials.push((b2, Some(b1)));
+            } else {
+                trials.push((b2, Some(b1)));
+                trials.push((b1, Some(b2)));
+            }
+        } else if let Some(b) = second {
+            trials.push((b, None));
+        }
+        for (from, held) in trials {
+            if !self.movable_body(from) {
+                continue;
+            }
+            // Only the bodies related to the start body may be freed.
+            let freeable: Vec<usize> = self
+                .related_bodies(from, new)
+                .into_iter()
+                .filter(|&b| Some(b) != held)
+                .collect();
+            let mut free: Vec<usize> = vec![from];
+            for _ in 0..=max_rings {
+                match self.newton_solve_with(&cons, Some(&free), None) {
+                    Ok(_) if self.all_constraints_met() => {
+                        self.mark_region(&free);
+                        return Ok(ConstraintStatus::Solved);
+                    }
+                    Ok(_) | Err(SolverError::Inconsistent { .. }) => self.restore_poses(&start),
+                    Err(e) => {
+                        self.restore_poses(&start);
+                        return Err(e);
+                    }
+                }
+                let mut ring: Vec<usize> = Vec::new();
+                // Two bodies are neighbours when an active constraint joins them.
+                for (_, c) in self.active_iter(&[]) {
+                    let bs = c.bodies();
+                    if !bs.iter().any(|b| free.contains(b)) {
+                        continue;
+                    }
+                    for b in bs {
+                        if !free.contains(&b)
+                            && !ring.contains(&b)
+                            && Some(b) != held
+                            && freeable.contains(&b)
+                            && self.movable_body(b)
+                        {
+                            ring.push(b);
+                        }
+                    }
+                }
+                if ring.is_empty() {
+                    break;
+                }
+                ring.sort_unstable();
+                free.extend(ring);
+                free.sort_unstable();
+            }
+        }
+        match self.newton_solve_with(&cons, None, None) {
+            Ok(_) if self.all_constraints_met() => {
+                let all: Vec<usize> = (0..self.bodies.len()).collect();
+                self.mark_region(&all);
+                Ok(ConstraintStatus::Solved)
+            }
+            Ok(_) | Err(SolverError::Inconsistent { .. }) => {
+                self.restore_poses(&start);
+                Ok(ConstraintStatus::Inconsistent)
+            }
+            Err(e) => {
+                self.restore_poses(&start);
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The status of a solve result.
@@ -991,5 +1260,16 @@ fn slot(wanted: bool) -> JournalArg {
         JournalArg::Output
     } else {
         JournalArg::Null
+    }
+}
+
+/// Whether `c` holds the point body `point` on a line with a zero distance.
+fn is_zero_point_on_line(c: &Constraint2D, point: usize) -> bool {
+    match c {
+        Constraint2D::PointOnLine { geom, .. } => geom.body_a == Some(point),
+        Constraint2D::PointLineDistance {
+            point_body, value, ..
+        } => *point_body == point && *value == 0.0,
+        _ => false,
     }
 }

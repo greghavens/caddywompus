@@ -810,7 +810,7 @@ impl Design {
             let profiles = g.sketch.profiles();
             let profile = profiles
                 .item(index)
-                .ok_or_else(|| DesignError::bad_call("profile index out of range"))?;
+                .map_err(|_| DesignError::bad_call("profile index out of range"))?;
             Ok(profile
                 .area_properties(cw_sketch::CalculationAccuracy::default())
                 .area())

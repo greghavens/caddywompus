@@ -9,25 +9,108 @@
 use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D, NurbsCurve3};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
-/// `is2D` epsilon for points. Checked (2026-12-21): a point is 3D when `1e-6 < |z|`, so a
+/// `is2D` epsilon for points: a point is 3D when `1e-6 < |z|`, so a
 /// point is 2D when its sketch-space z is within `1e-6` of zero, boundary inclusive.
 pub const IS_2D_POINT_TOLERANCE: f64 = 1e-6;
 
-/// `is2D` epsilon for curves and splines: Fusion compares coplanarity with the sketch X-Y
-/// plane against its global geometric tolerance, whose exact magnitude at run time is not
-/// known (registered in `UNCERTAIN.md` item 1). The recorded fixture pins a line as 2D
-/// through z = 1.01e-6 and false at z = 1e-5, so the crate tests |z| ≤ 1.01e-6 — the
-/// tightest value consistent with the record; the band between the two recorded values is
-/// unrecorded.
-pub const IS_2D_CURVE_TOLERANCE: f64 = 1.01e-6;
+/// `is2D` tolerance for curves, splines and plane-based text: the modelling kernel's absolute
+/// positional tolerance (1e-6 cm), used both as the point part (distance to the sketch X-Y
+/// plane) and as the vector part (deviation of a unit direction or normal) of the
+/// coplanarity test. The sketch never changes it, so it is a constant here.
+pub const IS_2D_CURVE_TOLERANCE: f64 = 1e-6;
 
-/// `is2D` epsilon for a legacy text placement matrix. Checked (2026-12-21): two matrices
-/// count as equal when, for each of the four columns of the upper 3×4 block, the sum of that
-/// column's squared cell differences is ≤ `1e-12` squared; the homogeneous last row is never
-/// compared (`UNCERTAIN.md` item 2).
+/// `is2D` epsilon for a legacy text placement matrix: two matrices count as equal when, for
+/// each of the four columns of the upper 3×4 block, the sum of that column's squared cell
+/// differences is ≤ `1e-12` squared; the homogeneous last row is never compared.
 pub const IS_2D_MATRIX_TOLERANCE: f64 = 1e-12;
 
-/// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
+/// The line rule of the `is2D` coplanarity test: the start point lies within
+/// [`IS_2D_CURVE_TOLERANCE`] of the sketch X-Y plane and the z component of the unit
+/// direction (start → end) is within the same tolerance. The end point's z is never tested
+/// on its own, so a long line may end slightly further off the plane than a short one. A
+/// zero-length line has no direction and is decided by its start point alone.
+#[must_use]
+pub(crate) fn line_is_in_sketch_plane(start: Point3, end: Point3) -> bool {
+    if start.z * start.z > IS_2D_CURVE_TOLERANCE * IS_2D_CURVE_TOLERANCE {
+        return false;
+    }
+    match (end - start).try_normalized() {
+        Some(d) => d.z.abs() <= IS_2D_CURVE_TOLERANCE,
+        None => true,
+    }
+}
+
+/// The plane rule of the `is2D` coplanarity test (circles, arcs, ellipses, elliptical arcs,
+/// planar splines and plane-based text): the sketch origin lies within
+/// [`IS_2D_CURVE_TOLERANCE`] of the plane through `point` with normal `normal`, and the unit
+/// normal, turned to the +Z side, differs from +Z by at most the same tolerance.
+#[must_use]
+pub(crate) fn plane_is_sketch_plane(point: Point3, normal: Vector3) -> bool {
+    let Some(mut n) = normal.try_normalized() else {
+        return false;
+    };
+    if n.z < 0.0 {
+        n = -n;
+    }
+    let origin_distance = n.dot(point.as_vector()).abs();
+    origin_distance <= IS_2D_CURVE_TOLERANCE && (n - Vector3::Z).length() <= IS_2D_CURVE_TOLERANCE
+}
+
+/// The generic coplanarity test of a control polygon: collinear control points follow the
+/// line rule (first point and the direction to the farthest point); otherwise the points
+/// must lie within [`IS_2D_CURVE_TOLERANCE`] of their common plane, and that plane must pass
+/// the plane rule.
+fn control_polygon_is_in_sketch_plane(points: &[Point3]) -> bool {
+    let Some(&first) = points.first() else {
+        return true;
+    };
+    let Some(&far) = points
+        .iter()
+        .max_by(|a, b| first.distance_to(**a).total_cmp(&first.distance_to(**b)))
+    else {
+        return true;
+    };
+    let Some(axis) = (far - first).try_normalized() else {
+        return line_is_in_sketch_plane(first, first);
+    };
+    // How far the polygon strays from the line through `first` along `axis`: collinear
+    // points have no plane of their own and follow the line rule.
+    let off_axis = |p: &Point3| {
+        let d = *p - first;
+        d - axis * axis.dot(d)
+    };
+    let spread = points
+        .iter()
+        .map(|p| off_axis(p).length())
+        .fold(0.0_f64, f64::max);
+    if spread <= IS_2D_CURVE_TOLERANCE {
+        return line_is_in_sketch_plane(first, far);
+    }
+    // The plane's normal: the axis crossed with the point farthest from the axis.
+    let Some(widest) = points
+        .iter()
+        .max_by(|a, b| off_axis(a).length().total_cmp(&off_axis(b).length()))
+    else {
+        return true;
+    };
+    let Some(n) = axis.cross(*widest - first).try_normalized() else {
+        return line_is_in_sketch_plane(first, far);
+    };
+    points
+        .iter()
+        .all(|p| n.dot(*p - first).abs() <= IS_2D_CURVE_TOLERANCE)
+        && plane_is_sketch_plane(first, n)
+}
+
+/// The spline/conic `is2D` rule: a spline is 3D only when its control polygon fails the
+/// generic coplanarity test AND at least one control point lies strictly more than
+/// [`IS_2D_CURVE_TOLERANCE`] off the sketch plane.
+fn spline_is_2d(points: &[Point3]) -> bool {
+    points.iter().all(|p| p.z.abs() <= IS_2D_CURVE_TOLERANCE)
+        || control_polygon_is_in_sketch_plane(points)
+}
+
+/// Identifies an entity inside its sketch. API entities carry opaque handles; the crate uses
 /// dense ids assigned at creation in the order entities enter the sketch. Ids are stable: a
 /// removed entity's id is never reused, so collection indices (which shift on removal) are a
 /// separate concept from entity ids.
@@ -205,7 +288,7 @@ pub struct SketchCurve {
     pub(crate) is_reference: bool,
     pub(crate) is_construction: bool,
     /// §6.5 `setCenterlineState` state: the curve is a centerline line (the axis-like line
-    /// a revolve consumes). U-35: the flag keeps the profile and the construction flag
+    /// a revolve consumes). The flag keeps the profile and the construction flag
     /// unchanged — it does not affect profile closure or `isConstruction`.
     pub(crate) is_centerline: bool,
     /// An ellipse or elliptical arc created with a minor radius larger than its major
@@ -214,6 +297,13 @@ pub struct SketchCurve {
     /// set the sketch-level major axis and radius are the kernel's minor ones; see
     /// [`SketchCurve::ellipse_major_axis`].
     pub(crate) ellipse_axes_swapped: bool,
+    /// A control-point spline whose control frame (its control vertices joined by lines) is
+    /// shown; hidden by default.
+    pub(crate) is_frame_displayed: bool,
+    /// The construction lines that belong to the curve: an ellipse's major and minor axis
+    /// lines, or a control-point spline's control frame lines from its start. Empty for every
+    /// other curve, and for one whose lines are gone.
+    pub(crate) helper_lines: Vec<EntityId>,
     pub(crate) is_visible: bool,
     pub(crate) is_projected: bool,
     /// The sketch points this curve uses as defining points (§2.3 point sharing: a
@@ -241,9 +331,50 @@ impl SketchCurve {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs,
+        }
+    }
+}
+
+/// A fitted spline's condition at one of its fit points: a tangent in handle space (a
+/// tangent handle's half-length vector over the spline's handle scale, or a blend's
+/// continuity vector) and, beside it, an optional curvature vector (towards the centre of
+/// curvature, of length 1/radius).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitCondition {
+    /// The fit point's index.
+    pub index: usize,
+    /// The tangent in handle space.
+    pub tangent: Vector3,
+    /// The curvature vector, if any.
+    pub curvature: Option<Vector3>,
+}
+
+impl FitCondition {
+    /// The condition carried through the similarity `m`: the tangent turns with it, the
+    /// curvature also shrinks by its scale.
+    #[must_use]
+    pub fn transformed(&self, m: &Matrix4) -> Self {
+        let turn = |v: Vector3| m.transform_vector(v);
+        let scale = turn(Vector3::X).length();
+        Self {
+            index: self.index,
+            tangent: {
+                let t = turn(self.tangent);
+                if scale > 0.0 { t * (1.0 / scale) } else { t }
+            },
+            curvature: self.curvature.map(|k| {
+                let k = turn(k);
+                if scale > 0.0 {
+                    k * (1.0 / (scale * scale))
+                } else {
+                    k
+                }
+            }),
         }
     }
 }
@@ -263,7 +394,8 @@ pub enum CurveGeometry {
     /// end points with weights 1, ρ/(1−ρ), 1 and clamped knots repeating each endpoint three
     /// times (§22.5). The three defining points are kept for the `is2D` test and reconstruction.
     Conic {
-        nurbs: NurbsCurve3,
+        /// `None` when the curve could not be built (an extreme ρ or collinear points).
+        nurbs: Option<NurbsCurve3>,
         rho: f64,
         control_points: Vec<Point3>,
     },
@@ -272,9 +404,15 @@ pub enum CurveGeometry {
         control_points: Vec<Point3>,
         knots: Vec<f64>,
     },
+    /// A fitted spline (§8.10): the minimum-energy quintic through its fit points under its
+    /// fit conditions (closed when the last fit point lies on the first). `curve` holds the
+    /// stored curve when it is not that fit — a piece of a split or trimmed spline keeps the
+    /// exact part of the original until its fit points next change.
     FittedSpline {
         degree: u32,
         fit_points: Vec<Point3>,
+        conditions: Vec<FitCondition>,
+        curve: Option<NurbsCurve3>,
     },
     /// A fixed spline stores its NURBS definition unchanged so `replaceGeometry` semantics
     /// (swap in a new NURBS) and `geometry` can be reproduced exactly: a rational input keeps
@@ -343,48 +481,29 @@ impl SketchCurve {
         })
     }
 
-    /// `is2D` for curves. Points and plain curves test sketch-space z = 0 / coplanarity with
-    /// the sketch X-Y plane within [`IS_2D_CURVE_TOLERANCE`] (Fusion compares coplanarity
-    /// against its global geometric tolerance; the recorded fixture pins the boundary — see
-    /// the constant); arcs, circles, ellipses and elliptical arcs additionally test that their
-    /// normal is ±Z (a tilted circle about a centre at z = 0 is not 2D). Splines test their
-    /// control points, as Fusion does (checked 2026-12-21) — a fixed spline included:
-    /// its curve is the stored NURBS, whose convex hull contains it, so in-plane control
-    /// points put the whole curve in the plane and the stored fit points are inert data for
-    /// this test (the reference's fixed splines carry no fit points at all, §8.10). A conic
-    /// tests its three defining points (UNCERTAIN — the spec only states the control-point
-    /// test for splines; registered in `UNCERTAIN.md` with an ignored pin test).
+    /// `is2D` for curves, tested with [`IS_2D_CURVE_TOLERANCE`] for both the point and the
+    /// vector part. A line follows the line rule (its start point on the plane and its unit
+    /// direction's z within tolerance — the end point is not tested on its own). Arcs,
+    /// circles, ellipses and elliptical arcs follow the plane rule on their own plane (the
+    /// sketch origin within tolerance of it and the unit normal within tolerance of ±Z).
+    /// Splines and conics are 3D only when their control polygon is not coplanar with the
+    /// sketch plane AND some control point lies strictly off the plane; a fitted spline tests
+    /// its fit points (the crate keeps them in place of the fitted control points), a fixed
+    /// spline its NURBS control points.
     #[must_use]
     pub fn is2d(&self) -> bool {
         match &self.curve {
-            CurveGeometry::Line(l) => {
-                z_ok(l.start().z, IS_2D_CURVE_TOLERANCE) && z_ok(l.end().z, IS_2D_CURVE_TOLERANCE)
-            }
-            CurveGeometry::Arc(a) => {
-                z_ok(a.center().z, IS_2D_CURVE_TOLERANCE) && normal_is_plus_minus_z(a.normal())
-            }
-            CurveGeometry::Circle(c) => {
-                z_ok(c.center().z, IS_2D_CURVE_TOLERANCE) && normal_is_plus_minus_z(c.normal())
-            }
-            CurveGeometry::Ellipse(e) => {
-                z_ok(e.center().z, IS_2D_CURVE_TOLERANCE) && normal_is_plus_minus_z(e.normal())
-            }
-            CurveGeometry::EllipticalArc(ea) => {
-                z_ok(ea.center().z, IS_2D_CURVE_TOLERANCE) && normal_is_plus_minus_z(ea.normal())
-            }
-            CurveGeometry::Conic { control_points, .. } => control_points
-                .iter()
-                .all(|p| z_ok(p.z, IS_2D_CURVE_TOLERANCE)),
-            CurveGeometry::ControlPointSpline { control_points, .. }
-            | CurveGeometry::FixedSpline { control_points, .. } => control_points
-                .iter()
-                .all(|p| z_ok(p.z, IS_2D_CURVE_TOLERANCE)),
-            CurveGeometry::FittedSpline { fit_points, .. } => {
-                fit_points.iter().all(|p| z_ok(p.z, IS_2D_CURVE_TOLERANCE))
-            }
+            CurveGeometry::Line(l) => line_is_in_sketch_plane(l.start(), l.end()),
+            CurveGeometry::Arc(a) => plane_is_sketch_plane(a.center(), a.normal()),
+            CurveGeometry::Circle(c) => plane_is_sketch_plane(c.center(), c.normal()),
+            CurveGeometry::Ellipse(e) => plane_is_sketch_plane(e.center(), e.normal()),
+            CurveGeometry::EllipticalArc(ea) => plane_is_sketch_plane(ea.center(), ea.normal()),
+            CurveGeometry::Conic { control_points, .. }
+            | CurveGeometry::ControlPointSpline { control_points, .. }
+            | CurveGeometry::FixedSpline { control_points, .. } => spline_is_2d(control_points),
+            CurveGeometry::FittedSpline { fit_points, .. } => spline_is_2d(fit_points),
         }
     }
-
     #[must_use]
     pub fn id(&self) -> EntityId {
         self.id
@@ -410,6 +529,33 @@ impl SketchCurve {
         self.is_fixed
     }
 
+    /// True for a control-point spline whose control frame is shown.
+    #[must_use]
+    pub fn is_control_frame_displayed(&self) -> bool {
+        self.is_frame_displayed
+    }
+
+    /// `SketchEllipse.majorAxisLine` and `minorAxisLine`: the ellipse's construction axis
+    /// lines, `None` for another curve or once either line is gone.
+    #[must_use]
+    pub fn ellipse_axis_lines(&self) -> Option<(EntityId, EntityId)> {
+        match (self.kind, self.helper_lines.as_slice()) {
+            (CurveKind::Ellipse, [major, minor]) => Some((*major, *minor)),
+            _ => None,
+        }
+    }
+
+    /// `SketchControlPointSpline.controlFrameLines`: the frame lines from the start, empty
+    /// for another curve or a spline without a control frame.
+    #[must_use]
+    pub fn control_frame_lines(&self) -> &[EntityId] {
+        if self.kind == CurveKind::ControlPointSpline {
+            &self.helper_lines
+        } else {
+            &[]
+        }
+    }
+
     #[must_use]
     pub fn is_reference(&self) -> bool {
         self.is_reference
@@ -422,7 +568,7 @@ impl SketchCurve {
 
     /// §6.5 `isCenterLine`: true when the curve is a centerline line. The state is set by
     /// `Sketch::set_centerline_state`; it leaves the construction flag and the profile
-    /// participation unchanged (U-35).
+    /// participation unchanged.
     #[must_use]
     pub fn is_centerline(&self) -> bool {
         self.is_centerline
@@ -470,17 +616,11 @@ impl SketchCurve {
     }
 }
 
-fn normal_is_plus_minus_z(n: Vector3) -> bool {
-    // A normal of ±Z has zero x/y components within the global vector tolerance.
-    let tol = Tolerance::GLOBAL.equal_vector;
-    n.x.abs() <= tol && n.y.abs() <= tol
-}
-
 /// Text entities: legacy text carries a placement matrix; multi-line and path text carry a
 /// placement plane. `is2D` differs per variant: legacy text tests the placement matrix against
-/// the identity (exact equality — UNCERTAIN, registered); multi-line/path text test plane
-/// coplanarity with the sketch X-Y plane (origin z = 0 and normal parallel to Z — a plane at
-/// z = 5 is not coplanar even though its normal is parallel to Z).
+/// the identity under the matrix tolerance; multi-line/path text test plane coplanarity with
+/// the sketch X-Y plane (the plane rule of curves — a plane at z = 5 is not coplanar even
+/// though its normal is parallel to Z).
 #[derive(Clone, Debug)]
 pub struct SketchText {
     pub(crate) id: EntityId,
@@ -521,19 +661,12 @@ impl TextPlane {
         self.normal
     }
 
-    /// Coplanar with the sketch X-Y plane: the origin lies at z = 0 within
-    /// [`IS_2D_CURVE_TOLERANCE`] and the normal is parallel to Z (either direction). The text
-    /// plane test has the checked structure (the spec); its exact epsilon follows the
-    /// curve-family tolerance and is not independently verified (UNCERTAIN.md item 1).
+    /// Coplanar with the sketch X-Y plane under the plane rule of curves: the sketch origin
+    /// lies within [`IS_2D_CURVE_TOLERANCE`] of the text plane and the unit normal is within
+    /// the same tolerance of ±Z. A zero normal is never coplanar.
     #[must_use]
     pub fn is_coplanar_with_sketch_plane(&self) -> bool {
-        z_ok(self.origin.z, IS_2D_CURVE_TOLERANCE) && {
-            let n = self.normal;
-            let len = n.length();
-            len > 0.0
-                && (n / len).x.abs() <= Tolerance::GLOBAL.equal_vector
-                && (n / len).y.abs() <= Tolerance::GLOBAL.equal_vector
-        }
+        plane_is_sketch_plane(self.origin, self.normal)
     }
 }
 
@@ -628,7 +761,7 @@ fn matrix_is_identity(m: &Matrix4) -> bool {
     })
 }
 
-/// Any sketch entity. The three Rust types above are the three Fusion families.
+/// Any sketch entity. The three Rust types above are the three API families.
 #[derive(Clone, Debug)]
 pub enum SketchEntity {
     Point(SketchPoint),
@@ -714,27 +847,90 @@ mod tests {
         SketchCurve::fresh(0, kind, curve, Vec::new())
     }
 
+    fn line_curve(start: Point3, end: Point3) -> SketchCurve {
+        curve_of_geometry(
+            CurveKind::Line,
+            CurveGeometry::Line(SketchLine::new(start, end)),
+        )
+    }
+
     #[test]
-    fn curve_is2d_boundary_matches_the_recorded_fixture() {
-        // The recorded fixture (the spec): a line from A to (3,3,z) reports 2D
-        // through z = 1.01e-6 and false at z = 1e-5. The endpoints retain z.
-        let line_at = |z: f64| {
+    fn line_is2d_tests_the_start_point_and_the_unit_direction() {
+        // From (0,0,0) to (3,3,z): the unit direction's z is z / sqrt(18 + z²), so the line
+        // stays 2D up to z ≈ 4.2426e-6 even though its end point is off the plane.
+        let to = |z: f64| line_curve(Point3::ORIGIN, Point3::new(3.0, 3.0, z));
+        let zs = [0.0, 1e-6, 1.01e-6, 2e-6, 4.2e-6, 4.3e-6, 1e-5];
+        let got: Vec<bool> = zs.iter().map(|&z| to(z).is2d()).collect();
+        assert_eq!(got, vec![true, true, true, true, true, false, false]);
+        // The free end points follow the point rule: only z = 1e-6 is 2D.
+        let ends: Vec<bool> = zs[1..].iter().map(|&z| point(z).is2d()).collect();
+        assert_eq!(ends, vec![true, false, false, false, false, false]);
+        // A line lifted parallel to the plane: the start decides.
+        assert!(line_curve(Point3::new(0.0, 0.0, 0.9e-6), Point3::new(3.0, 3.0, 0.9e-6)).is2d());
+        assert!(!line_curve(Point3::new(0.0, 0.0, 1.5e-6), Point3::new(3.0, 3.0, 1.5e-6)).is2d());
+        // A short line tilts out sooner: its unit direction's z is 1e-5.
+        assert!(!line_curve(Point3::ORIGIN, Point3::new(0.001, 0.0, 1e-8)).is2d());
+    }
+
+    #[test]
+    fn circle_is2d_tests_its_plane_against_the_sketch_plane() {
+        let circle = |center: Point3, normal: Vector3| {
             curve_of_geometry(
-                CurveKind::Line,
-                CurveGeometry::Line(SketchLine::new(
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(3.0, 3.0, z),
-                )),
+                CurveKind::Circle,
+                CurveGeometry::Circle(
+                    Circle3D::create_proper(center, normal, 1.0).expect("circle"),
+                ),
             )
         };
-        assert!(line_at(0.0).is2d());
-        assert!(line_at(1.01e-6).is2d()); // the recorded boundary value, inclusive
-        assert!(line_at(IS_2D_CURVE_TOLERANCE).is2d());
-        assert!(!line_at(1e-5).is2d()); // the recorded false value
-        assert!(!line_at(2.0 * IS_2D_CURVE_TOLERANCE).is2d());
-        // The point tolerance is stricter than the curve tolerance: 1.01e-6 is 2D for a
-        // curve (the fixture) but not for a point (the point's 1e-6 boundary).
-        assert!(!point(1.01e-6).is2d());
+        assert!(circle(Point3::new(5.0, 0.0, 1e-6), Vector3::Z).is2d());
+        assert!(!circle(Point3::new(5.0, 0.0, 1.1e-6), Vector3::Z).is2d());
+        assert!(circle(Point3::ORIGIN, Vector3::new(1e-7, 0.0, 1.0).normalized()).is2d());
+        assert!(!circle(Point3::ORIGIN, Vector3::new(2e-6, 0.0, 1.0).normalized()).is2d());
+        // A normal of −Z is turned to the +Z side first.
+        assert!(circle(Point3::new(5.0, 0.0, 0.0), -Vector3::Z).is2d());
+    }
+
+    #[test]
+    fn spline_is2d_accepts_a_control_polygon_in_the_sketch_plane() {
+        let spline = |points: &[Point3]| {
+            curve_of_geometry(
+                CurveKind::ControlPointSpline,
+                CurveGeometry::ControlPointSpline {
+                    degree: 2,
+                    control_points: points.to_vec(),
+                    knots: Vec::new(),
+                },
+            )
+        };
+        // Every control point within 1e-6 of the plane.
+        assert!(
+            spline(&[
+                Point3::ORIGIN,
+                Point3::new(1.0, 1.0, 0.5e-6),
+                Point3::new(2.0, 0.0, 0.0),
+            ])
+            .is2d()
+        );
+        // A middle point at 2e-6: the polygon's own plane tilts away from the sketch plane.
+        assert!(
+            !spline(&[
+                Point3::ORIGIN,
+                Point3::new(1.0, 1.0, 2e-6),
+                Point3::new(2.0, 0.0, 0.0),
+            ])
+            .is2d()
+        );
+        // A polygon in a plane through the origin whose normal is within 5e-7 of Z is 2D,
+        // although two control points lie 5e-6 off the plane.
+        assert!(
+            spline(&[
+                Point3::ORIGIN,
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(10.0, 10.0, 5e-6),
+                Point3::new(0.0, 10.0, 5e-6),
+            ])
+            .is2d()
+        );
     }
 
     #[test]
@@ -763,7 +959,7 @@ mod tests {
         };
         // Consistent in-plane fixed spline: 2D.
         assert!(fixed(in_plane, in_plane).is2d());
-        // Fusion's spline test inspects control points only, and a fixed spline's
+        // The original's spline test inspects control points only, and a fixed spline's
         // curve is its NURBS: by the convex-hull property, in-plane control points put the
         // whole curve in the plane. Off-plane fit points are inert data (the reference's
         // fixed splines carry no fit points, §8.10), so they cannot make the curve 3D.
@@ -873,6 +1069,8 @@ mod tests {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -881,8 +1079,8 @@ mod tests {
         let _ = arc;
     }
 
-    /// Legacy text `is2D` compares the placement matrix against the identity the way the
-    /// reference's matrix equality does (UNCERTAIN register item 2, resolved): each
+    /// Legacy text `is2D` compares the placement matrix against the identity under the
+    /// matrix tolerance: each
     /// column of the upper 3×4 block must have its sum of squared cell differences ≤ `1e-12`
     /// squared, so a perturbation exactly at the tolerance still counts as the identity while
     /// a larger one does not. Multi-line text tests plane coplanarity instead.
@@ -891,7 +1089,7 @@ mod tests {
     /// constructible identity case is pinned in `text::add_text_legacy_is_2d_at_origin`.
     /// The perturbed-matrix arms below stay struct-literal: the public creators compose only
     /// exact translation/rotation/mirror matrices, so a perturbed placement matrix is a
-    /// floating-point case the public API cannot express (item 2's note).
+    /// floating-point case the public API cannot express.
     #[test]
     fn legacy_text_is2d_matrix_tolerance() {
         let mut at_tolerance = Matrix4::IDENTITY;
@@ -956,6 +1154,8 @@ mod tests {
             is_construction: false,
             is_centerline: false,
             ellipse_axes_swapped: false,
+            is_frame_displayed: false,
+            helper_lines: Vec::new(),
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -988,14 +1188,16 @@ mod tests {
         // knots repeating each endpoint three times.
         let rho = 0.5;
         CurveGeometry::Conic {
-            nurbs: NurbsCurve3::create_rational(
-                &points,
-                2,
-                &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                &[1.0, rho / (1.0 - rho), 1.0],
-                false,
-            )
-            .expect("valid rational quadratic"),
+            nurbs: Some(
+                NurbsCurve3::create_rational(
+                    &points,
+                    2,
+                    &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    &[1.0, rho / (1.0 - rho), 1.0],
+                    false,
+                )
+                .expect("valid rational quadratic"),
+            ),
             rho,
             control_points: points.to_vec(),
         }
@@ -1065,8 +1267,8 @@ mod tests {
 
     #[test]
     fn conic_is2d_tests_its_defining_points() {
-        // A conic tests its three defining points (registered choice — UNCERTAIN): all at
-        // z = 0 is 2D; any defining point off the plane is not.
+        // A conic follows the spline rule on its three defining points: all at z = 0 is 2D;
+        // a defining point lifted far off the plane tilts the polygon out of it.
         let planar = [
             Point3::new(1.0, 1.0, 0.0),
             Point3::new(2.0, 3.0, 0.0),

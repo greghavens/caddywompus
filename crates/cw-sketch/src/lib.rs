@@ -1,10 +1,8 @@
-//! `cw-sketch`: the sketch layer of the Fusion API surface — the `Sketch` document, its typed
+//! `cw-sketch`: the sketch layer of the API surface — the `Sketch` document, its typed
 //! entity collections, and the creation/editing methods with validation semantics that match
 //! the reference behaviour.
 //!
-//! Source of truth: the sketch behaviour specification, checked against the reference. Where
-//! a behaviour is not yet confirmed, the crate registers it in `UNCERTAIN.md` with an ignored
-//! pin test.
+//! Source of truth: the sketch behaviour specification, checked against the reference.
 
 pub mod auto_constrain;
 pub mod collections;
@@ -14,18 +12,25 @@ pub mod creators;
 pub mod dimensions;
 mod edit_plan;
 pub mod entity;
+mod entity_relations;
 pub mod error;
+mod fillet;
 pub mod helpers;
+mod intersections;
 pub mod lists;
 pub mod offsets;
 pub mod patterns;
 pub mod profiles;
 pub mod shared_point;
 pub mod sketch;
+pub mod slots;
 mod solve;
+mod solver_context;
+mod spline_fit;
 pub mod spun_profile;
 #[cfg(test)]
 pub mod support;
+pub mod svg_import;
 pub mod text;
 mod trim;
 
@@ -42,17 +47,17 @@ pub use collections::{
 pub use constraints::GeometricConstraint;
 pub use dimensions::{DimensionId, DimensionKind, DimensionOrientations, SketchDimension};
 pub use entity::{
-    CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText, TextKind, TextPlane,
+    CurveGeometry, CurveKind, EntityId, FitCondition, SketchCurve, SketchEntity, SketchId,
+    SketchLine, SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
 pub use lists::{
-    GeometricConstraintList, ObjectList, SketchDimensionList, SketchEntityList, SketchLineList,
-    SketchPointList,
+    GeometricConstraintList, ListMember, ObjectList, SketchDimensionList, SketchEntityList,
+    SketchLineList, SketchPointList,
 };
 pub use offsets::{OffsetConstraint, OffsetConstraintInput};
 pub use patterns::{
-    MAX_PATTERN_AXIS_COUNT, MAX_PATTERN_COPIES, PatternDistanceType, RectangularPatternConstraint,
+    MAX_PATTERN_AXIS_COUNT, PatternDistanceType, RectangularPatternConstraint,
     RectangularPatternConstraintInput, ValueInput,
 };
 pub use profiles::{

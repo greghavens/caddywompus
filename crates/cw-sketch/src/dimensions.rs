@@ -10,9 +10,14 @@
 //! parameter table (the §9 text precedent).
 //!
 //! The two surface-based §10.2 creators (`addDistanceBetweenPointAndSurfaceDimension`,
-//! `addDistanceBetweenLineAndPlanarSurfaceDimension`) and their §10.3 classes are absent:
-//! their `Base` surface argument (BRepFace / ConstructionPlane) has no crate representation
-//! (§6.4 item-39 precedent), so no creator exists.
+//! `addDistanceBetweenLineAndPlanarSurfaceDimension`) and their §10.3 classes belong with
+//! the B-Rep model: their `Base` surface argument (BRepFace / ConstructionPlane) has no
+//! representation in this crate.
+//!
+//! The creators reject in two layers. Argument conversion first: an entity of the wrong
+//! family for a typed argument fails with code 2 naming the argument. Then the sketch-side
+//! checks, code 3: the same entity given twice, and a driving dimension duplicating an
+//! existing driving dimension on the same geometry (see [`Sketch::commit_dimension`]).
 //!
 //! The §10.1 `parameter` member is absent with the parameter table; §22.1's "Concentric
 //! radii 2,3 yield parameter value 1" is reproduced by the dimension's measured `value`.
@@ -20,7 +25,7 @@
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchEntity};
 use crate::error::SketchError;
 use crate::sketch::Sketch;
-use cw_math::Point3;
+use cw_math::{Point3, Tolerance};
 
 /// A dimension id: dimensions are a distinct API class from entities (§10), so they carry
 /// their own id space (counting from 0 per sketch, independent of the entity counter).
@@ -28,7 +33,7 @@ pub type DimensionId = usize;
 
 /// Dimension orientation (§4.1): the measurement axis of a point-to-point linear dimension.
 ///
-/// | Fusion name | Value | Crate variant |
+/// | API name | Value | Crate variant |
 /// |---|---|---|
 /// | `AlignedDimensionOrientation` | 0 | [`DimensionOrientations::Aligned`] — measured along the line joining the points |
 /// | `HorizontalDimensionOrientation` | 1 | [`DimensionOrientations::Horizontal`] — measured along sketch X |
@@ -58,11 +63,12 @@ pub enum DimensionKind {
         entity_two: EntityId,
     },
     /// `SketchAngularDimension`: two SketchLines; the text position selects which of the 4
-    /// angles is dimensioned at creation (§10.2) — the crate records the angle between the
-    /// lines' directions (item 58).
+    /// angles is dimensioned at creation (§10.2). `supplementary` keeps that choice: the
+    /// measured angle is `π − θ` instead of the angle `θ` between the lines' directions.
     Angular {
         line_one: EntityId,
         line_two: EntityId,
+        supplementary: bool,
     },
     /// `SketchDiameterDimension`: circle or arc; value = twice the radius.
     Diameter { entity: EntityId },
@@ -73,8 +79,9 @@ pub enum DimensionKind {
     EllipseMajorRadius { ellipse: EntityId },
     /// `SketchEllipseMinorRadiusDimension`: as the major-radius creator (§22.1).
     EllipseMinorRadius { ellipse: EntityId },
-    /// `SketchConcentricCircleDimension`: two concentric circles/arcs; value = the radial
-    /// gap (§22.1: radii 2,3 yield 1 in driving and driven mode).
+    /// `SketchConcentricCircleDimension`: two circles/arcs; value = the distance between
+    /// the points the text position picks on them (§22.1: concentric radii 2,3 yield 1 in
+    /// driving and driven mode).
     ConcentricCircle {
         circle_one: EntityId,
         circle_two: EntityId,
@@ -85,16 +92,15 @@ pub enum DimensionKind {
     OffsetCurves { offset_constraint: usize },
     /// `SketchTangentDistanceDimension`: `entity_one` is a SketchPoint, SketchLine,
     /// SketchCircle or SketchArc; `entity_two` is a SketchCircle or SketchArc. The creation
-    /// flags pick which tangent side of each circle is measured; the value is the crate's
-    /// registered reading (item 60), so the flags are not stored — §10.3 exposes no flag
-    /// accessor.
+    /// flags pick which tangent side of each circle is measured; they are not stored —
+    /// §10.3 exposes no flag accessor and the duplicate check ignores them.
     TangentDistance {
         entity_one: EntityId,
         entity_two: EntityId,
     },
     /// `SketchLinearDiameterDimension`: `entity_two` is a SketchPoint or a **parallel**
     /// SketchLine; shows **twice** the perpendicular distance about the centerline (§22.1:
-    /// U-61 resolved — diameter; the AB-through-D fixture yields 6 for distance 3).
+    /// the AB-through-D fixture yields 6 for distance 3).
     LinearDiameter {
         line: EntityId,
         entity_two: EntityId,
@@ -104,12 +110,12 @@ pub enum DimensionKind {
 /// A sketch dimension (§10.1 base + §10.3 concrete classes). One struct carries every class;
 /// [`DimensionKind`] says which, and the §10.3 accessors return `None` for the members a
 /// kind does not have.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SketchDimension {
     pub(crate) id: DimensionId,
     pub(crate) kind: DimensionKind,
     /// §10.1 `textPosition`: text location in sketch space. For angular dimensions this also
-    /// selects the measured quadrant at creation (unmodelled — item 58).
+    /// selects the measured sector at creation.
     pub(crate) text_position: Point3,
     /// §10.1 `isDriving`: driving dimensions control geometry; driven ones report only.
     pub(crate) is_driving: bool,
@@ -117,8 +123,8 @@ pub struct SketchDimension {
     /// dimension's parameter initial value is the measured value (§10.1); the crate has no
     /// parameter table (module doc).
     pub(crate) value: f64,
-    /// §10.1 `isDeletable`: the record does not say what makes it false; every crate
-    /// dimension is created deletable (item 63).
+    /// §10.1 `isDeletable`: every sketch dimension reached through the sketch API is
+    /// deletable.
     pub(crate) is_deletable: bool,
 }
 
@@ -305,7 +311,9 @@ impl DimensionKind {
                 entity_one,
                 entity_two,
             } => *entity_one == id || *entity_two == id,
-            DimensionKind::Angular { line_one, line_two } => *line_one == id || *line_two == id,
+            DimensionKind::Angular {
+                line_one, line_two, ..
+            } => *line_one == id || *line_two == id,
             DimensionKind::Diameter { entity }
             | DimensionKind::Radial { entity }
             | DimensionKind::EllipseMajorRadius { ellipse: entity }
@@ -319,95 +327,157 @@ impl DimensionKind {
     }
 }
 
-/// The unordered pair of two entity ids — the duplicate-driving comparison's key for the
-/// two-entity kinds (§22.1 records the concentric fixture only; the generalisation is item
-/// 61).
-fn unordered_pair(a: EntityId, b: EntityId) -> (EntityId, EntityId) {
-    if a <= b { (a, b) } else { (b, a) }
+/// The duplicate-check class of a dimension kind (§10.1): Aligned distance and offset
+/// dimensions share one linear class; Horizontal and Vertical distances, angular,
+/// diameter, radial, the two ellipse radii, concentric circle, tangent distance and linear
+/// diameter are each their own. Offset-curves dimensions are never compared.
+fn duplicate_class(kind: &DimensionKind) -> Option<u8> {
+    Some(match kind {
+        DimensionKind::Linear {
+            orientation: DimensionOrientations::Aligned,
+            ..
+        }
+        | DimensionKind::Offset { .. } => 0,
+        DimensionKind::Linear {
+            orientation: DimensionOrientations::Horizontal,
+            ..
+        } => 1,
+        DimensionKind::Linear {
+            orientation: DimensionOrientations::Vertical,
+            ..
+        } => 2,
+        DimensionKind::Angular { .. } => 3,
+        DimensionKind::Diameter { .. } => 4,
+        DimensionKind::Radial { .. } => 5,
+        DimensionKind::EllipseMajorRadius { .. } => 6,
+        DimensionKind::EllipseMinorRadius { .. } => 7,
+        DimensionKind::ConcentricCircle { .. } => 8,
+        DimensionKind::TangentDistance { .. } => 9,
+        DimensionKind::LinearDiameter { .. } => 10,
+        DimensionKind::OffsetCurves { .. } => return None,
+    })
 }
 
-/// Do two kinds dimension the same entity pair (unordered for the two-entity kinds,
-/// orientation-sensitive for `Linear`)? The duplicate-driving check (§22.1) compares
-/// signatures this way.
-fn same_signature(a: &DimensionKind, b: &DimensionKind) -> bool {
-    match (a, b) {
-        (
-            DimensionKind::Linear {
-                entity_one: o1,
-                entity_two: o2,
-                orientation: r1,
+/// The dimensioned geometries of a kind, in argument order.
+impl DimensionKind {
+    /// The kind with every dimensioned entity replaced through `f`; `None` when `f` has no
+    /// replacement for one of them, or for the offset-curves kind, which dimensions an
+    /// offset constraint rather than entities.
+    pub(crate) fn remapped(&self, f: impl Fn(EntityId) -> Option<EntityId>) -> Option<Self> {
+        Some(match self {
+            Self::Linear {
+                entity_one,
+                entity_two,
+                orientation,
+            } => Self::Linear {
+                entity_one: f(*entity_one)?,
+                entity_two: f(*entity_two)?,
+                orientation: *orientation,
             },
-            DimensionKind::Linear {
-                entity_one: t1,
-                entity_two: t2,
-                orientation: r2,
+            Self::Offset { line, entity_two } => Self::Offset {
+                line: f(*line)?,
+                entity_two: f(*entity_two)?,
             },
-        ) => unordered_pair(*o1, *o2) == unordered_pair(*t1, *t2) && r1 == r2,
-        (
-            DimensionKind::Offset {
-                line: l1,
-                entity_two: e1,
+            Self::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            } => Self::Angular {
+                line_one: f(*line_one)?,
+                line_two: f(*line_two)?,
+                supplementary: *supplementary,
             },
-            DimensionKind::Offset {
-                line: l2,
-                entity_two: e2,
+            Self::Diameter { entity } => Self::Diameter {
+                entity: f(*entity)?,
             },
-        ) => l1 == l2 && e1 == e2,
-        (
-            DimensionKind::LinearDiameter {
-                line: l1,
-                entity_two: e1,
+            Self::Radial { entity } => Self::Radial {
+                entity: f(*entity)?,
             },
-            DimensionKind::LinearDiameter {
-                line: l2,
-                entity_two: e2,
+            Self::EllipseMajorRadius { ellipse } => Self::EllipseMajorRadius {
+                ellipse: f(*ellipse)?,
             },
-        ) => l1 == l2 && e1 == e2,
-        (
-            DimensionKind::Angular {
-                line_one: l1,
-                line_two: l2,
+            Self::EllipseMinorRadius { ellipse } => Self::EllipseMinorRadius {
+                ellipse: f(*ellipse)?,
             },
-            DimensionKind::Angular {
-                line_one: l3,
-                line_two: l4,
+            Self::ConcentricCircle {
+                circle_one,
+                circle_two,
+            } => Self::ConcentricCircle {
+                circle_one: f(*circle_one)?,
+                circle_two: f(*circle_two)?,
             },
-        ) => unordered_pair(*l1, *l2) == unordered_pair(*l3, *l4),
-        (DimensionKind::Diameter { entity: e1 }, DimensionKind::Diameter { entity: e2 }) => {
-            e1 == e2
+            Self::OffsetCurves { .. } => return None,
+            Self::TangentDistance {
+                entity_one,
+                entity_two,
+            } => Self::TangentDistance {
+                entity_one: f(*entity_one)?,
+                entity_two: f(*entity_two)?,
+            },
+            Self::LinearDiameter { line, entity_two } => Self::LinearDiameter {
+                line: f(*line)?,
+                entity_two: f(*entity_two)?,
+            },
+        })
+    }
+
+    /// True for a horizontal or vertical linear dimension, which only holds while the
+    /// sketch axes keep their directions.
+    pub(crate) fn is_axis_bound(&self) -> bool {
+        matches!(
+            self,
+            Self::Linear {
+                orientation: DimensionOrientations::Horizontal | DimensionOrientations::Vertical,
+                ..
+            }
+        )
+    }
+}
+
+fn geometries(kind: &DimensionKind) -> Vec<EntityId> {
+    match kind {
+        DimensionKind::Linear {
+            entity_one,
+            entity_two,
+            ..
         }
-        (DimensionKind::Radial { entity: e1 }, DimensionKind::Radial { entity: e2 }) => e1 == e2,
-        (
-            DimensionKind::EllipseMajorRadius { ellipse: e1 },
-            DimensionKind::EllipseMajorRadius { ellipse: e2 },
-        ) => e1 == e2,
-        (
-            DimensionKind::EllipseMinorRadius { ellipse: e1 },
-            DimensionKind::EllipseMinorRadius { ellipse: e2 },
-        ) => e1 == e2,
-        (
-            DimensionKind::ConcentricCircle {
-                circle_one: c1,
-                circle_two: c2,
-            },
-            DimensionKind::ConcentricCircle {
-                circle_one: c3,
-                circle_two: c4,
-            },
-        ) => unordered_pair(*c1, *c2) == unordered_pair(*c3, *c4),
-        (
-            DimensionKind::TangentDistance {
-                entity_one: e1,
-                entity_two: e2,
-            },
-            DimensionKind::TangentDistance {
-                entity_one: e3,
-                entity_two: e4,
-            },
-        ) => unordered_pair(*e1, *e2) == unordered_pair(*e3, *e4),
-        // Different kinds never collide; two OffsetCurves dimensions always reference
-        // different constraints (each offset creates its own).
-        _ => false,
+        | DimensionKind::TangentDistance {
+            entity_one,
+            entity_two,
+        } => vec![*entity_one, *entity_two],
+        DimensionKind::Offset { line, entity_two }
+        | DimensionKind::LinearDiameter { line, entity_two } => vec![*line, *entity_two],
+        DimensionKind::Angular {
+            line_one, line_two, ..
+        } => vec![*line_one, *line_two],
+        DimensionKind::ConcentricCircle {
+            circle_one,
+            circle_two,
+        } => vec![*circle_one, *circle_two],
+        DimensionKind::Diameter { entity }
+        | DimensionKind::Radial { entity }
+        | DimensionKind::EllipseMajorRadius { ellipse: entity }
+        | DimensionKind::EllipseMinorRadius { ellipse: entity } => vec![*entity],
+        DimensionKind::OffsetCurves { .. } => Vec::new(),
+    }
+}
+
+/// Do two kinds dimension the same geometry in the duplicate-check sense: the same class,
+/// the same number of geometries, and the same geometries — in argument order for the
+/// angular kind, as a set for every other kind. Side flags, orientations beyond the class
+/// and text points are not compared.
+fn same_signature(a: &DimensionKind, b: &DimensionKind) -> bool {
+    let (Some(ca), Some(cb)) = (duplicate_class(a), duplicate_class(b)) else {
+        return false;
+    };
+    let (ga, gb) = (geometries(a), geometries(b));
+    if ca != cb || ga.len() != gb.len() {
+        return false;
+    }
+    if matches!(a, DimensionKind::Angular { .. }) {
+        ga == gb
+    } else {
+        ga.iter().all(|g| gb.contains(g))
     }
 }
 
@@ -419,10 +489,141 @@ pub(crate) fn point_line_distance(p: Point3, line: &crate::entity::SketchLine) -
     (p - line.start()).cross(dir).length() / dir.length()
 }
 
-/// Are two line directions parallel? The crate's scale-relative `f64::EPSILON` test
-/// (item 65); Fusion's tolerance is not recorded.
-fn directions_parallel(d1: cw_math::Vector3, d2: cw_math::Vector3) -> bool {
-    d1.cross(d2).length() <= f64::EPSILON * d1.length() * d2.length()
+/// The offset dimension between `line` and a second line (§10.2): the line through the
+/// text point perpendicular to `line` meets `line` and the infinite line through `other`;
+/// the value is the distance between those two points. For parallel lines this is their
+/// perpendicular distance whatever the text point. `None` when `other` runs perpendicular
+/// to `line` (the perpendicular never meets it).
+pub(crate) fn offset_between_lines(
+    line: &crate::entity::SketchLine,
+    other: &crate::entity::SketchLine,
+    text: Point3,
+) -> Option<f64> {
+    let d = line.direction().normalized();
+    let foot = line.start() + d * (text - line.start()).dot(d);
+    // The other line in the frame (along d, across d): solve for the point of `other`
+    // whose coordinate along d equals the foot's.
+    let along = |p: Point3| (p - line.start()).dot(d);
+    let od = other.direction();
+    let rate = od.dot(d);
+    if rate.abs() <= f64::EPSILON * od.length() {
+        return None;
+    }
+    let s = (along(foot) - along(other.start())) / rate;
+    let meet = other.start() + od * s;
+    Some(meet.distance_to(foot))
+}
+
+/// The angular dimension's value (§10.2): the text point picks one of the four sectors
+/// the two lines make. With `d1`, `d2` the lines' unit start→end directions and `Q1`, `Q2`
+/// the feet of the text point on lines one and two, `a = (T − Q2)·d1` and
+/// `b = (T − Q1)·d2` have the signs of the text point's coordinates along `d1` and `d2`
+/// from the vertex. Sectors 0 (+d1, +d2) and 2 (−d1, −d2) measure the angle θ between the
+/// directions; sectors 1 and 3 measure π − θ. A text point at the vertex picks sector 0;
+/// parallel lines measure θ. Returns `(value, supplementary)`.
+pub(crate) fn angular_value(
+    one: &crate::entity::SketchLine,
+    two: &crate::entity::SketchLine,
+    text: Point3,
+) -> (f64, bool) {
+    const SECTOR_TOL: f64 = 1e-7;
+    let (d1, d2) = (one.direction().normalized(), two.direction().normalized());
+    let theta = d1.angle_to(d2);
+    if d1.cross(d2).length() <= Tolerance::GLOBAL.equal_vector {
+        return (theta, false);
+    }
+    let foot = |l: &crate::entity::SketchLine, d: cw_math::Vector3| {
+        l.start() + d * (text - l.start()).dot(d)
+    };
+    let a = (text - foot(two, d2)).dot(d1);
+    let b = (text - foot(one, d1)).dot(d2);
+    if a.abs() < SECTOR_TOL && b.abs() < SECTOR_TOL {
+        return (theta, false);
+    }
+    let supplementary = (a >= SECTOR_TOL) != (b >= SECTOR_TOL);
+    if supplementary {
+        (std::f64::consts::PI - theta, true)
+    } else {
+        (theta, false)
+    }
+}
+
+/// The circle or arc of a curve as (centre, radius, unit normal, arc span), the span
+/// `None` for a full circle.
+fn circle_data(curve: &crate::entity::SketchCurve) -> Option<(Point3, f64, cw_math::Vector3)> {
+    match curve.geometry() {
+        CurveGeometry::Circle(c) => Some((c.center(), c.radius(), c.normal())),
+        CurveGeometry::Arc(a) => Some((a.center(), a.radius(), a.normal())),
+        _ => None,
+    }
+}
+
+/// The point of a circle or arc nearest `p` (for an arc, on the arc itself — it can be
+/// an end point).
+fn nearest_on_circle_family(curve: &crate::entity::SketchCurve, p: Point3) -> Option<Point3> {
+    let (c, r, n) = circle_data(curve)?;
+    let radial = (p - c) - n * (p - c).dot(n);
+    let on_circle = match radial.try_normalized() {
+        Some(u) => c + u * r,
+        None => match curve.geometry() {
+            CurveGeometry::Arc(a) => a.start_point(),
+            CurveGeometry::Circle(ci) => c + ci.reference_vector() * r,
+            _ => return None,
+        },
+    };
+    match curve.geometry() {
+        CurveGeometry::Arc(a) => {
+            let inside = {
+                let u = a.reference_vector();
+                let v = a.normal().cross(u);
+                let d = on_circle - c;
+                let angle = d.dot(v).atan2(d.dot(u));
+                (angle - a.start_angle()).rem_euclid(std::f64::consts::TAU) <= a.sweep()
+            };
+            if inside {
+                Some(on_circle)
+            } else {
+                let (s, e) = (a.start_point(), a.end_point());
+                Some(if s.distance_to(p) <= e.distance_to(p) {
+                    s
+                } else {
+                    e
+                })
+            }
+        }
+        _ => Some(on_circle),
+    }
+}
+
+/// The concentric-circle dimension's value (§10.2): the linear distance between two points
+/// chosen from the text point `t`. `p1`/`p2` are the points of circle one/two nearest `t`
+/// and `L` the line through circle one's centre `c1` and `t`. Both on `L`: kept. Only `p1`
+/// on `L`: `p1` moves to `c1 + r1·unit(p2 − c1)`. Otherwise `p2` moves to
+/// `c1 + r2·unit(p1 − c1)`. Concentric circles give `|r1 − r2|` whatever the order.
+pub(crate) fn concentric_value(
+    one: &crate::entity::SketchCurve,
+    two: &crate::entity::SketchCurve,
+    t: Point3,
+) -> Option<f64> {
+    const ON_LINE_TOL: f64 = 1e-10;
+    let (c1, r1, _) = circle_data(one)?;
+    let (_, r2, _) = circle_data(two)?;
+    let mut p1 = nearest_on_circle_family(one, t)?;
+    let mut p2 = nearest_on_circle_family(two, t)?;
+    let on_line = |p: Point3| match (t - c1).try_normalized() {
+        Some(u) => {
+            let d = p - c1;
+            (d - u * d.dot(u)).length() <= ON_LINE_TOL
+        }
+        None => true,
+    };
+    if on_line(p1) && on_line(p2) {
+    } else if on_line(p1) {
+        p1 = c1 + (p2 - c1).try_normalized()? * r1;
+    } else {
+        p2 = c1 + (p1 - c1).try_normalized()? * r2;
+    }
+    Some(p2.distance_to(p1))
 }
 
 /// The circle/arc radius for the value computations (the kind gates guarantee the variant).
@@ -434,41 +635,101 @@ pub(crate) fn circle_family_radius(curve: &crate::entity::SketchCurve) -> f64 {
     }
 }
 
+/// The tangent-distance dimension's value (§10.2). Tangent points are taken on the full
+/// circle of each circle or arc; `near_two` (`isCloseToEnityOne`) picks the side of
+/// entityTwo nearer entityOne, `near_one` (`isCloseToEnityTwo`) the side of a circular
+/// entityOne nearer entityTwo. A point at circle two's centre or on it, coincident centres
+/// and entities off circle two's plane fail with code 2.
+pub(crate) fn tangent_value(
+    one: &SketchEntity,
+    near_one: bool,
+    two: &crate::entity::SketchCurve,
+    near_two: bool,
+) -> Result<f64, SketchError> {
+    const TANGENT_TOL: f64 = 1e-6;
+    let search = SketchError::InternalValidation("tangent_point_search");
+    let (c2, r2, n2) = circle_data(two).ok_or(SketchError::InvalidGeometry("entity_two_circle"))?;
+    let off_plane = |p: Point3| (p - c2).dot(n2).abs() > TANGENT_TOL;
+    let s2 = if near_two { 1.0 } else { -1.0 };
+    match one {
+        SketchEntity::Point(p) => {
+            let p = p.geometry();
+            if off_plane(p) {
+                return Err(search);
+            }
+            let d = p.distance_to(c2);
+            if d <= TANGENT_TOL || (d - r2).abs() <= TANGENT_TOL {
+                return Err(search);
+            }
+            Ok((d - s2 * r2).abs())
+        }
+        SketchEntity::Curve(c) => match c.geometry() {
+            CurveGeometry::Line(l) => {
+                if off_plane(l.start()) || off_plane(l.end()) {
+                    return Err(search);
+                }
+                let h = point_line_distance(c2, l);
+                Ok((h - s2 * r2).abs())
+            }
+            CurveGeometry::Circle(_) | CurveGeometry::Arc(_) => {
+                let (c1, r1, n1) = circle_data(c).ok_or(search.clone())?;
+                if off_plane(c1) || n1.cross(n2).length() > TANGENT_TOL {
+                    return Err(search);
+                }
+                let d = c1.distance_to(c2);
+                if d <= TANGENT_TOL {
+                    return Err(search);
+                }
+                let s1 = if near_one { 1.0 } else { -1.0 };
+                Ok((d - s2 * r2 - s1 * r1).abs())
+            }
+            _ => Err(SketchError::InvalidGeometry("entity_one_unsupported")),
+        },
+        SketchEntity::Text(_) => Err(SketchError::InvalidGeometry("entity_one_unsupported")),
+    }
+}
+
 impl Sketch {
     /// Resolve an entity id to a SketchPoint (§10.2: points only): a missing id or any
-    /// other entity kind fails code 3 (the §11.2 kind-gate convention).
+    /// other entity kind fails the argument conversion with code 2 naming the argument.
     fn require_point_entity(
         &self,
         id: EntityId,
+        name: &'static str,
     ) -> Result<&crate::entity::SketchPoint, SketchError> {
         match self.entity_by_id(id) {
             Some(SketchEntity::Point(p)) => Ok(p),
-            _ => Err(SketchError::InvalidGeometry("entity_not_a_point")),
+            _ => Err(SketchError::InternalValidation(name)),
         }
     }
 
     /// Resolve an entity id to a SketchLine: a missing id or any other entity kind fails
-    /// code 3.
-    fn require_line_entity(&self, id: EntityId) -> Result<&crate::entity::SketchLine, SketchError> {
+    /// the argument conversion with code 2 naming the argument.
+    fn require_line_entity(
+        &self,
+        id: EntityId,
+        name: &'static str,
+    ) -> Result<&crate::entity::SketchLine, SketchError> {
         match self.entity_by_id(id) {
-            Some(SketchEntity::Curve(c)) if c.kind() == CurveKind::Line => match c.geometry() {
+            Some(SketchEntity::Curve(c)) => match c.geometry() {
                 CurveGeometry::Line(l) => Ok(l),
-                _ => Err(SketchError::InvalidGeometry("entity_not_a_line")),
+                _ => Err(SketchError::InternalValidation(name)),
             },
-            _ => Err(SketchError::InvalidGeometry("entity_not_a_line")),
+            _ => Err(SketchError::InternalValidation(name)),
         }
     }
 
     /// Resolve an entity id to a SketchCurve of one of `allowed` kinds: a missing id, a
-    /// non-curve or a disallowed kind fails code 3.
+    /// non-curve or a disallowed kind fails the argument conversion with code 2.
     fn require_curve_of_kind(
         &self,
         id: EntityId,
         allowed: &[CurveKind],
+        name: &'static str,
     ) -> Result<&crate::entity::SketchCurve, SketchError> {
         match self.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) if allowed.contains(&c.kind()) => Ok(c),
-            _ => Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
+            _ => Err(SketchError::InternalValidation(name)),
         }
     }
 
@@ -481,10 +742,11 @@ impl Sketch {
             .any(|d| d.is_driving && Some(d.id) != except && same_signature(&d.kind, kind))
     }
 
-    /// Record a dimension (§10.1): the driving duplicate check runs first (§22.1), then the
-    /// dimension is stored with a fresh id. The reference solves the geometry to the value
-    /// and creates the `ModelParameter` here; the crate records the measured value only
-    /// (module doc).
+    /// Record a dimension (§10.1). The sketch-side checks run first: the same entity given
+    /// twice fails code 3 for driving and driven dimensions alike, then a driving dimension
+    /// whose class and geometry already carry a driving dimension fails code 3 (§22.1).
+    /// The dimension is then stored with a fresh id; it measures the current geometry, so
+    /// nothing moves.
     pub(crate) fn commit_dimension(
         &mut self,
         kind: DimensionKind,
@@ -492,8 +754,15 @@ impl Sketch {
         text_position: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
+        let g = geometries(&kind);
+        if g.len() == 2 && g[0] == g[1] {
+            return Err(SketchError::InvalidGeometry("dimension_same_entity"));
+        }
         if is_driving && self.has_driving_twin(&kind, None) {
-            return Err(SketchError::InvalidGeometry("dimension_over_constrained"));
+            return Err(SketchError::InvalidGeometry("dimension_duplicate"));
+        }
+        if is_driving && let Some(Err(e)) = self.clone().solve_new_dimension(None, &kind, value) {
+            return Err(e);
         }
         let id = self.next_dimension_id;
         self.next_dimension_id += 1;
@@ -510,9 +779,9 @@ impl Sketch {
     }
 
     /// §10.2: `addDistanceDimension(pointOne, pointTwo, orientation, textPoint)` — points
-    /// only; the orientation sets the measurement axis. The value is the measured distance
-    /// (cm): Aligned = the full point-to-point distance, Horizontal = |Δx|, Vertical = |Δy|
-    /// (the absolute-value reading — item 57).
+    /// only (another kind fails code 2); the orientation sets the measurement axis. The
+    /// value is never negative: Aligned is the full point-to-point distance, Horizontal
+    /// |Δx| and Vertical |Δy|, whatever the argument order.
     pub fn add_distance_dimension(
         &mut self,
         point_one: EntityId,
@@ -521,8 +790,8 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let p1 = self.require_point_entity(point_one)?.geometry();
-        let p2 = self.require_point_entity(point_two)?.geometry();
+        let p1 = self.require_point_entity(point_one, "pointOne")?.geometry();
+        let p2 = self.require_point_entity(point_two, "pointTwo")?.geometry();
         let value = match orientation {
             DimensionOrientations::Aligned => p1.distance_to(p2),
             DimensionOrientations::Horizontal => (p2.x - p1.x).abs(),
@@ -540,9 +809,12 @@ impl Sketch {
         )
     }
 
-    /// §10.2: `addOffsetDimension(line, entityTwo, textPoint)` — `entityTwo` is a
-    /// SketchPoint or a **parallel** SketchLine; measured perpendicular to `line`. A
-    /// non-parallel line, a non-line `line` or a zero-length line fails code 3.
+    /// §10.2: `addOffsetDimension(line, entityTwo, textPoint)` — `line` must be a line
+    /// (code 2 otherwise); `entityTwo` is a SketchPoint (the perpendicular distance to
+    /// `line`) or a SketchLine (the distance along the perpendicular of `line` through the
+    /// text point — the two lines need not be parallel; a driving dimension then forces
+    /// them). Any other `entityTwo` fails code 3. A zero-length line has no direction and
+    /// fails code 3 (it cannot arise in the original, whose sketch lines are never zero-length).
     pub fn add_offset_dimension(
         &mut self,
         line: EntityId,
@@ -550,26 +822,25 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let line_curve = self.require_line_entity(line)?;
-        if line_curve.is_zero_length() {
-            return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
-        }
+        let line_curve = *self.require_line_entity(line, "line")?;
         let value = match self.entity_by_id(entity_two) {
-            Some(SketchEntity::Point(p)) => point_line_distance(p.geometry(), line_curve),
-            Some(SketchEntity::Curve(c)) if c.kind() == CurveKind::Line => {
-                let other = match c.geometry() {
-                    CurveGeometry::Line(l) => l,
-                    _ => return Err(SketchError::InvalidGeometry("entity_not_a_line")),
-                };
-                if other.is_zero_length() {
+            Some(SketchEntity::Point(p)) => {
+                if line_curve.is_zero_length() {
                     return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
                 }
-                if !directions_parallel(line_curve.direction(), other.direction()) {
-                    return Err(SketchError::InvalidGeometry("not_parallel"));
-                }
-                point_line_distance(other.start(), line_curve)
+                point_line_distance(p.geometry(), &line_curve)
             }
-            _ => return Err(SketchError::InvalidGeometry("entity_not_a_point")),
+            Some(SketchEntity::Curve(c)) => match c.geometry() {
+                CurveGeometry::Line(other) => {
+                    if line_curve.is_zero_length() || other.is_zero_length() {
+                        return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
+                    }
+                    offset_between_lines(&line_curve, other, text_point)
+                        .ok_or(SketchError::InvalidGeometry("dimension_unsolvable"))?
+                }
+                _ => return Err(SketchError::InvalidGeometry("entity_two_unsupported")),
+            },
+            _ => return Err(SketchError::InvalidGeometry("entity_two_unsupported")),
         };
         self.commit_dimension(
             DimensionKind::Offset { line, entity_two },
@@ -579,10 +850,10 @@ impl Sketch {
         )
     }
 
-    /// §10.2: `addAngularDimension(lineOne, lineTwo, textPoint)` — the text position
-    /// selects which of the 4 angles is dimensioned at creation. The crate records the
-    /// unsigned angle between the lines' directions (rad), in `[0, π]`; the quadrant
-    /// selection is unmodelled (item 58).
+    /// §10.2: `addAngularDimension(lineOne, lineTwo, textPoint)` — both arguments are lines
+    /// (code 2 otherwise). The text position picks which of the four angles is measured
+    /// ([`angular_value`]); the choice is kept with the dimension. A zero-length line fails
+    /// code 3 (a crate-only guard).
     pub fn add_angular_dimension(
         &mut self,
         line_one: EntityId,
@@ -590,14 +861,18 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let l1 = self.require_line_entity(line_one)?;
-        let l2 = self.require_line_entity(line_two)?;
+        let l1 = *self.require_line_entity(line_one, "lineOne")?;
+        let l2 = *self.require_line_entity(line_two, "lineTwo")?;
         if l1.is_zero_length() || l2.is_zero_length() {
             return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
         }
-        let value = l1.direction().angle_to(l2.direction());
+        let (value, supplementary) = angular_value(&l1, &l2, text_point);
         self.commit_dimension(
-            DimensionKind::Angular { line_one, line_two },
+            DimensionKind::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            },
             value,
             text_point,
             is_driving,
@@ -605,14 +880,15 @@ impl Sketch {
     }
 
     /// §10.2: `addDiameterDimension(entity, textPoint)` — circle or arc; value = twice the
-    /// radius. Another kind fails code 3 (§10.1: unsupported entity types are rejected).
+    /// radius. Another kind fails the argument conversion with code 2.
     pub fn add_diameter_dimension(
         &mut self,
         entity: EntityId,
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let curve = self.require_curve_of_kind(entity, &[CurveKind::Circle, CurveKind::Arc])?;
+        let curve =
+            self.require_curve_of_kind(entity, &[CurveKind::Circle, CurveKind::Arc], "entity")?;
         let value = 2.0 * circle_family_radius(curve);
         self.commit_dimension(
             DimensionKind::Diameter { entity },
@@ -623,13 +899,15 @@ impl Sketch {
     }
 
     /// §10.2: `addRadialDimension(entity, textPoint)` — circle or arc; value = the radius.
+    /// Another kind fails code 2.
     pub fn add_radial_dimension(
         &mut self,
         entity: EntityId,
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let curve = self.require_curve_of_kind(entity, &[CurveKind::Circle, CurveKind::Arc])?;
+        let curve =
+            self.require_curve_of_kind(entity, &[CurveKind::Circle, CurveKind::Arc], "entity")?;
         let value = circle_family_radius(curve);
         self.commit_dimension(
             DimensionKind::Radial { entity },
@@ -639,9 +917,9 @@ impl Sketch {
         )
     }
 
-    /// §10.2: `addEllipseMajorRadiusDimension(ellipse, textPoint)` — requires an ellipse;
-    /// an elliptical arc fails code 2 (§22.1), another kind code 3. Value = the major
-    /// radius.
+    /// §10.2: `addEllipseMajorRadiusDimension(ellipse, textPoint)` — requires a full
+    /// ellipse; an elliptical arc or any other kind fails code 2 (§22.1). Value = the
+    /// major radius.
     pub fn add_ellipse_major_radius_dimension(
         &mut self,
         ellipse: EntityId,
@@ -662,8 +940,8 @@ impl Sketch {
         self.ellipse_radius_dimension(ellipse, text_point, is_driving, false)
     }
 
-    /// The shared ellipse-radius creator logic (§22.1): the elliptical-arc rejection is
-    /// code 2 in **both** creators; the internal-check key is the crate's own (item 56).
+    /// The shared ellipse-radius creator logic: anything but a full ellipse fails the
+    /// argument conversion with code 2.
     fn ellipse_radius_dimension(
         &mut self,
         ellipse: EntityId,
@@ -671,26 +949,12 @@ impl Sketch {
         is_driving: bool,
         major: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let curve = match self.entity_by_id(ellipse) {
-            Some(SketchEntity::Curve(c)) => c,
-            _ => return Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
-        };
+        let curve = self.require_curve_of_kind(ellipse, &[CurveKind::Ellipse], "ellipse")?;
         // The radii in the sketch's labelling (§22.4: a larger minor radius keeps its label).
-        let value = match (curve.geometry(), curve.ellipse_radii()) {
-            (CurveGeometry::Ellipse(_), Some((major_radius, minor_radius))) => {
-                if major {
-                    major_radius
-                } else {
-                    minor_radius
-                }
-            }
-            _ => {
-                if curve.kind() == CurveKind::EllipticalArc {
-                    return Err(SketchError::InternalValidation("ellipse_required"));
-                }
-                return Err(SketchError::InvalidGeometry("unsupported_curve_kind"));
-            }
-        };
+        let (major_radius, minor_radius) = curve
+            .ellipse_radii()
+            .ok_or(SketchError::InternalValidation("ellipse"))?;
+        let value = if major { major_radius } else { minor_radius };
         let kind = if major {
             DimensionKind::EllipseMajorRadius { ellipse }
         } else {
@@ -699,10 +963,10 @@ impl Sketch {
         self.commit_dimension(kind, value, text_point, is_driving)
     }
 
-    /// §10.2: `addConcentricCircleDimension(circleOne, circleTwo, textPoint)` — two
-    /// concentric circles/arcs; value = the radial gap (§22.1: radii 2,3 yield 1 in driving
-    /// and driven mode). The crate takes the absolute radius difference and does not enforce
-    /// concentricity (item 59). Another kind fails code 3.
+    /// §10.2: `addConcentricCircleDimension(circleOne, circleTwo, textPoint)` — two circles
+    /// or arcs (another kind fails code 2); the circles need not be concentric. The value
+    /// is the linear distance [`concentric_value`] picks from the text point: `|r1 − r2|`
+    /// for concentric circles (§22.1: radii 2, 3 yield 1 in driving and driven mode).
     pub fn add_concentric_circle_dimension(
         &mut self,
         circle_one: EntityId,
@@ -710,9 +974,11 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let c1 = self.require_curve_of_kind(circle_one, &[CurveKind::Circle, CurveKind::Arc])?;
-        let c2 = self.require_curve_of_kind(circle_two, &[CurveKind::Circle, CurveKind::Arc])?;
-        let value = (circle_family_radius(c2) - circle_family_radius(c1)).abs();
+        let family = [CurveKind::Circle, CurveKind::Arc];
+        let c1 = self.require_curve_of_kind(circle_one, &family, "circleOne")?;
+        let c2 = self.require_curve_of_kind(circle_two, &family, "circleTwo")?;
+        let value = concentric_value(c1, c2, text_point)
+            .ok_or(SketchError::InvalidGeometry("dimension_unsolvable"))?;
         self.commit_dimension(
             DimensionKind::ConcentricCircle {
                 circle_one,
@@ -726,12 +992,10 @@ impl Sketch {
 
     /// §10.2: `addTangentDistanceDimension(entityOne, isCloseToEnityTwo, entityTwo,
     /// isCloseToEnityOne, textPoint)` — `entityOne` is a SketchPoint, SketchLine,
-    /// SketchCircle or SketchArc; `entityTwo` is a SketchCircle or SketchArc. The bool flags
-    /// pick which tangent side of each circle is measured (true = the side nearer the other
-    /// entity); the first flag is ignored when `entityOne` is a point or line. The value is
-    /// the crate's registered reading (item 60): with `d` the reference-to-centre distance
-    /// and `s = +1` for a near-side tangent, `value = |d − s₂·r₂ − s₁·r₁|` (the `r₁` term
-    /// only when `entityOne` is a circle/arc).
+    /// SketchCircle or SketchArc and `entityTwo` a SketchCircle or SketchArc (other kinds
+    /// fail code 3). The value is [`tangent_value`]: from a point `d ∓ r₂`, from a line its
+    /// perpendicular distance `h` to circle two's centre `h ∓ r₂`, between circles
+    /// `|D − s₂·r₂ − s₁·r₁|`. The flags are not stored.
     pub fn add_tangent_distance_dimension(
         &mut self,
         entity_one: EntityId,
@@ -741,33 +1005,27 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        // entityOne's reference point and radius (None for a point or line).
-        let (reference, r1) = match self.entity_by_id(entity_one) {
-            Some(SketchEntity::Point(p)) => (p.geometry(), None),
-            Some(SketchEntity::Curve(c)) => match c.geometry() {
-                CurveGeometry::Line(l) => (l.start(), None),
-                CurveGeometry::Circle(circ) => (circ.center(), Some(circ.radius())),
-                CurveGeometry::Arc(a) => (a.center(), Some(a.radius())),
-                _ => return Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
-            },
-            _ => return Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
-        };
-        // entityTwo: a circle or arc.
-        let two = self.require_curve_of_kind(entity_two, &[CurveKind::Circle, CurveKind::Arc])?;
-        let (two_center, r2) = match two.geometry() {
-            CurveGeometry::Circle(c) => (c.center(), c.radius()),
-            CurveGeometry::Arc(a) => (a.center(), a.radius()),
-            _ => return Err(SketchError::InvalidGeometry("unsupported_curve_kind")),
-        };
-        let d = reference.distance_to(two_center);
-        let s2 = if is_close_to_entity_one { 1.0 } else { -1.0 };
-        let value = match r1 {
-            Some(r1) => {
-                let s1 = if is_close_to_entity_two { 1.0 } else { -1.0 };
-                (d - s2 * r2 - s1 * r1).abs()
+        let one = match self.entity_by_id(entity_one) {
+            Some(e @ SketchEntity::Point(_)) => e,
+            Some(e @ SketchEntity::Curve(c))
+                if matches!(
+                    c.kind(),
+                    CurveKind::Line | CurveKind::Circle | CurveKind::Arc
+                ) =>
+            {
+                e
             }
-            None => (d - s2 * r2).abs(),
+            _ => return Err(SketchError::InvalidGeometry("entity_one_unsupported")),
         };
+        let two = match self.entity_by_id(entity_two) {
+            Some(SketchEntity::Curve(c))
+                if matches!(c.kind(), CurveKind::Circle | CurveKind::Arc) =>
+            {
+                c
+            }
+            _ => return Err(SketchError::InvalidGeometry("entity_two_circle")),
+        };
+        let value = tangent_value(one, is_close_to_entity_two, two, is_close_to_entity_one)?;
         self.commit_dimension(
             DimensionKind::TangentDistance {
                 entity_one,
@@ -780,10 +1038,11 @@ impl Sketch {
     }
 
     /// §10.2: `addLinearDiameterDimension(centerLine, entityTwo, textPoint)` —
-    /// `entityTwo` is a SketchPoint or a **parallel** SketchLine; shows **twice** the
-    /// perpendicular distance about the centerline (§22.1: U-61 resolved — the
-    /// AB-through-D fixture yields 6 for distance 3). A non-parallel line or a
-    /// zero-length line fails code 3.
+    /// `centerLine` must be a line (code 2 otherwise); `entityTwo` is a SketchPoint or a
+    /// SketchLine parallel to the centre line (the global vector tolerance on the unit
+    /// directions, either orientation), anything else failing code 3. The value is
+    /// **twice** the perpendicular distance about the centre line (§22.1: the AB-through-D
+    /// fixture yields 6 for distance 3). A zero-length line fails code 3 (crate-only).
     pub fn add_linear_diameter_dimension(
         &mut self,
         center_line: EntityId,
@@ -791,26 +1050,25 @@ impl Sketch {
         text_point: Point3,
         is_driving: bool,
     ) -> Result<SketchDimension, SketchError> {
-        let center = self.require_line_entity(center_line)?;
+        let center = *self.require_line_entity(center_line, "centerLine")?;
         if center.is_zero_length() {
             return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
         }
         let value = match self.entity_by_id(entity_two) {
-            Some(SketchEntity::Point(p)) => 2.0 * point_line_distance(p.geometry(), center),
-            Some(SketchEntity::Curve(c)) if c.kind() == CurveKind::Line => {
-                let other = match c.geometry() {
-                    CurveGeometry::Line(l) => l,
-                    _ => return Err(SketchError::InvalidGeometry("entity_not_a_line")),
-                };
-                if other.is_zero_length() {
-                    return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
+            Some(SketchEntity::Point(p)) => 2.0 * point_line_distance(p.geometry(), &center),
+            Some(SketchEntity::Curve(c)) => match c.geometry() {
+                CurveGeometry::Line(other) => {
+                    if other.is_zero_length() {
+                        return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
+                    }
+                    if center.direction().is_parallel_to(other.direction()) != Ok(true) {
+                        return Err(SketchError::InvalidGeometry("not_parallel"));
+                    }
+                    2.0 * point_line_distance(other.start(), &center)
                 }
-                if !directions_parallel(center.direction(), other.direction()) {
-                    return Err(SketchError::InvalidGeometry("not_parallel"));
-                }
-                2.0 * point_line_distance(other.start(), center)
-            }
-            _ => return Err(SketchError::InvalidGeometry("entity_not_a_point")),
+                _ => return Err(SketchError::InvalidGeometry("entity_two_unsupported")),
+            },
+            _ => return Err(SketchError::InvalidGeometry("entity_two_unsupported")),
         };
         self.commit_dimension(
             DimensionKind::LinearDiameter {
@@ -824,11 +1082,12 @@ impl Sketch {
     }
 
     /// §10.1 `value` setter. A **driven** dimension is read-only and the set fails code 3
-    /// (item 62; edits go through a dedicated dimension-edit operation in Fusion). A
+    /// with the read-only meaning. A
     /// driving dimension moves its geometry to the new value first (`solve` module rules:
     /// the second entity moves, shared points carry the curves attached to them); a value
     /// that is not finite and positive, a kind the crate cannot drive, or a result that
-    /// breaks another constraint or driving dimension fails code 3 and changes nothing. An
+    /// breaks another constraint or driving dimension fails code 3 and changes nothing; a value
+    /// no geometry can reach is taken and nothing moves. An
     /// unknown id fails code 4 (the dimension no longer exists).
     pub fn set_dimension_value(&mut self, id: DimensionId, value: f64) -> Result<(), SketchError> {
         let (kind, is_driving) = self
@@ -837,35 +1096,53 @@ impl Sketch {
             .find(|d| d.id == id)
             .map(|d| (d.kind.clone(), d.is_driving))
             .ok_or(SketchError::Deleted)?;
-        if !is_driving || !value.is_finite() || value <= 0.0 {
+        if !is_driving {
+            return Err(SketchError::InvalidGeometry("driven_dimension_read_only"));
+        }
+        if !value.is_finite() || value <= 0.0 {
             return Err(SketchError::InvalidArgument("dimensionValue"));
         }
-        self.drive_dimension(id, &kind, value)?;
+        let mut solved = self.clone();
+        match solved.solve_dimension_value(id, value) {
+            Some(Ok(())) => *self = solved,
+            // A value the sketch cannot reach is still taken: the geometry stays where it
+            // is, unsolved.
+            Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
+            Some(Err(e)) => return Err(e),
+            None => self.drive_dimension(id, &kind, value)?,
+        }
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
             d.value = value;
         }
         Ok(())
     }
 
-    /// §10.1 `isDriving` setter. Setting **true** fails code 3 when another driving
-    /// dimension already carries the same signature (§22.1's over-constraint rule; the
-    /// crate's reading — items 61/62). Setting false always succeeds. An
-    /// unknown id fails code 4.
+    /// §10.1 `isDriving` setter. Setting the value the dimension already has succeeds
+    /// without any check. Turning a driven dimension driving re-solves the sketch with it
+    /// active; another driving dimension on the same geometry over-constrains that solve,
+    /// which fails code 3 and leaves the dimension driven. Turning a driving dimension
+    /// driven always succeeds here (the crate has no parameter table, so nothing can
+    /// reference its parameter). An unknown id fails code 4.
     pub fn set_dimension_is_driving(
         &mut self,
         id: DimensionId,
         is_driving: bool,
     ) -> Result<(), SketchError> {
-        if is_driving {
-            let kind = self
-                .dimensions
-                .iter()
-                .find(|d| d.id == id)
-                .map(|d| d.kind.clone())
-                .ok_or(SketchError::Deleted)?;
-            if self.has_driving_twin(&kind, Some(id)) {
-                return Err(SketchError::InvalidGeometry("dimension_over_constrained"));
-            }
+        let (kind, current, value) = self
+            .dimensions
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| (d.kind.clone(), d.is_driving, d.value))
+            .ok_or(SketchError::Deleted)?;
+        if current == is_driving {
+            return Ok(());
+        }
+        if is_driving && self.has_driving_twin(&kind, Some(id)) {
+            return Err(SketchError::InvalidGeometry("dimension_over_constrained"));
+        }
+        if is_driving && let Some(Err(e)) = self.clone().solve_new_dimension(Some(id), &kind, value)
+        {
+            return Err(e);
         }
         match self.dimensions.iter_mut().find(|d| d.id == id) {
             None => Err(SketchError::Deleted),
@@ -876,9 +1153,8 @@ impl Sketch {
         }
     }
 
-    /// §10.1 `textPosition` setter (sketch space). No check is recorded; for angular
-    /// dimensions the reference re-selects the measured quadrant at creation only. An
-    /// unknown id fails code 4.
+    /// §10.1 `textPosition` setter (sketch space). No check is made; an angular dimension
+    /// keeps the sector its text position picked at creation. An unknown id fails code 4.
     pub fn set_dimension_text_position(
         &mut self,
         id: DimensionId,
@@ -896,7 +1172,7 @@ impl Sketch {
     /// §10.1 `deleteMe`: deletes the dimension (and its parameter — unrepresentable, the
     /// crate has no parameter table). Fails (`false`) when the id is unknown or
     /// `isDeletable` is false. A deleted dimension clears any [`OffsetConstraint`] link
-    /// pointing at it (§13.2's "null" arm — item 63).
+    /// pointing at it (§13.2's "null" arm): the offset constraint stays.
     pub fn delete_dimension(&mut self, id: DimensionId) -> bool {
         match self.dimensions.iter().position(|d| d.id == id) {
             None => false,
@@ -984,8 +1260,14 @@ mod tests {
             .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
             .expect("horizontal");
         assert_eq!(horizontal.value(), 3.0);
+        // With the aligned and horizontal distances driving, the vertical one is implied
+        // (over-constrained); as a driven dimension it measures.
+        assert_eq!(
+            s.add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("over_constrained"))
+        );
         let vertical = s
-            .add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, true)
+            .add_distance_dimension(a, b, DimensionOrientations::Vertical, ORIGIN, false)
             .expect("vertical");
         assert_eq!(vertical.value(), 4.0);
         // §10.3 accessors.
@@ -1010,15 +1292,20 @@ mod tests {
         let mut s = sketch();
         let p = push_point(&mut s, ORIGIN);
         let l = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
-        // A line is not a point: code 3.
+        // A line is not a point: the argument conversion fails with code 2.
         let err = s
             .add_distance_dimension(p, l, DimensionOrientations::Aligned, ORIGIN, true)
             .expect_err("line");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // A missing id: code 3.
-        assert!(
-            s.add_distance_dimension(99, p, DimensionOrientations::Aligned, ORIGIN, true)
-                .is_err()
+        assert_eq!(err, SketchError::InternalValidation("pointTwo"));
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        let err = s
+            .add_distance_dimension(l, p, DimensionOrientations::Aligned, ORIGIN, true)
+            .expect_err("line first");
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        // A missing id: code 2 as well.
+        assert_eq!(
+            s.add_distance_dimension(99, p, DimensionOrientations::Aligned, ORIGIN, true),
+            Err(SketchError::InternalValidation("pointOne"))
         );
     }
 
@@ -1051,22 +1338,35 @@ mod tests {
     }
 
     #[test]
-    fn offset_dimension_non_parallel_fails_and_gates() {
+    fn offset_dimension_gates() {
         let mut s = sketch();
         let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
-        let tilted = push_line(&mut s, ORIGIN, Point3::new(5.0, 1.0, 0.0));
-        let err = s
-            .add_offset_dimension(l, tilted, ORIGIN, true)
-            .expect_err("tilted");
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        // A point is not a line.
+        let c = push_circle(&mut s, Point3::new(20.0, 0.0, 0.0), 1.0);
         let p = push_point(&mut s, ORIGIN);
-        assert!(s.add_offset_dimension(p, p, ORIGIN, true).is_err());
-        // A zero-length line is degenerate geometry.
+        // entityTwo of an unsupported kind: code 3.
+        let err = s
+            .add_offset_dimension(l, c, ORIGIN, true)
+            .expect_err("circle");
+        assert_eq!(err, SketchError::InvalidGeometry("entity_two_unsupported"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        // A point is not a line: code 2.
+        let err = s
+            .add_offset_dimension(p, l, ORIGIN, true)
+            .expect_err("point");
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        // A zero-length line has no direction (a crate-only guard, code 3).
         let z = push_line(&mut s, ORIGIN, ORIGIN);
-        assert!(s.add_offset_dimension(z, p, ORIGIN, true).is_err());
-        // A missing id.
-        assert!(s.add_offset_dimension(99, p, ORIGIN, true).is_err());
+        assert_eq!(
+            s.add_offset_dimension(z, p, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("degenerate_dimension_curve"))
+        );
+        // A missing id: code 2.
+        assert_eq!(
+            s.add_offset_dimension(99, p, ORIGIN, true)
+                .expect_err("missing")
+                .code(),
+            SketchErrorCode::InternalValidationError
+        );
     }
 
     #[test]
@@ -1080,9 +1380,12 @@ mod tests {
         assert!((d.value() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(d.line_one(), Some(h));
         assert_eq!(d.line_two(), Some(v));
-        // Both lines required.
+        // Both lines required: a point fails the conversion with code 2.
         let p = push_point(&mut s, ORIGIN);
-        assert!(s.add_angular_dimension(h, p, ORIGIN, true).is_err());
+        assert_eq!(
+            s.add_angular_dimension(h, p, ORIGIN, true),
+            Err(SketchError::InternalValidation("lineTwo"))
+        );
     }
 
     #[test]
@@ -1094,13 +1397,18 @@ mod tests {
         let rad = s.add_radial_dimension(c, ORIGIN, true).expect("radial");
         assert_eq!(rad.value(), 2.0);
         assert_eq!(dia.entity(), Some(c));
-        // An ellipse is not a circle or arc: code 3 (§10.1 unsupported entity types).
+        // An ellipse or a line is not a circle or arc: code 2.
         let e = push_ellipse(&mut s, 3.0, 1.0);
         assert_eq!(
-            s.add_diameter_dimension(e, ORIGIN, true)
-                .expect_err("ellipse")
+            s.add_diameter_dimension(e, ORIGIN, true),
+            Err(SketchError::InternalValidation("entity"))
+        );
+        let l = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            s.add_radial_dimension(l, ORIGIN, true)
+                .expect_err("line")
                 .code(),
-            SketchErrorCode::BadApiCallError
+            SketchErrorCode::InternalValidationError
         );
     }
 
@@ -1129,12 +1437,15 @@ mod tests {
                 .code(),
             SketchErrorCode::InternalValidationError
         );
-        // A line: code 3.
+        // A line or a circle: code 2 as well.
         let l = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
-        assert!(
-            s.add_ellipse_major_radius_dimension(l, ORIGIN, true)
-                .is_err()
-        );
+        let c = push_circle(&mut s, ORIGIN, 1.0);
+        for id in [l, c] {
+            assert_eq!(
+                s.add_ellipse_major_radius_dimension(id, ORIGIN, true),
+                Err(SketchError::InternalValidation("ellipse"))
+            );
+        }
     }
 
     #[test]
@@ -1167,9 +1478,9 @@ mod tests {
                 .is_ok()
         );
         let l = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
-        assert!(
-            s.add_concentric_circle_dimension(c1, l, ORIGIN, true)
-                .is_err()
+        assert_eq!(
+            s.add_concentric_circle_dimension(c1, l, ORIGIN, true),
+            Err(SketchError::InternalValidation("circleTwo"))
         );
     }
 
@@ -1178,7 +1489,7 @@ mod tests {
         let mut s = sketch();
         let center = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
         let d_pt = push_point(&mut s, Point3::new(0.0, 3.0, 0.0));
-        // §22.1: the linear diameter relative to AB through D is 6 — distance 3 × 2 (U-61).
+        // §22.1: the linear diameter relative to AB through D is 6 — distance 3 × 2.
         let d = s
             .add_linear_diameter_dimension(center, d_pt, ORIGIN, true)
             .expect("linear diameter");
@@ -1199,14 +1510,14 @@ mod tests {
         );
         // Non-parallel: code 3.
         let tilted = push_line(&mut s, ORIGIN, Point3::new(5.0, 1.0, 0.0));
-        assert!(
-            s.add_linear_diameter_dimension(center, tilted, ORIGIN, true)
-                .is_err()
+        assert_eq!(
+            s.add_linear_diameter_dimension(center, tilted, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("not_parallel"))
         );
-        // A point is not a valid centerLine.
-        assert!(
-            s.add_linear_diameter_dimension(d_pt, d_pt, ORIGIN, true)
-                .is_err()
+        // A point is not a valid centerLine: code 2.
+        assert_eq!(
+            s.add_linear_diameter_dimension(d_pt, d_pt, ORIGIN, true),
+            Err(SketchError::InternalValidation("centerLine"))
         );
     }
 
@@ -1215,7 +1526,7 @@ mod tests {
         let mut s = sketch();
         let c1 = push_circle(&mut s, ORIGIN, 1.0);
         let c2 = push_circle(&mut s, Point3::new(10.0, 0.0, 0.0), 2.0);
-        // Both near-side (both flags true): |10 − 1 − 2| = 7 (item 60's reading).
+        // Both near-side (both flags true): |10 − 1 − 2| = 7.
         let d = s
             .add_tangent_distance_dimension(c1, true, c2, true, ORIGIN, true)
             .expect("tangent");
@@ -1223,8 +1534,8 @@ mod tests {
         assert_eq!(d.entity_one(), Some(c1));
         assert_eq!(d.circle_or_arc(), Some(c2));
         // entityOne far side (first flag false): |10 + 1 − 2| = 9. Driven: the flags are
-        // creator params only (§10.3 records no flag member), so the same pair with a
-        // second driving dimension is the item-61 duplicate reading.
+        // creator parameters only, so a second driving dimension on the pair would be a
+        // duplicate.
         let d2 = s
             .add_tangent_distance_dimension(c1, false, c2, true, ORIGIN, false)
             .expect("far side");
@@ -1235,12 +1546,18 @@ mod tests {
             .add_tangent_distance_dimension(p, false, c2, true, ORIGIN, true)
             .expect("point entity");
         assert_eq!(d3.value(), 8.0);
-        // entityTwo must be a circle or arc.
+        // entityTwo must be a circle or arc; entityOne a point, line, circle or arc.
         let l = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
-        assert!(
-            s.add_tangent_distance_dimension(p, true, l, true, ORIGIN, true)
-                .is_err()
+        assert_eq!(
+            s.add_tangent_distance_dimension(p, true, l, true, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("entity_two_circle"))
         );
+        let e = push_ellipse(&mut s, 3.0, 1.0);
+        let err = s
+            .add_tangent_distance_dimension(e, true, c2, true, ORIGIN, true)
+            .expect_err("ellipse");
+        assert_eq!(err, SketchError::InvalidGeometry("entity_one_unsupported"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
     }
 
     #[test]
@@ -1251,7 +1568,7 @@ mod tests {
         s.add_concentric_circle_dimension(c1, c2, ORIGIN, true)
             .expect("first driving");
         // §22.1: repeating a driving dimension fails code 3 — the swapped pair is the
-        // same signature (item 61's unordered reading).
+        // same geometry set.
         let err = s
             .add_concentric_circle_dimension(c2, c1, ORIGIN, true)
             .expect_err("repeat driving");
@@ -1282,7 +1599,7 @@ mod tests {
         let driven = s
             .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, false)
             .expect("driven");
-        // §10.1: driven dimensions are read-only; the set fails code 3 (item 62).
+        // §10.1: driven dimensions are read-only; the set fails code 3.
         let err = s
             .set_dimension_value(driven.id(), 5.0)
             .expect_err("driven set");
@@ -1293,9 +1610,10 @@ mod tests {
         s.set_dimension_value(driving.id(), 9.0)
             .expect("driving set");
         assert_eq!(dimension_of(&s, driving.id()).value(), 9.0);
-        // The second point moved to the new value; the first stayed.
-        assert_eq!(point_at(&s, a), ORIGIN);
-        assert_eq!(point_at(&s, b), Point3::new(9.0, 0.0, 0.0));
+        // The first point carries fewer constraints than the second point's axis
+        // helper, so it moved to the new value; the second stayed.
+        assert_eq!(point_at(&s, a), Point3::new(-8.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(1.0, 0.0, 0.0));
         // Unknown id: code 4.
         assert_eq!(
             s.set_dimension_value(99, 1.0).expect_err("unknown").code(),
@@ -1356,7 +1674,7 @@ mod tests {
     }
 
     #[test]
-    fn a_driven_value_that_breaks_another_dimension_fails_and_changes_nothing() {
+    fn a_driven_value_solves_with_the_other_dimensions_of_the_sketch() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(3.0, 4.0, 0.0));
@@ -1366,14 +1684,20 @@ mod tests {
         let horizontal = s
             .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
             .expect("horizontal");
-        let err = s
-            .set_dimension_value(horizontal.id(), 4.0)
-            .expect_err("conflict");
-        assert_eq!(err, SketchError::InvalidGeometry("constraint_conflict"));
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        // The horizontal distance acts on the first point and the second point's
+        // axis helper; the point carries fewer constraints, so it is the one that
+        // moves, to where the aligned 5 and the horizontal 4 meet.
+        s.set_dimension_value(horizontal.id(), 4.0)
+            .expect("solvable with the aligned distance");
+        let moved = point_at(&s, a);
+        assert!(
+            moved.distance_to(Point3::new(-1.0, 1.0, 0.0)) <= 1e-9,
+            "a at {moved:?}"
+        );
         assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
-        assert_eq!(dimension_of(&s, horizontal.id()).value(), 3.0);
+        assert_eq!(dimension_of(&s, horizontal.id()).value(), 4.0);
         assert_eq!(dimension_of(&s, aligned.id()).value(), 5.0);
+        let b_now = point_at(&s, b);
         // Values that are not finite and positive are rejected before anything moves.
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
@@ -1381,7 +1705,7 @@ mod tests {
                 Err(SketchError::InvalidArgument("dimensionValue"))
             );
         }
-        assert_eq!(point_at(&s, b), Point3::new(3.0, 4.0, 0.0));
+        assert_eq!(point_at(&s, b), b_now);
     }
 
     #[test]
@@ -1451,7 +1775,7 @@ mod tests {
         );
         assert_eq!(d.offset_constraint(), Some(0));
         assert_eq!(s.dimensions().len(), 1);
-        // Deleting the dimension nulls the link (§13.2's null arm — item 63).
+        // Deleting the dimension nulls the link (§13.2's null arm).
         assert!(s.delete_dimension(dim_id));
         assert_eq!(s.offset_constraints()[0].dimension(), None);
     }
@@ -1471,7 +1795,8 @@ mod tests {
         assert_eq!(s.dimensions().len(), 2);
         let first = dimension_of(&s, constraints[0].dimension().expect("d0"));
         let second = dimension_of(&s, constraints[1].dimension().expect("d1"));
-        // §22.5: the first parameter is 0.30 cm — the signed distance reading (item 64).
+        // §22.5: the first parameter is 0.30 cm; the second side carries the negated
+        // distance (offset-curves dimensions keep their sign).
         assert_eq!(first.value(), 0.3);
         assert_eq!(second.value(), -0.3);
     }
@@ -1480,7 +1805,7 @@ mod tests {
     fn dimensions_collection_view() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
-        let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let b = push_point(&mut s, Point3::new(1.0, 2.0, 0.0));
         s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect("d1");
         s.add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
@@ -1499,148 +1824,307 @@ mod tests {
 
     #[test]
     fn dimension_creator_rejections_report_their_codes_and_add_nothing() {
-        // Item 56: the creators' code-3/code-2 rejections are recorded (§10.1 failure modes,
-        // §22.1); each leaves the dimension store as it was.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
         let degenerate = push_line(&mut s, ORIGIN, ORIGIN);
         let line = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
         let arc = push_elliptical_arc(&mut s, 3.0, 2.0);
+        let ellipse = push_ellipse(&mut s, 3.0, 2.0);
+        let circle = push_circle(&mut s, Point3::new(5.0, 0.0, 0.0), 1.0);
         s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect("first driving dimension");
         let stored = s.dimensions().len();
+        let code = |r: Result<SketchDimension, SketchError>| r.expect_err("rejected").code();
+        // Argument conversions: code 2.
+        assert_eq!(
+            code(s.add_distance_dimension(line, a, DimensionOrientations::Aligned, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            code(s.add_diameter_dimension(ellipse, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            code(s.add_radial_dimension(line, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            code(s.add_ellipse_major_radius_dimension(circle, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            code(s.add_ellipse_major_radius_dimension(arc, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            code(s.add_offset_dimension(a, line, ORIGIN, true)),
+            SketchErrorCode::InternalValidationError
+        );
+        // Sketch-side and kind rejections: code 3.
+        assert_eq!(
+            code(s.add_offset_dimension(line, circle, ORIGIN, true)),
+            SketchErrorCode::BadApiCallError
+        );
+        let skew = push_line(
+            &mut s,
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(10.0, 2.0, 0.0),
+        );
+        let base = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
+        assert_eq!(
+            code(s.add_linear_diameter_dimension(base, skew, ORIGIN, true)),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            code(s.add_tangent_distance_dimension(ellipse, true, circle, true, ORIGIN, true)),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            code(s.add_tangent_distance_dimension(a, true, line, true, ORIGIN, true)),
+            SketchErrorCode::BadApiCallError
+        );
+        for driving in [true, false] {
+            assert_eq!(
+                s.add_distance_dimension(a, a, DimensionOrientations::Aligned, ORIGIN, driving),
+                Err(SketchError::InvalidGeometry("dimension_same_entity"))
+            );
+        }
         let twin = s
             .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect_err("driving twin");
-        assert!(matches!(
-            twin,
-            SketchError::InvalidGeometry("dimension_over_constrained")
-        ));
+        assert_eq!(twin, SketchError::InvalidGeometry("dimension_duplicate"));
         assert_eq!(twin.code(), SketchErrorCode::BadApiCallError);
-        let zero = s
-            .add_offset_dimension(degenerate, a, ORIGIN, true)
-            .expect_err("zero-length line");
-        assert!(matches!(
-            zero,
-            SketchError::InvalidGeometry("degenerate_dimension_curve")
-        ));
-        assert_eq!(zero.code(), SketchErrorCode::BadApiCallError);
-        let not_a_line = s
-            .add_angular_dimension(a, line, ORIGIN, true)
-            .expect_err("point as line");
-        assert_eq!(not_a_line.code(), SketchErrorCode::BadApiCallError);
-        let elliptical = s
-            .add_ellipse_major_radius_dimension(arc, ORIGIN, true)
-            .expect_err("elliptical arc");
-        assert!(matches!(
-            elliptical,
-            SketchError::InternalValidation("ellipse_required")
-        ));
-        assert_eq!(elliptical.code(), SketchErrorCode::InternalValidationError);
+        // The crate-only zero-length guard: code 3.
+        assert_eq!(
+            s.add_offset_dimension(degenerate, a, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("degenerate_dimension_curve"))
+        );
         assert_eq!(s.dimensions().len(), stored);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn orientation_measurement_absolute_unconfirmed() {
-        // Item 57: Horizontal/Vertical measure |Δx|/|Δy| (absolute); the signed reading is
-        // unconfirmed. Points in reverse order give the same value under the crate's reading.
+    fn orientation_measurement_is_absolute() {
         let mut s = sketch();
         let a = push_point(&mut s, Point3::new(5.0, 0.0, 0.0));
         let b = push_point(&mut s, ORIGIN);
-        let d = s
-            .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
-            .expect("horizontal");
-        assert_eq!(d.value(), 5.0);
+        for (x, y) in [(a, b), (b, a)] {
+            let h = s
+                .add_distance_dimension(x, y, DimensionOrientations::Horizontal, ORIGIN, false)
+                .expect("horizontal");
+            assert_eq!(h.value(), 5.0);
+            let v = s
+                .add_distance_dimension(x, y, DimensionOrientations::Vertical, ORIGIN, false)
+                .expect("vertical");
+            assert_eq!(v.value(), 0.0);
+        }
+        let c = push_point(&mut s, Point3::new(1.0, 2.0, 0.0));
+        let d = push_point(&mut s, Point3::new(4.0, -2.0, 0.0));
+        for (x, y) in [(c, d), (d, c)] {
+            for (orientation, value) in [
+                (DimensionOrientations::Horizontal, 3.0),
+                (DimensionOrientations::Vertical, 4.0),
+                (DimensionOrientations::Aligned, 5.0),
+            ] {
+                let dim = s
+                    .add_distance_dimension(x, y, orientation, ORIGIN, false)
+                    .expect("dimension");
+                assert_eq!(dim.value(), value);
+            }
+        }
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn angular_quadrant_unrecorded() {
-        // Item 58: the crate records the unsigned direction angle in [0, π]; which of the
-        // 4 angles the text position selects is unmodelled.
+    fn angular_text_position_picks_the_sector() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI};
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
         let mut s = sketch();
         let h = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
         let v = push_line(&mut s, ORIGIN, Point3::new(0.0, 1.0, 0.0));
-        let d = s
-            .add_angular_dimension(h, v, ORIGIN, true)
-            .expect("angular");
-        assert!((d.value() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        // Reversed directions give the supplementary angle under the crate's reading.
-        let h2 = push_line(&mut s, Point3::new(1.0, 0.0, 0.0), ORIGIN);
-        let d2 = s
-            .add_angular_dimension(h2, v, ORIGIN, true)
-            .expect("angular2");
-        assert!((d2.value() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let at = |s: &mut Sketch, one, two, x: f64, y: f64| {
+            s.add_angular_dimension(one, two, Point3::new(x, y, 0.0), false)
+                .expect("angular")
+                .value()
+        };
+        assert!(close(at(&mut s, h, v, 0.0, 0.0), FRAC_PI_2));
+        let h_rev = push_line(&mut s, Point3::new(1.0, 0.0, 0.0), ORIGIN);
+        assert!(close(at(&mut s, h_rev, v, 0.0, 0.0), FRAC_PI_2));
+        let sixty = push_line(
+            &mut s,
+            ORIGIN,
+            Point3::new(FRAC_PI_3.cos(), FRAC_PI_3.sin(), 0.0),
+        );
+        assert!(close(at(&mut s, h, sixty, 1.0, 0.2), FRAC_PI_3));
+        assert!(close(at(&mut s, h, sixty, -1.0, 0.2), 2.0 * FRAC_PI_3));
+        assert!(close(at(&mut s, h, sixty, -1.0, -0.2), FRAC_PI_3));
+        assert!(close(at(&mut s, h, sixty, 1.0, -0.2), 2.0 * FRAC_PI_3));
+        assert!(close(at(&mut s, h, sixty, 0.0, 0.0), FRAC_PI_3));
+        // With line one reversed (θ = 2π/3) the geometric sector still decides.
+        assert!(close(at(&mut s, h_rev, sixty, 1.0, 0.2), FRAC_PI_3));
+        assert!(close(at(&mut s, h_rev, sixty, -1.0, 0.2), 2.0 * FRAC_PI_3));
+        // The value always lies in [0, π].
+        assert!(at(&mut s, h, sixty, -1.0, 0.2) <= PI);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn concentric_gap_absolute_unconfirmed() {
-        // Item 59: the value is |r_one − r_two|; the order/sign convention is unrecorded.
+    fn concentric_circle_value_follows_the_text_point() {
         let mut s = sketch();
         let c1 = push_circle(&mut s, ORIGIN, 3.0);
         let c2 = push_circle(&mut s, ORIGIN, 2.0);
+        for text in [ORIGIN, Point3::new(10.0, 0.0, 0.0)] {
+            for (x, y) in [(c1, c2), (c2, c1)] {
+                let d = s
+                    .add_concentric_circle_dimension(x, y, text, false)
+                    .expect("concentric");
+                assert!((d.value() - 1.0).abs() < 1e-12);
+            }
+        }
+        // A non-concentric pair is accepted and measured between the chosen points.
+        let a = push_circle(&mut s, ORIGIN, 2.0);
+        let b = push_circle(&mut s, Point3::new(5.0, 0.0, 0.0), 2.0);
         let d = s
-            .add_concentric_circle_dimension(c1, c2, ORIGIN, true)
-            .expect("concentric");
-        assert_eq!(d.value(), 1.0);
-        // Non-concentric inputs record the gap without a concentricity check (item 59).
-        let c3 = push_circle(&mut s, Point3::new(5.0, 0.0, 0.0), 2.0);
+            .add_concentric_circle_dimension(a, b, Point3::new(10.0, 0.0, 0.0), false)
+            .expect("aligned text");
+        assert!((d.value() - 5.0).abs() < 1e-12);
+        let d = s
+            .add_concentric_circle_dimension(a, b, Point3::new(0.0, 10.0, 0.0), false)
+            .expect("text above");
         assert!(
-            s.add_concentric_circle_dimension(c2, c3, ORIGIN, true)
-                .is_ok()
+            (d.value() - 2.4783622106748853).abs() < 1e-12,
+            "{}",
+            d.value()
         );
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn tangent_distance_formula_unconfirmed() {
-        // Item 60: value = |d − s₂·r₂ − s₁·r₁| (near-side flags +1); the line entityOne
-        // reference is its start point. Fusion's measurement is not recorded.
+    fn tangent_distance_measurements() {
         let mut s = sketch();
         let c1 = push_circle(&mut s, ORIGIN, 1.0);
         let c2 = push_circle(&mut s, Point3::new(10.0, 0.0, 0.0), 2.0);
-        let d = s
-            .add_tangent_distance_dimension(c1, true, c2, false, ORIGIN, true)
-            .expect("mixed sides");
-        assert_eq!(d.value(), 11.0);
-        // A line entityOne: the start point is the reference.
+        for (near_one, near_two, value) in [
+            (true, false, 11.0),
+            (true, true, 7.0),
+            (false, false, 13.0),
+            (false, true, 9.0),
+        ] {
+            let d = s
+                .add_tangent_distance_dimension(c1, near_one, c2, near_two, ORIGIN, false)
+                .expect("circles");
+            assert_eq!(d.value(), value);
+        }
+        // A line measures the perpendicular distance from circle two's centre to the
+        // infinite line, not the distance to its start point.
         let l = push_line(&mut s, ORIGIN, Point3::new(0.0, 10.0, 0.0));
-        let d2 = s
-            .add_tangent_distance_dimension(l, true, c2, true, ORIGIN, true)
-            .expect("line entity");
-        assert_eq!(d2.value(), 8.0);
+        let l_up = push_line(
+            &mut s,
+            Point3::new(0.0, 5.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        );
+        for line in [l, l_up] {
+            let near = s
+                .add_tangent_distance_dimension(line, true, c2, true, ORIGIN, false)
+                .expect("near");
+            assert_eq!(near.value(), 8.0);
+            let far = s
+                .add_tangent_distance_dimension(line, true, c2, false, ORIGIN, false)
+                .expect("far");
+            assert_eq!(far.value(), 12.0);
+        }
+        // A point: near 3, far 7.
+        let c3 = push_circle(&mut s, Point3::new(3.0, 4.0, 0.0), 2.0);
+        let p = push_point(&mut s, ORIGIN);
+        let near = s
+            .add_tangent_distance_dimension(p, false, c3, true, ORIGIN, false)
+            .expect("point near");
+        assert!((near.value() - 3.0).abs() < 1e-12);
+        let far = s
+            .add_tangent_distance_dimension(p, false, c3, false, ORIGIN, false)
+            .expect("point far");
+        assert!((far.value() - 7.0).abs() < 1e-12);
+        // The tangent-point search fails with code 2: a point at the centre or on the
+        // circle, and two circles with the same centre.
+        let centre = push_point(&mut s, Point3::new(3.0, 4.0, 0.0));
+        let on = push_point(&mut s, Point3::new(5.0, 4.0, 0.0));
+        let same_centre = push_circle(&mut s, Point3::new(3.0, 4.0, 0.0), 5.0);
+        for one in [centre, on, same_centre] {
+            let err = s
+                .add_tangent_distance_dimension(one, true, c3, true, ORIGIN, false)
+                .expect_err("no tangent point");
+            assert_eq!(err, SketchError::InternalValidation("tangent_point_search"));
+            assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        }
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn duplicate_check_scope_unconfirmed() {
-        // Item 61: the duplicate check generalises §22.1's concentric fixture to every
-        // creator: same kind + same unordered entity pair (orientation-sensitive for
-        // Linear). The Linear orientation arm and the generalisation are the crate's reading.
+    fn duplicate_check_compares_class_and_geometry() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
-        let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let b = push_point(&mut s, Point3::new(1.0, 2.0, 0.0));
         s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
             .expect("aligned");
-        // Same pair, different orientation: a different signature — records.
-        assert!(
-            s.add_distance_dimension(b, a, DimensionOrientations::Horizontal, ORIGIN, true)
-                .is_ok()
+        // Horizontal is a different class.
+        s.add_distance_dimension(b, a, DimensionOrientations::Horizontal, ORIGIN, true)
+            .expect("horizontal");
+        // The same class and set in the other order collides; a driven one never does.
+        assert_eq!(
+            s.add_distance_dimension(b, a, DimensionOrientations::Aligned, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("dimension_duplicate"))
         );
-        // Same pair AND orientation: the driving twin fails.
-        assert!(
-            s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
-                .is_err()
+        s.add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, false)
+            .expect("driven");
+        // Offset dimensions compare their pair as a set.
+        let la = push_line(
+            &mut s,
+            Point3::new(0.0, 5.0, 0.0),
+            Point3::new(10.0, 5.0, 0.0),
+        );
+        let lb = push_line(
+            &mut s,
+            Point3::new(0.0, 7.0, 0.0),
+            Point3::new(10.0, 7.0, 0.0),
+        );
+        s.add_offset_dimension(la, lb, ORIGIN, true)
+            .expect("offset");
+        assert_eq!(
+            s.add_offset_dimension(lb, la, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("dimension_duplicate"))
+        );
+        // Angular dimensions compare their lines in order.
+        let l1 = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let l2 = push_line(&mut s, ORIGIN, Point3::new(0.0, 1.0, 0.0));
+        s.add_angular_dimension(l1, l2, Point3::new(1.0, 1.0, 0.0), true)
+            .expect("angular");
+        s.add_angular_dimension(l2, l1, Point3::new(1.0, 1.0, 0.0), true)
+            .expect("reversed angular");
+        assert_eq!(
+            s.add_angular_dimension(l1, l2, Point3::new(1.0, 1.0, 0.0), true),
+            Err(SketchError::InvalidGeometry("dimension_duplicate"))
+        );
+        // Tangent dimensions ignore the side flags and the order.
+        let c1 = push_circle(&mut s, Point3::new(20.0, 0.0, 0.0), 1.0);
+        let c2 = push_circle(&mut s, Point3::new(30.0, 0.0, 0.0), 2.0);
+        s.add_tangent_distance_dimension(c1, true, c2, true, ORIGIN, true)
+            .expect("tangent");
+        assert_eq!(
+            s.add_tangent_distance_dimension(c2, false, c1, false, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("dimension_duplicate"))
+        );
+        // §22.1: a driven concentric dimension does not block a driving one.
+        let r2 = push_circle(&mut s, Point3::new(40.0, 0.0, 0.0), 2.0);
+        let r3 = push_circle(&mut s, Point3::new(40.0, 0.0, 0.0), 3.0);
+        s.add_concentric_circle_dimension(r2, r3, ORIGIN, false)
+            .expect("driven");
+        s.add_concentric_circle_dimension(r3, r2, ORIGIN, true)
+            .expect("driving");
+        // The same entity twice is rejected first.
+        assert_eq!(
+            s.add_distance_dimension(a, a, DimensionOrientations::Aligned, ORIGIN, false),
+            Err(SketchError::InvalidGeometry("dimension_same_entity"))
         );
     }
 
     #[test]
     fn a_driven_value_set_fails_code_3_and_changes_nothing() {
-        // Item 62: setting the value of a driven dimension is a code-3 failure; the stored
-        // value and the geometry stay as they were.
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
@@ -1648,10 +2132,10 @@ mod tests {
             .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, false)
             .expect("driven");
         let err = s.set_dimension_value(driven.id(), 2.0).expect_err("driven");
-        assert!(matches!(
+        assert_eq!(
             err,
-            SketchError::InvalidArgument("dimensionValue")
-        ));
+            SketchError::InvalidGeometry("driven_dimension_read_only")
+        );
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert_eq!(dimension_of(&s, driven.id()).value(), 1.0);
         assert!(!dimension_of(&s, driven.id()).is_driving());
@@ -1659,13 +2143,18 @@ mod tests {
             Some(SE::Point(p)) => assert_eq!(p.geometry(), Point3::new(1.0, 0.0, 0.0)),
             _ => panic!("point b"),
         }
+        // Setting isDriving to the value it already has succeeds without any check.
+        let driving = s
+            .add_distance_dimension(a, b, DimensionOrientations::Horizontal, ORIGIN, true)
+            .expect("driving");
+        s.set_dimension_is_driving(driving.id(), true)
+            .expect("same value");
+        s.set_dimension_is_driving(driven.id(), false)
+            .expect("same value");
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn is_deletable_default_unconfirmed() {
-        // Item 63: every crate dimension is created deletable; what makes Fusion's
-        // isDeletable false is not recorded.
+    fn every_dimension_is_deletable() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
@@ -1674,29 +2163,71 @@ mod tests {
             .expect("dim");
         assert!(d.is_deletable());
         assert!(s.delete_dimension(d.id()));
+        assert!(s.dimensions().is_empty());
+        assert!(!s.delete_dimension(d.id()));
+        // An offset's dimension: deleting it keeps the offset constraint, unlinked.
+        let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
+        let input = crate::offsets::OffsetConstraintInput::new(
+            vec![curve_of(&s, l)],
+            crate::patterns::ValueInput::Real(0.3),
+        )
+        .expect("input");
+        let offset = s.add_offset2(&input).expect("offset");
+        let dim = offset.dimension().expect("dimension");
+        assert!(dimension_of(&s, dim).is_deletable());
+        assert!(s.delete_dimension(dim));
+        assert_eq!(s.offset_constraints().len(), 1);
+        assert_eq!(s.offset_constraints()[0].dimension(), None);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn offset_dimension_defaults_unconfirmed() {
-        // Item 64: the auto OffsetCurves dimension is driving with the signed offset as
-        // its value; the text position is the input's dimensionPoint (or the origin when
-        // absent); the retired addOffset path records no dimension (§13.2's null arm).
+    fn offset_dimension_defaults() {
+        let offset = |s: &mut Sketch, ids: &[EntityId], d: f64, point: Option<Point3>| {
+            let curves = ids.iter().map(|id| curve_of(s, *id)).collect();
+            let mut input = s
+                .create_offset_input(curves, crate::patterns::ValueInput::Real(d))
+                .expect("input");
+            input.set_dimension_point(point);
+            s.add_offset2(&input)
+        };
+        // The dimension point anchors a driving dimension with the signed distance.
         let mut s = sketch();
         let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
-        let owned = curve_of(&s, l);
-        let mut input = crate::offsets::OffsetConstraintInput::new(
-            vec![owned],
-            crate::patterns::ValueInput::Real(-0.3),
-        )
-        .expect("input");
-        input.set_dimension_point(Some(Point3::new(1.0, 0.0, 0.0)));
-        let constraint = s.add_offset2(&input).expect("offset");
-        let d = dimension_of(&s, constraint.dimension().expect("dimension"));
+        let c = offset(&mut s, &[l], -0.3, Some(Point3::new(1.0, 0.0, 0.0))).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
         assert!(d.is_driving());
         assert_eq!(d.value(), -0.3);
         assert_eq!(d.text_position(), Point3::new(1.0, 0.0, 0.0));
-        // The retired path: no dimension (§13.2 null).
+        // Without one, the middle of the first curve's parameter range.
+        let c = offset(&mut s, &[l], -0.3, None).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
+        assert_eq!(d.text_position(), Point3::new(5.0, 0.0, 0.0));
+        let circle = s
+            .add_circle_by_center_radius(Some(crate::sketch::PointArg::Raw(ORIGIN)), 2.0)
+            .expect("circle");
+        let c = offset(&mut s, &[circle], 0.3, None).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
+        assert!(d.text_position().distance_to(Point3::new(-2.0, 0.0, 0.0)) < 1e-12);
+        // A dimension point off the curves.
+        let err = offset(&mut s, &[l], 0.3, Some(Point3::new(3.0, 5.0, 0.0))).unwrap_err();
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        // Two sides: two driving dimensions, the second negated.
+        let input = s
+            .create_offset_input(
+                vec![curve_of(&s, l)],
+                crate::patterns::ValueInput::Real(0.3),
+            )
+            .expect("input");
+        let sides = s.add_two_sides_offset(&input, false).expect("two sides");
+        let values: Vec<(f64, bool)> = sides
+            .iter()
+            .map(|c| {
+                let d = dimension_of(&s, c.dimension().expect("dimension"));
+                (d.value(), d.is_driving())
+            })
+            .collect();
+        assert_eq!(values, vec![(0.3, true), (-0.3, true)]);
+        // The retired path records no dimension.
         let mut s2 = sketch();
         let l2 = push_line(&mut s2, ORIGIN, Point3::new(10.0, 0.0, 0.0));
         let owned2 = curve_of(&s2, l2);
@@ -1712,43 +2243,97 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn kind_gate_tolerances_unconfirmed() {
-        // Item 65: the parallel test is the crate's scale-relative f64::EPSILON test and
-        // the degeneracy test is SketchLine::is_zero_length (the global point tolerance);
-        // Fusion's tolerances are not recorded.
+    fn kind_gate_tolerances() {
         let mut s = sketch();
-        let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
-        // A near-parallel line at ~1e-9 rad is NOT parallel under the crate's tight test.
-        let near = push_line(&mut s, ORIGIN, Point3::new(10.0, 10.0e-9, 0.0));
-        assert!(s.add_offset_dimension(l, near, ORIGIN, true).is_err());
-        // Exactly axis-aligned: parallel.
+        let center = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
+        // Linear diameter: parallel within the global vector tolerance on the unit
+        // directions.
+        let nearly = push_line(
+            &mut s,
+            Point3::new(0.0, 2.0, 0.0),
+            Point3::new(10.0, 2.0 + 5e-12, 0.0),
+        );
+        let d = s
+            .add_linear_diameter_dimension(center, nearly, ORIGIN, false)
+            .expect("parallel within tolerance");
+        assert_eq!(d.value(), 4.0);
+        let off = push_line(
+            &mut s,
+            Point3::new(0.0, 2.0, 0.0),
+            Point3::new(10.0, 2.0 + 1e-9, 0.0),
+        );
+        assert_eq!(
+            s.add_linear_diameter_dimension(center, off, ORIGIN, false),
+            Err(SketchError::InvalidGeometry("not_parallel"))
+        );
+        // Offset: no parallel check; the perpendicular of line one through the text point
+        // meets both lines.
+        let slight = push_line(
+            &mut s,
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(10.0, 1.0 + 1e-9, 0.0),
+        );
+        let d = s
+            .add_offset_dimension(center, slight, Point3::new(5.0, 0.0, 0.0), false)
+            .expect("nearly parallel");
+        assert!((d.value() - (1.0 + 5e-10)).abs() < 1e-15);
+        let steep = push_line(
+            &mut s,
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(10.0, 3.0, 0.0),
+        );
+        let d = s
+            .add_offset_dimension(center, steep, Point3::new(5.0, 0.0, 0.0), false)
+            .expect("skew");
+        assert!((d.value() - 2.0).abs() < 1e-12);
         let exact = push_line(
             &mut s,
             Point3::new(0.0, 2.0, 0.0),
             Point3::new(7.0, 2.0, 0.0),
         );
-        assert!(s.add_offset_dimension(l, exact, ORIGIN, true).is_ok());
-        // A zero-length line is degenerate (code 3), not a zero distance.
+        let d = s
+            .add_offset_dimension(center, exact, ORIGIN, false)
+            .expect("parallel");
+        assert_eq!(d.value(), 2.0);
+        // A zero-length line is a crate-only degenerate case (code 3).
         let z = push_line(&mut s, ORIGIN, ORIGIN);
-        assert!(s.add_angular_dimension(l, z, ORIGIN, true).is_err());
+        assert_eq!(
+            s.add_angular_dimension(center, z, ORIGIN, true),
+            Err(SketchError::InvalidGeometry("degenerate_dimension_curve"))
+        );
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn entity_deletion_removes_dimensions_unconfirmed() {
-        // Item 66: deleting an entity a dimension dimensioning removes the dimension —
-        // the store's dangling-reference invariant extended to the dimensions store. The
-        // reference behaviour is not recorded; OffsetCurves dimensions reference offset
-        // constraints, not entities, so entity deletion never removes them.
+    fn entity_deletion_removes_dimensions() {
         let mut s = sketch();
         let a = push_point(&mut s, ORIGIN);
         let b = push_point(&mut s, Point3::new(1.0, 0.0, 0.0));
-        let d = s
-            .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, true)
-            .expect("dim");
+        for driving in [true, false] {
+            let d = s
+                .add_distance_dimension(a, b, DimensionOrientations::Aligned, ORIGIN, driving)
+                .expect("dim");
+            assert!(s.dimension_by_id(d.id()).is_some());
+        }
         assert!(s.delete_entity(a));
-        assert!(s.dimension_by_id(d.id()).is_none());
-        assert_eq!(s.dimensions().len(), 0);
+        assert!(s.dimensions().is_empty());
+        // A circle's diameter and radial dimensions go with it.
+        let c = push_circle(&mut s, ORIGIN, 1.0);
+        s.add_diameter_dimension(c, ORIGIN, false)
+            .expect("diameter");
+        s.add_radial_dimension(c, ORIGIN, false).expect("radial");
+        assert!(s.delete_entity(c));
+        assert!(s.dimensions().is_empty());
+        // Deleting one line of an angular dimension removes it; an unrelated one stays.
+        let l1 = push_line(&mut s, ORIGIN, Point3::new(1.0, 0.0, 0.0));
+        let l2 = push_line(&mut s, ORIGIN, Point3::new(0.0, 1.0, 0.0));
+        let other = push_circle(&mut s, Point3::new(5.0, 0.0, 0.0), 1.0);
+        s.add_angular_dimension(l1, l2, Point3::new(1.0, 1.0, 0.0), true)
+            .expect("angular");
+        let keep = s
+            .add_radial_dimension(other, ORIGIN, true)
+            .expect("unrelated");
+        assert!(s.delete_entity(l2));
+        assert_eq!(s.dimensions().len(), 1);
+        assert_eq!(s.dimensions()[0].id(), keep.id());
     }
 }

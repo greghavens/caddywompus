@@ -3,12 +3,12 @@
 //! Every validation failure of a factory, setter or editing operation is reported as a
 //! (message, code) pair, and the operation returns its zero value — null for factories, `false`
 //! for setters, empty arrays for array returns. `SketchError` carries the failing check;
-//! [`SketchError::code`] gives the Fusion error code (which matches the reference behaviour)
+//! [`SketchError::code`] gives the API error code (which matches the reference behaviour)
 //! and [`SketchError::message`] a human-readable description written for this crate.
 
 use std::fmt;
 
-/// Fusion's generic error codes, as the sketch layer reports them through `getLastError`.
+/// The API's generic error codes, as the sketch layer reports them through `getLastError`.
 ///
 /// The sketch classes only ever report codes 1, 2 and 3 plus the class/function-specific
 /// 100/200 ranges.
@@ -35,7 +35,7 @@ pub enum SketchErrorCode {
 
 /// Failure of a sketch factory, setter or editing operation.
 ///
-/// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns false.
+/// Factories return `Err` where the original returns null, setters `Err` where the original returns false.
 /// The payload is the parameter name (for argument failures) or the crate's key for the
 /// failing check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +59,9 @@ pub enum SketchError {
     /// [`SketchErrorCode::BadApiCallError`]. The payload is the parameter's API name, or empty
     /// where the failure is not specific to one argument.
     InvalidArgument(&'static str),
+    /// A text input or text input setter rejected a value, code
+    /// [`SketchErrorCode::BadApiCallError`]. The payload is the rejected member's name.
+    InvalidInput(&'static str),
     /// A geometry precondition failed (non-perpendicular vectors, zero length, …), code
     /// [`SketchErrorCode::BadApiCallError`].
     InvalidGeometry(&'static str),
@@ -79,6 +82,24 @@ pub enum SketchError {
     /// members outside Option2). Every check fails the whole call with code 3 and a null
     /// result.
     AutoConstrainInput(&'static str),
+    /// A value expression (a pattern quantity or distance, an offset distance) that cannot
+    /// be evaluated: an unknown parameter, a syntax error or the wrong unit kind. Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    InvalidExpression,
+    /// A §12 rectangular-pattern input or creation check failed (an entity from another
+    /// sketch, direction two before direction one, a suppression mask set too early or of
+    /// the wrong length, axes that cannot be deduced). Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    PatternInput(&'static str),
+    /// An offset input or creation check failed (a curve that is not a curve of this sketch,
+    /// a dimension point off the curves) or the offset could not be computed (the curves do
+    /// not form a simple chain, a curve vanishes, nothing is left). Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    OffsetInput(&'static str),
+    /// A slot creator rejected its input (a width, length, radius or angle out of range, an
+    /// end point missing where the other inputs do not fix it, coincident or collinear
+    /// defining points). Code [`SketchErrorCode::BadApiCallError`].
+    SlotInput(&'static str),
     /// An internal consistency check failed, code
     /// [`SketchErrorCode::InternalValidationError`]. The payload is the crate's key for the
     /// check.
@@ -89,7 +110,7 @@ pub enum SketchError {
 }
 
 impl SketchError {
-    /// The Fusion error code this failure maps to.
+    /// The API error code this failure maps to.
     #[must_use]
     pub fn code(&self) -> SketchErrorCode {
         match self {
@@ -98,10 +119,15 @@ impl SketchError {
             | Self::InvalidName
             | Self::BadIndex
             | Self::InvalidArgument(_)
+            | Self::InvalidInput(_)
             | Self::InvalidGeometry(_)
             | Self::MirrorInput(_)
             | Self::EditInput(_)
-            | Self::AutoConstrainInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::AutoConstrainInput(_)
+            | Self::InvalidExpression
+            | Self::PatternInput(_)
+            | Self::OffsetInput(_)
+            | Self::SlotInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -120,6 +146,8 @@ impl SketchError {
                 "centerPoint" => "required argument centerPoint was not supplied",
                 "controlPoints" => "required argument controlPoints was not supplied",
                 "fitPoints" => "required argument fitPoints was not supplied",
+                "sketchCurves" => "required argument sketchCurves was not supplied or is empty",
+                "sketchLines" => "required argument sketchLines was not supplied or is empty",
                 "control_points_entry" => "controlPoints holds a missing or unusable entry",
                 "fit_points_entry" => "fitPoints holds a missing or unusable entry",
                 "firstCurve" => "required argument firstCurve was not supplied",
@@ -149,21 +177,17 @@ impl SketchError {
                 "curveTwo" => "required argument curveTwo was not supplied",
                 "entityOne" => "required argument entityOne was not supplied",
                 "entityTwo" => "required argument entityTwo was not supplied",
-                // The §12 pattern members' null arguments (§12.1 setters; code 3, §12.1,
-                // §22.3, §22.4 — UNCERTAIN item 26).
+                // The §12 pattern members' null arguments (§12.1 setters; code 3).
                 "directionOneEntity" => "required argument directionOneEntity was not supplied",
                 "directionTwoEntity" => "required argument directionTwoEntity was not supplied",
                 "quantityOne" => "required argument quantityOne was not supplied",
                 "quantityTwo" => "required argument quantityTwo was not supplied",
                 "distanceOne" => "required argument distanceOne was not supplied",
                 "distanceTwo" => "required argument distanceTwo was not supplied",
-                // The §13 offset input members' null arguments (§13.1, §13.3: a null curves
-                // array and a null offset both fail code 3 — UNCERTAIN item 34).
+                // The offset members' null curves array and null offset.
                 "curves" => "required argument curves was not supplied",
                 "offset" => "required argument offset was not supplied",
-                // The §16.1 spun-profile axis setter's null rejection (the constructor runs
-                // the setters; code 3 — UNCERTAIN item 77).
-                "axis" => "required argument axis was not supplied",
+                "entity" => "required argument entity was not supplied",
                 _ => "a required argument was not supplied",
             },
             Self::NotOnSketch(name) => match *name {
@@ -189,6 +213,7 @@ impl SketchError {
                 "radius" => "radius has an unacceptable value",
                 "normal" => "normal has an unacceptable value",
                 "angle" => "angle has an unacceptable value",
+                "fullFilename" => "the file name is empty",
                 // The §8 curve creators' argument checks: ellipse-arc axes and sweep,
                 // endpoints, conic rho and apex, control-point-spline degree.
                 "majorAxis" => "majorAxis has an unacceptable value",
@@ -199,6 +224,23 @@ impl SketchError {
                 "apexPoint" => "apexPoint has an unacceptable value",
                 "degree" => "degree has an unacceptable value",
                 "rhoValue" => "rhoValue must lie strictly between 0 and 1",
+                // The tangent-circle creators' missing arguments.
+                "tangentOne" => "tangentOne is missing or has an unacceptable value",
+                "tangentTwo" => "tangentTwo is missing or has an unacceptable value",
+                "tangentThree" => "tangentThree is missing or has an unacceptable value",
+                "hintPoint" => "hintPoint is missing or has an unacceptable value",
+                // The §11.2 constraint creators' null arguments and kind gates (code 3).
+                "value" => "value is missing or has an unacceptable value",
+                "quantity" => "the quantity must round to at least one instance",
+                "input" => "input was not supplied",
+                "lineOne" => "lineOne is missing or has an unacceptable value",
+                "lineTwo" => "lineTwo is missing or has an unacceptable value",
+                "line" => "line is missing or has an unacceptable value",
+                "curve" => "curve is missing or has an unacceptable value",
+                "entityOne" => "entityOne is missing or has an unacceptable value",
+                "entityTwo" => "entityTwo is missing or has an unacceptable value",
+                "point" => "point is missing or has an unacceptable value",
+                "sketchEntity" => "sketchEntity is missing or has an unacceptable value",
                 // The circle and rectangle creators' point arguments.
                 "pointOne" => "pointOne has an unacceptable value",
                 "pointTwo" => "pointTwo has an unacceptable value",
@@ -206,36 +248,49 @@ impl SketchError {
                 // The fixed-spline NURBS check.
                 "nurbsCurve" => "nurbsCurve is missing or is not a valid NURBS curve",
                 // The §12 pattern setters' value rejections (§12.1: quantity below 1,
-                // wrong-length suppression mask; §22.4, §22.6 — UNCERTAIN item 26).
+                // wrong-length suppression mask).
                 "quantityOne" => "quantityOne has an unacceptable value",
                 "quantityTwo" => "quantityTwo has an unacceptable value",
                 "distanceOne" => "distanceOne has an unacceptable value",
                 "distanceTwo" => "distanceTwo has an unacceptable value",
                 "isSuppressed" => "isSuppressed has an unacceptable value",
-                // The §13 offset apply-time rejections (§13.3): an offset that cannot be
-                // evaluated as a length, and a dimensionPoint not on any input curve
-                // (UNCERTAIN item 34).
-                "offset" => "offset has an unacceptable value",
-                "dimensionPoint" => "dimensionPoint has an unacceptable value",
+                // The offset input's distance: exactly zero is refused when it is set.
+                "offset distance" => "invalid argument offset distance",
                 // The retired GeometricConstraints.addOffset's null curves and basePoint.
                 "curves" => "curves has an unacceptable value",
                 "basePoint" => "basePoint has an unacceptable value",
-                // The §16.1/§16.2 spun-profile setter rejections (an empty or all-null
-                // entities array; a non-linear BRepEdge axis; a tolerance below 1e-6 cm —
-                // UNCERTAIN items 77-78).
                 "entities" => "entities has an unacceptable value",
-                "axis" => "axis has an unacceptable value",
-                "tolerance" => "tolerance must be at least 1e-6 cm",
-                // The §9.2 text input's height rejection (createInput/createInput2:
-                // height ≤ 0 fails code 3 — UNCERTAIN item 51).
-                "height" => "height has an unacceptable value",
+                // The spun-profile input setters: a missing axis, an edge axis that is not
+                // straight, an empty entities array, a tolerance below the limit (written
+                // in fixed-point with six decimals).
+                "spun_axis" => "the axis is not a usable axis",
+                "spun_axis_not_linear" => {
+                    "the axis is not a usable axis: an edge that is not straight cannot serve as one"
+                }
+                "spun_entities" => "no usable entities were given",
+                "spun_tolerance" => "the tolerance may not be less than 0.000001.",
                 // The §10.1 value setter's driven-dimension rejection (a driven dimension is
-                // read-only — UNCERTAIN item 62).
+                // read-only).
                 "dimensionValue" => "dimensionValue has an unacceptable value",
                 // The empty name: a rejection that names no single argument (the
                 // center/start/sweep arc creator's null arguments, every failure arm of the
                 // ellipse creator).
                 _ => "an argument has an unacceptable value",
+            },
+            Self::InvalidInput(name) => match *name {
+                "svg_not_found" => "the SVG file was not found",
+                "svg_unreadable" => "the SVG file could not be read as XML",
+                "svg_invalid" => "the file is not a valid SVG file",
+                "svg_number" => "a number in the SVG file could not be read",
+                "formattedText" => "the text input's formattedText is not valid",
+                "height" => "the text input's height is not valid",
+                "position" => "the text input's position is not valid",
+                "expression" => "the text input's expression is not valid",
+                "angle" => "the text input's angle is not valid",
+                "text" => "the text input's text is not valid",
+                "fontName" => "the text input's font name is not valid",
+                "textStyle" => "the text input's text style is not valid",
+                _ => "a text input value is not valid",
             },
             Self::InvalidGeometry(ctx) => match *ctx {
                 "not_perpendicular" => "the vectors are not perpendicular",
@@ -263,7 +318,7 @@ impl SketchError {
                 "first_curve_not_open" => "firstCurve is closed; an open curve is required",
                 "second_curve_not_open" => "secondCurve is closed; an open curve is required",
                 "fit_points_length" => "at least two fit points are required",
-                // The polygon duplicate-constraint failure (item 14): the same polygon
+                // The polygon duplicate-constraint failure: the same polygon
                 // constraint is already present.
                 "polygon_duplicate_constraint" => {
                     "the polygon could not be constrained: an identical polygon constraint already exists"
@@ -271,54 +326,60 @@ impl SketchError {
                 "center_point_not_on_plane" => "centerPoint does not lie in the sketch plane",
                 "point_one_not_on_plane" => "pointOne does not lie in the sketch plane",
                 "point_two_not_on_plane" => "pointTwo does not lie in the sketch plane",
-                // The §13 offset apply-time geometry failures. The vanish failure is
-                // checked (§13.1: an offset in which a curve vanishes fails when the
-                // topology is matched); its error type is UNCERTAIN item 31. Unsupported
-                // curve variants are rejected by the crate (item 28); a line parallel to the
-                // sketch normal has no in-plane perpendicular (item 29's extrapolation
-                // family).
-                "offset_curve_vanished" => "an offset curve would shrink to nothing",
-                "offset_unsupported_curve" => "this curve kind cannot be offset",
-                "offset_direction_undefined" => "the offset side cannot be determined",
                 // The retired GeometricConstraints.addOffset's basePoint check.
                 "base_point_not_on_curve" => "basePoint does not lie on any of the curves",
-                // The §9.2 setAsMultiLine point rejections (null/invalid corner or
-                // diagonal, off the X-Y plane, or axis-aligned with the other point:
-                // code 3 — UNCERTAIN item 52).
-                "invalid_text_box_point" => "the text box corner or diagonal point is not usable",
+                // The setAsMultiLine point rejections, checked in this order.
+                "text_corner_position" => "the text box corner point is not usable",
+                "text_diagonal_position" => "the text box diagonal point is not usable",
+                "text_point_off_plane" => "a text box point must lie on the sketch plane",
                 "text_path_not_in_sketch" => "the text path is not a curve of this sketch",
-                // The §6.3–6.4 helper failures.
-                "project_unsupported_entity" => "this entity kind cannot be projected",
-                "project_curve_not_in_plane" => {
-                    "the curve to project does not lie in the sketch plane"
+                "shared_point_glyph_stale" => {
+                    "the glyph's point is no longer shared by both of its curves"
                 }
-                "intersect_unsupported_curve" => {
-                    "this curve kind cannot be intersected with the sketch plane"
+                // A projected spline or conic that crosses itself.
+                "project_self_intersecting" => {
+                    "projecting this curve would create a degenerate segment"
                 }
-                // The §10 dimension creators' kind gates and geometry failures (§10.1
-                // failure modes; §22.1's over-constraint fixture — UNCERTAIN items 56/65).
+                // The §10 dimension creators' and setters' sketch-side failures.
                 "dimension_over_constrained" => {
-                    "a matching driving dimension already exists; the sketch would be over-constrained"
+                    "the sketch would be over-constrained: another driving dimension already controls this geometry"
+                }
+                "dimension_duplicate" => {
+                    "the dimension duplicates an existing driving dimension on the same geometry"
+                }
+                "dimension_same_entity" => {
+                    "the selected geometry is invalid: the same entity is given twice"
+                }
+                "dimension_unsolvable" => "the dimension cannot be measured on this geometry",
+                "driven_dimension_read_only" => {
+                    "a driven dimension is read-only; make it driving to change its value"
                 }
                 "degenerate_dimension_curve" => "the dimensioned curve has no usable length",
                 "not_parallel" => "the two lines must be parallel",
-                "entity_not_a_point" => "a sketch point is required",
-                "entity_not_a_line" => "a sketch line is required",
-                "unsupported_curve_kind" => "this curve kind is not accepted here",
+                "entity_two_unsupported" => "entityTwo has an unsupported geometry kind",
+                "entity_one_unsupported" => "entityOne is of an unsupported kind",
+                "entity_two_circle" => "entityTwo must be a circle or an arc",
                 // The §12 pattern resource and range limits.
-                "pattern_too_large" => "the pattern would create too many entities",
                 "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
                 // Solving a new constraint or a driven dimension value.
                 "constraint_conflict" => {
-                    "the change conflicts with an existing constraint or driving dimension"
+                    "failed to create the constraint: the sketch cannot satisfy it together with its existing constraints and driving dimensions"
+                }
+                "dimension_conflict" => {
+                    "the dimension value cannot be reached together with the sketch's constraints and other driving dimensions"
                 }
                 "dimension_not_drivable" => "this dimension cannot be driven to a new value",
                 "kind_mismatch" => "the two curves must both be lines or both be circles or arcs",
                 // Trimming.
-                "trim_unsupported_curve" => {
-                    "the trim needs the shape of a curve kind the sketch cannot evaluate"
+                "trim_not_available" => {
+                    "trim is not available here: the segment point lies on an intersection"
                 }
                 "trim_failed" => "the trimmed curve could not be built",
+                // Detaching a point from a curve.
+                "point_not_shared" => "the point is not shared, so there is nothing to detach",
+                "detach_projected_point" => "a projected point cannot be detached",
+                "detach_curve" => "the curve to detach is missing or not usable",
+                "curve_does_not_use_point" => "the curve does not use the point",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -343,15 +404,16 @@ impl SketchError {
                 "empty_entities" => "sketchEntities is empty",
                 "null_entry" => "sketchEntities holds a null entry",
                 "foreign_entry" => "an entry of sketchEntities belongs to a different sketch",
-                // The §6.5-specific rejections (code 3 each — UNCERTAIN item 41).
+                // The move, copy and scale rejections.
                 "null_transform" => "transform was not supplied",
-                "non_similarity_transform" => "transform is not a rigid-plus-uniform-scale matrix",
+                "non_similarity_transform" => {
+                    "invalid transform, only uniform scaling is supported"
+                }
                 "null_reference_point" => "referencePoint was not supplied",
-                "nonfinite_reference_point" => "referencePoint must be finite",
-                "nonpositive_scale_factor" => "scaleFactor must be positive",
-                "text_entry" => "sketch text cannot be scaled",
-                "fixed_entry" => "fixed entities cannot be scaled",
-                "nothing_left" => "nothing usable remains in sketchEntities",
+                "nonpositive_scale_factor" => "scale factor cannot be zero or negative",
+                "text_entry" => "sketchEntities cannot contain a SketchText",
+                "fixed_entry" => "sketchEntities cannot contain a fixed entity",
+                "nothing_left" => "no entities available in sketchEntities",
                 "degenerate_transform" => "transform produces degenerate geometry",
                 "blocked_by_fixed" => "the edit would move a fixed entity",
                 "attached_curve_conflict" => "a curve attached to a moved point cannot follow it",
@@ -361,27 +423,132 @@ impl SketchError {
                 _ => "the edit input is not usable",
             },
             Self::AutoConstrainInput(cond) => match *cond {
-                // The §17.2 setter rejections (code 3 — UNCERTAIN item 80).
-                "datumPoint" => "datumPoint has an unacceptable value",
-                "dimensionStrategy" => "dimensionStrategy has an unacceptable value",
+                // The input setters.
+                "datum_point" => {
+                    "the datum point is not usable or is not a point of the input's sketch"
+                }
+                "api_unavailable" => "this member cannot be used at present",
+                "dimensionStrategy" => "the dimension strategy value is out of range",
                 "interLoopDimensionStrategy" => {
-                    "interLoopDimensionStrategy has an unacceptable value"
+                    "the inter-loop dimension strategy value is out of range"
                 }
                 "symmetricDimensionStrategy" => {
-                    "symmetricDimensionStrategy has an unacceptable value"
+                    "the symmetric dimension strategy value is out of range"
                 }
                 "linearDiameterDimensionPreference" => {
-                    "linearDiameterDimensionPreference has an unacceptable value"
+                    "the linear diameter dimension preference value is out of range"
                 }
-                "resultOption" => "resultOption has an unacceptable value",
-                // The §17.3 validator gates (code 3 with a null result — UNCERTAIN item 81).
-                "empty_sketch" => "sketch must contain points or at least two curves",
-                "entity_limit" => "sketch has too many points and curves",
-                "datum_point" => "datumPoint is not a point of this sketch",
-                "strategy_requires_option2" => "dimension strategies require Option2",
+                "resultOption" => "the result option value is out of range",
+                // The input validator.
+                "empty_sketch" => "auto-constrain cannot run on an empty sketch",
+                "entity_limit" => "the sketch has too many entities for auto-constrain",
+                "recipe_requires_option2" => {
+                    "dimensionStrategy, interLoopDimensionStrategy, symmetricDimensionStrategy and linearDiameterDimensionPreference work only with Option2: reset them to their defaults or choose Option2"
+                }
                 _ => "an argument has an unacceptable value",
             },
+            Self::InvalidExpression => "the expression cannot be evaluated",
+            Self::PatternInput(cond) => match *cond {
+                "entity_not_in_sketch" => "an entity does not belong to this sketch",
+                "invalid_entity" => "the value holds a missing or unusable entity",
+                "direction_one_not_set" => "direction one must be set before direction two",
+                "quantity_one_not_set" => "quantity one must be set first",
+                "quantity_two_not_set" => "quantity two must be set first",
+                "suppression_length" => {
+                    "the value must have one entry less than quantity one times quantity two"
+                }
+                "cannot_deduce_axes" => {
+                    "the pattern axes cannot be found from the direction entities"
+                }
+                _ => "the pattern input is not usable",
+            },
+            Self::OffsetInput(cond) => match *cond {
+                "invalid_curve" => "invalid curve in curves",
+                "curve_not_in_sketch" => "curve not in this sketch",
+                "dimension_point_not_on_curve" => "dimension point not on a curve",
+                "creation_failed" => "failed to create constraint: offset creation failed",
+                "could_not_offset" => "failed to create constraint: could not offset curves",
+                "no_geometry" => {
+                    "failed to create constraint: the sketch offset created no geometry"
+                }
+                "not_simple_chain" => {
+                    "failed to create constraint: offset profile must be a simple (possibly closed) chain of curves"
+                }
+                _ => "the offset input is not usable",
+            },
+            Self::SlotInput(cond) => match *cond {
+                "startPoint" => "the slot needs a start point",
+                "centerPoint" => "the slot needs a center point",
+                "endPoint" => "the slot needs an end point unless its length and angle are given",
+                "width" => "the slot needs a width",
+                "width_not_positive" => "the slot width must be greater than zero",
+                "length_not_positive" => "the slot length must be greater than zero",
+                "half_length_not_positive" => "the slot half length must be greater than zero",
+                "radius_not_positive" => "the slot radius must be greater than zero",
+                "angle_out_of_range" => {
+                    "the slot angle must lie strictly between zero and the limit"
+                }
+                "start_not_on_sketch" => "the slot start point is not on this sketch",
+                "end_not_on_sketch" => "the slot end point is not on this sketch",
+                "center_not_on_sketch" => "the slot center point is not on this sketch",
+                "creation_failed" => "the slot could not be created",
+                "center_start_coincident_radius" => {
+                    "the slot center and start points must differ when a radius is given"
+                }
+                "center_start_coincident_angle" => {
+                    "the slot center and start points must differ when an angle is given"
+                }
+                "center_start_coincident" => "the slot center and start points must differ",
+                "center_end_coincident" => "the slot center and end points must differ",
+                "start_end_coincident" => "the slot start and end points must differ",
+                "end_on_start_ray" => {
+                    "the slot end point lies on the ray from the center through the start point"
+                }
+                "base_arc_degenerate" => "the slot's centre arc has no radius",
+                "width_too_wide" => "the slot width must be less than twice the centre arc radius",
+                "collinear" => "the slot center, start and end points lie on one line",
+                "endPointRequired" => "the slot needs an end point",
+                "pointOnArc" => "the slot needs a point on its arc",
+                "start_on_arc_coincident" => "the slot start point and point on arc must differ",
+                "end_on_arc_coincident" => "the slot end point and point on arc must differ",
+                "three_points_collinear" => {
+                    "the slot start point, end point and point on arc lie on one line"
+                }
+                "invalid_arc" => "the three slot points do not define an arc",
+                _ => "the slot input is not usable",
+            },
             Self::InternalValidation(cond) => match *cond {
+                "tangent_not_line" => {
+                    "internal check failed: a tangent argument is not a sketch line"
+                }
+                "circle_not_computed" => "internal check failed: the circle could not be computed",
+                "state_entry" => "internal check failed: an entry is not a curve of this sketch",
+                "project_nothing" => "internal check failed: the projection produced no geometry",
+                "transform_not_rigid" => {
+                    "internal check failed: the sketch transform must be a rigid, unscaled transform"
+                }
+                "detach_point" => {
+                    "internal check failed: the point is not a sketch point of this sketch"
+                }
+                "detach_not_a_curve" => {
+                    "internal check failed: the entity to detach is not a sketch curve"
+                }
+                "intersections_curve" => {
+                    "internal check failed: the curve is not a sketch curve of this sketch"
+                }
+                "intersections_candidate" => {
+                    "internal check failed: an intersection candidate is not a sketch curve of this sketch"
+                }
+                "intersections_no_curves" => {
+                    "internal check failed: there are no curves to intersect with"
+                }
+                "curve_role_point" => "internal check failed: the curve has no point in that role",
+                // The retired Sketch.offset's internal checks: an entry that is
+                // not a curve of this sketch, a line along the sketch normal.
+                "offset_entry" => "internal check failed: an entry is not a curve of this sketch",
+                "offset_direction_undefined" => {
+                    "internal check failed: a line along the sketch normal has no offset side"
+                }
                 // A SketchPoint argument owned by another sketch, for the creators that
                 // report it as an internal check (code 2).
                 "start_point_foreign" => {
@@ -428,15 +595,61 @@ impl SketchError {
                 }
                 // The retired Sketch.offset's empty-chain check.
                 "empty_curve_chain" => "internal check failed: the ordered curve chain is empty",
-                // The §9.1 add's missing-definition check: a createInput2/createInput3 input
-                // without a setAs* definition fails code 2 (§22.2 checked this for
-                // createInput3 — UNCERTAIN item 54).
-                "missing_text_definition" => {
-                    "internal check failed: the text input has no definition"
+                "pattern_out_of_memory" => {
+                    "internal check failed: there is not enough memory for a pattern this large"
                 }
-                // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1: radii
-                // 3,1 spanning 0…2 raise code 2 in both creators — UNCERTAIN item 56).
-                "ellipse_required" => "internal check failed: an ellipse is required",
+                "polygon_out_of_memory" => {
+                    "internal check failed: there is not enough memory for a polygon with this many edges"
+                }
+                // SketchTexts.add produced no text: an input from createInput2/createInput3
+                // without a setAs* definition, or a multi-line box of zero width or height.
+                "text_not_created" => "internal check failed: no text was created",
+                // The §10.2 dimension creators' argument conversions (code 2).
+                "pointOne" => {
+                    "internal check failed: pointOne is not a sketch point of this sketch"
+                }
+                "pointTwo" => {
+                    "internal check failed: pointTwo is not a sketch point of this sketch"
+                }
+                "centerLine" => {
+                    "internal check failed: centerLine is not a sketch line of this sketch"
+                }
+                "entity" => {
+                    "internal check failed: entity is not a sketch circle or arc of this sketch"
+                }
+                "ellipse" => {
+                    "internal check failed: ellipse is not a sketch ellipse of this sketch"
+                }
+                "circleOne" => {
+                    "internal check failed: circleOne is not a sketch circle or arc of this sketch"
+                }
+                "circleTwo" => {
+                    "internal check failed: circleTwo is not a sketch circle or arc of this sketch"
+                }
+                // The tangent-distance creator's tangent-point search: a point at the
+                // circle's centre or on it, coincident centres, or entities off the
+                // circle's plane.
+                "tangent_point_search" => {
+                    "internal check failed: no tangent point can be found for these entities"
+                }
+                // The §11.2 constraint creators' argument conversions: an entity that no
+                // longer exists or is of the wrong family for a typed parameter.
+                "lineOne" => "internal check failed: lineOne is not a sketch line of this sketch",
+                "lineTwo" => "internal check failed: lineTwo is not a sketch line of this sketch",
+                "line" => "internal check failed: line is not a sketch line of this sketch",
+                "curve" => "internal check failed: curve is not a sketch curve of this sketch",
+                "curveOne" => {
+                    "internal check failed: curveOne is not a sketch curve of this sketch"
+                }
+                "curveTwo" => {
+                    "internal check failed: curveTwo is not a sketch curve of this sketch"
+                }
+                "entityOne" => "internal check failed: entityOne is not an entity of this sketch",
+                "entityTwo" => "internal check failed: entityTwo is not an entity of this sketch",
+                "point" => "internal check failed: point is not a sketch point of this sketch",
+                "sketchEntity" => {
+                    "internal check failed: sketchEntity is not an entity of this sketch"
+                }
                 // A control-point spline request with too few points to compute a curve.
                 "spline_not_computed" => "internal check failed: the spline could not be computed",
                 _ => "internal check failed",

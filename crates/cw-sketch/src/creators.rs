@@ -1,6 +1,6 @@
 //! The §8 curve creators and the §8.2 polygon/rectangle helpers. Every factory validates in
 //! the order that matches the reference behaviour, and every rejection returns the error code
-//! Fusion reports for it (see `error.rs` for the mapping).
+//! the original reports for it (see `error.rs` for the mapping).
 //!
 //! Point inputs follow §2.3/§2.4: a `Point3D` input creates a fresh point (the raw path), and a
 //! `SketchPoint` input shares the existing point and checks it belongs to this sketch (the
@@ -10,26 +10,21 @@
 //! Curve inputs are `Option<EntityId>`: `None` is the null-curve input of the chamfer, blend and
 //! fillet families (error code 3), because the entity id itself is never nullable.
 
-use cw_geom::{Arc3D, Ellipse3D, EllipticalArc3D};
+use cw_geom::{Ellipse3D, EllipticalArc3D};
 use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
 use crate::error::SketchError;
+use crate::lists::SketchLineList;
 use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
 
 /// The degenerate-input tolerances, chosen to match the reference behaviour (all lengths in
-/// centimetres, the Fusion unit).
+/// centimetres, the API unit).
 const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
 const ANGLE_TOL: f64 = 1e-5;
-const FILLET_MIN_RADIUS: f64 = 1e-6;
 
 /// A chamfer input line: its id and its current geometry.
 type ChamferLine = (EntityId, SketchLine);
-
-/// The largest polygon edge count the crate accepts. The reference records no upper bound
-/// (U-38); the crate refuses larger counts (code 3) so a huge count cannot exhaust memory
-/// before any geometry is created.
-pub const MAX_POLYGON_EDGES: u32 = 10_000;
 
 /// The spline-degree input set (§8.9): `ControlPointsDegreeSet` accepts three or five.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,13 +126,6 @@ fn push(
     sketch.push_curve(kind, geometry, refs)
 }
 
-/// Projects `p` onto the line through `a` with direction `d` (the foot of the perpendicular).
-fn foot_of_perpendicular(a: Point3, d: Vector3, p: Point3) -> Point3 {
-    let d_unit = d.normalized();
-    let t = (p - a).dot(d_unit);
-    a + d_unit * t
-}
-
 /// The unit vector perpendicular to `dir` inside the sketch plane (sketch-space convention:
 /// `normal × dir`).
 fn in_plane_perp(dir: Vector3, normal: Vector3) -> Vector3 {
@@ -201,18 +189,26 @@ fn angle_of(centre: Point3, dir: Vector3, p: Point3) -> f64 {
 }
 
 impl Sketch {
+    /// §7.3 `SketchPoints.add(Point3D point)`: a visible, standalone sketch point at `point`
+    /// (sketch space), the same as the Point command. A null point fails with code 3.
+    pub fn add_point(&mut self, point: Option<Point3>) -> Result<EntityId, SketchError> {
+        let point = point.ok_or(SketchError::InvalidParameter("point"))?;
+        Ok(self.add_raw_point(point))
+    }
+
     // ------------------------------------------------------------------
     // §8.2 rectangles, chamfers, fillets, polygons
     // ------------------------------------------------------------------
 
     /// §8.2.1 `addTwoPointRectangle(Base pointOne, Base pointTwo)`: the rectangle on the
-    /// X/Y-projected corners. Zero projection → code 3 `InvalidArgument("")` (the
-    /// projection guard is unverified — the arms are registered).
+    /// X/Y-projected corners: pointOne, its x neighbour, pointTwo, its y neighbour. A corner
+    /// level with pointOne in x or y (within the point tolerance) fails with code 3
+    /// (`InvalidArgument("")`).
     pub fn add_two_point_rectangle(
         &mut self,
         point_one: PointArg,
         point_two: PointArg,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         let (p1, _) =
             self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
@@ -229,19 +225,22 @@ impl Sketch {
             p2,
             Point3::new(p1.x, p2.y, p2.z),
         ];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// §8.2.2 `addThreePointRectangle(Base pointOne, Base pointTwo, Point3D pointThree)`:
     /// pointOne and pointTwo are the base edge (shared), pointThree is a raw Point3D that sets
-    /// the height (the perpendicular distance from the edge line, on either side — the side
-    /// mapping is registered).
+    /// the height (the perpendicular distance from the edge line, on pointThree's side). The
+    /// lines run pointOne → pointTwo → the corner across from pointTwo → the corner across
+    /// from pointOne → pointOne, counter-clockwise when pointThree is left of the base and
+    /// clockwise when it is right. A pointThree on the base line fails with code 3.
     pub fn add_three_point_rectangle(
         &mut self,
         point_one: PointArg,
         point_two: PointArg,
         point_three: Point3,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         let (p1, _) =
             self.resolve_owned("pointOne", CONV_COND, point_one, ForeignStyle::Internal)?;
         let (p2, _) =
@@ -265,16 +264,19 @@ impl Sketch {
         // The four corners are p1, p2, p2+side*h, p1+side*h — build them directly.
         let side_vec = side * height;
         let corners = [p1, p2, p2 + side_vec, p1 + side_vec];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// §8.2.3 `addCenterPointRectangle(Point3D centerPoint, Base cornerPoint)`: the centre is a
-    /// raw Point3D, the corner point-like (the foreign style is Rectangle — code 2).
+    /// raw Point3D, the corner point-like (the foreign style is Rectangle — code 2). The lines
+    /// run from the given corner to its x neighbour, the opposite corner and its y neighbour;
+    /// a corner level with the centre in x or y fails with code 3.
     pub fn add_center_point_rectangle(
         &mut self,
         center_point: Point3,
         corner_point: PointArg,
-    ) -> Result<Vec<EntityId>, SketchError> {
+    ) -> Result<SketchLineList, SketchError> {
         if !is_finite(center_point.x) || !is_finite(center_point.y) || !is_finite(center_point.z) {
             return Err(SketchError::InvalidArgument("centerPoint"));
         }
@@ -284,19 +286,28 @@ impl Sketch {
             corner_point,
             ForeignStyle::Internal,
         )?;
-        let dx = corner.x - center_point.x;
-        let dy = corner.y - center_point.y;
+        // The opposite corner mirrors the given one through the centre; the other two sit
+        // along x and along y from the given corner. A neighbour on the given corner (the
+        // corner level with the centre in x or y) is refused.
+        let opposite = Point3::new(
+            2.0 * center_point.x - corner.x,
+            2.0 * center_point.y - corner.y,
+            2.0 * center_point.z - corner.z,
+        );
+        let dx = opposite.x - corner.x;
+        let dy = opposite.y - corner.y;
         if !is_finite(dx) || !is_finite(dy) || dx.abs() <= GEOMETRY_TOL || dy.abs() <= GEOMETRY_TOL
         {
             return Err(SketchError::InvalidArgument("cornerPoint"));
         }
         let corners = [
-            Point3::new(center_point.x - dx, center_point.y - dy, center_point.z),
-            Point3::new(center_point.x + dx, center_point.y - dy, center_point.z),
-            Point3::new(center_point.x + dx, center_point.y + dy, center_point.z),
-            Point3::new(center_point.x - dx, center_point.y + dy, center_point.z),
+            corner,
+            Point3::new(corner.x + dx, corner.y, corner.z),
+            opposite,
+            Point3::new(corner.x, corner.y + dy, corner.z),
         ];
-        Ok(self.push_rectangle(&corners))
+        let lines = self.push_rectangle(&corners);
+        Ok(self.line_list(&lines))
     }
 
     /// Pushes the four shared-corner lines of a rectangle: exactly four shared corners, zero
@@ -581,9 +592,28 @@ impl Sketch {
 
     /// §8.2.5 polygons. The scribed polygon takes a centre, an edge count, a starting angle, a
     /// radius and the inscribed flag; the edge polygon snaps the two edge points exactly and
-    /// walks the rest around the computed centre. An edge count above
-    /// [`MAX_POLYGON_EDGES`] is refused (code 3) before anything is allocated.
-    pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
+    /// walks the rest around the computed centre. An edge count below 3 is refused (code 3);
+    /// there is no upper limit, but a count whose points and lines cannot be stored fails
+    /// as an internal failure (code 2) before anything is created.
+    pub fn add_polygon(&mut self, input: PolygonInput<'_>) -> Result<SketchLineList, SketchError> {
+        let lines = self.polygon_lines(input)?;
+        Ok(self.line_list(&lines))
+    }
+
+    /// The §18 line list of the created lines `ids`, in order.
+    fn line_list(&self, ids: &[EntityId]) -> SketchLineList {
+        SketchLineList::new(
+            ids.iter()
+                .filter_map(|id| match self.entity_by_id(*id) {
+                    Some(crate::entity::SketchEntity::Curve(c)) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// The polygon creator behind [`Self::add_polygon`]: the created line ids in order.
+    fn polygon_lines(&mut self, input: PolygonInput<'_>) -> Result<Vec<EntityId>, SketchError> {
         match input {
             PolygonInput::Scribed {
                 center_point,
@@ -598,9 +628,7 @@ impl Sketch {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
                 }
-                if edge_count > MAX_POLYGON_EDGES {
-                    return Err(SketchError::InvalidArgument("edgeCount"));
-                }
+                self.reserve_polygon(edge_count)?;
                 if radius <= 0.0 {
                     return Err(SketchError::InvalidParameter("radius"));
                 }
@@ -631,9 +659,7 @@ impl Sketch {
                 if edge_count < 3 {
                     return Err(SketchError::InvalidParameter("edgeCount"));
                 }
-                if edge_count > MAX_POLYGON_EDGES {
-                    return Err(SketchError::InvalidArgument("edgeCount"));
-                }
+                self.reserve_polygon(edge_count)?;
                 let (p1, _) = self.resolve_owned(
                     "pointOne",
                     CONV_COND,
@@ -661,16 +687,29 @@ impl Sketch {
         }
     }
 
+    /// Reserve room for a polygon of `edge_count` edges — its corner points, its lines and
+    /// their vertex list — failing with code 2 when the memory is not available.
+    fn reserve_polygon(&mut self, edge_count: u32) -> Result<(), SketchError> {
+        let n = edge_count as usize;
+        let mut vertices: Vec<Point3> = Vec::new();
+        n.checked_mul(2)
+            .and_then(|m| m.checked_add(1))
+            .ok_or(())
+            .and_then(|m| self.entities.try_reserve(m).map_err(|_| ()))
+            .and_then(|()| vertices.try_reserve_exact(n).map_err(|_| ()))
+            .map_err(|()| SketchError::InternalValidation("polygon_out_of_memory"))
+    }
+
     /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint around
     /// `centre` (a handle keeps the caller's SketchPoint; a raw centre gets a fresh point).
     /// Returns the line ids; an identical Polygon constraint is already present → the
-    /// verified code-3 duplicate error (item 14).
+    /// code-3 duplicate error.
     fn push_polygon(
         &mut self,
         vertices: &[Point3],
         centre: PointArg,
     ) -> Result<Vec<EntityId>, SketchError> {
-        // Item 14 (checked 2026-12-21): Fusion refuses a second polygon constraint on the
+        // The original refuses a second polygon constraint on the
         // same polygon points with code 3 and leaves nothing behind. It matches the existing
         // constraint by object identity of the polygon's points; the crate's fresh entities
         // per call can never match by identity, so the equivalent check is the geometric
@@ -704,8 +743,8 @@ impl Sketch {
         Ok(lines)
     }
 
-    /// The duplicate check behind item 14: true when an existing Polygon constraint already
-    /// covers `vertices` — the same line chain with exactly equal endpoints. Fusion
+    /// The polygon duplicate check: true when an existing Polygon constraint already
+    /// covers `vertices` — the same line chain with exactly equal endpoints. The original
     /// decides by object identity; the crate's per-call entity ids are always fresh, so
     /// exact geometric identity is the faithful equivalent.
     fn has_polygon_constraint(&self, vertices: &[Point3]) -> bool {
@@ -730,75 +769,6 @@ impl Sketch {
                     l.start() == vertices[i] && l.end() == vertices[(i + 1) % n]
                 })
         })
-    }
-
-    /// §8.3 fillet: trims both inputs at the tangency points (the corner-side endpoint is
-    /// replaced, the hint side kept), stores the tangent arc and records one Tangent
-    /// constraint per trimmed input (§22.1: the fillet adds two tangencies). It adds no
-    /// dimension. The trimmed ends keep their sketch points when no other curve uses them
-    /// (a point shared with another curve stays there and the input gets a fresh point),
-    /// and the arc shares the two tangency points; its centre gets a point of its own.
-    /// Everything is planned before the sketch changes. Line-line pairs only — other pairs
-    /// are a registered simplification (`UNCERTAIN.md` item 17).
-    pub fn add_fillet(
-        &mut self,
-        first_entity: Option<EntityId>,
-        first_entity_point: PointArg,
-        second_entity: Option<EntityId>,
-        second_entity_point: PointArg,
-        radius: f64,
-    ) -> Result<EntityId, SketchError> {
-        if !is_finite(radius) || radius <= FILLET_MIN_RADIUS {
-            return Err(SketchError::InvalidGeometry("fillet_failed"));
-        }
-        let (side_one, _) = self.resolve_owned(
-            "firstEntityPoint",
-            CONV_COND,
-            first_entity_point,
-            ForeignStyle::NotOnSketch,
-        )?;
-        let (side_two, _) = self.resolve_owned(
-            "secondEntityPoint",
-            CONV_COND,
-            second_entity_point,
-            ForeignStyle::NotOnSketch,
-        )?;
-        let (id1, id2) = match (first_entity, second_entity) {
-            (Some(a), Some(b)) => (a, b),
-            _ => return Err(SketchError::InvalidParameter("firstEntity")),
-        };
-        let (c1, c2) = (self.curve_at(id1)?, self.curve_at(id2)?);
-        let (arc, corner, t1, t2) = fillet_arc(&c1, side_one, &c2, side_two, radius)?;
-        let (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) = (&c1.curve, &c2.curve) else {
-            return Err(SketchError::InvalidGeometry("fillet_failed"));
-        };
-        // Trim each input at its tangency point: the corner-side endpoint is replaced and
-        // the hint-side portion kept (§22.1 fixture: AB (1,1)→(4.8,1), BD (5,1.2)→(5,4)).
-        let trim1 = self.plan_line_trim(id1, l1, corner_end(l1, corner), t1)?;
-        let trim2 = self.plan_line_trim(id2, l2, corner_end(l2, corner), t2)?;
-        let p1 = self.commit_line_trim(trim1);
-        let p2 = self.commit_line_trim(trim2);
-        let centre = self.add_raw_point(arc.center());
-        let arc_id = push(
-            self,
-            CurveKind::Arc,
-            CurveGeometry::Arc(arc),
-            vec![centre, p1, p2],
-        );
-        // One tangency constraint per trimmed input. Fusion ties the fillet to each input
-        // with a point-on-curve constraint and the result is recorded as two tangencies;
-        // the crate models the pair at curve level.
-        self.constraints
-            .push(crate::constraints::GeometricConstraint::Tangent {
-                first: arc_id,
-                second: id1,
-            });
-        self.constraints
-            .push(crate::constraints::GeometricConstraint::Tangent {
-                first: arc_id,
-                second: id2,
-            });
-        Ok(arc_id)
     }
 
     /// The curve geometry at `id` on this sketch, looked up by id.
@@ -876,27 +846,108 @@ impl Sketch {
         Ok(id)
     }
 
-    /// §8.4.2 `SketchTangentCircleCircleCircle::add(...)`: the tangent circle to three input
-    /// curves (Apollonius). A three-tangent-circle solver is not in cw-geom yet;
-    /// the arm is wired but the solver call is registered (item: Apollonius solver).
-    pub fn add_tangent_circle_circle_circle(
+    /// §8.4 `SketchCircles.addByTwoTangents(tangentOne, tangentTwo, radius, hintPoint)`: the
+    /// circle of `radius` tangent to the two lines (taken as infinite) in the quadrant that
+    /// holds the hint. With d1, d2 the lines' unit directions (d2 reversed when d1 × d2
+    /// points below the sketch plane), P their crossing and w = hint − P, the hint's sides
+    /// are σa = sign of w·(+Z × d1) and σb = sign of w·(d2 × +Z), zero counting as positive;
+    /// the centre is P + u·r / sin θ with u = unit(σb·d1 + σa·d2) and θ the angle between u
+    /// and the lines. A radius below 1e-10 (or NaN) takes the circle from the hint instead:
+    /// the centre is the hint's foot on that bisector, the radius its distance from P times
+    /// sin θ. Parallel lines ignore the radius: the circle sits midway between them at the
+    /// hint's foot on line one, with half the gap as its radius, and its normal is
+    /// (Q2 − Q1) × d2 (−Z when line one is to the right of line two). The circle gets a new
+    /// centre point; the lines are not changed and no constraint is added.
+    ///
+    /// Checks, in order: a missing line or hint (`InvalidArgument("tangentOne")`,
+    /// `"tangentTwo"`, `"radius"` for a radius ≤ 0, `"hintPoint"`; code 3); an argument
+    /// that is not a line of this sketch (`InternalValidation("tangent_not_line")`, code 2);
+    /// no circle — the same or collinear lines, a zero-length line, a hint at the crossing,
+    /// a resulting radius of 1e-6 cm or less (`InternalValidation("circle_not_computed")`,
+    /// code 2).
+    pub fn add_circle_by_two_tangents(
         &mut self,
-        _first: Option<EntityId>,
-        _second: Option<EntityId>,
-        _third: Option<EntityId>,
+        tangent_one: Option<EntityId>,
+        tangent_two: Option<EntityId>,
+        radius: f64,
+        hint_point: Option<Point3>,
     ) -> Result<EntityId, SketchError> {
-        Err(SketchError::InternalValidation("apollonius solver"))
+        let one = tangent_one.ok_or(SketchError::InvalidArgument("tangentOne"))?;
+        let two = tangent_two.ok_or(SketchError::InvalidArgument("tangentTwo"))?;
+        if radius <= 0.0 {
+            return Err(SketchError::InvalidArgument("radius"));
+        }
+        let hint = hint_point.ok_or(SketchError::InvalidArgument("hintPoint"))?;
+        let l1 = self.tangent_line(one)?;
+        let l2 = self.tangent_line(two)?;
+        let (centre, normal, r) =
+            two_tangent_circle(&l1, &l2, radius, hint).ok_or(not_computed())?;
+        self.push_tangent_circle(centre, normal, r)
     }
 
-    /// §8.4.3 `SketchTangentCircleLineLine::add(...)`: the tangent circle to a curve and two
-    /// lines. Same disposition as above.
-    pub fn add_tangent_circle_line_line(
+    /// §8.4 `SketchCircles.addByThreeTangents(tangentOne, tangentTwo, tangentThree,
+    /// hintPoint)`: the circle tangent to the three lines (taken as infinite). With b12 the
+    /// bisector direction unit(d1 + d2) through the crossing of lines one and two, b23 that
+    /// of lines two and three, and p12, p23 their in-plane perpendiculars, the candidate
+    /// centres are, in order, b12 ∩ b23, b12 ∩ p23, p12 ∩ b23 and p12 ∩ p23; the hint's foot
+    /// on line three picks the nearest, an earlier candidate winning a tie. The radius is the
+    /// centre's distance from line one. When exactly one pair of lines is parallel the
+    /// circle lies on their midline with half their gap as radius, the two candidates being
+    /// the midline points at that distance from the other line. The circle gets a new centre
+    /// point; the lines are not changed and no constraint is added.
+    ///
+    /// Checks, in order: a missing line or hint (`InvalidArgument("tangentOne")`,
+    /// `"tangentTwo"`, `"tangentThree"`, `"hintPoint"`; code 3); an argument that is not a
+    /// line of this sketch (`InternalValidation("tangent_not_line")`, code 2); no circle —
+    /// three lines through one point, three parallel lines, a zero-length line, a degenerate
+    /// (zero) radius (`InternalValidation("circle_not_computed")`, code 2).
+    pub fn add_circle_by_three_tangents(
         &mut self,
-        _curve: Option<EntityId>,
-        _line_one: Option<EntityId>,
-        _line_two: Option<EntityId>,
+        tangent_one: Option<EntityId>,
+        tangent_two: Option<EntityId>,
+        tangent_three: Option<EntityId>,
+        hint_point: Option<Point3>,
     ) -> Result<EntityId, SketchError> {
-        Err(SketchError::InternalValidation("tangent circle solver"))
+        let one = tangent_one.ok_or(SketchError::InvalidArgument("tangentOne"))?;
+        let two = tangent_two.ok_or(SketchError::InvalidArgument("tangentTwo"))?;
+        let three = tangent_three.ok_or(SketchError::InvalidArgument("tangentThree"))?;
+        let hint = hint_point.ok_or(SketchError::InvalidArgument("hintPoint"))?;
+        let lines = [
+            self.tangent_line(one)?,
+            self.tangent_line(two)?,
+            self.tangent_line(three)?,
+        ];
+        let (centre, r) = three_tangent_circle(&lines, hint).ok_or(not_computed())?;
+        self.push_tangent_circle(centre, Vector3::Z, r)
+    }
+
+    /// The line `id` of this sketch, for the tangent-circle creators (code 2 otherwise).
+    fn tangent_line(&self, id: EntityId) -> Result<SketchLine, SketchError> {
+        match self.entity_by_id(id) {
+            Some(crate::entity::SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Line(l) => Ok(*l),
+                _ => Err(SketchError::InternalValidation("tangent_not_line")),
+            },
+            _ => Err(SketchError::InternalValidation("tangent_not_line")),
+        }
+    }
+
+    /// The tangent circle with a new centre point.
+    fn push_tangent_circle(
+        &mut self,
+        centre: Point3,
+        normal: Vector3,
+        radius: f64,
+    ) -> Result<EntityId, SketchError> {
+        let circle =
+            cw_geom::Circle3D::create_proper(centre, normal, radius).map_err(|_| not_computed())?;
+        let centre_id = self.add_raw_point(centre);
+        Ok(push(
+            self,
+            CurveKind::Circle,
+            CurveGeometry::Circle(circle),
+            vec![centre_id],
+        ))
     }
 
     // ------------------------------------------------------------------
@@ -904,9 +955,16 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.5 `SketchEllipse::add(Base centerPoint, Point3D majorAxisPoint, Point3D point)`: the
-    /// centre is point-like (the handle shares it), the axis point and the perimeter point are
-    /// raw Point3D. `majorAxisPoint` gives the major direction and radius `a`; the ellipse
-    /// passes through `point`, which sets the minor radius.
+    /// axis point and the perimeter point are raw Point3D. `majorAxisPoint` gives the major
+    /// direction and radius `a`; the ellipse passes through `point`, which sets the minor
+    /// radius.
+    ///
+    /// Created in order: a new centre point (a SketchPoint centre gives only its position and
+    /// is not shared), the ellipse, the major axis's end points (centre ∓ a along the major
+    /// direction) and its construction line, the minor axis's end points and line; then one
+    /// point-on-curve coincident constraint holds each axis end on the ellipse (major start,
+    /// major end, minor start, minor end). The axis lines are the ellipse's
+    /// [`SketchCurve::ellipse_axis_lines`](crate::entity::SketchCurve::ellipse_axis_lines).
     ///
     /// Every failure arm is the generic `InvalidArgument("")` (code 3): a non-finite input,
     /// `majorAxisPoint` or `point` at the centre, `point` on the major-axis line, and `point`
@@ -972,17 +1030,49 @@ impl Sketch {
         let ellipse =
             Ellipse3D::create_proper(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
                 .map_err(|_| SketchError::InvalidArgument(""))?;
-        let refs = vec![centre_id(self, center_point)];
+        // A new centre point (a SketchPoint centre gives only its position), the ellipse,
+        // then each axis — its two end points on the ellipse and the construction line —
+        // and one point-on-curve coincident per axis end.
+        let centre_point = self.add_raw_point(centre);
         let id = push(
             self,
             CurveKind::Ellipse,
             CurveGeometry::Ellipse(ellipse),
-            refs,
+            vec![centre_point],
         );
+        let mut ends = Vec::with_capacity(4);
+        let mut lines = Vec::with_capacity(2);
+        for (dir, radius) in [(axis, a), (across, b)] {
+            let from = centre - dir * radius;
+            let to = centre + dir * radius;
+            let p0 = self.add_raw_point(from);
+            let p1 = self.add_raw_point(to);
+            let line = push(
+                self,
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(from, to)),
+                vec![p0, p1],
+            );
+            if let Some(index) = self.entity_index(line)
+                && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
+            {
+                c.is_construction = true;
+            }
+            ends.extend([p0, p1]);
+            lines.push(line);
+        }
         if let Some(index) = self.entity_index(id)
             && let crate::entity::SketchEntity::Curve(c) = &mut self.entities[index]
         {
             c.ellipse_axes_swapped = swapped;
+            c.helper_lines = lines;
+        }
+        for point in ends {
+            self.constraints
+                .push(crate::constraints::GeometricConstraint::Coincident {
+                    first: point,
+                    second: id,
+                });
         }
         Ok(id)
     }
@@ -997,7 +1087,9 @@ impl Sketch {
     /// counter-clockwise.
     ///
     /// Non-perpendicular axes, a near-zero or full sweep and non-finite angles are code 3. A
-    /// negative sweep swaps the stored start/end pair (the arc invariant).
+    /// negative sweep swaps the stored start/end pair (the arc invariant). The arc gets new
+    /// centre, start and end points, created in that order; a SketchPoint centre gives only
+    /// its position.
     pub fn add_elliptical_arc_by_angle(
         &mut self,
         center_point: PointArg,
@@ -1040,14 +1132,16 @@ impl Sketch {
             return Err(SketchError::InvalidArgument("sweepAngle"));
         }
         let major_dir = major_axis.normalized();
-        let start = reduce_angle(start_angle);
+        // A negative sweep runs counter-clockwise from start + sweep back to the start.
+        let start = reduce_angle(start_angle + sweep_angle.min(0.0));
         let (swap, sweep_stored) = if sweep_angle < 0.0 {
             (true, -sweep_angle)
         } else {
             (false, sweep_angle)
         };
         // When the minor radius exceeds the major the canonical ellipse frame swaps the
-        // axes: the stored start/end angles shift by −π/2 (the derivation is registered).
+        // axes: the stored start/end angles shift by −π/2 (the stored major axis is the
+        // caller's minor one, a quarter turn on).
         let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
             (
                 in_plane_perp(major_dir, Vector3::Z),
@@ -1070,8 +1164,14 @@ impl Sketch {
             end_stored,
         ) {
             Ok(arc) => {
-                let refs = vec![centre_id(self, center_point)];
+                // New centre, start and end points (a negative sweep's stored start is the
+                // point at start + sweep), then the arc.
                 let _ = swap;
+                let refs: Vec<EntityId> =
+                    crate::solve::features(&CurveGeometry::EllipticalArc(arc))
+                        .into_iter()
+                        .map(|p| self.add_raw_point(p))
+                        .collect();
                 let id = push(
                     self,
                     CurveKind::EllipticalArc,
@@ -1089,7 +1189,9 @@ impl Sketch {
     /// ends given as points (counter-clockwise from start to end).
     ///
     /// Points that are not (nearly) on the ellipse are code 3 — the reference does not project
-    /// them onto the curve.
+    /// them onto the curve. The arc gets a new centre point (a SketchPoint centre gives only
+    /// its position); a SketchPoint start or end is shared by the arc, otherwise a new point
+    /// is made there.
     pub fn add_elliptical_arc_by_end_points(
         &mut self,
         center_point: PointArg,
@@ -1124,13 +1226,13 @@ impl Sketch {
         if !major_axis.is_perpendicular_to_with(minor_axis, Tolerance::GLOBAL) {
             return Err(SketchError::InvalidArgument("minorAxis"));
         }
-        let (start, _) = self.resolve_owned(
+        let (start, start_shared) = self.resolve_owned(
             "startPoint",
             CONV_COND,
             start_point,
             ForeignStyle::NotOnSketch,
         )?;
-        let (end, _) =
+        let (end, end_shared) =
             self.resolve_owned("endPoint", CONV_COND, end_point, ForeignStyle::NotOnSketch)?;
         let major_dir = major_axis.normalized();
         let (major_dir_stored, a_stored, b_stored, shift) = if b > a {
@@ -1170,9 +1272,12 @@ impl Sketch {
             reduce_angle(start_angle + shift + sweep),
         ) {
             Ok(arc) => {
-                let start_id = self.add_raw_point(start);
-                let end_id = self.add_raw_point(end);
-                let refs = vec![centre_id(self, center_point), start_id, end_id];
+                // A new centre (a SketchPoint centre gives only its position); a SketchPoint
+                // start or end is shared by the arc.
+                let centre_point = self.add_raw_point(centre);
+                let start_id = self.point_for(start_shared, start);
+                let end_id = self.point_for(end_shared, end);
+                let refs = vec![centre_point, start_id, end_id];
                 let id = push(
                     self,
                     CurveKind::EllipticalArc,
@@ -1191,11 +1296,10 @@ impl Sketch {
 
     /// §8.7 `SketchConicCurve::add(Point3D startPoint, Point3D endPoint, Point3D apexPoint,
     /// double rhoValue)`: the conic through the start/end points with the apex and the rho
-    /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the quadratic NURBS
-    /// built from the three control points (matches the reference behaviour).
-    ///
-    /// The §22.5 fixture's knots (√17/√20/5) contradict the committed [0,0,0,1,1,1]: kept as-is,
-    /// registered as a new UNCERTAIN item.
+    /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the rational
+    /// quadratic NURBS on the start, apex and end points, its knots running over the length
+    /// of the polyline through the shoulder point (`conic_nurbs`; §22.5: for A(1,1), B(5,1)
+    /// and apex T(3,3) the knots end at √17, √20 and 5 for ρ = .25, .5 and .75).
     pub fn add_conic(
         &mut self,
         start_point: Point3,
@@ -1215,11 +1319,9 @@ impl Sketch {
         if !is_finite(rho_value) || rho_value <= 0.0 || rho_value >= 1.0 {
             return Err(SketchError::InvalidArgument("rhoValue"));
         }
-        // A rho inside (0, 1) can still give a weight the kernel refuses (rho = 1e-310 makes
-        // the middle weight about 1e-310): that is reported as a bad rhoValue before any
-        // point is created.
-        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value)
-            .map_err(|_| SketchError::InvalidArgument("rhoValue"))?;
+        // A rho inside (0, 1) the kernel refuses (beyond 1e-11 of either end) and collinear
+        // points still create the conic: its curve is simply not built.
+        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value);
         let geometry = CurveGeometry::Conic {
             nurbs,
             rho: rho_value,
@@ -1246,10 +1348,10 @@ impl Sketch {
     /// with curvature enabled creates two SmoothConstraints; the default adds two
     /// tangencies) — and the inputs are not trimmed.
     ///
-    /// The spline's fit points are the two ends and, between them, one handle point per end
-    /// on the end's outward tangent at a tenth of the end-to-end distance (the same
-    /// magnitude at both ends, so the G1 tangents are equal). The blend shares the inputs'
-    /// end points when they have sketch points there.
+    /// The spline's fit points are the two ends; its shape comes from a tangent condition at
+    /// each end along the joined curve (see `blend_conditions`), with the joined curve's
+    /// curvature at each end too under G2. The blend shares the inputs' end points when they
+    /// have sketch points there.
     ///
     /// Every failure is code 3 and adds nothing: a null curve or point, the same curve twice,
     /// a curve that is not of this sketch, a closed curve (circles, ellipses, and any curve
@@ -1283,28 +1385,27 @@ impl Sketch {
         if id1 == id2 {
             return Err(SketchError::InvalidGeometry("blend_curves_must_differ"));
         }
-        let (e1, t1) = blend_end(&c1, side_one)?;
-        let (e2, t2) = blend_end(&c2, side_two)?;
-        let span = e1.distance_to(e2);
+        let j1 = blend_joint(&c1, side_one)?;
+        let j2 = blend_joint(&c2, side_two)?;
+        let span = j1.point.distance_to(j2.point);
         if !is_finite(span) || span <= GEOMETRY_TOL {
             return Err(SketchError::InvalidGeometry("blend_failed"));
         }
-        let handle = span / 10.0;
-        let fit_points = vec![e1, e1 + t1 * handle, e2 + t2 * handle, e2];
+        let conditions = blend_conditions(&j1, &j2, is_curvature_continuity)
+            .ok_or(SketchError::InvalidGeometry("blend_failed"))?;
+        let geometry = CurveGeometry::FittedSpline {
+            degree: crate::spline_fit::FIT_DEGREE as u32,
+            fit_points: vec![j1.point, j2.point],
+            conditions,
+            curve: None,
+        };
+        if crate::spline_fit::fitted_spline_curve(&geometry).is_none() {
+            return Err(SketchError::InvalidGeometry("blend_failed"));
+        }
         // Plan done: create the points and the spline.
-        let r1 = self.end_point_ref(&c1, e1);
-        let mid1 = self.add_raw_point(fit_points[1]);
-        let mid2 = self.add_raw_point(fit_points[2]);
-        let r2 = self.end_point_ref(&c2, e2);
-        let blend = push(
-            self,
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: 3,
-                fit_points,
-            },
-            vec![r1, mid1, mid2, r2],
-        );
+        let r1 = self.end_point_ref(&c1, j1.point);
+        let r2 = self.end_point_ref(&c2, j2.point);
+        let blend = push(self, CurveKind::FittedSpline, geometry, vec![r1, r2]);
         for input in [id1, id2] {
             self.constraints.push(if is_curvature_continuity {
                 crate::constraints::GeometricConstraint::Smooth {
@@ -1429,10 +1530,10 @@ impl Sketch {
     // ------------------------------------------------------------------
 
     /// §8.10 `SketchFitSpline::add(ObjectCollection fitPoints)`: the fitted spline through the
-    /// fit points. The public API takes **no degree**; the stored degree is 3 (the cubic
-    /// interpolation default — Fusion's fit is not modelled yet).
+    /// fit points. The public API takes **no degree**; the curve is the minimum-energy
+    /// degree-5 B-spline through the fit points (`spline_fit`), so the stored degree is 5.
     ///
-    /// Checked (2026-12-21): the collection count is checked before the entries are examined:
+    /// The collection count is checked before the entries are examined:
     /// a collection with fewer than two items fails code 3 with
     /// `InvalidGeometry("fit_points_length")` without inspecting them — the crate matches. A
     /// null collection fails code 3 `InvalidParameter("fitPoints")`, which a slice cannot
@@ -1459,8 +1560,10 @@ impl Sketch {
             || SketchError::InternalValidation("fit_point_foreign"),
         )?;
         let geometry = CurveGeometry::FittedSpline {
-            degree: 3,
+            degree: crate::spline_fit::FIT_DEGREE as u32,
             fit_points: resolved.iter().map(|(p, _)| *p).collect(),
+            conditions: Vec::new(),
+            curve: None,
         };
         let refs = self.spline_point_refs(&resolved);
         Ok(push(self, CurveKind::FittedSpline, geometry, refs))
@@ -1472,7 +1575,7 @@ impl Sketch {
 
     /// §8.11 `SketchFixedSpline::add(SketchNurbsCurve nurbsCurve)`: the fixed spline from a
     /// NURBS curve. A null or invalid curve is code 3 `InvalidArgument("nurbsCurve")`; the fit
-    /// points are empty (the WIP's control-point copy is fixed); the degree is the curve's
+    /// points are empty (the control points are copied as they are); the degree is the curve's
     /// own.
     pub fn add_fixed_spline(
         &mut self,
@@ -1511,77 +1614,95 @@ impl Sketch {
     // §6.5 helpers (read-only lists)
     // ------------------------------------------------------------------
 
-    /// §6.5 `findConnectedCurves`: the chain of end-connected curves containing the input,
-    /// in connection order. From the input curve's endpoints the traversal walks the chain:
-    /// an endpoint shared by exactly two curves (the curve being extended and one neighbour)
-    /// continues to the neighbour; a three-way junction stops the direction — §22.1's shared
-    /// B with branches AB, BD, BT returns only itself for every seed — and a free end (a
-    /// single curve) stops. A visited curve is never re-entered, so a cyclic chain returns
-    /// each curve once; the result starts with the input and follows the connection order
-    /// (the start endpoint's direction first, then the end endpoint's).
+    /// `findConnectedCurves(curve)`: the chain of curves connected to `curve` through shared
+    /// sketch points, in connection order from one free end to the other. A closed curve
+    /// (circle, ellipse, closed spline) returns only itself. From an open curve the walk runs
+    /// separately from its end point and from its start point: at a point used by more than
+    /// two curves (a junction) it stops; otherwise each curve using the point that is not yet
+    /// collected is appended and the walk continues from that curve's start point, then its
+    /// end point. The result is the start-side walk reversed, the input, then the end-side
+    /// walk. When the end-side walk comes round to the input's start (a closed chain) the
+    /// result is that loop, beginning after the input and ending with it.
     pub fn find_connected_curves(&self, curve: EntityId) -> Vec<EntityId> {
-        let mut result: Vec<EntityId> = Vec::new();
-        let mut visited: Vec<EntityId> = Vec::new();
-        let mut work: Vec<EntityId> = Vec::new();
-        result.push(curve);
-        visited.push(curve);
-        work.push(curve);
-        while let Some(id) = work.pop() {
-            let Some(entity) = self.entities.iter().find(|e| e.id() == id) else {
+        let Some((start, end)) = self.curve_end_points(curve) else {
+            return vec![curve];
+        };
+        let mut collected = vec![curve];
+        let mut end_side = Vec::new();
+        if let Some(p) = end {
+            self.walk_connected(p, &mut collected, &mut end_side);
+        }
+        let closed = start.is_some_and(|s| {
+            end_side.iter().any(|id| {
+                self.curve_end_points(*id)
+                    .is_some_and(|(a, b)| a == Some(s) || b == Some(s))
+            })
+        });
+        if closed {
+            end_side.push(curve);
+            return end_side;
+        }
+        let mut start_side = Vec::new();
+        if let Some(p) = start {
+            self.walk_connected(p, &mut collected, &mut start_side);
+        }
+        start_side.reverse();
+        start_side.push(curve);
+        start_side.extend(end_side);
+        start_side
+    }
+
+    /// The sketch points at an open curve's start and end (`None` for an end with no point);
+    /// `None` for a closed curve or an id that names no curve.
+    pub(crate) fn curve_end_points(
+        &self,
+        id: EntityId,
+    ) -> Option<(Option<EntityId>, Option<EntityId>)> {
+        let Some(crate::entity::SketchEntity::Curve(c)) = self.entity_by_id(id) else {
+            return None;
+        };
+        let shape = crate::trim::Shape::of(&c.curve)?;
+        if shape.closed() {
+            return None;
+        }
+        let (lo, hi) = shape.domain();
+        let point_at = |p: Point3| {
+            c.point_refs.iter().copied().find(|r| {
+                matches!(self.entity_by_id(*r),
+                    Some(crate::entity::SketchEntity::Point(q)) if q.point.distance_to(p) <= GEOMETRY_TOL)
+            })
+        };
+        Some((point_at(shape.point(lo)), point_at(shape.point(hi))))
+    }
+
+    /// One step of the connection walk from the sketch point `point`.
+    fn walk_connected(
+        &self,
+        point: EntityId,
+        collected: &mut Vec<EntityId>,
+        out: &mut Vec<EntityId>,
+    ) {
+        let users: Vec<(EntityId, Option<EntityId>, Option<EntityId>)> = self
+            .entities
+            .iter()
+            .filter_map(|e| {
+                let (s, t) = self.curve_end_points(e.id())?;
+                (s == Some(point) || t == Some(point)).then_some((e.id(), s, t))
+            })
+            .collect();
+        if users.len() > 2 {
+            return;
+        }
+        for (id, s, t) in users {
+            if collected.contains(&id) {
                 continue;
-            };
-            let crate::entity::SketchEntity::Curve(c) = entity else {
-                continue;
-            };
-            for ep in curve_endpoints(c) {
-                // The curves sharing this endpoint (the extended curve included).
-                let mut sharing: Vec<EntityId> = Vec::new();
-                for other in self.entities.iter() {
-                    let crate::entity::SketchEntity::Curve(oc) = other else {
-                        continue;
-                    };
-                    if curve_endpoints(oc)
-                        .iter()
-                        .any(|e| e.distance_to(ep) <= GEOMETRY_TOL)
-                    {
-                        let oid = other.id();
-                        if !sharing.contains(&oid) {
-                            sharing.push(oid);
-                        }
-                    }
-                }
-                // Two curves at the endpoint: continue to the single neighbour. Three or
-                // more: a junction, the direction stops. One: a free end, it stops too.
-                if sharing.len() == 2 {
-                    let neighbour = if sharing[0] == id {
-                        sharing[1]
-                    } else {
-                        sharing[0]
-                    };
-                    if !visited.contains(&neighbour) {
-                        visited.push(neighbour);
-                        result.push(neighbour);
-                        work.push(neighbour);
-                    }
-                }
+            }
+            collected.push(id);
+            out.push(id);
+            for p in [s, t].into_iter().flatten() {
+                self.walk_connected(p, collected, out);
             }
         }
-        result
-    }
-}
-
-/// The endpoint list of a curve's geometry (for the connection helpers).
-fn curve_endpoints(c: &crate::entity::SketchCurve) -> Vec<Point3> {
-    match &c.curve {
-        CurveGeometry::Line(l) => vec![l.start(), l.end()],
-        CurveGeometry::Arc(a) => vec![a.start_point(), a.end_point()],
-        CurveGeometry::Circle(circle) => vec![circle.center()],
-        CurveGeometry::Ellipse(_)
-        | CurveGeometry::EllipticalArc(_)
-        | CurveGeometry::Conic { .. }
-        | CurveGeometry::ControlPointSpline { .. }
-        | CurveGeometry::FittedSpline { .. }
-        | CurveGeometry::FixedSpline { .. } => Vec::new(),
     }
 }
 
@@ -1629,79 +1750,6 @@ fn trimmed_end(line: &SketchLine, corner: Point3, kept: Vector3) -> usize {
     } else {
         1
     }
-}
-
-/// The end of `line` nearer the corner (0 = start, 1 = end).
-fn corner_end(line: &SketchLine, corner: Point3) -> usize {
-    if line.start().distance_to(corner) <= line.end().distance_to(corner) {
-        0
-    } else {
-        1
-    }
-}
-
-/// The fillet arc: the arc of `radius` tangent to both input lines on the side points'
-/// side (the arc invariant: stored CCW about its own normal). Returns the arc with the
-/// inputs' corner (their intersection, the vertex the fillet cuts) and the two tangency
-/// points, so the caller can trim the inputs and record the tangency constraints.
-fn fillet_arc(
-    c1: &crate::entity::SketchCurve,
-    side_one: Point3,
-    c2: &crate::entity::SketchCurve,
-    side_two: Point3,
-    radius: f64,
-) -> Result<(Arc3D, Point3, Point3, Point3), SketchError> {
-    let (l1, l2) = match (&c1.curve, &c2.curve) {
-        (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => (*l1, *l2),
-        _ => return Err(SketchError::InvalidGeometry("fillet_failed")),
-    };
-    // The corner: the two inputs' intersection — the vertex the fillet cuts. Parallel
-    // inputs fail here as they fail below via the offset lines.
-    let corner = line_intersection(
-        l1.start(),
-        l1.end() - l1.start(),
-        l2.start(),
-        l2.end() - l2.start(),
-    )
-    .ok_or(SketchError::InvalidGeometry("fillet_failed"))?;
-    // The two offset lines (each at `radius` from its input, on the side point's side) and
-    // their intersection is the arc centre.
-    let d1 = (l1.end() - l1.start()).normalized();
-    let d2 = (l2.end() - l2.start()).normalized();
-    let n1 = in_plane_perp(d1, Vector3::Z);
-    let n2 = in_plane_perp(d2, Vector3::Z);
-    let side1 = if (side_one - l1.start()).dot(n1) >= 0.0 {
-        n1
-    } else {
-        -n1
-    };
-    let side2 = if (side_two - l2.start()).dot(n2) >= 0.0 {
-        n2
-    } else {
-        -n2
-    };
-    let o1_start = l1.start() + side1 * radius;
-    let o1_end = l1.end() + side1 * radius;
-    let o2_start = l2.start() + side2 * radius;
-    let o2_end = l2.end() + side2 * radius;
-    let centre = line_intersection(o1_start, o1_end - o1_start, o2_start, o2_end - o2_start)
-        .ok_or(SketchError::InvalidGeometry("fillet_failed"))?;
-    // The tangency points are the feet of the perpendiculars from the centre onto the
-    // inputs.
-    let t1 = foot_of_perpendicular(l1.start(), d1, centre);
-    let t2 = foot_of_perpendicular(l2.start(), d2, centre);
-    let start_angle = angle_of(centre, Vector3::X, t1);
-    let end_angle = angle_of(centre, Vector3::X, t2);
-    let arc = Arc3D::create_proper(
-        centre,
-        Vector3::Z,
-        Vector3::X,
-        radius,
-        start_angle,
-        end_angle,
-    )
-    .map_err(|_| SketchError::InvalidGeometry("fillet_failed"))?;
-    Ok((arc, corner, t1, t2))
 }
 
 /// The scribed polygon's vertices, walked counter-clockwise (§22.1: the returned lines
@@ -1781,75 +1829,239 @@ fn edge_polygon_vertices(
 /// The blend end of an open curve: its endpoint nearer `hint` and the unit tangent there,
 /// pointing out of the curve. Closed curves and ends without a tangent fail
 /// (`blend_failed`). A fitted spline's end tangent is taken along its end fit-point chord
-/// (the crate does not model Fusion's fit).
-fn blend_end(
+/// Where a blend meets one of its curves.
+struct BlendJoint {
+    /// The joint: the curve's end nearer the blend point.
+    point: Point3,
+    /// The curve's own unit direction at the joint.
+    direction: Vector3,
+    /// True when the joint is the curve's start.
+    at_start: bool,
+    /// The curve's curvature vector at the joint.
+    curvature: Vector3,
+}
+
+/// The joint of an open curve nearer `hint`. Closed curves, curves whose ends meet and ends
+/// without a tangent fail (code 3, `blend_failed`).
+fn blend_joint(
     curve: &crate::entity::SketchCurve,
     hint: Point3,
-) -> Result<(Point3, Vector3), SketchError> {
+) -> Result<BlendJoint, SketchError> {
     let failed = SketchError::InvalidGeometry("blend_failed");
-    // (start, end, outward tangent at start, outward tangent at end)
-    let (start, end, out_start, out_end) = match &curve.curve {
-        CurveGeometry::Line(l) => (l.start(), l.end(), l.start() - l.end(), l.end() - l.start()),
-        CurveGeometry::Arc(a) => {
-            let n = a.normal();
-            let (s, e) = (a.start_point(), a.end_point());
-            (s, e, -n.cross(s - a.center()), n.cross(e - a.center()))
-        }
-        CurveGeometry::EllipticalArc(ea) => {
-            let m = ea.major_axis();
-            let minor = ea.normal().cross(m).normalized();
-            let at = |t: f64| {
-                ea.center()
-                    + m * (ea.major_radius() * t.cos())
-                    + minor * (ea.minor_radius() * t.sin())
-            };
-            let d =
-                |t: f64| m * (-ea.major_radius() * t.sin()) + minor * (ea.minor_radius() * t.cos());
-            let t0 = ea.start_angle();
-            let t1 = t0 + ea.sweep();
-            (at(t0), at(t1), -d(t0), d(t1))
-        }
-        CurveGeometry::Conic { control_points, .. }
-        | CurveGeometry::ControlPointSpline { control_points, .. }
-        | CurveGeometry::FixedSpline { control_points, .. } => {
-            let n = control_points.len();
-            if n < 2 {
-                return Err(failed);
-            }
-            (
-                control_points[0],
-                control_points[n - 1],
-                control_points[0] - control_points[1],
-                control_points[n - 1] - control_points[n - 2],
-            )
-        }
-        CurveGeometry::FittedSpline { fit_points, .. } => {
-            let n = fit_points.len();
-            if n < 2 {
-                return Err(failed);
-            }
-            (
-                fit_points[0],
-                fit_points[n - 1],
-                fit_points[0] - fit_points[1],
-                fit_points[n - 1] - fit_points[n - 2],
-            )
-        }
-        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => return Err(failed),
-    };
+    if matches!(
+        curve.curve,
+        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_)
+    ) {
+        return Err(failed);
+    }
+    let shape = crate::trim::Shape::of(&curve.curve).ok_or(failed.clone())?;
+    let (lo, hi) = shape.domain();
+    let (start, end) = (shape.point(lo), shape.point(hi));
     if start.distance_to(end) <= GEOMETRY_TOL {
         return Err(failed);
     }
-    let (point, tangent) = if hint.distance_to(start) <= hint.distance_to(end) {
-        (start, out_start)
-    } else {
-        (end, out_end)
-    };
-    let length = tangent.length();
-    if !is_finite(length) || length <= GEOMETRY_TOL {
+    let at_start = hint.distance_to(start) <= hint.distance_to(end);
+    let t = if at_start { lo } else { hi };
+    let (point, d1) = shape.eval(t);
+    if d1.length() <= GEOMETRY_TOL {
         return Err(failed);
     }
-    Ok((point, tangent * (1.0 / length)))
+    Ok(BlendJoint {
+        point,
+        direction: d1.normalized(),
+        at_start,
+        curvature: shape.curvature(t),
+    })
+}
+
+/// The tangent (and, under G2, curvature) conditions of a blend from `first` to `second`.
+///
+/// G1: from the straight two-point fit, the start's handle-space tangent length sets the
+/// start condition along the first curve; the curve fitted with it gives the end's tangent
+/// length, which sets the end condition along the second curve (its own direction, turned
+/// round at its end); both then take the mean of the two lengths. G2: both tangents are
+/// unit vectors and each end also takes its curve's curvature vector — the start's before
+/// the first fit, the end's before the last.
+fn blend_conditions(
+    first: &BlendJoint,
+    second: &BlendJoint,
+    curvature: bool,
+) -> Option<Vec<crate::entity::FitCondition>> {
+    use crate::entity::FitCondition;
+    use crate::spline_fit::{fitted_curve, fitted_curve_with, handle_tangent};
+    let points = [first.point, second.point];
+    // The first curve's direction, turned round when the joint is its start; the second
+    // curve's, turned round when the joint is its end.
+    let out_of_first = if first.at_start {
+        -first.direction
+    } else {
+        first.direction
+    };
+    let into_second = if second.at_start {
+        second.direction
+    } else {
+        -second.direction
+    };
+    let straight = fitted_curve(&points)?;
+    let t0 = handle_tangent(&points, &straight, 0)?.length();
+    let start = |length: f64| FitCondition {
+        index: 0,
+        tangent: out_of_first * length,
+        curvature: curvature.then_some(first.curvature),
+    };
+    let end = |length: f64| FitCondition {
+        index: 1,
+        tangent: into_second * length,
+        curvature: curvature.then_some(second.curvature),
+    };
+    let start_length = if curvature { 1.0 } else { t0 };
+    let partial = fitted_curve_with(&points, &[start(start_length)])?;
+    let t1 = handle_tangent(&points, &partial, 1)?.length();
+    if curvature {
+        Some(vec![start(1.0), end(1.0)])
+    } else {
+        let mean = (t0 + t1) / 2.0;
+        Some(vec![start(mean), end(mean)])
+    }
+}
+
+/// The tangent-circle creators' failure when no circle results (code 2).
+fn not_computed() -> SketchError {
+    SketchError::InternalValidation("circle_not_computed")
+}
+
+/// The smallest radius the tangent-circle creators produce (cm).
+const TANGENT_MIN_RADIUS: f64 = 1e-6;
+/// Below this radius the two-tangent circle is taken from the hint (cm).
+const TANGENT_HINT_RADIUS: f64 = 1e-10;
+/// The point tolerance of the tangent-circle constructions (cm).
+const TANGENT_POINT_TOL: f64 = 1e-10;
+
+/// The unit direction of a line, `None` for a zero-length line.
+fn unit_direction(line: &SketchLine) -> Option<Vector3> {
+    let d = line.direction();
+    let len = d.length();
+    (len > 0.0).then(|| d * (1.0 / len))
+}
+
+/// The foot of `p` on the infinite line through `a` along the unit `d`.
+fn foot_on(a: Point3, d: Vector3, p: Point3) -> Point3 {
+    a + d * (p - a).dot(d)
+}
+
+/// The two-tangent circle (module docs of [`Sketch::add_circle_by_two_tangents`]): its
+/// centre, normal and radius.
+fn two_tangent_circle(
+    l1: &SketchLine,
+    l2: &SketchLine,
+    radius: f64,
+    hint: Point3,
+) -> Option<(Point3, Vector3, f64)> {
+    let d1 = unit_direction(l1)?;
+    let mut d2 = unit_direction(l2)?;
+    let n = Vector3::Z;
+    let crossing = line_intersection(l1.start(), d1, l2.start(), d2);
+    let Some(p) = crossing else {
+        // Parallel lines: midway between them at the hint's foot on line one.
+        let q1 = foot_on(l1.start(), d1, hint);
+        let q2 = foot_on(l2.start(), d2, q1);
+        let r = q1.distance_to(q2) / 2.0;
+        if r.is_nan() || r <= TANGENT_MIN_RADIUS {
+            return None;
+        }
+        let normal = (q2 - q1).cross(d2).normalized();
+        return Some((q1 + (q2 - q1) * 0.5, normal, r));
+    };
+    if d1.cross(d2).dot(n) < 0.0 {
+        d2 = -d2;
+    }
+    let w = hint - p;
+    if w.length() <= TANGENT_POINT_TOL {
+        return None;
+    }
+    let sign = |x: f64| if x >= 0.0 { 1.0 } else { -1.0 };
+    let side_a = sign(w.dot(n.cross(d1)));
+    let side_b = sign(w.dot(d2.cross(n)));
+    let edge = d1 * side_b;
+    let bisector = edge + d2 * side_a;
+    let len = bisector.length();
+    if len.is_nan() || len <= 0.0 {
+        return None;
+    }
+    let u = bisector * (1.0 / len);
+    let sin = u.cross(edge).length();
+    if sin.is_nan() || sin < TANGENT_POINT_TOL {
+        return None;
+    }
+    let (centre, r) = if radius >= TANGENT_HINT_RADIUS {
+        (p + u * (radius / sin), radius)
+    } else {
+        let f = foot_on(p, u, hint);
+        (f, f.distance_to(p) * sin)
+    };
+    (r > TANGENT_MIN_RADIUS).then_some((centre, n, r))
+}
+
+/// The three-tangent circle (docs of [`Sketch::add_circle_by_three_tangents`]): its centre
+/// and radius.
+fn three_tangent_circle(lines: &[SketchLine; 3], hint: Point3) -> Option<(Point3, f64)> {
+    let d = [
+        unit_direction(&lines[0])?,
+        unit_direction(&lines[1])?,
+        unit_direction(&lines[2])?,
+    ];
+    let a = [lines[0].start(), lines[1].start(), lines[2].start()];
+    let reference = foot_on(a[2], d[2], hint);
+    let distance_to = |i: usize, p: Point3| p.distance_to(foot_on(a[i], d[i], p));
+    let parallel = |i: usize, j: usize| d[i].cross(d[j]).length() < 1e-15;
+    let pairs = [(0, 1), (1, 2), (0, 2)];
+    let parallel_pairs: Vec<(usize, usize)> = pairs
+        .iter()
+        .copied()
+        .filter(|&(i, j)| parallel(i, j))
+        .collect();
+    let nearest = |candidates: &[Point3]| {
+        let mut best: Option<Point3> = None;
+        for c in candidates {
+            if best.is_none_or(|b| c.distance_to(reference) < b.distance_to(reference)) {
+                best = Some(*c);
+            }
+        }
+        best
+    };
+    let centre = match parallel_pairs.as_slice() {
+        [] => {
+            let p12 = line_intersection(a[0], d[0], a[1], d[1])?;
+            let p23 = line_intersection(a[1], d[1], a[2], d[2])?;
+            if p12.distance_to(p23) <= TANGENT_POINT_TOL {
+                return None;
+            }
+            let bisect = |x: Vector3, y: Vector3| {
+                let b = (x + y).normalized();
+                (b, Vector3::Z.cross(b))
+            };
+            let (b12, q12) = bisect(d[0], d[1]);
+            let (b23, q23) = bisect(d[1], d[2]);
+            let candidates: Vec<Point3> = [(b12, b23), (b12, q23), (q12, b23), (q12, q23)]
+                .iter()
+                .filter_map(|&(u, v)| line_intersection(p12, u, p23, v))
+                .collect();
+            nearest(&candidates)?
+        }
+        [(i, j)] => {
+            let (i, j) = (*i, *j);
+            let k = 3 - i - j;
+            let mid = a[i] + (foot_on(a[j], d[j], a[i]) - a[i]) * 0.5;
+            let half_gap = distance_to(j, a[i]) / 2.0;
+            let on_other = line_intersection(mid, d[i], a[k], d[k])?;
+            let sin = d[i].cross(d[k]).length();
+            let step = d[i] * (half_gap / sin);
+            nearest(&[on_other + step, on_other - step])?
+        }
+        _ => return None,
+    };
+    let r = distance_to(0, centre);
+    (r > 0.0 && r.is_finite()).then_some((centre, r))
 }
 
 /// The intersection of the two 3D lines (in-plane), or None when they are parallel.
@@ -1890,9 +2102,35 @@ fn uniform_clamped_knots(n: usize, p: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(lines: crate::lists::SketchLineList) -> Vec<EntityId> {
+        lines.iter().map(crate::entity::SketchCurve::id).collect()
+    }
     use crate::entity::SketchEntity;
     use crate::error::SketchErrorCode;
     use cw_math::Matrix4;
+
+    #[test]
+    fn a_point_is_added_standalone_and_visible_and_null_fails() {
+        let mut s = Sketch::new("Points", Matrix4::IDENTITY);
+        let before = s.points().count();
+        let id = s
+            .add_point(Some(Point3::new(2.0, 3.0, 1.0)))
+            .expect("point");
+        assert_eq!(s.points().count(), before + 1);
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => {
+                assert_eq!(p.geometry(), Point3::new(2.0, 3.0, 1.0));
+                assert!(p.is_visible());
+                assert!(!p.is_fixed());
+                assert!(!p.is_reference());
+            }
+            _ => panic!("not a point"),
+        }
+        let err = s.add_point(None).expect_err("null");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.points().count(), before + 1);
+    }
 
     fn sketch() -> Sketch {
         Sketch::new("Creators", Matrix4::IDENTITY)
@@ -2047,6 +2285,7 @@ mod tests {
         let mut s = sketch();
         let lines = s
             .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, true))
+            .map(ids)
             .expect("polygon");
         let starts: Vec<Point3> = lines.iter().map(|l| line_of(&s, *l).start()).collect();
         assert!(near(starts[0], Point3::new(1.0, 0.0, 0.0)));
@@ -2060,6 +2299,7 @@ mod tests {
         let mut s = sketch();
         let lines = s
             .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, false))
+            .map(ids)
             .expect("polygon");
         // The first edge's midpoint sits at the angle on the circle; the vertices sit at
         // r / cos(π/4) from the centre.
@@ -2087,6 +2327,7 @@ mod tests {
                 1.0,
                 true,
             ))
+            .map(ids)
             .expect("polygon");
         let polygon = s.constraints().iter().find_map(|k| match k {
             crate::constraints::GeometricConstraint::Polygon { vertices, center } => {
@@ -2098,19 +2339,219 @@ mod tests {
     }
 
     #[test]
-    fn huge_polygon_edge_counts_are_refused_before_allocating() {
+    fn a_g1_blend_joins_two_lines_with_equal_handle_lengths() {
+        // Lines A(1,1) → B(5,1) and D(5,4) → T(3,3), blended from B to T.
         let mut s = sketch();
-        let before = s.entity_count();
-        for input in [
-            PolygonInput::scribed(raw(0.0, 0.0), u32::MAX, 0.0, 1.0, true),
-            PolygonInput::edge(raw(0.0, 0.0), raw(1.0, 0.0), false, u32::MAX),
-            PolygonInput::scribed(raw(0.0, 0.0), MAX_POLYGON_EDGES + 1, 0.0, 1.0, false),
+        let ab = s
+            .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(5.0, 1.0)))
+            .expect("AB");
+        let dt = s
+            .add_line_by_two_points(Some(raw(5.0, 4.0)), Some(raw(3.0, 3.0)))
+            .expect("DT");
+        let blend = s
+            .add_blend_curve(Some(ab), raw(5.0, 1.0), Some(dt), raw(3.0, 3.0), false)
+            .expect("blend");
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(blend) else {
+            panic!("blend")
+        };
+        let CurveGeometry::FittedSpline { conditions, .. } = c.geometry() else {
+            panic!("fitted spline")
+        };
+        let close = |v: Vector3, x: f64, y: f64| (v.x - x).abs() < 1e-5 && (v.y - y).abs() < 1e-5;
+        assert!(
+            close(conditions[0].tangent, 1.669_637, 0.0),
+            "{:?}",
+            conditions[0]
+        );
+        assert!(
+            close(conditions[1].tangent, 1.493_369, 0.746_684),
+            "{:?}",
+            conditions[1]
+        );
+        let curve = crate::spline_fit::fitted_spline_curve(c.geometry()).expect("curve");
+        let at = |t: f64| {
+            let d = curve.eval_at(t, 1);
+            (
+                Point3::new(d[0][0], d[0][1], d[0][2]),
+                Vector3::new(d[1][0], d[1][1], d[1][2]),
+            )
+        };
+        assert!(close(at(0.0).1, 8.753_308, 0.0));
+        assert!(close(at(1.0).1, 7.003_683, 3.501_841));
+        for (t, x, y) in [
+            (0.25, 5.654_870, 1.158_832),
+            (0.5, 4.206_873, 1.585_948),
+            (0.75, 2.660_926, 2.209_108),
         ] {
-            let err = s.add_polygon(input).expect_err("too many edges");
+            assert!(
+                at(t).0.distance_to(Point3::new(x, y, 0.0)) < 1e-5,
+                "t {t}: {:?}",
+                at(t).0
+            );
+        }
+    }
+
+    #[test]
+    fn a_g2_blend_adds_unit_tangents_and_the_joined_curvatures() {
+        // A line and an arc of radius 2 about (3,1): the blend's arc end takes the arc's
+        // curvature vector (towards the centre, length ½); the line end takes zero.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 5.0)), Some(raw(1.0, 5.0)))
+            .expect("line");
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(raw(3.0, 1.0)),
+                Some(raw(5.0, 1.0)),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let blend = s
+            .add_blend_curve(Some(line), raw(1.0, 5.0), Some(arc), raw(5.0, 1.0), true)
+            .expect("blend");
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(blend) else {
+            panic!("blend")
+        };
+        let CurveGeometry::FittedSpline { conditions, .. } = c.geometry() else {
+            panic!("fitted spline")
+        };
+        assert!((conditions[0].tangent - Vector3::X).length() < 1e-12);
+        assert_eq!(conditions[0].curvature, Some(Vector3::ZERO));
+        // The arc starts at (5,1) running +Y; the blend arrives there running on into it.
+        assert!((conditions[1].tangent - Vector3::Y).length() < 1e-12);
+        let k = conditions[1].curvature.expect("arc curvature");
+        assert!((k - Vector3::new(-0.5, 0.0, 0.0)).length() < 1e-12, "{k:?}");
+        assert!(crate::spline_fit::fitted_spline_curve(c.geometry()).is_some());
+    }
+
+    fn rectangle_corners(s: &Sketch, lines: &[EntityId]) -> Vec<Point3> {
+        lines
+            .iter()
+            .map(|id| match s.entity_by_id(*id) {
+                Some(SketchEntity::Curve(c)) => match c.geometry() {
+                    CurveGeometry::Line(l) => l.start(),
+                    _ => panic!("line"),
+                },
+                _ => panic!("curve"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rectangles_run_from_their_first_corner_and_refuse_flat_input() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let mut s = sketch();
+        let lines = s
+            .add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 4.0))
+            .map(ids)
+            .expect("two-point");
+        assert_eq!(
+            rectangle_corners(&s, &lines),
+            vec![p(1.0, 1.0), p(5.0, 1.0), p(5.0, 4.0), p(1.0, 4.0)]
+        );
+        // The centre-point rectangle starts at the given corner.
+        let lines = s
+            .add_center_point_rectangle(p(3.0, 2.0), raw(5.0, 4.0))
+            .map(ids)
+            .expect("centre-point");
+        assert_eq!(
+            rectangle_corners(&s, &lines),
+            vec![p(5.0, 4.0), p(1.0, 4.0), p(1.0, 0.0), p(5.0, 0.0)]
+        );
+        // The three-point rectangle keeps its order on either side of the base.
+        for (third, far) in [(p(3.0, 2.0), 2.0), (p(3.0, -2.0), -2.0)] {
+            let lines = s
+                .add_three_point_rectangle(raw(0.0, 0.0), raw(4.0, 0.0), third)
+                .map(ids)
+                .expect("three-point");
+            assert_eq!(
+                rectangle_corners(&s, &lines),
+                vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, far), p(0.0, far)]
+            );
+        }
+        // Flat input: code 3 and nothing added.
+        let before = s.entity_count();
+        for err in [
+            s.add_two_point_rectangle(raw(1.0, 1.0), raw(1.0, 4.0))
+                .unwrap_err(),
+            s.add_two_point_rectangle(raw(1.0, 1.0), raw(5.0, 1.0))
+                .unwrap_err(),
+            s.add_center_point_rectangle(p(3.0, 2.0), raw(3.0, 4.0))
+                .unwrap_err(),
+            s.add_center_point_rectangle(p(3.0, 2.0), raw(5.0, 2.0))
+                .unwrap_err(),
+            s.add_three_point_rectangle(raw(0.0, 0.0), raw(4.0, 0.0), p(7.0, 0.0))
+                .unwrap_err(),
+        ] {
             assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         }
         assert_eq!(s.entity_count(), before);
+    }
+
+    #[test]
+    fn conic_knots_run_over_the_shoulder_polyline_length() {
+        // §22.5: conic A(1,1) → B(5,1) with apex T(3,3).
+        for (rho, length) in [(0.25, 17.0_f64.sqrt()), (0.5, 20.0_f64.sqrt()), (0.75, 5.0)] {
+            let mut s = sketch();
+            let id = s
+                .add_conic(
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(5.0, 1.0, 0.0),
+                    Point3::new(3.0, 3.0, 0.0),
+                    rho,
+                )
+                .expect("conic");
+            let Some(SketchEntity::Curve(c)) = s.entity_by_id(id) else {
+                panic!("conic")
+            };
+            let CurveGeometry::Conic {
+                nurbs: Some(nurbs), ..
+            } = c.geometry()
+            else {
+                panic!("built conic")
+            };
+            assert_eq!(nurbs.degree(), 2);
+            let w = rho / (1.0 - rho);
+            assert_eq!(nurbs.weights(), Some(vec![1.0, w, 1.0]));
+            let knots = nurbs.knots();
+            assert_eq!(knots.len(), 6);
+            assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
+            for k in &knots[3..] {
+                assert!(
+                    (k - length).abs() < 1e-12,
+                    "rho {rho}: knot {k}, want {length}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn polygon_edge_counts_have_a_lower_limit_only() {
+        let mut s = sketch();
+        for n in [0, 2] {
+            for input in [
+                PolygonInput::scribed(raw(0.0, 0.0), n, 0.0, 1.0, true),
+                PolygonInput::edge(raw(0.0, 0.0), raw(1.0, 0.0), false, n),
+            ] {
+                let err = s.add_polygon(input).expect_err("too few edges");
+                assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+            }
+        }
         assert!(s.constraints().is_empty());
+        // Large counts are built: every edge a line, one polygon constraint each.
+        for (n, x) in [(1000_u32, 0.0), (100_000, 10.0)] {
+            let lines = s
+                .add_polygon(PolygonInput::scribed(raw(x, 0.0), n, 0.0, 1.0, true))
+                .map(ids)
+                .expect("large polygon");
+            assert_eq!(lines.len(), n as usize);
+        }
+        let polygons = s
+            .constraints()
+            .iter()
+            .filter(|k| matches!(k, crate::constraints::GeometricConstraint::Polygon { .. }))
+            .count();
+        assert_eq!(polygons, 2);
     }
 
     fn ellipse_report(s: &Sketch, id: EntityId) -> (Vector3, f64, f64) {
@@ -2275,5 +2716,352 @@ mod tests {
         assert_eq!(refs_of(&s, fitted)[0], p);
         // Only the two raw inputs got fresh points.
         assert_eq!(s.points().count(), points_before + 2);
+    }
+
+    fn circle_of(s: &Sketch, id: EntityId) -> cw_geom::Circle3D {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Circle(c) => *c,
+                _ => panic!("not a circle"),
+            },
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn p3(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    #[test]
+    fn two_tangent_circle_sits_in_the_quadrant_of_the_hint() {
+        // AB and BD with radius 0.2: hint T = (2,3) and hint A (on line one, counting as
+        // positive) both give the circle about (4.8,1.2), with no constraint added.
+        for hint in [p3(2.0, 3.0), p3(1.0, 1.0)] {
+            let mut s = sketch();
+            let (ab, bd) = corner(&mut s);
+            let before_points = s.points().count();
+            let id = s
+                .add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, Some(hint))
+                .expect("circle");
+            let c = circle_of(&s, id);
+            assert!(near(c.center(), p3(4.8, 1.2)));
+            assert!((c.radius() - 0.2).abs() < 1e-12);
+            assert_eq!(c.normal(), Vector3::Z);
+            assert!(s.constraints().is_empty());
+            assert_eq!(s.points().count(), before_points + 1);
+            assert!(near(point_of(&s, refs_of(&s, id)[0]), c.center()));
+            assert!(near(line_of(&s, ab).end(), p3(5.0, 1.0)));
+        }
+        // The other quadrants.
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let id = s
+            .add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, Some(p3(6.0, 0.0)))
+            .expect("circle");
+        assert!(near(circle_of(&s, id).center(), p3(5.2, 0.8)));
+        // A tiny radius takes the circle from the hint on the bisector.
+        let id = s
+            .add_circle_by_two_tangents(Some(ab), Some(bd), 1e-11, Some(p3(4.0, 2.0)))
+            .expect("hint circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(4.0, 2.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_tangent_circle_between_parallel_lines_ignores_the_radius() {
+        let mut s = sketch();
+        let one = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        let two = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(5.0, 2.0)))
+            .unwrap();
+        let id = s
+            .add_circle_by_two_tangents(Some(one), Some(two), 0.3, Some(p3(1.0, 5.0)))
+            .expect("circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(1.0, 1.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+        // Line one lies right of line two's direction: the normal is −Z.
+        assert_eq!(c.normal(), -Vector3::Z);
+    }
+
+    #[test]
+    fn two_tangent_circle_checks() {
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let hint = Some(p3(2.0, 3.0));
+        let code3 = crate::error::SketchErrorCode::BadApiCallError;
+        let code2 = crate::error::SketchErrorCode::InternalValidationError;
+        let err = s
+            .add_circle_by_two_tangents(None, Some(bd), 0.2, hint)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("tangentOne"));
+        assert_eq!(err.code(), code3);
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), None, 0.2, hint)
+                .unwrap_err(),
+            SketchError::InvalidArgument("tangentTwo")
+        );
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), Some(bd), 0.0, None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("radius")
+        );
+        assert_eq!(
+            s.add_circle_by_two_tangents(Some(ab), Some(bd), 0.2, None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("hintPoint")
+        );
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(9.0, 9.0)), 1.0)
+            .unwrap();
+        let err = s
+            .add_circle_by_two_tangents(Some(ab), Some(circle), 0.2, hint)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InternalValidation("tangent_not_line"));
+        assert_eq!(err.code(), code2);
+        let before = s.entity_count();
+        // The same line twice, and a hint at the crossing.
+        for (l2, h) in [(ab, p3(2.0, 3.0)), (bd, p3(5.0, 1.0))] {
+            let err = s
+                .add_circle_by_two_tangents(Some(ab), Some(l2), 0.2, Some(h))
+                .unwrap_err();
+            assert_eq!(err, SketchError::InternalValidation("circle_not_computed"));
+            assert_eq!(err.code(), code2);
+        }
+        assert_eq!(s.entity_count(), before);
+    }
+
+    /// AB, BD and DA of the fixture triangle A=(1,1), B=(5,1), D=(5,4).
+    fn triangle(s: &mut Sketch) -> [EntityId; 3] {
+        let (ab, bd) = corner(s);
+        let da = s
+            .add_line_by_two_points(Some(raw(5.0, 4.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        [ab, bd, da]
+    }
+
+    #[test]
+    fn three_tangent_circle_takes_the_candidate_nearest_the_hint_foot_on_line_three() {
+        let cases = [
+            // Hint A ties the second and fourth candidates: the earlier wins.
+            (p3(1.0, 1.0), p3(2.0, -2.0), 3.0),
+            (p3(5.0, 1.0), p3(4.0, 2.0), 1.0),
+            // Outside the triangle, yet the incircle: only the foot on line three counts.
+            (p3(3.0, 3.0), p3(4.0, 2.0), 1.0),
+            (p3(2.0, 3.0), p3(4.0, 2.0), 1.0),
+            (p3(4.0, 1.5), p3(4.0, 2.0), 1.0),
+            // Hint D ties the first and fourth: the excircle on BD.
+            (p3(5.0, 4.0), p3(7.0, 3.0), 2.0),
+        ];
+        for (hint, centre, radius) in cases {
+            let mut s = sketch();
+            let [ab, bd, da] = triangle(&mut s);
+            let id = s
+                .add_circle_by_three_tangents(Some(ab), Some(bd), Some(da), Some(hint))
+                .expect("circle");
+            let c = circle_of(&s, id);
+            assert!(near(c.center(), centre), "{hint:?}: {:?}", c.center());
+            assert!((c.radius() - radius).abs() < 1e-9);
+            assert!(s.constraints().is_empty());
+        }
+    }
+
+    #[test]
+    fn three_tangent_circle_with_one_parallel_pair_and_failures() {
+        let mut s = sketch();
+        let bottom = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        let top = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(4.0, 2.0)))
+            .unwrap();
+        let side = s
+            .add_line_by_two_points(Some(raw(5.0, -1.0)), Some(raw(5.0, 3.0)))
+            .unwrap();
+        // The midline y = 1 with radius 1, one unit either side of x = 5; the hint's foot
+        // on the third line (the top) picks the left one.
+        let id = s
+            .add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), Some(p3(3.0, 5.0)))
+            .expect("circle");
+        let c = circle_of(&s, id);
+        assert!(near(c.center(), p3(4.0, 1.0)));
+        assert!((c.radius() - 1.0).abs() < 1e-12);
+        let id = s
+            .add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), Some(p3(7.0, 5.0)))
+            .expect("circle");
+        assert!(near(circle_of(&s, id).center(), p3(6.0, 1.0)));
+        // Three parallel lines, three lines through one point, missing arguments.
+        let third = s
+            .add_line_by_two_points(Some(raw(0.0, 7.0)), Some(raw(4.0, 7.0)))
+            .unwrap();
+        let before = s.entity_count();
+        assert_eq!(
+            s.add_circle_by_three_tangents(
+                Some(bottom),
+                Some(top),
+                Some(third),
+                Some(p3(1.0, 1.0))
+            )
+            .unwrap_err(),
+            SketchError::InternalValidation("circle_not_computed")
+        );
+        let diagonal = s
+            .add_line_by_two_points(Some(raw(-1.0, -1.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        let vertical = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        let before_concurrent = s.entity_count();
+        assert_eq!(
+            s.add_circle_by_three_tangents(
+                Some(bottom),
+                Some(diagonal),
+                Some(vertical),
+                Some(p3(3.0, 1.0))
+            )
+            .unwrap_err(),
+            SketchError::InternalValidation("circle_not_computed")
+        );
+        assert_eq!(s.entity_count(), before_concurrent);
+        assert!(before < before_concurrent);
+        assert_eq!(
+            s.add_circle_by_three_tangents(Some(bottom), Some(side), None, Some(p3(1.0, 1.0)))
+                .unwrap_err(),
+            SketchError::InvalidArgument("tangentThree")
+        );
+        assert_eq!(
+            s.add_circle_by_three_tangents(Some(bottom), Some(side), Some(top), None)
+                .unwrap_err(),
+            SketchError::InvalidArgument("hintPoint")
+        );
+    }
+
+    fn handle_at(s: &mut Sketch, x: f64, y: f64) -> (EntityId, PointArg) {
+        let id = s.add_raw_point(p3(x, y));
+        (
+            id,
+            PointArg::Handle(SketchPointHandle::new(s.id(), id, p3(x, y))),
+        )
+    }
+
+    #[test]
+    fn an_ellipse_gets_its_centre_axis_lines_and_four_point_on_curve_constraints() {
+        let mut s = sketch();
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.entity_count();
+        let id = s
+            .add_ellipse(centre, p3(3.0, 0.0), p3(0.0, 2.0))
+            .expect("ellipse");
+        let made: Vec<(EntityId, Option<Point3>)> = s
+            .iter()
+            .skip(before)
+            .map(|e| match e {
+                SketchEntity::Point(p) => (p.id, Some(p.point)),
+                other => (other.id(), None),
+            })
+            .collect();
+        // Centre, ellipse, major ends and line, minor ends and line.
+        let points: Vec<Point3> = made.iter().filter_map(|(_, p)| *p).collect();
+        assert_eq!(
+            points,
+            vec![
+                p3(0.0, 0.0),
+                p3(-3.0, 0.0),
+                p3(3.0, 0.0),
+                p3(0.0, -2.0),
+                p3(0.0, 2.0)
+            ]
+        );
+        assert_eq!(made[1].0, id);
+        let ellipse = match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.clone(),
+            _ => panic!("ellipse"),
+        };
+        assert_ne!(ellipse.point_refs[0], c);
+        let (major, minor) = ellipse.ellipse_axis_lines().expect("axis lines");
+        assert_eq!(made[4].0, major);
+        assert_eq!(made[7].0, minor);
+        for (line, from, to) in [
+            (major, p3(-3.0, 0.0), p3(3.0, 0.0)),
+            (minor, p3(0.0, -2.0), p3(0.0, 2.0)),
+        ] {
+            let l = line_of(&s, line);
+            assert!(near(l.start(), from) && near(l.end(), to));
+            assert!(
+                matches!(s.entity_by_id(line), Some(SketchEntity::Curve(c)) if c.is_construction())
+            );
+        }
+        let ends = [made[2].0, made[3].0, made[5].0, made[6].0];
+        let expected: Vec<crate::constraints::GeometricConstraint> = ends
+            .iter()
+            .map(|p| crate::constraints::GeometricConstraint::Coincident {
+                first: *p,
+                second: id,
+            })
+            .collect();
+        assert_eq!(s.constraints(), expected.as_slice());
+        // Deleting an axis line leaves the ellipse without axis lines.
+        assert!(s.delete_entity(minor));
+        assert!(
+            matches!(s.entity_by_id(id), Some(SketchEntity::Curve(c)) if c.ellipse_axis_lines().is_none())
+        );
+    }
+
+    #[test]
+    fn elliptical_arcs_make_their_centre_start_and_end_points() {
+        let mut s = sketch();
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.points().count();
+        let id = s
+            .add_elliptical_arc_by_angle(
+                centre,
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        assert_eq!(s.points().count(), before + 3);
+        let refs = refs_of(&s, id);
+        assert_ne!(refs[0], c);
+        assert!(near(point_of(&s, refs[0]), p3(0.0, 0.0)));
+        assert!(near(point_of(&s, refs[1]), p3(3.0, 0.0)));
+        assert!(near(point_of(&s, refs[2]), p3(0.0, 1.0)));
+        assert!(s.constraints().is_empty());
+        // A negative sweep: the stored start is the point at start + sweep.
+        let id = s
+            .add_elliptical_arc_by_angle(
+                raw(0.0, 0.0),
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                0.0,
+                -std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let refs = refs_of(&s, id);
+        assert!(near(point_of(&s, refs[1]), p3(0.0, -1.0)));
+        assert!(near(point_of(&s, refs[2]), p3(3.0, 0.0)));
+        // By end points: SketchPoint ends are shared, the centre is always new.
+        let mut s = sketch();
+        let (start, start_arg) = handle_at(&mut s, 3.0, 0.0);
+        let (end, end_arg) = handle_at(&mut s, 0.0, 1.0);
+        let (c, centre) = handle_at(&mut s, 0.0, 0.0);
+        let before = s.points().count();
+        let id = s
+            .add_elliptical_arc_by_end_points(
+                centre,
+                Vector3::new(3.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+                start_arg,
+                end_arg,
+            )
+            .expect("arc");
+        assert_eq!(s.points().count(), before + 1);
+        let refs = refs_of(&s, id);
+        assert_ne!(refs[0], c);
+        assert_eq!(&refs[1..], &[start, end]);
     }
 }

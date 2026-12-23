@@ -18,7 +18,7 @@ use crate::collections::{
 use crate::constraints::GeometricConstraint;
 use crate::entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText, TextPlane,
+    SketchPoint, TextPlane,
 };
 use crate::error::SketchError;
 
@@ -46,8 +46,8 @@ pub enum PointArg {
 /// A handle to a SketchPoint in another (or the same) sketch. The handle's identity is the
 /// owning sketch plus the point's entity id; the position is the point's sketch-space location
 /// captured when the handle was taken and is never authoritative — resolution reads the point's
-/// live geometry at use time, as Fusion does (checked 2026-12-21: a handle reads the point's
-/// current coordinates).
+/// live geometry at use time, as the original does (a handle reads the point's current
+/// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchPointHandle {
     /// The sketch owning the point.
@@ -107,7 +107,7 @@ impl PointArg {
     }
 }
 
-/// A point-like input in a mirror call (§6.6). Fusion does not skip bad entries; every
+/// A point-like input in a mirror call (§6.6). The original does not skip bad entries; every
 /// variant below fails the whole call with code 3 and an empty result (checked in this order:
 /// empty array, null mirrorLine, null entry, non-point/curve entry, foreign entry, unsupported
 /// mirrorLine type, unreducible mirrorLine, foreign mirrorLine, mirrorLine among the entities).
@@ -177,7 +177,8 @@ pub enum MirrorLineArg {
     /// normal to the plane projects to a point and is unreducible); the crate takes the
     /// projected line (a point and a direction in sketch space) and adds a fresh axis line to
     /// the sketch — the side effect every call has for non-SketchLine sources; the axis line
-    /// is not returned.
+    /// is not returned. An axis normal to the plane leaves its projected point in the sketch
+    /// before the call fails.
     Projected {
         /// A point on the projected line, sketch space.
         point: Point3,
@@ -240,6 +241,9 @@ pub struct Sketch {
     next_id: EntityId,
     /// The next dimension id (the dimensions' own counter, independent of [`Self::next_id`]).
     pub(crate) next_dimension_id: crate::dimensions::DimensionId,
+    /// The design parameters and units that value expressions (pattern quantities and
+    /// distances, offset distances) are evaluated against.
+    pub(crate) parameters: cw_expr::ParameterTable,
 }
 
 impl Clone for Sketch {
@@ -258,6 +262,7 @@ impl Clone for Sketch {
             dimensions: self.dimensions.clone(),
             next_id: self.next_id,
             next_dimension_id: self.next_dimension_id,
+            parameters: self.parameters.clone(),
         }
     }
 }
@@ -277,6 +282,7 @@ impl Sketch {
             dimensions: Vec::new(),
             next_id: 0,
             next_dimension_id: 0,
+            parameters: cw_expr::ParameterTable::new(cw_units::UnitContext::default()),
         };
         // The origin point is always projected: invisible, reference, fixed.
         let origin = SketchPoint {
@@ -290,6 +296,19 @@ impl Sketch {
         };
         s.entities.push(SketchEntity::Point(origin));
         s
+    }
+
+    /// The parameters and units value expressions are evaluated against (an empty table in
+    /// centimetres for a new sketch).
+    #[must_use]
+    pub fn parameters(&self) -> &cw_expr::ParameterTable {
+        &self.parameters
+    }
+
+    /// Replace the parameters and units value expressions are evaluated against: the owning
+    /// design's user parameters and default units.
+    pub fn set_parameters(&mut self, parameters: cw_expr::ParameterTable) {
+        self.parameters = parameters;
     }
 
     pub(crate) fn alloc(&mut self) -> EntityId {
@@ -313,6 +332,23 @@ impl Sketch {
     #[must_use]
     pub fn placement(&self) -> &Matrix4 {
         &self.placement
+    }
+
+    /// Sets the sketch placement (the `transform` setter; also what a redefinition onto a
+    /// new plane applies). The geometry keeps its sketch-space coordinates and moves with
+    /// the sketch.
+    ///
+    /// The matrix must be a rigid transform: with its translation removed, its three axes
+    /// pairwise perpendicular and equally long, the longest one unit length, and X × Y
+    /// equal to Z, all under the global tolerance. Any other matrix fails with code 2 and
+    /// leaves the placement unchanged. Whether the sketch may be moved at all (a parametric
+    /// sketch may not) is the owning design's check.
+    pub fn set_placement(&mut self, placement: Matrix4) -> Result<(), SketchError> {
+        if !is_valid_non_scaled_transform(&placement) {
+            return Err(SketchError::InternalValidation("transform_not_rigid"));
+        }
+        self.placement = placement;
+        Ok(())
     }
 
     /// A sketch-space point in world space.
@@ -369,11 +405,16 @@ impl Sketch {
         self.entities.remove(index);
         self.constraints.retain(|c| !c.entities().contains(&id));
         // Dimensions dimensioning the deleted entity go with it (§10; the dangling-
-        // reference invariant extends to the dimensions store — item 66).
+        // reference invariant extends to the dimensions store).
         self.dimensions.retain(|d| !d.kind.references(id));
         for entity in &mut self.entities {
             if let SketchEntity::Curve(c) = entity {
                 c.point_refs.retain(|r| *r != id);
+                // A curve whose helper line goes loses the whole set (an ellipse without one
+                // of its axes, a spline whose frame is broken).
+                if c.helper_lines.contains(&id) {
+                    c.helper_lines.clear();
+                }
             }
         }
         // Pattern and offset records hold live references: the deleted id leaves them, and a
@@ -535,8 +576,7 @@ impl Sketch {
 
     /// The computed regions of the sketch (§14): closed loops of non-construction
     /// geometry, nested into profiles with void loops. The collection is a snapshot
-    /// (recomputed on each call); enumeration order is the engine's (§22.4/§22.5,
-    /// item 67).
+    /// (recomputed on each call); enumeration order is the engine's (§22.4/§22.5).
     #[must_use]
     pub fn profiles(&self) -> crate::profiles::Profiles<'_> {
         crate::profiles::Profiles::from_sketch(self)
@@ -637,8 +677,8 @@ impl Sketch {
     /// second)`. There is no coincident-point check — identical inputs give a valid
     /// zero-length line.
     ///
-    /// A MidPoint constraint is created between a point and the new line. Checked
-    /// (2026-12-21): for a raw Point3D input Fusion makes a sketch point at the line's middle
+    /// A MidPoint constraint is created between a point and the new line:
+    /// for a raw Point3D input the original makes a sketch point at the line's middle
     /// and constrains it to the new line; for a SketchPoint input it constrains the caller's
     /// point. The crate matches: it constrains the point at the midpoint's location — the
     /// caller's point when the input was a handle, a fresh point otherwise.
@@ -672,7 +712,7 @@ impl Sketch {
         let end_id = self.point_for(second_shared, second);
         let start_id = self.add_raw_point(reflected);
         // The constrained point: the caller's point for a handle midpoint, a fresh point at
-        // the midpoint's location otherwise (DT — UNCERTAIN register).
+        // the midpoint's location otherwise.
         let mid_id = match mid_point {
             Some(PointArg::Handle(h)) if h.sketch == self.id => h.id,
             _ => self.add_raw_point(mid),
@@ -737,8 +777,7 @@ impl Sketch {
         radius: f64,
     ) -> Result<EntityId, SketchError> {
         // Null centre first, then the radius, then the foreign centre. The crate also rejects
-        // a NaN radius here; Fusion's `radius <= 0` test lets NaN through and the failure
-        // surfaces later (not individually checked).
+        // a NaN radius here, which the original only refuses later.
         let center_arg = center_point.ok_or(SketchError::InvalidArgument("centerPoint"))?;
         if radius.is_nan() || radius <= 0.0 {
             return Err(SketchError::InvalidArgument("radius"));
@@ -759,21 +798,22 @@ impl Sketch {
         ))
     }
 
-    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — matches the
-    /// reference behaviour: radius = |start − centre|; `sweepAngle` in radians, positive =
-    /// CCW; the arc is parallel to the sketch X-Y (stored normal +Z). Validation order: either
-    /// required null → code 3 `InvalidArgument("")` (the rejection names no single argument);
-    /// a foreign SketchPoint handle then fails with code 2
-    /// `InternalValidation("center_point_foreign")` / `"start_point_foreign"`. A negative
-    /// sweep still gives a CCW arc, from the computed end back to the given start — the stored
-    /// start/end are swapped relative to the inputs, so a SketchPoint passed as "start"
-    /// becomes the arc's endSketchPoint. The point refs are stored in geometric order
-    /// [centre, stored start, stored end]: the point list is (centre, given start, computed
-    /// end) for a non-negative sweep and (centre, computed end, given start) for a negative
-    /// one, so the computed end carries no SketchPoint — a fresh point at its position — and
-    /// the given start's SketchPoint becomes the arc's end point in the negative case. A zero
-    /// sweep is not rejected up front; Fusion's outcome is DT (registered), the crate reports
-    /// a geometry error.
+    /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — `sweepAngle`
+    /// in radians, positive = CCW about the sketch normal. Validation: either required null
+    /// → code 3 `InvalidArgument("")` (the rejection names no single argument); a foreign
+    /// SketchPoint handle then fails with code 2 `InternalValidation("center_point_foreign")`
+    /// / `"start_point_foreign"`. Nothing else is checked up front.
+    ///
+    /// The computed end is the start turned by `sweepAngle` about the axis through the centre
+    /// along the sketch normal (it keeps the start's height). The arc lies in the sketch
+    /// plane through the centre, its radius the full distance from centre to start, its
+    /// reference direction towards the start seen along the normal, and its sweep the angle
+    /// from its start to its end in [0, 2π) — so a sweep beyond a full turn wraps. A
+    /// positive sweep runs from the given start to the computed end; a zero or negative one
+    /// is stored CCW from the computed end to the given start, the given start's SketchPoint
+    /// becoming the arc's end point. The centre always gets a new point, even when a
+    /// SketchPoint is passed; the computed end gets a new point. An arc that cannot be built
+    /// (the start on the centre's axis, or a sweep that wraps to nothing) fails with code 3.
     pub fn add_arc_by_center_start_sweep(
         &mut self,
         center_point: Option<PointArg>,
@@ -783,7 +823,7 @@ impl Sketch {
         // Nulls first (both the generic argument rejection), then the ownership checks.
         let center_arg = center_point.ok_or(SketchError::InvalidArgument(""))?;
         let start_arg = start_point.ok_or(SketchError::InvalidArgument(""))?;
-        let (center, center_shared) = self.resolve_owned(
+        let (center, _) = self.resolve_owned(
             "centerPoint",
             "center_point_unresolved",
             center_arg,
@@ -795,21 +835,23 @@ impl Sketch {
             start_arg,
             ForeignStyle::Internal,
         )?;
-        let radius = start.distance_to(center);
-        if radius <= 0.0 {
-            // start == centre: no radius. Not individually verified — registered.
+        let tau = std::f64::consts::TAU;
+        let across = Vector3::new(start.x - center.x, start.y - center.y, 0.0);
+        if across.length() <= 0.0 || !sweep_angle.is_finite() {
             return Err(SketchError::InvalidArgument("radius"));
         }
-        // Reference direction: centre → start. Perpendicular to +Z only when the start lies
-        // in the sketch plane through the centre; a non-perpendicular input fails the frame
-        // check (registered).
-        let reference = (start - center).normalized();
-        let (start_angle, end_angle) = if sweep_angle >= 0.0 {
-            (0.0, sweep_angle)
+        let radius = start.distance_to(center);
+        let reference = across.normalized();
+        let (sin, cos) = sweep_angle.sin_cos();
+        let end = Point3::new(
+            center.x + across.x * cos - across.y * sin,
+            center.y + across.x * sin + across.y * cos,
+            start.z,
+        );
+        let (start_angle, sweep) = if sweep_angle > 0.0 {
+            (0.0, sweep_angle.rem_euclid(tau))
         } else {
-            // Negative sweep: the arc runs CCW from the computed end (angle = sweep) back to
-            // the given start (angle 0).
-            (sweep_angle, 0.0)
+            (sweep_angle.rem_euclid(tau), (-sweep_angle).rem_euclid(tau))
         };
         let arc = Arc3D::create_proper(
             center,
@@ -817,21 +859,15 @@ impl Sketch {
             reference,
             radius,
             start_angle,
-            end_angle,
+            start_angle + sweep,
         )
         .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-        let center_id = self.point_for(center_shared, center);
-        // Point sharing (§2.3 / §8.3): the refs follow the point list in geometric order —
-        // (centre, given start, computed end) for a non-negative sweep, so the computed end
-        // carries a fresh point; (centre, computed end, given start) for a negative sweep, so
-        // the computed end still carries the fresh point and the given start's SketchPoint
-        // becomes the arc's end point. Fresh points are created in the point list's order.
-        let point_refs = if sweep_angle >= 0.0 {
+        let center_id = self.add_raw_point(center);
+        let point_refs = if sweep_angle > 0.0 {
             let given_start_id = self.point_for(start_shared, start);
-            let end_point = arc.end_point();
-            vec![center_id, given_start_id, self.add_raw_point(end_point)]
+            vec![center_id, given_start_id, self.add_raw_point(end)]
         } else {
-            let computed_end_id = self.add_raw_point(arc.start_point());
+            let computed_end_id = self.add_raw_point(end);
             let given_start_id = self.point_for(start_shared, start);
             vec![center_id, computed_end_id, given_start_id]
         };
@@ -853,11 +889,11 @@ impl Sketch {
     /// perpendicular to the line through the points, otherwise the normal must be parallel
     /// to the plane's normal. The tolerances are the global geometric tolerance.
     ///
-    /// If endPoint is not on the circle, Fusion builds the circle from (centre, normal,
+    /// If endPoint is not on the circle, the original builds the circle from (centre, normal,
     /// |start − centre|), takes its closest point to the given end — the radial projection
     /// along the centre→end ray — and shares the caller's SketchPoint only when the computed
     /// point equals the given one within the tolerance; otherwise the passed point is not
-    /// shared and a fresh point is created at the projected position (checked 2026-12-21).
+    /// shared and a fresh point is created at the projected position.
     /// The crate models exactly that. The point refs are stored in geometric order
     /// `[centre, stored start, stored end]` along the arc's own CCW traversal, so a
     /// clockwise input's refs follow the swap (§8.3); the fresh points are created in input
@@ -891,7 +927,12 @@ impl Sketch {
             end_arg,
             ForeignStyle::NotOnSketch,
         )?;
-        let tol = Tolerance::GLOBAL;
+        // The point and direction checks use the modelling kernel's resolution (1e-6 cm,
+        // 1e-10 for directions); the zero-normal check the global vector tolerance.
+        let tol = Tolerance::new(
+            cw_math::tolerance::application_point_tolerance(),
+            cw_math::tolerance::application_vector_angle_tolerance(),
+        );
         // Pairwise coincident points and codirectional start/end rays from the centre both
         // fail with the same arc_points error. The codirectional test is
         // parallel-and-same-direction.
@@ -906,11 +947,10 @@ impl Sketch {
         if to_start.is_parallel_to_with(to_end, tol) && to_start.dot(to_end) > 0.0 {
             return Err(SketchError::InvalidGeometry("arc_points"));
         }
-        // A supplied zero-length normal (Fusion's zero-length threshold for this check is
-        // not known — modelled with the global tolerance). The normal is normalised before
-        // any angle is computed, so its magnitude cannot change the arc.
+        // A supplied zero-length normal, under the global vector tolerance. The normal is
+        // normalised before any angle is computed, so its magnitude cannot change the arc.
         let normal = normal.unwrap_or(Vector3::Z);
-        if normal.is_zero_length_with(tol) {
+        if normal.is_zero_length_with(Tolerance::GLOBAL) {
             return Err(SketchError::InvalidGeometry("arc_normal_zero"));
         }
         let normal = normal.normalized();
@@ -925,7 +965,8 @@ impl Sketch {
         }
         let radius = start.distance_to(center);
         // endPoint on the circle? Within the global equal-point tolerance.
-        let end_on_circle = (end.distance_to(center) - radius).abs() <= tol.equal_point;
+        let end_on_circle =
+            (end.distance_to(center) - radius).abs() <= Tolerance::GLOBAL.equal_point;
         let (end_position, end_shared) = if end_on_circle {
             (end, end_shared)
         } else {
@@ -975,31 +1016,50 @@ impl Sketch {
     ///
     /// 1. empty array; 2. null mirrorLine; 3. a null entry; 4. an entry that is neither a
     ///    SketchPoint nor a SketchCurve (a SketchText is rejected); 5. an entry from another
-    ///    sketch — Fusion validates the entries in input order before it
+    ///    sketch — the original validates the entries in input order before it
     ///    resolves the axis; 6. a mirrorLine of an unsupported type; 7. a mirrorLine that
     ///    cannot be projected or does not reduce to a line in the sketch plane; 8. a
     ///    SketchLine mirrorLine from another sketch; 9. a mirrorLine that also appears in
     ///    `sketchEntities`.
     ///
-    /// Copies get fresh flags (not the source's flags — the exact values are DT, registered).
-    /// A SymmetryConstraint is added between each original and its mirror (for lines the
-    /// constraints attach to the endpoint SketchPoints — registered). The return is the
-    /// direct mirrors in input order, then every auxiliary SketchPoint the operation created
-    /// (line endpoints, arc/circle centres); the order of the auxiliary points among
-    /// themselves is U-88. For a non-SketchLine mirrorLine, every call adds a fresh axis line
-    /// to the sketch; the axis line is not returned.
+    /// Mirrored points are fresh points; mirrored curves copy the source's construction and
+    /// centerline flags and are otherwise fresh (not fixed, not reference, visible).
+    ///
+    /// Point inputs are mirrored first, in input order; then each curve input, in input
+    /// order, creates the mirrors of its points and then the mirrored curve: a line its start
+    /// and end; an arc its centre, start and end (the mirrored arc runs counter-clockwise
+    /// from the mirror of the source's end to the mirror of its start); a circle or ellipse
+    /// its centre; an elliptical arc its centre, then the mirrors of its end and its start; a
+    /// conic its start, end and apex; a spline each of its points in order. A source point
+    /// is mirrored once per call, so curves sharing a point (or a point that is also an
+    /// input) share its mirror, and a repeated curve input creates a second curve but no new
+    /// points.
+    ///
+    /// The return is the direct mirrors, one per input in input order, then every other
+    /// entity the call created, in creation order. A symmetry constraint about the mirror
+    /// line is added for every mirrored point other than a centre and every mirrored curve
+    /// other than a line, oldest source first; a pair with geometry off the sketch plane gets
+    /// none (symmetry is not supported there). For a non-SketchLine mirrorLine every call
+    /// adds a fresh axis line to the sketch; the constraints use it and it is not returned.
+    ///
+    /// The projection of a non-SketchLine mirrorLine is its own step, kept whatever happens
+    /// next: an axis normal to the sketch plane leaves its projected point behind (check 7
+    /// then fails), and a mirror that fails after the axis line exists keeps that line.
+    /// Otherwise a failure leaves the sketch untouched: every mirror is built before the
+    /// mirror step changes anything.
     pub fn mirror(
         &mut self,
         entities: &[MirrorInput],
         mirror_line: Option<MirrorLineArg>,
     ) -> Result<Vec<EntityId>, SketchError> {
-        // --- Check order (§6.6); every failure leaves the sketch untouched. ---
+        // --- Check order (§6.6); only the projection of a non-SketchLine axis is kept on a
+        // failure. ---
         if entities.is_empty() {
             return Err(SketchError::MirrorInput("empty_input"));
         }
         let mirror_line = mirror_line.ok_or(SketchError::MirrorInput("null_mirror_line"))?;
 
-        // Entries first: Fusion validates every entry in input order before it resolves
+        // Entries first: the original validates every entry in input order before it resolves
         // the axis, so a null entry beats a bad axis.
         let mut sources: Vec<SketchEntity> = Vec::with_capacity(entities.len());
         for entry in entities {
@@ -1013,7 +1073,7 @@ impl Sketch {
                         sources.push(self.entity_by_id(*id).expect("resolves").clone());
                     }
                     // A null entry (unresolvable) and a SketchText entry (neither point nor
-                    // curve) both fail here, in Fusion's order.
+                    // curve) both fail here, in the original's order.
                     Some(SketchEntity::Text(_)) => {
                         return Err(SketchError::MirrorInput("not_point_or_curve"));
                     }
@@ -1074,6 +1134,9 @@ impl Sketch {
                 }
                 let projected = Vector3::new(direction.x, direction.y, 0.0);
                 if projected.is_zero_length() {
+                    // The projection runs (and is kept) before its result is checked: an
+                    // axis normal to the plane leaves its projected point in the sketch.
+                    self.add_raw_point(Point3::new(point.x, point.y, 0.0));
                     return Err(SketchError::MirrorInput("unreducible_mirror_line"));
                 }
                 (point, projected.normalized())
@@ -1090,62 +1153,147 @@ impl Sketch {
             return Err(SketchError::MirrorInput("mirror_line_in_entities"));
         }
 
-        // Build every mirror before any mutation: a reflection the geometry kernel refuses
-        // (a conic whose rebuilt NURBS is invalid, a frame that overflows) fails the call
-        // with the sketch untouched.
+        // A non-SketchLine source adds a fresh axis line to the sketch on every call. The
+        // projection is its own step, kept even when the mirror then fails; the line is
+        // created before the call's other entities and is never returned.
+        let axis_line = match mirror_line {
+            MirrorLineArg::Projected { point, direction } => self.push_curve(
+                CurveKind::Line,
+                CurveGeometry::Line(SketchLine::new(point, point + direction)),
+                Vec::new(),
+            ),
+            MirrorLineArg::Line(id) => id,
+            _ => unreachable!("rejected above"),
+        };
+
+        // The mirror step is atomic: every mirror is built before it changes anything, and a
+        // reflection that cannot be stored (one that overflows) fails it with code 3, leaving
+        // only the axis line.
         let mut mirrors = Vec::with_capacity(sources.len());
         for src in &sources {
             mirrors.push(mirror_entity(src, axis_point, axis_dir)?);
         }
-
-        // --- All checks passed: mutate. ---
-        let mut out = Vec::with_capacity(entities.len());
-        let mut auxiliary = Vec::new();
-        // Side effect: a non-SketchLine source adds a fresh axis line to the sketch on every
-        // call; it is not returned (§6.6).
-        if let MirrorLineArg::Projected { point, direction } = mirror_line {
-            let end = point + direction;
-            self.push_curve(
-                CurveKind::Line,
-                CurveGeometry::Line(SketchLine::new(point, end)),
-                Vec::new(),
-            );
-        }
-        // A repeated input entity mirrors again but shares the first mirror's auxiliary
-        // points (§22.1: repeating a line returns two mirrored lines and just one pair of
-        // endpoints).
-        let mut aux_by_source: Vec<(EntityId, Vec<EntityId>)> = Vec::new();
-        for (src, (mirror, aux_positions)) in sources.iter().zip(mirrors) {
-            // The mirrored curve references fresh mirrored points (§6.6 auxiliary points:
-            // line endpoints, arc/circle centres); each position becomes a fresh SketchPoint.
-            // The order of the auxiliary points among themselves is U-88; this crate groups
-            // them per source, in input order.
-            let point_refs = match aux_by_source.iter().find(|(id, _)| *id == src.id()) {
-                Some((_, ids)) => ids.clone(),
-                None => {
-                    let mut ids = Vec::with_capacity(aux_positions.len());
-                    for p in aux_positions {
-                        let pid = self.add_raw_point(p);
-                        ids.push(pid);
-                        auxiliary.push(pid);
+        let first_new = self.next_id;
+        let n = axis_dir.cross(Vector3::Z).normalized();
+        let reflect = |p: Point3| -> Point3 {
+            let d = (p - axis_point).dot(n);
+            Point3::new(p.x - 2.0 * d * n.x, p.y - 2.0 * d * n.y, p.z)
+        };
+        // Each source point is mirrored once per call; later uses share its mirror.
+        let mut point_cache: Vec<(EntityId, EntityId)> = Vec::new();
+        // The source → mirror pairs that get a symmetry constraint (first pair wins).
+        let mut pairs: Vec<(EntityId, EntityId)> = Vec::new();
+        let mut slots: Vec<Option<EntityId>> = vec![None; sources.len()];
+        // Pass 1: point inputs, in input order.
+        for (slot, src) in slots.iter_mut().zip(&sources) {
+            if let SketchEntity::Point(p) = src {
+                let id = match point_cache.iter().find(|(s, _)| *s == p.id) {
+                    Some((_, m)) => *m,
+                    None => {
+                        let m = self.add_raw_point(reflect(p.point));
+                        point_cache.push((p.id, m));
+                        m
                     }
-                    aux_by_source.push((src.id(), ids.clone()));
-                    ids
+                };
+                if !pairs.iter().any(|(s, _)| *s == p.id) {
+                    pairs.push((p.id, id));
                 }
-            };
-            let mut mirror = mirror;
-            let id = self.alloc();
-            mirror.set_id(id);
-            if let SketchEntity::Curve(c) = &mut mirror {
-                c.point_refs = point_refs;
+                *slot = Some(id);
             }
-            out.push(id);
-            self.entities.push(mirror);
+        }
+        // Pass 2: curve inputs, in input order — the curve's points first (in the kind's
+        // order), then the curve.
+        for ((slot, src), mirror) in slots.iter_mut().zip(&sources).zip(mirrors) {
+            let (SketchEntity::Curve(c), SketchEntity::Curve(mut m)) = (src, mirror) else {
+                continue;
+            };
+            let plan = mirror_point_plan(c);
+            let mut created = Vec::with_capacity(plan.points.len());
+            for (source, position, centre) in plan.points {
+                let cached =
+                    source.and_then(|s| point_cache.iter().find(|(k, _)| *k == s).map(|(_, v)| *v));
+                let id = match cached {
+                    Some(id) => id,
+                    None => {
+                        let id = self.add_raw_point(reflect(position));
+                        if let Some(s) = source {
+                            point_cache.push((s, id));
+                        }
+                        id
+                    }
+                };
+                if let Some(s) = source
+                    && !centre
+                    && !pairs.iter().any(|(k, _)| *k == s)
+                {
+                    pairs.push((s, id));
+                }
+                created.push(id);
+            }
+            m.point_refs = plan.refs.iter().map(|&i| created[i]).collect();
+            let id = self.alloc();
+            m.id = id;
+            m.is_frame_displayed = c.is_frame_displayed;
+            let frame = match &m.curve {
+                CurveGeometry::ControlPointSpline { control_points, .. }
+                    if m.is_frame_displayed && control_points.len() >= 2 =>
+                {
+                    Some((control_points.clone(), created[0], created[1]))
+                }
+                _ => None,
+            };
+            self.entities.push(SketchEntity::Curve(m));
+            // A displayed control frame is rebuilt: a new point at each interior control
+            // vertex, each followed by the frame line ending at it, then the last frame line
+            // to the spline's end.
+            if let Some((vertices, start, end)) = frame {
+                let mut previous = (start, vertices[0]);
+                let last = vertices.len() - 1;
+                for (i, v) in vertices.iter().enumerate().skip(1) {
+                    let point = if i == last {
+                        end
+                    } else {
+                        self.add_raw_point(*v)
+                    };
+                    let line = self.push_curve(
+                        CurveKind::Line,
+                        CurveGeometry::Line(SketchLine::new(previous.1, *v)),
+                        vec![previous.0, point],
+                    );
+                    if let Some(SketchEntity::Curve(l)) = self.entities.last_mut() {
+                        debug_assert_eq!(l.id, line);
+                        l.is_construction = true;
+                    }
+                    previous = (point, *v);
+                }
+            }
+            if c.kind != CurveKind::Line && !pairs.iter().any(|(k, _)| *k == c.id) {
+                pairs.push((c.id, id));
+            }
+            *slot = Some(id);
+        }
+        // One symmetry constraint per pair, oldest source first. Symmetry is not supported off
+        // the sketch plane: a pair with geometry off it gets none, and the call still succeeds.
+        pairs.sort_by_key(|(s, _)| self.entity_index(*s).unwrap_or(usize::MAX));
+        pairs.retain(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|id| self.entity_by_id(**id).is_some_and(SketchEntity::is2d))
+        });
+        for (first, second) in pairs {
             self.constraints.push(GeometricConstraint::Symmetry {
-                first: src.id(),
-                second: id,
+                first,
+                second,
+                line: axis_line,
             });
         }
+        let mut out: Vec<EntityId> = slots.into_iter().flatten().collect();
+        let auxiliary: Vec<EntityId> = self
+            .entities
+            .iter()
+            .map(SketchEntity::id)
+            .filter(|id| *id >= first_new && !out.contains(id))
+            .collect();
         out.extend(auxiliary);
         Ok(out)
     }
@@ -1154,24 +1302,28 @@ impl Sketch {
     // §6.5 editing methods (move/copy/scale + the bulk state setters)
     // ------------------------------------------------------------------
 
-    /// `Sketch::move(sketchEntities, transform)` — §6.5. Applies a rigid-plus-uniform-scale
+    /// `Sketch::move(sketchEntities, transform)`: applies a rigid-plus-uniform-scale
     /// transform to the entities in place; the supported way to move and rotate text.
-    /// Validation (§6.5): an empty collection or a transform that is not
-    /// rigid-plus-uniform-scale (non-uniform scale or shear) fails with code 3; the
-    /// unusable entries (null, foreign, an id that does not resolve) are filtered — the
-    /// call fails only when nothing usable remains. In Fusion the solver still enforces the
-    /// existing constraints, so a move a constraint forbids fails or is limited (U-24:
-    /// partial motion with a fixed line measured); this crate records the geometry edit
-    /// without solving — the record-without-moving divergence of the constraint creators
-    /// (the solver is absent from the crate's scope).
+    ///
+    /// A transform that only translates drags the selection: the entities tied to it by
+    /// coincident, midpoint and concentric constraints follow, and geometry held by a fixed
+    /// point or curve moves only as far as that allows (a dragged line with a held end
+    /// stretches from it; another curve with a held point stays), and an unselected line or
+    /// arc sharing a moved end point follows it (`edit_plan` rules). Any other transform first
+    /// removes the horizontal and vertical constraints and the horizontal and vertical linear
+    /// dimensions on the moved geometry, then transforms it.
+    ///
+    /// Every remaining constraint and driving dimension on the changed geometry must still
+    /// hold. A drag they (or a fixed curve that would have to follow) hold back moves nothing
+    /// and still succeeds; any other transform that breaks one fails with code 3
+    /// (`InvalidGeometry("constraint_conflict")`) and nothing changes. A transform that is not rigid-plus-uniform-scale fails with code
+    /// 3; unusable entries (null, foreign, an id that does not resolve) are skipped and the
+    /// call fails when nothing is left (`EditInput("nothing_left")`).
     pub fn move_entities(
         &mut self,
         entities: &[SketchEntityArg],
         transform: &Matrix4,
     ) -> Result<(), SketchError> {
-        if entities.is_empty() {
-            return Err(SketchError::EditInput("empty_entities"));
-        }
         if !is_similarity(transform) {
             return Err(SketchError::EditInput("non_similarity_transform"));
         }
@@ -1191,27 +1343,81 @@ impl Sketch {
             return Err(SketchError::EditInput("nothing_left"));
         }
         // Plan everything before any mutation: the moved curves' defining points travel
-        // with them and the curves sharing those points stay attached; a degenerate result
-        // or an attachment that cannot follow fails the whole call atomically.
-        let plan = self.plan_transform(&edits, transform)?;
+        // with them and the curves sharing those points stay attached; a degenerate result,
+        // an attachment that cannot follow or a broken constraint fails the whole call.
+        let translation = is_pure_translation(transform);
+        let plan = if translation {
+            // A blocked drag leaves the sketch as it is and still succeeds.
+            match self.plan_drag(&edits, transform) {
+                Ok(plan) => plan,
+                Err(SketchError::EditInput("blocked_by_fixed" | "attached_curve_conflict")) => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            self.plan_transform(&edits, transform)?
+        };
+        let (dropped_constraints, dropped_dimensions) = if translation {
+            (Vec::new(), Vec::new())
+        } else {
+            // The moved geometry: the selection and the points of its curves.
+            let mut touched = edits.clone();
+            for id in &edits {
+                if let Some(SketchEntity::Curve(c)) = self.entity_by_id(*id) {
+                    touched.extend(c.point_refs.iter().copied());
+                }
+            }
+            let constraints: Vec<usize> = self
+                .constraints
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    matches!(
+                        c,
+                        GeometricConstraint::Horizontal { line } | GeometricConstraint::Vertical { line }
+                            if touched.contains(line)
+                    )
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let dimensions: Vec<crate::dimensions::DimensionId> = self
+                .dimensions
+                .iter()
+                .filter(|d| d.kind.is_axis_bound() && touched.iter().any(|e| d.kind.references(*e)))
+                .map(|d| d.id())
+                .collect();
+            (constraints, dimensions)
+        };
+        match self.verify_plan_without(&plan, None, None, &dropped_constraints, &dropped_dimensions)
+        {
+            // A drag the constraints hold back moves nothing and still succeeds.
+            Err(SketchError::InvalidGeometry("constraint_conflict")) if translation => {
+                return Ok(());
+            }
+            other => other?,
+        }
+        for i in dropped_constraints.into_iter().rev() {
+            self.constraints.remove(i);
+        }
+        self.dimensions
+            .retain(|d| !dropped_dimensions.contains(&d.id()));
         self.commit_plan(plan);
         Ok(())
     }
 
-    /// `Sketch::copy(sketchEntities, transform, targetSketch)` — §6.5. Duplicates the
-    /// entities with the transform applied, into this sketch (`targetSketch` = null) or
-    /// into `targetSketch`; the entities must all belong to this sketch. Validation
-    /// (§6.5): an empty collection or a non-similarity transform fails with code 3;
-    /// every entry must be a usable sketch entity of this sketch (null or foreign fails).
-    /// The copies keep the originals' flags (UNCERTAIN item 43). Constraints whose
-    /// entities are all copied are remapped onto the copies — every geometric-constraint
-    /// kind the crate carries is similarity-invariant, so Fusion's copied-when-they-
-    /// remain-valid-under-the-transform rule drops nothing here; its worked example is a
-    /// horizontal dimension under a rotation, and dimensions are §10 (not represented
-    /// yet). Constraints touching entities outside the copied set stay with the originals.
-    /// Point references remap to copied points; a reference to a point that was not copied
-    /// is dropped (no dangling references). The returned ids are the copies', in input
-    /// order.
+    /// `Sketch::copy(sketchEntities, transform, targetSketch)`: duplicates the entities with
+    /// the transform applied, into this sketch (`targetSketch` = null) or into
+    /// `targetSketch`; the entities must all belong to this sketch. An empty collection or a
+    /// transform that is not rigid-plus-uniform-scale fails with code 3, and so does a null
+    /// or foreign entry.
+    ///
+    /// The copies keep the originals' flags. The constraints and dimensions whose entities
+    /// are all copied are copied with them, except that a transform that does more than
+    /// translate (a rotation, mirror or scale) drops the horizontal and vertical constraints
+    /// and the horizontal and vertical linear dimensions. A copied dimension measures the
+    /// copied geometry. Point references remap to copied points; a reference to a point that
+    /// was not copied is dropped. The returned ids are the copies', in input order.
     pub fn copy_entities(
         &mut self,
         entities: &[SketchEntityArg],
@@ -1253,14 +1459,26 @@ impl Sketch {
                 ids.push(self.alloc());
             }
         }
-        // Constraints between copied entities: remapped onto the copies (item 43), when they
-        // stay valid under the transform (§6.5): a horizontal or vertical constraint is
-        // dropped when the transform turns the sketch axes.
-        let keeps_axes = {
-            let x = transform.transform_vector(Vector3::X);
-            x.cross(Vector3::X).length() <= 1e-12 * x.length()
-        };
+        // Constraints and dimensions between copied entities follow the copies; anything
+        // tied to the sketch axes survives only a pure translation.
+        let keeps_axes = is_pure_translation(transform);
         let remap = remap_pairs(&sources, &ids);
+        let scale = transform.transform_vector(Vector3::X).length();
+        let dimensions: Vec<(crate::dimensions::DimensionKind, Point3, bool, f64)> = self
+            .dimensions
+            .iter()
+            .filter_map(|d| {
+                let kind = d.kind.remapped(|e| remap_of(&remap, e))?;
+                (keeps_axes || !kind.is_axis_bound()).then(|| {
+                    (
+                        kind,
+                        transform.transform_point(d.text_position),
+                        d.is_driving,
+                        d.value * scale,
+                    )
+                })
+            })
+            .collect();
         let mut added: Vec<GeometricConstraint> = Vec::new();
         for c in &self.constraints {
             let refs = c.entities();
@@ -1294,28 +1512,50 @@ impl Sketch {
             dest.entities.push(copy);
         }
         dest.constraints.extend(added);
+        for (kind, text, is_driving, scaled) in dimensions {
+            let value = dest
+                .measure_dimension(&crate::edit_plan::EditPlan::default(), &kind, text)
+                .unwrap_or(scaled);
+            dest.commit_dimension(kind, value, text, is_driving)
+                .expect("a copied dimension dimensions new entities only");
+        }
         Ok(out)
     }
 
-    /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)` — §6.5. Uniform scale
-    /// of points and curves about the reference point. Validation (§6.5), checked in
-    /// this order, each failing with code 3: an empty/null entity array; a null
-    /// referencePoint; `scaleFactor <= 0`; an entry from another sketch; a `SketchText`
-    /// entry; a fixed entry (`isFixed`); and finally nothing left to scale.
+    /// Shows or hides the control frame of the control-point spline `id`. Any other id
+    /// fails with code 3 (`InvalidArgument("sketchCurve")`).
+    pub fn set_control_frame_displayed(
+        &mut self,
+        id: EntityId,
+        displayed: bool,
+    ) -> Result<(), SketchError> {
+        match self.entity_index(id).map(|i| &mut self.entities[i]) {
+            Some(SketchEntity::Curve(c)) if c.kind == CurveKind::ControlPointSpline => {
+                c.is_frame_displayed = displayed;
+                Ok(())
+            }
+            _ => Err(SketchError::InvalidArgument("sketchCurve")),
+        }
+    }
+
+    /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)`: uniform scale of points
+    /// and curves about the reference point. Checked in this order, each failing with code 3:
+    /// a null referencePoint; `scaleFactor <= 0` (a NaN or infinite factor and a non-finite
+    /// reference point are not refused here); then one pass over the entries in order, where
+    /// the first entry that belongs to another sketch, is a text or is fixed decides the
+    /// failure; and finally nothing collected (an empty array included) →
+    /// `EditInput("nothing_left")`. A scale whose result is not finite fails with code 3
+    /// (`EditInput("degenerate_transform")`) and changes nothing.
     pub fn scale_entities(
         &mut self,
         entities: &[EntityId],
         reference_point: Option<Point3>,
         scale_factor: f64,
     ) -> Result<(), SketchError> {
-        if entities.is_empty() {
-            return Err(SketchError::EditInput("empty_entities"));
-        }
         let reference = reference_point.ok_or(SketchError::EditInput("null_reference_point"))?;
-        if !reference.x.is_finite() || !reference.y.is_finite() || !reference.z.is_finite() {
-            return Err(SketchError::EditInput("nonfinite_reference_point"));
-        }
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        // Only a factor at or below zero is refused here: NaN and infinity pass, as does any
+        // reference point, and fail later if the scaled geometry is not usable.
+        if scale_factor <= 0.0 {
             return Err(SketchError::EditInput("nonpositive_scale_factor"));
         }
         let mut targets: Vec<EntityId> = Vec::with_capacity(entities.len());
@@ -1347,228 +1587,127 @@ impl Sketch {
     }
 
     /// `Sketch::setConstructionState(sketchCurves, constructionState)` — §6.5. Bulk
-    /// construction toggle/set over the collection. Entries that are not curves of this
-    /// sketch are skipped — Fusion's typed collection cannot pass them and the crate's
-    /// id-based collection cannot distinguish them (UNCERTAIN item 46); an empty
-    /// collection is a no-op.
+    /// construction toggle/set, applied entry by entry in order (toggle flips each curve's
+    /// current flag). An empty collection fails with code 3. An id that is not a curve of
+    /// this sketch (the stand-in for a null entry) stops the call with code 2; the entries
+    /// before it stay changed.
     pub fn set_construction_state(
         &mut self,
         curves: &[EntityId],
         state: SketchCurveConstructionState,
-    ) {
+    ) -> Result<(), SketchError> {
+        if curves.is_empty() {
+            return Err(SketchError::InvalidParameter("sketchCurves"));
+        }
         for id in curves {
-            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
-                c.is_construction = match state {
-                    SketchCurveConstructionState::Toggle => !c.is_construction,
-                    SketchCurveConstructionState::Construction => true,
-                    SketchCurveConstructionState::Normal => false,
-                };
+            let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id)
+            else {
+                return Err(SketchError::InternalValidation("state_entry"));
+            };
+            c.is_construction = match state {
+                SketchCurveConstructionState::Toggle => !c.is_construction,
+                SketchCurveConstructionState::Construction => true,
+                SketchCurveConstructionState::Normal => false,
+            };
+        }
+        Ok(())
+    }
+
+    /// The `isFixed` setter of the entity `id`. Setting the value it already has changes
+    /// nothing. Fixing or unfixing a curve writes the same flag to the points it holds by
+    /// kind: none for a line or a fixed spline; the centre of an arc, circle, ellipse or
+    /// elliptical arc; the start, apex and end of a conic; the fit points of a fitted spline;
+    /// the control points of a control-point spline, together with its control-frame lines.
+    /// Unfixing clears those points whether or not they were fixed on their own before.
+    ///
+    /// Some points stay fixed: the sketch origin, and a control point of a fixed
+    /// control-point spline. An id that names no entity of this sketch fails with code 3.
+    pub fn set_is_fixed(&mut self, id: EntityId, value: bool) -> Result<(), SketchError> {
+        let entity = self
+            .entity_by_id(id)
+            .ok_or(SketchError::InvalidArgument("sketchEntity"))?
+            .clone();
+        let must_stay = |s: &Self, point: EntityId| {
+            s.entities.first().is_some_and(|o| o.id() == point)
+                || s.iter().any(|e| {
+                    matches!(e, SketchEntity::Curve(c)
+                        if c.kind == CurveKind::ControlPointSpline
+                            && c.is_fixed
+                            && c.point_refs.contains(&point))
+                })
+        };
+        let mut targets: Vec<EntityId> = vec![id];
+        if let SketchEntity::Curve(c) = &entity {
+            if c.is_fixed == value {
+                return Ok(());
+            }
+            let held: &[EntityId] = match c.kind {
+                CurveKind::Line | CurveKind::FixedSpline => &[],
+                CurveKind::Arc
+                | CurveKind::Circle
+                | CurveKind::Ellipse
+                | CurveKind::EllipticalArc => &c.point_refs[..c.point_refs.len().min(1)],
+                CurveKind::Conic | CurveKind::FittedSpline | CurveKind::ControlPointSpline => {
+                    &c.point_refs
+                }
+            };
+            targets.extend(held.iter().copied());
+            if c.kind == CurveKind::ControlPointSpline {
+                targets.extend(c.helper_lines.iter().copied());
+            }
+        } else if !value && must_stay(self, id) {
+            return Ok(());
+        }
+        // The entity itself first, so an unfixed spline no longer holds its own points.
+        for target in targets {
+            if target != id && !value && must_stay(self, target) {
+                continue;
+            }
+            if let Some(i) = self.entity_index(target) {
+                self.entities[i].set_is_fixed(value);
             }
         }
+        Ok(())
     }
 
     /// `Sketch::setCenterlineState(sketchLines, centerlineState)` — §6.5. Bulk centerline
-    /// toggle/set over the collection; the state is the §6.5 centerline flag (U-35: it
-    /// leaves the construction flag and the profile participation unchanged). Entries
-    /// that are not curves are skipped (item 46); an empty collection is a no-op.
-    pub fn set_centerline_state(&mut self, lines: &[EntityId], state: SketchLineCenterlineState) {
-        for id in lines {
-            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
-                c.is_centerline = match state {
-                    SketchLineCenterlineState::Toggle => !c.is_centerline,
-                    SketchLineCenterlineState::Centerline => true,
-                    SketchLineCenterlineState::Normal => false,
-                };
-            }
-        }
-    }
-
-    /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2. For lines and arcs
-    /// (open, non-spline curves) the result is 2 curves: the original, now ending at the
-    /// split, and one newly created curve; both are returned (order is U-32). A closed curve
-    /// (circle, or an arc geometrically closed as a full turn) is not split: the collection is
-    /// empty. Splines: neither returned curve is the
-    /// original — the original is removed and two new splines replace it; the crate builds no
-    /// splines, so spline splits are a registered divergence (empty result).
-    ///
-    /// `createConstraints` adds the verified boundary constraints: splitting an arc adds a
-    /// Concentric constraint between the original and the new piece; splitting
-    /// a line adds none (the reference only transfers existing constraints). A split at an
-    /// endpoint, off the curve, or at an unknown id is a registered DT: endpoints and
-    /// off-curve points are no-ops (empty result) — an arc pick must lie on
-    /// the evaluated arc, not merely inside its angular range — unknown ids are errors.
-    pub fn split(
+    /// toggle/set; the state is the centerline flag (it leaves the construction flag and
+    /// the profile participation unchanged). Empty collections and bad entries fail as in
+    /// [`Sketch::set_construction_state`] (code 3 / code 2, not atomic).
+    pub fn set_centerline_state(
         &mut self,
-        curve_id: EntityId,
-        split_point: Point3,
-        create_constraints: bool,
-    ) -> Result<Vec<EntityId>, SketchError> {
-        let index = match self.entity_index(curve_id) {
-            Some(i) => i,
-            None => return Err(SketchError::InvalidArgument("curve")),
-        };
-        if !matches!(self.entities[index], SketchEntity::Curve(_)) {
-            return Err(SketchError::InvalidArgument("curve"));
+        lines: &[EntityId],
+        state: SketchLineCenterlineState,
+    ) -> Result<(), SketchError> {
+        if lines.is_empty() {
+            return Err(SketchError::InvalidParameter("sketchLines"));
         }
-        // A non-finite pick is rejected before any edit: it would poison the parameter
-        // comparison below (every NaN comparison is false) and commit NaN geometry.
-        if !all_finite(split_point) {
-            return Err(SketchError::InvalidArgument("splitPoint"));
+        for id in lines {
+            let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id)
+            else {
+                return Err(SketchError::InternalValidation("state_entry"));
+            };
+            c.is_centerline = match state {
+                SketchLineCenterlineState::Toggle => !c.is_centerline,
+                SketchLineCenterlineState::Centerline => true,
+                SketchLineCenterlineState::Normal => false,
+            };
         }
-        let tol = Tolerance::GLOBAL.equal_point;
-        // Clone the target geometry, split it, then commit.
-        let kind = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.kind,
-            _ => unreachable!(),
-        };
-        let geometry = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.curve.clone(),
-            _ => unreachable!(),
-        };
-        let split = match geometry {
-            CurveGeometry::Line(line) => {
-                let (start, end) = (line.start(), line.end());
-                let dir = end - start;
-                let dd = dir.dot(dir);
-                if dd <= 0.0 {
-                    return Ok(vec![]); // zero-length: nothing to split
-                }
-                let t = (split_point - start).dot(dir) / dd;
-                if t <= 0.0 || t >= 1.0 {
-                    return Ok(vec![]); // endpoint or beyond: no-op (DT registered)
-                }
-                let p = start + dir * t;
-                // Distance to the segment: the point must lie on the line.
-                if p.distance_to(split_point) > tol {
-                    return Ok(vec![]);
-                }
-                Some((
-                    CurveGeometry::Line(SketchLine::new(start, p)),
-                    CurveGeometry::Line(SketchLine::new(p, end)),
-                ))
-            }
-            CurveGeometry::Arc(arc) => {
-                // A geometrically closed arc (full turn) is a closed curve: nothing is split
-                // (§7.2 closed-curve rule). Arc3D accepts a full turn — and the sweep creator
-                // can produce one with a 2π angle — so reject it before the angle arithmetic
-                // would split it as an open arc. Within the global tolerance of a whole turn
-                // the arc is indistinguishable from closed.
-                let tau = std::f64::consts::TAU;
-                if arc.sweep() >= tau - tol {
-                    return Ok(vec![]);
-                }
-                // The split point must lie on the evaluated arc; split at its angle.
-                let normal = arc.normal();
-                let reference = arc.reference_vector();
-                let b = normal.cross(reference);
-                let offset = split_point - arc.center();
-                let t = offset.dot(b).atan2(offset.dot(reference));
-                let sweep = arc.sweep();
-                let from_start = cw_geom::conventions::arc_sweep(arc.start_angle(), t);
-                if from_start > sweep + tol {
-                    return Ok(vec![]); // not on the arc (registered)
-                }
-                // The angle test alone accepts points off the circle or off the arc's plane —
-                // (2,2,5) has an inside angle for a quarter unit arc — so also require the
-                // positional distance to the arc to be within the global point tolerance.
-                // Arc3D stores a unit, perpendicular frame, so the circle point at the pick's
-                // angle is centre + r(cos t · reference + sin t · normal × reference); the
-                // pick's out-of-plane component drops out of both dot products above.
-                let on_circle = arc.center()
-                    + reference * (arc.radius() * t.cos())
-                    + b * (arc.radius() * t.sin());
-                if on_circle.distance_to(split_point) > tol {
-                    return Ok(vec![]);
-                }
-                if from_start <= tol || sweep - from_start <= tol {
-                    return Ok(vec![]); // endpoint: degenerate piece (DT registered)
-                }
-                let original = Arc3D::create_proper(
-                    arc.center(),
-                    normal,
-                    reference,
-                    arc.radius(),
-                    arc.start_angle(),
-                    t,
-                )
-                .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-                let new_arc = Arc3D::create_proper(
-                    arc.center(),
-                    normal,
-                    reference,
-                    arc.radius(),
-                    t,
-                    arc.end_angle(),
-                )
-                .map_err(|_| SketchError::InvalidGeometry("arc"))?;
-                Some((CurveGeometry::Arc(original), CurveGeometry::Arc(new_arc)))
-            }
-            // Closed curves: nothing is split (§7.2). Ellipses, elliptical arcs, conics and
-            // splines: registered divergences (the crate does not split these kinds).
-            CurveGeometry::Circle(_)
-            | CurveGeometry::Ellipse(_)
-            | CurveGeometry::EllipticalArc(_)
-            | CurveGeometry::Conic { .. }
-            | CurveGeometry::ControlPointSpline { .. }
-            | CurveGeometry::FittedSpline { .. }
-            | CurveGeometry::FixedSpline { .. } => return Ok(vec![]),
-        };
-        let Some((original_geometry, new_geometry)) = split else {
-            return Ok(vec![]);
-        };
-        // Commit: the original keeps its id and now ends at the split; the new curve is
-        // appended. Point references follow the geometry: each piece keeps the reference
-        // for its kept end. A line's refs are [start, end]: the original keeps its start
-        // reference and drops its stale end reference (the end moved to the split); the
-        // new piece, which ends where the original ended, inherits that end reference.
-        // An arc's refs are [centre, stored start, stored end] in geometric order (§8.3):
-        // the original keeps centre and stored start (its end moved to the split), and
-        // the new piece inherits the stored end reference. Whether Fusion also associates
-        // the centre SketchPoint with the new piece is unverified; the crate gives it to
-        // the original only.
-        let old_refs = match &self.entities[index] {
-            SketchEntity::Curve(c) => c.point_refs.clone(),
-            _ => unreachable!(),
-        };
-        let (original_refs, new_refs) = if kind == CurveKind::Line {
-            (
-                old_refs.first().copied().into_iter().collect(),
-                old_refs.get(1).copied().into_iter().collect(),
-            )
-        } else {
-            (
-                old_refs.iter().take(2).copied().collect(),
-                old_refs.get(2).copied().into_iter().collect(),
-            )
-        };
-        if let SketchEntity::Curve(c) = &mut self.entities[index] {
-            c.curve = original_geometry;
-            c.point_refs = original_refs;
-        }
-        let new_id = self.push_curve(kind, new_geometry, new_refs);
-        if create_constraints && kind == CurveKind::Arc {
-            // Splitting an arc ties the two pieces with a Concentric constraint (checked
-            // 2026-12-21: matches the reference behaviour for arcs); a line split adds
-            // no constraint — the reference only transfers the original's constraints.
-            self.constraints.push(GeometricConstraint::Concentric {
-                first: curve_id,
-                second: new_id,
-            });
-        }
-        Ok(vec![curve_id, new_id])
+        Ok(())
     }
 }
 
 /// Mirror one entity about the line (axis_point, axis_dir) in the sketch plane: reflection
-/// through the vertical plane containing the line (in-plane components reflect; z is kept —
-/// the treatment of off-plane entities is DT, registered). Returns the mirrored entity (fresh
-/// flags, id 0 — the caller assigns) and the positions of the auxiliary SketchPoints the
-/// mirror creates (§6.6: line endpoints, arc/circle centres, spline fit points).
+/// through the vertical plane containing the line (in-plane components reflect, z is kept).
+/// The mirrored curve copies the source's construction and centerline flags and is
+/// otherwise fresh; circles, arcs, ellipses and elliptical arcs are turned back to a +Z
+/// normal (the reflection flips it), which reverses an open arc's direction. The id is 0
+/// and the point references are empty: the caller assigns both.
 fn mirror_entity(
     e: &SketchEntity,
     axis_point: Point3,
     axis_dir: Vector3,
-) -> Result<(SketchEntity, Vec<Point3>), SketchError> {
+) -> Result<SketchEntity, SketchError> {
     // The mirror plane's normal: perpendicular to the axis within the sketch plane.
     let n = axis_dir.cross(Vector3::Z).normalized();
     let reflect = |p: Point3| -> Point3 {
@@ -1577,96 +1716,110 @@ fn mirror_entity(
         Point3::new(p.x - 2.0 * d * n.x, p.y - 2.0 * d * n.y, p.z)
     };
     let degenerate = SketchError::MirrorInput("degenerate_mirror");
+    let m = reflection_matrix(axis_point, n);
     let mirrored = match e {
-        SketchEntity::Point(p) => (
-            SketchEntity::Point(SketchPoint {
-                id: 0,
-                name: None,
-                point: reflect(p.point),
-                is_fixed: false,
-                is_reference: false,
-                is_visible: true,
-                is_projected: false,
-            }),
-            Vec::new(), // a point mirror is itself; no auxiliary points
-        ),
+        SketchEntity::Point(p) => SketchEntity::Point(SketchPoint {
+            id: 0,
+            name: None,
+            point: reflect(p.point),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+            is_projected: false,
+        }),
         SketchEntity::Curve(c) => {
-            let (geometry, aux) = match &c.curve {
+            let geometry = match &c.curve {
                 CurveGeometry::Line(l) => {
-                    // Sketch lines mirror to sketch lines (zero-length stays valid).
-                    let s = reflect(l.start());
-                    let e2 = reflect(l.end());
-                    (
-                        CurveGeometry::Line(SketchLine::new(s, e2)),
-                        vec![s, e2], // line endpoints
-                    )
+                    CurveGeometry::Line(SketchLine::new(reflect(l.start()), reflect(l.end())))
                 }
                 CurveGeometry::Arc(a) => {
-                    // The reflected frame: transform_by preserves the reflected point set.
-                    let m = reflection_matrix(axis_point, n);
                     let mut a2 = *a;
                     a2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Arc(a2), vec![a2.center()])
+                    upright(CurveGeometry::Arc(a2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Circle(cir) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut cir2 = *cir;
                     cir2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Circle(cir2), vec![cir2.center()])
+                    upright(CurveGeometry::Circle(cir2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Ellipse(el) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut el2 = *el;
                     el2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::Ellipse(el2), vec![el2.center()])
+                    upright(CurveGeometry::Ellipse(el2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::EllipticalArc(ea) => {
-                    let m = reflection_matrix(axis_point, n);
                     let mut ea2 = *ea;
                     ea2.transform_by(&m).map_err(|_| degenerate.clone())?;
-                    (CurveGeometry::EllipticalArc(ea2), vec![ea2.center()])
+                    upright(CurveGeometry::EllipticalArc(ea2)).ok_or_else(|| degenerate.clone())?
                 }
                 CurveGeometry::Conic {
                     rho,
                     control_points,
                     ..
                 } => {
-                    // Rebuild the rational NURBS from the reflected defining points with the
-                    // same rho (§22.5 form). The auxiliary points are the three reflected
-                    // defining points (UNCERTAIN — registered).
+                    // Rebuilt from the reflected defining points with the same rho.
                     let reflected: Vec<Point3> =
                         control_points.iter().map(|p| reflect(*p)).collect();
-                    (
-                        CurveGeometry::Conic {
-                            nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho)
-                                .map_err(|_| degenerate.clone())?,
-                            rho: *rho,
-                            control_points: reflected.clone(),
-                        },
-                        reflected,
-                    )
+                    CurveGeometry::Conic {
+                        nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho),
+                        rho: *rho,
+                        control_points: reflected,
+                    }
                 }
                 CurveGeometry::ControlPointSpline {
                     degree,
                     control_points,
                     knots,
-                } => (
-                    CurveGeometry::ControlPointSpline {
+                } => CurveGeometry::ControlPointSpline {
+                    degree: *degree,
+                    control_points: control_points.iter().map(|p| reflect(*p)).collect(),
+                    knots: knots.clone(),
+                },
+                CurveGeometry::FittedSpline {
+                    degree,
+                    fit_points,
+                    conditions,
+                    curve,
+                } => {
+                    // A spline with no conditions gains tangent conditions at its start and
+                    // end (a closed one at its start) equal to its own tangents there, so
+                    // its shape is unchanged; the conditions and any stored curve are then
+                    // reflected with the fit points.
+                    let mut kept = conditions.clone();
+                    if kept.is_empty() {
+                        let source = crate::spline_fit::fitted_spline_curve(&c.curve)
+                            .ok_or_else(|| degenerate.clone())?;
+                        let last = fit_points.len() - 1;
+                        let ends: &[usize] = if crate::spline_fit::is_closed(fit_points) {
+                            &[0]
+                        } else {
+                            &[0, last]
+                        };
+                        for &index in ends {
+                            let tangent =
+                                crate::spline_fit::handle_tangent(fit_points, &source, index)
+                                    .ok_or_else(|| degenerate.clone())?;
+                            kept.push(crate::entity::FitCondition {
+                                index,
+                                tangent,
+                                curvature: None,
+                            });
+                        }
+                    }
+                    let stored = match curve {
+                        Some(n) => {
+                            let mut n = n.clone();
+                            n.transform_by(&m);
+                            Some(n)
+                        }
+                        None => None,
+                    };
+                    CurveGeometry::FittedSpline {
                         degree: *degree,
-                        control_points: control_points.iter().map(|p| reflect(*p)).collect(),
-                        knots: knots.clone(),
-                    },
-                    Vec::new(), // registered: spline mirror auxiliary points (U-88)
-                ),
-                CurveGeometry::FittedSpline { degree, fit_points } => {
-                    let reflected: Vec<Point3> = fit_points.iter().map(|p| reflect(*p)).collect();
-                    (
-                        CurveGeometry::FittedSpline {
-                            degree: *degree,
-                            fit_points: reflected.clone(),
-                        },
-                        reflected, // spline fit points
-                    )
+                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                        conditions: kept.iter().map(|k| k.transformed(&m)).collect(),
+                        curve: stored,
+                    }
                 }
                 CurveGeometry::FixedSpline {
                     degree,
@@ -1674,48 +1827,27 @@ fn mirror_entity(
                     knots,
                     weights,
                     fit_points,
-                } => (
-                    CurveGeometry::FixedSpline {
-                        degree: *degree,
-                        control_points: control_points.iter().map(|p| reflect(*p)).collect(),
-                        knots: knots.clone(),
-                        // Weights are scalars per control point; mirroring moves the points,
-                        // the weights themselves are unchanged.
-                        weights: weights.clone(),
-                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
-                    },
-                    Vec::new(),
-                ),
+                } => CurveGeometry::FixedSpline {
+                    degree: *degree,
+                    control_points: control_points.iter().map(|p| reflect(*p)).collect(),
+                    knots: knots.clone(),
+                    // A reflection maps the control points; the weights are unchanged.
+                    weights: weights.clone(),
+                    fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                },
             };
-            (
-                SketchEntity::Curve({
-                    let mut m = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
-                    // The geometry is the source's, so its ellipse labelling carries over.
-                    m.ellipse_axes_swapped = c.ellipse_axes_swapped;
-                    m
-                }),
-                aux,
-            )
+            let mut mirror = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
+            // The geometry is the source's, so its ellipse labelling carries over; the line
+            // style is copied from the source.
+            mirror.ellipse_axes_swapped = c.ellipse_axes_swapped;
+            mirror.is_construction = c.is_construction;
+            mirror.is_centerline = c.is_centerline;
+            SketchEntity::Curve(mirror)
         }
-        // Text cannot be a mirror input (§6.6 check 4); the variant is mirrored for
-        // completeness with fresh flags.
-        SketchEntity::Text(t) => (
-            SketchEntity::Text(SketchText {
-                id: 0,
-                name: None,
-                kind: t.kind,
-                content: t.content.clone(),
-                matrix: t.matrix,
-                plane: t.plane,
-                is_fixed: false,
-                is_reference: false,
-                is_visible: true,
-                format: t.format.clone(),
-            }),
-            Vec::new(),
-        ),
+        // Text cannot be a mirror input (rejected before this point).
+        SketchEntity::Text(_) => return Err(SketchError::MirrorInput("not_point_or_curve")),
     };
-    let finite = match &mirrored.0 {
+    let finite = match &mirrored {
         SketchEntity::Point(p) => all_finite(p.point),
         SketchEntity::Curve(c) => geometry_is_finite(&c.curve),
         SketchEntity::Text(_) => true,
@@ -1724,6 +1856,107 @@ fn mirror_entity(
         return Err(degenerate);
     }
     Ok(mirrored)
+}
+
+/// The points a mirrored curve creates, in creation order, and the mirrored curve's point
+/// references as indices into them.
+struct MirrorPointPlan {
+    /// `(source point, source position, is a centre)` in creation order. The source point
+    /// is the source curve's SketchPoint at that position, when it has one.
+    points: Vec<(Option<EntityId>, Point3, bool)>,
+    refs: Vec<usize>,
+}
+
+/// The mirror point plan of `c` (see [`Sketch::mirror`] for the per-kind order).
+fn mirror_point_plan(c: &SketchCurve) -> MirrorPointPlan {
+    let feats = crate::solve::features(&c.curve);
+    let r = |i: usize| c.point_refs.get(i).copied();
+    let at = |i: usize| feats.get(i).copied().unwrap_or(Point3::ORIGIN);
+    let (points, refs) = match &c.curve {
+        CurveGeometry::Line(_) => (vec![(r(0), at(0), false), (r(1), at(1), false)], vec![0, 1]),
+        CurveGeometry::Arc(_) => (
+            vec![
+                (r(0), at(0), true),
+                (r(1), at(1), false),
+                (r(2), at(2), false),
+            ],
+            vec![0, 2, 1],
+        ),
+        CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => {
+            (vec![(r(0), at(0), true)], vec![0])
+        }
+        // The crate's elliptical arcs reference only their centre: their end points have no
+        // source point and are created fresh, end first.
+        CurveGeometry::EllipticalArc(_) => (
+            vec![
+                (r(0), at(0), true),
+                (r(2), at(2), false),
+                (r(1), at(1), false),
+            ],
+            vec![0, 1, 2],
+        ),
+        CurveGeometry::Conic { .. } => (
+            vec![
+                (r(0), at(0), false),
+                (r(2), at(2), false),
+                (r(1), at(1), false),
+            ],
+            vec![0, 2, 1],
+        ),
+        // A control-point spline's defining points are its two ends.
+        CurveGeometry::ControlPointSpline { control_points, .. } => {
+            let end = |p: Point3| {
+                let source = feats
+                    .iter()
+                    .position(|f| *f == p)
+                    .and_then(|i| c.point_refs.get(i).copied());
+                (source, p, false)
+            };
+            let first = control_points.first().copied().unwrap_or(Point3::ORIGIN);
+            let last = control_points.last().copied().unwrap_or(Point3::ORIGIN);
+            (vec![end(first), end(last)], vec![0, 1])
+        }
+        CurveGeometry::FittedSpline { .. } | CurveGeometry::FixedSpline { .. } => {
+            let n = c.point_refs.len().min(feats.len());
+            (
+                (0..n).map(|i| (r(i), at(i), false)).collect(),
+                (0..n).collect(),
+            )
+        }
+    };
+    MirrorPointPlan { points, refs }
+}
+
+/// `g` with a +Z normal: a circle, arc, ellipse or elliptical arc whose normal points to −Z
+/// is turned over (the same point set, the parameter reversed); other curves and curves
+/// already facing +Z are returned unchanged. `None` when the kernel refuses the result.
+pub(crate) fn upright(g: CurveGeometry) -> Option<CurveGeometry> {
+    Some(match g {
+        CurveGeometry::Arc(a) if a.normal().z < 0.0 => {
+            let (centre, normal, reference, radius, start, end) = a.get_data();
+            CurveGeometry::Arc(
+                Arc3D::create_proper(centre, -normal, reference, radius, -end, -start).ok()?,
+            )
+        }
+        CurveGeometry::Circle(c) if c.normal().z < 0.0 => {
+            let (centre, normal, radius) = c.get_data();
+            CurveGeometry::Circle(Circle3D::create_proper(centre, -normal, radius).ok()?)
+        }
+        CurveGeometry::Ellipse(e) if e.normal().z < 0.0 => {
+            let (centre, normal, major, a, b) = e.get_data();
+            CurveGeometry::Ellipse(
+                cw_geom::Ellipse3D::create_proper(centre, -normal, major, a, b).ok()?,
+            )
+        }
+        CurveGeometry::EllipticalArc(e) if e.normal().z < 0.0 => {
+            let (centre, normal, major, a, b, start, end) = e.get_data();
+            CurveGeometry::EllipticalArc(
+                cw_geom::EllipticalArc3D::create_proper(centre, -normal, major, a, b, -end, -start)
+                    .ok()?,
+            )
+        }
+        other => other,
+    })
 }
 
 /// The 4×4 reflection matrix through the plane with normal `n` containing `axis_point`.
@@ -1759,35 +1992,95 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
 
 /// The rational quadratic NURBS of a conic segment (§8.7, §22.5): control points are the
 /// start, apex and end points, weights are `1, ρ/(1−ρ), 1`, degree 2, and the clamped knot
-/// vector repeats each endpoint three times (`[0,0,0,1,1,1]`). This is the single-segment
-/// rational Bézier form; the mirrored conic is rebuilt with the same rho and knots so the
-/// geometry is preserved.
+/// vector repeats each end three times over `[0, L]`. `L` is the length of the polyline
+/// through the shoulder point `M = (1−ρ)·m + ρ·apex`, `m` the midpoint of start and end:
+/// `L = |start − M| + |M − end|`. A ρ within 1e-10 of ½ is taken as exactly ½.
 ///
-/// Fails when the parts cannot make a usable curve: a ρ inside (0, 1) can still give a
-/// middle weight that is not a normal positive number (ρ = 1e-310 makes it about 1e-310),
-/// and a transformed defining point can overflow to infinity. The NURBS constructor checks
-/// neither, so they are refused here. Callers build the curve before they change the
-/// sketch, so the failure leaves it untouched.
+/// A span whose ends move at very different speeds is then split: while the slower end's
+/// speed is under a tenth of the faster's (or the weights at its ends differ more than
+/// tenfold), a knot goes in at `(s_a·u_a + s_b·u_b)/(s_a + s_b)`, `s` the square root of an
+/// end's speed times its weight, and the first half is checked again. The shape is
+/// unchanged.
+///
+/// `None` — the curve is not built — when ρ lies outside [1e-11, 1 − 1e-11], when the three
+/// points are collinear (`|(apex − start) × (end − start)| < 1e-10`), or when the parts
+/// are not finite.
 pub(crate) fn conic_nurbs(
     start: Point3,
     apex: Point3,
     end: Point3,
     rho: f64,
-) -> Result<NurbsCurve3, cw_geom::NurbsError> {
-    let w_mid = rho / (1.0 - rho);
-    if !(w_mid.is_normal() && w_mid > 0.0) {
-        return Err(cw_geom::NurbsError::InvalidArgument("weights"));
+) -> Option<NurbsCurve3> {
+    if !(1e-11..=1.0 - 1e-11).contains(&rho) {
+        return None;
     }
     if ![start, apex, end].into_iter().all(all_finite) {
-        return Err(cw_geom::NurbsError::InvalidArgument("controlPoints"));
+        return None;
     }
-    NurbsCurve3::create_rational(
+    if (apex - start).cross(end - start).length() < 1e-10 {
+        return None;
+    }
+    let rho = if (rho - 0.5).abs() <= 1e-10 { 0.5 } else { rho };
+    let w_mid = rho / (1.0 - rho);
+    let mid = start + (end - start) * 0.5;
+    let shoulder = mid + (apex - mid) * rho;
+    let length = start.distance_to(shoulder) + shoulder.distance_to(end);
+    let mut curve = NurbsCurve3::create_rational(
         &[start, apex, end],
         2,
-        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.0, length, length, length],
         &[1.0, w_mid, 1.0],
         false,
     )
+    .ok()?;
+    split_uneven_spans(&mut curve)?;
+    Some(curve)
+}
+
+/// The knot insertions of [`conic_nurbs`].
+fn split_uneven_spans(curve: &mut NurbsCurve3) -> Option<()> {
+    const MAX_INSERTIONS: usize = 64;
+    let speed = |c: &NurbsCurve3, u: f64| {
+        let d = c.eval_at(u, 1)[1];
+        Vector3::new(d[0], d[1], d[2]).length()
+    };
+    let weight = |c: &NurbsCurve3, u: f64| {
+        let (Some(w), p) = (c.weights(), c.degree()) else {
+            return 1.0;
+        };
+        let knots = c.knots();
+        let n = c.control_point_count();
+        let span = cw_nurbs::basis::find_span(p, knots, n, u);
+        let mut basis = vec![0.0; p + 1];
+        cw_nurbs::basis::basis_functions(p, knots, span, u, &mut basis);
+        basis
+            .iter()
+            .enumerate()
+            .map(|(j, b)| b * w[span - p + j])
+            .sum::<f64>()
+    };
+    let mut inserted = 0;
+    let mut i = 0;
+    loop {
+        let mut knots: Vec<f64> = curve.knots().to_vec();
+        knots.dedup();
+        if i + 1 >= knots.len() {
+            return Some(());
+        }
+        let (u0, u1) = (knots[i], knots[i + 1]);
+        let (va, vb) = (speed(curve, u0), speed(curve, u1));
+        let (wa, wb) = (weight(curve, u0), weight(curve, u1));
+        let uneven = va.min(vb) < 0.1 * va.max(vb) || wa.max(wb) > 10.0 * wa.min(wb);
+        if uneven && inserted < MAX_INSERTIONS {
+            let (sa, sb) = (va.sqrt() * wa, vb.sqrt() * wb);
+            if sa + sb > 0.0 {
+                curve.insert_knot((sa * u0 + sb * u1) / (sa + sb), 1).ok()?;
+                inserted += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
 }
 
 /// True when every coordinate of `p` is finite.
@@ -1956,6 +2249,12 @@ pub(crate) fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<P
 /// all cells finite), and the three columns of its linear part must have equal squared
 /// lengths within `UNIFORM_SCALE_RELATIVE_TOLERANCE` × l0 (l0 = the first column's squared
 /// length, finite and positive) and be mutually orthogonal within the same tolerance.
+/// True when the linear part of `m` is the identity: the transform only translates.
+pub(crate) fn is_pure_translation(m: &Matrix4) -> bool {
+    let a = &m.m;
+    (0..3).all(|i| (0..3).all(|j| (a[i][j] - if i == j { 1.0 } else { 0.0 }).abs() <= 1e-12))
+}
+
 fn is_similarity(m: &Matrix4) -> bool {
     let r = m.m[3];
     if r != [0.0, 0.0, 0.0, 1.0] || !m.m.iter().flatten().all(|x| x.is_finite()) {
@@ -2006,8 +2305,9 @@ pub(crate) fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
 /// fit points while keeping degree, knots and the stored weights unchanged, and conics are
 /// rebuilt from their transformed defining points the way the mirror rebuilds a mirrored
 /// conic. Text moves its placement: the transform composes in front of the stored placement
-/// matrix, and a placement plane's origin moves as a point and its normal as a vector
-/// (UNCERTAIN item 40 — Fusion's composition order is not recorded).
+/// matrix (new = transform · placement) and a placement plane's origin moves as a point;
+/// the placement's directions turn with the transform but stay unit length, and a uniform
+/// scale in the transform scales the text's height and box instead.
 pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
     match e {
         SketchEntity::Point(p) => {
@@ -2028,16 +2328,35 @@ pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEn
         }
         SketchEntity::Text(t) => {
             let mut t2 = t.clone();
+            let scale = m.transform_vector(Vector3::X).length();
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err(SketchError::EditInput("degenerate_transform"));
+            }
             match (&mut t2.matrix, &mut t2.plane) {
                 (Some(matrix), _) => {
                     *matrix = *m * *matrix;
+                    for row in matrix.m.iter_mut().take(3) {
+                        for v in row.iter_mut().take(3) {
+                            *v /= scale;
+                        }
+                    }
                 }
                 (_, Some(plane)) => {
                     let origin = m.transform_point(plane.origin());
-                    let normal = m.transform_vector(plane.normal());
+                    let normal = m.transform_vector(plane.normal()) * (1.0 / scale);
                     *plane = TextPlane::new(origin, normal);
                 }
                 _ => {}
+            }
+            if scale != 1.0 {
+                t2.format.height = match &t2.format.height {
+                    crate::patterns::ValueInput::Real(h) => {
+                        crate::patterns::ValueInput::Real(h * scale)
+                    }
+                    crate::patterns::ValueInput::Expression(e) => {
+                        crate::patterns::ValueInput::Expression(format!("({e}) * {scale}"))
+                    }
+                };
             }
             // The multi-line box moves with the text; path text follows its own curve.
             if let Some(crate::text::TextLayout::MultiLine {
@@ -2104,8 +2423,7 @@ pub(crate) fn transform_curve(
                 .iter()
                 .map(|p| m.transform_point(*p))
                 .collect();
-            let nurbs = conic_nurbs(moved[0], moved[1], moved[2], *rho)
-                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            let nurbs = conic_nurbs(moved[0], moved[1], moved[2], *rho);
             Ok(CurveGeometry::Conic {
                 nurbs,
                 rho: *rho,
@@ -2127,11 +2445,26 @@ pub(crate) fn transform_curve(
                 knots: knots.clone(),
             })
         }
-        CurveGeometry::FittedSpline { degree, fit_points } => {
+        CurveGeometry::FittedSpline {
+            degree,
+            fit_points,
+            conditions,
+            curve,
+        } => {
             let moved: Vec<Point3> = fit_points.iter().map(|p| m.transform_point(*p)).collect();
+            let stored = match curve {
+                Some(n) => {
+                    let mut n = n.clone();
+                    n.transform_by(m);
+                    Some(n)
+                }
+                None => None,
+            };
             Ok(CurveGeometry::FittedSpline {
                 degree: *degree,
                 fit_points: moved,
+                conditions: conditions.iter().map(|k| k.transformed(m)).collect(),
+                curve: stored,
             })
         }
         CurveGeometry::FixedSpline {
@@ -2142,8 +2475,8 @@ pub(crate) fn transform_curve(
             fit_points,
         } => {
             // Transform the control and fit points; keep degree, knots and the stored
-            // weights unchanged (UNCERTAIN item 42 — Fusion's treatment of a rational
-            // spline's weights under a move is not recorded).
+            // weights unchanged (an affine map of a NURBS curve is exact with the same
+            // weights).
             let moved: Vec<Point3> = control_points
                 .iter()
                 .map(|p| m.transform_point(*p))
@@ -2179,89 +2512,80 @@ fn remap_constraint(
     c: &GeometricConstraint,
     remap: &[(EntityId, EntityId)],
 ) -> GeometricConstraint {
-    let r = |e: EntityId| remap_of(remap, e).expect("all references copied");
-    match c {
-        GeometricConstraint::MidPoint { line, point } => GeometricConstraint::MidPoint {
-            line: r(*line),
-            point: r(*point),
-        },
-        GeometricConstraint::Symmetry { first, second }
-        | GeometricConstraint::Coincident { first, second }
-        | GeometricConstraint::Concentric { first, second }
-        | GeometricConstraint::Collinear { first, second }
-        | GeometricConstraint::Tangent { first, second }
-        | GeometricConstraint::Smooth { first, second }
-        | GeometricConstraint::Parallel { first, second }
-        | GeometricConstraint::Perpendicular { first, second }
-        | GeometricConstraint::Equal { first, second } => {
-            let (f, s) = (r(*first), r(*second));
-            match c {
-                GeometricConstraint::Symmetry { .. } => GeometricConstraint::Symmetry {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Coincident { .. } => GeometricConstraint::Coincident {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Concentric { .. } => GeometricConstraint::Concentric {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Collinear { .. } => GeometricConstraint::Collinear {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Tangent { .. } => GeometricConstraint::Tangent {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Smooth { .. } => GeometricConstraint::Smooth {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Parallel { .. } => GeometricConstraint::Parallel {
-                    first: f,
-                    second: s,
-                },
-                GeometricConstraint::Perpendicular { .. } => GeometricConstraint::Perpendicular {
-                    first: f,
-                    second: s,
-                },
-                _ => GeometricConstraint::Equal {
-                    first: f,
-                    second: s,
-                },
-            }
+    c.map_entities(|e| remap_of(remap, e).expect("all references copied"))
+}
+
+/// Whether `m` is a rigid transform: its 3×3 part (the translation removed) has pairwise
+/// perpendicular columns of equal length, the longest column is unit length, and X × Y
+/// equals Z, all under the global tolerance.
+fn is_valid_non_scaled_transform(m: &Matrix4) -> bool {
+    let tol = Tolerance::GLOBAL;
+    let column = |c: usize| Vector3::new(m.m[0][c], m.m[1][c], m.m[2][c]);
+    let (x, y, z) = (column(0), column(1), column(2));
+    // Every pair of columns perpendicular and equally long.
+    for (p, q) in [(y, z), (x, z), (x, y)] {
+        if !p.is_perpendicular_to_with(q, tol) {
+            return false;
         }
-        GeometricConstraint::PointOn { point, curve } => GeometricConstraint::PointOn {
-            point: r(*point),
-            curve: r(*curve),
-        },
-        GeometricConstraint::OnSurface { point } => {
-            GeometricConstraint::OnSurface { point: r(*point) }
+        if (q.length() - p.length()).abs() > tol.equal_vector {
+            return false;
         }
-        GeometricConstraint::Axis { entity } => GeometricConstraint::Axis { entity: r(*entity) },
-        GeometricConstraint::Lock { entity } => GeometricConstraint::Lock { entity: r(*entity) },
-        GeometricConstraint::Horizontal { line } => {
-            GeometricConstraint::Horizontal { line: r(*line) }
-        }
-        GeometricConstraint::Vertical { line } => GeometricConstraint::Vertical { line: r(*line) },
-        GeometricConstraint::Polygon { vertices, center } => GeometricConstraint::Polygon {
-            vertices: vertices.iter().map(|&v| r(v)).collect(),
-            center: r(*center),
-        },
     }
+    // The scale: the longest column.
+    let mut longest = x.length_squared();
+    if longest <= 0.0 {
+        longest = 0.0;
+    }
+    let mut second = y.length_squared();
+    if second <= longest {
+        second = longest;
+    }
+    let mut third = z.length_squared();
+    if third <= second {
+        third = second;
+    }
+    let longest = third.sqrt();
+    (longest - 1.0).abs() <= tol.equal_vector && x.cross(y).is_equal_to_with(z, tol)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::SketchText;
 
     fn sketch() -> Sketch {
         Sketch::new("Draft", Matrix4::IDENTITY)
     }
 
+    #[test]
+    fn set_placement_takes_only_rigid_transforms() {
+        let mut s = sketch();
+        let p = s.add_point(Some(Point3::new(1.0, 2.0, 0.0))).unwrap();
+        let mut moved = Matrix4::rotation_about_axis(std::f64::consts::FRAC_PI_2, Vector3::Z);
+        moved.m[0][3] = 5.0;
+        assert_eq!(s.set_placement(moved), Ok(()));
+        assert_eq!(s.placement(), &moved);
+        // The geometry keeps its sketch-space position and moves with the sketch.
+        let Some(SketchEntity::Point(q)) = s.entity_by_id(p) else {
+            panic!("point")
+        };
+        assert_eq!(q.geometry(), Point3::new(1.0, 2.0, 0.0));
+        let mut scaled = Matrix4::IDENTITY;
+        scaled.m[0][0] = 2.0;
+        scaled.m[1][1] = 2.0;
+        scaled.m[2][2] = 2.0;
+        let mut mirrored = Matrix4::IDENTITY;
+        mirrored.m[2][2] = -1.0;
+        let mut sheared = Matrix4::IDENTITY;
+        sheared.m[0][1] = 0.5;
+        for bad in [scaled, mirrored, sheared] {
+            assert_eq!(
+                s.set_placement(bad),
+                Err(SketchError::InternalValidation("transform_not_rigid"))
+            );
+            assert_eq!(s.placement(), &moved);
+        }
+    }
     fn raw(x: f64, y: f64) -> PointArg {
         PointArg::Raw(Point3::new(x, y, 0.0))
     }
@@ -2325,18 +2649,94 @@ mod tests {
         }
     }
 
-    /// The number of Coincident constraints between `first` and `second`.
-    fn coincidences_between(s: &Sketch, first: EntityId, second: EntityId) -> usize {
+    /// The boundary points a cut tied to `cutter` (one coincident per new boundary point).
+    fn points_tied_to(s: &Sketch, cutter: EntityId) -> Vec<EntityId> {
         s.constraints()
             .iter()
-            .filter(|c| match c {
-                GeometricConstraint::Coincident {
-                    first: f,
-                    second: e,
-                } => *f == first && *e == second,
-                _ => false,
+            .filter_map(|c| match c {
+                GeometricConstraint::Coincident { first, second } if *second == cutter => {
+                    Some(*first)
+                }
+                _ => None,
             })
-            .count()
+            .collect()
+    }
+
+    fn fixed(s: &Sketch, id: EntityId) -> bool {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p.is_fixed,
+            Some(SketchEntity::Curve(c)) => c.is_fixed,
+            Some(SketchEntity::Text(t)) => t.is_fixed,
+            None => panic!("no entity {id}"),
+        }
+    }
+
+    #[test]
+    fn fixing_a_curve_fixes_the_points_its_kind_holds() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        s.set_is_fixed(line, true).expect("fix line");
+        assert!(fixed(&s, line));
+        assert!(point_refs_of(&s, line).iter().all(|p| !fixed(&s, *p)));
+        let arc = s
+            .add_arc_by_center_start_sweep(Some(raw(5.0, 0.0)), Some(raw(6.0, 0.0)), 1.0)
+            .expect("arc");
+        s.set_is_fixed(arc, true).expect("fix arc");
+        let refs = point_refs_of(&s, arc);
+        assert!(fixed(&s, refs[0]));
+        assert!(!fixed(&s, refs[1]) && !fixed(&s, refs[2]));
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 5.0, 0.0),
+                Point3::new(4.0, 5.0, 0.0),
+                Point3::new(2.0, 7.0, 0.0),
+                0.5,
+            )
+            .expect("conic");
+        s.set_is_fixed(conic, true).expect("fix conic");
+        assert!(point_refs_of(&s, conic).iter().all(|p| fixed(&s, *p)));
+        let args: Vec<crate::creators::SplinePointArg<'_>> = [(0.0, 9.0), (1.0, 10.0), (2.0, 9.0)]
+            .iter()
+            .map(|(x, y)| crate::creators::SplinePointArg::Raw(Point3::new(*x, *y, 0.0)))
+            .collect();
+        let spline = s.add_fitted_spline(&args).expect("spline");
+        s.set_is_fixed(spline, true).expect("fix spline");
+        assert!(point_refs_of(&s, spline).iter().all(|p| fixed(&s, *p)));
+        // Unfixing clears the same points, including one fixed on its own before.
+        let start = point_refs_of(&s, conic)[0];
+        s.set_is_fixed(start, true).expect("fix point");
+        s.set_is_fixed(conic, false).expect("unfix conic");
+        assert!(point_refs_of(&s, conic).iter().all(|p| !fixed(&s, *p)));
+        // Setting the current value again changes nothing.
+        s.set_is_fixed(arc, true).expect("again");
+        assert!(fixed(&s, point_refs_of(&s, arc)[0]));
+        // The origin stays fixed; an unknown id is code 3.
+        let origin = s.points().entity_id(0).expect("origin");
+        s.set_is_fixed(origin, false).expect("origin");
+        assert!(fixed(&s, origin));
+        assert_eq!(
+            s.set_is_fixed(9_999, true).unwrap_err().code(),
+            crate::error::SketchErrorCode::BadApiCallError
+        );
+    }
+
+    #[test]
+    fn a_fixed_control_point_spline_keeps_its_control_points_fixed() {
+        let mut s = sketch();
+        let args: Vec<crate::creators::SplinePointArg<'_>> =
+            [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0), (3.0, 1.0)]
+                .iter()
+                .map(|(x, y)| crate::creators::SplinePointArg::Raw(Point3::new(*x, *y, 0.0)))
+                .collect();
+        let spline = s.add_control_point_spline(&args, 3).expect("spline");
+        s.set_is_fixed(spline, true).expect("fix");
+        let refs = point_refs_of(&s, spline);
+        assert!(refs.iter().all(|p| fixed(&s, *p)));
+        s.set_is_fixed(refs[1], false)
+            .expect("unfix a control point");
+        assert!(fixed(&s, refs[1]));
+        s.set_is_fixed(spline, false).expect("unfix");
+        assert!(refs.iter().all(|p| !fixed(&s, *p)));
     }
 
     #[test]
@@ -2395,7 +2795,7 @@ mod tests {
         // Endpoints (2·1 − 3, 3) = (−1, 3): the line is centred on the midpoint.
         assert!((line.start().x + 1.0).abs() < 1e-12);
         assert!((line.end().x - 3.0).abs() < 1e-12);
-        // A MidPoint constraint was created (U-39).
+        // A MidPoint constraint was created.
         assert!(matches!(
             s.constraints(),
             cs if cs.iter().any(|c| matches!(c, GeometricConstraint::MidPoint { .. }))
@@ -2422,7 +2822,7 @@ mod tests {
         );
     }
 
-    /// Paired-invalid-input precedence: Fusion checks all required nulls first, so a null
+    /// Paired-invalid-input precedence: the original checks all required nulls first, so a null
     /// argument beats a foreign handle in the same call; the foreign-handle errors follow
     /// the per-creator mapping checked against the reference (codes and messages
     /// asserted).
@@ -2520,7 +2920,7 @@ mod tests {
 
     #[test]
     fn handle_resolution_is_live_and_clones_are_independent() {
-        // Live resolution (as in Fusion, a handle reads the point's current coordinates): the
+        // Live resolution (as in the original, a handle reads the point's current coordinates): the
         // handle's captured position is not authoritative — resolution reads the SketchPoint's
         // current geometry.
         let mut s = sketch();
@@ -2788,7 +3188,7 @@ mod tests {
     fn arc_center_start_end_off_circle_projects_end() {
         let mut s = sketch();
         // endPoint (3,4) is not on the circle of radius 1 about the origin: the arc gets a
-        // new point on it (U-41 model: along the centre→end ray) and the input point is not
+        // new point on it (along the centre→end ray) and the input point is not
         // shared.
         let id = s
             .add_arc_by_center_start_end(
@@ -3104,8 +3504,99 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, SketchError::MirrorInput("unreducible_mirror_line"));
-        // The sketch is untouched: no axis line, no mirror, no auxiliary points.
-        assert_eq!(s.entity_count(), before);
+        // The projection is kept: its point stays at the axis's foot on the plane. No axis
+        // line, no mirror.
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::ORIGIN),
+            other => panic!("not the projected point: {other:?}"),
+        }
+        // An axis whose foot is off the origin projects to its own foot.
+        let before = s.entity_count();
+        s.mirror(
+            &[MirrorInput::Entity(a)],
+            Some(MirrorLineArg::Projected {
+                point: Point3::new(2.0, 3.0, 5.0),
+                direction: Vector3::Z * -2.0,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::new(2.0, 3.0, 0.0)),
+            other => panic!("not the projected point: {other:?}"),
+        }
+    }
+
+    /// A mirror that fails after its projected axis line exists keeps that line (the
+    /// projection is its own step) and nothing else of the call.
+    #[test]
+    fn a_late_mirror_failure_keeps_only_the_projected_axis_line() {
+        let mut s = sketch();
+        let a = cw_geom::Arc3D::create_proper(
+            Point3::new(1.5e308, 0.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            1.0,
+        )
+        .unwrap();
+        let arc = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(a), Vec::new());
+        let before = s.entity_count();
+        let constraints = s.constraints().len();
+        let err = s
+            .mirror(
+                &[MirrorInput::Entity(arc)],
+                Some(MirrorLineArg::Projected {
+                    point: Point3::new(-1.5e308, 0.0, 0.0),
+                    direction: Vector3::Y,
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::MirrorInput("degenerate_mirror"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Curve(c)) => {
+                assert_eq!(c.kind, CurveKind::Line);
+                assert!(c.point_refs.is_empty());
+            }
+            other => panic!("not the axis line: {other:?}"),
+        }
+        assert_eq!(s.constraints().len(), constraints);
+    }
+
+    /// Symmetry is not supported off the sketch plane: an off-plane point is mirrored but
+    /// gets no symmetry constraint, and the call succeeds.
+    #[test]
+    fn off_plane_mirrors_get_no_symmetry() {
+        let mut s = sketch();
+        let axis = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        let low = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        let high = s.add_raw_point(Point3::new(2.0, 0.0, 1.0));
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(low), MirrorInput::Entity(high)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        match s.entity_by_id(out[1]) {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::new(-2.0, 0.0, 1.0)),
+            other => panic!("not a point: {other:?}"),
+        }
+        let symmetric: Vec<(EntityId, EntityId)> = s
+            .constraints()
+            .iter()
+            .filter_map(|c| match c {
+                GeometricConstraint::Symmetry { first, second, .. } => Some((*first, *second)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(symmetric, vec![(low, out[0])]);
     }
 
     #[test]
@@ -3145,11 +3636,30 @@ mod tests {
             s.entity_by_id(out[2]).unwrap(),
             SketchEntity::Point(_)
         ));
-        // One SymmetryConstraint per original/mirror pair.
-        assert!(s.constraints().iter().any(|c| matches!(
-            c,
-            GeometricConstraint::Symmetry { first, second } if *first == a && *second == out[0]
-        )));
+        // A line is held symmetric through its end points: one constraint per end point
+        // pair about the axis, none on the curves.
+        let ends = point_refs_of(&s, a);
+        let symmetry: Vec<GeometricConstraint> = s
+            .constraints()
+            .iter()
+            .filter(|c| matches!(c, GeometricConstraint::Symmetry { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(
+            symmetry,
+            vec![
+                GeometricConstraint::Symmetry {
+                    first: ends[0],
+                    second: out[1],
+                    line: axis
+                },
+                GeometricConstraint::Symmetry {
+                    first: ends[1],
+                    second: out[2],
+                    line: axis
+                },
+            ]
+        );
     }
 
     #[test]
@@ -3244,27 +3754,33 @@ mod tests {
         )));
     }
 
-    /// Registered: spline mirror auxiliary points (U-88). The crate mirrors a control-point
-    /// spline without creating auxiliary points — it carries no fit points, so the mirror is
-    /// the reflected curve alone (§6.6 lists spline fit points among the auxiliary points; a
-    /// fitted spline's mirror returns the reflected fit points instead). Confirm whether
-    /// Fusion's mirror of a control-point spline creates no auxiliary points.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn mirror_spline_no_auxiliary() {
-        let mut s = sketch();
-        let spline = s.push_curve(
+    fn spline_with(s: &mut Sketch, control_points: Vec<Point3>) -> EntityId {
+        let n = control_points.len();
+        let degree = (n - 1).min(3);
+        let mut knots = vec![0.0; degree + 1];
+        knots.extend((1..n - degree).map(|i| i as f64));
+        knots.extend(vec![(n - degree) as f64; degree + 1]);
+        s.push_curve(
             CurveKind::ControlPointSpline,
             CurveGeometry::ControlPointSpline {
-                degree: 3,
-                control_points: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 1.0, 0.0),
-                    Point3::new(2.0, 0.0, 0.0),
-                ],
-                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                degree: degree as u32,
+                control_points,
+                knots,
             },
             Vec::new(),
+        )
+    }
+
+    #[test]
+    fn mirroring_a_spline_adds_its_two_end_points() {
+        let mut s = sketch();
+        let spline = spline_with(
+            &mut s,
+            vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(3.0, 0.0, 0.0),
+            ],
         );
         let axis = s
             .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
@@ -3276,21 +3792,64 @@ mod tests {
                 Some(MirrorLineArg::Line(axis)),
             )
             .unwrap();
-        // The mirror alone: no auxiliary SketchPoints, so the result is one entity and the
-        // sketch grows by exactly the mirrored curve.
-        assert_eq!(out.len(), 1);
-        assert_eq!(s.entity_count(), before + 1);
-        // The mirror is the reflected control polygon about the y axis.
-        match s.entity_by_id(out[0]).unwrap() {
-            SketchEntity::Curve(c) => match &c.curve {
-                CurveGeometry::ControlPointSpline { control_points, .. } => {
-                    assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
-                    assert_eq!(control_points[1], Point3::new(-1.0, 1.0, 0.0));
-                    assert_eq!(control_points[2], Point3::new(-2.0, 0.0, 0.0));
-                }
-                _ => panic!("not a control-point spline"),
-            },
-            _ => panic!("not a curve"),
+        // The spline, then its mirrored start and end.
+        assert_eq!(out.len(), 3);
+        assert_eq!(s.entity_count(), before + 3);
+        let mirrored = curve_of(&s, out[0]);
+        let CurveGeometry::ControlPointSpline { control_points, .. } = mirrored.geometry() else {
+            panic!("not a control-point spline");
+        };
+        assert_eq!(control_points[0], Point3::new(-1.0, 0.0, 0.0));
+        assert_eq!(control_points[1], Point3::new(-2.0, 1.0, 0.0));
+        assert_eq!(control_points[2], Point3::new(-3.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, out[1]), Point3::new(-1.0, 0.0, 0.0));
+        assert_eq!(point_at(&s, out[2]), Point3::new(-3.0, 0.0, 0.0));
+        assert_eq!(mirrored.point_refs(), &[out[1], out[2]]);
+    }
+
+    #[test]
+    fn mirroring_a_spline_with_its_frame_shown_rebuilds_the_frame() {
+        let mut s = sketch();
+        let spline = spline_with(
+            &mut s,
+            vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(3.0, -1.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+            ],
+        );
+        s.set_control_frame_displayed(spline, true).unwrap();
+        assert!(curve_of(&s, spline).is_control_frame_displayed());
+        let axis = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        assert_eq!(
+            s.set_control_frame_displayed(axis, true).unwrap_err(),
+            SketchError::InvalidArgument("sketchCurve")
+        );
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(spline)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        // [spline', start', end', F1, E0, F2, E1, E2].
+        assert_eq!(out.len(), 8);
+        let (start, end, f1, f2) = (out[1], out[2], out[3], out[5]);
+        assert_eq!(point_at(&s, f1), Point3::new(-2.0, 1.0, 0.0));
+        assert_eq!(point_at(&s, f2), Point3::new(-3.0, -1.0, 0.0));
+        for (line, (a, b)) in
+            [out[4], out[6], out[7]]
+                .into_iter()
+                .zip([(start, f1), (f1, f2), (f2, end)])
+        {
+            let frame = curve_of(&s, line);
+            assert_eq!(frame.kind(), CurveKind::Line);
+            assert!(frame.is_construction());
+            assert_eq!(frame.point_refs(), &[a, b]);
+            assert_eq!(curve_line(&s, line).start(), point_at(&s, a));
+            assert_eq!(curve_line(&s, line).end(), point_at(&s, b));
         }
     }
 
@@ -3316,17 +3875,24 @@ mod tests {
         let line = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
             .unwrap();
-        // At the endpoint: degenerate piece — no split (DT, registered).
-        assert!(
-            s.split(line, Point3::new(4.0, 0.0, 0.0), true)
+        let before = s.entity_count();
+        // At an end, off the curve, or at the origin (read as unset): nothing is split and
+        // the result is the original alone.
+        for p in [
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(2.0, 5.0, 0.0),
+            Point3::new(2.0, 2e-6, 0.0),
+            Point3::ORIGIN,
+        ] {
+            assert_eq!(s.split(line, p, true).unwrap(), vec![line]);
+        }
+        assert_eq!(s.entity_count(), before);
+        // Within 1e-6 of the line still splits.
+        assert_eq!(
+            s.split(line, Point3::new(2.0, 9e-7, 0.0), true)
                 .unwrap()
-                .is_empty()
-        );
-        // Off the curve: no split (registered).
-        assert!(
-            s.split(line, Point3::new(2.0, 5.0, 0.0), true)
-                .unwrap()
-                .is_empty()
+                .len(),
+            2
         );
         // Unknown id / non-curve: rejected.
         assert!(s.split(9999, Point3::ORIGIN, true).is_err());
@@ -3357,57 +3923,134 @@ mod tests {
             )
             .unwrap();
         let before = s.entity_count();
-        // (2,2,5) lies inside the arc's angular range but not on the evaluated arc.
-        assert!(
-            s.split(arc, Point3::new(2.0, 2.0, 5.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // In-plane but off the circle: (2,2,0) has the same angle at radius 2√2.
-        assert!(
-            s.split(arc, Point3::new(2.0, 2.0, 0.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // On the circle's angle but off the arc's plane: 5 cm above (cos π/4, sin π/4, 0).
         let k = std::f64::consts::FRAC_1_SQRT_2;
-        assert!(
-            s.split(arc, Point3::new(k, k, 5.0), true)
-                .unwrap()
-                .is_empty()
-        );
-        // The rejected splits changed nothing.
+        // Points inside the arc's angular range but off the evaluated arc split nothing.
+        for p in [
+            Point3::new(2.0, 2.0, 5.0),
+            Point3::new(2.0, 2.0, 0.0),
+            Point3::new(k, k, 5.0),
+        ] {
+            assert_eq!(s.split(arc, p, true).unwrap(), vec![arc]);
+        }
         assert_eq!(s.entity_count(), before);
         assert!(s.constraints().is_empty());
-        // A pick on the evaluated arc still splits: two quarter arcs, each keeping the
-        // reference for its kept end — the original keeps centre and stored start, the new
-        // piece inherits the arc's end reference.
+        // A pick on the arc splits it at a new junction point; the tie goes to split→end,
+        // which becomes the new arc with its own centre point and a concentric constraint.
         let old_refs = point_refs_of(&s, arc);
         assert_eq!(old_refs.len(), 3);
         let parts = s.split(arc, Point3::new(k, k, 0.0), true).unwrap();
         assert_eq!(parts.len(), 2);
-        assert_eq!(point_refs_of(&s, parts[0]), old_refs[..2].to_vec());
-        assert_eq!(point_refs_of(&s, parts[1]), vec![old_refs[2]]);
+        assert_eq!(parts[0], arc);
+        let kept = point_refs_of(&s, parts[0]);
+        let new = point_refs_of(&s, parts[1]);
+        assert_eq!(kept[..2], old_refs[..2]);
+        assert_eq!(kept[2], new[1]); // the shared junction
+        assert_ne!(new[0], old_refs[0]); // a fresh centre point
+        assert_eq!(new[2], old_refs[2]);
+        assert_eq!(s.entity_count(), before + 3); // junction, centre, new arc
         let first = curve_arc(&s, parts[0]);
         let second = curve_arc(&s, parts[1]);
         assert!((first.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
         assert!((second.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
         assert!(second.start_point().is_equal_to(Point3::new(k, k, 0.0)));
         assert!(second.end_point().is_equal_to(Point3::new(0.0, 1.0, 0.0)));
+        assert_eq!(
+            s.constraints(),
+            &[GeometricConstraint::Concentric {
+                first: arc,
+                second: parts[1]
+            }]
+        );
         assert_point_refs_resolve(&s, &parts);
+    }
+
+    #[test]
+    fn a_swept_arc_wraps_its_sweep_and_always_makes_its_centre_point() {
+        let mut s = sketch();
+        let centre = s.add_raw_point(Point3::ORIGIN);
+        let handle = PointArg::Handle(SketchPointHandle::new(s.id(), centre, Point3::ORIGIN));
+        let tau = std::f64::consts::TAU;
+        let arc = s
+            .add_arc_by_center_start_sweep(Some(handle), Some(raw(1.0, 0.0)), tau + 0.5)
+            .expect("wrapped");
+        assert!((curve_arc(&s, arc).sweep() - 0.5).abs() < 1e-12);
+        assert_ne!(point_refs_of(&s, arc)[0], centre);
+        let back = s
+            .add_arc_by_center_start_sweep(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)), -(tau + 0.5))
+            .expect("reversed");
+        assert!((curve_arc(&s, back).sweep() - 0.5).abs() < 1e-12);
+        assert!(
+            curve_arc(&s, back)
+                .end_point()
+                .distance_to(Point3::new(1.0, 0.0, 0.0))
+                < 1e-12
+        );
+        // A raised start: the arc lies in the centre's plane with the full distance as its
+        // radius, and the computed end keeps the start's height.
+        let raised = s
+            .add_arc_by_center_start_sweep(
+                Some(raw(0.0, 0.0)),
+                Some(PointArg::Raw(Point3::new(3.0, 0.0, 4.0))),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("raised start");
+        let a = curve_arc(&s, raised);
+        assert!((a.radius() - 5.0).abs() < 1e-12);
+        assert!(a.center().z.abs() < 1e-12);
+        let end = point_refs_of(&s, raised)[2];
+        assert!(point_at(&s, end).distance_to(Point3::new(0.0, 3.0, 4.0)) < 1e-12);
+        // The start on the centre's axis, and a sweep that wraps to nothing: code 3.
+        for (start, sweep) in [
+            (Point3::new(0.0, 0.0, 2.0), 1.0),
+            (Point3::new(1.0, 0.0, 0.0), 0.0),
+        ] {
+            let err = s
+                .add_arc_by_center_start_sweep(
+                    Some(raw(0.0, 0.0)),
+                    Some(PointArg::Raw(start)),
+                    sweep,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
+    fn centre_start_end_points_within_the_kernel_resolution_coincide() {
+        let mut s = sketch();
+        let err = s
+            .add_arc_by_center_start_end(
+                Some(raw(0.0, 0.0)),
+                Some(raw(1.0, 0.0)),
+                Some(raw(1.0, 5e-7)),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidGeometry("arc_points"));
+        // Points clear of each other build the arc.
+        s.add_arc_by_center_start_end(
+            Some(raw(0.0, 0.0)),
+            Some(raw(1.0, 0.0)),
+            Some(raw(0.0, 1.0)),
+            None,
+        )
+        .expect("arc");
     }
 
     #[test]
     fn arc_split_full_turn_is_a_no_op() {
         let mut s = sketch();
-        // A 2π sweep produces a geometrically closed arc: Arc3D accepts a full turn.
-        let arc = s
-            .add_arc_by_center_start_sweep(
-                Some(PointArg::Raw(Point3::ORIGIN)),
-                Some(raw(1.0, 0.0)),
-                std::f64::consts::TAU,
-            )
-            .unwrap();
+        // A full-turn arc is geometrically closed (Arc3D accepts a 2π sweep).
+        let full = Arc3D::create_proper(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            std::f64::consts::TAU,
+        )
+        .expect("full turn");
+        let arc = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(full), Vec::new());
         assert!((curve_arc(&s, arc).sweep() - std::f64::consts::TAU).abs() < 1e-12);
         let before = s.entity_count();
         // A closed curve is not split (§7.2): empty collection, nothing changed.
@@ -3492,8 +4135,12 @@ mod tests {
         assert!((arc.end_point().y.abs() - 0.6).abs() < 1e-9);
         assert!((arc.sweep() - 2.0 * 0.6435011087932844).abs() < 1e-9);
         assert!(arc.sweep() < std::f64::consts::PI);
-        // Two coincidences: one per arc endpoint, both with the cutter.
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        // Two new boundary points, the arc's ends, each tied to the cutter.
+        let mut tied = points_tied_to(&s, cutter);
+        tied.sort_unstable();
+        let mut ends = point_refs_of(&s, out[0])[1..].to_vec();
+        ends.sort_unstable();
+        assert_eq!(tied, ends);
         assert_constraints_resolve(&s);
     }
 
@@ -3517,17 +4164,21 @@ mod tests {
         assert!((arc.start_point().y - 2.0).abs() < 1e-9);
         assert!(arc.end_point().x.abs() < 1e-9);
         assert!((arc.end_point().y + 2.0).abs() < 1e-9);
-        // The fixture's two coincidences, one per endpoint, both with the cutter.
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        // The fixture's two coincidences, one per new end point, both with the cutter.
+        assert_eq!(points_tied_to(&s, cutter).len(), 2);
         assert_constraints_resolve(&s);
-        // The kept arc still uses the circle's centre point.
-        assert_eq!(point_refs_of(&s, out[0]).len(), 1);
+        // The kept arc still uses the circle's centre point, plus its two end points.
+        let refs = point_refs_of(&s, out[0]);
+        assert_eq!(refs.len(), 3);
+        assert!(
+            matches!(s.entity_by_id(refs[0]), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN)
+        );
     }
 
     #[test]
     fn trim_circle_by_a_tangent_is_degenerate() {
         // A tangent line touches the circle once: fewer than two distinct boundaries —
-        // the registered degenerate choice deletes the circle and returns empty.
+        // a single crossing deletes the whole circle and returns empty.
         let mut s = sketch();
         let circle = s
             .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
@@ -3610,12 +4261,205 @@ mod tests {
         let before = point_refs_of(&s, line);
         assert_eq!(before.len(), 2);
         let parts = s.split(line, Point3::new(2.0, 0.0, 0.0), true).unwrap();
-        // The original keeps its start reference; the new piece inherits the end
-        // reference (it ends where the original ended).
-        assert_eq!(point_refs_of(&s, parts[0]), vec![before[0]]);
-        assert_eq!(point_refs_of(&s, parts[1]), vec![before[1]]);
+        // The original keeps its start; the new piece keeps the end; both share the new
+        // junction point. A line split adds no constraint.
+        let kept = point_refs_of(&s, parts[0]);
+        let new = point_refs_of(&s, parts[1]);
+        assert_eq!(kept[0], before[0]);
+        assert_eq!(new[1], before[1]);
+        assert_eq!(kept[1], new[0]);
+        assert!(!before.contains(&kept[1]));
+        assert!(s.constraints().is_empty());
         assert_point_refs_resolve(&s, &parts);
         assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn split_line_takes_the_nearer_end_and_reuses_a_point_at_the_split() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        // Nearer the start: the original keeps split→end, the new line is start→split.
+        let parts = s.split(line, Point3::new(0.5, 0.0, 0.0), false).unwrap();
+        assert_eq!(parts[0], line);
+        let kept = curve_line(&s, line);
+        let new = curve_line(&s, parts[1]);
+        assert!(kept.start().is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+        assert!(kept.end().is_equal_to(Point3::new(2.0, 0.0, 0.0)));
+        assert!(new.start().is_equal_to(Point3::new(0.0, 0.0, 0.0)));
+        assert!(new.end().is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+        // An existing point at the split is reused, and its coincident with the line goes.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        let p = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: p,
+            second: line,
+        });
+        s.constraints.push(GeometricConstraint::Horizontal { line });
+        s.set_construction_state(&[line], SketchCurveConstructionState::Construction)
+            .unwrap();
+        let count = s.entity_count();
+        let parts = s.split(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(s.entity_count(), count + 1); // only the new line
+        assert_eq!(point_refs_of(&s, parts[0])[1], p);
+        assert_eq!(point_refs_of(&s, parts[1])[0], p);
+        // The new line copies the line style and carries the orientation constraint.
+        assert!(curve_of(&s, parts[1]).is_construction());
+        assert_eq!(
+            s.constraints(),
+            &[
+                GeometricConstraint::Horizontal { line },
+                GeometricConstraint::Horizontal { line: parts[1] },
+            ]
+        );
+    }
+
+    /// The line L (0,0)→(4,0) split at (3,0): L becomes (0,0)→(3,0) and the new piece N
+    /// (3,0)→(4,0).
+    fn split_l(s: &mut Sketch) -> EntityId {
+        s.add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_split_line_hands_its_relations_to_the_new_piece() {
+        use crate::dimensions::{DimensionKind, DimensionOrientations};
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let m = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(4.0, 2.0)))
+            .unwrap();
+        let q = s.add_raw_point(Point3::new(2.0, 0.0, 0.0));
+        s.constraints
+            .push(GeometricConstraint::Horizontal { line: l });
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: q,
+            second: l,
+        });
+        s.constraints.push(GeometricConstraint::Equal {
+            first: l,
+            second: m,
+        });
+        if let Some(i) = s.entity_index(l)
+            && let SketchEntity::Curve(c) = &mut s.entities[i]
+        {
+            c.is_fixed = true;
+        }
+        let ends = point_refs_of(&s, l);
+        s.add_distance_dimension(
+            ends[0],
+            ends[1],
+            DimensionOrientations::Aligned,
+            Point3::new(2.0, -1.0, 0.0),
+            false,
+        )
+        .unwrap();
+        s.add_offset_dimension(l, m, Point3::new(1.0, 1.0, 0.0), true)
+            .unwrap();
+        s.add_angular_dimension(l, m, Point3::new(1.0, 1.0, 0.0), false)
+            .unwrap();
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), true).unwrap();
+        let n = parts[1];
+        assert_eq!(parts[0], l);
+        assert!(
+            curve_line(&s, l)
+                .end()
+                .is_equal_to(Point3::new(3.0, 0.0, 0.0))
+        );
+        assert!(
+            curve_line(&s, n)
+                .end()
+                .is_equal_to(Point3::new(4.0, 0.0, 0.0))
+        );
+        // Horizontal on both, the point-on-line coincidence on both, no equal, no
+        // relation between the pieces.
+        let c = s.constraints();
+        assert!(c.contains(&GeometricConstraint::Horizontal { line: l }));
+        assert!(c.contains(&GeometricConstraint::Horizontal { line: n }));
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: q,
+            second: l
+        }));
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: q,
+            second: n
+        }));
+        assert!(
+            !c.iter()
+                .any(|c| matches!(c, GeometricConstraint::Equal { .. }))
+        );
+        assert!(
+            !c.iter()
+                .any(|c| matches!(c, GeometricConstraint::Collinear { .. }))
+        );
+        // Fixed carries over; M did not move.
+        assert!(curve_of(&s, n).is_fixed());
+        assert!(
+            curve_line(&s, m)
+                .start()
+                .is_equal_to(Point3::new(0.0, 2.0, 0.0))
+        );
+        // The point-to-point dimension still spans the original ends: 4.
+        let linear: Vec<f64> = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Linear { .. }))
+            .map(|d| d.value)
+            .collect();
+        assert_eq!(linear, vec![4.0]);
+        // The offset and angular dimensions are copied onto the new piece.
+        let offsets = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Offset { line, .. } if line == n))
+            .count();
+        let angles = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Angular { line_one, .. } if line_one == n))
+            .count();
+        assert_eq!((offsets, angles), (1, 1));
+        assert_eq!(s.dimensions().len(), 5);
+    }
+
+    #[test]
+    fn a_split_line_turns_its_midpoint_into_a_point_on_line() {
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let p = s.add_raw_point(Point3::new(2.0, 0.0, 0.0));
+        s.constraints
+            .push(GeometricConstraint::MidPoint { line: l, point: p });
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), false).unwrap();
+        let n = parts[1];
+        let c = s.constraints();
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: p,
+            second: l
+        }));
+        assert!(!c.contains(&GeometricConstraint::MidPoint { line: l, point: p }));
+        // The midpoint on the new piece holds: the point slid along the line to (3.5, 0).
+        assert!(c.contains(&GeometricConstraint::MidPoint { line: n, point: p }));
+        assert!(point_at(&s, p).is_equal_to(Point3::new(3.5, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_reused_junction_loses_its_relations_with_the_split_line() {
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let r = s.add_raw_point(Point3::new(3.0, 0.0, 0.0));
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: r,
+            second: l,
+        });
+        let count = s.entity_count();
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(s.entity_count(), count + 1);
+        assert_eq!(point_refs_of(&s, parts[0])[1], r);
+        assert!(s.constraints().is_empty());
     }
 
     #[test]
@@ -3625,13 +4469,33 @@ mod tests {
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
             .unwrap();
         let before = point_refs_of(&s, line);
-        let _cross = s
+        let cross = s
             .add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
             .unwrap();
         let out = s.trim(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
         assert_eq!(out, vec![line]);
-        // The start moved to the cut (its reference is stale); the end is kept.
-        assert_eq!(point_refs_of(&s, line), vec![before[1]]);
+        // The start moved to a new boundary point tied to the cutter; the end is kept.
+        let refs = point_refs_of(&s, line);
+        assert_eq!(refs[1], before[1]);
+        assert!(!before.contains(&refs[0]));
+        assert_eq!(points_tied_to(&s, cross), vec![refs[0]]);
+        // Without createConstraints the point is made but not tied.
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
+            .unwrap();
+        s.add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
+            .unwrap();
+        s.trim(line, Point3::new(1.0, 0.0, 0.0), false).unwrap();
+        assert!(s.constraints().is_empty());
+        // A pick on the crossing names no segment: code 3 and nothing changes.
+        let count = s.entity_count();
+        s.add_line_by_two_points(Some(raw(6.0, -1.0)), Some(raw(6.0, 1.0)))
+            .unwrap();
+        let err = s.trim(line, Point3::new(6.0, 0.0, 0.0), true).unwrap_err();
+        assert_eq!(err, SketchError::InvalidGeometry("trim_not_available"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), count + 3);
         assert_point_refs_resolve(&s, &out);
         assert_constraints_resolve(&s);
     }
@@ -3651,19 +4515,20 @@ mod tests {
             .unwrap();
         let out = s.trim(line, Point3::new(5.0, 0.0, 0.0), true).unwrap();
         assert_eq!(out.len(), 2);
-        // Each piece keeps the point reference for its kept end.
-        assert_eq!(point_refs_of(&s, out[0]), vec![before[0]]);
-        assert_eq!(point_refs_of(&s, out[1]), vec![before[1]]);
-        // The middle cut ties the two pieces to each other with a collinear constraint
-        // (checked — the reference accepts the removed gap between them),
-        // not a per-piece coincident to the cutters.
+        // Each piece keeps the point for its kept end and ends on a new boundary point.
+        let left = point_refs_of(&s, out[0]);
+        let right = point_refs_of(&s, out[1]);
+        assert_eq!(left[0], before[0]);
+        assert_eq!(right[1], before[1]);
+        // The middle cut ties the pieces with a collinear constraint and each new
+        // boundary point to its cutter.
         assert!(s.constraints().iter().any(|c| matches!(
             c,
             GeometricConstraint::Collinear { first, second }
                 if *first == out[0] && *second == out[1]
         )));
-        assert_eq!(coincidences_between(&s, out[0], c1), 0);
-        assert_eq!(coincidences_between(&s, out[1], c2), 0);
+        assert_eq!(points_tied_to(&s, c1), vec![left[1]]);
+        assert_eq!(points_tied_to(&s, c2), vec![right[0]]);
         assert_point_refs_resolve(&s, &out);
         assert_constraints_resolve(&s);
     }
@@ -3733,33 +4598,115 @@ mod tests {
         assert!(!s.delete_entity(9999));
     }
 
-    /// Compare: Fusion's split result for a fitted spline (UNCERTAIN register item 7). The
-    /// crate builds no splines: the split returns an empty collection and leaves the original
-    /// spline untouched (Fusion removes it and returns two replacement splines).
+    /// A fitted spline splits into two new fitted splines through the fit points on each
+    /// side plus the split point; the original is removed (its id stays in the result's
+    /// first slot) and the junction point is shared. A split on a fit point changes nothing.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn spline_split_is_divergence() {
+    fn split_fitted_spline_replaces_it_by_two_pieces() {
         let mut s = sketch();
-        let spline = s.push_curve(
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: 3,
-                fit_points: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 1.0, 0.0),
-                    Point3::new(2.0, 0.0, 0.0),
-                ],
-            },
-            Vec::new(),
+        let fit = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let spline = s.add_fitted_spline(&args).unwrap();
+        let before = s.entity_count();
+        assert_eq!(
+            s.split(spline, Point3::new(2.0, 0.0, 0.0), true).unwrap(),
+            vec![spline]
         );
-        let out = s.split(spline, Point3::new(1.0, 0.5, 0.0), true).unwrap();
-        assert!(out.is_empty());
-        // The original spline is untouched: no replacement, no removal, no constraints.
-        assert!(matches!(
-            s.entity_by_id(spline).unwrap(),
-            SketchEntity::Curve(_)
-        ));
-        assert!(s.constraints().is_empty());
+        assert_eq!(s.entity_count(), before);
+        // A point on the interpolant between the second and third fit points.
+        let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
+        let u = crate::spline_fit::fit_parameters(&fit).unwrap();
+        let t = (u[1] + u[2]) / 2.0;
+        let d = curve.eval_at(t, 0)[0];
+        let split = Point3::new(d[0], d[1], d[2]);
+        let out = s.split(spline, split, true).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], spline);
+        assert!(s.entity_by_id(spline).is_none());
+        let fit_of = |s: &Sketch, id| match curve_geometry(s, id) {
+            CurveGeometry::FittedSpline { fit_points, .. } => fit_points,
+            other => panic!("expected a fitted spline, got {other:?}"),
+        };
+        let first = fit_of(&s, out[1]);
+        let second = fit_of(&s, out[2]);
+        assert_eq!(first.len(), 3);
+        assert_eq!(second.len(), 3);
+        assert!(first[0].is_equal_to(fit[0]) && first[1].is_equal_to(fit[1]));
+        assert!(first[2].distance_to(split) < 1e-9);
+        assert!(second[0].distance_to(split) < 1e-9);
+        assert!(second[1].is_equal_to(fit[2]) && second[2].is_equal_to(fit[3]));
+        let junction = point_refs_of(&s, out[1])[2];
+        assert_eq!(point_refs_of(&s, out[2])[0], junction);
+        assert_eq!(s.entity_count(), before + 2); // junction point and two pieces, less one
+        assert_point_refs_resolve(&s, &out[1..]);
+    }
+
+    #[test]
+    fn split_fitted_spline_pieces_are_exact_parts_with_split_point_tangents() {
+        // (0,0), (2,1), (4,0) split at parameter 0.25, the point (1, 0.736093).
+        let mut s = sketch();
+        let fit = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let spline = s.add_fitted_spline(&args).unwrap();
+        let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
+        let on = |c: &NurbsCurve3, t: f64| {
+            let d = c.eval_at(t, 0)[0];
+            Point3::new(d[0], d[1], d[2])
+        };
+        let split = on(&curve, 0.25);
+        assert!(split.distance_to(Point3::new(1.0, 0.736_093, 0.0)) < 1e-5);
+        let out = s.split(spline, split, true).unwrap();
+        assert_eq!(out.len(), 3);
+        let piece = |id| match curve_geometry(&s, id) {
+            CurveGeometry::FittedSpline {
+                fit_points,
+                conditions,
+                curve,
+                ..
+            } => (fit_points, conditions, curve.expect("stored part")),
+            other => panic!("expected a fitted spline, got {other:?}"),
+        };
+        let (head_fit, head_conditions, head) = piece(out[1]);
+        let (tail_fit, tail_conditions, tail) = piece(out[2]);
+        assert_eq!(head_fit.len(), 2);
+        assert_eq!(tail_fit.len(), 3);
+        for i in 0..=10 {
+            let t = f64::from(i) / 10.0;
+            assert!(on(&head, t).distance_to(on(&curve, 0.25 * t)) < 1e-9);
+            assert!(on(&tail, t).distance_to(on(&curve, 0.25 + 0.75 * t)) < 1e-9);
+        }
+        // One tangent condition each, at the split point: the handles a piece would show
+        // (half-lengths (0.099371, 0.051132) and (0.302209, 0.155504) at handle scales
+        // 0.124171 and 0.316228).
+        assert_eq!(head_conditions.len(), 1);
+        assert_eq!(head_conditions[0].index, 1);
+        let h = head_conditions[0].tangent * 0.124_171;
+        assert!(
+            (h - Vector3::new(0.099_371, 0.051_132, 0.0)).length() < 1e-5,
+            "{h:?}"
+        );
+        assert_eq!(tail_conditions.len(), 1);
+        assert_eq!(tail_conditions[0].index, 0);
+        let h = tail_conditions[0].tangent * 0.316_228;
+        assert!(
+            (h - Vector3::new(0.302_209, 0.155_504, 0.0)).length() < 1e-5,
+            "{h:?}"
+        );
     }
 
     use cw_geom::{Ellipse3D, EllipticalArc3D};
@@ -3798,7 +4745,7 @@ mod tests {
         s.push_curve(
             CurveKind::Conic,
             CurveGeometry::Conic {
-                nurbs: conic_nurbs(pts[0], pts[1], pts[2], 0.5).expect("valid conic"),
+                nurbs: Some(conic_nurbs(pts[0], pts[1], pts[2], 0.5).expect("valid conic")),
                 rho: 0.5,
                 control_points: pts.to_vec(),
             },
@@ -3821,24 +4768,102 @@ mod tests {
     }
 
     #[test]
-    fn split_new_kinds_is_a_no_op() {
-        // Ellipses, elliptical arcs and conics grow the closed/divergence arm of split: an
-        // empty collection, no new entities and no constraints (§7.2 closed-curve rule).
+    fn split_ellipse_is_a_no_op_and_elliptical_arc_splits_in_place() {
         let mut s = sketch();
-        let ids = [
-            push_ellipse(&mut s, Point3::ORIGIN),
-            push_elliptical_arc(&mut s, Point3::new(1.0, 0.0, 0.0)),
-            push_conic(&mut s),
-        ];
+        let ellipse = push_ellipse(&mut s, Point3::ORIGIN);
+        let arc = push_elliptical_arc(&mut s, Point3::new(10.0, 0.0, 0.0));
         let before = s.entity_count();
-        for id in ids {
-            assert_eq!(
-                s.split(id, Point3::new(1.0, 1.0, 0.0), true).unwrap(),
-                Vec::<EntityId>::new()
-            );
-        }
+        // A closed ellipse is not split.
+        assert_eq!(
+            s.split(ellipse, Point3::new(3.0, 0.0, 0.0), true).unwrap(),
+            Vec::<EntityId>::new()
+        );
         assert_eq!(s.entity_count(), before);
+        // The quarter elliptical arc from (13, 0) to (10, 2), split at 45° of eccentric
+        // angle: the tie-free nearer end decides which piece is new.
+        let a = std::f64::consts::FRAC_PI_4;
+        let on = Point3::new(10.0 + 3.0 * a.cos(), 2.0 * a.sin(), 0.0);
+        let out = s.split(arc, on, true).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], arc);
+        let sweep = |id| match curve_geometry(&s, id) {
+            CurveGeometry::EllipticalArc(e) => e.sweep(),
+            other => panic!("expected an elliptical arc, got {other:?}"),
+        };
+        assert!((sweep(out[0]) + sweep(out[1]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        // The new piece has its own centre point at the same place; the pieces share the
+        // junction, and createConstraints adds exactly one concentric constraint.
+        let (old_refs, new_refs) = (point_refs_of(&s, out[0]), point_refs_of(&s, out[1]));
+        assert_ne!(old_refs[0], new_refs[0]);
+        assert!(point_at(&s, new_refs[0]).is_equal_to(Point3::new(10.0, 0.0, 0.0)));
+        assert!(old_refs.iter().any(|r| new_refs.contains(r)));
+        assert_eq!(
+            s.constraints(),
+            &[GeometricConstraint::Concentric {
+                first: out[0],
+                second: out[1]
+            }]
+        );
+        let other = push_elliptical_arc(&mut s, Point3::new(30.0, 0.0, 0.0));
+        let on = Point3::new(30.0 + 3.0 * a.cos(), 2.0 * a.sin(), 0.0);
+        s.split(other, on, false).unwrap();
+        assert_eq!(s.constraints().len(), 1);
+    }
+
+    #[test]
+    fn a_split_conic_is_rebuilt_from_its_kept_end_through_the_same_apex() {
+        let mut s = sketch();
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                0.5,
+            )
+            .unwrap();
+        let end_point = *point_refs_of(&s, conic).last().unwrap();
+        let curves = s.curves().count();
+        // Nearer the end: the end moves to (3, 0.75).
+        let out = s.split(conic, Point3::new(3.0, 0.75, 0.0), true).unwrap();
+        assert_eq!(out, vec![conic]);
+        assert_eq!(s.curves().count(), curves);
         assert!(s.constraints().is_empty());
+        let CurveGeometry::Conic {
+            control_points,
+            rho,
+            nurbs: Some(nurbs),
+        } = curve_geometry(&s, conic)
+        else {
+            panic!("built conic");
+        };
+        assert_eq!(rho, 0.5);
+        assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(control_points[1], Point3::new(2.0, 2.0, 0.0));
+        assert!(control_points[2].is_equal_to(Point3::new(3.0, 0.75, 0.0)));
+        // A different conic: its middle passes (1.75, 1.1875), off the old curve.
+        let half = *nurbs.knots().last().unwrap() * 0.5;
+        let mid = nurbs.eval_at(half, 0)[0];
+        assert!(Point3::new(mid[0], mid[1], mid[2]).is_equal_to(Point3::new(1.75, 1.1875, 0.0)));
+        // The old end point was used by nothing else and is gone.
+        assert!(s.entity_by_id(end_point).is_none());
+        let junction = *point_refs_of(&s, conic).last().unwrap();
+        assert!(point_at(&s, junction).is_equal_to(Point3::new(3.0, 0.75, 0.0)));
+        // Nearer the start: the start moves.
+        let mut s = sketch();
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                0.5,
+            )
+            .unwrap();
+        s.split(conic, Point3::new(1.0, 0.75, 0.0), false).unwrap();
+        let CurveGeometry::Conic { control_points, .. } = curve_geometry(&s, conic) else {
+            panic!("conic");
+        };
+        assert!(control_points[0].is_equal_to(Point3::new(1.0, 0.75, 0.0)));
+        assert_eq!(control_points[2], Point3::new(4.0, 0.0, 0.0));
     }
 
     fn curve_geometry(s: &Sketch, id: EntityId) -> CurveGeometry {
@@ -3865,16 +4890,21 @@ mod tests {
             .add_line_by_two_points(Some(raw(0.0, -2.0)), Some(raw(0.0, 2.0)))
             .unwrap();
         let before = s.entity_count();
+        let old_refs = point_refs_of(&s, arc);
         let out = s.trim(arc, Point3::new(0.7, 0.7, 0.0), true).unwrap();
         assert_eq!(out, vec![arc]);
-        assert_eq!(s.entity_count(), before);
+        // One new boundary point at the cut.
+        assert_eq!(s.entity_count(), before + 1);
         let kept = curve_arc(&s, arc);
         assert!((kept.sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert!(kept.start_point().distance_to(Point3::new(0.0, 1.0, 0.0)) < 1e-12);
         assert!(kept.end_point().distance_to(Point3::new(-1.0, 0.0, 0.0)) < 1e-12);
-        assert_eq!(coincidences_between(&s, arc, cutter), 1);
-        // The centre and the kept end are still referenced; the cut start is not.
-        assert_eq!(point_refs_of(&s, arc).len(), 2);
+        // The centre and the kept end are still referenced; the start is the new point,
+        // tied to the cutter.
+        let refs = point_refs_of(&s, arc);
+        assert_eq!(refs[0], old_refs[0]);
+        assert_eq!(refs[2], old_refs[2]);
+        assert_eq!(points_tied_to(&s, cutter), vec![refs[1]]);
         assert_constraints_resolve(&s);
 
         // The other side: the end quarter goes.
@@ -3912,9 +4942,21 @@ mod tests {
             GeometricConstraint::Concentric { first, second }
                 if *first == out[0] && *second == out[1]
         )));
-        // Both pieces share the original centre point.
+        // The first piece keeps the original centre point; the second gets a new one at
+        // the same place. Each new boundary point is tied to its cutter.
         let centre = point_refs_of(&s, out[0])[0];
-        assert!(point_refs_of(&s, out[1]).contains(&centre));
+        let second_centre = point_refs_of(&s, out[1])[0];
+        assert_ne!(centre, second_centre);
+        assert!(
+            matches!(s.entity_by_id(second_centre), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN)
+        );
+        assert_eq!(
+            s.constraints()
+                .iter()
+                .filter(|c| matches!(c, GeometricConstraint::Coincident { .. }))
+                .count(),
+            2
+        );
         assert_constraints_resolve(&s);
     }
 
@@ -3935,7 +4977,7 @@ mod tests {
         };
         assert!((e.sweep() - std::f64::consts::PI).abs() < 1e-12);
         assert!((e.start_angle() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        assert_eq!(points_tied_to(&s, cutter).len(), 2);
     }
 
     #[test]
@@ -3963,10 +5005,11 @@ mod tests {
         let mut s = sketch();
         let conic = push_conic(&mut s);
         let CurveGeometry::Conic {
-            nurbs: original, ..
+            nurbs: Some(original),
+            ..
         } = curve_geometry(&s, conic)
         else {
-            panic!("conic")
+            panic!("built conic")
         };
         s.add_line_by_two_points(Some(raw(3.0, -4.0)), Some(raw(3.0, 4.0)))
             .unwrap();
@@ -3975,12 +5018,12 @@ mod tests {
         assert!(s.entity_by_id(conic).is_none());
         assert_eq!(curve_of(&s, out[0]).kind(), CurveKind::Conic);
         let CurveGeometry::Conic {
-            nurbs,
+            nurbs: Some(nurbs),
             rho,
             control_points,
         } = curve_geometry(&s, out[0])
         else {
-            panic!("conic")
+            panic!("built conic")
         };
         assert!(rho > 0.0 && rho < 1.0);
         assert_eq!(control_points[0], Point3::new(1.0, 1.0, 0.0));
@@ -4059,35 +5102,45 @@ mod tests {
         }
     }
 
+    /// Fitted splines take part as targets and cutters through their interpolant: a line
+    /// crossed by a fitted spline is trimmed at the crossing, and the spline itself trims
+    /// to new fitted splines through its remaining fit points.
     #[test]
-    fn a_trim_needing_a_fitted_spline_fails_before_any_edit() {
+    fn fitted_splines_trim_and_cut() {
         let mut s = sketch();
         let line = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
             .unwrap();
-        let fitted = s.push_curve(
-            CurveKind::FittedSpline,
-            CurveGeometry::FittedSpline {
-                degree: 3,
-                fit_points: vec![
-                    Point3::new(1.0, -1.0, 0.0),
-                    Point3::new(1.2, 0.5, 0.0),
-                    Point3::new(1.0, 2.0, 0.0),
-                ],
-            },
-            Vec::new(),
-        );
-        let before = s.entity_count();
-        for target in [line, fitted] {
-            let err = s
-                .trim(target, Point3::new(1.0, 0.0, 0.0), true)
-                .unwrap_err();
-            assert_eq!(err, SketchError::InvalidGeometry("trim_unsupported_curve"));
-            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        }
-        assert_eq!(s.entity_count(), before);
-        assert!(matches!(curve_geometry(&s, line), CurveGeometry::Line(_)));
-        assert!(s.constraints().is_empty());
+        let fit = [
+            Point3::new(1.0, -1.0, 0.0),
+            Point3::new(1.2, 0.5, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+        ];
+        let args: Vec<crate::creators::SplinePointArg<'_>> = fit
+            .iter()
+            .map(|p| crate::creators::SplinePointArg::Raw(*p))
+            .collect();
+        let fitted = s.add_fitted_spline(&args).unwrap();
+        // The line's end part beyond the spline goes.
+        let out = s.trim(line, Point3::new(1.9, 0.0, 0.0), true).unwrap();
+        assert_eq!(out, vec![line]);
+        let kept = curve_line(&s, line);
+        assert!(kept.start().is_equal_to(Point3::ORIGIN));
+        let crossing = kept.end();
+        assert!(crossing.y.abs() < 1e-9 && crossing.x > 1.0 && crossing.x < 1.3);
+        // The spline's part below the line goes: a new fitted spline from the crossing
+        // through the remaining fit points.
+        let out = s.trim(fitted, Point3::new(1.05, -0.8, 0.0), true).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(s.entity_by_id(fitted).is_none());
+        let CurveGeometry::FittedSpline { fit_points, .. } = curve_geometry(&s, out[0]) else {
+            panic!("fitted spline")
+        };
+        assert_eq!(fit_points.len(), 3);
+        assert!(fit_points[0].distance_to(crossing) < 1e-6);
+        assert!(fit_points[1].is_equal_to(fit[1]) && fit_points[2].is_equal_to(fit[2]));
+        // The line's end point at the crossing is reused as the spline's new start.
+        assert_eq!(point_refs_of(&s, out[0])[0], point_refs_of(&s, line)[1]);
     }
 
     #[test]
@@ -4101,45 +5154,69 @@ mod tests {
                 Some(y_axis()),
             )
             .unwrap();
-        // Two direct mirrors, then one auxiliary point each (the mirrored centres).
-        assert_eq!(out.len(), 4);
+        // Two direct mirrors, then the created points in creation order: the ellipse's
+        // centre, then the elliptical arc's centre, end and start.
+        assert_eq!(out.len(), 6);
         match &curve_of(&s, out[0]).curve {
             CurveGeometry::Ellipse(e) => {
                 assert_eq!(e.center(), Point3::new(-1.0, 0.0, 0.0));
                 assert!((e.major_radius() - 3.0).abs() < 1e-12);
                 assert!((e.minor_radius() - 2.0).abs() < 1e-12);
-                // The reflected normal stays ±Z (the mirror flips its sign, not its plane).
-                assert!(e.normal().x.abs() < 1e-12 && e.normal().y.abs() < 1e-12);
+                // The reflection flips the normal; the mirror is turned back to +Z.
+                assert!((e.normal() - Vector3::Z).length() < 1e-12);
             }
             other => panic!("expected an ellipse, got {other:?}"),
         }
-        match &curve_of(&s, out[1]).curve {
+        let ends = match &curve_of(&s, out[1]).curve {
             CurveGeometry::EllipticalArc(ea2) => {
                 assert_eq!(ea2.center(), Point3::new(-1.0, 2.0, 0.0));
                 assert!((ea2.major_radius() - 3.0).abs() < 1e-12);
+                assert!((ea2.normal() - Vector3::Z).length() < 1e-12);
+                let f = crate::solve::features(&CurveGeometry::EllipticalArc(*ea2));
+                (f[1], f[2])
             }
             other => panic!("expected an elliptical arc, got {other:?}"),
-        }
-        // Auxiliary points: the mirrored centres, grouped per source in input order (U-88).
-        let expected_aux = [Point3::new(-1.0, 0.0, 0.0), Point3::new(-1.0, 2.0, 0.0)];
-        for (i, expected) in expected_aux.into_iter().enumerate() {
-            match s.entity_by_id(out[2 + i]).expect("auxiliary") {
-                SketchEntity::Point(p) => assert_eq!(p.point, expected),
+        };
+        // The source arc runs from (4, 2) to (1, 4); its mirror runs counter-clockwise from
+        // the mirror of the end to the mirror of the start.
+        assert!(ends.0.distance_to(Point3::new(-1.0, 4.0, 0.0)) < 1e-12);
+        assert!(ends.1.distance_to(Point3::new(-4.0, 2.0, 0.0)) < 1e-12);
+        let expected = [
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(-1.0, 2.0, 0.0),
+            Point3::new(-1.0, 4.0, 0.0),
+            Point3::new(-4.0, 2.0, 0.0),
+        ];
+        for (id, expected) in out[2..].iter().zip(expected) {
+            match s.entity_by_id(*id).expect("auxiliary") {
+                SketchEntity::Point(p) => assert!(p.point.distance_to(expected) < 1e-12),
                 _ => panic!("auxiliary must be a point"),
             }
         }
-        // One Symmetry constraint per source, original → mirror.
-        assert_eq!(s.constraints().len(), 2);
-        assert!(matches!(
-            s.constraints()[0],
-            GeometricConstraint::Symmetry { first, second }
-                if first == el && second == out[0]
-        ));
-        assert!(matches!(
-            s.constraints()[1],
-            GeometricConstraint::Symmetry { first, second }
-                if first == ea && second == out[1]
-        ));
+        assert_eq!(point_refs_of(&s, out[1]), out[3..6].to_vec());
+        // One curve-level symmetry constraint per source, about the added axis line.
+        let axis = s
+            .iter()
+            .find_map(|e| match e {
+                SketchEntity::Curve(c) if c.kind() == CurveKind::Line => Some(c.id),
+                _ => None,
+            })
+            .expect("axis line");
+        assert_eq!(
+            s.constraints(),
+            &[
+                GeometricConstraint::Symmetry {
+                    first: el,
+                    second: out[0],
+                    line: axis
+                },
+                GeometricConstraint::Symmetry {
+                    first: ea,
+                    second: out[1],
+                    line: axis
+                },
+            ]
+        );
     }
 
     #[test]
@@ -4149,11 +5226,11 @@ mod tests {
         let out = s
             .mirror(&[MirrorInput::Entity(conic_id)], Some(y_axis()))
             .unwrap();
-        // The mirror plus three auxiliary points — the reflected defining points.
+        // The mirror plus its created points: start, end, then apex.
         assert_eq!(out.len(), 4);
         match &curve_of(&s, out[0]).curve {
             CurveGeometry::Conic {
-                nurbs,
+                nurbs: Some(nurbs),
                 rho,
                 control_points,
             } => {
@@ -4166,18 +5243,24 @@ mod tests {
                         Point3::new(-5.0, 1.0, 0.0),
                     ]
                 );
-                // The §22.5 rational quadratic form is preserved: ρ = 0.5 gives the weight
-                // ρ/(1−ρ) = 1 and the clamped knots repeat each endpoint three times.
+                // The rational quadratic form is preserved: ρ = 0.5 gives the weight
+                // ρ/(1−ρ) = 1 and the clamped knots repeat each end three times over
+                // [0, L]: the shoulder is (−2.5, 2), so L = √3.25 + √7.25.
                 assert_eq!(nurbs.degree(), 2);
                 assert_eq!(nurbs.weights(), Some(vec![1.0, 1.0, 1.0]));
-                assert_eq!(nurbs.knots(), &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+                let l = 3.25_f64.sqrt() + 7.25_f64.sqrt();
+                let knots = nurbs.knots();
+                assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
+                for k in &knots[3..] {
+                    assert!((k - l).abs() < 1e-12);
+                }
             }
             other => panic!("expected a conic, got {other:?}"),
         }
         for (i, expected) in [
             Point3::new(-1.0, 1.0, 0.0),
-            Point3::new(-2.0, 3.0, 0.0),
             Point3::new(-5.0, 1.0, 0.0),
+            Point3::new(-2.0, 3.0, 0.0),
         ]
         .into_iter()
         .enumerate()
@@ -4187,10 +5270,12 @@ mod tests {
                 _ => panic!("auxiliary must be a point"),
             }
         }
+        // The conic references its start, apex and end.
+        assert_eq!(point_refs_of(&s, out[0]), vec![out[1], out[3], out[2]]);
         assert_eq!(s.constraints().len(), 1);
         assert!(matches!(
             s.constraints()[0],
-            GeometricConstraint::Symmetry { first, second }
+            GeometricConstraint::Symmetry { first, second, .. }
                 if first == conic_id && second == out[0]
         ));
     }
@@ -4261,7 +5346,7 @@ mod tests {
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert_eq!(
             s.move_entities(&[], &Matrix4::IDENTITY).unwrap_err(),
-            SketchError::EditInput("empty_entities")
+            SketchError::EditInput("nothing_left")
         );
         // A shear: the linear columns are not orthogonal.
         let shear = Matrix4 {
@@ -4324,8 +5409,8 @@ mod tests {
         .unwrap();
         let line = curve_line(&s, id);
         assert!((line.start().x - 10.0).abs() < 1e-12);
-        // The text placement composes: translation(10) · translation(1) = translation(11)
-        // (the composition order is UNCERTAIN item 40).
+        // The text placement composes with the transform in front: translation(10) ·
+        // translation(1) = translation(11).
         match s.entity_by_id(tid) {
             Some(SketchEntity::Text(t)) => {
                 let m = t.matrix.expect("legacy text placement");
@@ -4479,10 +5564,14 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let zero = Point3::new(0.0, 0.0, 0.0);
-        // Empty array first.
+        // An empty array reaches the final check: nothing to scale.
         assert_eq!(
             s.scale_entities(&[], Some(zero), 2.0).unwrap_err(),
-            SketchError::EditInput("empty_entities")
+            SketchError::EditInput("nothing_left")
+        );
+        assert_eq!(
+            SketchError::EditInput("nothing_left").message(),
+            "no entities available in sketchEntities"
         );
         // Null reference point.
         assert_eq!(
@@ -4545,34 +5634,31 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         assert!(!is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
-        assert!(is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
-        assert!(!is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
-        assert!(is_construction_of(&s, id));
-        s.set_construction_state(&[id], SketchCurveConstructionState::Normal);
-        assert!(!is_construction_of(&s, id));
-        // An empty collection is a no-op; unknown and non-curve ids are skipped.
-        s.set_construction_state(&[], SketchCurveConstructionState::Construction);
-        s.set_construction_state(&[9999], SketchCurveConstructionState::Construction);
-        let point_id = s
-            .entities
-            .iter()
-            .position(|e| matches!(e, SketchEntity::Point(_)))
-            .map(|i| s.entities[i].id());
-        if let Some(pid) = point_id {
-            s.set_construction_state(&[pid], SketchCurveConstructionState::Construction);
+        for (state, expected) in [
+            (SketchCurveConstructionState::Toggle, true),
+            (SketchCurveConstructionState::Toggle, false),
+            (SketchCurveConstructionState::Construction, true),
+            (SketchCurveConstructionState::Normal, false),
+        ] {
+            s.set_construction_state(&[id], state).unwrap();
+            assert_eq!(is_construction_of(&s, id), expected);
         }
+        // An unknown id is not a curve of this sketch: code 2.
+        assert_eq!(
+            s.set_construction_state(&[9999], SketchCurveConstructionState::Construction),
+            Err(SketchError::InternalValidation("state_entry"))
+        );
     }
 
     #[test]
     fn set_centerline_state_sets_flag_only() {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        // U-35: the centerline state keeps the construction flag unchanged.
-        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline);
+        // The centerline state keeps the construction flag unchanged.
+        s.set_construction_state(&[id], SketchCurveConstructionState::Construction)
+            .unwrap();
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => {
                 assert!(c.is_centerline);
@@ -4580,136 +5666,233 @@ mod tests {
             }
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle);
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal);
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),
         }
     }
 
+    /// A line from `from` to `to`: each end either the point `point_refs[i]` of an existing
+    /// curve, given as `(curve, i)`, or a new point at the coordinates.
+    fn joined_line(
+        s: &mut Sketch,
+        from: Option<(EntityId, usize)>,
+        a: (f64, f64),
+        to: Option<(EntityId, usize)>,
+        b: (f64, f64),
+    ) -> EntityId {
+        let arg = |s: &Sketch, end: Option<(EntityId, usize)>, (x, y): (f64, f64)| match end {
+            Some((curve, i)) => {
+                let id = point_refs_of(s, curve)[i];
+                PointArg::Handle(SketchPointHandle::new(s.id(), id, point_at(s, id)))
+            }
+            None => raw(x, y),
+        };
+        let (pa, pb) = (arg(s, from, a), arg(s, to, b));
+        s.add_line_by_two_points(Some(pa), Some(pb))
+            .expect("valid line")
+    }
+
     #[test]
-    fn find_connected_curves_returns_the_chain_in_connection_order() {
+    fn find_connected_curves_runs_from_one_free_end_to_the_other() {
         let mut s = sketch();
-        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        let b = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
-        let c = line_at(&mut s, 2.0, 0.0, 3.0, 0.0);
-        // From the end of the chain: input first, then the connection order.
-        assert_eq!(s.find_connected_curves(a), vec![a, b, c]);
-        // From the middle: the start endpoint's direction comes first ([b, a], then c).
-        assert_eq!(s.find_connected_curves(b), vec![b, a, c]);
-        // An isolated curve returns only itself.
-        let mut solo = sketch();
-        let l = line_at(&mut solo, 0.0, 0.0, 1.0, 0.0);
-        assert_eq!(solo.find_connected_curves(l), vec![l]);
+        let a = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let b = joined_line(&mut s, Some((a, 1)), (1.0, 0.0), None, (2.0, 0.0));
+        let c = joined_line(&mut s, Some((b, 1)), (2.0, 0.0), None, (3.0, 0.0));
+        for seed in [a, b, c] {
+            assert_eq!(s.find_connected_curves(seed), vec![a, b, c]);
+        }
+        // Curves that only touch, without a shared point, are not connected.
+        let mut apart = sketch();
+        let l1 = line_at(&mut apart, 0.0, 0.0, 1.0, 0.0);
+        let l2 = line_at(&mut apart, 1.0, 0.0, 2.0, 0.0);
+        assert_eq!(apart.find_connected_curves(l1), vec![l1]);
+        assert_eq!(apart.find_connected_curves(l2), vec![l2]);
+    }
+
+    #[test]
+    fn find_connected_curves_of_a_loop_ends_with_the_input() {
+        let mut s = sketch();
+        let l1 = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let l2 = joined_line(&mut s, Some((l1, 1)), (1.0, 0.0), None, (1.0, 1.0));
+        let l3 = joined_line(&mut s, Some((l2, 1)), (1.0, 1.0), None, (0.0, 1.0));
+        let l4 = joined_line(&mut s, Some((l3, 1)), (0.0, 1.0), Some((l1, 0)), (0.0, 0.0));
+        assert_eq!(s.find_connected_curves(l1), vec![l2, l3, l4, l1]);
+        assert_eq!(s.find_connected_curves(l3), vec![l4, l1, l2, l3]);
+        // A closed curve returns only itself.
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(5.0, 5.0)), 1.0)
+            .expect("circle");
+        assert_eq!(s.find_connected_curves(circle), vec![circle]);
+    }
+
+    #[test]
+    fn find_connected_curves_follows_arcs_and_splines_through_their_end_points() {
+        let mut s = sketch();
+        let line = joined_line(&mut s, None, (-1.0, 0.0), None, (0.0, 0.0));
+        let end = point_refs_of(&s, line)[1];
+        let handle = SketchPointHandle::new(s.id(), end, point_at(&s, end));
+        let spline = s
+            .add_fitted_spline(&[
+                crate::creators::SplinePointArg::Handle(&handle),
+                crate::creators::SplinePointArg::Raw(Point3::new(1.0, 1.0, 0.0)),
+                crate::creators::SplinePointArg::Raw(Point3::new(2.0, 0.0, 0.0)),
+            ])
+            .expect("spline");
+        assert_eq!(s.find_connected_curves(line), vec![line, spline]);
+        assert_eq!(s.find_connected_curves(spline), vec![line, spline]);
     }
 
     #[test]
     fn find_connected_curves_stops_at_three_way_junction() {
-        // §22.1: at a shared B with branches AB, BD, BT each seed returns only itself.
+        // At a point B shared by AB, BD and BT each seed returns only itself.
         let mut s = sketch();
-        let ab = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        let bd = line_at(&mut s, 1.0, 0.0, 2.0, 1.0);
-        let bt = line_at(&mut s, 1.0, 0.0, 1.0, 1.0);
+        let ab = joined_line(&mut s, None, (0.0, 0.0), None, (1.0, 0.0));
+        let bd = joined_line(&mut s, Some((ab, 1)), (1.0, 0.0), None, (2.0, 1.0));
+        let bt = joined_line(&mut s, Some((ab, 1)), (1.0, 0.0), None, (1.0, 1.0));
         assert_eq!(s.find_connected_curves(ab), vec![ab]);
         assert_eq!(s.find_connected_curves(bd), vec![bd]);
         assert_eq!(s.find_connected_curves(bt), vec![bt]);
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn move_partial_motion_under_constraints_unconfirmed() {
-        // U-24 (item 45): §22.3 measured a successful partial motion with a fixed line —
-        // Fusion's solver lets the free geometry move as far as the constraints allow. The
-        // crate carries attached curves along with a move and refuses the whole move when
-        // a fixed curve would have to follow, changing nothing.
-        let mut s = sketch();
-        let ab = s
-            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
-            .expect("AB");
-        let b = point_refs_of(&s, ab)[1];
-        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
-        let bc = s
-            .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
-            .expect("BC");
-        if let Some(i) = s.entity_index(bc)
-            && let SketchEntity::Curve(c) = &mut s.entities[i]
-        {
-            c.is_fixed = true;
-        }
-        let err = s
-            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
-            .unwrap_err();
-        assert_eq!(err, SketchError::EditInput("blocked_by_fixed"));
-        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
-        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn text_placement_composition_unconfirmed() {
-        // Item 40: the crate composes the transform in front of the stored placement
-        // (new = transform · placement). Fusion's composition order is not recorded. A
-        // legacy text placed at (2, 0) and turned +90° about the origin sits at (0, 2).
-        let mut s = sketch();
-        let input =
-            crate::text::SketchTextInput::create_input("t", 1.0, Point3::new(2.0, 0.0, 0.0))
-                .expect("input");
-        let text = s.add_text(input).expect("text");
-        s.move_entities(&[SketchEntityArg::Entity(text)], &rotation_z_90())
-            .expect("move");
-        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
-            panic!("text")
-        };
-        let placed = t
-            .matrix
-            .expect("legacy placement")
-            .transform_point(Point3::ORIGIN);
-        assert!(placed.distance_to(Point3::new(0.0, 2.0, 0.0)) < 1e-12);
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn scale_check_order_and_strings_unconfirmed() {
-        // Item 41: the recorded check order is by check kind, while the crate checks per
-        // entry within one pass, so a mixed bad collection reports the first entry's
-        // failure and changes nothing.
+    fn a_moved_text_takes_the_transform_in_front_of_its_placement() {
+        // Legacy text at the identity, moved by M = R·T (translate (2, 3), then a quarter
+        // turn): its placement becomes M, not T·R.
         let mut s = sketch();
         let input =
             crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
         let text = s.add_text(input).expect("text");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let before = t.matrix.expect("legacy placement");
+        let m = rotation_z_90() * translation_by(2.0, 3.0);
+        s.move_entities(&[SketchEntityArg::Entity(text)], &m)
+            .expect("move");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        let after = t.matrix.expect("legacy placement");
+        let expected = m * before;
+        for (row, want) in after.m.iter().zip(expected.m.iter()) {
+            for (a, b) in row.iter().zip(want) {
+                assert!((a - b).abs() < 1e-12, "{after:?} != {expected:?}");
+            }
+        }
+        assert!(
+            after
+                .transform_point(Point3::ORIGIN)
+                .distance_to(Point3::new(-3.0, 2.0, 0.0))
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn a_scale_leaves_multi_line_text_and_grows_legacy_text() {
+        let mut s = sketch();
+        let mut input = crate::text::SketchTextInput::create_input2("t", 0.5).expect("input");
+        input
+            .set_as_multi_line(
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(3.0, 1.0, 0.0),
+                crate::text::HorizontalAlignments::Left,
+                crate::text::VerticalAlignments::Top,
+                0.0,
+            )
+            .expect("box");
+        let text = s.add_text(input).expect("text");
+        s.move_entities(
+            &[SketchEntityArg::Entity(text)],
+            &scale_about_point(Point3::ORIGIN, 2.0),
+        )
+        .expect("scale");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
+            panic!("text")
+        };
+        // Multi-line text alone is not touched by a scale (only its frame would carry it).
+        let plane = t.plane.expect("plane");
+        assert!(plane.origin().distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
+        assert!((plane.normal() - Vector3::Z).length() < 1e-12);
+        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(0.5));
+        // A legacy text takes the transform and keeps unit axes.
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        let legacy = s.add_text(input).expect("text");
+        s.move_entities(
+            &[SketchEntityArg::Entity(legacy)],
+            &scale_about_point(Point3::ORIGIN, 3.0),
+        )
+        .expect("scale");
+        let Some(SketchEntity::Text(t)) = s.entity_by_id(legacy) else {
+            panic!("text")
+        };
+        let m = t.matrix.expect("legacy placement");
+        assert!((m.transform_vector(Vector3::X).length() - 1.0).abs() < 1e-12);
+        assert_eq!(t.format.height, crate::patterns::ValueInput::Real(3.0));
+    }
+
+    #[test]
+    fn a_non_finite_scale_passes_the_checks_and_fails_as_a_degenerate_scale() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        for (reference, factor) in [
+            (Point3::ORIGIN, f64::NAN),
+            (Point3::ORIGIN, f64::INFINITY),
+            (Point3::new(f64::INFINITY, 0.0, 0.0), 2.0),
+        ] {
+            let err = s
+                .scale_entities(&[line], Some(reference), factor)
+                .expect_err("not finite");
+            assert_eq!(err, SketchError::EditInput("degenerate_transform"));
+            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+            assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn scale_lets_the_first_bad_entry_decide() {
+        let mut s = sketch();
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::ORIGIN).expect("input");
+        let text = s.add_text(input).expect("text");
+        let line = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let fixed = s.add_raw_point(Point3::new(5.0, 0.0, 0.0));
         if let Some(i) = s.entity_index(fixed)
             && let SketchEntity::Point(p) = &mut s.entities[i]
         {
             p.set_is_fixed(true);
         }
-        let zero = Point3::ORIGIN;
-        assert_eq!(
-            s.scale_entities(&[fixed, text], Some(zero), 2.0)
-                .unwrap_err(),
-            SketchError::EditInput("fixed_entry")
-        );
-        assert_eq!(
-            s.scale_entities(&[text, fixed], Some(zero), 2.0)
-                .unwrap_err(),
-            SketchError::EditInput("text_entry")
-        );
+        let foreign = 999;
+        let zero = Some(Point3::ORIGIN);
+        let err = s.scale_entities(&[foreign, text], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("foreign_entry"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s.scale_entities(&[text, foreign], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("text_entry"));
+        assert_eq!(err.message(), "sketchEntities cannot contain a SketchText");
+        let err = s.scale_entities(&[fixed, text], zero, 2.0).unwrap_err();
+        assert_eq!(err, SketchError::EditInput("fixed_entry"));
+        let err = s.scale_entities(&[], zero, 2.0).unwrap_err();
+        assert_eq!(err.message(), "no entities available in sketchEntities");
+        let err = s.scale_entities(&[line], zero, 0.0).unwrap_err();
+        assert_eq!(err.message(), "scale factor cannot be zero or negative");
         assert_eq!(point_at(&s, fixed), Point3::new(5.0, 0.0, 0.0));
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn fixed_spline_weights_unchanged_unconfirmed() {
-        // Item 42: a move/copy transforms a fixed spline's control and fit points but
-        // keeps the stored weights unchanged; Fusion's treatment of a rational spline's
-        // weights under a move is not recorded.
+    fn a_moved_rational_spline_keeps_its_weights_and_knots() {
         let mut s = sketch();
-        let weights = vec![1.0, 0.5, 2.0];
+        let weights = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let id = s.push_curve(
             CurveKind::FixedSpline,
             CurveGeometry::FixedSpline {
@@ -4719,90 +5902,157 @@ mod tests {
                     Point3::new(1.0, 1.0, 0.0),
                     Point3::new(2.0, 0.0, 0.0),
                 ],
-                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                knots: knots.clone(),
                 weights: Some(weights.clone()),
                 fit_points: Vec::new(),
             },
             Vec::new(),
         );
-        s.move_entities(&[SketchEntityArg::Entity(id)], &translation_by(3.0, 0.0))
+        s.move_entities(&[SketchEntityArg::Entity(id)], &rotation_z_90())
             .expect("move");
         match curve_of(&s, id).geometry() {
             CurveGeometry::FixedSpline {
                 control_points,
                 weights: stored,
+                knots: stored_knots,
                 ..
             } => {
-                assert_eq!(control_points[1], Point3::new(4.0, 1.0, 0.0));
+                let expected = [
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(-1.0, 1.0, 0.0),
+                    Point3::new(0.0, 2.0, 0.0),
+                ];
+                for (p, q) in control_points.iter().zip(expected) {
+                    assert!(p.distance_to(q) < 1e-12);
+                }
                 assert_eq!(stored.as_ref(), Some(&weights));
+                assert_eq!(stored_knots, &knots);
             }
             other => panic!("{other:?}"),
         }
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn copy_constraint_validity_under_transform_unconfirmed() {
-        // Item 43: §6.5 copies constraints among the copied entities when they remain
-        // valid under the transform. A quarter turn keeps a parallel pair parallel but
-        // turns a horizontal line vertical, so the crate copies the parallel constraint and
-        // drops the horizontal one. Which constraint kinds Fusion re-validates is not
-        // recorded.
+    fn a_copy_drops_horizontal_and_vertical_unless_it_only_translates() {
+        let copied_constraints = |s: &Sketch, copies: &[EntityId]| -> Vec<GeometricConstraint> {
+            s.constraints()
+                .iter()
+                .filter(|c| c.entities().iter().all(|e| copies.contains(e)))
+                .cloned()
+                .collect()
+        };
         let mut s = sketch();
         let a = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
         let b = line_at(&mut s, 0.0, 1.0, 2.0, 1.0);
         s.add_parallel(Some(a), Some(b)).expect("parallel");
         s.add_horizontal(Some(a)).expect("horizontal");
+        let entries = [SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)];
+        // A translation keeps both.
         let copies = s
-            .copy_entities(
-                &[SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)],
-                &rotation_z_90(),
-                None,
-            )
+            .copy_entities(&entries, &translation_by(0.0, 3.0), None)
             .expect("copy");
-        let copied: Vec<&GeometricConstraint> = s
-            .constraints()
-            .iter()
-            .filter(|c| c.entities().iter().all(|e| copies.contains(e)))
+        let kept = copied_constraints(&s, &copies);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { .. }))
+        );
+        // A rotation drops the horizontal constraint; the original keeps its own.
+        let turn = Matrix4::rotation_about_axis(30f64.to_radians(), Vector3::Z);
+        let copies = s.copy_entities(&entries, &turn, None).expect("copy");
+        let kept = copied_constraints(&s, &copies);
+        assert_eq!(kept.len(), 1);
+        assert!(matches!(kept[0], GeometricConstraint::Parallel { .. }));
+        assert!(
+            s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { .. })
+                    && c.entities().contains(&a))
+        );
+        // So does a scale.
+        let copies = s
+            .copy_entities(&entries, &scale_about_point(Point3::ORIGIN, 2.0), None)
+            .expect("copy");
+        assert_eq!(copied_constraints(&s, &copies).len(), 1);
+    }
+
+    #[test]
+    fn a_copy_carries_the_dimensions_among_its_entities() {
+        let mut s = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        let refs = point_refs_of(&s, a);
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Aligned,
+            Point3::new(1.0, -1.0, 0.0),
+            true,
+        )
+        .expect("aligned");
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Horizontal,
+            Point3::new(1.0, -2.0, 0.0),
+            false,
+        )
+        .expect("horizontal");
+        let entries: Vec<SketchEntityArg> = [a, refs[0], refs[1]]
+            .into_iter()
+            .map(SketchEntityArg::Entity)
             .collect();
-        assert_eq!(copied.len(), 1);
-        assert!(matches!(copied[0], GeometricConstraint::Parallel { .. }));
+        let before = s.dimensions().len();
+        s.copy_entities(&entries, &translation_by(0.0, 3.0), None)
+            .expect("copy");
+        assert_eq!(s.dimensions().len(), before + 2);
+        // A scaled copy: the aligned dimension measures the copy, the horizontal one is
+        // dropped.
+        s.copy_entities(&entries, &scale_about_point(Point3::ORIGIN, 2.0), None)
+            .expect("copy");
+        assert_eq!(s.dimensions().len(), before + 3);
+        let last = s.dimensions().last().expect("dimension");
+        assert!((last.value() - 4.0).abs() < 1e-12);
     }
 
-    #[ignore = "needs differential confirmation"]
     #[test]
-    fn find_connected_curves_chain_order_unconfirmed() {
-        // Item 44: the result follows the connection order (recorded); the crate's order
-        // for a chain with continuations at both ends of the input (input first, then the
-        // start endpoint's direction, then the end endpoint's) is not separately recorded.
+    fn bulk_state_setters_reject_empty_and_stop_at_a_non_curve_entry() {
         let mut s = sketch();
-        let middle = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
-        let refs = point_refs_of(&s, middle);
-        let handle =
-            |s: &Sketch, id| PointArg::Handle(SketchPointHandle::new(s.id(), id, point_at(s, id)));
-        let before = s
-            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(handle(&s, refs[0])))
-            .expect("before");
-        let after = s
-            .add_line_by_two_points(Some(handle(&s, refs[1])), Some(raw(3.0, 0.0)))
-            .expect("after");
-        assert_eq!(s.find_connected_curves(middle), vec![middle, before, after]);
-    }
-
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn set_state_non_curve_entries_skipped_unconfirmed() {
-        // Item 46: Fusion's typed collection passes only the matching entity family, so
-        // non-curve entries cannot reach setConstructionState/setCenterlineState; the
-        // crate's id-based collection skips them instead of failing.
-        let mut s = sketch();
+        let l1 = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         let p = s.add_raw_point(Point3::new(1.0, 1.0, 0.0));
-        let line = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
-        s.set_construction_state(&[p, line], SketchCurveConstructionState::Construction);
-        s.set_centerline_state(&[p, line], SketchLineCenterlineState::Centerline);
-        assert!(curve_of(&s, line).is_construction());
-        assert!(curve_of(&s, line).is_centerline());
-        assert!(matches!(s.entity_by_id(p), Some(SketchEntity::Point(_))));
+        let l2 = line_at(&mut s, 0.0, 2.0, 1.0, 2.0);
+        let err = s
+            .set_construction_state(&[], SketchCurveConstructionState::Construction)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("sketchCurves"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s
+            .set_centerline_state(&[], SketchLineCenterlineState::Centerline)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("sketchLines"));
+        // Applied entry by entry: the entry before the point stays changed.
+        let err = s
+            .set_construction_state(&[l1, p, l2], SketchCurveConstructionState::Construction)
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::SketchErrorCode::InternalValidationError
+        );
+        assert!(curve_of(&s, l1).is_construction());
+        assert!(!curve_of(&s, l2).is_construction());
+        let err = s
+            .set_centerline_state(&[l2, p, l1], SketchLineCenterlineState::Centerline)
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::SketchErrorCode::InternalValidationError
+        );
+        assert!(curve_of(&s, l2).is_centerline());
+        assert!(!curve_of(&s, l1).is_centerline());
+        // Toggle flips each curve's own flag.
+        s.set_construction_state(&[l1, l2], SketchCurveConstructionState::Toggle)
+            .unwrap();
+        assert!(!curve_of(&s, l1).is_construction());
+        assert!(curve_of(&s, l2).is_construction());
     }
 
     fn point_at(s: &Sketch, id: EntityId) -> Point3 {
@@ -4864,48 +6114,267 @@ mod tests {
     }
 
     /// A move that would drag a fixed curve sharing the point is refused atomically.
-    #[test]
-    fn a_move_blocked_by_a_fixed_attached_curve_changes_nothing() {
-        let mut s = sketch();
+    /// AB from (0, 0) to (2, 0) and BC from AB's end B to (2, 2).
+    fn ab_bc(s: &mut Sketch) -> (EntityId, EntityId, EntityId) {
         let ab = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
             .expect("AB");
-        let b = point_refs_of(&s, ab)[1];
-        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
+        let b = point_refs_of(s, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(s, b)));
         let bc = s
             .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
             .expect("BC");
+        (ab, bc, b)
+    }
+
+    fn fix_curve(s: &mut Sketch, id: EntityId) {
         for e in &mut s.entities {
             if let SketchEntity::Curve(c) = e
-                && c.id == bc
+                && c.id == id
             {
                 c.is_fixed = true;
             }
         }
-        let err = s
-            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
-            .expect_err("blocked");
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_drag_moves_only_as_far_as_fixed_geometry_allows() {
+        // AB fixed: dragging BC by (1, 0) moves its free end; B stays.
+        let mut s = sketch();
+        let (ab, bc, b) = ab_bc(&mut s);
+        fix_curve(&mut s, ab);
+        s.move_entities(&[SketchEntityArg::Entity(bc)], &translation_by(1.0, 0.0))
+            .expect("drag");
         assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(curve_line(&s, bc).start(), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(curve_line(&s, bc).end(), Point3::new(3.0, 2.0, 0.0));
+        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+        // BC fixed: dragging AB down stretches it from B.
+        let mut s = sketch();
+        let (ab, bc, b) = ab_bc(&mut s);
+        fix_curve(&mut s, bc);
+        s.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
+            .expect("drag");
+        assert_eq!(curve_line(&s, ab).start(), Point3::new(0.0, -1.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn geometry_tied_by_constraints_follows_a_drag() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        let p = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        s.add_coincident(Some(p), Some(line)).expect("coincident");
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
+            .expect("drag");
+        assert_eq!(point_at(&s, p), Point3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_drag_held_back_by_a_constraint_moves_nothing_and_succeeds() {
+        // A horizontal line with a fixed start cannot be dragged upwards: the stretched line
+        // would no longer be horizontal, so nothing moves and the call still succeeds.
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        s.add_horizontal(Some(line)).expect("horizontal");
+        let a = point_refs_of(&s, line)[0];
+        if let Some(i) = s.entity_index(a)
+            && let SketchEntity::Point(p) = &mut s.entities[i]
+        {
+            p.set_is_fixed(true);
+        }
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
+            .expect("blocked drag");
+        assert_eq!(curve_line(&s, line).start(), Point3::ORIGIN);
+        assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
+        // An unselected arc on the dragged line's end follows it: the line moves, the arc
+        // keeps its centre, takes the moved end's distance as its radius and moves its other
+        // end out along its own radius line.
+        let mut t = sketch();
+        let ab = t
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .expect("AB");
+        let b = point_refs_of(&t, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(t.id(), b, point_at(&t, b)));
+        let arc = t
+            .add_arc_by_center_start_sweep(
+                Some(raw(3.0, 0.0)),
+                Some(b_handle),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("arc");
+        let arc_end = point_refs_of(&t, arc)[2];
+        t.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, 1.0))
+            .expect("drag");
+        assert_eq!(curve_line(&t, ab).start(), Point3::new(0.0, 1.0, 0.0));
+        assert_eq!(curve_line(&t, ab).end(), Point3::new(2.0, 1.0, 0.0));
+        assert_eq!(point_at(&t, b), Point3::new(2.0, 1.0, 0.0));
+        assert!(point_refs_of(&t, arc).contains(&b));
+        match curve_geometry(&t, arc) {
+            CurveGeometry::Arc(a) => {
+                assert!(a.center().distance_to(Point3::new(3.0, 0.0, 0.0)) <= 1e-12);
+                assert!((a.radius() - std::f64::consts::SQRT_2).abs() <= 1e-12);
+                assert!(a.start_point().distance_to(Point3::new(2.0, 1.0, 0.0)) <= 1e-12);
+                let far = Point3::new(3.0, -std::f64::consts::SQRT_2, 0.0);
+                assert!(a.end_point().distance_to(far) <= 1e-12);
+                assert!(point_at(&t, arc_end).distance_to(far) <= 1e-12);
+            }
+            other => panic!("not an arc: {other:?}"),
+        }
+        // Along the line it can stretch.
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(1.0, 0.0))
+            .expect("drag");
+        assert_eq!(curve_line(&s, line).end(), Point3::new(3.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_rotation_removes_the_axis_relations_of_the_moved_geometry() {
+        let mut s = sketch();
+        let (ab, bc, _) = ab_bc(&mut s);
+        s.add_vertical(Some(bc)).expect("vertical");
+        s.add_horizontal(Some(ab)).expect("horizontal");
+        let refs = point_refs_of(&s, bc);
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Vertical,
+            Point3::new(3.0, 1.0, 0.0),
+            true,
+        )
+        .expect("vertical dimension");
+        let turn = Matrix4::rotation(
+            std::f64::consts::FRAC_PI_2,
+            Vector3::Z,
+            Point3::new(2.0, 0.0, 0.0),
+        );
+        s.move_entities(&[SketchEntityArg::Entity(bc)], &turn)
+            .expect("rotate");
+        assert!(
+            !s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Vertical { .. }))
+        );
+        assert!(s.dimensions().is_empty());
+        // AB's own horizontal constraint stays.
+        assert!(
+            s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { line } if *line == ab))
+        );
+        let end = curve_line(&s, bc).end();
+        assert!(end.distance_to(Point3::new(0.0, 0.0, 0.0)) < 1e-12);
     }
 
     /// A conic whose rho is inside (0, 1) but whose NURBS weight the kernel refuses is
     /// reported, not a panic; so is a transform that sends a conic out of range.
     #[test]
-    fn conic_construction_failures_are_errors() {
+    fn conic_with_an_extreme_rho_or_collinear_points_is_created_unbuilt() {
         let mut s = sketch();
-        let before = s.entity_count();
-        let err = s
+        let unbuilt = |s: &Sketch, id| {
+            matches!(
+                curve_geometry(s, id),
+                CurveGeometry::Conic { nurbs: None, .. }
+            )
+        };
+        for rho in [1e-310, 1e-12, 1.0 - 1e-12] {
+            let id = s
+                .add_conic(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(4.0, 0.0, 0.0),
+                    Point3::new(2.0, 2.0, 0.0),
+                    rho,
+                )
+                .expect("created");
+            assert!(unbuilt(&s, id), "rho {rho}");
+        }
+        let id = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                0.5,
+            )
+            .expect("created");
+        assert!(unbuilt(&s, id));
+        // Just inside the kernel's range the curve is built.
+        let id = s
             .add_conic(
                 Point3::new(0.0, 0.0, 0.0),
                 Point3::new(4.0, 0.0, 0.0),
                 Point3::new(2.0, 2.0, 0.0),
-                1e-310,
+                1e-10,
             )
-            .expect_err("tiny rho");
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(s.entity_count(), before);
+            .expect("created");
+        assert!(!unbuilt(&s, id));
+    }
+
+    #[test]
+    fn a_conic_with_a_point_that_is_not_finite_is_not_built() {
+        let a = Point3::new(0.0, 0.0, 0.0);
+        let b = Point3::new(4.0, 0.0, 0.0);
+        let far = Point3::new(f64::INFINITY, 2.0, 0.0);
+        assert!(conic_nurbs(a, far, b, 0.5).is_none());
+        assert!(conic_nurbs(far, Point3::new(2.0, 2.0, 0.0), b, 0.5).is_none());
+        assert!(conic_nurbs(a, Point3::new(2.0, f64::NAN, 0.0), b, 0.5).is_none());
+    }
+
+    #[test]
+    fn a_conic_span_moving_at_uneven_speeds_gets_a_knot() {
+        // Start (0,0), apex (0.1,0.3), end (4,0), ρ = 0.5: the apex is under a tenth as far
+        // from the start as from the end, so one knot goes in, nearer the faster end.
+        let (a, t, b) = (
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.1, 0.3, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        );
+        let n = conic_nurbs(a, t, b, 0.5).expect("conic");
+        let l = 4.014_471_269_328_208;
+        let knots = n.knots();
+        assert_eq!(knots.len(), 7);
+        for (k, want) in knots
+            .iter()
+            .zip([0.0, 0.0, 0.0, 3.125_724_812_146_979_4, l, l, l])
+        {
+            assert!((k - want).abs() < 1e-12, "{knots:?}");
+        }
+        let want = [
+            a,
+            Point3::new(0.077_861_431_865_971_39, 0.233_584_295_597_914_16, 0.0),
+            Point3::new(3.136_595_842_772_884, 0.066_415_704_402_085_84, 0.0),
+            b,
+        ];
+        for (p, w) in n.control_points().iter().zip(want) {
+            assert!(p.distance_to(w) < 1e-12, "{p:?} vs {w:?}");
+        }
+        assert!(
+            n.weights()
+                .is_none_or(|w| w.iter().all(|x| (x - 1.0).abs() < 1e-12))
+        );
+        // The shape is the unsplit conic's (a parabola here).
+        let plain = NurbsCurve3::create_rational(
+            &[a, t, b],
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[1.0, 1.0, 1.0],
+            false,
+        )
+        .expect("plain");
+        for i in 0..=16 {
+            let u = l * f64::from(i) / 16.0;
+            let d = n.eval_at(u, 0)[0];
+            let p = Point3::new(d[0], d[1], d[2]);
+            let q = plain.eval_at(plain.closest_parameter(p), 0)[0];
+            assert!(p.distance_to(Point3::new(q[0], q[1], q[2])) < 1e-9);
+        }
+        // An even conic gets none, and a ρ within 1e-10 of ½ is ½.
+        let even = conic_nurbs(a, Point3::new(2.0, 2.0, 0.0), b, 0.5 + 5e-11).expect("conic");
+        assert_eq!(even.knots().len(), 6);
+        assert_eq!(even.weights(), Some(vec![1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn scaling_a_conic_past_the_float_range_fails() {
+        let mut s = sketch();
         let conic = s
             .add_conic(
                 Point3::new(0.0, 0.0, 0.0),
