@@ -441,6 +441,18 @@ pub enum Constraint2D {
         line2: Local,
         line_body: usize,
     },
+    /// Symmetry of direction `dir1` on body A and `dir2` on body B about line
+    /// `line1 → line2` on `line_body`: built from two helpers turning with the directions
+    /// about the line's point, whose direction tips are symmetric. Its own row is zero (it
+    /// is met by its pieces).
+    SymmetricDirections {
+        geom: BodyPair,
+        dir1: Local,
+        dir2: Local,
+        line1: Local,
+        line2: Local,
+        line_body: usize,
+    },
     /// Point-point distance driven by dimension variable `var`: one row `d − |v|`, none
     /// while `d²` is below `1e-18`. Its derivative along the variable is taken as `−1`
     /// whatever the variable's sign.
@@ -537,6 +549,7 @@ impl Constraint2D {
             | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::SymmetricCircles { geom, .. }
+            | Self::SymmetricDirections { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
             | Self::SignedPointLineVarDistance { geom, .. }
@@ -731,6 +744,7 @@ impl Constraint2D {
             Self::Perpendicular { .. }
             | Self::MirroredPoints { .. }
             | Self::SymmetricCircles { .. }
+            | Self::SymmetricDirections { .. }
             | Self::AngleLimit { .. } => 2,
             Self::CoincidentPoints { .. }
             | Self::PointPointDistance { .. }
@@ -788,6 +802,7 @@ impl Constraint2D {
             Self::PointOnLine { .. } => "PointOnLine",
             Self::MirroredPoints { .. } => "MirroredPoints",
             Self::SymmetricCircles { .. } => "SymmetricCircles",
+            Self::SymmetricDirections { .. } => "SymmetricDirections",
             Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
@@ -843,6 +858,9 @@ impl Constraint2D {
             }
             Self::SymmetricCircles {
                 geom, line_body, ..
+            }
+            | Self::SymmetricDirections {
+                geom, line_body, ..
             } => {
                 out.extend(geom.body_a);
                 out.extend(geom.body_b);
@@ -884,6 +902,7 @@ impl Constraint2D {
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
             | Self::AngleLimit { geom, .. }
+            | Self::SymmetricDirections { geom, .. }
             | Self::SymmetricCircles { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
@@ -938,7 +957,8 @@ impl Constraint2D {
                 *line1_body = f(*line1_body);
                 *line2_body = f(*line2_body);
             }
-            Self::SymmetricCircles { line_body, .. } => *line_body = f(*line_body),
+            Self::SymmetricCircles { line_body, .. }
+            | Self::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
             _ => {}
         }
     }
@@ -1491,6 +1511,7 @@ impl Constraint2D {
                     p.minus(l1).len()
                 };
             }
+            Self::SymmetricDirections { .. } => out[0] = R::c(0.0),
             Self::SymmetricCircles {
                 geom,
                 line1,
