@@ -415,6 +415,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 aux: [0; 3],
                 bias: Local::pt(0.0, 0.0),
                 foot: Local::pt(0.0, 0.0),
+                end_bias: None,
             },
         ),
         (
