@@ -142,20 +142,20 @@ fn thickness_refresh_report_text() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn empty_rename_message() {
-    // SM-12: the modeled reading — an empty rename fails with the null-check literal
-    // "Invalid name" (code 3) and preserves the name; the exact Fusion literal is not in
-    // the dumped string table.
+fn empty_rename_succeeds() {
+    // SM-12 settled 2026-12-22: the rename setter's only name rejection is the NULL
+    // pointer gate ("Invalid name", code 3). An empty string is a valid non-NULL pointer
+    // on every bridge (C++ wrapper c_str(), JS binding buffer, JSON asHString fills a
+    // std::string), so "" passes the gate, the by-name lookup finds no empty-named rule,
+    // and the rename succeeds — the rule takes the empty name. §22.1's "empty rename
+    // fails code 3" is not reproducible from the dumped bodies.
     let library = SheetMetalRules::library();
     let design = SheetMetalRules::design("TestDesign");
     let rule = design
         .add_by_copy(&library.item(0).expect("BuiltInRule1"), "R")
         .expect("added");
-    let err = rule.set_name("").expect_err("empty fails");
-    assert_eq!(err.message(), "Invalid name");
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert_eq!(rule.name(), "R");
+    rule.set_name("").expect("empty rename accepted");
+    assert_eq!(rule.name(), "");
 }
 
 #[test]
