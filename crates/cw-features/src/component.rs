@@ -3394,12 +3394,6 @@ impl Component {
         self.marker
     }
 
-    /// Places the raw timeline marker (no timeline evaluation).
-    pub(crate) fn set_marker_raw(&mut self, marker: Option<usize>) {
-        self.marker = marker;
-        self.refresh_rolled_back();
-    }
-
     /// `Feature.name` getter (§3.1): the parametric name, or the direct feature's own
     /// name.
     #[must_use]
