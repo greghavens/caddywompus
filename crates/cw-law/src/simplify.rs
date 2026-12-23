@@ -772,9 +772,7 @@ fn own_rule(p: &mut dyn Problems, law: &Law) -> Result<Option<Law>> {
         C::Exponent => exponent(p, law),
         // The law the class built for itself (none when it was made over no law).
         C::Frenet | C::Norm | C::Size => Ok(law.helper().cloned()),
-        C::Bend | C::TwistPath | C::Unbend => Err(LawError::Unported(
-            "the laws a BEND, TWIST or UNBEND builds for itself",
-        )),
+        C::Bend | C::TwistPath | C::Unbend => Ok(law.helper().cloned()),
         C::Minus => {
             let (a, b) = pair(law)?;
             Ok(Some(build::plus(
