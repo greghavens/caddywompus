@@ -4,9 +4,12 @@
 use cw_math::{Tolerance, Vector3};
 
 use crate::ade::{CurveShape, PointRole};
-use crate::ade_constraint::{ConstraintKind, DimensionRecipe, ZONE_RED, dimension_point_of};
+use crate::ade_constraint::{
+    ConstraintKind, DimensionRecipe, ZONE_RED, ZONE_YELLOW, dimension_point_of,
+};
 use crate::ade_engine::EngineViewData;
-use crate::ade_linear::curve_end_point;
+use crate::ade_linear::{curve_end_point, dimension_point_edges, tangency_point};
+use crate::ade_overall::OVERALL_FOOTPRINT;
 use crate::projection::EdgeCurve3;
 
 /// The projected-and-3D length check's footprint bit.
@@ -109,6 +112,82 @@ pub fn run_projected_3d_length_check(views: &[EngineViewData], recipe: &mut Dime
     }
 }
 
+/// The tangency-point priority step's footprint bit.
+pub const TANGENCY_PRIORITY_FOOTPRINT: u64 = 0x100;
+
+/// Whether a dimension point is a tangency point whose tangent runs other than `across`.
+fn tangent_not_across(view: &EngineViewData, d: usize, across: Vector3) -> bool {
+    match tangency_point(view, d) {
+        Some(t) => !Vector3::new(t.x, t.y, 0.0).is_parallel_to_with(across, GLOBAL),
+        None => false,
+    }
+}
+
+/// Whether one of a dimension point's edges is straight or circular in the model.
+fn from_line_or_circle(view: &EngineViewData, d: usize) -> bool {
+    dimension_point_edges(view, d).iter().any(|&e| {
+        matches!(
+            view.view.curves[e].model,
+            EdgeCurve3::Line { .. } | EdgeCurve3::Arc { .. }
+        )
+    })
+}
+
+/// The tangency-point priority step: a linear dimension ending at a tangency point whose
+/// tangent does not run across the dimension (only its end on an ordinate recipe) goes to
+/// the red zone, or the yellow zone when `move_to_yellow` is set. An overall dimension is
+/// left alone when such a point lies on an edge that is neither straight nor circular in
+/// the model.
+pub fn run_tangency_point_priority(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    move_to_yellow: bool,
+) {
+    for view in 0..views.len() {
+        for g in 0..recipe.groups.len() {
+            for k in 0..recipe.groups[g].members.len() {
+                let m = recipe.groups[g].members[k];
+                let ConstraintKind::Linear(l) = recipe.constraints[m].kind else {
+                    continue;
+                };
+                if l.start.view != view || !l.is_valid(views) {
+                    continue;
+                }
+                let d = v3(l.direction(views));
+                let across = Vector3::new(d.y, -d.x, 0.0);
+                let data = &views[view];
+                let start = dimension_point_of(views, l.start);
+                let end = dimension_point_of(views, l.end);
+                let mut demote = end.is_some_and(|e| tangent_not_across(data, e, across));
+                if !recipe.is_ordinate {
+                    demote |= start.is_some_and(|s| tangent_not_across(data, s, across));
+                }
+                if !demote {
+                    continue;
+                }
+                let c = &recipe.constraints[m];
+                if c.has_footprint_of(&[OVERALL_FOOTPRINT, 0, 0, 0]) {
+                    let curved = |p: Option<usize>| {
+                        p.is_some_and(|p| {
+                            tangent_not_across(data, p, across) && !from_line_or_circle(data, p)
+                        })
+                    };
+                    if curved(start) || curved(end) {
+                        continue;
+                    }
+                }
+                let c = &mut recipe.constraints[m];
+                c.set_zone(if move_to_yellow {
+                    ZONE_YELLOW
+                } else {
+                    ZONE_RED
+                });
+                c.set_footprint(&[TANGENCY_PRIORITY_FOOTPRINT, 0, 0, 0]);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -191,5 +270,82 @@ pub(crate) mod tests {
         assert_eq!(r.constraints[short].footprint[0], LENGTH_CHECK_FOOTPRINT);
         assert_eq!(r.constraints[full].zone, ZONE_GREEN);
         assert_eq!(r.constraints[full].footprint[0], 0);
+    }
+
+    /// An `x` dimension between the dimension points at two positions of the tangency view.
+    fn x_between(
+        views: &[EngineViewData],
+        r: &mut DimensionRecipe,
+        a: (f64, f64),
+        b: (f64, f64),
+    ) -> usize {
+        let point = |q: (f64, f64)| {
+            views[0]
+                .view
+                .points
+                .iter()
+                .position(|p| {
+                    (p.position[0] - q.0).abs() < 1e-9 && (p.position[1] - q.1).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        along_x(views, r, point(a), point(b))
+    }
+
+    #[test]
+    fn a_dimension_to_a_tangency_point_along_its_tangent_goes_red() {
+        let views = vec![crate::ade_linear::tangency_tests::view()];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let to_tangency = x_between(&views, &mut r, (0.0, 0.0), (5.0, 0.0));
+        let across_tangent = x_between(&views, &mut r, (0.0, 0.0), (10.0, 5.0));
+        run_tangency_point_priority(&views, &mut r, false);
+        assert_eq!(r.constraints[to_tangency].zone, ZONE_GREEN | ZONE_RED);
+        assert_eq!(
+            r.constraints[to_tangency].footprint[0],
+            TANGENCY_PRIORITY_FOOTPRINT
+        );
+        assert_eq!(r.constraints[across_tangent].zone, ZONE_GREEN);
+
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let c = x_between(&views, &mut r, (0.0, 0.0), (5.0, 0.0));
+        run_tangency_point_priority(&views, &mut r, true);
+        assert_eq!(r.constraints[c].zone, ZONE_GREEN | ZONE_YELLOW);
+    }
+
+    #[test]
+    fn an_ordinate_recipe_checks_only_the_dimension_s_end() {
+        let views = vec![crate::ade_linear::tangency_tests::view()];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        r.is_ordinate = true;
+        let from_tangency = x_between(&views, &mut r, (5.0, 0.0), (0.0, 8.0));
+        run_tangency_point_priority(&views, &mut r, false);
+        assert_eq!(r.constraints[from_tangency].zone, ZONE_GREEN);
+
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let from_tangency = x_between(&views, &mut r, (5.0, 0.0), (0.0, 8.0));
+        run_tangency_point_priority(&views, &mut r, false);
+        assert_eq!(r.constraints[from_tangency].zone, ZONE_GREEN | ZONE_RED);
+    }
+
+    #[test]
+    fn an_overall_dimension_to_a_free_form_edge_s_tangency_point_is_kept() {
+        let mut views = vec![crate::ade_linear::tangency_tests::view()];
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let c = x_between(&views, &mut r, (0.0, 0.0), (5.0, 0.0));
+        r.constraints[c].set_footprint(&[OVERALL_FOOTPRINT, 0, 0, 0]);
+        run_tangency_point_priority(&views, &mut r, false);
+        assert_eq!(r.constraints[c].zone, ZONE_GREEN | ZONE_RED);
+
+        for curve in &mut views[0].view.curves {
+            curve.model = EdgeCurve3::Other {
+                start: [0.0; 3],
+                end: [0.0; 3],
+            };
+        }
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        let c = x_between(&views, &mut r, (0.0, 0.0), (5.0, 0.0));
+        r.constraints[c].set_footprint(&[OVERALL_FOOTPRINT, 0, 0, 0]);
+        run_tangency_point_priority(&views, &mut r, false);
+        assert_eq!(r.constraints[c].zone, ZONE_GREEN);
     }
 }
