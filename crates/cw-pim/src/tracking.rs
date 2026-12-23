@@ -318,7 +318,7 @@ pub fn build_vertex<K: TrackingKernel>(
     for (j, &face) in kept.iter().enumerate() {
         if !kernel.face_is_planar(face) {
             let mut uv = UvOrderData::default();
-            computer.compute_uv_data_for_vertex(kernel, vertex, face, &mut uv);
+            computer.compute_uv_data_for_vertex(kernel, vertex, face, &mut uv, false);
             uv_orders.insert(j as i32, uv);
         }
     }
@@ -888,7 +888,7 @@ pub(crate) mod tests {
                 .is_some()
         );
         let mut out = UvOrderData::default();
-        computer.compute_uv_data_for_vertex(&m, 30, 11, &mut out);
+        computer.compute_uv_data_for_vertex(&m, 30, 11, &mut out, false);
         assert_eq!(out.u, 1);
     }
 
