@@ -58,6 +58,10 @@ pub enum SketchConstraint {
     Horizontal(usize),
     /// `addVertical(line)`.
     Vertical(usize),
+    /// `addCollinear(lineOne, lineTwo)`.
+    Collinear(usize, usize),
+    /// `addEqual(curveOne, curveTwo)`.
+    Equal(usize, usize),
 }
 
 /// A driving dimension, with its text position in sketch space.
@@ -145,6 +149,20 @@ pub enum SketchOp {
         /// The parameter's expression.
         expression: String,
     },
+    /// A curve from one of the sketch layer's other creators.
+    Curve {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The curve.
+        curve: crate::sketch_edits::SketchCurveInput,
+    },
+    /// A sketch edit.
+    Edit {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The edit.
+        edit: crate::sketch_edits::SketchEdit,
+    },
     /// The sketch profile a feature consumes, and its operation (API value).
     ProfileInput {
         /// The feature entry index.
@@ -219,7 +237,7 @@ fn sketch_failure(e: &cw_sketch::SketchError) -> DesignError {
 }
 
 impl SketchGeometry {
-    fn curve_id(&self, index: usize) -> DesignResult<EntityId> {
+    pub(crate) fn curve_id(&self, index: usize) -> DesignResult<EntityId> {
         self.curves
             .get(index)
             .copied()
@@ -366,6 +384,14 @@ impl State {
                         let a = g.curve_id(a)?;
                         g.sketch.add_vertical(Some(a))
                     }
+                    SketchConstraint::Collinear(a, b) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        g.sketch.add_collinear(Some(a), Some(b))
+                    }
+                    SketchConstraint::Equal(a, b) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        g.sketch.add_equal(Some(a), Some(b))
+                    }
                 };
                 result.map_err(|e| sketch_failure(&e))?;
             }
@@ -402,6 +428,12 @@ impl State {
                         .map_err(|e| sketch_failure(&e))?;
                 }
                 g.dimensions.push((made.id(), param));
+            }
+            SketchOp::Curve { sketch, curve } => {
+                self.sketch_geometry_mut(*sketch)?.apply_curve_input(curve)?;
+            }
+            SketchOp::Edit { sketch, edit } => {
+                self.sketch_geometry_mut(*sketch)?.apply_edit(edit)?;
             }
             SketchOp::ProfileInput {
                 feature,
