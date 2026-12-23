@@ -1,4 +1,4 @@
-//! The Krypton mouldability engine (ext §2): voxel-based draft-angle, undercut,
+//! The mouldability engine (ext §2): voxel-based draft-angle, undercut,
 //! knife-edge and wall-thickness inspections plus the mould-result model that
 //! carries their verdicts.
 //!
@@ -17,7 +17,7 @@
 //! [`parse_divisions`]), the voxel codes of §2.7, the four inspections of
 //! §2.8, the result model of §2.9 (26-connectivity LIFO grouping with the
 //! unbounded neighbour walk) and the caller ordering of §2.2 follow the
-//! traced algorithm literally, including the truncations, the thickness-
+//! specified algorithm literally, including the truncations, the thickness-
 //! variation unit quirk and the NaN-sensitive branch structure of the wall-
 //! thickness classification.
 //!
@@ -265,7 +265,7 @@ impl InspectorConfig {
 }
 
 /// The config the Design-Advice caller builds (ext §2.2 step 2), with the
-/// writes in the traced order. Inputs: the draft angle in radians, the
+/// writes in the specified order. Inputs: the draft angle in radians, the
 /// knife-edge threshold in cm, the min/max thickness in cm, the wall
 /// variation in cm, the (unitless) pull direction and the (cm) pull
 /// location.
@@ -320,7 +320,7 @@ pub struct MouldInput {
 // §2.4 Engine
 // ---------------------------------------------------------------------------
 
-/// The Krypton engine (§2.2): aligns the body to the pull direction, converts
+/// The mouldability engine (§2.2): aligns the body to the pull direction, converts
 /// units, recomputes the nominal thickness (engine state), builds the voxel
 /// grid, voxelizees and runs the enabled inspections.
 #[derive(Debug, Clone)]
@@ -330,7 +330,7 @@ pub struct Engine {
     nominal: f64,
     /// The rule enablement state (§2.4 step 4): rules keep their previous
     /// state across runs; a fresh engine starts with every rule disabled
-    /// (the traced default is not recorded; Design Advice always passes all
+    /// (the default is not specified; Design Advice always passes all
     /// four pairs).
     rule_enabled: [bool; 4],
     /// The mould-results type (§2.4): 0 = normal, 1 = extended. The extended
@@ -548,11 +548,20 @@ impl Engine {
     }
 }
 
+/// The environment variable that overrides the largest grid division count.
+pub const MAX_DIVISIONS_VAR: &str = "CW_MOULD_MAX_MESH_DIVISIONS";
+/// The environment variable that overrides the smallest grid division count.
+pub const MIN_DIVISIONS_VAR: &str = "CW_MOULD_MIN_MESH_DIVISIONS";
+
 /// The division limits the grid sizing uses (§2.6): the caller's config does
-/// not carry them; they come from the environment.
+/// not carry them; they come from [`MAX_DIVISIONS_VAR`] and
+/// [`MIN_DIVISIONS_VAR`], with the defaults when unset or rejected.
 fn cfg_divisions(cfg: &InspectorConfig) -> (usize, usize) {
     let _ = cfg;
-    env_bounds(None, None).unwrap_or((DEFAULT_MAX_DIVISIONS, DEFAULT_MIN_DIVISIONS))
+    let max = std::env::var(MAX_DIVISIONS_VAR).ok();
+    let min = std::env::var(MIN_DIVISIONS_VAR).ok();
+    env_bounds(max.as_deref(), min.as_deref())
+        .unwrap_or((DEFAULT_MAX_DIVISIONS, DEFAULT_MIN_DIVISIONS))
 }
 
 // ---------------------------------------------------------------------------
@@ -628,10 +637,10 @@ fn parse_divisions(
 }
 
 /// The grid-division limits from the environment (ext §2.6):
-/// `MFLO_KRYPTON_MAX_MESH_DIVISIONS` (default 1024, accepted [64, 2048]) and
-/// `MFLO_KRYPTON_MIN_MESH_DIVISIONS` (default 96, accepted [32, 256]).
-/// [`std::env::var`] is read directly; pass explicit values through
-/// [`parse_divisions`] for tests.
+/// [`MAX_DIVISIONS_VAR`] (default 1024, accepted [64, 2048]) and
+/// [`MIN_DIVISIONS_VAR`] (default 96, accepted [32, 256]), given their raw
+/// values (`None` when unset); each value is checked by
+/// [`parse_divisions`].
 pub fn env_bounds(
     max_raw: Option<&str>,
     min_raw: Option<&str>,
@@ -1208,7 +1217,7 @@ fn centroid(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
 /// The recursive sample-point generator (§2.8.3): for the
 /// triangle ABC with the midpoints D (AB), E (BC) and F (CA), the long edges
 /// (`edge_length / spacing > 1.5`, strict) select the ordered child triples
-/// from the traced table; a triangle with no long edge is a leaf and emits its
+/// from the specified table; a triangle with no long edge is a leaf and emits its
 /// centroid. The recursion re-evaluates the three edges at every level.
 fn emit_samples(a: [f64; 3], b: [f64; 3], c: [f64; 3], spacing: f64, out: &mut Vec<[f64; 3]>) {
     let long_ab = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]) / spacing > KNIFE_EDGE_SPLIT_RATIO;
@@ -1221,7 +1230,7 @@ fn emit_samples(a: [f64; 3], b: [f64; 3], c: [f64; 3], spacing: f64, out: &mut V
     let d = midpoint(a, b);
     let e = midpoint(b, c);
     let f = midpoint(c, a);
-    // The ordered child triples of the traced table (depth-first); each child
+    // The ordered child triples of the specified table (depth-first); each child
     // is itself re-evaluated by the recursion.
     match (long_ab, long_bc, long_ca) {
         (true, false, false) => {
@@ -1351,7 +1360,7 @@ fn run_knife_edge(
 
 /// The §2.8.4 wall-thickness inspection. The engine-side parameters are
 /// computed in double and converted to `float`; every comparison runs on the
-/// `float` values, and the traced branch structure decides the NaN behaviour:
+/// `float` values, and the specified branch structure decides the NaN behaviour:
 /// a NaN thickness falls into "far too thin" (the else of `p3 <= t`) and into
 /// extreme thin (the else of `p7 <= t`), and is never flagged for variation.
 /// Voxels outside `[n_x·n_y, total − n_x·n_y)` (the first and last Z layers)
@@ -1895,7 +1904,7 @@ impl MouldResultsExt {
 // §2.10 Rule framework
 // ---------------------------------------------------------------------------
 
-/// The base rule (§2.10 `RuleBase`): the nine traced members — name,
+/// The base rule (§2.10 `RuleBase`): the nine specified members — name,
 /// description, key factor, id, run switch, indicator value, dominant value
 /// and weight, plus the run action. `executeRules` runs each enabled rule's
 /// `run` to produce the indicator results; the host never reads them, so the
@@ -2147,7 +2156,7 @@ pub struct DesignAdvice {
     pub run_undercuts: bool,
     pub run_wall_thickness: bool,
     /// The feature rule data blob (opaque; the shape is not part of the
-    /// traced surface).
+    /// specified surface).
     pub feature_rule_data: Vec<u8>,
     /// The angle unit of `minimum_draft`.
     pub angle_unit: u32,
@@ -2254,7 +2263,7 @@ impl DesignAdvice {
     /// mesh's solid predicate and has none of the bits 0x700 (extreme thin,
     /// extreme thick, large variation); undercut and knife-edge bits are not
     /// excluded. Without stored results or grid the call is a no-op that
-    /// clears the group (the traced guard).
+    /// clears the group (the specified guard).
     pub fn update_non_problematic_thickness_groups(&mut self) {
         self.non_problematic_thickness_groups.clear();
         let (Some(results), Some(grid)) = (self.mould_results.as_ref(), self.grid.as_ref()) else {
