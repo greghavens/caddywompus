@@ -92,3 +92,23 @@ fn bend_wraps_a_line_round_a_circle() {
     );
     assert!(close(&v, &[0.0, -1.0, 0.0]), "{v:?}");
 }
+
+#[test]
+fn unbend_unrolls_a_circle_onto_a_line() {
+    let text = "UNBEND(VEC(0,0,0),VEC(0,0,1),VEC(1,0,0),1)";
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    assert!(close(&at(text, &[0.0, 1.0, 0.0]), &[-1.0, half_pi, 0.0]));
+    assert!(close(&at(text, &[-1.0, 0.0, 2.0]), &[-1.0, 0.0, 2.0]));
+    let u = law(text);
+    for i in 0..3 {
+        let d = u
+            .derivative(&mut { Session::STOP }, i)
+            .expect("differentiates");
+        assert_eq!(
+            evaluate(&d, &[0.0, 1.0, 0.0], None)
+                .expect("evaluates")
+                .len(),
+            3
+        );
+    }
+}
