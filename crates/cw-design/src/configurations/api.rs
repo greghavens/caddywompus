@@ -1160,8 +1160,7 @@ impl Design {
                 ));
             }
             let id = col.id.clone();
-            if self.configs().customized.contains(&id) == customized || t.kind != TableKind::Top
-            {
+            if self.configs().customized.contains(&id) == customized || t.kind != TableKind::Top {
                 return Ok(true);
             }
             self.commit_config(

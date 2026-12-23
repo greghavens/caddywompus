@@ -853,9 +853,18 @@ fn columns_find_their_cells_and_customize_only_theme_and_parameter_columns() {
     assert_eq!(d.config_cell_row(&cell).unwrap(), r2);
     assert_eq!(code(d.config_column_cell(&col, 2)), 3);
     let id = d.config_row_id(&r2).unwrap();
-    assert_eq!(d.config_column_cell_by_row_id(&col, &id).unwrap(), Some(cell.clone()));
-    assert_eq!(d.config_column_cell_by_row_name(&col, "Long").unwrap(), Some(cell));
-    assert_eq!(d.config_column_cell_by_row_name(&col, "Short").unwrap(), None);
+    assert_eq!(
+        d.config_column_cell_by_row_id(&col, &id).unwrap(),
+        Some(cell.clone())
+    );
+    assert_eq!(
+        d.config_column_cell_by_row_name(&col, "Long").unwrap(),
+        Some(cell)
+    );
+    assert_eq!(
+        d.config_column_cell_by_row_name(&col, "Short").unwrap(),
+        None
+    );
     assert_eq!(code(d.config_column_cell_by_row_name(&col, "")), 3);
 
     assert!(!d.config_column_is_customized(&col).unwrap());
