@@ -3,7 +3,7 @@
 //! group frames.
 
 use cw_solver::bridge::{DISTURBANCE_TOLERANCE, OVER_CONSTRAINED};
-use cw_solver::constraints::{BodyPair, Constraint2D, DistanceMode, Local};
+use cw_solver::constraints::{BodyPair, Constraint2D, DimVar, DistanceMode, Local};
 use cw_solver::rigid::{DofMode, KEEP_STILL, RigidBody};
 use cw_solver::system::solve_mode;
 use cw_solver::tol::Tolerances;
@@ -1121,21 +1121,76 @@ fn a_signed_circle_distance_sets_the_radius_difference() {
     assert_eq!(s.radius(1), Some(0.5));
 }
 
+fn offset(a: usize, b: usize, value: f64, swap: bool) -> Constraint2D {
+    Constraint2D::OffsetCircles {
+        geom: pair(a, b),
+        value,
+        swap,
+    }
+}
+
 #[test]
-fn an_offset_makes_two_circles_concentric_at_the_radius_difference() {
+fn an_offset_with_a_constant_variable_makes_two_circles_concentric() {
     for (swap, rb) in [(false, 4.0), (true, 6.0)] {
         let mut s = circle_pair(5.0, 2.0);
-        s.add_constraint(Constraint2D::OffsetCircles {
-            geom: pair(0, 1),
-            value: 1.0,
-            swap,
-        })
-        .unwrap();
+        let h = s.add_constraint(offset(0, 1, 1.0, swap)).unwrap();
+        let Some(DimVar::Own(v)) = s.dimension_variable(h.id) else {
+            panic!("an offset gets a variable of the system's own");
+        };
+        assert_eq!(s.own_equations().value(v), Some(1.0));
+        s.own_equations_mut().set_constant(v, true);
         s.solve().unwrap();
         let (x, y, _) = pose(&s, 1);
         assert!(x.hypot(y) < 1e-9, "centres apart: ({x}, {y})");
         assert!((s.radius(1).unwrap() - rb).abs() < 1e-9, "swap {swap}");
+        assert_eq!(s.value(h.id), Some(1.0));
     }
+}
+
+#[test]
+fn a_lone_offset_only_measures_and_reads_zero_after() {
+    let mut s = circle_pair(5.0, 2.0);
+    let h = s.add_constraint(offset(0, 1, 1.0, false)).unwrap();
+    s.solve().unwrap();
+    // Its variable drives this offset alone and no equation names it: the offset sits
+    // out the solve, and the variable takes the offset's measure, zero.
+    assert_eq!(pose(&s, 1), (3.0, 4.0, 0.0));
+    assert_eq!(s.radius(1), Some(2.0));
+    assert_eq!(s.value(h.id), Some(0.0));
+}
+
+#[test]
+fn partnered_offsets_share_one_free_distance() {
+    let mut s = circle_pair(5.0, 2.0);
+    s.add_body(RigidBody::new(2, -3.0, 1.0, 0.0));
+    s.set_radius(2, 1.0).unwrap();
+    s.set_radius_variable(2, true).unwrap();
+    let first = s.add_constraint(offset(0, 1, 1.0, false)).unwrap();
+    let second = s
+        .add_partnered_offset(offset(0, 2, 1.0, false), first.id)
+        .unwrap();
+    assert_eq!(
+        s.dimension_variable(first.id),
+        s.dimension_variable(second.id)
+    );
+    assert_eq!(s.own_equations().variable_count(), 1);
+    s.solve().unwrap();
+    // The shared variable is an unknown of the solve: both circles end concentric with
+    // the first, at one radius difference.
+    let d = s.value(first.id).unwrap();
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!(x.hypot(y) < 1e-9, "body {b} apart: ({x}, {y})");
+        assert!((5.0 - s.radius(b).unwrap() - d).abs() < 1e-9, "body {b}");
+    }
+    // A partner no variable drives is refused.
+    let plain = s
+        .add_constraint(Constraint2D::EqualRadii { geom: pair(1, 2) })
+        .unwrap();
+    assert!(matches!(
+        s.add_partnered_offset(offset(0, 2, 1.0, false), plain.id),
+        Err(SolverError::InvalidHandle)
+    ));
 }
 
 #[test]
@@ -1149,6 +1204,10 @@ fn a_line_circle_tangency_puts_the_centre_a_radius_from_the_line() {
             geom: pair(0, 1),
             line1: Local::pt(0.0, 0.0),
             line2: Local::pt(1.0, 0.0),
+            gap: 0.0,
+            tangent_point: None,
+            con_type: 0,
+            mode: 0,
         })
         .unwrap();
         s.solve().unwrap();
@@ -1194,6 +1253,7 @@ fn two_variable_circles_become_tangent() {
     s.add_constraint(Constraint2D::TangentCircles {
         geom: pair(0, 1),
         internal: false,
+        gap: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1298,17 +1358,75 @@ fn only_unsigned_point_distances_take_a_mode() {
 }
 
 #[test]
-fn a_variable_in_no_equation_sets_the_distance() {
+fn a_free_variable_no_equation_names_measures_its_distance() {
     let mut s = anchored_pair();
     let id = point_distance(&mut s, 1.0);
     let (a, _) = s.equations_mut().create_variable("a", 10.0);
     s.set_dimension_variable(id, Some(a)).unwrap();
     s.solve().unwrap();
+    // The distance sits out the solve; the variable takes its measure.
+    assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
+    assert!((s.equations().value(a).unwrap() - 5.0).abs() < 1e-12);
+    assert!(!s.equations().is_constant(a));
+    assert_eq!(s.dimension_variable(id), Some(DimVar::Host(a)));
+}
+
+#[test]
+fn a_constant_variable_sets_its_distance() {
+    let mut s = anchored_pair();
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 10.0);
+    s.equations_mut().set_constant(a, true);
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
     let (x, y, _) = pose(&s, 1);
     assert!((x.hypot(y) - 10.0).abs() < 1e-9);
     assert_eq!(s.equations().value(a), Some(10.0));
-    assert!(!s.equations().is_constant(a));
-    assert_eq!(s.dimension_variable(id), Some(a));
+}
+
+#[test]
+fn a_variable_shared_by_two_distances_makes_them_equal() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s.add_body(grounded(2, 10.0, 0.0));
+    let d1 = point_distance(&mut s, 1.0);
+    let d2 = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(1, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
+    let (a, _) = s.equations_mut().create_variable("a", 6.0);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(a)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let va = s.equations().value(a).unwrap();
+    assert!((x.hypot(y) - va).abs() < 1e-9);
+    assert!(((x - 10.0).hypot(y) - va).abs() < 1e-9);
+}
+
+#[test]
+fn a_variable_copies_a_constant_one_on_the_same_bodies() {
+    let mut s = anchored_pair();
+    let d1 = point_distance(&mut s, 1.0);
+    let d2 = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 8.0);
+    let (b, _) = s.equations_mut().create_variable("b", 2.0);
+    s.equations_mut().set_constant(a, true);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(b)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 8.0).abs() < 1e-9);
+    assert_eq!(s.equations().value(b), Some(8.0));
+    assert!(!s.equations().is_constant(b));
 }
 
 #[test]
@@ -1363,15 +1481,34 @@ fn free_variables_join_the_solve_with_their_equations() {
 
 #[test]
 fn a_failed_solve_puts_the_variables_back() {
+    // Body 2 cannot be 1 from the origin and 100 from (3, 4).
     let mut s = ConstraintSystem::new();
     s.add_body(grounded(0, 0.0, 0.0));
     s.add_body(grounded(1, 3.0, 4.0));
-    s.add_body(grounded(2, 10.0, 0.0));
-    let d1 = point_distance(&mut s, 1.0);
-    // The equation determines `a` as 7; the grounded points stay 5 apart.
+    s.add_body(RigidBody::new(2, 1.0, 0.0, 0.0));
+    s.add_constraint(Constraint2D::PointPointDistance {
+        geom: pair(0, 2),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        value: 1.0,
+        signed: false,
+        dir: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    let d = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(1, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
     let (a, _) = s.equations_mut().create_variable("a", 2.0);
-    s.equations_mut().add_equation("a = 7").unwrap();
-    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.equations_mut().add_equation("a = 100").unwrap();
+    s.set_dimension_variable(d, Some(a)).unwrap();
     assert!(s.solve().is_err());
     assert_eq!(s.equations().value(a), Some(2.0));
     assert!(!s.equations().is_constant(a));
@@ -1398,4 +1535,1322 @@ fn only_distances_take_a_dimension_variable() {
         s.set_dimension_variable(d, Some(a + 1)),
         Err(SolverError::InvalidHandle)
     );
+}
+
+#[test]
+fn a_variable_between_grounded_bodies_takes_the_measure() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(grounded(1, 3.0, 4.0));
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 1.0);
+    let (b, _) = s.equations_mut().create_variable("b", 0.0);
+    s.equations_mut().add_equation("a + b = 12").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    assert!((s.equations().value(a).unwrap() - 5.0).abs() < 1e-12);
+    assert!((s.equations().value(b).unwrap() - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_variable_takes_the_value_of_a_duplicate_distance() {
+    let mut s = anchored_pair();
+    point_distance(&mut s, 6.0);
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 1.0);
+    let (b, _) = s.equations_mut().create_variable("b", 0.0);
+    s.equations_mut().add_equation("a + b = 10").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 6.0).abs() < 1e-9);
+    assert!((s.equations().value(a).unwrap() - 6.0).abs() < 1e-12);
+    assert!((s.equations().value(b).unwrap() - 4.0).abs() < 1e-12);
+}
+
+/// Two distances from the grounded origin, to body 1 (at 5) and to body 2 (at 2), both
+/// driven by one variable starting at `start`, the first with an at-most bound of 4.
+fn bounded_pair(
+    start: f64,
+    constant: bool,
+) -> (ConstraintSystem, usize, cw_solver::equations::VarId) {
+    let mut s = anchored_pair();
+    s.add_body(RigidBody::new(2, 0.0, 2.0, 0.0));
+    let d1 = point_distance(&mut s, 4.0);
+    s.set_distance_mode(d1, DistanceMode::AtMost).unwrap();
+    let d2 = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(0, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
+    let (a, _) = s.equations_mut().create_variable("a", start);
+    s.equations_mut().set_constant(a, constant);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(a)).unwrap();
+    (s, d1, a)
+}
+
+#[test]
+fn a_free_variable_keeps_to_the_bound_of_its_at_most_distance() {
+    let (mut s, _, a) = bounded_pair(10.0, false);
+    s.solve().unwrap();
+    // The distance is solved as an equal one at the variable, and the variable keeps to
+    // the bound.
+    let v = s.equations().value(a).unwrap();
+    assert!(v <= 4.0 + 1e-9, "variable {v}");
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!((x.hypot(y) - v).abs() < 1e-9, "body {b}");
+    }
+}
+
+#[test]
+fn a_constant_variable_past_its_bound_fails_the_solve() {
+    let (mut s, _, a) = bounded_pair(6.0, true);
+    assert!(s.solve().is_err());
+    assert_eq!(s.equations().value(a), Some(6.0));
+    // Inside the bound the distances simply take the variable's value.
+    let (mut s, _, _) = bounded_pair(3.0, true);
+    s.solve().unwrap();
+    for b in [1, 2] {
+        let (x, y, _) = pose(&s, b);
+        assert!((x.hypot(y) - 3.0).abs() < 1e-9, "body {b}");
+    }
+}
+
+fn mirrored(a: usize, b: usize) -> Constraint2D {
+    // About the x axis of grounded body 0.
+    Constraint2D::MirroredPoints {
+        geom: pair(a, b),
+        local1: Local::pt(0.0, 0.0),
+        local2: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    }
+}
+
+#[test]
+fn mirrored_points_on_two_bodies_end_mirror_images() {
+    let mut s = anchored_pair();
+    s.add_body(RigidBody::new(2, 1.0, -3.0, 0.0));
+    s.add_constraint(mirrored(1, 2)).unwrap();
+    s.solve().unwrap();
+    let (x1, y1, _) = pose(&s, 1);
+    let (x2, y2, _) = pose(&s, 2);
+    assert!(
+        (x1 - x2).abs() < 1e-9 && (y1 + y2).abs() < 1e-9,
+        "({x1}, {y1}) ({x2}, {y2})"
+    );
+}
+
+#[test]
+fn a_point_on_the_line_body_pins_the_other_to_its_image() {
+    // The first point is (3, 4) on the grounded line body itself.
+    let mut s = anchored_pair();
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(0, 1),
+        local1: Local::pt(3.0, 4.0),
+        local2: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (3.0, -4.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn mirrored_points_on_one_body_turn_and_move_that_body() {
+    // Points (0, 1) and (1, 0) on body 1 at (3, 4), turned a quarter of a radian: the
+    // segment ends perpendicular to the x axis with its midpoint on it.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.25));
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(1, 1),
+        local1: Local::pt(0.0, 1.0),
+        local2: Local::pt(1.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let b = s.body(1).unwrap();
+    let at = |x: f64, y: f64| {
+        let (c, sn) = (b.angle.cos(), b.angle.sin());
+        (b.x + c * x - sn * y, b.y + sn * x + c * y)
+    };
+    let (p1, p2) = (at(0.0, 1.0), at(1.0, 0.0));
+    assert!((p1.0 - p2.0).abs() < 1e-9);
+    assert!((p1.1 + p2.1).abs() < 1e-9);
+}
+
+#[test]
+fn mirrored_points_on_the_line_body_are_never_met() {
+    let mut s = anchored_pair();
+    s.add_constraint(Constraint2D::MirroredPoints {
+        geom: pair(0, 0),
+        local1: Local::pt(0.0, 1.0),
+        local2: Local::pt(0.0, -1.0),
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 0,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 0,
+    })
+    .unwrap();
+    assert!(s.solve().is_err());
+}
+
+fn symmetric_circles(a: usize, b: usize) -> Constraint2D {
+    Constraint2D::SymmetricCircles {
+        geom: pair(a, b),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        line_body: 0,
+    }
+}
+
+#[test]
+fn symmetric_circles_mirror_the_centres() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.0));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.0));
+    s.set_radius(1, 0.5).unwrap();
+    s.set_radius(2, 0.5).unwrap();
+    s.add_constraint(symmetric_circles(1, 2)).unwrap();
+    s.solve().unwrap();
+    let (c1, c2) = (s.body(1).unwrap(), s.body(2).unwrap());
+    assert!((c1.x - c2.x).abs() < 1e-9 && (c1.y + c2.y).abs() < 1e-9);
+}
+
+#[test]
+fn symmetric_circles_with_fixed_unequal_radii_are_not_met() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.0));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.0));
+    s.set_radius(1, 0.5).unwrap();
+    s.set_radius(2, 0.75).unwrap();
+    s.add_constraint(symmetric_circles(1, 2)).unwrap();
+    assert!(s.solve().is_err());
+}
+
+#[test]
+fn symmetric_directions_end_mirror_images() {
+    // Direction (1, 0) on body 1 turned 0.4 and on body 2 turned 0.1, about the x axis.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.4));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, 0.1));
+    s.add_constraint(Constraint2D::SymmetricDirections {
+        geom: pair(1, 2),
+        dir1: Local::dir(1.0, 0.0),
+        dir2: Local::dir(1.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        line_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (a1, a2) = (s.body(1).unwrap().angle, s.body(2).unwrap().angle);
+    assert!((a1 + a2).abs() < 1e-9, "{a1} {a2}");
+}
+
+fn symmetric_lines(a: usize, b: usize) -> Constraint2D {
+    // Each body's local x axis, about the world x axis of grounded body 0.
+    Constraint2D::SymmetricLines {
+        geom: pair(a, b),
+        line1a: Local::pt(0.0, 0.0),
+        line1b: Local::pt(1.0, 0.0),
+        line2a: Local::pt(0.0, 0.0),
+        line2b: Local::pt(1.0, 0.0),
+        axis1: Local::pt(0.0, 0.0),
+        axis2: Local::pt(1.0, 0.0),
+        axis_body: 0,
+    }
+}
+
+/// A body's local x axis in world terms: its origin and direction angle.
+fn x_axis(s: &ConstraintSystem, i: usize) -> ((f64, f64), f64) {
+    let b = s.body(i).unwrap();
+    ((b.x, b.y), b.angle)
+}
+
+#[test]
+fn symmetric_lines_on_two_bodies_end_mirror_images() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 2.0, 0.4));
+    s.add_body(RigidBody::new(2, 1.5, -1.0, -0.2));
+    s.add_constraint(symmetric_lines(1, 2)).unwrap();
+    s.solve().unwrap();
+    let ((x1, y1), a1) = x_axis(&s, 1);
+    let ((x2, y2), a2) = x_axis(&s, 2);
+    // The second line holds the mirror image of the first line's origin, at the
+    // mirrored angle (modulo a half turn).
+    let (mx, my) = (x1, -y1);
+    let off = (mx - x2) * a2.sin() - (my - y2) * a2.cos();
+    assert!(off.abs() < 1e-9, "{off}");
+    let turn = (a1 + a2).rem_euclid(std::f64::consts::PI);
+    assert!(turn.min(std::f64::consts::PI - turn) < 1e-9, "{a1} {a2}");
+}
+
+#[test]
+fn symmetric_crossing_lines_on_one_body_put_their_bisector_on_the_axis() {
+    // Lines at ±0.5 rad through (1, 0) of body 1, which starts turned and moved.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.5, 1.0, 0.3));
+    let (c, sn) = (0.5f64.cos(), 0.5f64.sin());
+    s.add_constraint(Constraint2D::SymmetricLines {
+        geom: pair(1, 1),
+        line1a: Local::pt(1.0, 0.0),
+        line1b: Local::pt(1.0 + c, sn),
+        line2a: Local::pt(1.0, 0.0),
+        line2b: Local::pt(1.0 + c, -sn),
+        axis1: Local::pt(0.0, 0.0),
+        axis2: Local::pt(1.0, 0.0),
+        axis_body: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let b = s.body(1).unwrap();
+    // The crossing (1, 0) and the bisector direction (1, 0) land on the x axis.
+    assert!((b.y + b.angle.sin()).abs() < 1e-9, "{} {}", b.y, b.angle);
+    assert!(b.angle.sin().abs() < 1e-9, "{}", b.angle);
+}
+
+fn ellipse_2_1() -> cw_solver::geom::Ellipse {
+    use cw_solver::geom::{Ellipse, V2};
+    Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0)
+}
+
+#[test]
+fn a_point_on_an_ellipse_lands_on_it() {
+    // Body 1's origin starts at (3, 2) off the ellipse x²/4 + y² = 1 of grounded body 0.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: ellipse_2_1(),
+        param: 0,
+        fixed: false,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x * x / 4.0 + y * y - 1.0).abs() < 1e-9, "({x}, {y})");
+}
+
+#[test]
+fn a_point_on_an_ellipse_at_a_fixed_parameter_lands_where_it_started_closest() {
+    // The parameter is taken once, at the ellipse point closest to the point, and then
+    // held: body 1 moves onto that ellipse point even after the point is moved elsewhere.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: ellipse_2_1(),
+        param: 0,
+        fixed: true,
+    })
+    .unwrap();
+    let t = ellipse_2_1().closest_param(cw_solver::geom::V2::new(3.0, 2.0), 0.0);
+    let e = ellipse_2_1().point(t);
+    let b = s.body_mut(1).unwrap();
+    b.x = -3.0;
+    b.y = -2.0;
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!(
+        (x - e.x).abs() < 1e-9 && (y - e.y).abs() < 1e-9,
+        "({x}, {y}) vs {e:?}"
+    );
+}
+
+#[test]
+fn a_circle_tangency_gap_sets_the_centre_distance() {
+    // Radii 1 and 2, centres 4 apart: an external tangency with gap 0.5 ends with the
+    // centres r1 + r2 − gap apart.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.0, 0.5, 0.0));
+    s.set_radius(0, 1.0).unwrap();
+    s.set_radius(1, 2.0).unwrap();
+    s.add_constraint(Constraint2D::TangentCircles {
+        geom: pair(0, 1),
+        internal: false,
+        gap: 0.5,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 2.5).abs() < 1e-9, "({x}, {y})");
+}
+
+#[test]
+fn a_line_circle_tangency_gap_keeps_the_circle_off_the_line() {
+    // Radius 2 below the x axis of grounded body 0: gap 0.5 ends with the centre 1.5 below.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, -4.0, 0.0));
+    s.set_radius(1, 2.0).unwrap();
+    s.add_constraint(Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap: 0.5,
+        tangent_point: None,
+        con_type: 0,
+        mode: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let (_, y, _) = pose(&s, 1);
+    assert!((y + 1.5).abs() < 1e-9, "{y}");
+}
+
+#[test]
+fn a_line_circle_tangency_gap_with_a_variable_radius_holds_the_radius_offset() {
+    // The circle may only grow or shrink: grounded centre (1, −4) with variable radius 2
+    // and gap 0.5 below the x axis ends with radius 4.5.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(grounded(1, 1.0, -4.0));
+    s.set_radius(1, 2.0).unwrap();
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap: 0.5,
+        tangent_point: None,
+        con_type: 0,
+        mode: 0,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    let r = s.radius(1).unwrap();
+    assert!((r - 4.5).abs() < 1e-9, "{r}");
+}
+
+/// A grounded x axis (body 0), a free circle of radius `r` at (2, 3) (body 1) and a point
+/// body at `tp` (body 2, grounded or free).
+fn tangent_point_system(r: f64, tp: (f64, f64), tp_grounded: bool) -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 3.0, 0.0));
+    s.set_radius(1, r).unwrap();
+    s.add_body(if tp_grounded {
+        grounded(2, tp.0, tp.1)
+    } else {
+        RigidBody::new(2, tp.0, tp.1, 0.0)
+    });
+    s
+}
+
+fn tangency_at_point(gap: f64) -> Constraint2D {
+    Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap,
+        tangent_point: Some((2, Local::pt(0.0, 0.0))),
+        con_type: 0,
+        mode: 0,
+    }
+}
+
+#[test]
+fn a_line_circle_tangency_touches_at_its_tangent_point() {
+    // Radius 1 above the x axis, tangent point grounded at (5, 0): the centre ends at (5, 1).
+    let mut s = tangent_point_system(1.0, (5.0, 0.0), true);
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x - 5.0).abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "{x} {y}");
+}
+
+#[test]
+fn a_variable_radius_tangency_keeps_the_centre_over_its_tangent_point() {
+    // The centre stays on the normal through the tangent point (5, 0) and the radius
+    // follows the centre's height.
+    let mut s = tangent_point_system(1.0, (5.0, 0.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let r = s.radius(1).unwrap();
+    assert!(
+        (x - 5.0).abs() < 1e-9 && (y - r).abs() < 1e-9,
+        "{x} {y} {r}"
+    );
+}
+
+#[test]
+fn a_tangency_gap_holds_the_centre_and_the_crossing_at_the_tangent_point() {
+    // Radius 2 and gap 0.5. The helper holds the centre and the point `s = √1.75` back
+    // along the line from the tangent point's foot, at the distance they had at the build:
+    // from a circle touching the line over the grounded tangent point (2, 0), the centre
+    // drops to 1.5 and the circle passes through the tangent point.
+    let mut s = tangent_point_system(2.0, (2.0, 0.0), true);
+    s.body_mut(1).unwrap().y = 2.0;
+    s.add_constraint(tangency_at_point(0.5)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let to_point = ((x - 2.0).powi(2) + y * y).sqrt();
+    assert!(
+        (y - 1.5).abs() < 1e-9 && (to_point - 2.0).abs() < 1e-9,
+        "{x} {y}"
+    );
+}
+
+#[test]
+fn a_tangency_gap_keeps_the_helper_distance_from_a_start_off_the_line() {
+    // From the centre (2, 3) and the tangent point (4, 0), the helper keeps the centre
+    // √(0.6771² + 2.5²) from the tangent point, the centre 1.5 above the line.
+    let mut s = tangent_point_system(2.0, (4.0, 0.0), true);
+    s.add_constraint(tangency_at_point(0.5)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let t = 4.0 - 1.75f64.sqrt();
+    let held = ((t - 2.0).powi(2) + 2.5f64.powi(2)).sqrt();
+    let to_point = ((x - 4.0).powi(2) + y * y).sqrt();
+    assert!(
+        (y - 1.5).abs() < 1e-9 && (to_point - held).abs() < 1e-9,
+        "{x} {y}"
+    );
+}
+
+#[test]
+fn radii_held_fixed_put_a_free_tangent_point_on_the_line_and_the_circle() {
+    // With the radii held fixed by the solve mode and the tangent point's body free and
+    // otherwise unconstrained, the point ends on the line and on the circle.
+    let mut s = tangent_point_system(1.0, (6.0, 1.0), false);
+    s.set_solve_mode(solve_mode::RADII_AS_FIXED);
+    s.add_constraint(tangency_at_point(0.0)).unwrap();
+    s.solve().unwrap();
+    let (cx, cy, _) = pose(&s, 1);
+    let (px, py, _) = pose(&s, 2);
+    let to_centre = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+    assert!(
+        py.abs() < 1e-9 && (to_centre - 1.0).abs() < 1e-9,
+        "{px} {py}"
+    );
+    assert!((cy - 1.0).abs() < 1e-9, "{cy}");
+}
+
+/// A grounded x axis (body 0) and a circle of radius `r` (body 1) at `c`, grounded or free.
+fn line_and_circle(r: f64, c: (f64, f64), circle_grounded: bool) -> ConstraintSystem {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(if circle_grounded {
+        grounded(1, c.0, c.1)
+    } else {
+        RigidBody::new(1, c.0, c.1, 0.0)
+    });
+    s.set_radius(1, r).unwrap();
+    s
+}
+
+fn tangency_kind(gap: f64, con_type: u8, mode: u8) -> Constraint2D {
+    Constraint2D::TangentLineCircle {
+        geom: pair(0, 1),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        gap,
+        tangent_point: None,
+        con_type,
+        mode,
+    }
+}
+
+#[test]
+fn construction_one_keeps_the_circle_the_gap_clear_of_the_line() {
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.5, 1, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.5).abs() < 1e-9);
+}
+
+#[test]
+fn construction_two_puts_the_centre_the_gap_less_the_radius_from_the_line() {
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(3.0, 2, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn variable_radius_constructions_measure_from_the_line_moved_by_the_gap() {
+    // Construction 1: the line moved 0.5 toward the centre (1, 4), radius 3.5.
+    let mut s = line_and_circle(2.0, (1.0, 4.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_kind(0.5, 1, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 3.5).abs() < 1e-9);
+    // Construction 2: against the reverse of the line moved 6 up, radius 2.
+    let mut s = line_and_circle(1.0, (1.0, 4.0), true);
+    s.set_radius_variable(1, true).unwrap();
+    s.add_constraint(tangency_kind(6.0, 2, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_construction_one_gap_variable_measures_from_the_circle_point_nearest_the_line() {
+    // The variable is fixed by its equation: the centre ends r + a above the line.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    let id = s.add_constraint(tangency_kind(0.0, 1, 0)).unwrap().id;
+    let (a, _) = s.equations_mut().create_variable("a", 0.0);
+    s.equations_mut().add_equation("a = 0.5").unwrap();
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.5).abs() < 1e-9, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn construction_four_keeps_the_stick_on_the_line_normal() {
+    // The centre straight above its foot: the plain tangency.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.0, 4, 0)).unwrap();
+    s.solve().unwrap();
+    assert!((pose(&s, 1).1 - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_at_least_tangency_lets_the_circle_stay_off_the_line() {
+    // Mode 2 bounds the stick foot's distance from the line through it: a circle clear
+    // of the line keeps its place.
+    let mut s = line_and_circle(1.0, (2.0, 3.0), false);
+    s.add_constraint(tangency_kind(0.0, 0, 2)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    // The stick and the centre share the move: the centre drops to 2, still clear.
+    assert!((x - 2.0).abs() < 1e-9 && (y - 2.0).abs() < 1e-9, "{x} {y}");
+}
+
+fn polyline_l() -> cw_solver::geom::Polyline {
+    use cw_solver::geom::V2;
+    cw_solver::geom::Polyline::new(
+        vec![V2::new(0.0, 0.0), V2::new(4.0, 0.0), V2::new(4.0, 4.0)],
+        false,
+    )
+}
+
+#[test]
+fn a_point_on_a_polyline_snaps_to_its_closest_point() {
+    // The parameter moves to the closest point (2, 0) before the solve; the point follows.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnPolyline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        polyline: polyline_l(),
+        param: 0,
+        bias: None,
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (2.0, 0.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_point_on_a_polyline_keeps_its_parameter_within_the_tolerance() {
+    // A point already on the polyline at the bias keeps the bias parameter: nothing
+    // moves.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.0, 2.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnPolyline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        polyline: polyline_l(),
+        param: 0,
+        bias: Some(Local::pt(4.0, 2.0)),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (4.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+fn arch() -> cw_solver::geom::BSpline {
+    use cw_solver::geom::V2;
+    cw_solver::geom::BSpline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        points: vec![V2::new(0.0, 0.0), V2::new(2.0, 2.0), V2::new(4.0, 0.0)],
+        weights: vec![],
+        periodic: false,
+    }
+}
+
+#[test]
+fn the_closest_b_spline_parameter_refines_the_best_sample() {
+    // Above the apex of a symmetric arch the closest point is the apex, at t = 0.5.
+    let t = arch().closest_param(cw_solver::geom::V2::new(2.0, 3.0), 0.0, 1e-8);
+    assert!((t - 0.5).abs() < 1e-9, "{t}");
+    // Off to the side, the Newton steps move off the sampled parameter onto the foot.
+    let q = cw_solver::geom::V2::new(1.0, 1.5);
+    let t = arch().closest_param(q, 0.0, 1e-8);
+    let [c, d1, _] = arch().eval(t, 1e-8);
+    assert!(c.minus(q).dot(d1).abs() < 1e-7, "{t}");
+}
+
+#[test]
+fn a_point_on_a_b_spline_ends_on_the_curve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.0, 3.0, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::PointOnBSpline {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            curve: arch(),
+            param: 0,
+            bias: Local::pt(2.0, 3.0),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The parameter starts at the apex and the point moves straight down onto it.
+    assert!(close(pose(&s, 1), (2.0, 1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_pinned_point_on_a_b_spline_goes_to_its_fraction_of_the_range() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnBSpline {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        curve: arch(),
+        param: 0,
+        bias: Local::pt(0.0, 0.0),
+        fixed: Some(1.0),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (4.0, 0.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+/// A host curve: the circle of radius 2 about the origin, by angle.
+#[derive(Clone, Debug)]
+struct HostRing;
+
+impl cw_solver::geom::HostCurve for HostRing {
+    fn eval(&self, t: f64) -> [cw_solver::geom::V2<f64>; 3] {
+        use cw_solver::geom::V2;
+        let (s, c) = t.sin_cos();
+        [
+            V2::new(2.0 * c, 2.0 * s),
+            V2::new(-2.0 * s, 2.0 * c),
+            V2::new(-2.0 * c, -2.0 * s),
+        ]
+    }
+    fn range(&self) -> (f64, f64) {
+        (0.0, 2.0 * std::f64::consts::PI)
+    }
+    fn box_clone(&self) -> Box<dyn cw_solver::geom::HostCurve> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn a_point_on_a_host_curve_ends_on_the_curve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 0.5, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::PointOnCurve {
+            geom: pair(1, 0),
+            point: Local::pt(0.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(3.0, 0.5),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 2.0).abs() < 1e-7, "{x} {y}");
+}
+
+#[test]
+fn a_pinned_point_on_a_host_curve_goes_to_its_parameter() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 1.0, 1.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnCurve {
+        geom: pair(1, 0),
+        point: Local::pt(0.0, 0.0),
+        curve: Box::new(HostRing),
+        param: 0,
+        bias: Local::pt(0.0, 0.0),
+        fixed: Some(std::f64::consts::FRAC_PI_2),
+    })
+    .unwrap();
+    s.solve().unwrap();
+    assert!(close(pose(&s, 1), (0.0, 2.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn the_ellipse_point_with_a_tangent_parallel_to_a_line_is_the_nearer_one() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 3.0, 2.0);
+    // A horizontal line above: the top vertex.
+    let t = e.closest_param_to_line(V2::new(0.0, 5.0), V2::new(1.0, 0.0));
+    assert!((t - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{t}");
+    // A vertical line on the left: the left vertex.
+    let t = e.closest_param_to_line(V2::new(-7.0, 0.0), V2::new(0.0, 1.0));
+    assert!((t - std::f64::consts::PI).abs() < 1e-12, "{t}");
+    // The line x + y = 20: the tangent there runs along (1, −1).
+    let t = e.closest_param_to_line(V2::new(10.0, 10.0), V2::new(1.0, -1.0));
+    let tan = e.tangent(t);
+    assert!(tan.cross(V2::new(1.0, -1.0)).abs() < 1e-9, "{t}");
+    assert!(e.point(t).x > 0.0 && e.point(t).y > 0.0, "{t}");
+}
+
+#[test]
+fn a_line_through_a_point_on_an_ellipse_turns_onto_the_normal() {
+    // Ellipse 3 × 2 at the origin, its vertex (3, 0) marked by a grounded point; the line
+    // passes through that point and turns onto the normal there (the x axis).
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 0.0, 0.3));
+    s.add_body(grounded(2, 3.0, 0.0));
+    s.add_constraint(Constraint2D::PointOnLine {
+        geom: pair(2, 1),
+        point: Local::pt(0.0, 0.0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+    })
+    .unwrap();
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineEllipse {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            ellipse: cw_solver::geom::Ellipse::new(
+                cw_solver::geom::V2::new(0.0, 0.0),
+                cw_solver::geom::V2::new(1.0, 0.0),
+                3.0,
+                2.0,
+            ),
+            mate: Some((2, Local::pt(0.0, 0.0))),
+            angle: 0.0,
+            aux: [0, 0],
+            linked: false,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (_, y, a) = pose(&s, 1);
+    assert!(a.sin().abs() < 1e-7 && y.abs() < 1e-7, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_line_perpendicular_to_a_b_spline_starts_on_it_across_the_tangent() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.2, 1.5, 0.2));
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(0.0, 1.0),
+            curve: arch(),
+            param: 0,
+            bias: Local::pt(2.2, 1.5),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The line's first point is on the arch (y = x − x²/4) and the line runs along the
+    // normal there.
+    let (x, y, a) = pose(&s, 1);
+    assert!((y - (x - x * x / 4.0)).abs() < 1e-7, "{:?}", pose(&s, 1));
+    let tangent = (1.0, 1.0 - x / 2.0);
+    let dir = (-a.sin(), a.cos());
+    assert!((tangent.0 * dir.0 + tangent.1 * dir.1).abs() < 1e-7);
+}
+
+#[test]
+fn a_line_perpendicular_to_a_host_curve_turns_onto_the_normal() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 2.5, 0.3, 0.4));
+    let h = s
+        .add_constraint(Constraint2D::PerpendicularLineCurve {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(2.5, 0.3),
+            fixed: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The ring point the build took stays where it was; the line passes through it along
+    // the radius.
+    let t = 0.3f64.atan2(2.5);
+    let (px, py) = (2.0 * t.cos(), 2.0 * t.sin());
+    let (x, y, a) = pose(&s, 1);
+    let dir = (a.cos(), a.sin());
+    assert!(
+        ((px - x) * dir.1 - (py - y) * dir.0).abs() < 1e-7,
+        "{:?}",
+        pose(&s, 1)
+    );
+    assert!((dir.0 * py - dir.1 * px).abs() < 1e-7, "{:?}", pose(&s, 1));
+}
+
+fn oval() -> cw_solver::geom::Ellipse {
+    use cw_solver::geom::V2;
+    cw_solver::geom::Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 3.0, 2.0)
+}
+
+fn tangent_line_ellipse() -> Constraint2D {
+    Constraint2D::TangentLineEllipse {
+        geom: pair(1, 0),
+        line1: Local::pt(0.0, 0.0),
+        line2: Local::pt(1.0, 0.0),
+        ellipse: oval(),
+        use_bias: false,
+        bias: Local::pt(0.0, 0.0),
+        angle: 0.0,
+        aux: [0, 0],
+        linked: false,
+    }
+}
+
+/// The distance from the line of body 1 (its x axis) to the ellipse point where the
+/// tangent runs along it.
+fn line_off_ellipse(s: &ConstraintSystem) -> f64 {
+    use cw_solver::geom::V2;
+    let (x, y, a) = pose(s, 1);
+    let d = V2::new(a.cos(), a.sin());
+    let t = oval().closest_param_to_line(V2::new(x, y), d);
+    let e = oval().point(t);
+    e.minus(V2::new(x, y)).cross(d).abs()
+}
+
+#[test]
+fn a_line_tangent_to_an_ellipse_touches_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 2.5, 0.1));
+    let h = s.add_constraint(tangent_line_ellipse()).unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_tangency_through_a_point_on_the_ellipse_shares_its_parameter() {
+    // A point on the ellipse and on the line links the tangency: its foot rows drop and
+    // the point's parameter is the tangency's.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 2.5, 0.1));
+    s.add_body(RigidBody::new(2, 0.5, 2.2, 0.0));
+    s.add_constraint(Constraint2D::PointLineDistance {
+        geom: pair(2, 1),
+        point: Local::pt(0.0, 0.0),
+        point_body: 2,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: 1,
+        line2: Local::pt(1.0, 0.0),
+        line2_body: 1,
+        value: 0.0,
+    })
+    .unwrap();
+    s.add_constraint(Constraint2D::PointOnEllipse {
+        geom: pair(2, 0),
+        point: Local::pt(0.0, 0.0),
+        ellipse: oval(),
+        param: 0,
+        fixed: false,
+    })
+    .unwrap();
+    let h = s.add_constraint(tangent_line_ellipse()).unwrap();
+    s.solve().unwrap();
+    assert!(matches!(
+        s.constraint(h.id),
+        Some(Constraint2D::TangentLineEllipse { linked: true, .. })
+    ));
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
+}
+
+fn tangent_circle_ellipse(tangent_point: Option<(usize, Local)>) -> Constraint2D {
+    Constraint2D::TangentCircleEllipse {
+        geom: pair(1, 0),
+        ellipse: oval(),
+        bias: Local::pt(3.0, 0.0),
+        angle: 0.0,
+        tangent_point,
+        anchor: None,
+        aux: [0],
+    }
+}
+
+#[test]
+fn the_safe_newton_finds_a_bracketed_root_and_flags_a_missing_one() {
+    use cw_solver::geom::rtsafe;
+    let f = |x: f64| (x * x - 2.0, 2.0 * x);
+    let r = rtsafe(f, 0.0, 3.0, 1e-12);
+    assert!((r - 2f64.sqrt()).abs() < 1e-12, "{r}");
+    // No sign change: one below the lower end.
+    assert_eq!(rtsafe(f, 2.0, 3.0, 1e-12), 1.0);
+}
+
+#[test]
+fn the_ellipse_point_nearest_a_circle_faces_it() {
+    use cw_solver::geom::V2;
+    // A unit circle centred at (6, 0) right of the 3 × 2 ellipse: the vertex (3, 0).
+    let t = oval().closest_param_to_circle(V2::new(6.0, 0.0), 1.0);
+    let e = oval().point(t);
+    assert!((e.x - 3.0).abs() < 1e-6 && e.y.abs() < 1e-6, "{e:?}");
+    // The foot of (0, 5) near the top: the top vertex.
+    let u = oval().foot_param_near(V2::new(0.0, 5.0), 1.4, 1e-12);
+    assert!((u - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{u}");
+}
+
+#[test]
+fn a_circle_tangent_to_an_ellipse_touches_it_from_outside() {
+    use cw_solver::geom::V2;
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.5, 0.7, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s.add_constraint(tangent_circle_ellipse(None)).unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The centre is one radius from its closest ellipse point.
+    let (x, y, _) = pose(&s, 1);
+    let c = V2::new(x, y);
+    let e = oval().point(oval().closest_param(c, 0.0));
+    assert!((e.minus(c).len() - 1.0).abs() < 1e-7, "({x}, {y})");
+}
+
+#[test]
+fn a_tangent_point_is_held_at_the_ellipse_point_of_the_first_solve() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 4.5, 0.7, 0.0));
+    s.add_body(RigidBody::new(2, 3.2, 0.4, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s
+        .add_constraint(tangent_circle_ellipse(Some((2, Local::pt(0.0, 0.0)))))
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 2);
+    assert!((x * x / 9.0 + y * y / 4.0 - 1.0).abs() < 1e-7, "({x}, {y})");
+}
+
+#[test]
+fn the_nearest_points_of_two_ellipses_face_each_other() {
+    use cw_solver::geom::{Ellipse, V2};
+    let small = Ellipse::new(V2::new(7.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let (t1, t2) = oval().closest_params_to_ellipse(&small, 1.0, 1.0);
+    let (p, q) = (oval().point(t1), small.point(t2));
+    assert!((p.x - 3.0).abs() < 1e-6 && p.y.abs() < 1e-6, "{p:?}");
+    assert!((q.x - 5.0).abs() < 1e-6 && q.y.abs() < 1e-6, "{q:?}");
+}
+
+#[test]
+fn two_tangent_ellipses_touch() {
+    use cw_solver::geom::{Ellipse, V2};
+    let small = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.6, 0.4, 0.2));
+    let h = s
+        .add_constraint(Constraint2D::TangentEllipses {
+            geom: pair(0, 1),
+            ellipse1: oval(),
+            ellipse2: small,
+            bias1: Local::pt(3.0, 0.0),
+            bias2: Local::pt(-2.0, 0.0),
+            angle: 0.0,
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The moved ellipse in world coordinates is within reach of the fixed one.
+    let (x, y, a) = pose(&s, 1);
+    let (c, sn) = (a.cos(), a.sin());
+    let world = Ellipse::new(V2::new(x, y), V2::new(c, sn), 2.0, 1.0);
+    let (t1, t2) = oval().closest_params_to_ellipse(&world, 0.0, std::f64::consts::PI);
+    assert!(
+        oval().point(t1).minus(world.point(t2)).len() < 1e-6,
+        "({x}, {y}, {a})"
+    );
+}
+
+/// The x axis of its body as a host curve, `t ∈ [−10, 10]`.
+#[derive(Clone, Debug, PartialEq)]
+struct HostAxis;
+
+impl cw_solver::geom::HostCurve for HostAxis {
+    fn eval(&self, t: f64) -> [cw_solver::geom::V2<f64>; 3] {
+        use cw_solver::geom::V2;
+        [V2::new(t, 0.0), V2::new(1.0, 0.0), V2::new(0.0, 0.0)]
+    }
+    fn range(&self) -> (f64, f64) {
+        (-10.0, 10.0)
+    }
+    fn box_clone(&self) -> Box<dyn cw_solver::geom::HostCurve> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn a_circle_tangent_to_a_host_curve_touches_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.5, 0.4, 0.0));
+    s.set_radius(1, 1.0).unwrap();
+    let h = s
+        .add_constraint(Constraint2D::TangentCircleCurve {
+            geom: pair(1, 0),
+            curve: Box::new(HostRing),
+            bias: Local::pt(2.0, 0.0),
+            aux: [0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 3.0).abs() < 1e-7, "({x}, {y})");
+}
+
+#[test]
+fn a_host_line_tangent_to_a_host_ring_runs_along_it() {
+    // The axis of body 1 runs leftward at height 2.5, the way the ring's tangent at its
+    // top runs: the tangency brings the axis onto the ring.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 2.5, std::f64::consts::PI));
+    let h = s
+        .add_constraint(Constraint2D::TangentCurves {
+            geom: pair(1, 0),
+            curve1: Box::new(HostAxis),
+            curve2: Box::new(HostRing),
+            bias1: Local::pt(0.3, 0.0),
+            bias2: Local::pt(0.0, 2.0),
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The axis ends 2 from the ring's centre.
+    let (x, y, a) = pose(&s, 1);
+    let off = (a.cos() * -y - a.sin() * -x).abs();
+    assert!((off - 2.0).abs() < 1e-7, "({x}, {y}, {a})");
+}
+
+#[test]
+fn a_host_line_tangent_to_an_ellipse_rests_on_it() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.2, 2.6, 0.05));
+    let h = s
+        .add_constraint(Constraint2D::TangentEllipseCurve {
+            geom: pair(0, 1),
+            ellipse: oval(),
+            curve: Box::new(HostAxis),
+            bias: Local::pt(0.0, 2.0),
+            aux: [0, 0, 0],
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The axis is tangent: its distance from the ellipse point where the tangent runs
+    // along it is zero.
+    assert!(line_off_ellipse(&s) < 1e-7, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_line_tangent_to_a_host_curve_runs_along_its_tangent() {
+    // The line of body 1 runs leftward above the ring, the way the ring's tangent runs at
+    // its top: it ends on the ring point the build took, along the tangent there.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 2.6, std::f64::consts::PI));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineCurve {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: Box::new(HostRing),
+            param: 0,
+            bias: Local::pt(0.0, 2.0),
+            fixed: None,
+            value: 0.0,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, a) = pose(&s, 1);
+    let off = (a.cos() * -y - a.sin() * -x).abs();
+    assert!((off - 2.0).abs() < 1e-7, "({x}, {y}, {a})");
+}
+
+#[test]
+fn a_line_tangent_to_a_grounded_b_spline_meets_it_at_unit_scaled_derivative() {
+    // The scale is 1/|C'| at the apex, so the direction row holds the parameter there:
+    // the line's bias foot lands on the apex with the line along the tangent.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 1.3, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(2.0, 1.3),
+            foot: Local::pt(0.0, 0.0),
+            end_bias: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(close(pose(&s, 1), (0.0, 1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_b_spline_on_a_free_body_moves_its_apex_onto_a_grounded_tangent_line() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.0, 0.4, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(0, 1),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(2.0, 0.5),
+            foot: Local::pt(0.0, 0.0),
+            end_bias: None,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    assert!(close(pose(&s, 1), (0.0, -1.0, 0.0)), "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn a_line_tangent_at_a_b_spline_end_runs_through_the_end_control_points() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 0.3, 0.1, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::TangentLineBSpline {
+            geom: pair(1, 0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+            curve: arch(),
+            aux: [0; 3],
+            bias: Local::pt(0.3, 0.1),
+            foot: Local::pt(0.0, 0.0),
+            end_bias: Some(Local::pt(0.1, 0.0)),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // The first end: the line runs through (0, 0) and (2, 2).
+    let (x, y, a) = pose(&s, 1);
+    let dir = (a.cos(), a.sin());
+    assert!((dir.0 - dir.1).abs() < 1e-7, "{:?}", pose(&s, 1));
+    assert!((x * dir.1 - y * dir.0).abs() < 1e-7, "{:?}", pose(&s, 1));
+}
+
+#[test]
+fn equal_ellipses_with_fixed_radii_are_met_only_by_their_sizes() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = |a: f64, b: f64| Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), a, b);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 1.0, 0.4));
+    let h = s
+        .add_constraint(Constraint2D::EqualEllipses {
+            geom: pair(0, 1),
+            ellipse1: e(2.0, 1.0),
+            ellipse2: e(2.0, 1.0),
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    // Nothing moves: the constraint has no equation rows.
+    assert!(close(pose(&s, 1), (3.0, 1.0, 0.4)), "{:?}", pose(&s, 1));
+    let mut f = ConstraintSystem::new();
+    f.add_body(grounded(0, 0.0, 0.0));
+    f.add_body(RigidBody::new(1, 3.0, 1.0, 0.4));
+    f.add_constraint(Constraint2D::EqualEllipses {
+        geom: pair(0, 1),
+        ellipse1: e(2.0, 1.0),
+        ellipse2: e(2.5, 1.0),
+    })
+    .unwrap();
+    assert!(f.solve().is_err());
+}
+
+#[test]
+fn symmetric_ellipses_mirror_the_centre_and_the_major_axis() {
+    use cw_solver::geom::{Ellipse, V2};
+    let e = Ellipse::new(V2::new(0.0, 0.0), V2::new(1.0, 0.0), 2.0, 1.0);
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.4, 0.3));
+    s.add_body(grounded(2, 0.0, 0.0));
+    let h = s
+        .add_constraint(Constraint2D::SymmetricEllipses {
+            geom: pair(0, 1),
+            ellipse1: e,
+            ellipse2: e,
+            line1: Local::pt(3.0, 0.0),
+            line2: Local::pt(3.0, 1.0),
+            line_body: 2,
+        })
+        .unwrap();
+    s.solve().unwrap();
+    assert_eq!(s.check_constraint(h.id), ConstraintStatus::Solved);
+    let (x, y, a) = pose(&s, 1);
+    assert!(
+        (x - 6.0).abs() < 1e-7 && y.abs() < 1e-7,
+        "{:?}",
+        pose(&s, 1)
+    );
+    assert!(a.sin().abs() < 1e-7, "{:?}", pose(&s, 1));
 }

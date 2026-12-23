@@ -1,0 +1,109 @@
+//! The stages of the whole-system solve, in the order the solve runs them.
+//!
+//! The pre-solve check runs after the preparation pass (groups built, constraints
+//! prepared): an active constraint whose bodies are all fixed and that is not met makes
+//! the solve fail at once with the inconsistent status, before any body moves. Under the
+//! [`solve_mode::SKIP_FIXED_CHECK`] bit a constraint between two grounded bodies is left
+//! to the solve instead.
+//!
+//! A body counts as fixed here when it is grounded and carries no variable radius. The
+//! product's test also weighs the body's freedom analysis and the constraints on it; that
+//! part is not modelled yet.
+//!
+//! [`solve_mode::SKIP_FIXED_CHECK`]: super::solve_mode::SKIP_FIXED_CHECK
+
+use super::{ConstraintSystem, SolverError};
+
+impl ConstraintSystem {
+    /// Whether a body counts as fixed for the pre-solve check.
+    fn fixed_for_solve(&self, b: usize) -> bool {
+        self.bodies.get(b).is_some_and(|body| body.grounded)
+            && !self.radius_variable.get(b).copied().unwrap_or(false)
+    }
+
+    /// The pre-solve check: [`SolverError::Inconsistent`] (no iterations) when an active
+    /// constraint touching only fixed bodies is not met.
+    pub(super) fn pre_solve_check(&self) -> Result<(), SolverError> {
+        let skip_grounded = self.solve_mode & super::solve_mode::SKIP_FIXED_CHECK != 0;
+        for (h, c) in &self.constraints {
+            if !h.active {
+                continue;
+            }
+            let bodies = c.bodies();
+            if bodies.is_empty() || !bodies.iter().all(|&b| self.fixed_for_solve(b)) {
+                continue;
+            }
+            if self.handle_met(h.id, c) {
+                continue;
+            }
+            let pair_grounded = [h.body_a, h.body_b]
+                .iter()
+                .all(|b| b.is_some_and(|b| self.bodies.get(b).is_some_and(|x| x.grounded)));
+            if skip_grounded && pair_grounded {
+                continue;
+            }
+            return Err(SolverError::Inconsistent { iterations: 0 });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::constraints::{BodyPair, Constraint2D, Local};
+    use crate::rigid::RigidBody;
+    use crate::system::{ConstraintSystem, SolverError, solve_mode};
+
+    fn grounded(id: usize, x: f64) -> RigidBody {
+        let mut b = RigidBody::new(id, x, 0.0, 0.0);
+        b.set_grounded(true);
+        b
+    }
+
+    /// Two grounded bodies 1 apart, a free one, and an unmet coincidence between the
+    /// grounded two.
+    fn stuck() -> ConstraintSystem {
+        let mut s = ConstraintSystem::new();
+        s.add_body(grounded(0, 0.0));
+        s.add_body(grounded(1, 1.0));
+        s.add_body(RigidBody::new(2, 5.0, 5.0, 0.0));
+        s.add_constraint(Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        s.add_constraint(Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(2),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn an_unmet_constraint_between_fixed_bodies_fails_before_anything_moves() {
+        let mut s = stuck();
+        assert_eq!(
+            s.solve().unwrap_err(),
+            SolverError::Inconsistent { iterations: 0 }
+        );
+        let b = s.body(2).unwrap();
+        assert_eq!((b.x, b.y), (5.0, 5.0));
+    }
+
+    #[test]
+    fn the_skip_bit_leaves_two_grounded_bodies_to_the_solve() {
+        let mut s = stuck();
+        s.set_solve_mode(solve_mode::SKIP_FIXED_CHECK);
+        s.prepare();
+        assert!(s.pre_solve_check().is_ok());
+    }
+}

@@ -87,7 +87,8 @@ impl Real for f64 {
         f64::abs(self)
     }
     fn hypot(self, o: Self) -> Self {
-        f64::hypot(self, o)
+        // The plain square root of the sum of squares, not the library hypot.
+        (o * o + self * self).sqrt()
     }
 }
 

@@ -72,7 +72,9 @@ impl<R: Real> V2<R> {
         if l.v() == 0.0 {
             self
         } else {
-            Self::new(self.x / l, self.y / l)
+            // Each coordinate times the reciprocal length (rounded once).
+            let k = R::c(1.0) / l;
+            Self::new(self.x * k, self.y * k)
         }
     }
     /// The plain values.
@@ -115,6 +117,450 @@ impl Ellipse {
             b,
         }
     }
+
+    /// The point at parameter `t`.
+    #[must_use]
+    pub fn point<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            R::c(self.center.x) + c * (self.a * self.major.x) + s * (self.b * self.minor.x),
+            R::c(self.center.y) + c * (self.a * self.major.y) + s * (self.b * self.minor.y),
+        )
+    }
+
+    /// The parameter of the point closest to `q` (same frame as the ellipse), starting
+    /// from parameter `t0`. In the ellipse's own frame the point is reduced to the first
+    /// quadrant and the parameter mirrored back (`π − t`, `π + t`, `2π − t`); only the
+    /// first quadrant starts from `t0`, the others from zero.
+    #[must_use]
+    pub fn closest_param(&self, q: V2<f64>, t0: f64) -> f64 {
+        let d = q.minus(self.center);
+        let (x, y) = (d.dot(self.major), d.dot(self.minor));
+        let pi = std::f64::consts::PI;
+        let q1 = |x: f64, y: f64, t: f64| quadrant_param(self.a, self.b, x, y, t);
+        if x >= 0.0 && y >= 0.0 {
+            q1(x, y, t0)
+        } else if x <= 0.0 && y >= 0.0 {
+            pi - q1(-x, y, 0.0)
+        } else if x <= 0.0 && y <= 0.0 {
+            q1(-x, -y, 0.0) + pi
+        } else {
+            2.0 * pi - q1(x, -y, 0.0)
+        }
+    }
+
+    /// The tangent `dE/dt = −a·sin t·U + b·cos t·V`.
+    #[must_use]
+    pub fn tangent<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            s * (-self.a * self.major.x) + c * (self.b * self.minor.x),
+            s * (-self.a * self.major.y) + c * (self.b * self.minor.y),
+        )
+    }
+
+    /// The outward normal `b·cos t·U + a·sin t·V` (not unit).
+    #[must_use]
+    pub fn normal<R: Real>(&self, t: R) -> V2<R> {
+        let (c, s) = (t.cos(), t.sin());
+        V2::new(
+            c * (self.b * self.major.x) + s * (self.a * self.minor.x),
+            c * (self.b * self.major.y) + s * (self.a * self.minor.y),
+        )
+    }
+
+    /// The parameter of the ellipse point whose tangent is parallel to the line through
+    /// `p` along `d` (same frame as the ellipse) and that lies nearer the line, of the two
+    /// such points. In the ellipse's own frame, with `d = (dx, dy)`: both components at
+    /// least 1e-9 in size give the points `±(−a²·dy/(b²·dx)·y, y)` with
+    /// `y = b²·√(dx²/(dy²a² + dx²b²))`, each parameter found by the closest-point search
+    /// from zero; a horizontal line picks `π/2` or `3π/2`, a vertical one `0` or `π`. A tie
+    /// keeps the first.
+    #[must_use]
+    pub fn closest_param_to_line(&self, p: V2<f64>, d: V2<f64>) -> f64 {
+        let (a, b) = (self.a, self.b);
+        let rel = p.minus(self.center);
+        let lp = V2::new(rel.dot(self.major), rel.dot(self.minor));
+        let (dx, dy) = (d.dot(self.major), d.dot(self.minor));
+        // Distance of an ellipse-frame point from the line.
+        let dist = |x: f64, y: f64| {
+            let len = dx.hypot(dy);
+            ((x - lp.x) * dy - (y - lp.y) * dx).abs() / len
+        };
+        let pi = std::f64::consts::PI;
+        if dx.abs() < 1e-9 {
+            return if dist(-a, 0.0) < dist(a, 0.0) {
+                pi
+            } else {
+                0.0
+            };
+        }
+        if dy.abs() < 1e-9 {
+            return if dist(0.0, -b) < dist(0.0, b) {
+                4.712_388_980_384_69
+            } else {
+                std::f64::consts::FRAC_PI_2
+            };
+        }
+        let y = b * b * (dx * dx / (dy * dy * a * a + dx * dx * b * b)).sqrt();
+        let x = -(a * a) * dy / (b * b * dx) * y;
+        let at = |x: f64, y: f64| {
+            let q = self
+                .center
+                .plus(self.major.scale(x))
+                .plus(self.minor.scale(y));
+            self.closest_param(q, 0.0)
+        };
+        if dist(-x, -y) < dist(x, y) {
+            at(-x, -y)
+        } else {
+            at(x, y)
+        }
+    }
+}
+
+impl Ellipse {
+    /// The point, first and second derivatives at `t`.
+    fn derivs(&self, t: f64) -> [V2<f64>; 3] {
+        let (c, s) = (t.cos(), t.sin());
+        let (u, v) = (self.major, self.minor);
+        [
+            V2::new(
+                u.x * c * self.a + self.center.x + v.x * s * self.b,
+                u.y * c * self.a + self.center.y + v.y * s * self.b,
+            ),
+            V2::new(
+                -self.a * s * u.x + self.b * c * v.x,
+                -self.a * s * u.y + self.b * c * v.y,
+            ),
+            V2::new(
+                -self.a * c * u.x - v.x * s * self.b,
+                -self.a * c * u.y - v.y * s * self.b,
+            ),
+        ]
+    }
+
+    /// The parameter of the ellipse point nearest the circle of centre `c` and radius `r`
+    /// (same frame). Fifty samples `t = i·2π/49` pick the point whose distance to its
+    /// closest circle point is smallest (strictly below the previous best, from 1e5);
+    /// then Newton steps on `f(t) = (|E − C| − r)²`, each halved up to ten times until `f`
+    /// drops, at most twenty: it stops when `f`, `f''` or the step falls below 1e-9, or
+    /// the ellipse point comes within `√1e-9` of the centre.
+    #[must_use]
+    pub fn closest_param_to_circle(&self, c: V2<f64>, r: f64) -> f64 {
+        let mut best = 100_000.0;
+        let mut t = 0.0;
+        for i in 0..50 {
+            let ti = f64::from(i) * 0.128_228_271_575_093_6;
+            let e = self.derivs(ti)[0];
+            // The circle point closest to the sample (along the x axis from a sample at
+            // the centre).
+            let d = e.minus(c);
+            let dir = if d.x == 0.0 && d.y == 0.0 {
+                V2::new(1.0, 0.0)
+            } else {
+                d.unit()
+            };
+            let on = V2::new(r * dir.x + c.x, r * dir.y + c.y);
+            let (dx, dy) = (e.x - on.x, e.y - on.y);
+            let dist = (dy * dy + dx * dx).sqrt();
+            if dist < best {
+                best = dist;
+                t = ti;
+            }
+        }
+        let [e, d1, d2] = self.derivs(t);
+        let (dx, dy) = (e.x - c.x, e.y - c.y);
+        let q = dy * dy + dx * dx;
+        if q < 1e-9 {
+            return t;
+        }
+        let terms = |d1: V2<f64>, d2: V2<f64>, dx: f64, dy: f64| {
+            let g = d1.y * dy + d1.x * dx;
+            let g = g + g;
+            let l1 = d1.y * d1.y + d1.x * d1.x;
+            let h = d2.y * dy + d2.x * dx;
+            (g, h + h + l1 + l1)
+        };
+        let (mut g, mut h) = terms(d1, d2, dx, dy);
+        let mut s = q.sqrt();
+        let mut fp = g - g * r / s;
+        let mut fpp = g * 0.5 * g / (q * s) + (h - h * r / s);
+        let mut f = (q - (r + r) * s) + r * r;
+        let mut iter = 0;
+        loop {
+            if f < 1e-9 || fpp.abs() < 1e-9 {
+                break;
+            }
+            let dt = -fp / fpp;
+            if dt.abs() < 1e-9 {
+                break;
+            }
+            let mut k = 1.0;
+            let mut tries = 0;
+            let accepted = loop {
+                let tn = k * dt + t;
+                let [e, d1, d2] = self.derivs(tn);
+                let (dx, dy) = (e.x - c.x, e.y - c.y);
+                let qn = dy * dy + dx * dx;
+                let sn = qn.sqrt();
+                let fnew = (qn - (r + r) * sn) + r * r;
+                if fnew < f {
+                    break Some((tn, d1, d2, dx, dy, qn, sn, fnew));
+                }
+                tries += 1;
+                k *= 0.5;
+                if tries > 9 {
+                    break None;
+                }
+            };
+            let Some((tn, d1, d2, dx, dy, qn, sn, fnew)) = accepted else {
+                break;
+            };
+            (g, h) = terms(d1, d2, dx, dy);
+            t = tn;
+            if qn < 1e-9 {
+                break;
+            }
+            iter += 1;
+            s = sn;
+            fp = g - r * g / s;
+            fpp = g * 0.5 * g / (s * qn) + (h - r * h / s);
+            f = fnew;
+            if iter > 19 {
+                break;
+            }
+        }
+        t
+    }
+
+    /// The parameter near `t` (within half a radian) where the ellipse point is a foot of
+    /// `c` (same frame): the root of `(E − C)·E'` by [`rtsafe`] at accuracy `acc`, on the
+    /// ellipse rebuilt from its centre, major direction and radii (minor direction the
+    /// major turned +90°).
+    #[must_use]
+    pub fn foot_param_near(&self, c: V2<f64>, t: f64, acc: f64) -> f64 {
+        let e = Self::new(self.center, self.major, self.a, self.b);
+        let f = |x: f64| {
+            let [p, d1, d2] = e.derivs(x);
+            let (dx, dy) = (p.x - c.x, p.y - c.y);
+            (
+                dy * d1.y + dx * d1.x,
+                d2.y * dy + d2.x * dx + d1.y * d1.y + d1.x * d1.x,
+            )
+        };
+        rtsafe(f, t - 0.5, t + 0.5, acc)
+    }
+}
+
+impl Ellipse {
+    /// The parameters `(t1, t2)` of the nearest points of this ellipse and `other` (same
+    /// frame), starting from `(t1, t2)`. Fifty-one samples `s = i·2π/50` on this ellipse
+    /// pair each with its closest point on `other` (searched from zero); a pair closer than
+    /// the best so far (the start first) is taken. Then Newton steps on `½·|E₂ − E₁|²` in
+    /// both parameters, the 2 × 2 step solved by the dense linear solve (tolerances 1e-15),
+    /// each halved up to ten times until the half distance `√(|D|²/2)` drops: at most
+    /// thirty, ending when that distance falls below 1e-12, the solve fails, the step's
+    /// length falls below 1e-9, or a halved step's size does. The second-derivative term of
+    /// `other` enters as `−a·cos t·U + b·sin t·V`.
+    #[must_use]
+    pub fn closest_params_to_ellipse(&self, other: &Ellipse, t1: f64, t2: f64) -> (f64, f64) {
+        let e1 = |t: f64| self.derivs(t);
+        let mut best = e1(t1)[0].minus(other.derivs(t2)[0]).len();
+        let (mut s1, mut s2) = (t1, t2);
+        for i in 0..51 {
+            let s = f64::from(i) * 0.125_663_706_143_591_74;
+            let p = e1(s)[0];
+            let q = other.closest_param(p, 0.0);
+            let d = p.minus(other.derivs(q)[0]).len();
+            if d < best {
+                best = d;
+                s1 = s;
+                s2 = q;
+            }
+        }
+        // The system at (u1, u2): matrix, right-hand side and half distance.
+        let system = |u1: f64, u2: f64| {
+            let [p1, t1v, a1] = e1(u1);
+            let [p2, t2v, _] = other.derivs(u2);
+            let (c2, sn2) = (u2.cos(), u2.sin());
+            let b2 = V2::new(
+                -other.a * c2 * other.major.x + sn2 * other.b * other.minor.x,
+                -other.a * c2 * other.major.y + sn2 * other.b * other.minor.y,
+            );
+            let (dx, dy) = (p2.x - p1.x, p2.y - p1.y);
+            let h00 = -(-t1v.x * t1v.x + t1v.y * -t1v.y) - (a1.y * dy + a1.x * dx);
+            let h01 = -(t2v.x * t1v.x + t2v.y * t1v.y);
+            let h10 = -t1v.x * t2v.x + -t1v.y * t2v.y;
+            let h11 = t2v.x * t2v.x + t2v.y * t2v.y + b2.y * dy + b2.x * dx;
+            let r0 = dx * t1v.x + t1v.y * dy;
+            let r1 = -(dx * t2v.x + t2v.y * dy);
+            let half = ((dy * dy + dx * dx) * 0.5).sqrt();
+            ([h00, h01, h10, h11], [r0, r1], half)
+        };
+        let (mut a, mut b, mut norm) = system(s1, s2);
+        let mut iter = 0;
+        while norm >= 1e-12 {
+            let Ok(step) = crate::system::linsolve::solve_with(&a, &b, 2, 2, 1e-15, 1e-15) else {
+                break;
+            };
+            if (step[0] * step[0] + step[1] * step[1]).sqrt() < 1e-9 {
+                break;
+            }
+            let mut k = 1.0;
+            let mut tries = 0;
+            let accepted = loop {
+                let (n1, n2) = (k * step[0] + s1, k * step[1] + s2);
+                let (na, nb, nn) = system(n1, n2);
+                if nn < norm {
+                    break Some((n1, n2, na, nb, nn));
+                }
+                k *= 0.5;
+                tries += 1;
+                if (k * step[1]).abs() + (k * step[0]).abs() < 1e-9 || tries > 9 {
+                    break None;
+                }
+            };
+            let Some((n1, n2, na, nb, nn)) = accepted else {
+                break;
+            };
+            (s1, s2, a, b, norm) = (n1, n2, na, nb, nn);
+            iter += 1;
+            if iter > 29 {
+                break;
+            }
+        }
+        (s1, s2)
+    }
+}
+
+/// A root of `f` (giving the value and the derivative) in `[x1, x2]` by Newton steps
+/// safeguarded by bisection, at most a hundred: the end whose value is below `acc` in
+/// size when one is; `x1 − 1` when the ends have the same strict sign or the steps run
+/// out. A step stays a Newton step while it lands inside the bracket and halves the
+/// step before last; it ends when the step or the move is below `acc`.
+pub fn rtsafe(f: impl Fn(f64) -> (f64, f64), x1: f64, x2: f64, acc: f64) -> f64 {
+    let (fl, _) = f(x1);
+    let (fh, _) = f(x2);
+    if !((fl <= 0.0 || fh <= 0.0) && (0.0 <= fl || 0.0 <= fh)) {
+        return x1 - 1.0;
+    }
+    if fl.abs() < acc {
+        return x1;
+    }
+    if fh.abs() < acc {
+        return x2;
+    }
+    let (mut xl, mut xh) = if fl < 0.0 { (x1, x2) } else { (x2, x1) };
+    let mut rts = (x1 + x2) * 0.5;
+    let mut dxold = (x2 - x1).abs();
+    let mut dx = dxold;
+    let (mut fv, mut df) = f(rts);
+    for _ in 0..100 {
+        let prev = dx;
+        let temp;
+        if ((rts - xh) * df - fv) * ((rts - xl) * df - fv) > 0.0
+            || (dxold * df).abs() < (fv * 2.0).abs()
+        {
+            dx = (xh - xl) * 0.5;
+            rts = dx + xl;
+            temp = xl;
+        } else {
+            dx = fv / df;
+            temp = rts;
+            rts -= dx;
+        }
+        if (temp - rts).abs() < acc || dx.abs() < acc {
+            return rts;
+        }
+        (fv, df) = f(rts);
+        if fv < 0.0 {
+            xl = rts;
+        } else {
+            xh = rts;
+        }
+        dxold = prev;
+    }
+    x1 - 1.0
+}
+
+/// The closest-point parameter on the first quadrant of the axis-aligned ellipse with
+/// radii `a`, `b` for the point `(x, y)` (both non-negative), starting from `t`.
+fn quadrant_param(a: f64, b: f64, x: f64, y: f64, t: f64) -> f64 {
+    if (a - b).abs() < 1e-9 {
+        // A circle.
+        let r = x.hypot(y);
+        return if r >= 1e-9 { (x / r).acos() } else { 0.0 };
+    }
+    if x < 1e-9 {
+        return std::f64::consts::FRAC_PI_2;
+    }
+    if y >= 1e-9 {
+        // The start's distance competes with the samples' squared distances.
+        let mut t = t;
+        let mut best = (t.cos() * a - x).hypot(t.sin() * b - y);
+        for i in 0..=50 {
+            let ti = f64::from(i) * 0.031_415_926_535_897_934;
+            let (dx, dy) = (ti.cos() * a - x, ti.sin() * b - y);
+            let d2 = dy * dy + dx * dx;
+            if d2 < best {
+                t = ti;
+                best = d2;
+            }
+        }
+        return ellipse_newton(a, b, x, y, t);
+    }
+    if x <= a - b * b / a {
+        let k = a * a * x / (a * a - b * b);
+        return (k / a).acos();
+    }
+    0.0
+}
+
+/// Newton on the foot condition `E'(t)·(E(t) − p) = 0` from `t`: at most 40 steps, each
+/// halved up to ten times until the condition's magnitude drops; it stops when the
+/// condition or its derivative falls below `1e-12`, or a halved step does.
+fn ellipse_newton(a: f64, b: f64, x: f64, y: f64, t0: f64) -> f64 {
+    let g_at = |t: f64| {
+        let (c, s) = (t.cos(), t.sin());
+        let (ex, ey) = (c * a - x, s * b - y);
+        let g = c * b * ey - s * a * ex;
+        let gp = (-a * c * ex - ey * s * b) + s * a * a * s + c * b * b * c;
+        (g, gp)
+    };
+    let mut t = t0;
+    let (mut g, mut gp) = g_at(t);
+    let mut steps = 0;
+    while g.abs() >= 1e-12 && gp.abs() >= 1e-12 {
+        let full = -g / gp;
+        let mut scale = 1.0;
+        let mut dt = full;
+        let mut halvings = 0;
+        let accepted = loop {
+            let trial = t + dt;
+            let (gn, gpn) = g_at(trial);
+            if gn.abs() < g.abs() {
+                break Some((trial, gn, gpn));
+            }
+            scale *= 0.5;
+            dt = scale * full;
+            halvings += 1;
+            if dt.abs() < 1e-12 || halvings >= 10 {
+                break None;
+            }
+        };
+        let Some((trial, gn, gpn)) = accepted else {
+            break;
+        };
+        steps += 1;
+        t = trial;
+        g = gn;
+        gp = gpn;
+        if steps >= 40 {
+            break;
+        }
+    }
+    t
 }
 
 /// A B-spline (optionally rational) curve in its body frame.
@@ -129,6 +575,20 @@ pub struct BSpline {
 }
 
 impl BSpline {
+    /// The control point indices of the curve end nearer `bias`, the end point first and its
+    /// neighbour second: `[0, 1]` when the first control point is strictly nearer than the
+    /// last, else `[n − 1, n − 2]`.
+    #[must_use]
+    pub fn end_pair(&self, bias: V2<f64>) -> [usize; 2] {
+        let n = self.points.len();
+        if n < 2 {
+            return [0, 0];
+        }
+        let first = self.points[0].minus(bias).len();
+        let last = self.points[n - 1].minus(bias).len();
+        if first < last { [0, 1] } else { [n - 1, n - 2] }
+    }
+
     /// The parameter range `[knot[p], knot[m − 1 − p]]`.
     #[must_use]
     pub fn range(&self) -> (f64, f64) {
@@ -206,6 +666,79 @@ impl BSpline {
             .plus(a[0].scale(w[1] * w[1] * 2.0))
             .scale(R::c(1.0) / (w0 * w0 * w0));
         [c, c1, c2]
+    }
+
+    /// The parameter of the curve point closest to `q`. Fifty samples spread evenly over
+    /// the range (the first strictly closer than every earlier one and than 1e5 wins; with
+    /// none, the search starts from `start` and the origin); then Newton steps on the
+    /// squared distance, each step halved up to ten times while it leaves the range or
+    /// does not get strictly closer, stopping when the point is within 1e-9, the
+    /// curvature term is at most 1e-12, a halved step is below 1e-9 or fifty steps were
+    /// taken. The result is kept only if the point evaluated last is closer to `q` than
+    /// the best sample.
+    #[must_use]
+    pub fn closest_param(&self, q: V2<f64>, start: f64, lin_tol: f64) -> f64 {
+        let (lo, hi) = self.range();
+        let mut best = 1e5;
+        let mut t0 = start;
+        let mut p0 = V2::c(0.0, 0.0);
+        for i in 0..50 {
+            let t = f64::from(i) * ((hi - lo) / 49.0) + lo;
+            let p = self.eval(t, lin_tol)[0];
+            let d = p.minus(q).len();
+            if d < best {
+                best = d;
+                t0 = t;
+                p0 = p;
+            }
+        }
+        let base = q.minus(p0).len();
+        let mut best = base;
+        let mut t = t0;
+        let mut iterations = 0;
+        let last = loop {
+            let [c, d1, d2] = self.eval(t, lin_tol);
+            let e = c.minus(q);
+            if e.len() < 1e-9 {
+                break c;
+            }
+            let den = d1.dot(d1) + d2.dot(e);
+            if den.abs() <= 1e-12 {
+                break c;
+            }
+            let dt = -d1.dot(e) / den;
+            let mut k = 1.0;
+            let mut halvings = 0;
+            let mut accepted = false;
+            loop {
+                let tn = k * dt + t;
+                if tn <= hi && lo <= tn {
+                    let d = self.eval(tn, lin_tol)[0].minus(q).len();
+                    if d < best {
+                        best = d;
+                        t = tn;
+                        accepted = true;
+                        break;
+                    }
+                }
+                k *= 0.5;
+                if (k * dt).abs() < 1e-9 {
+                    break;
+                }
+                halvings += 1;
+                if halvings > 9 {
+                    break;
+                }
+            }
+            if !accepted {
+                break c;
+            }
+            iterations += 1;
+            if iterations > 49 {
+                break c;
+            }
+        };
+        if q.minus(last).len() < base { t } else { t0 }
     }
 }
 
@@ -669,5 +1202,30 @@ mod tests {
         assert!((t - 2.0 * PI).abs() < 1e-12, "t {t}");
         let t = UnitCircle.closest_param(v(0.0, 3.0), 0.0);
         assert!((t - PI / 2.0).abs() < 1e-9, "t {t}");
+    }
+}
+
+#[cfg(test)]
+mod ellipse_tests {
+    use super::*;
+
+    #[test]
+    fn the_closest_parameter_finds_the_foot_in_every_quadrant() {
+        let e = Ellipse::new(V2::new(1.0, -1.0), V2::new(0.0, 1.0), 3.0, 1.5);
+        for q in [
+            V2::new(4.0, 3.0),
+            V2::new(-2.0, 2.0),
+            V2::new(-1.0, -4.0),
+            V2::new(3.5, -2.5),
+        ] {
+            let t = e.closest_param(q, 0.0);
+            let p = e.point(t);
+            // At the foot the tangent is perpendicular to the offset.
+            let tangent = V2::new(
+                -t.sin() * e.a * e.major.x + t.cos() * e.b * e.minor.x,
+                -t.sin() * e.a * e.major.y + t.cos() * e.b * e.minor.y,
+            );
+            assert!(tangent.dot(q.minus(p)).abs() < 1e-9, "{q:?} {t}");
+        }
     }
 }

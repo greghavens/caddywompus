@@ -428,9 +428,11 @@ fn remove_freedoms(
         }
     };
     match c {
-        // A limit removes nothing.
-        Constraint2D::AngleLimit { .. } => {}
+        // A limit removes nothing; equal point-line distances are only ever a piece of
+        // a symmetry, which the analysis reads in their place.
+        Constraint2D::AngleLimit { .. } | Constraint2D::EqualPointLineDistances { .. } => {}
         Constraint2D::DirectionAngle { .. }
+        | Constraint2D::SymmetricDirections { .. }
         | Constraint2D::Perpendicular { .. }
         | Constraint2D::Parallel { .. } => {
             if *rot > 0 {
@@ -495,6 +497,23 @@ fn remove_freedoms(
             }
         }
         Constraint2D::TangentCircles { .. }
+        | Constraint2D::PointOnEllipse { .. }
+        | Constraint2D::PointOnPolyline { .. }
+        | Constraint2D::PointOnBSpline { .. }
+        | Constraint2D::PatternSlot { .. }
+        | Constraint2D::PatternGridSlot { .. }
+        | Constraint2D::PointOnCurve { .. }
+        | Constraint2D::PerpendicularLineEllipse { .. }
+        | Constraint2D::TangentLineEllipse { .. }
+        | Constraint2D::TangentCircleEllipse { .. }
+        | Constraint2D::TangentEllipses { .. }
+        | Constraint2D::TangentCurves { .. }
+        | Constraint2D::TangentCircleCurve { .. }
+        | Constraint2D::TangentEllipseCurve { .. }
+        | Constraint2D::PerpendicularLineBSpline { .. }
+        | Constraint2D::TangentLineBSpline { .. }
+        | Constraint2D::PerpendicularLineCurve { .. }
+        | Constraint2D::TangentLineCurve { .. }
         | Constraint2D::PointOnCircle { .. }
         | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
         // A one-sided bound takes no freedom; nor does a distance a free dimension
@@ -511,16 +530,23 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
-        Constraint2D::MirroredPoints { geom, .. } => {
+        Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricEllipses { geom, .. }
+        | Constraint2D::SymmetricLines { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;
             }
         }
         // The concentric pair pins the centres, which are the body origins.
-        Constraint2D::OffsetCircles { .. } => pin(rot, trans, (0.0, 0.0)),
+        Constraint2D::OffsetCircles { .. } | Constraint2D::OffsetCirclesVar { .. } => {
+            pin(rot, trans, (0.0, 0.0))
+        }
         // Radius relations take no body freedom.
         Constraint2D::EqualRadii { .. }
+        | Constraint2D::EqualEllipses { .. }
         | Constraint2D::CircleDistance { .. }
-        | Constraint2D::SignedCircleDistance { .. } => {}
+        | Constraint2D::SignedCircleDistance { .. }
+        | Constraint2D::CircleVarDistance { .. } => {}
     }
 }
