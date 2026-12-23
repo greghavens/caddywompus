@@ -1,0 +1,88 @@
+//! The native libraries of the Materials API come from the embedded native catalogue.
+
+use cw_materials::api::asset::AssetKind;
+use cw_materials::api::library::ids;
+use cw_materials::api::native::{names, native_libraries};
+
+#[test]
+fn native_libraries_are_listed_in_name_order_with_their_ids() {
+    let libs = native_libraries("eng").unwrap();
+    assert_eq!(
+        libs.list(),
+        [
+            ids::ADDITIVE,
+            ids::APPEARANCE,
+            ids::MATERIAL,
+            ids::NONLINEAR
+        ]
+    );
+    for (id, name) in [
+        (ids::ADDITIVE, names::ADDITIVE),
+        (ids::APPEARANCE, names::APPEARANCE),
+        (ids::MATERIAL, names::MATERIAL),
+        (ids::NONLINEAR, names::NONLINEAR),
+    ] {
+        assert_eq!(libs.name(id).unwrap(), name);
+        assert!(libs.is_native(id));
+        assert_eq!(libs.item_by_name(Some(name)).unwrap().as_deref(), Some(id));
+        assert_eq!(libs.item_by_id(Some(id)).unwrap().as_deref(), Some(id));
+    }
+    // The base stores are open but never listed.
+    assert!(libs.get(ids::BASE_PHYSICAL).is_some());
+    assert!(libs.get(ids::BASE_APPEARANCE).is_some());
+    assert_eq!(libs.count(), 4);
+}
+
+#[test]
+fn materials_carry_their_parts_and_appearance() {
+    let libs = native_libraries("eng").unwrap();
+    let materials = libs.assets(ids::MATERIAL, AssetKind::Material);
+    assert!(materials.iter().all(|m| m.id != "PhysMat"));
+    let linked = materials
+        .iter()
+        .filter(|m| m.appearance.is_some() && !m.parts.is_empty())
+        .count();
+    assert!(linked > 300, "{linked}");
+    let appearances = libs.assets(ids::APPEARANCE, AssetKind::Appearance);
+    assert_eq!(appearances.len(), 180);
+    let nonlinear = libs.assets(ids::NONLINEAR, AssetKind::Material);
+    assert_eq!(nonlinear.len(), 12);
+    assert!(nonlinear.iter().all(|m| m.appearance.is_some()));
+    let additive = libs.assets(ids::ADDITIVE, AssetKind::Material);
+    assert_eq!(additive.len(), 21);
+}
+
+#[test]
+fn localized_names_follow_the_language_table() {
+    let eng = native_libraries("eng").unwrap();
+    let deu = native_libraries("deu").unwrap();
+    let find = |libs: &cw_materials::api::library::MaterialLibraries, id: &str| {
+        libs.assets(ids::MATERIAL, AssetKind::Material)
+            .into_iter()
+            .find(|m| m.id == id)
+            .map(|m| m.name.to_string_lossy())
+    };
+    assert_eq!(
+        find(&deu, "Material-141").as_deref(),
+        Some("Granit, geschnitten, poliert")
+    );
+    assert_ne!(find(&eng, "Material-141"), find(&deu, "Material-141"));
+}
+
+#[test]
+fn starters_come_from_the_appearance_library() {
+    use cw_materials::api::starter::{SurfaceType, pick};
+    let libs = native_libraries("eng").unwrap();
+    let store: Vec<_> = libs
+        .assets(ids::APPEARANCE, AssetKind::Appearance)
+        .into_iter()
+        .cloned()
+        .collect();
+    let picked = [
+        SurfaceType::Opaque,
+        SurfaceType::Metallic,
+        SurfaceType::Transparent,
+    ]
+    .map(|s| pick(&store, s).unwrap().id.clone());
+    assert_eq!(picked, ["Prism-1169", "Prism-1171", "Prism-1170"]);
+}
