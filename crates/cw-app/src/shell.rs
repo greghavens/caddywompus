@@ -323,6 +323,10 @@ pub struct Shell {
     pub(crate) sketch_tab_for: Option<String>,
     /// The open Hole command has sized itself to its first face.
     pub(crate) hole_sized: bool,
+    /// The Data Panel while open.
+    pub(crate) data_panel: Option<crate::data_panel::DataPanel>,
+    /// The folder the Data Panel last showed.
+    pub(crate) data_folder: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -405,6 +409,8 @@ impl Shell {
             meshes: None,
             sketch_tab_for: None,
             hole_sized: false,
+            data_panel: None,
+            data_folder: None,
         }
     }
 
@@ -543,6 +549,9 @@ impl Shell {
             other if is_chrome_command(other) => {
                 self.chrome.run(other, self.ctx.as_ref());
             }
+            "DashboardModeSwitchCommand" => self.toggle_data_panel(None),
+            "DashboardModeOpenCommand" => self.toggle_data_panel(Some(true)),
+            "DashboardModeCloseCommand" => self.toggle_data_panel(Some(false)),
             other if CLOUD_COMMANDS.contains(&other) => {
                 self.status = format!(
                     "{} needs the vendor's cloud service",
@@ -768,6 +777,15 @@ impl Shell {
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         let no_frame = egui::Frame::NONE;
+        self.chrome.data_panel = self.data_panel.is_some();
+        if self.data_panel.is_some() {
+            egui::Panel::left("data-panel")
+                .exact_size(crate::data_panel::WIDTH)
+                .frame(no_frame)
+                .resizable(false)
+                .show_separator_line(true)
+                .show(ui, |ui| self.data_panel_ui(ui));
+        }
         egui::Panel::top("application-bar")
             .exact_size(size::APP_BAR)
             .frame(no_frame)
