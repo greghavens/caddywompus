@@ -866,17 +866,17 @@ fn derivative(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Option<Law
     }
     match n {
         2 | 3 => {
-            if n == 3 {
+            let order = if n == 3 {
                 let v = eval::eval1(p, read(&laws, 2)?.ok_or(NO_LAW)?, 1.0)?;
-                safe_int(p, v)?;
-            }
+                safe_int(p, v)?
+            } else {
+                1
+            };
             let index = read(&laws, 1)?.ok_or(NO_LAW)?.take_dim()?.wrapping_sub(1);
-            if index == 0
-                && let Some(f) = &laws[0]
-            {
-                domain_of(p, f)?;
+            match laws[0].clone() {
+                Some(f) => Ok(Some(build::dlaw(p, f, index, order)?)),
+                None => Ok(Some(build::multi(Class::Derivative, Vec::new()))),
             }
-            unported("the derivative a D works out")
         }
         _ => Err(LawError::Hard(0x1770b)),
     }
