@@ -1386,6 +1386,15 @@ impl ConstraintSystem {
                 param,
                 fixed,
                 ..
+            }
+            | Constraint2D::TangentLineCurve {
+                geom,
+                line1,
+                line2,
+                curve,
+                param,
+                fixed,
+                ..
             } => {
                 let (Some(lb), Some(cb)) = (geom.body_a, geom.body_b) else {
                     return (Shape::Direct, Vec::new());
@@ -1419,7 +1428,10 @@ impl ConstraintSystem {
                             geom: pair(lb, cb),
                             dir1: Local::dir(local.x, local.y),
                             dir2: Local::dir(c1.x, c1.y),
-                            value: std::f64::consts::FRAC_PI_2,
+                            value: match c {
+                                Constraint2D::TangentLineCurve { value, .. } => *value,
+                                _ => std::f64::consts::FRAC_PI_2,
+                            },
                         },
                     ),
                 ];
