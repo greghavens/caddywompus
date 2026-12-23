@@ -39,7 +39,7 @@ fn unique<T>(comp: &Component, pick: impl Fn(&cw_brep::BRepBody) -> Option<T>) -
 }
 
 fn edge_curve(comp: &Component, edge: EdgeId) -> Option<Curve3D> {
-    unique(comp, |b| b.edge(edge).map(|e| e.curve.clone()))
+    unique(comp, |b| b.edge(edge).and_then(|e| e.curve.clone()))
 }
 
 fn vertex_point(comp: &Component, vertex: VertexId) -> Option<Point3> {
