@@ -1261,6 +1261,48 @@ impl ConstraintSystem {
         if let Constraint2D::TangentEllipses { .. } = &c {
             self.tangent_ellipses_start(&c);
         }
+        // Host-curve tangencies: each parameter starts at its curve's point closest to its
+        // bias point; a tangent factor starts at zero.
+        let v2 = |l: &Local| crate::geom::V2::new(l.x, l.y);
+        let starts: Option<Vec<f64>> = match &c {
+            Constraint2D::TangentCurves {
+                curve1,
+                curve2,
+                bias1,
+                bias2,
+                ..
+            } => Some(vec![
+                curve1.closest_param(v2(bias1), 0.0),
+                curve2.closest_param(v2(bias2), 0.0),
+                0.0,
+            ]),
+            Constraint2D::TangentCircleCurve { curve, bias, .. } => {
+                Some(vec![curve.closest_param(v2(bias), 0.0)])
+            }
+            Constraint2D::TangentEllipseCurve {
+                ellipse,
+                curve,
+                bias,
+                ..
+            } => Some(vec![
+                ellipse.closest_param(v2(bias), 0.0),
+                curve.closest_param(v2(bias), 0.0),
+                0.0,
+            ]),
+            _ => None,
+        };
+        if let Some(starts) = starts {
+            let ids: Vec<usize> = (0..starts.len()).map(|i| self.aux.len() + i).collect();
+            self.aux.extend(starts);
+            match &mut c {
+                Constraint2D::TangentCurves { aux, .. }
+                | Constraint2D::TangentEllipseCurve { aux, .. } => {
+                    aux.copy_from_slice(&ids);
+                }
+                Constraint2D::TangentCircleCurve { aux, .. } => aux.copy_from_slice(&ids),
+                _ => {}
+            }
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
@@ -2204,6 +2246,21 @@ impl ConstraintSystem {
             {
                 unknowns.push(Unknown::Aux(*id));
             }
+            if let Constraint2D::TangentCurves { aux, .. }
+            | Constraint2D::TangentEllipseCurve { aux, .. } = &cons[i]
+            {
+                for &id in aux {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
+            if let Constraint2D::TangentCircleCurve { aux: [id], .. } = &cons[i]
+                && *id < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*id))
+            {
+                unknowns.push(Unknown::Aux(*id));
+            }
             if let Constraint2D::TangentEllipses { aux: [_, a, b], .. } = &cons[i] {
                 for &id in [a, b] {
                     if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
@@ -2895,6 +2952,9 @@ impl ConstraintSystem {
                     | Constraint2D::TangentLineEllipse { .. }
                     | Constraint2D::TangentCircleEllipse { .. }
                     | Constraint2D::TangentEllipses { .. }
+                    | Constraint2D::TangentCurves { .. }
+                    | Constraint2D::TangentCircleCurve { .. }
+                    | Constraint2D::TangentEllipseCurve { .. }
                     | Constraint2D::PerpendicularLineBSpline { .. }
             );
             rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
@@ -3390,6 +3450,9 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::TangentLineEllipse { geom, .. }
         | Constraint2D::TangentCircleEllipse { geom, .. }
         | Constraint2D::TangentEllipses { geom, .. }
+        | Constraint2D::TangentCurves { geom, .. }
+        | Constraint2D::TangentCircleCurve { geom, .. }
+        | Constraint2D::TangentEllipseCurve { geom, .. }
         | Constraint2D::PerpendicularLineBSpline { geom, .. }
         | Constraint2D::PerpendicularLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
@@ -3694,6 +3757,39 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v));
             }
             args.push(JournalArg::Flag(*use_bias));
+        }
+        Constraint2D::TangentCurves {
+            geom, bias1, bias2, ..
+        } => {
+            push_geom(*geom);
+            for v in [bias1.x, bias1.y, bias2.x, bias2.y] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::TangentCircleCurve { geom, bias, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+        }
+        Constraint2D::TangentEllipseCurve {
+            geom,
+            ellipse,
+            bias,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
         }
         Constraint2D::TangentEllipses {
             geom,
@@ -4197,6 +4293,28 @@ impl SystemProblem<'_> {
                 let (lo, hi) = curve.range();
                 st.aux[*param] =
                     crate::geom::wrap_host_param(st.aux[*param], lo, hi, curve.is_closed(), st.lin);
+            }
+            let hosts: Vec<(&dyn crate::geom::HostCurve, usize)> = match c {
+                Constraint2D::TangentCurves {
+                    curve1,
+                    curve2,
+                    aux,
+                    ..
+                } => vec![(curve1.as_ref(), aux[0]), (curve2.as_ref(), aux[1])],
+                Constraint2D::TangentCircleCurve { curve, aux, .. } => {
+                    vec![(curve.as_ref(), aux[0])]
+                }
+                Constraint2D::TangentEllipseCurve { curve, aux, .. } => {
+                    vec![(curve.as_ref(), aux[1])]
+                }
+                _ => Vec::new(),
+            };
+            for (curve, k) in hosts {
+                if self.layout.unknowns.contains(&Unknown::Aux(k)) {
+                    let (lo, hi) = curve.range();
+                    st.aux[k] =
+                        crate::geom::wrap_host_param(st.aux[k], lo, hi, curve.is_closed(), st.lin);
+                }
             }
         }
         st
