@@ -1140,9 +1140,10 @@ impl Design {
         })
     }
 
-    /// Sets `ConfigurationColumn.isCustomized`. Only theme and parameter columns can be
-    /// customized. Setting the current value changes nothing; a column outside the top
-    /// table is left as it is (the change applies to top-table columns only).
+    /// Sets `ConfigurationColumn.isCustomized`. Theme columns can be customized; parameter
+    /// columns only with custom parameters, which are off. Setting the current value
+    /// changes nothing; a column outside the top table is left as it is (the change
+    /// applies to top-table columns only).
     ///
     /// # Errors
     /// Code 3 for another kind of column; code 4 for a deleted or moved column.
@@ -1154,10 +1155,8 @@ impl Design {
         api(|| {
             let (t, c) = self.config_column(k)?;
             let col = &t.columns[c];
-            if !matches!(col.target, Target::Theme(_) | Target::Parameter(_)) {
-                return Err(invalid(
-                    "only theme and parameter columns can be customized",
-                ));
+            if !matches!(col.target, Target::Theme(_)) {
+                return Err(invalid("only theme columns can be customized"));
             }
             let id = col.id.clone();
             if self.configs().customized.contains(&id) == customized || t.kind != TableKind::Top {
