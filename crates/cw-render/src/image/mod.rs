@@ -66,8 +66,6 @@ pub trait ImageGeometryHost {
     /// The length of the diagonal of the face's bounding box; `None` when the box cannot be
     /// computed.
     fn face_box_diagonal(&self, face: &EntityRef) -> Option<f64>;
-    /// Whether every face is connected to the first, directly or through the others.
-    fn faces_connected(&self, faces: &[EntityRef]) -> bool;
     /// Whether an occurrence path resolves.
     fn occurrence_valid(&self, path: &OccurrencePath) -> bool;
     /// Whether the design records history.
