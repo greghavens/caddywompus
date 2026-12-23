@@ -1,0 +1,2478 @@
+//! DXF text output of a drawing database ([`CadDatabase`]).
+//!
+//! The writer produces a complete drawing for the release asked (2007 and later share the
+//! text layout): the header with the values the database carries, the symbol tables (one
+//! viewport `*Active`, linetypes `ByBlock`, `ByLayer`, `Continuous` and any the layers
+//! name, the layers, text style `Standard`, application `ACAD`, dimension style
+//! `Standard`), the model and paper space blocks with their layouts, the block
+//! definitions, the model-space entities and the object dictionaries a reader expects.
+//! Every object gets a handle; owners are recorded both ways. Reals are written with up to
+//! 16 decimal places, trailing zeros dropped.
+
+use std::fmt::Write as _;
+
+use cw_math::{Point3, Vector3};
+
+use super::cad::{
+    CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLES, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
+    STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, default_scales,
+    standard_table_style,
+};
+use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES};
+
+/// A real as the writer prints it: at most 16 decimal places, trailing zeros dropped but
+/// one kept after the point; non-finite values print as 0.
+#[must_use]
+pub fn real(v: f64) -> String {
+    if !v.is_finite() {
+        return "0.0".into();
+    }
+    let v = if v == 0.0 { 0.0 } else { v };
+    let mut s = format!("{v:.16}");
+    while s.ends_with('0') && !s.ends_with(".0") {
+        s.pop();
+    }
+    if s == "-0.0" { "0.0".into() } else { s }
+}
+
+/// Text output with the pair layout and the handle counter.
+struct Out {
+    s: String,
+}
+
+impl Out {
+    fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
+        let _ = write!(self.s, "{code:>3}\n{value}\n");
+    }
+
+    fn real(&mut self, code: i32, v: f64) {
+        self.pair(code, real(v));
+    }
+
+    fn point(&mut self, code: i32, p: Point3) {
+        self.real(code, p.x);
+        self.real(code + 10, p.y);
+        self.real(code + 20, p.z);
+    }
+
+    fn vector(&mut self, code: i32, v: Vector3) {
+        self.real(code, v.x);
+        self.real(code + 10, v.y);
+        self.real(code + 20, v.z);
+    }
+
+    fn handle(&mut self, code: i32, h: u64) {
+        self.pair(code, format!("{h:X}"));
+    }
+
+    fn normal(&mut self, n: Vector3) {
+        if (n.x, n.y, n.z) != (0.0, 0.0, 1.0) {
+            self.vector(210, n);
+        }
+    }
+}
+
+/// The handles of the fixed objects.
+struct Fixed {
+    block_records: u64,
+    layers: u64,
+    styles: u64,
+    linetypes: u64,
+    views: u64,
+    ucs: u64,
+    vports: u64,
+    appids: u64,
+    dimstyles: u64,
+    model_record: u64,
+    paper_record: u64,
+    model_block: u64,
+    model_endblk: u64,
+    paper_block: u64,
+    paper_endblk: u64,
+    vport_active: u64,
+    lt_byblock: u64,
+    lt_bylayer: u64,
+    lt_continuous: u64,
+    style_standard: u64,
+    appid_acad: u64,
+    dimstyle_standard: u64,
+    /// The annotative copies of the dimension style and text style "Standard", and the
+    /// application their annotative marks belong to.
+    dimstyle_annotative: u64,
+    style_annotative: u64,
+    appid_annotative: u64,
+    root_dict: u64,
+    group_dict: u64,
+    layout_dict: u64,
+    plotstyle_dict: u64,
+    plotstyle_normal: u64,
+    model_layout: u64,
+    paper_layout: u64,
+    color_dict: u64,
+    material_dict: u64,
+    mleaderstyle_dict: u64,
+    mlinestyle_dict: u64,
+    plotsettings_dict: u64,
+    scalelist_dict: u64,
+    tablestyle_dict: u64,
+    visualstyle_dict: u64,
+    variable_dict: u64,
+    mlinestyle: u64,
+    tablestyle: u64,
+    mleaderstyle: u64,
+    /// The materials, in [`DEFAULT_MATERIALS`] order.
+    materials: Vec<u64>,
+    /// The visual styles, in [`DEFAULT_VISUAL_STYLES`] order.
+    visual_styles: Vec<u64>,
+    /// The annotation scales, in [`default_scales`] order.
+    scales: Vec<u64>,
+    /// The drawing variables, in [`DEFAULT_VARIABLES`] order.
+    variables: Vec<u64>,
+}
+
+struct Handles {
+    next: u64,
+}
+
+impl Handles {
+    fn take(&mut self) -> u64 {
+        let h = self.next;
+        self.next += 1;
+        h
+    }
+}
+
+/// Writes a database as DXF text.
+#[must_use]
+pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
+    let mut h = Handles { next: 1 };
+    let f = Fixed {
+        block_records: h.take(),
+        layers: h.take(),
+        styles: h.take(),
+        linetypes: h.take(),
+        views: h.take(),
+        ucs: h.take(),
+        vports: h.take(),
+        appids: h.take(),
+        dimstyles: h.take(),
+        model_record: h.take(),
+        paper_record: h.take(),
+        model_block: h.take(),
+        model_endblk: h.take(),
+        paper_block: h.take(),
+        paper_endblk: h.take(),
+        vport_active: h.take(),
+        lt_byblock: h.take(),
+        lt_bylayer: h.take(),
+        lt_continuous: h.take(),
+        style_standard: h.take(),
+        appid_acad: h.take(),
+        dimstyle_standard: h.take(),
+        dimstyle_annotative: h.take(),
+        style_annotative: h.take(),
+        appid_annotative: h.take(),
+        root_dict: h.take(),
+        group_dict: h.take(),
+        layout_dict: h.take(),
+        plotstyle_dict: h.take(),
+        plotstyle_normal: h.take(),
+        model_layout: h.take(),
+        paper_layout: h.take(),
+        color_dict: h.take(),
+        material_dict: h.take(),
+        mleaderstyle_dict: h.take(),
+        mlinestyle_dict: h.take(),
+        plotsettings_dict: h.take(),
+        scalelist_dict: h.take(),
+        tablestyle_dict: h.take(),
+        visualstyle_dict: h.take(),
+        variable_dict: h.take(),
+        mlinestyle: h.take(),
+        tablestyle: h.take(),
+        mleaderstyle: h.take(),
+        materials: DEFAULT_MATERIALS.iter().map(|_| h.take()).collect(),
+        visual_styles: DEFAULT_VISUAL_STYLES.iter().map(|_| h.take()).collect(),
+        scales: default_scales(db.measurement != 0)
+            .iter()
+            .map(|_| h.take())
+            .collect(),
+        variables: DEFAULT_VARIABLES.iter().map(|_| h.take()).collect(),
+    };
+    let extra_lt: Vec<(String, u64)> = db
+        .extra_linetypes()
+        .into_iter()
+        .map(|n| (n, h.take()))
+        .collect();
+    let layer_handles: Vec<u64> = db.layers.iter().map(|_| h.take()).collect();
+    // Per block: record, BLOCK, ENDBLK.
+    let block_handles: Vec<(u64, u64, u64)> = db
+        .blocks
+        .iter()
+        .map(|_| (h.take(), h.take(), h.take()))
+        .collect();
+    // Entities are numbered as they are written; reserve the range now so the handle
+    // seed is known for the header.
+    let mut ent = Handles { next: h.next };
+    let block_entities: Vec<Vec<u64>> = db
+        .blocks
+        .iter()
+        .map(|b| {
+            b.entities
+                .iter()
+                .map(|e| take_entity(&mut ent, e))
+                .collect()
+        })
+        .collect();
+    let model_entities: Vec<u64> = db
+        .entities
+        .iter()
+        .map(|e| take_entity(&mut ent, e))
+        .collect();
+    let seed = ent.next;
+
+    let mut o = Out { s: String::new() };
+    header(&mut o, db, version, seed, f.materials[1]);
+    classes(&mut o, db.measurement != 0);
+    tables(&mut o, db, &f, &extra_lt, &layer_handles, &block_handles);
+    o.pair(0, "SECTION");
+    o.pair(2, "BLOCKS");
+    block_frame(
+        &mut o,
+        f.model_block,
+        f.model_endblk,
+        f.model_record,
+        "*Model_Space",
+        true,
+    );
+    block_frame(
+        &mut o,
+        f.paper_block,
+        f.paper_endblk,
+        f.paper_record,
+        "*Paper_Space",
+        false,
+    );
+    for (i, b) in db.blocks.iter().enumerate() {
+        let (rec, begin, end) = block_handles[i];
+        o.pair(0, "BLOCK");
+        o.handle(5, begin);
+        o.handle(330, rec);
+        o.pair(100, "AcDbEntity");
+        o.pair(8, "0");
+        o.pair(100, "AcDbBlockBegin");
+        o.pair(2, &b.name);
+        o.pair(70, 0);
+        o.point(10, b.base);
+        o.pair(3, &b.name);
+        o.pair(1, "");
+        for (e, &eh) in b.entities.iter().zip(&block_entities[i]) {
+            entity(&mut o, db, e, eh, rec);
+        }
+        o.pair(0, "ENDBLK");
+        o.handle(5, end);
+        o.handle(330, rec);
+        o.pair(100, "AcDbEntity");
+        o.pair(8, "0");
+        o.pair(100, "AcDbBlockEnd");
+    }
+    o.pair(0, "ENDSEC");
+    o.pair(0, "SECTION");
+    o.pair(2, "ENTITIES");
+    for (e, &eh) in db.entities.iter().zip(&model_entities) {
+        entity(&mut o, db, e, eh, f.model_record);
+    }
+    o.pair(0, "ENDSEC");
+    objects(&mut o, &f, db, version);
+    o.pair(0, "EOF");
+    o.s
+}
+
+/// Reserves the handles an entity needs: one, plus its vertices and end marker for the
+/// polyline kinds. Returns the first.
+fn take_entity(h: &mut Handles, e: &CadEntity) -> u64 {
+    let first = h.take();
+    let extra = match &e.kind {
+        CadKind::Polyline3d { points, .. } => points.len() + 1,
+        CadKind::PolyfaceMesh { vertices, faces } => vertices.len() + faces.len() + 1,
+        _ => 0,
+    };
+    h.next += extra as u64;
+    first
+}
+
+fn header(o: &mut Out, db: &CadDatabase, version: CadVersion, seed: u64, material: u64) {
+    let (min, max) = extents(db);
+    o.pair(0, "SECTION");
+    o.pair(2, "HEADER");
+    o.pair(9, "$ACADVER");
+    o.pair(1, version.acadver());
+    o.pair(9, "$ACADMAINTVER");
+    // The release's maintenance number: a 32-bit value for 2018, 16-bit before.
+    match version {
+        CadVersion::R2018 => o.pair(90, 421),
+        CadVersion::R2013 => o.pair(70, 125),
+        CadVersion::R2010 => o.pair(70, 226),
+        CadVersion::R2007 => o.pair(70, 50),
+    }
+    o.pair(9, "$DWGCODEPAGE");
+    o.pair(3, "ANSI_1252");
+    o.pair(9, "$INSBASE");
+    o.point(10, Point3::new(0.0, 0.0, 0.0));
+    o.pair(9, "$EXTMIN");
+    o.point(10, min);
+    o.pair(9, "$EXTMAX");
+    o.point(10, max);
+    o.pair(9, "$LIMMIN");
+    o.real(10, 0.0);
+    o.real(20, 0.0);
+    o.pair(9, "$LIMMAX");
+    o.real(10, 420.0);
+    o.real(20, 297.0);
+    o.pair(9, "$LUNITS");
+    o.pair(70, 2);
+    o.pair(9, "$LUPREC");
+    o.pair(70, 4);
+    o.pair(9, "$CLAYER");
+    o.pair(8, "0");
+    o.pair(9, "$CELTYPE");
+    o.pair(6, "ByLayer");
+    o.pair(9, "$TEXTSTYLE");
+    o.pair(7, "Standard");
+    o.pair(9, "$DIMSTYLE");
+    o.pair(2, "Standard");
+    o.pair(9, "$CMATERIAL");
+    o.handle(347, material);
+    o.pair(9, "$SURFU");
+    o.pair(70, db.surfu);
+    o.pair(9, "$SURFV");
+    o.pair(70, db.surfv);
+    o.pair(9, "$MEASUREMENT");
+    o.pair(70, db.measurement);
+    o.pair(9, "$INSUNITS");
+    o.pair(70, db.insunits);
+    o.pair(9, "$HANDSEED");
+    o.pair(5, format!("{seed:X}"));
+    o.pair(0, "ENDSEC");
+}
+
+/// The extents of the model-space entities' defining points (control points and
+/// vertices; circles and arcs by their bounding squares), or the origin when empty.
+fn extents(db: &CadDatabase) -> (Point3, Point3) {
+    let mut pts: Vec<Point3> = Vec::new();
+    for e in &db.entities {
+        match &e.kind {
+            CadKind::Line { start, end } => pts.extend([*start, *end]),
+            CadKind::Circle {
+                center,
+                radius,
+                normal,
+            }
+            | CadKind::Arc {
+                center,
+                radius,
+                normal,
+                ..
+            } => {
+                let c = super::cad::from_ocs(*center, *normal);
+                let (ax, ay, _) = super::cad::ocs_axes(*normal);
+                for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    let v = ax * (sx * radius) + ay * (sy * radius);
+                    pts.push(Point3::new(c.x + v.x, c.y + v.y, c.z + v.z));
+                }
+            }
+            CadKind::Ellipse {
+                center,
+                major_axis,
+                normal,
+                ratio,
+                ..
+            } => {
+                let minor = normal.cross(*major_axis) * *ratio;
+                for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    let v = *major_axis * sx + minor * sy;
+                    pts.push(Point3::new(center.x + v.x, center.y + v.y, center.z + v.z));
+                }
+            }
+            CadKind::Spline { control_points, .. } => pts.extend(control_points.iter().copied()),
+            CadKind::LwPolyline {
+                vertices,
+                elevation,
+                normal,
+                ..
+            } => pts.extend(
+                vertices
+                    .iter()
+                    .map(|v| super::cad::from_ocs(Point3::new(v.x, v.y, *elevation), *normal)),
+            ),
+            CadKind::Polyline3d { points, .. } => pts.extend(points.iter().copied()),
+            CadKind::PolyfaceMesh { vertices, .. } => pts.extend(vertices.iter().copied()),
+            CadKind::Point(p) => pts.push(*p),
+            CadKind::Insert {
+                position, normal, ..
+            } => {
+                pts.push(super::cad::from_ocs(*position, *normal));
+            }
+        }
+    }
+    let Some(first) = pts.first().copied() else {
+        return (Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0));
+    };
+    pts.iter().fold((first, first), |(lo, hi), p| {
+        (
+            Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+            Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+        )
+    })
+}
+
+fn table_start(o: &mut Out, name: &str, handle: u64, count: usize) {
+    o.pair(0, "TABLE");
+    o.pair(2, name);
+    o.handle(5, handle);
+    o.pair(330, 0);
+    o.pair(100, "AcDbSymbolTable");
+    o.pair(70, count);
+}
+
+/// The extended data that marks a style annotative: the item "AnnotativeData" and, in
+/// braces, two 16-bit integers 1 (the data version and the annotative flag).
+fn annotative_xdata(o: &mut Out) {
+    o.pair(1001, "AcadAnnotative");
+    o.pair(1000, "AnnotativeData");
+    o.pair(1002, "{");
+    o.pair(1070, 1);
+    o.pair(1070, 1);
+    o.pair(1002, "}");
+}
+
+fn record_start(o: &mut Out, kind: &str, handle: u64, owner: u64, subclass: &str) {
+    o.pair(0, kind);
+    o.handle(if kind == "DIMSTYLE" { 105 } else { 5 }, handle);
+    o.handle(330, owner);
+    o.pair(100, "AcDbSymbolTableRecord");
+    o.pair(100, subclass);
+}
+
+fn tables(
+    o: &mut Out,
+    db: &CadDatabase,
+    f: &Fixed,
+    extra_lt: &[(String, u64)],
+    layer_handles: &[u64],
+    block_handles: &[(u64, u64, u64)],
+) {
+    o.pair(0, "SECTION");
+    o.pair(2, "TABLES");
+
+    table_start(o, "VPORT", f.vports, 1);
+    record_start(
+        o,
+        "VPORT",
+        f.vport_active,
+        f.vports,
+        "AcDbViewportTableRecord",
+    );
+    o.pair(2, "*Active");
+    o.pair(70, 0);
+    o.real(10, 0.0);
+    o.real(20, 0.0);
+    o.real(11, 1.0);
+    o.real(21, 1.0);
+    o.real(12, 0.0);
+    o.real(22, 0.0);
+    o.real(13, 0.0);
+    o.real(23, 0.0);
+    o.real(14, 0.5);
+    o.real(24, 0.5);
+    o.real(15, 0.5);
+    o.real(25, 0.5);
+    o.vector(16, Vector3::new(0.0, 0.0, 1.0));
+    o.point(17, Point3::new(0.0, 0.0, 0.0));
+    o.real(40, 10.0);
+    o.real(41, 1.0);
+    o.real(42, 50.0);
+    o.real(43, 0.0);
+    o.real(44, 0.0);
+    o.real(50, 0.0);
+    o.real(51, 0.0);
+    o.pair(71, 0);
+    o.pair(72, 1000);
+    o.pair(73, 1);
+    o.pair(74, 3);
+    o.pair(75, 0);
+    o.pair(76, 0);
+    o.pair(77, 0);
+    o.pair(78, 0);
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "LTYPE", f.linetypes, 3 + extra_lt.len());
+    let lt = |o: &mut Out, h: u64, name: &str, desc: &str| {
+        record_start(o, "LTYPE", h, f.linetypes, "AcDbLinetypeTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+        o.pair(3, desc);
+        o.pair(72, 65);
+        o.pair(73, 0);
+        o.real(40, 0.0);
+    };
+    lt(o, f.lt_byblock, "ByBlock", "");
+    lt(o, f.lt_bylayer, "ByLayer", "");
+    lt(o, f.lt_continuous, "Continuous", "Solid line");
+    for (name, h) in extra_lt {
+        lt(o, *h, name, "");
+    }
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "LAYER", f.layers, db.layers.len());
+    for (l, &lh) in db.layers.iter().zip(layer_handles) {
+        record_start(o, "LAYER", lh, f.layers, "AcDbLayerTableRecord");
+        o.pair(2, &l.name);
+        o.pair(70, i32::from(l.frozen));
+        let c = l.color.clamp(1, 255);
+        o.pair(62, if l.on { c } else { -c });
+        if let Some([r, g, b]) = l.true_color {
+            o.pair(
+                420,
+                (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+            );
+        }
+        o.pair(6, &l.linetype);
+        if !l.plot {
+            o.pair(290, 0);
+        }
+        o.pair(370, l.line_weight);
+        o.handle(390, f.plotstyle_normal);
+    }
+    o.pair(0, "ENDTAB");
+
+    let text_height = if db.measurement != 0 { 2.5 } else { 0.2 };
+    table_start(o, "STYLE", f.styles, 2);
+    for (h, name) in [
+        (f.style_standard, "Standard"),
+        (f.style_annotative, "Annotative"),
+    ] {
+        record_start(o, "STYLE", h, f.styles, "AcDbTextStyleTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+        o.real(40, 0.0);
+        o.real(41, 1.0);
+        o.real(50, 0.0);
+        o.pair(71, 0);
+        o.real(42, text_height);
+        o.pair(3, "txt");
+        o.pair(4, "");
+        if h == f.style_annotative {
+            annotative_xdata(o);
+        }
+    }
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "VIEW", f.views, 0);
+    o.pair(0, "ENDTAB");
+    table_start(o, "UCS", f.ucs, 0);
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "APPID", f.appids, 2);
+    for (h, name) in [
+        (f.appid_acad, "ACAD"),
+        (f.appid_annotative, "AcadAnnotative"),
+    ] {
+        record_start(o, "APPID", h, f.appids, "AcDbRegAppTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+    }
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "DIMSTYLE", f.dimstyles, 2);
+    o.pair(100, "AcDbDimStyleTable");
+    o.pair(71, 2);
+    o.handle(340, f.dimstyle_standard);
+    o.handle(340, f.dimstyle_annotative);
+    for (h, name) in [
+        (f.dimstyle_standard, "Standard"),
+        (f.dimstyle_annotative, "Annotative"),
+    ] {
+        record_start(o, "DIMSTYLE", h, f.dimstyles, "AcDbDimStyleTableRecord");
+        o.pair(2, name);
+        o.pair(70, 0);
+        o.handle(340, f.style_standard);
+        if h == f.dimstyle_annotative {
+            annotative_xdata(o);
+        }
+    }
+    o.pair(0, "ENDTAB");
+
+    table_start(o, "BLOCK_RECORD", f.block_records, 2 + db.blocks.len());
+    let rec = |o: &mut Out, h: u64, name: &str, layout: u64| {
+        record_start(
+            o,
+            "BLOCK_RECORD",
+            h,
+            f.block_records,
+            "AcDbBlockTableRecord",
+        );
+        o.pair(2, name);
+        if layout != 0 {
+            o.handle(340, layout);
+        }
+        o.pair(70, 0);
+        o.pair(280, 1);
+        o.pair(281, 0);
+    };
+    rec(o, f.model_record, "*Model_Space", f.model_layout);
+    rec(o, f.paper_record, "*Paper_Space", f.paper_layout);
+    for (b, &(rh, _, _)) in db.blocks.iter().zip(block_handles) {
+        rec(o, rh, &b.name, 0);
+    }
+    o.pair(0, "ENDTAB");
+    o.pair(0, "ENDSEC");
+}
+
+fn block_frame(o: &mut Out, begin: u64, end: u64, rec: u64, name: &str, model: bool) {
+    o.pair(0, "BLOCK");
+    o.handle(5, begin);
+    o.handle(330, rec);
+    o.pair(100, "AcDbEntity");
+    if !model {
+        o.pair(67, 1);
+    }
+    o.pair(8, "0");
+    o.pair(100, "AcDbBlockBegin");
+    o.pair(2, name);
+    o.pair(70, 0);
+    o.point(10, Point3::new(0.0, 0.0, 0.0));
+    o.pair(3, name);
+    o.pair(1, "");
+    o.pair(0, "ENDBLK");
+    o.handle(5, end);
+    o.handle(330, rec);
+    o.pair(100, "AcDbEntity");
+    if !model {
+        o.pair(67, 1);
+    }
+    o.pair(8, "0");
+    o.pair(100, "AcDbBlockEnd");
+}
+
+fn entity_head(o: &mut Out, db: &CadDatabase, kind: &str, h: u64, owner: u64, e: &CadEntity) {
+    o.pair(0, kind);
+    o.handle(5, h);
+    o.handle(330, owner);
+    o.pair(100, "AcDbEntity");
+    let layer = db.layers.get(e.layer).map_or("0", |l| l.name.as_str());
+    o.pair(8, layer);
+    match e.color {
+        CadColor::ByLayer => {}
+        CadColor::ByBlock => o.pair(62, 0),
+        CadColor::Index(i) => o.pair(62, i),
+        CadColor::Rgb([r, g, b]) => {
+            o.pair(
+                420,
+                (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+            );
+        }
+    }
+    if e.invisible {
+        o.pair(60, 1);
+    }
+}
+
+fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64) {
+    match &e.kind {
+        CadKind::Line { start, end } => {
+            entity_head(o, db, "LINE", h, owner, e);
+            o.pair(100, "AcDbLine");
+            o.point(10, *start);
+            o.point(11, *end);
+        }
+        CadKind::Circle {
+            center,
+            radius,
+            normal,
+        } => {
+            entity_head(o, db, "CIRCLE", h, owner, e);
+            o.pair(100, "AcDbCircle");
+            o.point(10, *center);
+            o.real(40, *radius);
+            o.normal(*normal);
+        }
+        CadKind::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            normal,
+        } => {
+            entity_head(o, db, "ARC", h, owner, e);
+            o.pair(100, "AcDbCircle");
+            o.point(10, *center);
+            o.real(40, *radius);
+            o.normal(*normal);
+            o.pair(100, "AcDbArc");
+            o.real(50, start_angle.to_degrees());
+            o.real(51, end_angle.to_degrees());
+        }
+        CadKind::Ellipse {
+            center,
+            major_axis,
+            normal,
+            ratio,
+            start,
+            end,
+        } => {
+            entity_head(o, db, "ELLIPSE", h, owner, e);
+            o.pair(100, "AcDbEllipse");
+            o.point(10, *center);
+            o.vector(11, *major_axis);
+            o.vector(210, *normal);
+            o.real(40, *ratio);
+            o.real(41, *start);
+            o.real(42, *end);
+        }
+        CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            closed,
+            periodic,
+        } => {
+            entity_head(o, db, "SPLINE", h, owner, e);
+            o.pair(100, "AcDbSpline");
+            let mut flags = 0;
+            if *closed {
+                flags |= 1;
+            }
+            if *periodic {
+                flags |= 2;
+            }
+            if !weights.is_empty() {
+                flags |= 4;
+            }
+            o.pair(70, flags);
+            o.pair(71, degree);
+            o.pair(72, knots.len());
+            o.pair(73, control_points.len());
+            o.pair(74, 0);
+            o.real(42, 1e-10);
+            o.real(43, 1e-10);
+            for k in knots {
+                o.real(40, *k);
+            }
+            for w in weights {
+                o.real(41, *w);
+            }
+            for p in control_points {
+                o.point(10, *p);
+            }
+        }
+        CadKind::LwPolyline {
+            vertices,
+            elevation,
+            normal,
+            closed,
+        } => {
+            entity_head(o, db, "LWPOLYLINE", h, owner, e);
+            o.pair(100, "AcDbPolyline");
+            o.pair(90, vertices.len());
+            o.pair(70, i32::from(*closed));
+            if *elevation != 0.0 {
+                o.real(38, *elevation);
+            }
+            for v in vertices {
+                o.real(10, v.x);
+                o.real(20, v.y);
+                if v.bulge != 0.0 {
+                    o.real(42, v.bulge);
+                }
+            }
+            o.normal(*normal);
+        }
+        CadKind::Polyline3d { points, closed } => {
+            entity_head(o, db, "POLYLINE", h, owner, e);
+            o.pair(66, 1);
+            o.pair(100, "AcDb3dPolyline");
+            o.point(10, Point3::new(0.0, 0.0, 0.0));
+            o.pair(70, 8 | i32::from(*closed));
+            let mut vh = h + 1;
+            for p in points {
+                entity_head(o, db, "VERTEX", vh, h, e);
+                o.pair(100, "AcDbVertex");
+                o.pair(100, "AcDb3dPolylineVertex");
+                o.point(10, *p);
+                o.pair(70, 32);
+                vh += 1;
+            }
+            entity_head(o, db, "SEQEND", vh, h, e);
+        }
+        CadKind::PolyfaceMesh { vertices, faces } => {
+            entity_head(o, db, "POLYLINE", h, owner, e);
+            o.pair(66, 1);
+            o.pair(100, "AcDbPolyFaceMesh");
+            o.point(10, Point3::new(0.0, 0.0, 0.0));
+            o.pair(70, 64);
+            o.pair(71, vertices.len());
+            o.pair(72, faces.len());
+            let mut vh = h + 1;
+            for p in vertices {
+                entity_head(o, db, "VERTEX", vh, h, e);
+                o.pair(100, "AcDbVertex");
+                o.pair(100, "AcDbPolyFaceMeshVertex");
+                o.point(10, *p);
+                o.pair(70, 192);
+                vh += 1;
+            }
+            for face in faces {
+                entity_head(o, db, "VERTEX", vh, h, e);
+                o.pair(100, "AcDbVertex");
+                o.pair(100, "AcDbFaceRecord");
+                o.point(10, Point3::new(0.0, 0.0, 0.0));
+                o.pair(70, 128);
+                for (k, &i) in face.iter().enumerate() {
+                    if i != 0 {
+                        o.pair(71 + k as i32, i);
+                    }
+                }
+                vh += 1;
+            }
+            entity_head(o, db, "SEQEND", vh, h, e);
+        }
+        CadKind::Point(p) => {
+            entity_head(o, db, "POINT", h, owner, e);
+            o.pair(100, "AcDbPoint");
+            o.point(10, *p);
+        }
+        CadKind::Insert {
+            block,
+            position,
+            scale,
+            rotation,
+            normal,
+        } => {
+            entity_head(o, db, "INSERT", h, owner, e);
+            o.pair(100, "AcDbBlockReference");
+            let name = db.blocks.get(*block).map_or("", |b| b.name.as_str());
+            o.pair(2, name);
+            o.point(10, *position);
+            o.real(41, scale[0]);
+            o.real(42, scale[1]);
+            o.real(43, scale[2]);
+            o.real(50, rotation.to_degrees());
+            o.normal(*normal);
+        }
+    }
+}
+
+fn dictionary(o: &mut Out, h: u64, owner: u64, entries: &[(&str, u64)]) {
+    o.pair(0, "DICTIONARY");
+    o.handle(5, h);
+    o.handle(330, owner);
+    o.pair(100, "AcDbDictionary");
+    o.pair(281, 1);
+    for (name, eh) in entries {
+        o.pair(3, name);
+        o.handle(350, *eh);
+    }
+}
+
+fn layout(o: &mut Out, h: u64, owner: u64, name: &str, order: i32, record: u64, paper: bool) {
+    o.pair(0, "LAYOUT");
+    o.handle(5, h);
+    o.handle(330, owner);
+    o.pair(100, "AcDbPlotSettings");
+    o.pair(1, "");
+    o.pair(2, "none_device");
+    o.pair(4, "");
+    o.pair(6, "");
+    for code in [40, 41, 42, 43, 44, 45, 46, 47, 48, 49] {
+        o.real(code, 0.0);
+    }
+    o.real(140, 0.0);
+    o.real(141, 0.0);
+    o.real(142, 1.0);
+    o.real(143, 1.0);
+    o.pair(70, if paper { 688 } else { 1712 });
+    o.pair(72, 0);
+    o.pair(73, 0);
+    o.pair(74, 5);
+    o.pair(7, "");
+    o.pair(75, 16);
+    o.pair(76, 0);
+    o.pair(77, 2);
+    o.pair(78, 300);
+    o.real(147, 1.0);
+    o.real(148, 0.0);
+    o.real(149, 0.0);
+    o.pair(100, "AcDbLayout");
+    o.pair(1, name);
+    o.pair(70, 1);
+    o.pair(71, order);
+    o.real(10, 0.0);
+    o.real(20, 0.0);
+    o.real(11, 420.0);
+    o.real(21, 297.0);
+    o.point(12, Point3::new(0.0, 0.0, 0.0));
+    o.point(14, Point3::new(0.0, 0.0, 0.0));
+    o.point(15, Point3::new(0.0, 0.0, 0.0));
+    o.real(146, 0.0);
+    o.point(13, Point3::new(0.0, 0.0, 0.0));
+    o.vector(16, Vector3::new(1.0, 0.0, 0.0));
+    o.vector(17, Vector3::new(0.0, 1.0, 0.0));
+    o.pair(76, 0);
+    o.handle(330, record);
+}
+
+/// The classes section: every class the objects use, with its instance count.
+fn classes(o: &mut Out, metric: bool) {
+    o.pair(0, "SECTION");
+    o.pair(2, "CLASSES");
+    for c in &DRAWING_CLASSES {
+        let count = match c.dxf {
+            "LAYOUT" => 2,
+            "MATERIAL" => DEFAULT_MATERIALS.len(),
+            "VISUALSTYLE" => DEFAULT_VISUAL_STYLES.len(),
+            "SCALE" => default_scales(metric).len(),
+            "DICTIONARYVAR" => DEFAULT_VARIABLES.len(),
+            _ => 1,
+        };
+        o.pair(0, "CLASS");
+        o.pair(1, c.dxf);
+        o.pair(2, c.cpp);
+        o.pair(3, c.app);
+        o.pair(90, c.proxy_flags);
+        o.pair(91, count);
+        o.pair(280, 0);
+        o.pair(281, i32::from(c.entity));
+    }
+    o.pair(0, "ENDSEC");
+}
+
+/// The start of an object owned by a dictionary, with the dictionary as its reactor.
+fn owned_start(o: &mut Out, kind: &str, h: u64, owner: u64, subclass: &str) {
+    o.pair(0, kind);
+    o.handle(5, h);
+    o.pair(102, "{ACAD_REACTORS");
+    o.handle(330, owner);
+    o.pair(102, "}");
+    o.handle(330, owner);
+    o.pair(100, subclass);
+}
+
+/// A material: ambient and specular colours from the object, the diffuse colour given,
+/// and every map a file map without a file (planar, tiled, automatic identity transform).
+fn material(o: &mut Out, h: u64, owner: u64, name: &str) {
+    let m = DEFAULT_MATERIAL;
+    // A map: blend, source, file, projection, tiling, automatic transform, the matrix.
+    let map = |o: &mut Out, codes: [i32; 7]| {
+        o.real(codes[0], m.map_blend);
+        o.pair(codes[1], 1);
+        o.pair(codes[2], "");
+        o.pair(codes[3], 1);
+        o.pair(codes[4], 1);
+        o.pair(codes[5], 1);
+        for i in 0..16 {
+            o.real(codes[6], if i % 5 == 0 { 1.0 } else { 0.0 });
+        }
+    };
+    owned_start(o, "MATERIAL", h, owner, "AcDbMaterial");
+    o.pair(1, name);
+    o.pair(2, "");
+    o.pair(70, 0);
+    o.real(40, m.ambient_factor);
+    o.pair(71, 1);
+    o.real(41, m.diffuse_factor);
+    o.pair(91, m.diffuse_color as i32);
+    map(o, [42, 72, 3, 73, 74, 75, 43]);
+    o.real(44, m.gloss);
+    o.pair(76, 0);
+    o.real(45, m.specular_factor);
+    map(o, [46, 77, 4, 78, 79, 170, 47]);
+    map(o, [48, 171, 6, 172, 173, 174, 49]);
+    o.real(140, m.opacity);
+    map(o, [141, 175, 7, 176, 177, 178, 142]);
+    map(o, [143, 179, 8, 270, 271, 272, 144]);
+    o.real(145, m.refraction_index);
+    map(o, [146, 273, 9, 274, 275, 276, 147]);
+    o.pair(94, m.channel_flags);
+}
+
+/// A colour of a visual style: its index under `code` and, for a true colour, the colour
+/// value under the matching code from 420.
+fn style_color(o: &mut Out, code: i32, c: StyleColor) {
+    o.pair(code, c.index());
+    if let Some(rgb) = c.true_color() {
+        o.pair(code - 62 + 420, rgb);
+    }
+}
+
+/// A visual style in the layout of the release: the plain property list (2007), the first
+/// 28 properties under their own codes each followed by its operation (2010), or the
+/// numbered list of 58 properties under codes by kind (2013 and later).
+fn visual_style(o: &mut Out, h: u64, owner: u64, v: &VisualStyleDef, version: CadVersion) {
+    owned_start(o, "VISUALSTYLE", h, owner, "AcDbVisualStyle");
+    o.pair(2, v.name);
+    o.pair(70, v.style_type);
+    let pr = &v.props;
+    let internal = i32::from(v.internal_use);
+    match version {
+        CadVersion::R2007 => {
+            let modifiers = pr[3].int();
+            let sign = |bit: i32| if modifiers & bit == 0 { -1.0 } else { 1.0 };
+            o.pair(71, pr[0].int());
+            o.pair(72, pr[1].int());
+            o.pair(73, pr[2].int());
+            o.pair(90, modifiers);
+            o.real(40, sign(1) * pr[4].real());
+            o.real(41, sign(2) * pr[5].real());
+            style_color(o, 62, StyleColor::ByLayer);
+            style_color(o, 63, pr[6].color());
+            o.pair(74, pr[7].int());
+            o.pair(91, pr[8].int());
+            style_color(o, 64, pr[9].color());
+            style_color(o, 65, pr[10].color());
+            o.pair(75, pr[11].int());
+            o.pair(175, pr[12].int());
+            o.real(42, pr[13].real());
+            o.pair(92, pr[14].int() & 0xff);
+            style_color(o, 66, pr[15].color());
+            o.real(43, pr[16].real());
+            o.pair(76, pr[17].int());
+            o.pair(77, pr[18].int());
+            o.pair(78, pr[19].int());
+            style_color(o, 67, pr[20].color());
+            o.pair(79, pr[21].int());
+            o.pair(170, pr[22].int());
+            o.pair(171, pr[23].int());
+            o.pair(290, i32::from(pr[24].flag()));
+            o.pair(174, 0);
+            o.pair(93, pr[25].int());
+            o.real(44, pr[26].real());
+            o.pair(173, pr[27].int());
+            o.pair(291, internal);
+            o.real(45, 0.0);
+        }
+        CadVersion::R2010 => {
+            const CODES: [i32; PROPERTIES_2010] = [
+                71, 72, 73, 90, 40, 41, 63, 74, 91, 64, 65, 75, 175, 42, 92, 66, 43, 76, 77, 78,
+                67, 79, 170, 171, 290, 93, 44, 173,
+            ];
+            o.pair(177, 2);
+            o.pair(291, internal);
+            for (i, &code) in CODES.iter().enumerate() {
+                match pr[i] {
+                    StyleValue::Bool(b) => o.pair(code, i32::from(b)),
+                    StyleValue::Int(n) => o.pair(code, if i == 14 { n & 0xff } else { n }),
+                    StyleValue::Real(x) => o.real(code, x),
+                    StyleValue::Color(c) => style_color(o, code, c),
+                    StyleValue::Text(t) => o.pair(code, t),
+                }
+                o.pair(176, v.ops[i]);
+            }
+        }
+        CadVersion::R2013 | CadVersion::R2018 => {
+            o.pair(177, 3);
+            o.pair(291, internal);
+            o.pair(70, RECORDED_PROPERTIES);
+            for (i, value) in pr.iter().enumerate() {
+                match *value {
+                    StyleValue::Bool(b) => o.pair(290, i32::from(b)),
+                    StyleValue::Int(n) => o.pair(90, n),
+                    StyleValue::Real(x) => o.real(40, x),
+                    StyleValue::Color(c) => style_color(o, 62, c),
+                    StyleValue::Text(t) => o.pair(1, t),
+                }
+                o.pair(176, v.ops[i]);
+            }
+        }
+    }
+}
+
+/// The table style "Standard": margins and the data, title and header row styles.
+fn table_style(o: &mut Out, f: &Fixed, metric: bool) {
+    let t = standard_table_style(metric);
+    owned_start(
+        o,
+        "TABLESTYLE",
+        f.tablestyle,
+        f.tablestyle_dict,
+        "AcDbTableStyle",
+    );
+    o.pair(3, t.name);
+    o.pair(70, 0);
+    o.pair(71, 0);
+    o.real(40, t.horizontal_margin);
+    o.real(41, t.vertical_margin);
+    o.pair(280, 0);
+    o.pair(281, 0);
+    for (height, align) in [
+        (t.data_height, t.data_alignment),
+        (t.title_height, t.label_alignment),
+        (t.data_height, t.label_alignment),
+    ] {
+        o.pair(7, "Standard");
+        o.real(140, height);
+        o.pair(170, align);
+        o.pair(62, 0);
+        o.pair(63, 7);
+        o.pair(283, 0);
+        for i in 0..6 {
+            o.pair(274 + i, -2);
+            o.pair(284 + i, 1);
+            o.pair(64 + i, 0);
+        }
+        o.pair(90, 512);
+        o.pair(91, 0);
+        o.pair(1, "");
+    }
+}
+
+/// The multileader style "Standard".
+fn mleader_style(o: &mut Out, f: &Fixed, version: CadVersion) {
+    let m = STANDARD_MLEADER_STYLE;
+    let by_block = 0xc100_0000u32 as i32;
+    owned_start(
+        o,
+        "MLEADERSTYLE",
+        f.mleaderstyle,
+        f.mleaderstyle_dict,
+        "AcDbMLeaderStyle",
+    );
+    o.pair(179, 2);
+    o.pair(170, m.content_type);
+    o.pair(171, m.mleader_order);
+    o.pair(172, m.leader_order);
+    o.pair(90, m.max_points);
+    o.real(40, 0.0);
+    o.real(41, 0.0);
+    o.pair(173, m.leader_type);
+    o.pair(91, by_block);
+    o.handle(340, f.lt_byblock);
+    o.pair(92, m.line_weight);
+    o.pair(290, i32::from(m.landing));
+    o.real(42, m.landing_gap);
+    o.pair(291, i32::from(m.dogleg));
+    o.real(43, m.landing_distance);
+    o.pair(3, m.name);
+    o.real(44, m.arrow_size);
+    o.pair(300, "");
+    o.handle(342, f.style_standard);
+    o.pair(174, m.attachment);
+    o.pair(178, m.attachment);
+    o.pair(175, m.text_angle_type);
+    o.pair(176, 0);
+    o.pair(93, by_block);
+    o.real(45, m.text_height);
+    o.pair(292, 0);
+    o.pair(297, 0);
+    o.real(46, m.align_space);
+    o.pair(94, by_block);
+    o.real(47, 1.0);
+    o.real(49, 1.0);
+    o.real(140, 1.0);
+    o.pair(293, 0);
+    o.real(141, 0.0);
+    o.pair(294, 1);
+    o.pair(177, 0);
+    o.real(142, m.scale);
+    o.pair(295, 0);
+    o.pair(296, 0);
+    o.real(143, m.break_size);
+    o.pair(271, 0);
+    o.pair(272, m.vertical_attachment);
+    o.pair(273, m.vertical_attachment);
+    if matches!(version, CadVersion::R2013 | CadVersion::R2018) {
+        o.pair(298, 0);
+    }
+}
+
+fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
+    o.pair(0, "SECTION");
+    o.pair(2, "OBJECTS");
+    let mut named = vec![
+        ("ACAD_COLOR", f.color_dict),
+        ("ACAD_GROUP", f.group_dict),
+        ("ACAD_LAYOUT", f.layout_dict),
+        ("ACAD_MATERIAL", f.material_dict),
+        ("ACAD_MLEADERSTYLE", f.mleaderstyle_dict),
+        ("ACAD_MLINESTYLE", f.mlinestyle_dict),
+        ("ACAD_PLOTSETTINGS", f.plotsettings_dict),
+        ("ACAD_PLOTSTYLENAME", f.plotstyle_dict),
+        ("ACAD_SCALELIST", f.scalelist_dict),
+        ("ACAD_TABLESTYLE", f.tablestyle_dict),
+        ("ACAD_VISUALSTYLE", f.visualstyle_dict),
+        ("AcDbVariableDictionary", f.variable_dict),
+    ];
+    named.sort_by_key(|(n, _)| *n);
+    dictionary(o, f.root_dict, 0, &named);
+    for h in [f.color_dict, f.group_dict, f.plotsettings_dict] {
+        dictionary(o, h, f.root_dict, &[]);
+    }
+    dictionary(
+        o,
+        f.layout_dict,
+        f.root_dict,
+        &[("Model", f.model_layout), ("Layout1", f.paper_layout)],
+    );
+    let materials: Vec<(&str, u64)> = DEFAULT_MATERIALS
+        .iter()
+        .copied()
+        .zip(f.materials.iter().copied())
+        .collect();
+    dictionary(o, f.material_dict, f.root_dict, &materials);
+    dictionary(
+        o,
+        f.mleaderstyle_dict,
+        f.root_dict,
+        &[(STANDARD_MLEADER_STYLE.name, f.mleaderstyle)],
+    );
+    dictionary(
+        o,
+        f.mlinestyle_dict,
+        f.root_dict,
+        &[("Standard", f.mlinestyle)],
+    );
+    let scale_keys: Vec<String> = (0..default_scales(db.measurement != 0).len())
+        .map(|i| format!("A{i}"))
+        .collect();
+    let scales: Vec<(&str, u64)> = scale_keys
+        .iter()
+        .map(String::as_str)
+        .zip(f.scales.iter().copied())
+        .collect();
+    dictionary(o, f.scalelist_dict, f.root_dict, &scales);
+    dictionary(
+        o,
+        f.tablestyle_dict,
+        f.root_dict,
+        &[("Standard", f.tablestyle)],
+    );
+    let mut styles: Vec<(&str, u64)> = DEFAULT_VISUAL_STYLES
+        .iter()
+        .map(|v| v.name)
+        .zip(f.visual_styles.iter().copied())
+        .collect();
+    styles.sort_by_key(|(n, _)| *n);
+    dictionary(o, f.visualstyle_dict, f.root_dict, &styles);
+    let mut variables: Vec<(&str, u64)> = DEFAULT_VARIABLES
+        .iter()
+        .map(|v| v.0)
+        .zip(f.variables.iter().copied())
+        .collect();
+    variables.sort_by_key(|(n, _)| *n);
+    dictionary(o, f.variable_dict, f.root_dict, &variables);
+    o.pair(0, "ACDBDICTIONARYWDFLT");
+    o.handle(5, f.plotstyle_dict);
+    o.handle(330, f.root_dict);
+    o.pair(100, "AcDbDictionary");
+    o.pair(281, 1);
+    o.pair(3, "Normal");
+    o.handle(350, f.plotstyle_normal);
+    o.pair(100, "AcDbDictionaryWithDefault");
+    o.handle(340, f.plotstyle_normal);
+    o.pair(0, "ACDBPLACEHOLDER");
+    o.handle(5, f.plotstyle_normal);
+    o.handle(330, f.plotstyle_dict);
+    layout(
+        o,
+        f.model_layout,
+        f.layout_dict,
+        "Model",
+        0,
+        f.model_record,
+        false,
+    );
+    layout(
+        o,
+        f.paper_layout,
+        f.layout_dict,
+        "Layout1",
+        1,
+        f.paper_record,
+        true,
+    );
+
+    // Multiline style "Standard": two ByLayer lines half a unit either side.
+    owned_start(
+        o,
+        "MLINESTYLE",
+        f.mlinestyle,
+        f.mlinestyle_dict,
+        "AcDbMlineStyle",
+    );
+    o.pair(2, "Standard");
+    o.pair(70, 0);
+    o.pair(3, "");
+    o.pair(62, 256);
+    o.real(51, 90.0);
+    o.real(52, 90.0);
+    o.pair(71, 2);
+    for offset in [0.5, -0.5] {
+        o.real(49, offset);
+        o.pair(62, 256);
+        o.pair(6, "BYLAYER");
+    }
+
+    for (&name, &h) in DEFAULT_MATERIALS.iter().zip(&f.materials) {
+        material(o, h, f.material_dict, name);
+    }
+    for (v, &h) in DEFAULT_VISUAL_STYLES.iter().zip(&f.visual_styles) {
+        visual_style(o, h, f.visualstyle_dict, v, version);
+    }
+    for (sc, &h) in default_scales(db.measurement != 0).iter().zip(&f.scales) {
+        owned_start(o, "SCALE", h, f.scalelist_dict, "AcDbScale");
+        o.pair(70, 0);
+        o.pair(300, sc.name);
+        o.real(140, sc.paper_units);
+        o.real(141, sc.drawing_units);
+        o.pair(290, i32::from(sc.unit_scale));
+    }
+    for (&(_, value), &h) in DEFAULT_VARIABLES.iter().zip(&f.variables) {
+        owned_start(
+            o,
+            "DICTIONARYVAR",
+            h,
+            f.variable_dict,
+            "DictionaryVariables",
+        );
+        o.pair(280, 0);
+        o.pair(1, value);
+    }
+    table_style(o, f, db.measurement != 0);
+    mleader_style(o, f, version);
+    o.pair(0, "ENDSEC");
+}
+
+/// One group of a DXF file: the group code and its value text (trimmed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DxfPair {
+    /// The group code.
+    pub code: i32,
+    /// The value.
+    pub value: String,
+}
+
+/// The sentinel a binary DXF file starts with.
+pub const BINARY_SENTINEL: &[u8; 22] = b"AutoCAD Binary DXF\r\n\x1a\0";
+
+/// Splits a DXF file, text or binary, into its groups.
+///
+/// Text: line ends may be LF or CRLF; a UTF-8 byte-order mark is skipped; a file of an odd
+/// number of lines loses its dangling last line. Text that is not UTF-8 is read as Latin-1
+/// (the code page of older files).
+///
+/// Binary: group codes are two bytes little-endian (one byte, with 255 escaping a two-byte
+/// extended-data code, in files of release 12 and older, told by `$ACADVER`); values are
+/// read by code range: 16-bit integers (60–79, 170–179, 270–289, 370–389, 400–409,
+/// 1060–1070), 32-bit (90–99, 420–459, 1071), 64-bit (160–169), doubles (10–59, 110–149,
+/// 210–239, 460–469, 1010–1059), one-byte booleans (290–299), length-prefixed binary
+/// chunks (310–319, 1004, given back as hexadecimal) and zero-terminated strings (all
+/// others). Numbers are given back in their shortest exact text.
+///
+/// # Errors
+/// A group code that is not an integer, or a binary file cut short.
+pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
+    if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL.as_slice()) {
+        return parse_binary_pairs(bytes, body);
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let text: std::borrow::Cow<str> = match std::str::from_utf8(bytes) {
+        Ok(s) => s.into(),
+        Err(_) => bytes
+            .iter()
+            .map(|&b| char::from(b))
+            .collect::<String>()
+            .into(),
+    };
+    let mut lines = text.lines();
+    let mut out = Vec::new();
+    let mut line_no = 0usize;
+    while let Some(code) = lines.next() {
+        line_no += 1;
+        let Some(value) = lines.next() else { break };
+        let code = code.trim();
+        let code: i32 = code.parse().map_err(|_| {
+            crate::error::TranslatorError::parse(format!(
+                "DXF line {line_no}: group code expected, found {code:?}"
+            ))
+        })?;
+        line_no += 1;
+        out.push(DxfPair {
+            code,
+            value: value.trim_end_matches('\r').trim().to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
+    let short = || crate::error::TranslatorError::parse("binary DXF cut short");
+    // The release decides the group code width.
+    let head = &whole[..whole.len().min(1024)];
+    let version = head
+        .windows(8)
+        .position(|w| w == b"$ACADVER")
+        .and_then(|i| {
+            // Past the name, its terminating zero and the value's group code: one byte
+            // (release 12) or two.
+            let mut k = i + 10;
+            if head.get(k) != Some(&b'A') {
+                k += 1;
+            }
+            head.get(k..k + 6)
+        })
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+        .unwrap_or_else(|| "AC1009".into());
+    let r12 = version.as_str() <= "AC1009";
+    let utf8 = version.as_str() >= "AC1021";
+    let mut out = Vec::new();
+    let mut i = 0;
+    let take = |i: &mut usize, n: usize| -> crate::error::Result<&[u8]> {
+        let v = body.get(*i..*i + n).ok_or_else(short)?;
+        *i += n;
+        Ok(v)
+    };
+    while i < body.len() {
+        let code = if r12 {
+            let c = take(&mut i, 1)?[0];
+            if c == 255 {
+                let b = take(&mut i, 2)?;
+                i32::from(u16::from_le_bytes([b[0], b[1]]))
+            } else {
+                i32::from(c)
+            }
+        } else {
+            let b = take(&mut i, 2)?;
+            i32::from(u16::from_le_bytes([b[0], b[1]]))
+        };
+        let in_ = |ranges: &[(i32, i32)]| ranges.iter().any(|&(a, b)| (a..=b).contains(&code));
+        let value = if (310..=319).contains(&code) || code == 1004 {
+            let n = take(&mut i, 1)?[0] as usize;
+            take(&mut i, n)?
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if in_(&[
+            (60, 79),
+            (170, 179),
+            (270, 289),
+            (370, 389),
+            (400, 409),
+            (1060, 1070),
+        ]) {
+            let b = take(&mut i, 2)?;
+            i16::from_le_bytes([b[0], b[1]]).to_string()
+        } else if in_(&[(90, 99), (420, 459), (1071, 1071)]) {
+            let b = take(&mut i, 4)?;
+            i32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string()
+        } else if in_(&[(160, 169)]) {
+            let b = take(&mut i, 8)?;
+            i64::from_le_bytes(b.try_into().map_err(|_| short())?).to_string()
+        } else if in_(&[(10, 59), (110, 149), (210, 239), (460, 469), (1010, 1059)]) {
+            let b = take(&mut i, 8)?;
+            let v = f64::from_le_bytes(b.try_into().map_err(|_| short())?);
+            format!("{v:?}")
+        } else if in_(&[(290, 299)]) {
+            take(&mut i, 1)?[0].to_string()
+        } else {
+            let end = body[i..].iter().position(|&b| b == 0).ok_or_else(short)?;
+            let raw = take(&mut i, end)?;
+            i += 1;
+            match std::str::from_utf8(raw) {
+                Ok(s) if utf8 || raw.is_ascii() => s.to_owned(),
+                _ => raw.iter().map(|&b| char::from(b)).collect(),
+            }
+        };
+        out.push(DxfPair { code, value });
+    }
+    Ok(out)
+}
+
+/// What a DXF read gives besides the database: entity kinds that were met but not taken,
+/// with counts, in order of first meeting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DxfReadReport {
+    /// Kinds skipped and how often.
+    pub skipped: Vec<(String, usize)>,
+}
+
+impl DxfReadReport {
+    fn skip(&mut self, kind: &str) {
+        if let Some(e) = self.skipped.iter_mut().find(|(k, _)| k == kind) {
+            e.1 += 1;
+        } else {
+            self.skipped.push((kind.to_owned(), 1));
+        }
+    }
+}
+
+/// Reads a text DXF into a database: the header's `$INSUNITS`, `$MEASUREMENT`, `$SURFU`
+/// and `$SURFV`, the layer table, block definitions (model and paper space blocks are
+/// not definitions) and the model-space entities of the kinds the database holds. Entities
+/// in paper space and kinds the database cannot hold are skipped and reported. A 2D
+/// polyline is read as a lightweight polyline; curve-fitted and mesh polylines other than
+/// polyface meshes are skipped.
+///
+/// # Errors
+/// A file that is not DXF (no sections) or a malformed group.
+pub fn read_dxf(bytes: &[u8]) -> crate::error::Result<(CadDatabase, DxfReadReport)> {
+    let pairs = parse_pairs(bytes)?;
+    if !pairs.iter().any(|p| p.code == 0 && p.value == "SECTION") {
+        return Err(crate::error::TranslatorError::parse(
+            "not a DXF file: no sections",
+        ));
+    }
+    let mut db = CadDatabase::new();
+    let mut report = DxfReadReport::default();
+    let sections = sections(&pairs);
+    // Block definitions in file order, so references resolve to indices wherever they
+    // stand.
+    let block_names: Vec<String> = sections
+        .iter()
+        .filter(|(n, _)| *n == "BLOCKS")
+        .flat_map(|(_, body)| {
+            body.iter()
+                .enumerate()
+                .filter(|(_, p)| p.code == 0 && p.value == "BLOCK")
+                .map(|(k, _)| group(body, k + 1, 2).unwrap_or_default())
+        })
+        .filter(|n| !is_layout_block(n))
+        .collect();
+    let mut cx = ReadCx {
+        block_names: &block_names,
+        report: &mut report,
+    };
+    for (name, body) in &sections {
+        match *name {
+            "HEADER" => read_header(body, &mut db),
+            "TABLES" => read_layers(body, &mut db),
+            _ => {}
+        }
+    }
+    for (name, body) in &sections {
+        match *name {
+            "BLOCKS" => read_blocks(body, &mut db, &mut cx),
+            "ENTITIES" => {
+                let ents = read_entities(body, &mut db, &mut cx);
+                db.entities = ents;
+            }
+            _ => {}
+        }
+    }
+    Ok((db, report))
+}
+
+/// The sections of a file: name and body, in order.
+pub(crate) fn sections(pairs: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < pairs.len() {
+        if pairs[i].code == 0 && pairs[i].value == "SECTION" {
+            let name = pairs
+                .get(i + 1)
+                .filter(|p| p.code == 2)
+                .map_or("", |p| p.value.as_str());
+            let end = (i..pairs.len())
+                .find(|&k| pairs[k].code == 0 && pairs[k].value == "ENDSEC")
+                .unwrap_or(pairs.len());
+            out.push((name, &pairs[(i + 2).min(end)..end]));
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whether a block is a layout's own (model or paper space) rather than a definition.
+pub(crate) fn is_layout_block(name: &str) -> bool {
+    // Release 12 files mark them with `$` instead of `*`.
+    let n = name.to_ascii_lowercase();
+    n.strip_prefix(['*', '$'])
+        .is_some_and(|n| n.starts_with("model_space") || n.starts_with("paper_space"))
+}
+
+/// The value of the first group with a code in the object starting at `from` (up to the
+/// next group 0).
+pub(crate) fn group(body: &[DxfPair], from: usize, code: i32) -> Option<String> {
+    body[from.min(body.len())..]
+        .iter()
+        .take_while(|p| p.code != 0)
+        .find(|p| p.code == code)
+        .map(|p| p.value.clone())
+}
+
+struct ReadCx<'a> {
+    block_names: &'a [String],
+    report: &'a mut DxfReadReport,
+}
+
+/// The objects of a section body: each object's kind and its groups after the 0 group.
+pub(crate) fn objects_of(body: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if body[i].code == 0 {
+            let end = (i + 1..body.len())
+                .find(|&k| body[k].code == 0)
+                .unwrap_or(body.len());
+            out.push((body[i].value.as_str(), &body[i + 1..end]));
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+pub(crate) fn num(groups: &[DxfPair], code: i32) -> Option<f64> {
+    groups
+        .iter()
+        .find(|p| p.code == code)
+        .and_then(|p| p.value.parse().ok())
+}
+
+pub(crate) fn int(groups: &[DxfPair], code: i32) -> Option<i64> {
+    groups.iter().find(|p| p.code == code).and_then(|p| {
+        p.value
+            .parse::<i64>()
+            .ok()
+            .or_else(|| p.value.parse::<f64>().ok().map(|f| f as i64))
+    })
+}
+
+pub(crate) fn text(groups: &[DxfPair], code: i32) -> Option<&str> {
+    groups
+        .iter()
+        .find(|p| p.code == code)
+        .map(|p| p.value.as_str())
+}
+
+pub(crate) fn point(groups: &[DxfPair], code: i32) -> Point3 {
+    Point3::new(
+        num(groups, code).unwrap_or(0.0),
+        num(groups, code + 10).unwrap_or(0.0),
+        num(groups, code + 20).unwrap_or(0.0),
+    )
+}
+
+pub(crate) fn extrusion(groups: &[DxfPair]) -> Vector3 {
+    let n = Vector3::new(
+        num(groups, 210).unwrap_or(0.0),
+        num(groups, 220).unwrap_or(0.0),
+        num(groups, 230).unwrap_or(1.0),
+    );
+    if n.length() > 1e-12 {
+        n.normalized()
+    } else {
+        Vector3::new(0.0, 0.0, 1.0)
+    }
+}
+
+fn read_header(body: &[DxfPair], db: &mut CadDatabase) {
+    let mut i = 0;
+    while i < body.len() {
+        if body[i].code == 9 {
+            let name = body[i].value.as_str();
+            let v = body
+                .get(i + 1)
+                .and_then(|p| p.value.parse::<i64>().ok())
+                .and_then(|v| i16::try_from(v).ok());
+            match (name, v) {
+                ("$INSUNITS", Some(v)) => db.insunits = v,
+                ("$MEASUREMENT", Some(v)) => db.measurement = v,
+                ("$SURFU", Some(v)) => db.surfu = v,
+                ("$SURFV", Some(v)) => db.surfv = v,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+}
+
+fn read_layers(body: &[DxfPair], db: &mut CadDatabase) {
+    for (kind, g) in objects_of(body) {
+        if kind != "LAYER" {
+            continue;
+        }
+        let Some(name) = text(g, 2) else { continue };
+        let color = int(g, 62).unwrap_or(7);
+        let idx = db.layer(name);
+        let l = &mut db.layers[idx];
+        l.on = color >= 0;
+        l.color = i16::try_from(color.unsigned_abs().clamp(1, 255)).unwrap_or(7);
+        l.true_color = int(g, 420).map(|c| {
+            let c = c as u32;
+            [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+        });
+        if let Some(lt) = text(g, 6) {
+            l.linetype = lt.to_owned();
+        }
+        l.frozen = int(g, 70).unwrap_or(0) & 1 != 0;
+        l.plot = int(g, 290).unwrap_or(1) != 0;
+        l.line_weight = int(g, 370)
+            .and_then(|v| i16::try_from(v).ok())
+            .unwrap_or(-3);
+    }
+}
+
+fn read_blocks(body: &[DxfPair], db: &mut CadDatabase, cx: &mut ReadCx) {
+    let objs = objects_of(body);
+    let mut k = 0;
+    while k < objs.len() {
+        let (kind, g) = objs[k];
+        if kind != "BLOCK" {
+            k += 1;
+            continue;
+        }
+        let name = text(g, 2).unwrap_or("").to_owned();
+        let base = point(g, 10);
+        let end = (k + 1..objs.len())
+            .find(|&j| objs[j].0 == "ENDBLK")
+            .unwrap_or(objs.len());
+        if !is_layout_block(&name) {
+            let entities = read_objects(&objs[k + 1..end], db, cx);
+            db.blocks.push(CadBlock {
+                name,
+                base,
+                entities,
+            });
+        }
+        k = end + 1;
+    }
+}
+
+fn read_entities(body: &[DxfPair], db: &mut CadDatabase, cx: &mut ReadCx) -> Vec<CadEntity> {
+    let objs = objects_of(body);
+    read_objects(&objs, db, cx)
+}
+
+/// Reads entity objects (with their vertex runs) into database entities.
+fn read_objects(
+    objs: &[(&str, &[DxfPair])],
+    db: &mut CadDatabase,
+    cx: &mut ReadCx,
+) -> Vec<CadEntity> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < objs.len() {
+        let (kind, g) = objs[k];
+        k += 1;
+        // The vertices of an old-style polyline follow it up to its end marker.
+        let mut vertices: Vec<&[DxfPair]> = Vec::new();
+        if kind == "POLYLINE" {
+            while k < objs.len() && objs[k].0 == "VERTEX" {
+                vertices.push(objs[k].1);
+                k += 1;
+            }
+            if k < objs.len() && objs[k].0 == "SEQEND" {
+                k += 1;
+            }
+        }
+        if int(g, 67).unwrap_or(0) == 1 {
+            cx.report.skip(kind);
+            continue;
+        }
+        let layer = db.layer(text(g, 8).unwrap_or("0"));
+        let color = match (int(g, 420), int(g, 62)) {
+            (Some(c), _) => {
+                let c = c as u32;
+                CadColor::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8])
+            }
+            (None, Some(0)) => CadColor::ByBlock,
+            (None, Some(i)) if (1..=255).contains(&i) => CadColor::Index(i as i16),
+            _ => CadColor::ByLayer,
+        };
+        let Some(kind_value) = read_kind(kind, g, &vertices, cx) else {
+            cx.report.skip(kind);
+            continue;
+        };
+        out.push(CadEntity {
+            layer,
+            color,
+            invisible: int(g, 60).unwrap_or(0) == 1,
+            kind: kind_value,
+        });
+    }
+    out
+}
+
+fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) -> Option<CadKind> {
+    Some(match kind {
+        "LINE" => CadKind::Line {
+            start: point(g, 10),
+            end: point(g, 11),
+        },
+        "CIRCLE" => CadKind::Circle {
+            center: point(g, 10),
+            radius: num(g, 40)?,
+            normal: extrusion(g),
+        },
+        "ARC" => CadKind::Arc {
+            center: point(g, 10),
+            radius: num(g, 40)?,
+            start_angle: num(g, 50)?.to_radians(),
+            end_angle: num(g, 51)?.to_radians(),
+            normal: extrusion(g),
+        },
+        "ELLIPSE" => CadKind::Ellipse {
+            center: point(g, 10),
+            major_axis: {
+                let p = point(g, 11);
+                Vector3::new(p.x, p.y, p.z)
+            },
+            normal: extrusion(g),
+            ratio: num(g, 40)?,
+            start: num(g, 41).unwrap_or(0.0),
+            end: num(g, 42).unwrap_or(std::f64::consts::TAU),
+        },
+        "SPLINE" => {
+            let flags = int(g, 70).unwrap_or(0);
+            let knots: Vec<f64> = g
+                .iter()
+                .filter(|p| p.code == 40)
+                .filter_map(|p| p.value.parse().ok())
+                .collect();
+            let weights: Vec<f64> = g
+                .iter()
+                .filter(|p| p.code == 41)
+                .filter_map(|p| p.value.parse().ok())
+                .collect();
+            let control_points = coords(g, 10);
+            if control_points.is_empty() {
+                // A fit-point-only spline has no control polygon to keep.
+                return None;
+            }
+            CadKind::Spline {
+                degree: u32::try_from(int(g, 71).unwrap_or(3)).ok()?,
+                knots,
+                control_points,
+                weights,
+                closed: flags & 1 != 0,
+                periodic: flags & 2 != 0,
+            }
+        }
+        "LWPOLYLINE" => {
+            let mut vs = Vec::new();
+            for p in g {
+                match p.code {
+                    10 => vs.push(LwVertex {
+                        x: p.value.parse().unwrap_or(0.0),
+                        y: 0.0,
+                        bulge: 0.0,
+                    }),
+                    20 => {
+                        if let Some(v) = vs.last_mut() {
+                            v.y = p.value.parse().unwrap_or(0.0);
+                        }
+                    }
+                    42 => {
+                        if let Some(v) = vs.last_mut() {
+                            v.bulge = p.value.parse().unwrap_or(0.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            CadKind::LwPolyline {
+                vertices: vs,
+                elevation: num(g, 38).unwrap_or(0.0),
+                normal: extrusion(g),
+                closed: int(g, 70).unwrap_or(0) & 1 != 0,
+            }
+        }
+        "POLYLINE" => {
+            let flags = int(g, 70).unwrap_or(0);
+            if flags & 64 != 0 {
+                let mut vs = Vec::new();
+                let mut faces = Vec::new();
+                for v in vertices {
+                    let vf = int(v, 70).unwrap_or(0);
+                    if vf & 64 != 0 {
+                        vs.push(point(v, 10));
+                    } else if vf & 128 != 0 {
+                        let mut f = [0u32; 4];
+                        for (n, code) in (71..=74).enumerate() {
+                            f[n] = int(v, code).map_or(0, |i| i.unsigned_abs() as u32);
+                        }
+                        faces.push(f);
+                    }
+                }
+                CadKind::PolyfaceMesh {
+                    vertices: vs,
+                    faces,
+                }
+            } else if flags & 8 != 0 {
+                CadKind::Polyline3d {
+                    points: vertices.iter().map(|v| point(v, 10)).collect(),
+                    closed: flags & 1 != 0,
+                }
+            } else if flags & (2 | 4 | 16) == 0 {
+                CadKind::LwPolyline {
+                    vertices: vertices
+                        .iter()
+                        .map(|v| LwVertex {
+                            x: num(v, 10).unwrap_or(0.0),
+                            y: num(v, 20).unwrap_or(0.0),
+                            bulge: num(v, 42).unwrap_or(0.0),
+                        })
+                        .collect(),
+                    elevation: num(g, 30).unwrap_or(0.0),
+                    normal: extrusion(g),
+                    closed: flags & 1 != 0,
+                }
+            } else {
+                return None;
+            }
+        }
+        "POINT" => CadKind::Point(point(g, 10)),
+        "INSERT" => {
+            let name = text(g, 2)?;
+            let block = cx
+                .block_names
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case(name))?;
+            CadKind::Insert {
+                block,
+                position: point(g, 10),
+                scale: [
+                    num(g, 41).unwrap_or(1.0),
+                    num(g, 42).unwrap_or(1.0),
+                    num(g, 43).unwrap_or(1.0),
+                ],
+                rotation: num(g, 50).unwrap_or(0.0).to_radians(),
+                normal: extrusion(g),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// All points of a coordinate group in order (X codes start a point).
+pub(crate) fn coords(g: &[DxfPair], code: i32) -> Vec<Point3> {
+    let mut out: Vec<Point3> = Vec::new();
+    for p in g {
+        let v: f64 = p.value.parse().unwrap_or(0.0);
+        if p.code == code {
+            out.push(Point3::new(v, 0.0, 0.0));
+        } else if p.code == code + 10 {
+            if let Some(q) = out.last_mut() {
+                q.y = v;
+            }
+        } else if p.code == code + 20
+            && let Some(q) = out.last_mut()
+        {
+            q.z = v;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::formats::cad::{CadLayer, LwVertex};
+
+    /// A database with every entity kind, a block and its reference, an off layer, a
+    /// frozen layer, a true-colour entity and an extra linetype.
+    pub(crate) fn sample() -> CadDatabase {
+        let mut db = CadDatabase::new();
+        db.insunits = 4;
+        db.surfu = 2;
+        db.surfv = 2;
+        let outer = db.layer("OUTER_PROFILES");
+        let bend = db.layer("BEND");
+        db.layers[bend].linetype = "CENTER".into();
+        db.layers[bend].color = 1;
+        let off = db.layer("Hidden stuff");
+        db.layers[off].on = false;
+        let frozen = db.layer("Frozen");
+        db.layers[frozen].frozen = true;
+        db.layers[frozen].plot = false;
+        db.layers[frozen].true_color = Some([10, 20, 30]);
+        db.layers[frozen].line_weight = 50;
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let p = Point3::new;
+        let kinds = vec![
+            CadKind::Line {
+                start: p(0.0, 0.0, 0.0),
+                end: p(10.0, 0.1, 0.0),
+            },
+            CadKind::Circle {
+                center: p(5.0, 5.0, 0.0),
+                radius: 2.5,
+                normal: z,
+            },
+            CadKind::Arc {
+                center: p(-1.0, 2.0, 0.5),
+                radius: 1.25,
+                start_angle: 0.25,
+                end_angle: 2.0,
+                normal: Vector3::new(0.0, 0.6, 0.8),
+            },
+            CadKind::Ellipse {
+                center: p(1.0, 1.0, 0.0),
+                major_axis: Vector3::new(3.0, 0.0, 0.0),
+                normal: z,
+                ratio: 0.5,
+                start: 0.0,
+                end: std::f64::consts::PI,
+            },
+            CadKind::Spline {
+                degree: 2,
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                control_points: vec![p(0.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(2.0, 0.0, 0.0)],
+                weights: vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+                closed: false,
+                periodic: false,
+            },
+            CadKind::LwPolyline {
+                vertices: vec![
+                    LwVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        bulge: 0.0,
+                    },
+                    LwVertex {
+                        x: 4.0,
+                        y: 0.0,
+                        bulge: 0.41421356237309503,
+                    },
+                    LwVertex {
+                        x: 6.0,
+                        y: 2.0,
+                        bulge: 0.0,
+                    },
+                ],
+                elevation: 0.75,
+                normal: z,
+                closed: true,
+            },
+            CadKind::Polyline3d {
+                points: vec![p(0.0, 0.0, 0.0), p(1.0, 0.0, 1.0), p(1.0, 1.0, 2.0)],
+                closed: false,
+            },
+            CadKind::PolyfaceMesh {
+                vertices: vec![
+                    p(0.0, 0.0, 0.0),
+                    p(1.0, 0.0, 0.0),
+                    p(1.0, 1.0, 0.0),
+                    p(0.0, 1.0, 0.0),
+                ],
+                faces: vec![[1, 2, 3, 0], [1, 3, 4, 0]],
+            },
+            CadKind::Point(p(3.0, 4.0, 5.0)),
+        ];
+        for (n, kind) in kinds.into_iter().enumerate() {
+            let mut e = CadEntity::new(if n % 2 == 0 { outer } else { bend }, kind);
+            if n == 1 {
+                e.color = CadColor::Rgb([200, 100, 50]);
+            }
+            if n == 2 {
+                e.color = CadColor::Index(3);
+            }
+            if n == 3 {
+                e.color = CadColor::ByBlock;
+                e.invisible = true;
+            }
+            db.entities.push(e);
+        }
+        db.blocks.push(CadBlock {
+            name: "Part 1".into(),
+            base: p(0.0, 0.0, 0.0),
+            entities: vec![CadEntity::new(
+                0,
+                CadKind::Line {
+                    start: p(0.0, 0.0, 0.0),
+                    end: p(1.0, 2.0, 3.0),
+                },
+            )],
+        });
+        db.entities.push(CadEntity::new(
+            outer,
+            CadKind::Insert {
+                block: 0,
+                position: p(10.0, 20.0, 0.0),
+                scale: [1.0, 1.0, 1.0],
+                rotation: 0.5,
+                normal: z,
+            },
+        ));
+        let _ = CadLayer::new("unused");
+        db
+    }
+
+    #[test]
+    fn reals_print_with_sixteen_places() {
+        assert_eq!(real(0.0), "0.0");
+        assert_eq!(real(-0.0), "0.0");
+        assert_eq!(real(1.0), "1.0");
+        assert_eq!(real(0.1), "0.1");
+        assert_eq!(real(-2.5), "-2.5");
+        assert_eq!(real(1.0 / 3.0), "0.3333333333333333");
+        assert_eq!(real(1e-17), "0.0");
+        assert_eq!(real(123456.789), "123456.7890000000043074");
+        assert_eq!(real(f64::NAN), "0.0");
+    }
+
+    #[test]
+    fn pairs_tolerate_crlf_and_latin1() {
+        let p = parse_pairs(b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  1\r\ncaf\xe9\r\n").unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].code, 0);
+        assert_eq!(p[1].value, "HEADER");
+        assert_eq!(p[2].value, "caf\u{e9}");
+        assert!(parse_pairs(b"x\ny\n").is_err());
+        assert!(read_dxf(b"  0\nEOF\n").is_err());
+        // A binary file with no sections is not a drawing; one cut short is malformed.
+        assert!(read_dxf(b"AutoCAD Binary DXF\r\n\x1a\0").is_err());
+        assert!(parse_pairs(b"AutoCAD Binary DXF\r\n\x1a\0\x0a\x00\x01").is_err());
+        assert!(is_layout_block("$MODEL_SPACE") && is_layout_block("*Paper_Space0"));
+        assert!(!is_layout_block("Model_Space part"));
+    }
+
+    /// The groups of a text DXF as a binary DXF (two-byte codes).
+    fn to_binary(pairs: &[DxfPair]) -> Vec<u8> {
+        let mut out = BINARY_SENTINEL.to_vec();
+        for p in pairs {
+            out.extend_from_slice(&(p.code as u16).to_le_bytes());
+            let c = p.code;
+            let in_ = |a: i32, b: i32| (a..=b).contains(&c);
+            if in_(60, 79) || in_(170, 179) || in_(270, 289) || in_(370, 389) {
+                out.extend_from_slice(&p.value.parse::<i16>().unwrap().to_le_bytes());
+            } else if in_(90, 99) || in_(420, 459) {
+                out.extend_from_slice(&p.value.parse::<i32>().unwrap().to_le_bytes());
+            } else if in_(10, 59) || in_(110, 149) || in_(210, 239) {
+                out.extend_from_slice(&p.value.parse::<f64>().unwrap().to_le_bytes());
+            } else if in_(290, 299) {
+                out.push(p.value.parse::<u8>().unwrap());
+            } else {
+                out.extend_from_slice(p.value.as_bytes());
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn binary_dxf_reads_like_text() {
+        let text = write_dxf(&sample(), CadVersion::R2018);
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let bin = to_binary(&pairs);
+        let back = parse_pairs(&bin).unwrap();
+        assert_eq!(back.len(), pairs.len());
+        let (a, _) = read_dxf(text.as_bytes()).unwrap();
+        let (b, report) = read_dxf(&bin).unwrap();
+        assert!(report.skipped.is_empty());
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn writes_and_reads_back_every_kind() {
+        let db = sample();
+        let text = write_dxf(&db, CadVersion::R2018);
+        std::fs::write(
+            std::env::temp_dir().join("cw_translators_dxf_sample.dxf"),
+            &text,
+        )
+        .unwrap();
+        assert!(text.contains("$ACADVER\n  1\nAC1032\n"));
+        assert!(text.ends_with("  0\nEOF\n"));
+        let (back, report) = read_dxf(text.as_bytes()).unwrap();
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert_eq!(back.insunits, 4);
+        assert_eq!((back.surfu, back.surfv), (2, 2));
+        assert_eq!(back.layers, db.layers);
+        assert_eq!(back.blocks, db.blocks);
+        assert_eq!(back.entities.len(), db.entities.len());
+        for (a, b) in back.entities.iter().zip(&db.entities) {
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.color, b.color);
+            assert_eq!(a.invisible, b.invisible);
+            assert_close(&format!("{:?}", a.kind), &format!("{:?}", b.kind));
+        }
+        // Written again, the read database gives the same text.
+        assert_eq!(write_dxf(&back, CadVersion::R2018), text);
+    }
+
+    /// Two debug forms that agree in everything but the last digits of their numbers
+    /// (16 decimal places, angles through degrees).
+    fn assert_close(a: &str, b: &str) {
+        let split = |s: &str| -> Vec<String> {
+            s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == 'e'))
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let words = |s: &str| -> String { s.chars().filter(|c| c.is_alphabetic()).collect() };
+        assert_eq!(words(a), words(b), "{a} / {b}");
+        let (na, nb) = (split(a), split(b));
+        assert_eq!(na.len(), nb.len(), "{a} / {b}");
+        for (x, y) in na.iter().zip(&nb) {
+            match (x.parse::<f64>(), y.parse::<f64>()) {
+                (Ok(x), Ok(y)) => assert!((x - y).abs() <= 1e-13 * x.abs().max(1.0), "{a} / {b}"),
+                _ => assert_eq!(x, y),
+            }
+        }
+    }
+
+    #[test]
+    fn handles_are_unique_and_owners_resolve() {
+        let text = write_dxf(&sample(), CadVersion::R2018);
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let seed = pairs
+            .windows(2)
+            .find(|w| w[0].code == 9 && w[0].value == "$HANDSEED")
+            .map(|w| u64::from_str_radix(&w[1].value, 16).unwrap())
+            .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, p) in pairs.iter().enumerate() {
+            if i < 2 || !(p.code == 5 || p.code == 105) {
+                continue;
+            }
+            let object_start = pairs[i - 1].code == 0
+                || (pairs[i - 1].code == 2
+                    && pairs[i - 2].code == 0
+                    && pairs[i - 2].value == "TABLE");
+            if (p.code == 5 || p.code == 105) && object_start {
+                let h = u64::from_str_radix(&p.value, 16).unwrap();
+                assert!(h > 0 && h < seed, "handle {h:X} against seed {seed:X}");
+                assert!(seen.insert(h), "handle {h:X} twice");
+            }
+        }
+        for p in &pairs {
+            if matches!(p.code, 330 | 340 | 350 | 390) && p.value != "0" {
+                let h = u64::from_str_radix(&p.value, 16).unwrap();
+                assert!(seen.contains(&h), "reference {} {h:X} unresolved", p.code);
+            }
+        }
+    }
+
+    const ALL: [CadVersion; 4] = [
+        CadVersion::R2007,
+        CadVersion::R2010,
+        CadVersion::R2013,
+        CadVersion::R2018,
+    ];
+
+    /// The objects of the OBJECTS section by handle: kind and groups.
+    fn objects_by_handle(pairs: &[DxfPair]) -> BTreeMap<u64, (&str, &[DxfPair])> {
+        let body = sections(pairs)
+            .into_iter()
+            .find(|(n, _)| *n == "OBJECTS")
+            .unwrap()
+            .1;
+        objects_of(body)
+            .into_iter()
+            .map(|(kind, g)| {
+                let h = u64::from_str_radix(text(g, 5).unwrap(), 16).unwrap();
+                (h, (kind, g))
+            })
+            .collect()
+    }
+
+    /// A dictionary's entries: each name (3) and the handle it names (350).
+    fn entries(g: &[DxfPair]) -> Vec<(String, u64)> {
+        g.windows(2)
+            .filter(|w| w[0].code == 3 && w[1].code == 350)
+            .map(|w| {
+                (
+                    w[0].value.clone(),
+                    u64::from_str_radix(&w[1].value, 16).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    use std::collections::BTreeMap;
+
+    /// Every default dictionary of a new drawing, in every release: its entries name
+    /// objects of the right kind that it owns.
+    #[test]
+    fn objects_section_holds_the_default_dictionaries() {
+        for v in ALL {
+            let text_out = write_dxf(&sample(), v);
+            let pairs = parse_pairs(text_out.as_bytes()).unwrap();
+            let objs = objects_by_handle(&pairs);
+            let (_, root) = objs
+                .values()
+                .find(|(k, g)| *k == "DICTIONARY" && text(g, 330) == Some("0"))
+                .unwrap();
+            let named = entries(root);
+            let keys: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(
+                keys,
+                [
+                    "ACAD_COLOR",
+                    "ACAD_GROUP",
+                    "ACAD_LAYOUT",
+                    "ACAD_MATERIAL",
+                    "ACAD_MLEADERSTYLE",
+                    "ACAD_MLINESTYLE",
+                    "ACAD_PLOTSETTINGS",
+                    "ACAD_PLOTSTYLENAME",
+                    "ACAD_SCALELIST",
+                    "ACAD_TABLESTYLE",
+                    "ACAD_VISUALSTYLE",
+                    "AcDbVariableDictionary",
+                ]
+            );
+            let want: [(&str, &str, &[&str], &str); 12] = [
+                ("ACAD_COLOR", "DICTIONARY", &[], ""),
+                ("ACAD_GROUP", "DICTIONARY", &[], ""),
+                ("ACAD_LAYOUT", "DICTIONARY", &["Model", "Layout1"], "LAYOUT"),
+                (
+                    "ACAD_MATERIAL",
+                    "DICTIONARY",
+                    &DEFAULT_MATERIALS,
+                    "MATERIAL",
+                ),
+                (
+                    "ACAD_MLEADERSTYLE",
+                    "DICTIONARY",
+                    &["Standard"],
+                    "MLEADERSTYLE",
+                ),
+                ("ACAD_MLINESTYLE", "DICTIONARY", &["Standard"], "MLINESTYLE"),
+                ("ACAD_PLOTSETTINGS", "DICTIONARY", &[], ""),
+                (
+                    "ACAD_PLOTSTYLENAME",
+                    "ACDBDICTIONARYWDFLT",
+                    &["Normal"],
+                    "ACDBPLACEHOLDER",
+                ),
+                (
+                    "ACAD_SCALELIST",
+                    "DICTIONARY",
+                    &[
+                        "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11",
+                        "A12", "A13", "A14", "A15", "A16",
+                    ],
+                    "SCALE",
+                ),
+                ("ACAD_TABLESTYLE", "DICTIONARY", &["Standard"], "TABLESTYLE"),
+                (
+                    "ACAD_VISUALSTYLE",
+                    "DICTIONARY",
+                    &crate::formats::visual_styles::SORTED_KEYS,
+                    "VISUALSTYLE",
+                ),
+                (
+                    "AcDbVariableDictionary",
+                    "DICTIONARY",
+                    &["CANNOSCALE", "CMLEADERSTYLE", "CTABLESTYLE"],
+                    "DICTIONARYVAR",
+                ),
+            ];
+            for ((name, dh), (wname, wkind, wentries, wtarget)) in named.iter().zip(want) {
+                assert_eq!(name, wname);
+                let (kind, g) = objs[dh];
+                assert_eq!(kind, wkind, "{v:?} {name}");
+                let e = entries(g);
+                let names: Vec<&str> = e.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, wentries, "{v:?} {name}");
+                for (n, h) in &e {
+                    let (k, tg) = objs[h];
+                    assert_eq!(k, wtarget, "{v:?} {name}/{n}");
+                    let owner = u64::from_str_radix(text(tg, 330).unwrap(), 16).unwrap();
+                    assert_eq!(owner, *dh, "owner of {name}/{n}");
+                }
+            }
+        }
+    }
+
+    /// The classes, the current material and the style objects' values, in every
+    /// release.
+    #[test]
+    fn style_objects_and_classes_are_written() {
+        for v in ALL {
+            let text_out = write_dxf(&sample(), v);
+            let pairs = parse_pairs(text_out.as_bytes()).unwrap();
+            let classes = sections(&pairs)
+                .into_iter()
+                .find(|(n, _)| *n == "CLASSES")
+                .unwrap()
+                .1;
+            let listed: Vec<(&str, &str, i64)> = objects_of(classes)
+                .into_iter()
+                .map(|(k, g)| {
+                    assert_eq!(k, "CLASS");
+                    (
+                        text(g, 1).unwrap(),
+                        text(g, 3).unwrap(),
+                        int(g, 91).unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(listed.len(), DRAWING_CLASSES.len());
+            let objs = objects_by_handle(&pairs);
+            for (c, (dxf, app, count)) in DRAWING_CLASSES.iter().zip(&listed) {
+                assert_eq!((c.dxf, c.app), (*dxf, *app));
+                let n = objs.values().filter(|(k, _)| *k == c.dxf).count();
+                assert_eq!(n as i64, *count, "{v:?} count of {dxf}");
+            }
+
+            let material = pairs
+                .windows(2)
+                .find(|w| w[0].code == 9 && w[0].value == "$CMATERIAL")
+                .map(|w| u64::from_str_radix(&w[1].value, 16).unwrap())
+                .unwrap();
+            assert_eq!(objs[&material].0, "MATERIAL");
+            assert_eq!(text(objs[&material].1, 1), Some("ByLayer"));
+
+            let of = |kind: &str| -> Vec<&[DxfPair]> {
+                objs.values()
+                    .filter(|(k, _)| *k == kind)
+                    .map(|(_, g)| *g)
+                    .collect()
+            };
+            for g in of("MATERIAL") {
+                assert_eq!(int(g, 91), Some(i64::from(0xc2ff_ffffu32 as i32)));
+                assert_eq!(int(g, 94), Some(63));
+                assert_eq!(g.iter().filter(|p| p.code == 43).count(), 16);
+            }
+            let scales = of("SCALE");
+            for (g, sc) in scales.iter().zip(default_scales(sample().measurement != 0)) {
+                assert_eq!(text(g, 300), Some(sc.name));
+                assert_eq!(num(g, 140), Some(sc.paper_units));
+                assert_eq!(num(g, 141), Some(sc.drawing_units));
+            }
+            let vars: Vec<&str> = of("DICTIONARYVAR")
+                .iter()
+                .map(|g| text(g, 1).unwrap())
+                .collect();
+            let want: Vec<&str> = DEFAULT_VARIABLES.iter().map(|v| v.1).collect();
+            assert_eq!(vars, want);
+            let ml = of("MLEADERSTYLE")[0];
+            assert_eq!(int(ml, 179), Some(2));
+            assert_eq!(num(ml, 45), Some(STANDARD_MLEADER_STYLE.text_height));
+            assert_eq!(num(ml, 143), Some(STANDARD_MLEADER_STYLE.break_size));
+            let ts = of("TABLESTYLE")[0];
+            assert_eq!(text(ts, 3), Some("Standard"));
+            assert_eq!(ts.iter().filter(|p| p.code == 7).count(), 3, "three rows");
+            let vs = of("VISUALSTYLE")[0];
+            assert_eq!(text(vs, 2), Some("Flat"));
+            let props = vs.iter().filter(|p| p.code == 176).count();
+            let want_props = match v {
+                CadVersion::R2007 => 0,
+                CadVersion::R2010 => 28,
+                _ => 58,
+            };
+            assert_eq!(props, want_props, "{v:?} property operations");
+        }
+    }
+
+    /// Writes the sample drawing of every release into the directory named by
+    /// `CW_DXF_SAMPLE_DIR`, for checking with other readers; nothing otherwise.
+    #[test]
+    fn dxf_dump_samples_when_asked() {
+        let Some(dir) = std::env::var_os("CW_DXF_SAMPLE_DIR") else {
+            return;
+        };
+        for v in ALL {
+            let path = std::path::Path::new(&dir).join(format!("sample_{}.dxf", v.acadver()));
+            std::fs::write(path, write_dxf(&sample(), v)).unwrap();
+        }
+    }
+}

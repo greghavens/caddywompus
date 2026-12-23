@@ -923,24 +923,7 @@ fn check_planar_loops(
 /// True when every inner-loop vertex is strictly inside the outer polygon and
 /// no inner-loop segment crosses or touches an outer-loop segment.
 fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
-    if inner.len() < 3 || outer.len() < 3 {
-        return false;
-    }
-    for &p in inner {
-        if !planar::point_in_polygon(p, outer) {
-            return false;
-        }
-    }
-    for i in 0..inner.len() {
-        let (a, b) = (inner[i], inner[(i + 1) % inner.len()]);
-        for j in 0..outer.len() {
-            let (c, d) = (outer[j], outer[(j + 1) % outer.len()]);
-            if planar::segments_intersect(a, b, c, d) {
-                return false;
-            }
-        }
-    }
-    true
+    planar::polygon_inside(outer, inner)
 }
 
 /// The loop's boundary points projected onto the plane, in loop order: every

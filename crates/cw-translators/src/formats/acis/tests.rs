@@ -1,0 +1,402 @@
+use std::f64::consts::PI;
+
+use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
+use cw_geom::{Circle3D, Curve3D, Cylinder, Line3D, Plane, Surface};
+use cw_math::{Point3, Vector3};
+
+use super::layout::{SUBTYPE_TAG, Target};
+use super::*;
+use crate::atf::settings::TessellationSettings;
+use crate::formats::exchange::face_walk;
+use crate::tess::{mesh_volume, tessellate_body};
+use cw_sab::acis::entities::form::{XCoedge, XEdge, XFace, XShell};
+use cw_sab::acis::entities::geometry::{surface_as_nurbs, trim_curve};
+
+const DATE: &str = "Tue Dec 22 10:00:00 2026";
+
+fn opts(version: i32) -> SaveOptions {
+    SaveOptions {
+        version,
+        date: DATE.into(),
+    }
+}
+
+fn volume(b: &BRepBody) -> f64 {
+    let s = TessellationSettings {
+        surface_tolerance: 1e-3,
+        ..TessellationSettings::default()
+    };
+    mesh_volume(&tessellate_body(b, &s).unwrap())
+}
+
+fn unit_box() -> BRepBody {
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(1.0, 2.0, 3.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        2.0,
+        3.0,
+        4.0,
+    )
+    .unwrap();
+    TemporaryBRepManager::get().create_box(&obb).unwrap()
+}
+
+fn circle(z: f64, r: f64) -> Curve3D {
+    Curve3D::Circle(
+        Circle3D::create_by_center(Point3::new(0.0, 0.0, z), Vector3::new(0.0, 0.0, 1.0), r)
+            .unwrap(),
+    )
+}
+
+/// A tube: a cylinder of radius 2 with a coaxial hole of radius 1, height 3.
+fn tube() -> BRepBody {
+    let h = 3.0;
+    let vertices = vec![
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(2.0, 0.0, h),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, h),
+    ];
+    let closed = |c: Curve3D, v: usize| XEdge {
+        curve: trim_curve(&c, vertices[v], vertices[v], true).unwrap(),
+        start: v,
+        end: v,
+        degenerate: false,
+    };
+    let line = |a: usize, b: usize| XEdge {
+        curve: Curve3D::Line(Line3D::create(vertices[a], vertices[b]).unwrap()),
+        start: a,
+        end: b,
+        degenerate: false,
+    };
+    let edges = vec![
+        closed(circle(0.0, 2.0), 0),
+        closed(circle(h, 2.0), 1),
+        closed(circle(0.0, 1.0), 2),
+        closed(circle(h, 1.0), 3),
+        line(0, 1),
+        line(2, 3),
+    ];
+    let c = |edge: usize, forward: bool| XCoedge { edge, forward };
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let faces = vec![
+        XFace {
+            surface: Surface::Plane(Plane::create(o, z * -1.0).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(0, false)], vec![c(2, true)]],
+        },
+        XFace {
+            surface: Surface::Plane(Plane::create(Point3::new(0.0, 0.0, h), z).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(1, true)], vec![c(3, false)]],
+        },
+        XFace {
+            surface: Surface::Cylinder(Cylinder::create(o, z, 2.0).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(0, true), c(4, true), c(1, false), c(4, false)]],
+        },
+        XFace {
+            surface: Surface::Cylinder(Cylinder::create(o, z, 1.0).unwrap()),
+            same_sense: false,
+            loops: vec![vec![c(2, false), c(5, true), c(3, true), c(5, false)]],
+        },
+    ];
+    let x = XBody {
+        vertices,
+        edges,
+        lumps: vec![vec![XShell {
+            faces,
+            closed: true,
+        }]],
+    };
+    to_body(&x).unwrap()
+}
+
+/// A cylinder whose side is the exact NURBS form of the cylinder and whose circular edges
+/// are NURBS curves.
+fn nurbs_cylinder() -> BRepBody {
+    let m = TemporaryBRepManager::get();
+    let cyl = m
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 0.0),
+            1.5,
+            Point3::new(0.0, 0.0, 2.0),
+            1.5,
+        )
+        .unwrap();
+    let mut x = from_body(&cyl).unwrap();
+    for e in &mut x.edges {
+        if let Curve3D::Circle(c) = &e.curve {
+            let n = Curve3D::Nurbs(c.as_nurbs_curve().unwrap());
+            let (a, b) = (x.vertices[e.start], x.vertices[e.end]);
+            e.curve = trim_curve(&n, a, b, e.start == e.end).unwrap();
+        }
+    }
+    let probe = x.clone();
+    for f in x
+        .lumps
+        .iter_mut()
+        .flatten()
+        .flat_map(|s| s.faces.iter_mut())
+    {
+        if matches!(f.surface, Surface::Cylinder(_)) {
+            let pts = probe.face_points(f);
+            f.surface = Surface::Nurbs(surface_as_nurbs(&f.surface, &pts, false).unwrap());
+        }
+    }
+    to_body(&x).unwrap()
+}
+
+fn shapes() -> Vec<(&'static str, BRepBody)> {
+    let m = TemporaryBRepManager::get();
+    vec![
+        ("box", unit_box()),
+        ("tube", tube()),
+        (
+            "sphere",
+            m.create_sphere(Point3::new(1.0, -2.0, 0.5), 1.25).unwrap(),
+        ),
+        (
+            "cone",
+            m.create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                2.0,
+                Point3::new(0.0, 0.0, 3.0),
+                0.0,
+            )
+            .unwrap(),
+        ),
+        (
+            "frustum",
+            m.create_cylinder_or_cone(
+                Point3::new(0.0, 1.0, 0.0),
+                2.0,
+                Point3::new(0.0, 1.0, 3.0),
+                1.0,
+            )
+            .unwrap(),
+        ),
+        (
+            "torus",
+            m.create_torus(
+                Point3::new(0.0, 0.0, 1.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                3.0,
+                1.0,
+            )
+            .unwrap(),
+        ),
+        ("nurbs", nurbs_cylinder()),
+    ]
+}
+
+#[test]
+fn round_trips_keep_faces_and_volume() {
+    for (name, body) in shapes() {
+        let v0 = volume(&body);
+        assert!(v0 > 0.0, "{name}: {v0}");
+        let faces = face_walk(&body).len();
+        for version in [7, 232] {
+            let o = opts(version);
+            let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+            let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+            for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+                let back =
+                    read_bodies(&data).unwrap_or_else(|e| panic!("{name} {version} {form}: {e}"));
+                assert_eq!(back.len(), 1, "{name} {version} {form}");
+                assert_eq!(face_walk(&back[0]).len(), faces, "{name} {version} {form}");
+                let v1 = volume(&back[0]);
+                assert!(
+                    (v0 - v1).abs() <= 2e-3 * v0,
+                    "{name} {version} {form}: {v0} {v1}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn known_volumes() {
+    let t = volume(&tube());
+    assert!((t - 9.0 * PI).abs() < 1e-2 * t, "{t}");
+    let n = volume(&nurbs_cylinder());
+    assert!((n - 4.5 * PI).abs() < 1e-2 * n, "{n}");
+}
+
+#[test]
+fn header_lines() {
+    let b = unit_box();
+    let product = crate::formats::TOOLKIT;
+    let line2 = format!(
+        "{} {product} 20 ASM 232.8.1.65535 NT 24 {DATE} \n",
+        product.len()
+    );
+    let line3 = "10 9.999999999999999547e-07 1.000000000000000036e-10 \n";
+    let t = sat_text(std::slice::from_ref(&b), &opts(7)).unwrap();
+    let expect = format!("700 0 1 0           \n{line2}{line3}body $-1 -1 $-1 $1 $-1 $-1 #\n");
+    assert!(t.starts_with(&expect), "{t}");
+    assert!(t.ends_with("#\nEnd-of-ACIS-data "));
+    let t = sat_text(std::slice::from_ref(&b), &opts(232)).unwrap();
+    let expect = format!(
+        "23200 0 2 2           \n{line2}{line3}asmheader $-1 -1 @13 232.8.1.65535 #\nbody $-1 -1 $-1 $2 $-1 $-1 #\n"
+    );
+    assert!(t.starts_with(&expect), "{t}");
+    assert!(t.ends_with("#\nEnd-of-ASM-data "));
+    // Without a date the third string is empty.
+    let none = SaveOptions {
+        version: 7,
+        date: String::new(),
+    };
+    let t = sat_text(std::slice::from_ref(&b), &none).unwrap();
+    assert!(t.contains(" NT 0  \n"), "{t}");
+}
+
+#[test]
+fn binary_signatures_and_markers() {
+    let b = unit_box();
+    for (v, magic, end) in [
+        (7, &b"ACIS BinaryFile"[..], "ACIS"),
+        (218, b"ACIS BinaryFile", "ASM"),
+        (219, b"ASM BinaryFile4", "ASM"),
+        (232, b"ASM BinaryFile4", "ASM"),
+    ] {
+        let d = sab_bytes(std::slice::from_ref(&b), &opts(v)).unwrap();
+        assert_eq!(&d[..15], magic, "{v}");
+        let tail = [
+            &[0x0Eu8, 3][..],
+            b"End",
+            &[0x0E, 2],
+            b"of",
+            &[0x0E, end.len() as u8],
+            end.as_bytes(),
+            &[0x0D, 4],
+            b"data",
+        ]
+        .concat();
+        assert!(d.ends_with(&tail), "{v}");
+        let header = decode(&d).unwrap().header;
+        let t = Target::for_enum(v).unwrap();
+        assert_eq!(header.version, t.header);
+        assert_eq!(header.flags, t.flags());
+        assert_eq!(header.entities, if v == 7 { 1 } else { 2 });
+        assert_eq!(header.units, 10.0);
+    }
+}
+
+#[test]
+fn version_table() {
+    let flags: Vec<(i32, i64, i64)> = [7, 218, 219, 220, 223, 224, 225, 226, 227, 228, 232]
+        .iter()
+        .map(|&v| {
+            let t = Target::for_enum(v).unwrap();
+            (v, t.header, t.flags())
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (7, 700, 0),
+            (218, 21800, 12),
+            (219, 21900, 8),
+            (220, 22000, 4),
+            (223, 22300, 4),
+            (224, 22400, 2),
+            (225, 22500, 6),
+            (226, 22600, 4),
+            (227, 22700, 4),
+            (228, 22800, 2),
+            (232, 23200, 2),
+        ]
+    );
+    assert!(Target::for_enum(217).is_none());
+    assert!(Target::for_enum(233).is_none());
+    assert_eq!(
+        Target::for_enum(7).unwrap().end_marker(),
+        "End-of-ACIS-data"
+    );
+    assert_eq!(
+        Target::for_enum(218).unwrap().end_marker(),
+        "End-of-ASM-data"
+    );
+    // New geometry carries the current kernel's tag.
+    assert_eq!(SUBTYPE_TAG, 23100);
+}
+
+#[test]
+fn subtype_names_and_tags() {
+    let b = nurbs_cylinder();
+    let t7 = sat_text(std::slice::from_ref(&b), &opts(7)).unwrap();
+    assert!(
+        t7.contains("{ exactsur full nubs ") || t7.contains("{ exactsur full nurbs "),
+        "{t7}"
+    );
+    assert!(t7.contains("{ exactcur full nurbs "), "{t7}");
+    let t = sat_text(std::slice::from_ref(&b), &opts(232)).unwrap();
+    assert!(
+        t.contains("{ exact_spl_sur 23100 full nurbs 2 1 both "),
+        "{t}"
+    );
+    assert!(t.contains("{ exact_int_cur 23100 full nurbs 2 "), "{t}");
+    assert!(t.contains("UNEXTENDED UNEXTENDED } I I #"), "{t}");
+}
+
+#[test]
+fn reals_print_as_the_kernel_prints_them() {
+    for (v, s) in [
+        (1.0, "1"),
+        (0.0, "0"),
+        (-0.0, "-0"),
+        (10.0, "10"),
+        (0.5, "0.5"),
+        (1e-6, "9.999999999999999547e-07"),
+        (1e-10, "1.000000000000000036e-10"),
+        (123.456, "123.4560000000000031"),
+        (0.0001, "0.0001000000000000000048"),
+        (1e19, "1e+19"),
+        (-2.5e-5, "-2.50000000000000012e-05"),
+    ] {
+        assert_eq!(text::real(v), s, "{v}");
+    }
+}
+
+#[test]
+fn ctime_layout() {
+    let t = crate::clock::LocalTime {
+        year: 2026,
+        month: 12,
+        day: 1,
+        hour: 9,
+        minute: 5,
+        second: 7,
+        offset: 0,
+    };
+    assert_eq!(ctime(&t), "Tue Dec  1 09:05:07 2026");
+}
+
+#[test]
+fn reader_accepts_sequence_numbers_and_refuses_unknown_surfaces() {
+    let b = unit_box();
+    let t = sat_text(std::slice::from_ref(&b), &opts(7)).unwrap();
+    // Number every record.
+    let mut n = 0;
+    let numbered: Vec<String> = t
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            if i >= 3 && l.ends_with('#') {
+                n += 1;
+                format!("-{} {l}", n - 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    let back = read_bodies(numbered.join("\n").as_bytes()).unwrap();
+    assert_eq!(face_walk(&back[0]).len(), 6);
+    let odd = t.replacen("plane-surface", "mystery-surface", 1);
+    let e = read_bodies(odd.as_bytes()).unwrap_err();
+    assert_eq!(e.kind, crate::error::ErrorKind::Unsupported, "{e}");
+    assert!(e.detail.contains("mystery-surface"), "{e}");
+}

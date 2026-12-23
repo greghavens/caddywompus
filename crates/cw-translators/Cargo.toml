@@ -1,0 +1,33 @@
+[package]
+name = "cw-translators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Local file import and export for caddywompus: the translation pipeline, its option classes and extension data, the STEP, IGES, STL, OBJ, 3MF, SAT/SMT, USD, DXF/DWG and PDF engines, previews and the Export2D flat-pattern writer."
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+cw-geom = { path = "../cw-geom" }
+cw-nurbs = { path = "../cw-nurbs" }
+cw-topology = { path = "../cw-topology" }
+cw-brep = { path = "../cw-brep" }
+# ACIS binary (SAB) token streams for the SAT/SMT translator and DWG solids.
+cw-sab = { path = "../cw-sab" }
+# Mesh bodies and the STL/OBJ/3MF readers the mesh producers reuse.
+cw-mesh = { path = "../cw-mesh" }
+# Flat-pattern bodies for the Export2D flat-pattern writer.
+cw-sheetmetal = { path = "../cw-sheetmetal" }
+# Drawing sheets for the drawing PDF and DWG exports, and the standard PDF faces.
+cw-drawing = { path = "../cw-drawing" }
+# ZIP containers: 3MF packages and the preview extractor.
+cw-zip = { path = "../cw-zip" }
+# PNG zlib streams and the .pc3 plotter configuration stream; stock zlib, as cw-zip pins it.
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
+crc32fast = "1.5.0"
+# JSON bodies: layer templates, PMI values and translator option strings.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# 3MF metadata reading (the same XML crate cw-mesh uses).
+xml-rs = "0.8"
+
+[lints]
+workspace = true

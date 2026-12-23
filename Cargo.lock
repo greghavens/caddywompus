@@ -2219,6 +2219,10 @@ name = "cw-sab"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "cw-geom",
+ "cw-math",
+ "cw-nurbs",
+ "cw-topology",
  "cw-zip",
  "proptest",
 ]
@@ -2258,6 +2262,26 @@ dependencies = [
  "cw-geom",
  "cw-math",
  "proptest",
+]
+
+[[package]]
+name = "cw-translators"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "cw-brep",
+ "cw-drawing",
+ "cw-geom",
+ "cw-math",
+ "cw-mesh",
+ "cw-nurbs",
+ "cw-sab",
+ "cw-sheetmetal",
+ "cw-topology",
+ "cw-zip",
+ "flate2",
+ "serde_json",
+ "xml-rs",
 ]
 
 [[package]]
