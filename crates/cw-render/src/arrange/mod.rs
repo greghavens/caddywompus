@@ -16,6 +16,8 @@ pub mod feature;
 pub mod input;
 pub mod rectnest;
 pub mod report;
+#[doc(hidden)]
+pub mod shapenest;
 pub mod solver;
 pub mod voxel;
 
