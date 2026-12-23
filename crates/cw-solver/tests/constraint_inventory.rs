@@ -41,6 +41,9 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::SignedCircleDistance { .. } => "SignedCircleDistance",
         Constraint2D::OffsetCircles { .. } => "OffsetCircles",
         Constraint2D::AngleLimit { .. } => "AngleLimit",
+        Constraint2D::PointPointVarDistance { .. } => "PointPointVarDistance",
+        Constraint2D::PointLineVarDistance { .. } => "PointLineVarDistance",
+        Constraint2D::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
     }
 }
 
@@ -269,6 +272,38 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 at_most: false,
             },
         ),
+        (
+            "PointPointVarDistance",
+            Constraint2D::PointPointVarDistance {
+                geom: geom(),
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                var: 0,
+            },
+        ),
+        (
+            "PointLineVarDistance",
+            Constraint2D::PointLineVarDistance {
+                geom: geom(),
+                point: Local::pt(0.0, 1.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                var: 0,
+            },
+        ),
+        (
+            "SignedPointLineVarDistance",
+            Constraint2D::SignedPointLineVarDistance {
+                geom: geom(),
+                point: Local::pt(0.0, 1.0),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+                var: 0,
+            },
+        ),
     ]
 }
 
@@ -283,10 +318,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 27);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 27);
 }
 
 #[test]
