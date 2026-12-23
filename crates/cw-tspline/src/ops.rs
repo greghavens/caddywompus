@@ -531,7 +531,25 @@ pub(crate) fn add_points_face(cage: &mut Cage, corners: &[Point3]) -> u32 {
         .collect();
     let face = cage.push_face_on(vertices.clone(), edges.clone());
     orient_face_corners(cage, &vertices, &edges);
+    for &e in &edges {
+        cage.set_end_condition(e, Some(0.0));
+    }
+    let meta = TsmSurface::new();
+    let surface = tsm::encode_cage(cage, &meta);
+    let links = crate::walker::Links::new(&surface);
+    let corners: Vec<u32> = vertices
+        .iter()
+        .copied()
+        .filter(|&v| {
+            let record = cage.raw_vertex(v).expect("live vertex").record() as i32;
+            crate::repair::is_lone_corner(&links, record)
+        })
+        .collect();
+    for v in corners {
+        cage.set_vertex_sharp(v, true);
+    }
     cage.set_appending(false);
+    crate::repair::prepare(cage, &meta);
     face
 }
 
