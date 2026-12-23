@@ -74,8 +74,8 @@ pub const ARCHIVING_FAILED: &str = "archiving failed";
 /// Sub-streams made with [`BinaryFile::make_sub_stream`] share the bytes with
 /// their parent but keep an independent cursor. `read_s` reads a length-prefixed
 /// (u32 little-endian) UTF-8 string and `read_byte_array` / `write_byte_array`
-/// transfer a u32 little-endian length followed by the raw bytes; the reference
-/// does not trace the exact prefix encoding (U-19), so this is the direct
+/// transfer a u32 little-endian length followed by the raw bytes; the specification
+/// does not fix the exact prefix encoding, so this is the direct
 /// reading.
 #[derive(Debug, Clone)]
 pub struct BinaryFile {
@@ -520,7 +520,7 @@ pub struct ValuesFragment {
 }
 
 /// The kind of a result field (§7.1). This is not one of the 35 §20 API
-/// enums; the reference does not trace numeric values for it.
+/// enums; the specification gives no numeric values for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldKind {
     /// A scalar field: one value per entry.
@@ -578,12 +578,12 @@ pub struct MeshDb {
     /// The `ContentRevision` string member (§7.2); absent or empty gives the
     /// empty blobs zip name.
     content_revision: Option<String>,
-    /// The 16 bytes the reference stores at offset `0x08` of the mesh DB
+    /// The 16 identity bytes of the mesh DB
     /// entity (§7.2: one of the three values the blobs zip name combines).
     entity_bytes: [u8; 16],
     /// The revision id (§7.1).
     revision_id: u64,
-    /// The results descriptor payload (§7.1); the reference does not trace its
+    /// The results descriptor payload (§7.1); the specification does not fix its
     /// structure, so it is stored opaquely.
     results_descriptor: Vec<u8>,
     /// The element dimensions payload (§7.1); likewise stored opaquely.
