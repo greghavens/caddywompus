@@ -629,6 +629,31 @@ pub enum Constraint2D {
         aux: [usize; 2],
         linked: bool,
     },
+    /// Circle of body A (its origin and radius) tangent to ellipse `ellipse` (in body B's
+    /// frame) at the ellipse point of parameter `aux[0]`, which starts at the ellipse point
+    /// closest to `bias` (in the ellipse's frame). Two rows: the distance from the centre
+    /// to the ellipse point minus the radius (no row while the two are within 1e-9), and
+    /// the centre's signed distance from the line through the ellipse point whose normal
+    /// is the ellipse tangent turned by `angle`. Before each solve the parameter is
+    /// re-snapped: with a tangent point, to the mean of the parameters closest to the
+    /// centre (from the current one) and to the tangent point; else to the ellipse point
+    /// nearest the circle, then to the point of a point-on-ellipse constraint whose body a
+    /// point-on-circle constraint joins to the circle's body when that lowers the error,
+    /// or else to the foot of the centre within half a radian when that does. With a
+    /// tangent point, at the first solve the tangent point is tied (two more rows) to the
+    /// ellipse point at the parameter, held on the ellipse's body as `anchor`. The met row
+    /// is `½·|û·T̂| + ½·||E − C| − r|` (`û` the unit direction from the centre to the
+    /// ellipse point, `T̂` the turned unit tangent), met at or below the linear tolerance,
+    /// and the tangent point's distance from its anchor.
+    TangentCircleEllipse {
+        geom: BodyPair,
+        ellipse: crate::geom::Ellipse,
+        bias: Local,
+        angle: f64,
+        tangent_point: Option<(usize, Local)>,
+        anchor: Option<Local>,
+        aux: [usize; 1],
+    },
     /// Line `line1 → line2` on body A perpendicular to B-spline `curve` (in body B's frame)
     /// at the curve point of parameter `param`, which starts at the point closest to `bias`
     /// (or, with `fixed` a fraction `f`, at `(1 − f)·lo + f·hi`). Three rows: the line's
@@ -767,6 +792,7 @@ impl Constraint2D {
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
             | Self::TangentLineEllipse { geom, .. }
+            | Self::TangentCircleEllipse { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
@@ -804,6 +830,9 @@ impl Constraint2D {
             | Self::SignedLineLineDistance { .. }
             | Self::OffsetCircles { .. }
             | Self::OffsetCirclesVar { .. } => 2,
+            Self::TangentCircleEllipse {
+                anchor: Some(_), ..
+            } => 2,
             _ => 1,
         }
     }
@@ -846,6 +875,13 @@ impl Constraint2D {
             | Self::PointOnCurve { .. } => 2,
             Self::PerpendicularLineBSpline { .. } => 3,
             Self::TangentLineEllipse { .. } => 5,
+            Self::TangentCircleEllipse { anchor, .. } => {
+                if anchor.is_some() {
+                    4
+                } else {
+                    2
+                }
+            }
             Self::PerpendicularLineEllipse { mate, linked, .. } => {
                 if mate.is_some() && !linked {
                     5
@@ -921,6 +957,7 @@ impl Constraint2D {
                 | Self::CircleVarDistance { .. }
                 | Self::OffsetCirclesVar { .. }
                 | Self::SymmetricCircles { .. }
+                | Self::TangentCircleEllipse { .. }
         )
     }
 
@@ -946,6 +983,7 @@ impl Constraint2D {
                 aux
             }
             Self::PointOnEllipse { param, .. } => std::slice::from_ref(param),
+            Self::TangentCircleEllipse { aux, .. } => aux,
             Self::PointOnPolyline { param, .. }
             | Self::PointOnBSpline { param, .. }
             | Self::PointOnCurve { param, .. }
@@ -1025,6 +1063,7 @@ impl Constraint2D {
             | Self::PointOnCurve { .. }
             | Self::PerpendicularLineEllipse { .. }
             | Self::TangentLineEllipse { .. }
+            | Self::TangentCircleEllipse { .. }
             | Self::PerpendicularLineBSpline { .. } => 10,
         }
     }
@@ -1066,6 +1105,7 @@ impl Constraint2D {
             Self::PointOnCurve { .. } => "PointOnCurve",
             Self::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
             Self::TangentLineEllipse { .. } => "TangentLineEllipse",
+            Self::TangentCircleEllipse { .. } => "TangentCircleEllipse",
             Self::PerpendicularLineBSpline { .. } => "PerpendicularLineBSpline",
             Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
             Self::AngleLimit { .. } => "AngleLimit",
@@ -1150,6 +1190,15 @@ impl Constraint2D {
                 out.extend(geom.body_b);
                 out.extend(mate.map(|(b, _)| b));
             }
+            Self::TangentCircleEllipse {
+                geom,
+                tangent_point,
+                ..
+            } => {
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
+                out.extend(tangent_point.map(|(b, _)| b));
+            }
             other => {
                 let g = other.geom();
                 out.extend(g.body_a);
@@ -1192,6 +1241,7 @@ impl Constraint2D {
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
             | Self::TangentLineEllipse { geom, .. }
+            | Self::TangentCircleEllipse { geom, .. }
             | Self::PerpendicularLineBSpline { geom, .. }
             | Self::PerpendicularLineCurve { geom, .. }
             | Self::SymmetricLines { geom, .. }
@@ -1259,6 +1309,10 @@ impl Constraint2D {
             } => *b = f(*b),
             Self::PerpendicularLineEllipse {
                 mate: Some((b, _)), ..
+            }
+            | Self::TangentCircleEllipse {
+                tangent_point: Some((b, _)),
+                ..
             } => *b = f(*b),
             _ => {}
         }
@@ -2013,6 +2067,56 @@ impl Constraint2D {
                     } else {
                         du.dot(tan).abs() + off
                     };
+                }
+            }
+            Self::TangentCircleEllipse {
+                geom,
+                ellipse,
+                angle,
+                tangent_point,
+                anchor,
+                aux,
+                ..
+            } => {
+                let (cb, eb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let t = ctx.aux(aux[0]);
+                let epose = ctx.pose(eb);
+                let c = ctx.pose(cb).origin();
+                let r = ctx.radius(cb);
+                let e = epose.point_r(ellipse.point(t));
+                let (ca, sa) = (angle.cos(), angle.sin());
+                let tan = ellipse.tangent(t);
+                let tan = V2::new(tan.x * ca - tan.y * sa, tan.x * sa + tan.y * ca);
+                let tan = epose.point_r(tan).minus(epose.origin());
+                let tl = tan.len();
+                let that = if tl.v() > 1e-9 {
+                    tan.scale(R::c(1.0) / tl)
+                } else {
+                    tan
+                };
+                let d = e.minus(c);
+                let dl = d.len();
+                if equations {
+                    let q = d.val();
+                    out[0] = if q.dot(q) >= 1e-18 { dl - r } else { R::c(0.0) };
+                    // The centre against the line through the ellipse point normal to
+                    // the tangent.
+                    out[1] = c.minus(e).dot(tan.unit());
+                    if let (Some((tb, tp)), Some(an)) = (tangent_point, anchor) {
+                        let w = ctx.pose(*tb).point(*tp).minus(epose.point(*an));
+                        out[2] = w.x;
+                        out[3] = w.y;
+                    }
+                } else {
+                    let u = if dl.v() > 1e-9 {
+                        d.scale(R::c(1.0) / dl)
+                    } else {
+                        d
+                    };
+                    out[0] = u.dot(that).abs() * 0.5 + (dl - r).abs() * 0.5;
+                    if let (Some((tb, tp)), Some(an)) = (tangent_point, anchor) {
+                        out[1] = ctx.pose(*tb).point(*tp).minus(epose.point(*an)).len();
+                    }
                 }
             }
             Self::PointOnEllipse {
