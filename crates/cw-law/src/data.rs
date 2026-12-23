@@ -51,12 +51,17 @@ impl DataKind {
 pub struct LawData {
     kind: DataKind,
     law: Option<Law>,
+    size: i32,
 }
 
 impl LawData {
-    /// A data item of `kind` (not a law).
+    /// A data item of `kind` (not a law, spline or pattern).
     pub fn new(kind: DataKind) -> Self {
-        Self { kind, law: None }
+        Self {
+            kind,
+            law: None,
+            size: 0,
+        }
     }
 
     /// A data item holding a law (or no law, when the argument could not be read).
@@ -64,7 +69,31 @@ impl LawData {
         Self {
             kind: DataKind::Law,
             law,
+            size: 0,
         }
+    }
+
+    /// Spline law data whose values have `values` coordinates.
+    pub fn spline(values: i32) -> Self {
+        Self {
+            kind: DataKind::Spline,
+            law: None,
+            size: values,
+        }
+    }
+
+    /// A pattern whose laws take `inputs` inputs.
+    pub fn pattern(inputs: i32) -> Self {
+        Self {
+            kind: DataKind::Pattern,
+            law: None,
+            size: inputs,
+        }
+    }
+
+    /// For spline data, the coordinates of its values; for a pattern, its laws' inputs.
+    pub const fn size(&self) -> i32 {
+        self.size
     }
 
     /// What the item is.
