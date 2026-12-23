@@ -25,15 +25,26 @@ pub trait ImageCodec {
     fn transcode(&self, bytes: &[u8], from: RasterFormat, to: RasterFormat) -> Option<Vec<u8>>;
 }
 
-/// Whether a path names an existing entry with an accepted image extension. The content is
-/// not inspected here.
+/// The extension of a file name, without its dot and in ASCII lower case: the text after
+/// the last `.` of the name's last component (split at `/` and `\`). A component that is
+/// `.` or `..`, or has no dot, has none; a name such as `.png` has `png`.
+#[must_use]
+pub fn file_extension(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    if last == "." || last == ".." {
+        return String::new();
+    }
+    last.rfind('.')
+        .map(|i| last[i + 1..].to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Whether a path names an existing entry with an accepted image extension
+/// ([`file_extension`]). The content is not inspected here.
 #[must_use]
 pub fn is_valid_image_file(path: &Path) -> bool {
-    let ext_ok = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_lowercase().as_str()));
-    ext_ok && std::fs::symlink_metadata(path).is_ok()
+    let ext = file_extension(&path.to_string_lossy());
+    IMAGE_EXTENSIONS.contains(&ext.as_str()) && std::fs::symlink_metadata(path).is_ok()
 }
 
 fn be16(b: &[u8], at: usize) -> Option<u32> {
@@ -232,11 +243,7 @@ impl EmbeddedImage {
     /// `.png` appended.
     #[must_use]
     pub fn output_path(filename: &str) -> (PathBuf, RasterFormat) {
-        let ext = Path::new(filename)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_lowercase)
-            .unwrap_or_default();
+        let ext = file_extension(filename);
         match ext.as_str() {
             "png" => (PathBuf::from(filename), RasterFormat::Png),
             "jpg" => (PathBuf::from(filename), RasterFormat::Jpeg),
@@ -297,6 +304,19 @@ pub fn png_header(width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_follow_the_last_dot_of_the_last_component() {
+        assert_eq!(file_extension("a/b.PNG"), "png");
+        assert_eq!(file_extension("a\\b.Jpg"), "jpg");
+        assert_eq!(file_extension(".png"), "png");
+        assert_eq!(file_extension("x.tar.tif"), "tif");
+        assert_eq!(file_extension("noext"), "");
+        assert_eq!(file_extension("dir.png/file"), "");
+        assert_eq!(file_extension(".."), "");
+        assert_eq!(file_extension("name."), "");
+        assert_eq!(EmbeddedImage::output_path(".tiff").1, RasterFormat::Tiff);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cw-render-img-{}-{name}", std::process::id()));
