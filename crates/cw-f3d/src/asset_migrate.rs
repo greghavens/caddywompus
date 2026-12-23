@@ -37,7 +37,7 @@ impl MigratedRecord {
         self.parts.iter().find(|p| p.type_id == type_id)
     }
 
-    fn part_mut(&mut self, type_id: &str) -> Option<&mut MigratedPart> {
+    pub(crate) fn part_mut(&mut self, type_id: &str) -> Option<&mut MigratedPart> {
         self.parts.iter_mut().find(|p| p.type_id == type_id)
     }
 }
@@ -49,7 +49,7 @@ impl MigratedPart {
         position(&self.type_id, self.version, f).map(|k| &self.values[k])
     }
 
-    fn set(&mut self, f: Field, v: Value) -> Result<()> {
+    pub(crate) fn set(&mut self, f: Field, v: Value) -> Result<()> {
         let k = position(&self.type_id, self.version, f).ok_or_else(|| {
             F3dError::invalid(
                 "migration",
