@@ -222,6 +222,7 @@ pub struct Board {
     pub(crate) design_rules: DesignRules,
     pub(crate) stackup: LayerStackup,
     pub(crate) copper: crate::copper::Copper,
+    pub(crate) rules: crate::rule::RuleSet,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -261,6 +262,7 @@ impl Board {
             design_rules: DesignRules::new(),
             stackup: LayerStackup::default(),
             copper: crate::copper::Copper::default(),
+            rules: crate::builtin::builtin_rule_set(),
         }
     }
 
@@ -374,6 +376,32 @@ impl Board {
     /// The design-rule parameters, mutably.
     pub fn design_rules_mut(&mut self) -> &mut DesignRules {
         &mut self.design_rules
+    }
+
+    /// The board's rules: the built-in rules a new board starts with, plus any
+    /// user rules.
+    #[must_use]
+    pub fn rules(&self) -> &crate::rule::RuleSet {
+        &self.rules
+    }
+
+    /// The board's rules, mutably.
+    pub fn rules_mut(&mut self) -> &mut crate::rule::RuleSet {
+        &mut self.rules
+    }
+
+    /// Sets a legacy design-rule parameter the way a rule file line does: the
+    /// parameter is kept, and the built-in rules holding it take its value
+    /// (`None` when no built-in rule holds it, otherwise whether every one did).
+    pub fn set_design_rule(&mut self, name: &str, value: &str) -> Option<bool> {
+        self.design_rules.set(name, value);
+        crate::legacy::set_rule_value_by_name(
+            &mut self.rules,
+            &mut self.design_rules,
+            name,
+            value,
+            0,
+        )
     }
 
     /// The detailed layer stack-up (empty when the rules give none).
