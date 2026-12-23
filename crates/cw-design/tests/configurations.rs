@@ -115,6 +115,7 @@ fn rows_copy_the_active_row_and_activation_drives_the_model() {
     assert_eq!(code(d.set_config_cell_expression(&c2, "")), 3);
     assert_eq!(code(d.set_config_cell_expression(&c2, "3 kg")), 3);
     assert_eq!(code(d.set_config_cell_text_value(&c2, "x")), 3);
+    assert_eq!(code(d.config_cell_text_value(&c2)), 2);
     assert_eq!(code(d.config_cell_is_suppressed(&c2)), 3);
 }
 
@@ -225,7 +226,7 @@ fn property_columns_and_titles() {
         .unwrap();
     let top = d.create_configured_design().unwrap();
     let pn = d.config_column_item(&top, 0).unwrap();
-    assert_eq!(code(d.delete_config_column(&pn)), 3);
+    assert_eq!(code(d.delete_config_column(&pn)), 2);
     assert_eq!(code(d.set_config_column_title(&pn, "X")), 3);
     let root = d.root_component_key();
     assert_eq!(
@@ -248,6 +249,25 @@ fn property_columns_and_titles() {
     assert_eq!(code(d.config_table_cell(&top, 5, 0)), 3);
     d.delete_config_column(&col).unwrap();
     assert_eq!(code(d.config_column_title(&col)), 4);
+
+    // Another component's description is configurable, and the active row's cell
+    // drives it.
+    let occ = d
+        .add_new_component(root, cw_design::types::translation(0.0, 0.0, 0.0))
+        .unwrap();
+    let comp = d
+        .occurrence_component(cw_design::types::OccurrencePath::from(occ))
+        .unwrap();
+    let desc = d
+        .add_config_property_column(&top, comp, PropertyKind::Description)
+        .unwrap();
+    let cell = d
+        .config_row_cell_by_id(&r1, &d.config_column_id(&desc).unwrap())
+        .unwrap()
+        .unwrap();
+    d.set_config_cell_property(&cell, "bracket").unwrap();
+    assert_eq!(d.component_description(comp).unwrap(), "bracket");
+    assert_eq!(code(d.delete_config_column(&desc)), 2);
 }
 
 #[test]
@@ -276,6 +296,11 @@ fn custom_theme_tables_group_and_return_columns() {
     // Rows 1 and 3 share a = 1 mm; row 2 has 2 mm: two theme rows.
     let theme = d.add_custom_theme_table(std::slice::from_ref(&ca)).unwrap();
     assert_eq!(d.config_table_name(&theme).unwrap(), "Theme Table 1");
+    // A theme table's own name counts as taken.
+    assert_eq!(
+        code(d.set_custom_theme_table_name(&theme, "Theme Table 1")),
+        3
+    );
     assert_eq!(d.config_table_kind(&theme).unwrap(), TableKind::CustomTheme);
     let names: Vec<String> = d
         .config_rows(&theme)
@@ -500,6 +525,8 @@ mod joints {
         let r2 = d.add_config_row(&top, "").unwrap();
         let cell2 = d.config_row_cell(&r2, 2).unwrap();
         d.set_config_cell_snap(&cell2, &new).unwrap();
+        // Setting the snap the cell already holds succeeds at once.
+        assert!(d.set_config_cell_snap(&cell2, &new).unwrap());
         // Side one is now the raised point: a sits 2 cm lower.
         assert!((x_of(&d, &a) - 10.0).abs() < 1e-6);
         assert!((z_of(&d, &a) + 2.0).abs() < 1e-6, "{}", z_of(&d, &a));
@@ -608,6 +635,19 @@ mod builtin {
         );
         d.set_config_cell_asset(&cell, None).unwrap();
         assert_eq!(d.appearance(&owner).unwrap(), None);
+
+        // A built-in theme table takes other kinds of column too, and the column found
+        // there answers a later add to the top table.
+        let p = d
+            .add_user_parameter("thick", &super::expr("2 mm"), "mm", "")
+            .unwrap();
+        let pc = d.add_config_parameter_column(&at, p).unwrap();
+        assert_eq!(d.config_columns(&at).unwrap().len(), 3);
+        let again = d.add_config_parameter_column(&top, p).unwrap();
+        assert_eq!(
+            d.config_column_id(&again).unwrap(),
+            d.config_column_id(&pc).unwrap()
+        );
     }
 
     #[test]
@@ -746,6 +786,8 @@ fn insert_columns_switch_referenced_configurations() {
         .add_config_insert_standard_column(&top, &plain_occ)
         .unwrap();
     assert!(d.config_replace_designs(&scol).unwrap().is_empty());
+    assert_eq!(code(d.config_replace_design_by_id(&scol, "")), 3);
+    assert_eq!(d.config_replace_design_by_id(&scol, "x").unwrap(), None);
     let sidx = d
         .config_columns(&top)
         .unwrap()

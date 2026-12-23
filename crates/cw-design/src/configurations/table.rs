@@ -179,6 +179,22 @@ impl FeatureAspect {
         )
     }
 
+    /// The aspects that drive this one (a change to any of them recommends new values
+    /// for it): within a thread family each of type, size and designation drives the
+    /// ones after it, and within a clearance hole the standard drives the fastener type
+    /// and both drive the size.
+    #[must_use]
+    pub const fn driving(self) -> &'static [Self] {
+        match self {
+            Self::ThreadSize => &[Self::ThreadType],
+            Self::ThreadDesignation => &[Self::ThreadType, Self::ThreadSize],
+            Self::ThreadClass => &[Self::ThreadType, Self::ThreadSize, Self::ThreadDesignation],
+            Self::ClearanceHoleType => &[Self::ClearanceHoleStandard],
+            Self::ClearanceHoleSize => &[Self::ClearanceHoleStandard, Self::ClearanceHoleType],
+            _ => &[],
+        }
+    }
+
     /// Whether the aspect belongs to a thread (a thread feature or a tapped hole).
     #[must_use]
     pub const fn is_thread(self) -> bool {
@@ -576,20 +592,15 @@ impl ConfigStore {
             .find_map(|(t, table)| table.column_pos(id).map(|c| (t, c)))
     }
 
-    /// The table holding a column that targets `target`, searching the top table and
-    /// the custom theme tables.
+    /// The table holding a column that targets `target`, searching every table.
     #[must_use]
     pub fn column_for(&self, target: &Target) -> Option<(usize, usize)> {
         self.tables.iter().enumerate().find_map(|(t, table)| {
-            if matches!(table.kind, TableKind::Top | TableKind::CustomTheme) {
-                table
-                    .columns
-                    .iter()
-                    .position(|c| c.target == *target)
-                    .map(|c| (t, c))
-            } else {
-                None
-            }
+            table
+                .columns
+                .iter()
+                .position(|c| c.target == *target)
+                .map(|c| (t, c))
         })
     }
 

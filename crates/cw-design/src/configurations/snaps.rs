@@ -491,11 +491,19 @@ impl Design {
         snap: &JointSnapKey,
     ) -> DesignResult<bool> {
         api(|| {
-            self.config_cell_snap(k)?;
+            let current = self.config_cell_snap(k)?;
+            // The snap the cell already holds succeeds before anything is checked.
+            if current.id == snap.id && current.column == snap.column {
+                return Ok(true);
+            }
             if snap.column != k.column {
                 return Err(DesignError::bad_call("the snap belongs to another column"));
             }
-            self.snap_record(snap)?;
+            // A snap the column no longer holds is an invalid input here, not a deleted
+            // object.
+            if self.snap_record(snap).is_err() {
+                return Err(DesignError::bad_call("the input snap is invalid"));
+            }
             self.set_config_cell(k, Cell::Snap(snap.id.clone()))
         })
     }

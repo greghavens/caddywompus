@@ -932,8 +932,9 @@ impl Design {
 
     // ------------------------------------------------------------------ columns
 
-    /// Adds a column for a target to a table, or returns the column that already
-    /// controls the target (in the top table or any custom theme table).
+    /// Adds a column for a target to a table of any kind, or returns the column that
+    /// already controls the target (in any table). Only property columns are limited to
+    /// the top table, by their own adder.
     fn add_config_column(
         &mut self,
         k: &ConfigTableKey,
@@ -950,10 +951,7 @@ impl Design {
         target: Target,
         original: Option<String>,
     ) -> DesignResult<ConfigColumnKey> {
-        let t = self.config_table(k)?;
-        if !matches!(t.kind, TableKind::Top | TableKind::CustomTheme) {
-            return Err(invalid("the column does not belong in this table"));
-        }
+        self.config_table(k)?;
         if let Some((ti, ci)) = self.configs().column_for(&target) {
             let table = &self.configs().tables[ti];
             return Ok(self.column_key(&table.id, &table.columns[ci].id));
@@ -1100,13 +1098,12 @@ impl Design {
         })
     }
 
-    /// `ConfigurationColumns.addPropertyColumn(property)`: the part number of a
-    /// component other than the root (whose column exists from the start); top table
-    /// only.
+    /// `ConfigurationColumns.addPropertyColumn(property)`: the part number or the
+    /// description of a component other than the root (whose columns exist from the
+    /// start); top table only.
     ///
     /// # Errors
-    /// Code 3 for the root component, a property other than the part number, a theme
-    /// table or a stale component.
+    /// Code 3 for the root component, a theme table or a stale component.
     pub fn add_config_property_column(
         &mut self,
         k: &ConfigTableKey,
@@ -1122,9 +1119,6 @@ impl Design {
                 return Err(invalid(
                     "the root component's property columns already exist",
                 ));
-            }
-            if property != PropertyKind::PartNumber {
-                return Err(invalid("the property cannot be configured"));
             }
             self.add_config_column(k, Target::Property(c, property))
         })
@@ -1620,38 +1614,40 @@ impl Design {
         })
     }
 
-    /// `ConfigurationColumn.deleteMe()`. Deleting a property column of a component other
-    /// than the root removes all of that component's property columns; deleting a theme
-    /// column deletes its theme table and the table's columns. The model keeps the
-    /// active row's values.
+    /// `ConfigurationColumn.deleteMe()`. Deleting a theme column deletes its theme table
+    /// and the table's columns. The model keeps the active row's values.
     ///
     /// # Errors
-    /// Code 3 for the root component's property column or the root column of a built-in
-    /// theme table that has other columns; code 4 for a deleted or moved column.
+    /// Code 2 for a property column; code 3 for the root column of a built-in theme table
+    /// that has other columns, or an aspect column while a column of an aspect that drives
+    /// it (of the same feature, in the same table) remains; code 4 for a deleted or moved
+    /// column.
     pub fn delete_config_column(&mut self, k: &ConfigColumnKey) -> DesignResult<bool> {
         api(|| {
             let (t, c) = self.config_column(k)?;
             let col = &t.columns[c];
-            let mut ids = vec![col.id.clone()];
+            let ids = vec![col.id.clone()];
             match &col.target {
-                Target::Property(ROOT, _) => {
-                    return Err(invalid(
-                        "the root component's property column cannot be deleted",
-                    ));
-                }
-                Target::Property(component, _) => {
-                    ids = t
-                        .columns
-                        .iter()
-                        .filter(|x| matches!(x.target, Target::Property(o, _) if o == *component))
-                        .map(|x| x.id.clone())
-                        .collect();
+                Target::Property(..) => {
+                    return Err(DesignError::internal("a property column cannot be deleted"));
                 }
                 Target::Appearance(super::table::AssetTarget::Root)
                 | Target::Material(super::table::AssetTarget::Root)
                     if t.columns.len() > 1 =>
                 {
                     return Err(invalid("the root column goes last"));
+                }
+                Target::Aspect(feature, aspect) => {
+                    let driven = aspect.driving().iter().any(|d| {
+                        t.columns
+                            .iter()
+                            .any(|x| x.target == Target::Aspect(*feature, *d))
+                    });
+                    if driven {
+                        return Err(invalid(
+                            "the column is driven by other columns and cannot be deleted",
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -1753,9 +1749,13 @@ impl Design {
         expression: &str,
     ) -> DesignResult<bool> {
         api(|| {
-            let (i, _) = self.param_cell(k)?;
+            let (i, current) = self.param_cell(k)?;
             if expression.is_empty() {
                 return Err(invalid("the expression is empty"));
+            }
+            // An unchanged expression succeeds before it is checked.
+            if current == expression {
+                return Ok(true);
             }
             if self
                 .probe_param(i, ParamEdit::Expression(expression.to_owned()))
@@ -1814,10 +1814,14 @@ impl Design {
     /// `ConfigurationParameterCell.textValue`.
     ///
     /// # Errors
-    /// Code 3 for another kind of cell; code 4 for a deleted row or column.
+    /// Code 2 for a numeric parameter (its cell holds no text); code 3 for another kind
+    /// of cell; code 4 for a deleted row or column.
     pub fn config_cell_text_value(&self, k: &ConfigCellKey) -> DesignResult<String> {
         api(|| {
             let (i, e) = self.param_cell(k)?;
+            if !self.is_text_param(i) {
+                return Err(DesignError::internal("the cell holds no text"));
+            }
             let probe = self
                 .probe_param(i, ParamEdit::Expression(e.clone()))
                 .ok_or_else(|| DesignError::internal("the expression does not evaluate"))?;
@@ -2131,13 +2135,14 @@ impl Design {
         if !valid_name(name) {
             return Err(invalid("the theme table name is not valid"));
         }
+        // Every theme table counts, the renamed one included: its own name is taken.
         if self
             .configs()
             .tables
             .iter()
-            .any(|t| t.id != id && t.name == name)
+            .any(|t| t.kind != TableKind::Top && t.name == name)
         {
-            return Err(invalid("another table has that name"));
+            return Err(invalid("a theme table has that name"));
         }
         self.commit_config(
             "rename theme table",
@@ -2150,8 +2155,9 @@ impl Design {
     /// `ConfigurationCustomThemeTable.name` setter (the theme column's title follows).
     ///
     /// # Errors
-    /// Code 3 for a blank name, one with a reserved character or one another table uses,
-    /// or a table that is not a custom theme table; code 4 for a deleted table.
+    /// Code 3 for a blank name, one with a reserved character or one a theme table uses
+    /// (its own current name included), or a table that is not a custom theme table;
+    /// code 4 for a deleted table.
     pub fn set_custom_theme_table_name(
         &mut self,
         k: &ConfigTableKey,
@@ -2161,9 +2167,6 @@ impl Design {
             let t = self.config_table(k)?;
             if t.kind != TableKind::CustomTheme {
                 return Err(invalid("not a custom theme table"));
-            }
-            if t.name == name {
-                return Ok(true);
             }
             self.rename_theme_table(&k.id, name)
         })

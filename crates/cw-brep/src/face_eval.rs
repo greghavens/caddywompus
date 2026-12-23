@@ -80,6 +80,17 @@ pub struct FaceEvaluator<'a> {
     region: Option<FaceRegion<'a>>,
 }
 
+/// Where a point lies against a trimmed face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaceLocation {
+    /// Inside the face's loops.
+    Inside,
+    /// On an edge of the face (seams left out).
+    Boundary,
+    /// Outside the face.
+    Outside,
+}
+
 impl std::fmt::Debug for FaceEvaluator<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FaceEvaluator")
@@ -279,6 +290,19 @@ impl<'a> FaceEvaluator<'a> {
             }
         }
         false
+    }
+
+    /// Where a point of the native surface lies against the trimmed face: within the
+    /// kernel point tolerance of an edge (seams left out, vertices included), inside the
+    /// loops, or outside.
+    pub(crate) fn locate(&self, point: Point3) -> FaceLocation {
+        if self.on_boundary(point) {
+            FaceLocation::Boundary
+        } else if self.region.as_ref().is_none_or(|r| r.contains(point)) {
+            FaceLocation::Inside
+        } else {
+            FaceLocation::Outside
+        }
     }
 
     /// Inside the face's loops, without the boundary band of `is_parameter_on_face`: the
