@@ -1968,6 +1968,17 @@ impl Component {
             .and_then(Option::as_ref)
     }
 
+    /// Whether entities may be edited directly: the design is not parametric,
+    /// or a live base feature is between `startEdit` and `finishEdit`.
+    #[must_use]
+    pub fn allows_direct_edits(&self) -> bool {
+        !self.parametric
+            || self.base_feature_states.iter().enumerate().any(|(index, state)| {
+                state.as_ref().is_some_and(BaseFeatureState::is_editing)
+                    && self.features.get(index).is_some_and(Option::is_some)
+            })
+    }
+
     /// Mutably borrows the stored base feature state of a live base feature.
     /// Foreign handles resolve to nothing here (finding 2).
     pub fn base_feature_state_mut(&mut self, id: FeatureId) -> Option<&mut BaseFeatureState> {
