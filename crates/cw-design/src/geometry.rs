@@ -334,6 +334,14 @@ pub enum FeatureGeometry {
         /// The drilling direction (into the material).
         direction: [f64; 3],
     },
+    /// A constant-radius fillet or an equal-distance chamfer of straight edges between
+    /// two planar faces.
+    EdgeBlend {
+        /// Whether it is a chamfer (otherwise a fillet).
+        chamfer: bool,
+        /// The edges.
+        edges: Vec<BlendEdge>,
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -343,6 +351,20 @@ pub enum FeatureGeometry {
         /// The axis direction.
         axis: [f64; 3],
     },
+}
+
+/// A straight edge between two planar faces, as a blend reads it: its ends, each
+/// face's outward normal and a point inside each face (cm).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlendEdge {
+    /// The edge's start.
+    pub start: [f64; 3],
+    /// The edge's end.
+    pub end: [f64; 3],
+    /// The outward normals of the two faces.
+    pub normals: [[f64; 3]; 2],
+    /// A point inside each face, off the edge.
+    pub inside: [[f64; 3]; 2],
 }
 
 /// A tool body and how it combines.
@@ -417,6 +439,28 @@ pub(crate) fn build_bodies<'a>(
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
+            }
+            FeatureGeometry::EdgeBlend { chamfer, edges } => {
+                let value = if *chamfer {
+                    role(&f.parameters, "Distance")
+                } else {
+                    role(&f.parameters, "Radius")
+                };
+                let Some(value) = value else {
+                    continue;
+                };
+                for edge in edges {
+                    let Some(body) = blend_tool(edge, value, *chamfer) else {
+                        continue;
+                    };
+                    let tool = Tool {
+                        body,
+                        padded: None,
+                        operation: BodyOperation::Cut,
+                    };
+                    apply_tool(&mut bodies, &tool);
+                    tools.push((f.index, tool));
+                }
             }
             FeatureGeometry::CircularPattern {
                 features: inputs,
@@ -741,6 +785,92 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
         co.add(ev[i].clone(), true);
     }
     def.create_body()
+}
+
+/// The material a blend of a convex edge removes: for a chamfer the wedge between the
+/// edge and the two points `size` into each face; for a fillet the corner between the
+/// two tangent lines less the rolling-ball cylinder of radius `size`. `None` for an
+/// edge that is not convex, faces that are parallel, or a zero size.
+fn blend_tool(edge: &BlendEdge, size: f64, chamfer: bool) -> Option<BRepBody> {
+    if !exceeds(size, 1e-9) {
+        return None;
+    }
+    let (a, b) = (vec3(edge.start), vec3(edge.end));
+    let along = b - a;
+    let length = along.length();
+    if !exceeds(length, 1e-9) {
+        return None;
+    }
+    let e = along * (1.0 / length);
+    let unit = |v: [f64; 3]| {
+        let v = vec3(v);
+        let l = v.length();
+        exceeds(l, 1e-12).then(|| v * (1.0 / l))
+    };
+    let (n1, n2) = (unit(edge.normals[0])?, unit(edge.normals[1])?);
+    // The direction from the edge into each face, across the edge.
+    let into = |p: [f64; 3]| {
+        let d = vec3(p) - a;
+        unit_v(d - e * d.dot(e))
+    };
+    let (t1, t2) = (into(edge.inside[0])?, into(edge.inside[1])?);
+    // A convex edge: moving into one face goes inside the other.
+    if t1.dot(n2) >= -1e-9 || t2.dot(n1) >= -1e-9 {
+        return None;
+    }
+    let k = n1.dot(n2);
+    if !exceeds(1.0 + k, 1e-9) {
+        return None;
+    }
+    let pad = size * 1e-2 + 1e-4;
+    let corner = a + (n1 + n2) * pad;
+    let section: Vec<Vector3> = if chamfer {
+        let (p1, p2) = (a + t1 * size, a + t2 * size);
+        vec![p1, p1 + n1 * pad, corner, p2 + n2 * pad, p2]
+    } else {
+        let center = a - (n1 + n2) * (size / (1.0 + k));
+        let (p1, p2) = (center + n1 * size, center + n2 * size);
+        vec![center, p1, p1 + n1 * pad, corner, p2 + n2 * pad, p2]
+    };
+    // The section runs counter-clockwise about the edge direction.
+    let mut section = section;
+    let turn: f64 = (0..section.len())
+        .map(|i| {
+            let (p, q) = (section[i] - a, section[(i + 1) % section.len()] - a);
+            p.cross(q).dot(e)
+        })
+        .sum();
+    if turn < 0.0 {
+        section.reverse();
+    }
+    let mut body = prism(&section, e, -pad, length + pad)?;
+    if !chamfer {
+        let center = a - (n1 + n2) * (size / (1.0 + k));
+        let cylinder = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                point3v(center - e * (2.0 * pad)),
+                size,
+                point3v(center + e * (length + 2.0 * pad)),
+                size,
+            )
+            .ok()?;
+        let mut target = body.clone();
+        TemporaryBRepManager::get()
+            .boolean_operation(
+                Some(&mut target),
+                Some(&cylinder),
+                BooleanType::Difference.to_raw(),
+            )
+            .ok()?;
+        body = target;
+    }
+    Some(body)
+}
+
+/// A vector scaled to unit length; `None` for a zero vector.
+fn unit_v(v: Vector3) -> Option<Vector3> {
+    let l = v.length();
+    exceeds(l, 1e-12).then(|| v * (1.0 / l))
 }
 
 /// The cylinder a simple hole removes.
