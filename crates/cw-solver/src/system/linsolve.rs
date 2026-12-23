@@ -39,17 +39,17 @@ struct Row {
 
 impl Row {
     /// Recomputes the span: the leading column is the first entry of size at least
-    /// [`TOL1`], and the row is empty unless an entry from there on reaches [`TOL2`].
-    fn respan(&mut self) {
-        let first = self.a.iter().position(|v| v.abs() >= TOL1);
-        self.lead = first.filter(|&f| self.a[f..].iter().any(|v| v.abs() >= TOL2));
+    /// `t1` ([`TOL1`] by default), and the row is empty unless an entry from there on reaches `t2`.
+    fn respan(&mut self, t1: f64, t2: f64) {
+        let first = self.a.iter().position(|v| v.abs() >= t1);
+        self.lead = first.filter(|&f| self.a[f..].iter().any(|v| v.abs() >= t2));
     }
 
     /// Divides the row (right-hand side included) by `max(max |a|, |rhs|)` when its
-    /// largest coefficient is at least [`TOL1`].
-    fn scale(&mut self) {
+    /// largest coefficient is at least `t1`.
+    fn scale(&mut self, t1: f64) {
         let m = self.a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        if m >= TOL1 {
+        if m >= t1 {
             let s = m.max(self.rhs.abs());
             self.a.iter_mut().for_each(|v| *v /= s);
             self.rhs /= s;
@@ -57,7 +57,7 @@ impl Row {
     }
 }
 
-fn rows_of(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Vec<Row> {
+fn rows_of(a: &[f64], b: &[f64], rows: usize, cols: usize, t1: f64, t2: f64) -> Vec<Row> {
     (0..rows)
         .map(|i| {
             let mut r = Row {
@@ -65,8 +65,8 @@ fn rows_of(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Vec<Row> {
                 rhs: b[i],
                 lead: None,
             };
-            r.scale();
-            r.respan();
+            r.scale(t1);
+            r.respan(t1, t2);
             r
         })
         .collect()
@@ -76,7 +76,7 @@ fn rows_of(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Vec<Row> {
 /// leading column (ties to the strictly larger leading coefficient, else the first found)
 /// becomes the pivot and that column is eliminated from every later row leading there.
 /// Returns the pivot rows, in order of increasing leading column.
-fn echelon(mut rows: Vec<Row>) -> Vec<Row> {
+fn echelon(mut rows: Vec<Row>, t1: f64, t2: f64) -> Vec<Row> {
     let n = rows.len();
     let mut k = 0;
     while k < n {
@@ -105,7 +105,7 @@ fn echelon(mut rows: Vec<Row>) -> Vec<Row> {
                 *x += f * p;
             }
             r.rhs += f * pivot.rhs;
-            r.respan();
+            r.respan(t1, t2);
         }
         k += 1;
     }
@@ -117,9 +117,13 @@ fn echelon(mut rows: Vec<Row>) -> Vec<Row> {
 /// (the probe that sends a Newton call down the column-pivoting path).
 #[must_use]
 pub fn near_singular(a: &[f64], rows: usize, cols: usize) -> bool {
-    let mut pivots = echelon(rows_of(a, &vec![0.0; rows], rows, cols));
+    let mut pivots = echelon(
+        rows_of(a, &vec![0.0; rows], rows, cols, TOL1, TOL2),
+        TOL1,
+        TOL2,
+    );
     if pivots.len() < cols {
-        pivots.iter_mut().for_each(Row::scale);
+        pivots.iter_mut().for_each(|r| r.scale(TOL1));
     }
     pivots
         .iter()
@@ -132,15 +136,31 @@ pub fn near_singular(a: &[f64], rows: usize, cols: usize) -> bool {
 /// # Errors
 /// [`LinearFailure`] when a filler row degenerates or an entry is not finite.
 pub fn solve(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Result<Vec<f64>, LinearFailure> {
+    solve_with(a, b, rows, cols, TOL1, TOL2)
+}
+
+/// [`solve`] with its two tolerances given: `t1` in place of [`TOL1`] (the size an entry
+/// needs to lead a row, the scaling and filler floors) and `t2` in place of [`TOL2`].
+///
+/// # Errors
+/// As [`solve`].
+pub fn solve_with(
+    a: &[f64],
+    b: &[f64],
+    rows: usize,
+    cols: usize,
+    t1: f64,
+    t2: f64,
+) -> Result<Vec<f64>, LinearFailure> {
     if a.iter().chain(b).any(|v| !v.is_finite()) {
         return Err(LinearFailure::NonFinite);
     }
     let has_entries: Vec<bool> = (0..cols)
         .map(|c| (0..rows).any(|r| a[r * cols + c] != 0.0))
         .collect();
-    let mut piv = echelon(rows_of(a, b, rows, cols));
+    let mut piv = echelon(rows_of(a, b, rows, cols, t1, t2), t1, t2);
     if piv.len() < cols {
-        piv.iter_mut().for_each(Row::scale);
+        piv.iter_mut().for_each(|r| r.scale(t1));
     }
     // Rank completion: one filler row per missing rank, at the first gap column.
     while piv.len() < cols {
@@ -160,7 +180,7 @@ pub fn solve(a: &[f64], b: &[f64], rows: usize, cols: usize) -> Result<Vec<f64>,
                 v[lead] = -s / r.a[lead];
             }
             let m = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-            if m < TOL1 {
+            if m < t1 {
                 return Err(LinearFailure::DegenerateFiller);
             }
             v.iter_mut().for_each(|x| *x /= m);
@@ -240,7 +260,7 @@ pub fn solve_column_pivoting(
     if a.iter().chain(b).any(|v| !v.is_finite()) {
         return Err(LinearFailure::NonFinite);
     }
-    let mut m: Vec<Row> = rows_of(a, b, rows, cols);
+    let mut m: Vec<Row> = rows_of(a, b, rows, cols, TOL1, TOL2);
     let mut perm: Vec<usize> = (0..cols).collect();
     let mut rank = 0;
     for k in 0..rows.min(cols) {
@@ -291,7 +311,7 @@ pub fn solve_column_pivoting(
     }
     m.truncate(rank);
     if rank < cols {
-        m.iter_mut().for_each(Row::scale);
+        m.iter_mut().for_each(|r| r.scale(TOL1));
     }
     // Back-substitution over the pivot block, the free columns at zero.
     let back = |rhs: &dyn Fn(usize) -> f64, free: Option<usize>| -> Vec<f64> {
