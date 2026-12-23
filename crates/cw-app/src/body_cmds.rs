@@ -157,12 +157,14 @@ impl Shell {
         let doc = self.app.documents.active()?;
         let prims = crate::modeling::sketch_scene(doc.design());
         doc.selection.iter().find_map(|s| {
-            prims.iter().find_map(|p| match (&p.source, &p.shape, &p.entity) {
-                (Source::Sketch(_), Shape::Line(a, b), Some(e)) if e.id() == s.entity.id() => {
-                    Some(([a.x, a.y, a.z], [b.x - a.x, b.y - a.y, b.z - a.z]))
-                }
-                _ => None,
-            })
+            prims
+                .iter()
+                .find_map(|p| match (&p.source, &p.shape, &p.entity) {
+                    (Source::Sketch(_), Shape::Line(a, b), Some(e)) if e.id() == s.entity.id() => {
+                        Some(([a.x, a.y, a.z], [b.x - a.x, b.y - a.y, b.z - a.z]))
+                    }
+                    _ => None,
+                })
         })
     }
 
@@ -292,8 +294,9 @@ impl Shell {
                             ui.end_row();
                             match kind {
                                 MoveType::Translate => {
-                                    for (k, name) in
-                                        ["X Distance", "Y Distance", "Z Distance"].iter().enumerate()
+                                    for (k, name) in ["X Distance", "Y Distance", "Z Distance"]
+                                        .iter()
+                                        .enumerate()
                                     {
                                         ui.label(*name);
                                         ui.horizontal(|ui| {
@@ -401,7 +404,9 @@ impl Shell {
                 Ok(())
             }
             BodyDialog::Shell { thickness } => {
-                let body = *bodies.first().ok_or_else(|| "Select a face or body".to_owned())?;
+                let body = *bodies
+                    .first()
+                    .ok_or_else(|| "Select a face or body".to_owned())?;
                 design
                     .add_shell(body, &faces, &with_unit(thickness))
                     .map(drop)
