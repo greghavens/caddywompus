@@ -16,8 +16,10 @@ use super::segment::{
     HoleFaceType, RadialChange, TopBottom,
     SegmentError, TemplateError, EPS_MM,
 };
+use super::fillet::FilletData;
 use super::thread::ThreadSignature;
 use super::thread_data::ThreadData;
+use super::torus::TorusData;
 use crate::xml::Element;
 
 /// A warning or error found while recognising a segment's faces (`WarningOrErrorType`).
@@ -490,6 +492,10 @@ pub enum SegmentKind {
     Cone(ConeData),
     /// A cone that rounds off a neighbouring step; `upper` when it sits on the top edge.
     Chamfer { cone: ConeData, upper: bool },
+    /// A ring face around the axis.
+    Torus(TorusData),
+    /// A quarter-round torus that rounds off a neighbouring step.
+    Fillet(FilletData),
 }
 
 /// One segment of a hole signature.
@@ -533,6 +539,69 @@ impl SegmentSignature {
         Self {
             base: SegmentBase::new(segment_id, HoleFaceType::Cone),
             kind: SegmentKind::Chamfer { cone: ConeData::default(), upper },
+        }
+    }
+
+    /// A torus segment with default values.
+    #[must_use]
+    pub fn torus(segment_id: u64) -> Self {
+        Self {
+            base: SegmentBase::new(segment_id, HoleFaceType::Torus),
+            kind: SegmentKind::Torus(TorusData::new()),
+        }
+    }
+
+    /// A fillet segment with default values.
+    #[must_use]
+    pub fn fillet(segment_id: u64, upper: bool) -> Self {
+        Self {
+            base: SegmentBase::new(segment_id, HoleFaceType::Torus),
+            kind: SegmentKind::Fillet(FilletData::new(upper)),
+        }
+    }
+
+    /// Reads a torus segment element written by template `version`.
+    pub fn torus_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+        let mut base = SegmentBase::new(segment_id, HoleFaceType::Torus);
+        base.read_xml(e, version)?;
+        let mut t = TorusData::default();
+        t.read_xml(e, version)?;
+        Ok(Self { base, kind: SegmentKind::Torus(t) })
+    }
+
+    /// Reads a fillet segment element written by template `version`.
+    pub fn fillet_from_xml(segment_id: u64, e: &Element, version: i32) -> Result<Self, TemplateError> {
+        let mut base = SegmentBase::new(segment_id, HoleFaceType::Torus);
+        base.read_xml(e, version)?;
+        Ok(Self { base, kind: SegmentKind::Fillet(FilletData::from_xml(e, version)?) })
+    }
+
+    /// The torus values of a torus or fillet.
+    #[must_use]
+    pub fn torus_data(&self) -> Option<&TorusData> {
+        match &self.kind {
+            SegmentKind::Torus(t) => Some(t),
+            SegmentKind::Fillet(f) => Some(&f.torus),
+            _ => None,
+        }
+    }
+
+    /// The fillet values of a fillet.
+    #[must_use]
+    pub fn fillet_data(&self) -> Option<&FilletData> {
+        match &self.kind {
+            SegmentKind::Fillet(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// `getMinorRadius` as the segment answers it: a fillet gives its fillet radius.
+    #[must_use]
+    pub fn minor_radius(&self) -> Dc {
+        match &self.kind {
+            SegmentKind::Torus(t) => t.minor,
+            SegmentKind::Fillet(f) => f.fillet_radius(),
+            _ => Dc::undefined(),
         }
     }
 
@@ -637,7 +706,7 @@ impl SegmentSignature {
         match &self.kind {
             SegmentKind::Flat(r) => Some(r),
             SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => Some(&c.radii),
-            SegmentKind::Cylinder(_) => None,
+            SegmentKind::Cylinder(_) | SegmentKind::Torus(_) | SegmentKind::Fillet(_) => None,
         }
     }
 
@@ -652,6 +721,7 @@ impl SegmentSignature {
                     FilletType::Lower
                 }
             }
+            SegmentKind::Fillet(f) => f.fillet_type(),
             _ => FilletType::None,
         }
     }
@@ -659,22 +729,30 @@ impl SegmentSignature {
     /// `getRadialChange`.
     #[must_use]
     pub fn radial_change(&self) -> RadialChange {
+        if let Some(t) = self.torus_data() {
+            return t.radial_change;
+        }
         match self.top_bottom() {
             Some(r) => r.radial_change,
             None => RadialChange::Constant,
         }
     }
 
+    /// Whether the radius may change along the segment (`ChangingRadiusSegmentSignature`).
+    fn is_changing_radius(&self) -> bool {
+        !matches!(self.kind, SegmentKind::Cylinder(_))
+    }
+
     /// `isExpanding`.
     #[must_use]
     pub fn is_expanding(&self) -> bool {
-        self.top_bottom().is_some_and(|r| r.radial_change == RadialChange::Increasing)
+        self.is_changing_radius() && self.radial_change() == RadialChange::Increasing
     }
 
     /// `isContracting`.
     #[must_use]
     pub fn is_contracting(&self) -> bool {
-        self.top_bottom().is_some_and(|r| r.radial_change == RadialChange::Decreasing)
+        self.is_changing_radius() && self.radial_change() == RadialChange::Decreasing
     }
 
     /// Whether the segment is shown as a step of the hole (a flat is not).
@@ -683,11 +761,13 @@ impl SegmentSignature {
         !matches!(self.kind, SegmentKind::Flat(_))
     }
 
-    /// `canSimpleDrill`: a cylinder, or a radius step that does not widen downwards.
+    /// `canSimpleDrill`: a cylinder, or a radius step that does not widen downwards; never a
+    /// torus or fillet.
     #[must_use]
     pub fn can_simple_drill(&self) -> bool {
         match &self.kind {
             SegmentKind::Cylinder(_) => true,
+            SegmentKind::Torus(_) | SegmentKind::Fillet(_) => false,
             _ => !self.is_expanding(),
         }
     }
@@ -723,6 +803,8 @@ impl SegmentSignature {
                     c.radius
                 }
             }
+            SegmentKind::Torus(t) => t.top_radius(&t.minor),
+            SegmentKind::Fillet(f) => f.top,
             _ => self.top_bottom().map_or_else(Dc::undefined, |r| r.top),
         }
     }
@@ -732,6 +814,8 @@ impl SegmentSignature {
     pub fn bottom_radius(&self) -> Dc {
         match &self.kind {
             SegmentKind::Cylinder(_) => self.top_radius(),
+            SegmentKind::Torus(t) => t.bottom_radius(&t.minor),
+            SegmentKind::Fillet(f) => f.bottom,
             _ => self.top_bottom().map_or_else(Dc::undefined, |r| r.bottom),
         }
     }
@@ -752,6 +836,8 @@ impl SegmentSignature {
                 };
                 top.intersect(&other, EPS_MM)
             }
+            SegmentKind::Torus(t) => t.fully_bounded_top_radius(),
+            SegmentKind::Fillet(f) => f.fully_bounded_top_radius(),
         }
     }
 
@@ -772,6 +858,8 @@ impl SegmentSignature {
                 };
                 bottom.intersect(&other, EPS_MM)
             }
+            SegmentKind::Torus(t) => t.fully_bounded_bottom_radius(),
+            SegmentKind::Fillet(f) => f.fully_bounded_bottom_radius(),
         }
     }
 
@@ -817,6 +905,9 @@ impl SegmentSignature {
     /// `getMinRadius`.
     #[must_use]
     pub fn min_radius(&self) -> Dc {
+        if let Some(t) = self.torus_data() {
+            return t.min_radius(&self.minor_radius());
+        }
         match self.top_bottom() {
             Some(r) => r.min_radius(),
             None => self.top_radius(),
@@ -826,6 +917,9 @@ impl SegmentSignature {
     /// `getMaxRadius`.
     #[must_use]
     pub fn max_radius(&self) -> Dc {
+        if let Some(t) = self.torus_data() {
+            return t.max_radius(&self.minor_radius());
+        }
         match self.top_bottom() {
             Some(r) => r.max_radius(),
             None => self.top_radius(),
@@ -839,15 +933,20 @@ impl SegmentSignature {
             SegmentKind::Cylinder(c) => c.height,
             SegmentKind::Flat(_) => Dc::exact(0.0),
             SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => c.height,
+            SegmentKind::Torus(t) => t.height(&t.minor),
+            SegmentKind::Fillet(f) => f.torus.height(&f.fillet_radius()),
         }
     }
 
     /// `getWidth`: the radius step over the segment, at least zero; zero when the radius is
-    /// constant. A chamfer's width is its height.
+    /// constant. A chamfer's width is its height; a torus works its width out.
     #[must_use]
     pub fn width(&self) -> Dc {
         if let SegmentKind::Chamfer { cone, .. } = &self.kind {
             return cone.height;
+        }
+        if let Some(t) = self.torus_data() {
+            return t.width(&self.minor_radius());
         }
         if self.is_expanding() {
             return self.bottom_radius().subtract(&self.top_radius()).intersect(&Dc::minimum(0.0), EPS_MM);
@@ -868,6 +967,8 @@ impl SegmentSignature {
                 cone.radii.reverse();
                 *upper = !*upper;
             }
+            SegmentKind::Torus(t) => t.reverse(),
+            SegmentKind::Fillet(f) => f.reverse(),
         }
     }
 
@@ -880,6 +981,10 @@ impl SegmentSignature {
             SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => {
                 c.radii.is_fully_defined() && !c.height.is_undefined()
             }
+            SegmentKind::Torus(t) => t.is_fully_defined(&self.top_radius(), &self.bottom_radius()),
+            SegmentKind::Fillet(f) => {
+                f.torus.is_fully_defined(&self.top_radius(), &self.bottom_radius())
+            }
         }
     }
 
@@ -891,6 +996,8 @@ impl SegmentSignature {
             SegmentKind::Flat(_) => 0,
             SegmentKind::Cone(c) => cone_properties_using_ranges(c),
             SegmentKind::Chamfer { cone, .. } => u64::from(cone.height.is_range_like()),
+            SegmentKind::Torus(t) => t.properties_using_ranges(),
+            SegmentKind::Fillet(f) => f.properties_using_ranges(),
         }
     }
 
@@ -907,6 +1014,13 @@ impl SegmentSignature {
                 cone_errors(cone, &mut out);
                 if !self.is_chamfer_construction_valid() {
                     out.push(SegmentError::ChamferConstruction);
+                }
+            }
+            SegmentKind::Torus(t) => t.errors(&mut out),
+            SegmentKind::Fillet(f) => {
+                f.torus.errors(&mut out);
+                if !f.is_construction_valid() {
+                    out.push(SegmentError::FilletConstruction);
                 }
             }
         }
@@ -1012,6 +1126,19 @@ impl SegmentSignature {
         }
         match (&self.kind, &o.kind) {
             (SegmentKind::Cylinder(a), SegmentKind::Cylinder(b)) => a.is_equal(b),
+            (SegmentKind::Torus(_) | SegmentKind::Fillet(_), _) => {
+                let (Some(a), Some(b)) = (self.torus_data(), o.torus_data()) else {
+                    return Ok(false);
+                };
+                if !a.is_equal(&self.minor_radius(), b) {
+                    return Ok(false);
+                }
+                match (self.fillet_data(), o.fillet_data()) {
+                    (Some(f), Some(g)) => f.is_equal(g),
+                    (Some(_), None) => Ok(false),
+                    _ => Ok(true),
+                }
+            }
             _ => Ok(true),
         }
     }
@@ -1031,6 +1158,8 @@ impl SegmentSignature {
                 cylinder_dimensions_match(self, a, o, b, rc_ok, tol, symmetric, geometry_only)
             }
             (SegmentKind::Flat(_), _) => Ok(rc_a == rc_b),
+            (SegmentKind::Torus(_), _) => Ok(self.torus_dimensions_match(o, tol)),
+            (SegmentKind::Fillet(_), _) => self.fillet_dimensions_match(o, tol, symmetric, geometry_only),
             (SegmentKind::Cone(_) | SegmentKind::Chamfer { .. }, _) => {
                 if self.base.face_type != o.base.face_type {
                     return Ok(false);
@@ -1042,6 +1171,100 @@ impl SegmentSignature {
             }
             _ => Ok(false),
         }
+    }
+
+    /// `TorusSegmentSignature::dimensionsMatch`: the same face type, then this segment's minor
+    /// radius as it reports it against the other's stored one, the major radius within half
+    /// the tolerance, and the top and sweep angles.
+    fn torus_dimensions_match(&self, o: &Self, tol: f64) -> bool {
+        if self.base.face_type != o.base.face_type {
+            return false;
+        }
+        match (self.torus_data(), o.torus_data()) {
+            (Some(a), Some(b)) => a.dimensions_match(&self.minor_radius(), b, tol),
+            _ => false,
+        }
+    }
+
+    /// `FilletSegmentSignature::dimensionsMatch`. Compared both ways (symmetric, or both
+    /// segments found in a model): fillet radius matching type and PMI radius, side and
+    /// direction, the torus values, then the top and bottom radii. Otherwise the template (the
+    /// segment without source geometry) is held against the found one: the fillet radius (or
+    /// PMI radius), a template fillet's radii and its direction, side and direction, then the
+    /// major radius within half the tolerance and the top and sweep angles.
+    fn fillet_dimensions_match(
+        &self,
+        o: &Self,
+        tol: f64,
+        symmetric: bool,
+        geometry_only: bool,
+    ) -> Result<bool, BadOptionalAccess> {
+        if o.torus_data().is_none() {
+            return Ok(false);
+        }
+        let Some(f) = self.fillet_data() else {
+            return Ok(false);
+        };
+        if symmetric || (self.base.has_source_geometry() && o.base.has_source_geometry()) {
+            let Some(g) = o.fillet_data() else {
+                return Ok(self.torus_dimensions_match(o, tol));
+            };
+            if !geometry_only && f.matching == DimensionMatchingType::Pmi {
+                if g.matching != f.matching || !f.pmi_radius.matches(&g.pmi_radius, tol, true)? {
+                    return Ok(false);
+                }
+            } else if g.matching != f.matching {
+                return Ok(false);
+            }
+            if self.fillet_type() != o.fillet_type() || self.is_expanding() != o.is_expanding() {
+                return Ok(false);
+            }
+            return Ok(self.torus_dimensions_match(o, tol)
+                && self.top_radius().matches(&o.top_radius(), tol)
+                && self.bottom_radius().matches(&o.bottom_radius(), tol));
+        }
+        let (templ, found) = if o.base.has_source_geometry() { (self, o) } else { (o, self) };
+        let (tf, ff) = (templ.fillet_data(), found.fillet_data());
+        let mut ok = match (tf, ff) {
+            (Some(a), Some(b))
+                if !geometry_only
+                    && a.matching == DimensionMatchingType::Pmi
+                    && b.matching == DimensionMatchingType::Pmi =>
+            {
+                a.pmi_radius.matches(&b.pmi_radius, tol, true)?
+            }
+            _ => templ.minor_radius().matches(&found.minor_radius(), tol),
+        };
+        if tf.is_some() {
+            let (a, b) = (templ.top_radius(), templ.bottom_radius());
+            if a.is_valid() && b.is_valid() {
+                let (c, d) = (found.top_radius(), found.bottom_radius());
+                ok = ok && a.matches(&c, tol) && b.matches(&d, tol);
+                if c.has_nominal_value() && d.has_nominal_value() {
+                    let (c, d) = (c.exact_or_nominal_value(), d.exact_or_nominal_value());
+                    let widening = if templ.is_expanding() { d > c + tol } else { c > d + tol };
+                    if !widening {
+                        return Ok(false);
+                    }
+                }
+            }
+            if ff.is_some()
+                && ok
+                && (templ.fillet_type() != found.fillet_type()
+                    || templ.is_expanding() != found.is_expanding())
+            {
+                return Ok(false);
+            }
+        }
+        if !ok {
+            return Ok(false);
+        }
+        let (Some(a), Some(b)) = (templ.torus_data(), found.torus_data()) else {
+            return Ok(false);
+        };
+        Ok(a.major.matches(&b.major, tol * 0.5)
+            && a.top_angle.matches(&b.top_angle, tol)
+            && a.sweep.matches(&b.sweep, tol))
     }
 
     /// The base `matches`.
@@ -1098,6 +1321,8 @@ impl SegmentSignature {
             SegmentKind::Cylinder(c) => c.write_xml(e, version),
             SegmentKind::Flat(r) => Ok(r.write_xml(e, version)),
             SegmentKind::Cone(c) | SegmentKind::Chamfer { cone: c, .. } => cone_write_xml(c, e, version),
+            SegmentKind::Torus(t) => Ok(t.write_xml(e, version)),
+            SegmentKind::Fillet(f) => f.write_xml(e, version),
         }
     }
 }
@@ -1587,5 +1812,46 @@ mod tests {
         assert!(a.matches(&b, &opts()).unwrap());
         assert!(!a.is_display_segment());
         assert_eq!(a.height(), Dc::exact(0.0));
+    }
+
+    fn quarter_round(upper: bool, r: f64, bottom: f64) -> SegmentSignature {
+        let mut s = SegmentSignature::fillet(3, upper);
+        if let SegmentKind::Fillet(f) = &mut s.kind {
+            f.set_fillet_radius(&Dc::exact(r));
+            f.set_bottom_radius(&Dc::exact(bottom));
+        }
+        s
+    }
+
+    #[test]
+    fn symmetric_fillet_match_needs_the_same_side_and_radii() {
+        let a = quarter_round(true, 1.0, 5.0);
+        assert!(a.segment_errors().is_empty());
+        assert!(a.dimensions_match(&quarter_round(true, 1.0, 5.0), 1e-3, true, false).unwrap());
+        assert!(!a.dimensions_match(&quarter_round(false, 1.0, 5.0), 1e-3, true, false).unwrap());
+        assert!(!a.dimensions_match(&quarter_round(true, 1.0, 5.5), 1e-3, true, false).unwrap());
+        assert!(a.is_equal(&quarter_round(true, 1.0, 5.0)).unwrap());
+    }
+
+    #[test]
+    fn template_fillet_with_a_radius_range_matches_a_found_fillet() {
+        let mut templ = quarter_round(true, 1.0, 5.0);
+        if let SegmentKind::Fillet(f) = &mut templ.kind {
+            f.torus.minor = Dc::range(0.8, 1.2);
+        }
+        let mut found = quarter_round(true, 1.0, 5.0);
+        found.base.geometry = Some(SegmentGeometry {
+            faces: vec![7],
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            thread_data: None,
+            issues: Vec::new(),
+        });
+        assert!(templ.dimensions_match(&found, 1e-3, false, false).unwrap());
+        assert!(found.dimensions_match(&templ, 1e-3, false, false).unwrap());
+        let mut wide = found.clone();
+        if let SegmentKind::Fillet(f) = &mut wide.kind {
+            f.torus.major = Dc::exact(6.01);
+        }
+        assert!(!templ.dimensions_match(&wide, 1e-3, false, false).unwrap());
     }
 }
