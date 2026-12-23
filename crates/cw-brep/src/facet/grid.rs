@@ -10,6 +10,8 @@
 //! the grid limit (which a minimum edge length lowers).
 
 use cw_geom::Surface;
+
+use super::refinement::Refinement;
 use cw_math::Point2;
 use cw_math::eval::{EvalError, SurfaceEvaluator};
 
@@ -221,6 +223,46 @@ pub struct GridSettings {
     pub min_v_lines: i32,
     /// The minimum edge length (cm); 0 when unset.
     pub min_edge_length: f64,
+}
+
+impl GridSettings {
+    /// The settings a face's grid is made with, read from its refinement, and the grid
+    /// aspect ratio. A surface tolerance of exactly −1 means the dynamic surface tolerance.
+    /// A normal tolerance between 0 and 1 degree is raised to 1. With no grid limit the
+    /// limit is `face_lines` but at least 512 and at most 4096; a helix surface's limit is
+    /// 4096; a limit of exactly 512 is raised to `face_lines` when that is larger. The
+    /// working face starts with −1 face lines.
+    #[must_use]
+    pub fn for_face(r: &Refinement, face_lines: i32, helix: bool) -> (Self, f64) {
+        let mut surface_tol = r.surface_tol();
+        if surface_tol == -1.0 {
+            surface_tol = r.dynamic_surface_tol();
+        }
+        let mut normal_tol = r.normal_tol();
+        if 0.0 < normal_tol && normal_tol < 1.0 {
+            normal_tol = 1.0;
+        }
+        let mut max_grid_lines = r.max_grid_lines();
+        if max_grid_lines == 0 {
+            max_grid_lines = face_lines.clamp(512, 4096);
+        } else if helix {
+            max_grid_lines = 4096;
+        } else if max_grid_lines == 512 {
+            max_grid_lines = face_lines.max(512);
+        }
+        (
+            Self {
+                surface_tol,
+                max_edge_length: r.max_edge_length(),
+                normal_tol,
+                max_grid_lines,
+                min_u_lines: r.min_u_grid_lines(),
+                min_v_lines: r.min_v_grid_lines(),
+                min_edge_length: r.min_edge_length(),
+            },
+            r.grid_aspect_ratio(),
+        )
+    }
 }
 
 /// Truncates like the kernel's conversion of a double to an int.
