@@ -26,7 +26,6 @@ pub mod electronics_catalog;
 pub mod execute;
 pub mod feature_fillet;
 pub mod feature_hole;
-pub mod feature_validation_geometry;
 pub mod filter_options;
 pub mod fr_feature;
 pub mod geometry;
