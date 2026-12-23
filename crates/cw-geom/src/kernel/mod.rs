@@ -5,6 +5,8 @@
 #[allow(dead_code)]
 pub(crate) mod bbox;
 #[allow(dead_code)]
+pub(crate) mod bounded;
+#[allow(dead_code)]
 pub(crate) mod curve;
 #[allow(dead_code)]
 pub(crate) mod cvec;
