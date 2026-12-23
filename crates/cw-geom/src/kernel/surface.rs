@@ -27,7 +27,9 @@ use cw_nurbs::NurbsSurface;
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
 
-use super::cvec::{RESABS, RESNOR, len_sq, normalise};
+use super::cvec::{NULL_VALUE, RESABS, RESNOR, len_sq, normalise};
+use super::function::{Finder, RootFunction, find_roots};
+use super::fval::Fval;
 use super::interval::{Bounds, Interval};
 use super::periodic::{MapSetting, map_into_range};
 use crate::surface::Surface;
@@ -767,7 +769,45 @@ impl<'a> KernelSurface<'a> {
                 let foot = cone_foot(*centre, *normal, *major, 1.0, *sine, *cosine, pos, guess)?;
                 Some((foot, self.point_normal(foot)))
             }
-            Self::Cone { .. } | Self::Spline { .. } => None,
+            Self::Cone {
+                centre,
+                normal,
+                major,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let foot = if sine.abs() < RESNOR {
+                    cone_foot(*centre, *normal, *major, *ratio, *sine, *cosine, pos, None)?
+                } else {
+                    let g = match guess {
+                        Some(g) => self.evaluate(g, 0)?.0.point,
+                        None => pos,
+                    };
+                    let p = elliptic_cone_relax(
+                        *centre, *normal, *major, *ratio, *sine, *cosine, pos, g,
+                    );
+                    let l = len(*major);
+                    let a = (l * cosine) / sine;
+                    let n = normal;
+                    let apex = [
+                        centre[0] - n[0] * a,
+                        centre[1] - n[1] * a,
+                        centre[2] - n[2] * a,
+                    ];
+                    let d =
+                        (apex[1] - p[1]) * n[1] + (apex[0] - p[0]) * n[0] + (apex[2] - p[2]) * n[2];
+                    let before = if (0.0 <= *sine) == (0.0 <= *cosine) {
+                        d < 0.0
+                    } else {
+                        0.0 < d
+                    };
+                    if before { p } else { apex }
+                };
+                Some((foot, self.point_normal(foot)))
+            }
+            Self::Spline { .. } => None,
         }
     }
 
@@ -874,6 +914,147 @@ fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
         m[1] * ct + c[1] + w[1] * st,
         m[2] * ct + c[2] + w[2] * st,
     ]
+}
+
+/// Three quarters of a turn, as the kernel stores it.
+const THREE_HALF_PI: f64 = f64::from_bits(0x4012_d97c_7f33_21d2);
+
+/// The kernel's trigonometric equation `a·sin t·cos t − (b·sin t − c·cos t) = 0`, whose roots
+/// are the angles at which a point's perpendicular meets an elliptical cone's ruling.
+struct TrigSolver {
+    a: f64,
+    b: f64,
+    c: f64,
+    epsilon: f64,
+    state: Finder,
+}
+
+impl TrigSolver {
+    fn new(a: f64, b: f64, c: f64) -> Self {
+        let mut m = a.abs();
+        if m < b.abs() {
+            m = b.abs();
+        }
+        if m < c.abs() {
+            m = c.abs();
+        }
+        let e = RESABS * m;
+        Self {
+            a,
+            b,
+            c,
+            epsilon: if RESNOR <= e { e } else { RESNOR },
+            state: Finder::default(),
+        }
+    }
+
+    /// The quadrant `(x, y)` lies in: 0 for `x > 0, y > 0`, counting anticlockwise.
+    fn quadrant(x: f64, y: f64) -> u8 {
+        if y <= 0.0 {
+            u8::from(0.0 < x) + 2
+        } else {
+            u8::from(x <= 0.0)
+        }
+    }
+
+    /// Finds the roots in the quarter turn of the quadrant of `(x, y)`, then in that of
+    /// `(b, c)` when it differs.
+    fn solve(&mut self, x: f64, y: f64) {
+        let (a, b, c) = (self.a, self.b, self.c);
+        let q = Self::quadrant(x, y);
+        let at0 = Fval::new(0.0, c, a - b, -c, 0);
+        let at1 = Fval::new(FRAC_PI_2, -b, -a - c, b, 0);
+        let at2 = Fval::new(PI, -c, a + b, c, 0);
+        let at3 = Fval::new(THREE_HALF_PI, b, c - a, -b, 0);
+        let at4 = Fval::new(TAU, c, a - b, -c, 0);
+        let (lo, hi) = match q {
+            0 => (at0, at1),
+            1 => (at1, at2),
+            2 => (at2, at3),
+            _ => (at3, at4),
+        };
+        find_roots(self, &lo, &hi);
+        if q != Self::quadrant(b, c) {
+            self.solve(b, c);
+        }
+    }
+}
+
+impl RootFunction for TrigSolver {
+    fn state(&mut self) -> &mut Finder {
+        &mut self.state
+    }
+    fn epsilon(&self) -> f64 {
+        self.epsilon
+    }
+    fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+        let (s, c) = (t.sin(), t.cos());
+        let asc = self.a * s * c;
+        let bc = self.b * s - self.c * c;
+        Some(Fval::new(
+            t,
+            asc - bc,
+            ((c * c - s * s) * self.a - self.b * c) - self.c * s,
+            bc - asc * 4.0,
+            0,
+        ))
+    }
+    fn flat(&self, v: &Fval) -> bool {
+        v.f[1] == 0.0
+    }
+    fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+        b.t - a.t < RESNOR
+    }
+}
+
+/// The kernel's foot of the perpendicular from `pos` to an elliptical cone (base centre `c`,
+/// unit axis `n`, major vector `m`, radius ratio `ratio`, half-angle sine and cosine), solved
+/// as a trigonometric equation in the angle. With several roots the foot nearest `g` is kept;
+/// with none the origin is returned, as in the kernel.
+#[allow(clippy::too_many_arguments)]
+fn elliptic_cone_relax(c: V, n: V, m: V, ratio: f64, sine: f64, cosine: f64, pos: V, g: V) -> V {
+    let w = [
+        (n[1] * m[2] - n[2] * m[1]) * ratio,
+        (n[2] * m[0] - n[0] * m[2]) * ratio,
+        (n[0] * m[1] - n[1] * m[0]) * ratio,
+    ];
+    let l = len(m);
+    let lm = l * ratio;
+    let q = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let x = q[0] * m[0] + q[1] * m[1] + m[2] * q[2];
+    let y = q[0] * w[0] + q[1] * w[1] + q[2] * w[2];
+    let (l2, lm2) = (l * l, lm * lm);
+    let h = (l * cosine) / sine;
+    let h2 = h * h;
+    let k0 = (n[1] * q[1] + n[0] * q[0] + n[2] * q[2]) * h + h2;
+    let mut f = TrigSolver::new((l2 - lm2) * k0, (h2 + lm2) * x, (h2 + l2) * y);
+    let gx = (g[0] - c[0]) * m[0] + m[1] * (g[1] - c[1]) + m[2] * (g[2] - c[2]);
+    let gy = w[1] * (g[1] - c[1]) + (g[0] - c[0]) * w[0] + w[2] * (g[2] - c[2]);
+    f.solve(gx, gy);
+    let roots = &f.state.roots;
+    let mut out = [0.0; 3];
+    let mut best = NULL_VALUE;
+    for r in roots {
+        let (s, co) = (r.at.t.sin(), r.at.t.cos());
+        let k = (co * x + s * y + k0) / (co * l2 * co + s * lm2 * s + h2);
+        let hh = (k - 1.0) * h;
+        let p = [
+            (m[0] * co + w[0] * s) * k + c[0] + n[0] * hh,
+            (m[1] * co + w[1] * s) * k + c[1] + n[1] * hh,
+            (m[2] * co + w[2] * s) * k + c[2] + n[2] * hh,
+        ];
+        if roots.len() == 1 {
+            return p;
+        }
+        let d2 = (p[0] - g[0]) * (p[0] - g[0])
+            + (p[1] - g[1]) * (p[1] - g[1])
+            + (p[2] - g[2]) * (p[2] - g[2]);
+        if best == NULL_VALUE || d2 < best {
+            out = p;
+            best = d2;
+        }
+    }
+    out
 }
 
 /// The point, first and second derivatives of an ellipse at the angle `t`, in the kernel's
