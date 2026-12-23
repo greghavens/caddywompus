@@ -217,7 +217,10 @@ mod tests {
             .unwrap();
         input.view_parameters.set_scale_value(1.0).unwrap();
         let v = d.add_base_view(s, &input).unwrap();
-        let mut e = DimensionEngine::new(&engine_view(&d, v).unwrap().unwrap());
+        let mut e = DimensionEngine::new(
+            &engine_view(&d, v).unwrap().unwrap(),
+            &crate::ade_engine::DimensionRunSettings::defaults(true),
+        );
         e.initialize();
         e
     }
