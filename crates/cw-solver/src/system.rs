@@ -1152,6 +1152,7 @@ impl ConstraintSystem {
             Constraint2D::PointPointDistance { value: v, .. }
             | Constraint2D::PointLineDistance { value: v, .. }
             | Constraint2D::LineLineDistance { value: v, .. }
+            | Constraint2D::SignedLineLineDistance { value: v, .. }
             | Constraint2D::SignedPointLineDistance { value: v, .. }
             | Constraint2D::DirectionAngle { value: v, .. } => *v = value,
             _ => {}
@@ -1173,6 +1174,7 @@ impl ConstraintSystem {
             Constraint2D::PointPointDistance { value, .. }
             | Constraint2D::PointLineDistance { value, .. }
             | Constraint2D::LineLineDistance { value, .. }
+            | Constraint2D::SignedLineLineDistance { value, .. }
             | Constraint2D::SignedPointLineDistance { value, .. }
             | Constraint2D::DirectionAngle { value, .. } => Some(*value),
             _ => None,
@@ -2906,6 +2908,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         Constraint2D::PointPointDistance { geom, .. }
         | Constraint2D::PointLineDistance { geom, .. }
         | Constraint2D::LineLineDistance { geom, .. }
+        | Constraint2D::SignedLineLineDistance { geom, .. }
         | Constraint2D::SignedPointLineDistance { geom, .. }
         | Constraint2D::DirectionAngle { geom, .. }
         | Constraint2D::EqualRadii { geom }
@@ -3019,6 +3022,7 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(*value));
         }
         Constraint2D::LineLineDistance { geom, value, .. }
+        | Constraint2D::SignedLineLineDistance { geom, value, .. }
         | Constraint2D::SignedPointLineDistance { geom, value, .. } => {
             push_geom(*geom);
             args.push(JournalArg::Number(*value));
