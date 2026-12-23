@@ -110,7 +110,7 @@ pub trait Ctx<R: Real> {
     /// The value of dimension variable `id` of the equation system, whose derivative
     /// with respect to that variable reads `slope` (a context without dimension variables
     /// reads zero).
-    fn dim(&self, _id: usize, _slope: f64) -> R {
+    fn dim(&self, _id: DimVar, _slope: f64) -> R {
         R::c(0.0)
     }
     /// Whether the radius of the circle carried by `body` is a solve variable.
@@ -133,6 +133,16 @@ impl<F: Fn(usize) -> (f64, f64, f64, f64)> Ctx<f64> for F {
     fn radius(&self, body: usize) -> f64 {
         self(body).3
     }
+}
+
+/// A dimension variable: a variable of the host's equation system, or one of the
+/// system's own variables (the distances of offsets, which the system creates itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DimVar {
+    /// Variable of the host's equation system.
+    Host(usize),
+    /// Variable of the system's own equation system.
+    Own(usize),
 }
 
 /// Which bodies a constraint touches (the constraint handle's body pair).
@@ -428,7 +438,7 @@ pub enum Constraint2D {
         geom: BodyPair,
         local1: Local,
         local2: Local,
-        var: usize,
+        var: DimVar,
     },
     /// Point-line distance driven by dimension variable `var`: one row `d − v` (the
     /// variable's sign kept), none while `d²` is below `1e-9`.
@@ -440,7 +450,7 @@ pub enum Constraint2D {
         line1_body: usize,
         line2: Local,
         line2_body: usize,
-        var: usize,
+        var: DimVar,
     },
     /// Signed point-line distance driven by dimension variable `var`: the row of
     /// [`Self::SignedPointLineDistance`] against the unshifted line with the variable in
@@ -451,7 +461,22 @@ pub enum Constraint2D {
         point: Local,
         line1: Local,
         line2: Local,
-        var: usize,
+        var: DimVar,
+    },
+    /// Radius difference driven by dimension variable `var`: the row of
+    /// [`Self::CircleDistance`] with the variable in place of the value.
+    CircleVarDistance {
+        geom: BodyPair,
+        swap: bool,
+        var: DimVar,
+    },
+    /// Offset of two circles driven by dimension variable `var`: the rows of
+    /// [`Self::OffsetCircles`] with the variable in place of the value, solved through a
+    /// [`Self::CircleVarDistance`] piece and the two centres coincident.
+    OffsetCirclesVar {
+        geom: BodyPair,
+        swap: bool,
+        var: DimVar,
     },
 }
 
@@ -486,7 +511,9 @@ impl Constraint2D {
             | Self::MirroredPoints { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
-            | Self::SignedPointLineVarDistance { geom, .. } => *geom,
+            | Self::SignedPointLineVarDistance { geom, .. }
+            | Self::CircleVarDistance { geom, .. }
+            | Self::OffsetCirclesVar { geom, .. } => *geom,
         }
     }
 
@@ -514,7 +541,8 @@ impl Constraint2D {
             Self::MirroredPoints { .. }
             | Self::LineLineDistance { .. }
             | Self::SignedLineLineDistance { .. }
-            | Self::OffsetCircles { .. } => 2,
+            | Self::OffsetCircles { .. }
+            | Self::OffsetCirclesVar { .. } => 2,
             _ => 1,
         }
     }
@@ -548,7 +576,8 @@ impl Constraint2D {
             | Self::MirroredPoints { .. }
             | Self::LineLineDistance { .. }
             | Self::SignedLineLineDistance { .. }
-            | Self::OffsetCircles { .. } => 2,
+            | Self::OffsetCircles { .. }
+            | Self::OffsetCirclesVar { .. } => 2,
             Self::SignedCircleDistance { .. } => 3,
             _ => 1,
         }
@@ -611,16 +640,20 @@ impl Constraint2D {
                 | Self::CircleDistance { .. }
                 | Self::SignedCircleDistance { .. }
                 | Self::OffsetCircles { .. }
+                | Self::CircleVarDistance { .. }
+                | Self::OffsetCirclesVar { .. }
         )
     }
 
     /// The dimension variable the equations read.
     #[must_use]
-    pub fn dim_var(&self) -> Option<usize> {
+    pub fn dim_var(&self) -> Option<DimVar> {
         match self {
             Self::PointPointVarDistance { var, .. }
             | Self::PointLineVarDistance { var, .. }
-            | Self::SignedPointLineVarDistance { var, .. } => Some(*var),
+            | Self::SignedPointLineVarDistance { var, .. }
+            | Self::CircleVarDistance { var, .. }
+            | Self::OffsetCirclesVar { var, .. } => Some(*var),
             _ => None,
         }
     }
@@ -686,8 +719,9 @@ impl Constraint2D {
             Self::PointOnLine { .. } => 6,
             Self::EqualRadii { .. }
             | Self::CircleDistance { .. }
-            | Self::SignedCircleDistance { .. } => 14,
-            Self::OffsetCircles { .. } => 3,
+            | Self::SignedCircleDistance { .. }
+            | Self::CircleVarDistance { .. } => 14,
+            Self::OffsetCircles { .. } | Self::OffsetCirclesVar { .. } => 3,
         }
     }
 
@@ -723,6 +757,8 @@ impl Constraint2D {
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
             Self::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
+            Self::CircleVarDistance { .. } => "CircleVarDistance",
+            Self::OffsetCirclesVar { .. } => "OffsetCirclesVar",
         }
     }
 
@@ -799,7 +835,9 @@ impl Constraint2D {
             | Self::MirroredPoints { geom, .. }
             | Self::PointPointVarDistance { geom, .. }
             | Self::PointLineVarDistance { geom, .. }
-            | Self::SignedPointLineVarDistance { geom, .. } => geom,
+            | Self::SignedPointLineVarDistance { geom, .. }
+            | Self::CircleVarDistance { geom, .. }
+            | Self::OffsetCirclesVar { geom, .. } => geom,
         };
         g.body_a = g.body_a.map(&f);
         g.body_b = g.body_b.map(&f);
@@ -1091,6 +1129,19 @@ impl Constraint2D {
                 let (r1, r2) = (ctx.radius(a), ctx.radius(b));
                 let e = if *swap { r2 - r1 } else { r1 - r2 };
                 out[0] = abs_if(e - *value);
+                out[1] = ctx.pose(b).origin().minus(ctx.pose(a).origin()).len();
+            }
+            Self::CircleVarDistance { geom, swap, var } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let (r1, r2) = (ctx.radius(a), ctx.radius(b));
+                let e = if *swap { r2 - r1 } else { r1 - r2 };
+                out[0] = abs_if(e - ctx.dim(*var, 1.0));
+            }
+            Self::OffsetCirclesVar { geom, swap, var } => {
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let (r1, r2) = (ctx.radius(a), ctx.radius(b));
+                let e = if *swap { r2 - r1 } else { r1 - r2 };
+                out[0] = abs_if(e - ctx.dim(*var, 1.0));
                 out[1] = ctx.pose(b).origin().minus(ctx.pose(a).origin()).len();
             }
             Self::CoincidentPoints {
