@@ -38,6 +38,7 @@ use cw_solver::constraints::DistanceMode;
 use cw_solver::interface::{AngleKind, SketchVcsInterface, SolveOutcome};
 
 use crate::constraints::GeometricConstraint;
+use crate::dimension_form::ConstraintGraph;
 use crate::dimensions::{DimensionId, DimensionKind, DimensionOrientations};
 use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, EntityId, SketchEntity, SketchLine};
@@ -61,6 +62,10 @@ enum Solver {
     Circle { body: usize, rim: Option<usize> },
 }
 
+/// Two points closer than this are one point (an aligned dimension shorter than this
+/// stays a point-point distance).
+const EQUAL_POINT: f64 = 1e-10;
+
 /// The least distance of a circle's rim point from its centre.
 const RIM_GAP: f64 = 1e-5;
 
@@ -77,8 +82,9 @@ pub(crate) struct SolverContext {
     axes: Vec<(Xy, usize)>,
     /// Axis helper bodies by point and axis (0 along X, 1 along Y).
     helpers: BTreeMap<(EntityId, u8), usize>,
-    /// The constraint handle of each driving dimension in the system.
-    dimensions: BTreeMap<DimensionId, usize>,
+    /// The constraint handle of each driving dimension in the system, with the sign its
+    /// value takes in the constraint (a signed distance keeps the current side).
+    dimensions: BTreeMap<DimensionId, (usize, f64)>,
     /// The constant circles and their radii.
     constant: BTreeMap<EntityId, f64>,
 }
@@ -163,14 +169,15 @@ impl SolverContext {
     }
 
     /// Add the constraint of the driving dimension `kind` (value `value`) to the system.
-    /// Returns the handle (`Some(None)` for a dimension on a constant circle, which puts
-    /// nothing into the system), or `None` when the context cannot express the dimension.
+    /// Returns the handle and the sign the value takes in it (`Some(None)` for a
+    /// dimension on a constant circle, which puts nothing into the system), or `None`
+    /// when the context cannot express the dimension.
     fn add_dimension(
         &mut self,
         sketch: &Sketch,
         kind: &DimensionKind,
         value: f64,
-    ) -> Option<Option<usize>> {
+    ) -> Option<Option<(usize, f64)>> {
         if let DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } = kind {
             let Some(Solver::Circle { body, rim }) = self.geometry.get(entity).copied() else {
                 return None;
@@ -189,18 +196,27 @@ impl SolverContext {
                 .iface
                 .dist_pt_pt(rim, at, body, centre, radius, false)
                 .ok()
-                .map(Some);
+                .map(|h| Some((h, 1.0)));
         }
         self.add_plain_dimension(sketch, kind, value).map(Some)
     }
 
     /// [`Self::add_dimension`] for the dimensions other than diameters and radii.
+    ///
+    /// A horizontal or vertical dimension is a signed distance from the first point to
+    /// a helper line through the second point along the other axis. An aligned
+    /// dimension is a point-point distance, unless it is longer than
+    /// [`EQUAL_POINT`] and the points lie on a common line whose direction is held (see
+    /// [`ConstraintGraph::fix_direction`]): then a helper line through the second point
+    /// is held at a quarter turn (−π/2) to that line, and the dimension is the signed
+    /// distance from the first point to the helper. A signed distance takes the sign of
+    /// the side the first point is on now (positive on the left of the helper).
     fn add_plain_dimension(
         &mut self,
         sketch: &Sketch,
         kind: &DimensionKind,
         value: f64,
-    ) -> Option<usize> {
+    ) -> Option<(usize, f64)> {
         match kind {
             DimensionKind::Linear {
                 entity_one,
@@ -210,20 +226,52 @@ impl SolverContext {
                 let (b1, _) = self.point(*entity_one)?;
                 let p1 = self.point_now(*entity_one)?;
                 let p2 = self.point_now(*entity_two)?;
-                match orientation {
+                // The sign of `p1`'s side of the line through `p2` along `dir`.
+                let side = |dir: Xy| {
+                    let left = (-dir.1, dir.0);
+                    if (p1.0 - p2.0) * left.0 + (p1.1 - p2.1) * left.1 < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                };
+                let (h, dir) = match orientation {
                     DimensionOrientations::Aligned => {
                         let (b2, _) = self.point(*entity_two)?;
-                        self.iface.dist_pt_pt(b1, p1, b2, p2, value, false).ok()
+                        let common = (value.abs() > EQUAL_POINT)
+                            .then(|| {
+                                ConstraintGraph::new(sketch).fix_direction(*entity_one, *entity_two)
+                            })
+                            .flatten();
+                        let Some(line) = common else {
+                            let h = self.iface.dist_pt_pt(b1, p1, b2, p2, value, false).ok()?;
+                            return Some((h, 1.0));
+                        };
+                        let lb = self.body(line)?;
+                        let (_, ld) = self.line_now(sketch, line)?;
+                        let dir = (ld.1, -ld.0);
+                        let h = self.iface.create_rbody((0.0, 0.0), 0.0);
+                        self.iface.dist_pt_ln(b2, p2, h, p2, dir, 0.0).ok()?;
+                        self.iface
+                            .ang_vec_vec(
+                                lb,
+                                ld,
+                                h,
+                                dir,
+                                AngleKind::Angle,
+                                -std::f64::consts::FRAC_PI_2,
+                            )
+                            .ok()?;
+                        (h, dir)
                     }
-                    DimensionOrientations::Horizontal => {
-                        let h = self.helper(*entity_two, 1)?;
-                        self.iface.dist_pt_ln(b1, p1, h, p2, (0.0, 1.0), value).ok()
-                    }
-                    DimensionOrientations::Vertical => {
-                        let h = self.helper(*entity_two, 0)?;
-                        self.iface.dist_pt_ln(b1, p1, h, p2, (1.0, 0.0), value).ok()
-                    }
-                }
+                    DimensionOrientations::Horizontal => (self.helper(*entity_two, 1)?, (0.0, 1.0)),
+                    DimensionOrientations::Vertical => (self.helper(*entity_two, 0)?, (1.0, 0.0)),
+                };
+                let sign = side(dir);
+                self.iface
+                    .signed_dist_pt_ln(b1, p1, h, p2, dir, sign * value.abs())
+                    .ok()
+                    .map(|c| (c, sign))
             }
             DimensionKind::Angular {
                 line_one,
@@ -238,6 +286,7 @@ impl SolverContext {
                 self.iface
                     .ang_vec_vec(b1, d1, b2, d2, AngleKind::Angle, value)
                     .ok()
+                    .map(|c| (c, 1.0))
             }
             _ => None,
         }
@@ -666,9 +715,10 @@ impl Sketch {
             Err(e) => return Some(Err(e)),
         };
         // A new dimension on a constant circle puts nothing into the system.
-        let Some(h) = ctx.add_dimension(self, kind, value)? else {
+        let Some((h, _)) = ctx.add_dimension(self, kind, value)? else {
             return Some(Err(failed()));
         };
+        ctx.iface.initialize();
         Some(ctx.solve(self, h))
     }
 
@@ -714,6 +764,7 @@ impl Sketch {
             Ok(ctx) => ctx,
             Err(e) => return Some(Err(e)),
         };
+        ctx.iface.initialize();
         // A dimension on a constant circle is met by the radii the context set.
         let on_constant = self.dimensions.iter().any(|d| {
             d.id == id
@@ -726,7 +777,7 @@ impl Sketch {
         if on_constant {
             return Some(ctx.write_back(self));
         }
-        let h = *ctx.dimensions.get(&id)?;
+        let (h, sign) = *ctx.dimensions.get(&id)?;
         if let Some(vertex) = self
             .dimensions
             .iter()
@@ -737,7 +788,7 @@ impl Sketch {
         {
             return Some(Err(SketchError::InvalidGeometry("failed_to_solve")));
         }
-        if ctx.iface.change_value(h, value).is_err() {
+        if ctx.iface.change_value(h, sign * value.abs()).is_err() {
             return Some(Err(SketchError::InvalidGeometry("failed_to_solve")));
         }
         Some(ctx.solve(self, h))
