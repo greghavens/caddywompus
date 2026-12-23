@@ -1937,3 +1937,333 @@ impl Nester {
         self.set_vi(4998 + l8, i9 as i32);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nests `parts` (length, width, copies, priority) and returns every sheet's placements as
+    /// (part, turned, x, y) with the half kerf added, sorted by x then y.
+    fn run(
+        parts: &[(f32, f32, i32, i32)],
+        sheet: (f32, f32, i32),
+        kerf: f32,
+        frame: f32,
+        turn: bool,
+    ) -> Vec<Vec<(usize, bool, f32, f32)>> {
+        let mut ps: Vec<RectPart> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, &(l, w, q, pri))| RectPart {
+                bbox: [l, w, 0.0, 0.0],
+                quantity: q,
+                priority: pri,
+                may_turn: turn,
+                group: i32::try_from(i).unwrap() + 1,
+                area: l * w,
+            })
+            .collect();
+        let s = RectSheet {
+            length: sheet.0,
+            width: sheet.1,
+            kerf,
+            frame,
+            strategy: b'1',
+            min_remnant_length: 1.0,
+            min_remnant_width: 1.0,
+            filler: None,
+            quantity: sheet.2,
+        };
+        let mut out = Vec::new();
+        for lay in nest_sheets(&mut ps, &s) {
+            let mut v: Vec<_> = lay
+                .placements
+                .iter()
+                .map(|p| (p.part + 1, p.turned, p.x + kerf * 0.5, p.y + kerf * 0.5))
+                .collect();
+            v.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.3.total_cmp(&b.3)));
+            for _ in 0..lay.repeats {
+                out.push(v.clone());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_plain_job_fills_each_sheet_in_strips() {
+        let got = run(
+            &[(43.5_f32, 85.0_f32, 8, 1), (13.5_f32, 41.0_f32, 9, 1)],
+            (269.0_f32, 198.0_f32, 999),
+            6.5_f32,
+            5.0_f32,
+            true,
+        );
+        let want: Vec<Vec<(usize, bool, f32, f32)>> = vec![
+            vec![
+                (1, false, 11.5_f32, 11.5_f32),
+                (1, true, 11.5_f32, 146.5_f32),
+                (2, true, 11.5_f32, 166.5_f32),
+                (2, true, 11.5_f32, 186.5_f32),
+                (2, true, 59.0_f32, 166.5_f32),
+                (1, false, 61.5_f32, 11.5_f32),
+                (1, true, 103.0_f32, 146.5_f32),
+                (2, true, 106.5_f32, 166.5_f32),
+                (1, false, 111.5_f32, 11.5_f32),
+                (2, true, 154.0_f32, 166.5_f32),
+                (1, false, 161.5_f32, 11.5_f32),
+                (2, true, 194.5_f32, 116.5_f32),
+                (2, true, 194.5_f32, 136.5_f32),
+                (2, true, 201.5_f32, 166.5_f32),
+                (1, false, 211.5_f32, 11.5_f32),
+                (2, false, 242.0_f32, 103.0_f32),
+            ],
+            vec![(1, false, 11.5_f32, 11.5_f32)],
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_layout_repeats_while_every_part_has_copies() {
+        let got = run(
+            &[
+                (66.0_f32, 61.0_f32, 10, 1),
+                (94.0_f32, 16.0_f32, 2, 1),
+                (11.0_f32, 15.0_f32, 2, 1),
+                (146.0_f32, 34.0_f32, 11, 1),
+                (24.0_f32, 19.0_f32, 7, 1),
+                (90.0_f32, 120.0_f32, 3, 1),
+            ],
+            (192.0_f32, 171.0_f32, 999),
+            0.0_f32,
+            2.0_f32,
+            true,
+        );
+        let want: Vec<Vec<(usize, bool, f32, f32)>> = vec![
+            vec![
+                (4, true, 2.0_f32, 148.0_f32),
+                (5, false, 2.0_f32, 148.0_f32),
+                (5, false, 26.0_f32, 148.0_f32),
+                (4, true, 36.0_f32, 148.0_f32),
+                (5, false, 50.0_f32, 148.0_f32),
+                (4, true, 70.0_f32, 148.0_f32),
+                (5, false, 74.0_f32, 148.0_f32),
+                (5, false, 98.0_f32, 148.0_f32),
+                (4, true, 104.0_f32, 148.0_f32),
+                (5, false, 122.0_f32, 148.0_f32),
+                (4, true, 138.0_f32, 148.0_f32),
+                (5, false, 146.0_f32, 148.0_f32),
+                (2, true, 172.0_f32, 96.0_f32),
+                (3, true, 172.0_f32, 107.0_f32),
+                (3, true, 172.0_f32, 118.0_f32),
+            ],
+            vec![
+                (4, true, 2.0_f32, 148.0_f32),
+                (4, true, 36.0_f32, 148.0_f32),
+                (4, true, 70.0_f32, 148.0_f32),
+                (4, true, 104.0_f32, 148.0_f32),
+                (4, true, 138.0_f32, 148.0_f32),
+                (2, true, 172.0_f32, 96.0_f32),
+            ],
+            vec![
+                (4, true, 2.0_f32, 148.0_f32),
+                (6, false, 36.0_f32, 2.0_f32),
+                (1, true, 126.0_f32, 68.0_f32),
+                (1, true, 126.0_f32, 134.0_f32),
+            ],
+            vec![
+                (6, true, 2.0_f32, 92.0_f32),
+                (1, false, 2.0_f32, 92.0_f32),
+                (1, false, 68.0_f32, 92.0_f32),
+                (1, false, 122.0_f32, 2.0_f32),
+            ],
+            vec![
+                (6, true, 2.0_f32, 92.0_f32),
+                (1, false, 2.0_f32, 92.0_f32),
+                (1, false, 68.0_f32, 92.0_f32),
+                (1, false, 122.0_f32, 2.0_f32),
+            ],
+            vec![(1, true, 2.0_f32, 68.0_f32), (1, true, 2.0_f32, 134.0_f32)],
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn each_sheet_restarts_with_the_parts_left() {
+        let got = run(
+            &[
+                (66.0_f32, 94.0_f32, 6, 1),
+                (134.0_f32, 48.0_f32, 6, 1),
+                (26.5_f32, 80.0_f32, 8, 1),
+                (109.0_f32, 77.0_f32, 3, 1),
+                (96.0_f32, 96.0_f32, 2, 2),
+            ],
+            (589.0_f32, 230.0_f32, 4),
+            2.0_f32,
+            5.0_f32,
+            true,
+        );
+        let want: Vec<Vec<(usize, bool, f32, f32)>> = vec![
+            vec![
+                (2, false, 7.0_f32, 7.0_f32),
+                (2, false, 7.0_f32, 57.0_f32),
+                (2, false, 7.0_f32, 107.0_f32),
+                (2, false, 7.0_f32, 157.0_f32),
+                (2, false, 143.0_f32, 7.0_f32),
+                (2, false, 143.0_f32, 57.0_f32),
+                (4, false, 143.0_f32, 107.0_f32),
+                (3, true, 143.0_f32, 212.5_f32),
+                (4, false, 279.0_f32, 7.0_f32),
+                (4, false, 279.0_f32, 86.0_f32),
+                (3, true, 279.0_f32, 191.5_f32),
+                (3, true, 279.0_f32, 220.0_f32),
+                (1, true, 390.0_f32, 73.0_f32),
+                (1, true, 390.0_f32, 141.0_f32),
+                (1, true, 390.0_f32, 209.0_f32),
+                (1, true, 486.0_f32, 73.0_f32),
+                (1, true, 486.0_f32, 141.0_f32),
+                (1, true, 486.0_f32, 209.0_f32),
+            ],
+            vec![
+                (3, true, 7.0_f32, 33.5_f32),
+                (3, true, 7.0_f32, 62.0_f32),
+                (3, true, 7.0_f32, 90.5_f32),
+                (3, true, 7.0_f32, 119.0_f32),
+                (3, true, 7.0_f32, 147.5_f32),
+                (5, true, 89.0_f32, 103.0_f32),
+                (5, true, 89.0_f32, 201.0_f32),
+            ],
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn kerf_and_a_negative_frame_with_turns() {
+        let got = run(
+            &[
+                (145.5_f32, 26.0_f32, 7, 1),
+                (105.5_f32, 43.0_f32, 11, 1),
+                (127.0_f32, 92.0_f32, 10, 1),
+                (122.5_f32, 28.0_f32, 6, 1),
+            ],
+            (257.0_f32, 130.0_f32, 999),
+            2.0_f32,
+            -3.0_f32,
+            true,
+        );
+        let want: Vec<Vec<(usize, bool, f32, f32)>> = vec![
+            vec![
+                (3, true, -1.0_f32, 126.0_f32),
+                (3, true, 93.0_f32, 126.0_f32),
+                (4, true, 187.0_f32, 121.5_f32),
+                (4, true, 217.0_f32, 121.5_f32),
+            ],
+            vec![
+                (3, true, -1.0_f32, 126.0_f32),
+                (3, true, 93.0_f32, 126.0_f32),
+                (4, true, 187.0_f32, 121.5_f32),
+                (4, true, 217.0_f32, 121.5_f32),
+            ],
+            vec![
+                (3, true, -1.0_f32, 126.0_f32),
+                (3, true, 93.0_f32, 126.0_f32),
+                (4, true, 187.0_f32, 121.5_f32),
+                (4, true, 217.0_f32, 121.5_f32),
+            ],
+            vec![
+                (3, true, -1.0_f32, 126.0_f32),
+                (3, true, 93.0_f32, 126.0_f32),
+                (2, true, 187.0_f32, 104.5_f32),
+            ],
+            vec![
+                (3, true, -1.0_f32, 126.0_f32),
+                (3, true, 93.0_f32, 126.0_f32),
+                (2, true, 187.0_f32, 104.5_f32),
+            ],
+            vec![
+                (1, false, -1.0_f32, -1.0_f32),
+                (1, false, -1.0_f32, 27.0_f32),
+                (1, false, -1.0_f32, 55.0_f32),
+                (1, false, -1.0_f32, 83.0_f32),
+                (2, false, 146.5_f32, -1.0_f32),
+                (2, false, 146.5_f32, 44.0_f32),
+            ],
+            vec![
+                (1, false, -1.0_f32, -1.0_f32),
+                (1, false, -1.0_f32, 27.0_f32),
+                (1, false, -1.0_f32, 55.0_f32),
+                (2, false, -1.0_f32, 83.0_f32),
+                (2, false, 146.5_f32, -1.0_f32),
+                (2, false, 146.5_f32, 44.0_f32),
+            ],
+            vec![
+                (2, true, -1.0_f32, 104.5_f32),
+                (2, true, 44.0_f32, 104.5_f32),
+                (2, true, 89.0_f32, 104.5_f32),
+                (2, true, 134.0_f32, 104.5_f32),
+            ],
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn limited_sheets_and_priorities() {
+        let got = run(
+            &[
+                (51.0_f32, 92.0_f32, 7, 1),
+                (133.5_f32, 87.0_f32, 9, 2),
+                (10.0_f32, 11.0_f32, 6, 3),
+                (89.0_f32, 94.0_f32, 8, 3),
+                (125.5_f32, 50.0_f32, 1, 1),
+                (90.5_f32, 72.0_f32, 5, 1),
+            ],
+            (277.0_f32, 332.0_f32, 4),
+            0.0_f32,
+            5.0_f32,
+            true,
+        );
+        let want: Vec<Vec<(usize, bool, f32, f32)>> = vec![
+            vec![
+                (5, false, 5.0_f32, 5.0_f32),
+                (1, true, 5.0_f32, 106.0_f32),
+                (1, true, 5.0_f32, 157.0_f32),
+                (1, true, 5.0_f32, 208.0_f32),
+                (1, true, 5.0_f32, 259.0_f32),
+                (1, true, 5.0_f32, 310.0_f32),
+                (3, true, 5.0_f32, 320.0_f32),
+                (3, true, 16.0_f32, 320.0_f32),
+                (3, true, 27.0_f32, 320.0_f32),
+                (3, true, 38.0_f32, 320.0_f32),
+                (3, true, 49.0_f32, 320.0_f32),
+                (3, true, 60.0_f32, 320.0_f32),
+                (1, true, 97.0_f32, 106.0_f32),
+                (1, true, 97.0_f32, 157.0_f32),
+                (6, false, 97.0_f32, 157.0_f32),
+                (6, false, 97.0_f32, 229.0_f32),
+                (6, true, 189.0_f32, 145.5_f32),
+                (6, true, 189.0_f32, 236.0_f32),
+                (6, true, 189.0_f32, 326.5_f32),
+            ],
+            vec![
+                (2, false, 5.0_f32, 5.0_f32),
+                (2, false, 5.0_f32, 92.0_f32),
+                (2, false, 5.0_f32, 179.0_f32),
+                (2, false, 138.5_f32, 5.0_f32),
+                (2, false, 138.5_f32, 92.0_f32),
+                (2, false, 138.5_f32, 179.0_f32),
+            ],
+            vec![
+                (2, true, 5.0_f32, 138.5_f32),
+                (4, false, 5.0_f32, 138.5_f32),
+                (4, false, 5.0_f32, 232.5_f32),
+                (2, true, 92.0_f32, 138.5_f32),
+                (4, false, 94.0_f32, 138.5_f32),
+                (4, false, 94.0_f32, 232.5_f32),
+                (2, true, 179.0_f32, 138.5_f32),
+                (4, false, 183.0_f32, 138.5_f32),
+                (4, false, 183.0_f32, 232.5_f32),
+            ],
+            vec![(4, true, 5.0_f32, 94.0_f32), (4, true, 99.0_f32, 94.0_f32)],
+        ];
+        assert_eq!(got, want);
+    }
+}
