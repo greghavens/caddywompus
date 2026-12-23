@@ -98,13 +98,16 @@ pub mod error;
 pub mod f3z;
 pub mod manifest;
 pub mod member_sets;
+pub mod member_sets_generated;
 pub mod members;
 pub mod meta;
 pub mod prefix;
 pub mod preview;
 pub mod properties;
+pub mod recipe;
 pub mod registry;
 pub mod schema;
+pub mod typed;
 
 pub use blob::{BlobKind, BlobName, BlobReference};
 pub use c3d::{from_c3d, to_c3d};
