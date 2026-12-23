@@ -872,18 +872,31 @@ thread_local! {
     static RETRIES: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether two non-adjacent segments cross.
+/// Whether two non-adjacent segments cross (the first and last segments
+/// count as adjacent). Segments are swept in order of their least x, and
+/// only those whose boxes overlap are compared: two segments whose boxes are
+/// apart cannot cross.
 fn crosses_itself(segments: &[(Point2, Point2)]) -> bool {
     let n = segments.len();
-    for i in 0..n {
-        for j in i + 2..n {
-            if i == 0 && j == n - 1 {
-                continue;
-            }
-            if segments_cross(segments[i], segments[j]) {
+    let span = |(a, b): (Point2, Point2)| (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+    let boxes: Vec<(f64, f64, f64, f64)> = segments.iter().map(|&s| span(s)).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| boxes[a].0.total_cmp(&boxes[b].0));
+    let adjacent = |i: usize, j: usize| {
+        let (lo, hi) = (i.min(j), i.max(j));
+        hi - lo < 2 || (lo == 0 && hi == n - 1)
+    };
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &order {
+        let (x0, _, y0, y1) = boxes[i];
+        active.retain(|&j| boxes[j].1 >= x0);
+        for &j in &active {
+            let (_, _, b0, b1) = boxes[j];
+            if b1 >= y0 && b0 <= y1 && !adjacent(i, j) && segments_cross(segments[i], segments[j]) {
                 return true;
             }
         }
+        active.push(i);
     }
     false
 }
@@ -1032,13 +1045,18 @@ fn sample_loop(
         .enumerate()
     {
         let samples = merge_close(points_of(&sampling, Some(tol))?, period);
+        if all_straight {
+            // Straight lines on a plane are never rebuilt.
+            out = Some(samples);
+            break;
+        }
         let pts = unwrap(&resolve_singular(&samples, period), period, surface);
         let n = pts.len();
         let segs: Vec<(Point2, Point2)> = (0..n).map(|i| (pts[i], pts[(i + 1) % n])).collect();
         let crosses = n > 3 && crosses_itself(&segs);
         let area = 0.5 * segs.iter().map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>();
         out = Some(samples);
-        if all_straight || !crosses {
+        if !crosses {
             break;
         }
         if pass == 1
@@ -1475,4 +1493,65 @@ fn distance_to_segment(p: Point2, a: Point2, b: Point2) -> f64 {
     };
     let (cx, cy) = (a.x + t * dx, a.y + t * dy);
     ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point2, crosses_itself, segments_cross};
+
+    /// Every non-adjacent pair compared directly.
+    fn crosses_by_pairs(segments: &[(Point2, Point2)]) -> bool {
+        let n = segments.len();
+        (0..n).any(|i| {
+            (i + 2..n).any(|j| !(i == 0 && j == n - 1) && segments_cross(segments[i], segments[j]))
+        })
+    }
+
+    #[test]
+    fn the_sweep_finds_exactly_the_crossings_every_pair_finds() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut crossing, mut simple) = (0, 0);
+        for case in 0..2_000 {
+            let n = 3 + case % 40;
+            // Star-shaped polygons (simple) mixed with random walks (often
+            // crossing), some on a coarse grid so that segments touch and
+            // run along each other.
+            let grid = case % 3 == 0;
+            let points: Vec<Point2> = (0..n)
+                .map(|i| {
+                    let (x, y) = if case % 2 == 0 {
+                        let t = std::f64::consts::TAU * i as f64 / n as f64;
+                        let r = 0.5 + next();
+                        (r * t.cos(), r * t.sin())
+                    } else {
+                        (next() * 4.0, next() * 4.0)
+                    };
+                    if grid {
+                        Point2::new(x.round(), y.round())
+                    } else {
+                        Point2::new(x, y)
+                    }
+                })
+                .collect();
+            let segments: Vec<(Point2, Point2)> =
+                (0..n).map(|i| (points[i], points[(i + 1) % n])).collect();
+            let expected = crosses_by_pairs(&segments);
+            assert_eq!(crosses_itself(&segments), expected, "case {case}");
+            if expected {
+                crossing += 1;
+            } else {
+                simple += 1;
+            }
+        }
+        assert!(
+            crossing > 100 && simple > 100,
+            "{crossing} crossing, {simple} simple"
+        );
+    }
 }
