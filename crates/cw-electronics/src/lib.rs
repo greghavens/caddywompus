@@ -43,6 +43,7 @@ pub mod error;
 pub mod frame;
 pub mod ids;
 pub mod layers;
+pub mod legacy;
 pub mod library;
 pub mod module;
 pub mod names;
