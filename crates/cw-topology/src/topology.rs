@@ -107,6 +107,22 @@ impl Topology {
                 slot.push(CoEdgeId::new(arena_slot(index)));
             }
         }
+        // Stored links missing from hand-built parts follow construction
+        // order: an edge's first co-edge, a vertex's first edge.
+        for (edge, uses) in self.parts.edges.iter_mut().zip(&edge_coedges) {
+            if edge.coedge.is_none_or(|c| !uses.contains(&c)) {
+                edge.coedge = uses.first().copied();
+            }
+        }
+        for (index, edge) in self.parts.edges.iter().enumerate() {
+            for v in [edge.start, edge.end] {
+                if let Some(vertex) = self.parts.vertices.get_mut(v.index() as usize)
+                    && vertex.edges.is_empty()
+                {
+                    vertex.edges.push(EdgeId::new(arena_slot(index)));
+                }
+            }
+        }
         self.edge_coedges = edge_coedges;
     }
 
@@ -124,7 +140,7 @@ impl Topology {
     /// instead of wrapping it onto an existing entity.
     pub fn add_vertex(&mut self, point: Point3) -> VertexId {
         let id = VertexId::new(arena_slot(self.parts.vertices.len()));
-        self.parts.vertices.push(Vertex { point });
+        self.parts.vertices.push(Vertex::new(point));
         id
     }
 
@@ -223,7 +239,17 @@ impl Topology {
             });
         };
         let id = EdgeId::new(new_slot);
-        self.parts.edges.push(edge);
+        // A vertex without an edge stores the first one built at it.
+        for v in [edge.start, edge.end] {
+            let vertex = &mut self.parts.vertices[v.index() as usize];
+            if vertex.edges.is_empty() {
+                vertex.edges.push(id);
+            }
+        }
+        self.parts.edges.push(Edge {
+            coedge: None,
+            ..edge
+        });
         self.edge_coedges.push(Vec::new());
         Ok(id)
     }
@@ -529,7 +555,48 @@ impl Topology {
         }
         // Sound: edge.index() < edges.len() <= edge_coedges.len().
         self.edge_coedges[edge.index() as usize].push(id);
+        // The edge stores the first co-edge attached to it.
+        let stored = &mut self.parts.edges[edge.index() as usize].coedge;
+        if stored.is_none() {
+            *stored = Some(id);
+        }
         Ok(id)
+    }
+
+    /// Makes `edge` the one edge `vertex` stores, replacing any it stored.
+    /// Fails when either is missing.
+    pub fn set_vertex_edge(&mut self, vertex: VertexId, edge: EdgeId) -> Result<(), TopologyError> {
+        self.edge(edge).ok_or(TopologyError::MissingReference {
+            kind: EntityKind::Edge,
+            index: edge.index(),
+        })?;
+        let v = self.parts.vertices.get_mut(vertex.index() as usize).ok_or(
+            TopologyError::MissingReference {
+                kind: EntityKind::Vertex,
+                index: vertex.index(),
+            },
+        )?;
+        v.edges = vec![edge];
+        Ok(())
+    }
+
+    /// Adds `edge` to the edges `vertex` stores (one per fan of edges meeting
+    /// there), unless it stores it already. Fails when either is missing.
+    pub fn add_vertex_edge(&mut self, vertex: VertexId, edge: EdgeId) -> Result<(), TopologyError> {
+        self.edge(edge).ok_or(TopologyError::MissingReference {
+            kind: EntityKind::Edge,
+            index: edge.index(),
+        })?;
+        let v = self.parts.vertices.get_mut(vertex.index() as usize).ok_or(
+            TopologyError::MissingReference {
+                kind: EntityKind::Vertex,
+                index: vertex.index(),
+            },
+        )?;
+        if !v.edges.contains(&edge) {
+            v.edges.push(edge);
+        }
+        Ok(())
     }
 
     // ----- accessors -----
