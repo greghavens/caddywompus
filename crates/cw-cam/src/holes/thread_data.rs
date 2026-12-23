@@ -266,7 +266,7 @@ impl ThreadDataLibrary {
     /// `readThreadData`: every `.csv` file of the folder, in name order; the first file of a
     /// category is kept. A folder that cannot be listed gives an empty library.
     pub fn load_folder(folder: &Path) -> Result<Self, ThreadDataError> {
-        let mut lib = Self::default();
+        let lib = Self::default();
         let Ok(dir) = std::fs::read_dir(folder) else {
             return Ok(lib);
         };
