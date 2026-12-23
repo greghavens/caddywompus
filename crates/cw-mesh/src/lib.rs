@@ -22,10 +22,12 @@
 //! Open questions are listed in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
 //!
-//! Units: the mesh layer works in millimetres internally (the import request's unit
-//! factor, §7.1 step 3); `cw-math` points
-//! are unitless and carry the file-unit values after the factor was applied by
-//! the caller-facing layers.
+//! Units: the mesh layer's document unit is centimetres. An STL/OBJ import
+//! carries a millimetres-per-file-unit factor (§7.1 step 3); the product
+//! composes it with a fixed 0.1 mm→cm transform at 32-bit precision (the f32
+//! constant widened to f64), so imported file coordinates come out in cm at
+//! that precision; a 3MF import uses the file's own declared units.
+//! `cw-math` points are unitless and carry the values the layers settled on.
 
 pub mod body;
 pub mod enums;
