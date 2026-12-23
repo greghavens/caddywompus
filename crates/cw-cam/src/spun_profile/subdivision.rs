@@ -1126,8 +1126,12 @@ pub fn intersect_arc_arc(
     let b9 = arc2(e1, ms, false);
     let b10 = arc1(s2, ms, false);
     let b11 = arc1(e2, ms, false);
-    let overlap =
-        b10 && (e1[1] - s2[1]) * (e2[1] - s2[1]) + (e1[0] - s2[0]) * (e2[0] - s2[0]) > 1e-9;
+    let dot = (e1[1] - s2[1]) * (e2[1] - s2[1]) + (e1[0] - s2[0]) * (e2[0] - s2[0]);
+    let overlap = b10
+        && !matches!(
+            dot.partial_cmp(&1e-9),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        );
     if b10 && !prefer_far {
         let da = d2(s2, s1);
         let db = d2(s2, e1);
