@@ -2041,6 +2041,7 @@ name = "cw-cam"
 version = "0.1.0"
 dependencies = [
  "cw-brep",
+ "cw-features",
  "cw-math",
  "cw-render",
  "regex-lite",

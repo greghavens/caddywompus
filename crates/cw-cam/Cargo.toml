@@ -20,6 +20,8 @@ unicode-properties = { version = "0.1.4", default-features = false, features = [
 regex-lite = "0.1.9"
 # The ISO 286 limits-and-fits tables behind LimitsFits PMI tolerances of hole signatures.
 cw-render = { path = "../cw-render" }
+# The design thread tables a hole's recommended tap size is chosen from.
+cw-features = { path = "../cw-features" }
 # The fresh GUID naming an Additive FEA solver working directory.
 uuid = { version = "1.29.3", features = ["v4"] }
 
