@@ -95,7 +95,6 @@ pub struct DrawWire {
     pub(crate) end: EcadPoint2D,
     pub(crate) layer: usize,
     pub(crate) width: i32,
-    pub(crate) cap: Caps,
     pub(crate) style: WireStyles,
     pub(crate) curve: f64,
     pub(crate) locked: bool,
@@ -163,7 +162,7 @@ fn arc_geometry(a: EcadPoint2D, b: EcadPoint2D, curve: f64) -> (f64, f64, f64) {
 
 impl DrawWire {
     /// End styles for the outline (round end and join, automatic caps for a new
-    /// wire); kept apart from [`DrawWire::cap`].
+    /// wire). The end style is the wire's [`DrawWire::cap`].
     #[must_use]
     pub fn cap_styles(&self) -> crate::outline::CapStyles {
         self.cap_styles
@@ -208,10 +207,10 @@ impl DrawWire {
     pub fn width(&self) -> i32 {
         self.width
     }
-    /// Cap style.
+    /// Cap style: the end style of its outline.
     #[must_use]
     pub fn cap(&self) -> Caps {
-        self.cap
+        Caps::from_i32(self.cap_styles.end_cap).unwrap_or(Caps::RoundCap)
     }
     /// Line style.
     #[must_use]
@@ -276,7 +275,7 @@ impl DrawWire {
             layer: self.layer,
             radius: round(r),
             width: self.width,
-            cap: self.cap,
+            cap: self.cap(),
         })
     }
 }
@@ -629,7 +628,6 @@ fn edges_of(
             end: vertices[(i + 1) % n],
             layer,
             width: 0,
-            cap: Caps::RoundCap,
             style: WireStyles::ContinuousWireStyle,
             curve: curves.get(i).copied().unwrap_or(0.0),
             locked: false,
@@ -1147,7 +1145,6 @@ impl Drawing {
             end,
             layer,
             width: SIX_MIL_U,
-            cap: Caps::RoundCap,
             style: WireStyles::ContinuousWireStyle,
             curve: 0.0,
             locked: false,
@@ -1186,7 +1183,6 @@ impl Drawing {
                 end: w[1],
                 layer,
                 width,
-                cap: Caps::RoundCap,
                 style: WireStyles::ContinuousWireStyle,
                 curve: 0.0,
                 locked: false,
@@ -1264,14 +1260,21 @@ impl Drawing {
         Ok(())
     }
 
-    /// Sets the cap style.
+    /// Sets the cap style, the end style of the wire's outline. Only a curved
+    /// wire's cap can change: a straight drawing wire always has round ends.
     pub fn set_wire_cap(
         &mut self,
         layers: &Layers,
         id: WireId,
         cap: Caps,
     ) -> Result<(), EcadError> {
-        self.wire_mut(layers, id)?.cap = cap;
+        let w = self.wire_mut(layers, id)?;
+        if w.curve == 0.0 {
+            return Err(caller(
+                "only a curved drawing wire can change its cap; a straight one is round-ended",
+            ));
+        }
+        w.cap_styles.end_cap = cap.value();
         Ok(())
     }
 
@@ -2613,6 +2616,20 @@ mod tests {
             Drawing::new(FrameContainer::Board),
             Layers::new(DocumentKind::Board),
         )
+    }
+
+    #[test]
+    fn only_curved_wires_change_their_cap_which_is_the_outline_end_style() {
+        let (mut d, l) = board();
+        let id = d.add_wire(&l, p(0, 0), p(100, 0), 21).unwrap();
+        assert!(d.set_wire_cap(&l, id, Caps::FlatCap).is_err());
+        assert_eq!(d.wire(id).unwrap().cap(), Caps::RoundCap);
+        d.set_wire_curve(&l, id, 90.0).unwrap();
+        d.set_wire_cap(&l, id, Caps::FlatCap).unwrap();
+        let w = d.wire(id).unwrap();
+        assert_eq!(w.cap(), Caps::FlatCap);
+        assert_eq!(w.cap_styles().end_cap, 0);
+        assert_eq!(w.shape().styles.end_cap, 0);
     }
 
     #[test]
