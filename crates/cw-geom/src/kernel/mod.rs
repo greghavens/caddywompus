@@ -7,11 +7,19 @@ pub(crate) mod bbox;
 #[allow(dead_code)]
 pub(crate) mod bounded;
 #[allow(dead_code)]
+pub(crate) mod cubic;
+#[allow(dead_code)]
 pub(crate) mod curve;
+#[allow(dead_code)]
+pub(crate) mod curve_function;
 #[allow(dead_code)]
 pub(crate) mod cvec;
 #[allow(dead_code)]
+pub(crate) mod function;
+#[allow(dead_code)]
 pub(crate) mod fval;
+#[allow(dead_code)]
+pub(crate) mod hull;
 #[allow(dead_code)]
 pub(crate) mod interval;
 #[allow(dead_code)]

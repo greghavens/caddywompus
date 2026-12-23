@@ -143,6 +143,49 @@ pub(crate) fn evaluate_sided(
     )
 }
 
+/// The kernel's turning angle of a spline over `range`: the angles between successive legs of
+/// the control polygon of the curve cut to `range`, summed. As the kernel walks it, the
+/// first leg runs from the first control point to the second and each later leg from the
+/// point the previous leg started after to the next point (so the second leg starts at the
+/// first point).
+pub(crate) fn turning_angle(
+    curve: &super::curve::KernelCurve,
+    range: &super::interval::Interval,
+) -> f64 {
+    let super::curve::KernelCurve::Spline { curve, .. } = curve else {
+        return 0.0;
+    };
+    let Ok(cut) = curve.extract(range.lo, range.hi) else {
+        return 0.0;
+    };
+    let pts: Vec<[f64; 3]> = cut
+        .control_points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let mut prev_dir = super::cvec::normalise(sub(pts[1], pts[0]));
+    let mut prev = pts[0];
+    let mut sum = 0.0;
+    for &p in &pts[2..] {
+        let d = super::cvec::normalise(sub(p, prev));
+        let c = prev_dir[0] * d[0] + prev_dir[1] * d[1] + prev_dir[2] * d[2];
+        sum += if c > 1.0 {
+            0.0
+        } else if -1.0 > c {
+            std::f64::consts::PI
+        } else {
+            c.acos()
+        };
+        prev_dir = d;
+        prev = p;
+    }
+    sum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
