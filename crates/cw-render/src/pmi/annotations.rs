@@ -372,8 +372,10 @@ pub struct PmiAnnotation {
     pub is_light_bulb_on: bool,
     /// `isDeletable`.
     pub is_deletable: bool,
-    /// `isParametric`.
-    is_parametric: bool,
+    /// Whether the annotation has an annotation feature (created PMI does).
+    has_feature: bool,
+    /// Whether the annotation comes from a derived design.
+    pub is_derived: bool,
     /// `healthState`.
     pub health_state: FeatureHealthState,
     /// `errorOrWarningMessage`.
@@ -406,7 +408,8 @@ impl PmiAnnotation {
             pmi_type,
             is_light_bulb_on: true,
             is_deletable: true,
-            is_parametric: false,
+            has_feature: false,
+            is_derived: false,
             health_state: FeatureHealthState::UnknownFeatureHealthState,
             error_or_warning_message: String::new(),
             is_suppressed: false,
@@ -425,7 +428,8 @@ impl PmiAnnotation {
             pmi_type,
             is_light_bulb_on: true,
             is_deletable: true,
-            is_parametric: true,
+            has_feature: true,
+            is_derived: false,
             health_state: FeatureHealthState::HealthyFeatureHealthState,
             error_or_warning_message: String::new(),
             is_suppressed: false,
@@ -455,21 +459,22 @@ impl PmiAnnotation {
         self.pmi_type
     }
 
-    /// `isParametric`.
+    /// `isParametric`: false for an annotation from a derived design and for every
+    /// annotation of a direct-modelling design.
     #[must_use]
-    pub const fn is_parametric(&self) -> bool {
-        self.is_parametric
+    pub const fn is_parametric(&self, direct_modeling_design: bool) -> bool {
+        !self.is_derived && !direct_modeling_design
     }
 
-    /// `isSuppressed`: false for PMI without a parametric feature.
+    /// `isSuppressed`: false for PMI without an annotation feature.
     #[must_use]
     pub const fn is_suppressed(&self) -> bool {
-        self.is_parametric && self.is_suppressed
+        self.has_feature && self.is_suppressed
     }
 
-    /// `isSuppressed` (set): ignored (false returned) on non-parametric PMI.
+    /// `isSuppressed` (set): ignored (false returned) on PMI without an annotation feature.
     pub fn set_suppressed(&mut self, v: bool) -> bool {
-        if !self.is_parametric {
+        if !self.has_feature {
             return false;
         }
         self.is_suppressed = v;
