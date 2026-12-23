@@ -45,6 +45,7 @@ pub mod ids;
 pub mod layers;
 pub mod legacy;
 pub mod library;
+pub mod mask;
 pub mod module;
 pub mod names;
 pub mod net;
