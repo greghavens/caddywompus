@@ -10,7 +10,7 @@ use super::cvec::{NULL_VALUE, RESABS, RESMCH, RESNOR};
 use super::fval::{FVAL_BOUND, FVAL_ROOT, FVAL_TANGENT, Fval, Root, RootType};
 
 /// The functions the root finder solves. The default methods are the kernel's base versions.
-pub(crate) trait RootFunction {
+pub trait RootFunction {
     /// The root finder's state, which the function shares with the driver (its samples can
     /// set the abort code).
     fn state(&mut self) -> &mut Finder;
@@ -103,7 +103,7 @@ pub(crate) trait RootFunction {
 }
 
 /// The kernel's base `cubic_like` test, with `epsilon` the function's zero tolerance.
-pub(crate) fn cubic_like(a: &Fval, b: &Fval, epsilon: f64) -> bool {
+pub fn cubic_like(a: &Fval, b: &Fval, epsilon: f64) -> bool {
     let d2a = a.f[2];
     let dt = b.t - a.t;
     if (d2a == NULL_VALUE && b.f[2] == NULL_VALUE) || dt < RESMCH {
@@ -187,7 +187,7 @@ fn unit_quadratic_root(a: f64, b: f64, c: f64, d: f64, e: f64) -> f64 {
 /// extremum that the kernel steps to when searching for a root of a monotonic stretch; the
 /// null value if there is none.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub(crate) fn monotonic_estimate(a: &Fval, b: &Fval) -> f64 {
+pub fn monotonic_estimate(a: &Fval, b: &Fval) -> f64 {
     let h = b.t - a.t;
     let df = b.f[0] - a.f[0];
     let sb = h * b.f[1];
@@ -314,7 +314,7 @@ pub(crate) fn monotonic_estimate(a: &Fval, b: &Fval) -> f64 {
 
 /// The root finder's state.
 #[derive(Clone, Debug)]
-pub(crate) struct Finder {
+pub struct Finder {
     /// Every root found, in the order the kernel links them.
     pub roots: Vec<Root>,
     /// The first root added by the current search.
@@ -356,7 +356,7 @@ impl Default for Finder {
 
 /// Adds the root `f.new_root(at, coi_end)` at the end of the list. The pending sample, if
 /// any, classifies how the root is entered and is then dropped.
-pub(crate) fn store_root<F: RootFunction + ?Sized>(f: &mut F, at: Fval, coi_end: Option<Fval>) {
+pub fn store_root<F: RootFunction + ?Sized>(f: &mut F, at: Fval, coi_end: Option<Fval>) {
     let mut r = f.new_root(at, coi_end);
     let s = f.state();
     if let Some(p) = s.pending.take() {
@@ -371,7 +371,7 @@ pub(crate) fn store_root<F: RootFunction + ?Sized>(f: &mut F, at: Fval, coi_end:
 impl Finder {
     /// Records `v`, a sample that is not a root. Once the search has found a root, the sample
     /// classifies how the last root is left.
-    pub(crate) fn store_non_zero_fval(&mut self, v: Fval) {
+    pub fn store_non_zero_fval(&mut self, v: Fval) {
         self.pending = Some(v);
         if let (Some(_), Some(last)) = (self.first_new, self.roots.last_mut()) {
             last.classify_leave(&v);
@@ -379,7 +379,7 @@ impl Finder {
     }
 
     /// Inserts `r` after the root at `after`, or at the head of the list.
-    pub(crate) fn add_root(&mut self, after: Option<usize>, r: Root) {
+    pub fn add_root(&mut self, after: Option<usize>, r: Root) {
         match after {
             None => self.roots.insert(0, r),
             Some(i) => self.roots.insert(i + 1, r),
@@ -425,7 +425,7 @@ fn against(d1: f64, slope: f64) -> bool {
 /// that a root may lie on either side of it; `None` where the stretch is monotonic. `count`
 /// limits the refinements (5 when absent); `depth` limits the flat-ends recursion.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub(crate) fn monotonic<F: RootFunction + ?Sized>(
+pub fn monotonic<F: RootFunction + ?Sized>(
     f: &mut F,
     a: &Fval,
     b: &Fval,
@@ -581,7 +581,7 @@ const SIDE_ANY: i32 = 0x55;
 /// switching between them as each makes or fails to make progress. `None` when a sample
 /// aborts the search.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub(crate) fn get_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> Option<Fval> {
+pub fn get_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> Option<Fval> {
     let tol = RESNOR;
     let mut cur = if a.f[0].abs() > b.f[0].abs() { *b } else { *a };
     let (mut lo_t, mut flo) = (a.t, a.f[0]);
@@ -809,7 +809,7 @@ pub(crate) fn get_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) 
 /// that crosses zero towards the side the stretch does not lie on ends the search at once.
 /// The result is marked a tangency, unless the search ended on such a crossing.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub(crate) fn extreme<F: RootFunction + ?Sized>(
+pub fn extreme<F: RootFunction + ?Sized>(
     f: &mut F,
     a: &Fval,
     b: &Fval,
@@ -1000,12 +1000,7 @@ fn crossing(x: &Fval, r: &Fval) -> bool {
 
 /// Searches `[a, b]`, where the function's derivative changes sign, through the point where
 /// the derivative vanishes.
-pub(crate) fn process_extreme<F: RootFunction + ?Sized>(
-    f: &mut F,
-    a: &Fval,
-    b: &Fval,
-    count: &mut i32,
-) {
+pub fn process_extreme<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval, count: &mut i32) {
     let old = *count;
     *count -= 1;
     if old < 0 {
@@ -1043,12 +1038,7 @@ pub(crate) fn process_extreme<F: RootFunction + ?Sized>(
 
 /// Searches `[a, b]`, where the function is monotonic, splitting it where its derivative
 /// would change sign.
-pub(crate) fn process_monotonic<F: RootFunction + ?Sized>(
-    f: &mut F,
-    a: &Fval,
-    b: &Fval,
-    count: &mut i32,
-) {
+pub fn process_monotonic<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval, count: &mut i32) {
     let old = *count;
     *count -= 1;
     if old < 0 || f.fvals_equal(a, b) {
@@ -1078,7 +1068,7 @@ pub(crate) fn process_monotonic<F: RootFunction + ?Sized>(
 
 /// Searches `[a, b]` for roots. `halved` is set on the halves of an interval split at its
 /// middle, which are not split again.
-pub(crate) fn process_interval<F: RootFunction + ?Sized>(
+pub fn process_interval<F: RootFunction + ?Sized>(
     f: &mut F,
     a: &Fval,
     b: &Fval,
@@ -1176,12 +1166,7 @@ pub(crate) fn process_interval<F: RootFunction + ?Sized>(
 
 /// Searches `[a, b]`, across which the function changes sign: finds the root between them
 /// and searches the stretches on either side of it.
-pub(crate) fn process_root<F: RootFunction + ?Sized>(
-    f: &mut F,
-    a: &Fval,
-    b: &Fval,
-    count: &mut i32,
-) {
+pub fn process_root<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval, count: &mut i32) {
     let old = *count;
     *count -= 1;
     if old < 0 {
@@ -1229,7 +1214,7 @@ pub(crate) fn process_root<F: RootFunction + ?Sized>(
 }
 
 /// The kernel's root search of `[lo, hi]`: the roots found are added to the finder's list.
-pub(crate) fn find_roots<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval) {
+pub fn find_roots<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval) {
     f.prepare_interval(lo, hi);
     {
         let s = f.state();
@@ -1390,7 +1375,7 @@ fn crawl_step(f: f64, d1: f64, d2: f64, eps: f64, hint: &mut f64, half: f64) -> 
 
 /// How a crawl ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Crawl {
+pub enum Crawl {
     /// It reached a root or the far sample.
     Reached,
     /// It stopped at a sample whose value is within twice the tolerance of zero.
@@ -1404,7 +1389,7 @@ pub(crate) enum Crawl {
 /// The kernel's crawl from sample `a` towards `b`, stepping until the function reaches its
 /// zero band. Returns how it ended and the last sample.
 #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_lines)]
-pub(crate) fn crawl<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> (Crawl, Fval) {
+pub fn crawl<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> (Crawl, Fval) {
     if f.fvals_equal(a, b) {
         return (Crawl::Reached, *b);
     }
@@ -1548,7 +1533,7 @@ pub(crate) fn crawl<F: RootFunction + ?Sized>(f: &mut F, a: &Fval, b: &Fval) -> 
 
 /// The kernel's ordering of the roots: bubble passes over the list, swapping neighbours that
 /// are out of order, until a pass swaps nothing.
-pub(crate) fn order<F: RootFunction + ?Sized>(f: &mut F) {
+pub fn order<F: RootFunction + ?Sized>(f: &mut F) {
     if f.state().roots.is_empty() {
         return;
     }
@@ -1575,7 +1560,7 @@ pub(crate) fn order<F: RootFunction + ?Sized>(f: &mut F) {
 /// The kernel's last pass over the roots: orders them, then merges each root with the
 /// following ones that the function crawls to without leaving its zero band; for a periodic
 /// function, also merges the last root with the first one, a period on.
-pub(crate) fn post_process<F: RootFunction + ?Sized>(f: &mut F) {
+pub fn post_process<F: RootFunction + ?Sized>(f: &mut F) {
     if f.state().roots.is_empty() {
         return;
     }
@@ -1721,7 +1706,7 @@ fn keep_second(s: &mut Finder, i: usize) -> usize {
 }
 
 /// The kernel's base merge of the root at `i` with the one after it.
-pub(crate) fn merge_roots<F: RootFunction + ?Sized>(f: &mut F, i: usize) -> usize {
+pub fn merge_roots<F: RootFunction + ?Sized>(f: &mut F, i: usize) -> usize {
     let a = f.state().roots[i].clone();
     let b = f.state().roots[i + 1].clone();
     let a_bound = a.at.kind & FVAL_BOUND != 0 && f.prefer_bound(&a, &b);
