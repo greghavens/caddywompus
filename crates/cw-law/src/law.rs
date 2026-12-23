@@ -199,6 +199,11 @@ impl Law {
         crate::deriv::derivative(problems, self, which)
     }
 
+    /// The law that undoes this one, where the kernel knows one; kept on the law.
+    pub fn inverse(&self, problems: &mut dyn crate::Problems) -> Result<Option<Law>> {
+        crate::inverse::inverse(problems, self)
+    }
+
     /// A constant law.
     pub fn constant(value: f64) -> Self {
         Self::new(Kind::Constant { class: None, value })
