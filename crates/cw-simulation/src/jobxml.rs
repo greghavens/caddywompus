@@ -252,7 +252,7 @@ pub fn write_analysis_setup(study: &Study) -> Result<String, SimError> {
     }
     let mut out = String::from(XML_DECL);
     out.push_str(&format!(
-        "<resultsAttribs clientname=\"{CLIENT_NAME}\" solverType=\"FEACS\">\n"
+        "<resultsAttribs clientname=\"{CLIENT_NAME}\" solverType=\"cw-solver\">\n"
     ));
     if let Some(tag) = study_case_tag(study.study_type()) {
         out.push_str(&format!("  <{tag}/>\n"));
@@ -597,7 +597,7 @@ mod tests {
             .expect("pressure load");
         let expected = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"FEACS\">\n",
+            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"cw-solver\">\n",
             "  <SimCaseLSS/>\n",
             "  <convergenceSettings>\n",
             "    <convergenceThreshold value=\"20\"/>\n",
@@ -619,7 +619,7 @@ mod tests {
         let study = study_of_type(StudyTypes::ThermalStudyType, &registry);
         let expected = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"FEACS\">\n",
+            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"cw-solver\">\n",
             "  <SimCaseThermalSteady/>\n",
             "  <convergenceSettings>\n",
             "    <convergenceThreshold value=\"20\"/>\n",
@@ -637,7 +637,7 @@ mod tests {
         let study = study_of_type(StudyTypes::StructuralBucklingStudyType, &registry);
         let expected = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"FEACS\">\n",
+            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"cw-solver\">\n",
             "  <SimCaseStructuralBuckling/>\n",
             "  <loadCase name=\"LoadCase1\">\n",
             "    <Gravity entities=\"\" acceleration=\"0;0;-981\"/>\n",
@@ -653,7 +653,7 @@ mod tests {
         let study = study_of_type(StudyTypes::ElectronicsCoolingStudyType, &registry);
         let expected = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"FEACS\">\n",
+            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"cw-solver\">\n",
             "  <loadCase name=\"LoadCase1\">\n",
             "    <Gravity entities=\"\" acceleration=\"0;0;-981\"/>\n",
             "  </loadCase>\n",
@@ -668,7 +668,7 @@ mod tests {
         let study = study_of_type(StudyTypes::UnknownStudyType, &registry);
         let expected = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"FEACS\">\n",
+            "<resultsAttribs clientname=\"cw-simulation\" solverType=\"cw-solver\">\n",
             "  <loadCase name=\"LoadCase1\">\n",
             "    <Gravity entities=\"\" acceleration=\"0;0;-981\"/>\n",
             "  </loadCase>\n",
