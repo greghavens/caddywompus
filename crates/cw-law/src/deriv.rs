@@ -91,8 +91,8 @@ fn kdata(v: f64) -> LawData {
 
 /// The class's own derivative rule, unsimplified; `None` when the class has none.
 pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Option<Law>> {
-    use build::{div, minus, neg, plus, power, times, un};
     use Class as C;
+    use build::{div, minus, neg, plus, power, times, un};
     Ok(Some(match law.kind() {
         Kind::Constant { class, .. } => match class {
             None | Some(C::E | C::False | C::Pi | C::True | C::Mod) => konst(0.0),
@@ -254,14 +254,21 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
         Kind::Multiple { class, subs } => match class {
             C::Arctan => {
                 if list(subs)?.len() != 1 {
-                    return Err(LawError::Unported("the derivative of a two-argument ARCTAN"));
+                    return Err(LawError::Unported(
+                        "the derivative of a two-argument ARCTAN",
+                    ));
                 }
                 let one = konst(1.0);
-                let q = div(one.clone(), plus(one, times(at(subs, 0)?.clone(), at(subs, 0)?.clone())))?;
+                let q = div(
+                    one.clone(),
+                    plus(one, times(at(subs, 0)?.clone(), at(subs, 0)?.clone())),
+                )?;
                 times(q, d(p, &Some(at(subs, 0)?.clone()), which)?)
             }
             C::Bend | C::TwistPath | C::Unbend => {
-                return Err(LawError::Unported("the derivative of BEND, TWIST or UNBEND"));
+                return Err(LawError::Unported(
+                    "the derivative of BEND, TWIST or UNBEND",
+                ));
             }
             C::Cross | C::Dot => {
                 let (a, b) = (at(subs, 0)?, at(subs, 1)?);
@@ -458,15 +465,23 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 }
                 let item = data.first().ok_or(NO_DATA)?.clone();
                 let (u, v) = if which == 0 {
-                    (kdata(f64::from(nu) + 1.0), data.get(2).ok_or(NO_DATA)?.clone())
+                    (
+                        kdata(f64::from(nu) + 1.0),
+                        data.get(2).ok_or(NO_DATA)?.clone(),
+                    )
                 } else {
-                    (data.get(1).ok_or(NO_DATA)?.clone(), kdata(f64::from(nv) + 1.0))
+                    (
+                        data.get(1).ok_or(NO_DATA)?.clone(),
+                        kdata(f64::from(nv) + 1.0),
+                    )
                 };
                 build::multi_data(C::Dsurface, vec![item, u, v])
             }
             C::LengthParam => {
                 if which != 0 {
-                    return Err(LawError::Unported("the derivative of LENGTH_PARAM by a later input"));
+                    return Err(LawError::Unported(
+                        "the derivative of LENGTH_PARAM by a later input",
+                    ));
                 }
                 let item = data.first().ok_or(NO_DATA)?.clone();
                 let curve = Law::new(Kind::UnaryData {
@@ -571,4 +586,3 @@ fn extremum(p: &mut dyn Problems, class: Class, s: &[Option<Law>], which: i32) -
     }
     chain(p, Class::Plus, terms)
 }
-
