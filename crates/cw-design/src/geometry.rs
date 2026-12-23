@@ -360,6 +360,18 @@ pub enum FeatureGeometry {
         /// The two directions.
         directions: [[f64; 3]; 2],
     },
+    /// A combine of bodies: the target body joined with, cut by or intersected with the
+    /// tool bodies, by their indexes in the component's bodies at that point.
+    Combine {
+        /// The target body.
+        target: usize,
+        /// The tool bodies.
+        tools: Vec<usize>,
+        /// Join, cut or intersect.
+        operation: BodyOperation,
+        /// Whether the tool bodies stay.
+        keep_tools: bool,
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -531,6 +543,50 @@ pub(crate) fn build_bodies<'a>(
                     apply_tool(&mut bodies, &tool);
                     tools.push((f.index, tool));
                 }
+            }
+            FeatureGeometry::Combine {
+                target,
+                tools: with,
+                operation,
+                keep_tools,
+            } => {
+                let kind = match operation {
+                    BodyOperation::Cut => BooleanType::Difference,
+                    BodyOperation::Intersect => BooleanType::Intersection,
+                    _ => BooleanType::Union,
+                };
+                let Some(mut result) = bodies.get(*target).cloned() else {
+                    continue;
+                };
+                let mut ok = true;
+                for t in with {
+                    let Some(tool) = bodies.get(*t).filter(|_| t != target) else {
+                        ok = false;
+                        break;
+                    };
+                    if TemporaryBRepManager::get()
+                        .boolean_operation(Some(&mut result), Some(tool), kind.to_raw())
+                        .is_err()
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                bodies[*target] = result;
+                if !keep_tools {
+                    let mut gone: Vec<usize> = with.clone();
+                    gone.sort_unstable();
+                    gone.dedup();
+                    for t in gone.into_iter().rev() {
+                        if t < bodies.len() {
+                            bodies.remove(t);
+                        }
+                    }
+                }
+                bodies.retain(|b| !b.faces().is_empty());
             }
             FeatureGeometry::RectangularPattern {
                 features: inputs,
