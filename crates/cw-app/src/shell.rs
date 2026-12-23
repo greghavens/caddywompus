@@ -310,6 +310,7 @@ pub struct Shell {
     pub(crate) drag_mode: crate::select_tools::DragMode,
     pub(crate) priority: crate::select_tools::Priority,
     pub(crate) size_dialog: Option<crate::select_tools::SizeDialog>,
+    pub(crate) params_dialog: Option<crate::params_dialog::ParamsDialog>,
     /// The Change Active Units dialog while open.
     pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
@@ -427,6 +428,7 @@ impl Shell {
             drag_mode: crate::select_tools::DragMode::Window,
             priority: crate::select_tools::Priority::None,
             size_dialog: None,
+            params_dialog: None,
             picking_orbit_center: false,
             sketch: None,
             feature_dialog: None,
@@ -466,6 +468,8 @@ impl Shell {
             || crate::construction_cmds::IDS.contains(&id)
             || crate::inspect::IDS.contains(&id)
             || crate::select_tools::IDS.contains(&id)
+            || id == crate::params_dialog::ID
+            || id == "MaterialCommand"
             || is_chrome_command(id)
             || self.app.definitions.contains(id)
     }
@@ -599,6 +603,8 @@ impl Shell {
             other if self.run_construction_command(other) => {}
             other if self.run_inspect_command(other) => {}
             other if self.run_select_command(other) => {}
+            other if self.run_params_command(other) => {}
+            "MaterialCommand" => self.run_command("PhysicalMaterialCommand", "", prompter),
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
@@ -881,6 +887,7 @@ impl Shell {
         self.construction_dialog_window(&ctx, canvas);
         self.inspect_dialog_window(&ctx, canvas);
         self.size_dialog_window(&ctx, canvas);
+        self.params_dialog_window(&ctx);
         self.feature_dialog_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
