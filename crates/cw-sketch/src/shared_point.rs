@@ -118,9 +118,24 @@ impl Sketch {
         if one == two || !shares(one) || !shares(two) {
             return Err(stale());
         }
+        self.entity_index(one).ok_or_else(stale)?;
+        Ok(self.give_curve_own_point(point, position, one))
+    }
+
+    /// The coincidence removal behind a deleted shared-point glyph and `SketchPoint.detach`:
+    /// `curve` takes a new visible point at `position` in every slot that held `point` and
+    /// loses the coincident constraints on it; every other curve keeps `point`. Returns
+    /// the new point.
+    pub(crate) fn give_curve_own_point(
+        &mut self,
+        point: EntityId,
+        position: cw_math::Point3,
+        curve: EntityId,
+    ) -> EntityId {
         let fresh = self.add_raw_point(position);
-        let index = self.entity_index(one).ok_or_else(stale)?;
-        if let SketchEntity::Curve(c) = &mut self.entities[index] {
+        if let Some(index) = self.entity_index(curve)
+            && let SketchEntity::Curve(c) = &mut self.entities[index]
+        {
             for slot in &mut c.point_refs {
                 if *slot == point {
                     *slot = fresh;
@@ -128,9 +143,9 @@ impl Sketch {
             }
         }
         self.constraints.retain(|g| {
-            !matches!(g, GeometricConstraint::Coincident { first, second } if *first == one || *second == one)
+            !matches!(g, GeometricConstraint::Coincident { first, second } if *first == curve || *second == curve)
         });
-        Ok(fresh)
+        fresh
     }
 }
 
