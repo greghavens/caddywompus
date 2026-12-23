@@ -373,10 +373,11 @@ impl Bs3 {
     /// (`bs3_curve_estimate_param`), from the control polygon.
     ///
     /// Each control point stands for its Greville parameter (the mean of the `p` knots
-    /// `U[j+1..=j+p]`). The kernel sums them along its knot list from the node it starts at;
-    /// which knot that node carries is not yet confirmed, so the summation order (and with it
-    /// the last bit) is provisional. A control point within the absolute resolution
-    /// of `x` gives its parameter at once. Otherwise the nearest of the control points and of
+    /// `U[j+1..=j+p]`), summed from the top down: the kernel starts at the control point's own
+    /// knot record, which carries `U[j+p]`, and walks back through the earlier records. A
+    /// control point within the absolute resolution of `x` (the kernel's test for a 3D spline;
+    /// 2D splines use a normal-resolution test instead) gives its parameter at once. Otherwise
+    /// the nearest of the control points and of
     /// the legs whose foot of the perpendicular from `x` falls within them (legs shorter than
     /// the machine resolution skipped) wins, a point winning ties against a leg; a leg's
     /// parameter is interpolated between its ends' by where the foot falls.
