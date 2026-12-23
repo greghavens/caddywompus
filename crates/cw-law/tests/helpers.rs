@@ -58,3 +58,22 @@ fn helpers_differentiate_and_simplify() {
     assert!(s.is_constant().unwrap());
     assert!(close(&evaluate(&s, &[], None).unwrap(), &[5.0]));
 }
+
+#[test]
+fn two_argument_arctan_differentiates_through_its_pieces() {
+    let d = |text: &str, which: i32, x: &[f64]| {
+        let d = law(text)
+            .derivative(&mut { Session::STOP }, which)
+            .expect("differentiates");
+        evaluate(&d, x, None).expect("evaluates")
+    };
+    // d/dX atan2(X, 1) = 1 / (1 + X^2).
+    assert!(close(&d("ARCTAN(X,1)", 0, &[0.0]), &[1.0]));
+    // d/dX atan2(1, X) = -1 / (1 + X^2), on each side of X = 0.
+    assert!(close(&d("ARCTAN(1,X)", 0, &[1.0]), &[-0.5]));
+    assert!(close(&d("ARCTAN(1,X)", 0, &[-1.0]), &[-0.5]));
+    assert!(close(
+        &evaluate(&law("ARCTAN(1,X)"), &[-1.0], None).unwrap(),
+        &[0.75 * std::f64::consts::PI]
+    ));
+}
