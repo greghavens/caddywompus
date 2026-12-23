@@ -72,10 +72,7 @@ use crate::thread::ThreadState;
 use crate::trim::TrimState;
 use crate::unstitch::UnstitchState;
 use crate::untrim::UntrimState;
-use crate::volumetric::{
-    VOLUMETRIC_TO_MESH_ROLES, VolumetricCustomState, VolumetricModelState,
-    VolumetricModelToMeshState,
-};
+use crate::volumetric::{VolumetricCustomState, VolumetricModelState, VolumetricModelToMeshState};
 use crate::web::WebState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
@@ -4002,18 +3999,15 @@ impl Component {
         self.params.remove(id);
     }
 
-    /// Edits the expression of a parameter this component owns (finding 10): the new
-    /// expression is validated against the registry scope — names resolve to live
-    /// parameters, dimensions match the role's unit, no self reference, no cycle — and
-    /// every parameter that depends on it is re-evaluated (the dependency change
-    /// propagates). Editing needs no roll-back (§1.6), except the volumetric exception:
-    /// the two to-mesh role parameters (`paramElementSize`, `paramSmallMeshThreshold`)
-    /// are rollTo-gated (§1.6 exception — the gate runs before the expression
-    /// validation). On failure the previous expression is restored and nothing changes.
+    /// Edits the expression of a parameter this component owns: the new
+    /// expression is validated against the registry scope (names resolve to
+    /// live parameters, dimensions match the role's unit, no self reference,
+    /// no cycle) and every parameter that depends on it is re-evaluated.
+    /// Editing needs no roll-back. On failure the previous expression is
+    /// restored and nothing changes. A rectangular pattern re-reads its counts.
     ///
     /// # Errors
-    /// Code 3 when a gated to-mesh parameter cannot be edited (§1.6); otherwise as
-    /// [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
+    /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
     /// for a foreign or unknown handle; [`FeatureError::Expression`] (code 6) for an
     /// expression that does not resolve, does not type-check, cycles, or breaks a
     /// dependent.
@@ -4023,25 +4017,17 @@ impl Component {
         expression: &str,
         context: &UnitContext,
     ) -> Result<(), FeatureError> {
-        // The §1.6 volumetric exception: editing one of the two to-mesh role
-        // parameters requires roll-back. The gate runs before the expression
-        // validation; a foreign or unknown ParamId has no owning feature, so it
-        // skips the gate and the registry rejects it with code 2.
+        self.params.set_expression(id, expression, context)?;
         let owner = self
             .features
             .iter()
             .flatten()
             .find(|f| f.parameters().contains(&id))
-            .map(|f| f.id());
-        if let Some(owner) = owner
-            && self
-                .params
-                .get(id)
-                .is_some_and(|p| VOLUMETRIC_TO_MESH_ROLES.contains(&p.role()))
-        {
-            self.rollback_state(owner).check()?;
+            .map(|f| (f.id(), f.class()));
+        if let Some((owner, FeatureClass::RectangularPattern)) = owner {
+            crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
         }
-        self.params.set_expression(id, expression, context)
+        Ok(())
     }
 
     /// The undo labels of executed requests, in order (§3.1: the rename request's label is
