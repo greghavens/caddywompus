@@ -265,7 +265,7 @@ impl ViewCurve {
 
     /// The sweep of a circular arc: start angle and counter-clockwise sweep (a full turn for
     /// a circle).
-    fn arc_sweep(&self) -> Option<(Point2, f64, f64, f64)> {
+    pub(crate) fn arc_sweep(&self) -> Option<(Point2, f64, f64, f64)> {
         if let CurveShape::CircArc {
             center,
             radius,
