@@ -75,39 +75,99 @@ fn trim(m: &str) -> &str {
     }
 }
 
-/// Reads a number the way the exporter does; `None` when it is not one.
-pub fn parse_double(text: &str) -> Option<f64> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    // Thousands separators are accepted in the integer part.
-    let (int_part, rest) = match t.find(['.', 'e', 'E']) {
-        Some(i) => (&t[..i], &t[i..]),
-        None => (t, ""),
-    };
-    let cleaned: String = int_part.chars().filter(|&c| c != ',').collect::<String>() + rest;
-    if cleaned.contains(',') {
-        return None;
-    }
-    match cleaned.as_str() {
-        "Infinity" | "+Infinity" => return Some(f64::INFINITY),
-        "-Infinity" => return Some(f64::NEG_INFINITY),
-        "NaN" => return Some(f64::NAN),
-        _ => {}
-    }
-    if cleaned
-        .chars()
-        .any(|c| c.is_ascii_alphabetic() && c != 'e' && c != 'E')
-    {
-        return None;
-    }
-    cleaned.parse::<f64>().ok()
+/// Blanks a number may have around it: tab, line feed, vertical tab, form feed,
+/// carriage return and space.
+fn is_number_blank(c: char) -> bool {
+    c == ' ' || ('\t'..='\r').contains(&c)
 }
 
-/// Reads an integer (blanks and a sign allowed).
+/// Reads a number the way the exporter does; `None` when it is not one.
+///
+/// The grammar: blanks, an optional `+`/`-`, digits with optional thousands
+/// commas (each after at least one digit, before any decimal point), an optional
+/// `.` with digits, an optional exponent (`e`/`E`, optional sign, digits),
+/// blanks; at least one digit overall. A value too large for a double is an
+/// error. When the grammar does not match, the text trimmed of all white space
+/// may still be `Infinity`, `-Infinity`, `NaN`, `+Infinity` or `+NaN`.
+pub fn parse_double(text: &str) -> Option<f64> {
+    if let Some(v) = parse_decimal(text) {
+        return if v.is_infinite() { None } else { Some(v) };
+    }
+    let t = text.trim();
+    match t {
+        "Infinity" | "+Infinity" => Some(f64::INFINITY),
+        "-Infinity" => Some(f64::NEG_INFINITY),
+        "NaN" | "+NaN" => Some(f64::NAN),
+        _ => None,
+    }
+}
+
+fn parse_decimal(text: &str) -> Option<f64> {
+    let c: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < c.len() && is_number_blank(c[i]) {
+        i += 1;
+    }
+    let mut out = String::new();
+    if i < c.len() && (c[i] == '+' || c[i] == '-') {
+        out.push(c[i]);
+        i += 1;
+    }
+    let mut digits = 0;
+    let mut decimal = false;
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_ascii_digit() {
+            out.push(ch);
+            digits += 1;
+        } else if ch == '.' && !decimal {
+            out.push('.');
+            decimal = true;
+        } else if ch == ',' && digits > 0 && !decimal {
+            // thousands separator: skipped
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    if i < c.len() && (c[i] == 'e' || c[i] == 'E') {
+        let mut k = i + 1;
+        let mut exp = String::from("e");
+        if k < c.len() && (c[k] == '+' || c[k] == '-') {
+            exp.push(c[k]);
+            k += 1;
+        }
+        let start = k;
+        while k < c.len() && c[k].is_ascii_digit() {
+            exp.push(c[k]);
+            k += 1;
+        }
+        if k > start {
+            out.push_str(&exp);
+            i = k;
+        }
+    }
+    while i < c.len() && is_number_blank(c[i]) {
+        i += 1;
+    }
+    if i != c.len() {
+        return None;
+    }
+    out.parse::<f64>().ok()
+}
+
+/// Reads an integer: blanks, an optional sign, decimal digits, blanks; the value
+/// must fit 32 bits.
 pub fn parse_int(text: &str) -> Option<i32> {
-    text.trim().parse::<i32>().ok()
+    let t = text.trim_matches(is_number_blank);
+    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<i32>().ok()
 }
 
 /// Reads a length with unit and returns millimetres.

@@ -19,6 +19,16 @@
 //! points are bare numbers (read as metres); vias and through-hole pads with the
 //! same drill, span, shape, rotation and stop flag share a pad stack; the exit
 //! code is 0 even when an export step fails.
+//!
+//! Failures fall in two phases. Loading reads the layers, rules, packages, pads,
+//! elements, contacts, teardrops and via positions and spans; a bad value there
+//! stops the run before any database exists. A via's drill, the holes, outline
+//! and signal wires and the polygons are read during the export, so a bad value
+//! there stops the export part-way, leaving the database holding what was
+//! created before it ([`export`] returns that content with the failure). Paths
+//! and polygons are created only on layers the stack has: the stack-up form has
+//! no `outline` layer, so its outline polygon (and the extent's base polygon)
+//! is not created.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -824,8 +834,8 @@ pub struct EdbComponent {
     pub def: String,
     /// Type.
     pub component_type: u32,
-    /// Placement layer name.
-    pub placement_layer: String,
+    /// Placement layer name; `None` when the stack has no layer of that name.
+    pub placement_layer: Option<String>,
     /// Member pin names in order.
     pub members: Vec<String>,
     /// Two-pin model.
@@ -837,8 +847,9 @@ pub struct EdbComponent {
 pub struct EdbExtent {
     /// Extent type.
     pub extent_type: u32,
-    /// Index into [`EdbDatabase::primitives`] of the base polygon.
-    pub base_polygon: usize,
+    /// Index into [`EdbDatabase::primitives`] of the base polygon; `None` when the
+    /// outline polygon could not be created (no `outline` layer in the stack).
+    pub base_polygon: Option<usize>,
     /// Dielectric extent size and whether it is a multiple.
     pub dielectric_extent: (f64, bool),
 }
@@ -889,6 +900,19 @@ impl EdbDatabase {
             Some(n) if self.nets.iter().any(|(k, _)| k == n) => n.to_string(),
             _ => String::new(),
         }
+    }
+
+    /// Creates a path or polygon on its layer; nothing is created (and `None`
+    /// returned) when the stack has no layer of that name.
+    fn create_primitive(&mut self, p: EdbPrimitive) -> Option<usize> {
+        let layer = match &p {
+            EdbPrimitive::Path { layer, .. } | EdbPrimitive::Polygon { layer, .. } => layer,
+        };
+        if !self.layers.iter().any(|l| &l.name == layer) {
+            return None;
+        }
+        self.primitives.push(p);
+        Some(self.primitives.len() - 1)
     }
 
     fn create_material(&mut self, name: &str) -> Option<usize> {
@@ -1355,6 +1379,9 @@ pub struct PadStack {
     stop: bool,
     shape: PadShape,
     kind: StackKind,
+    /// A via's drill as written: it is read only when the export first needs the
+    /// stack (so a bad drill fails during the export, not while loading).
+    drill_text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1366,6 +1393,26 @@ enum StackKind {
 }
 
 impl PadStack {
+    /// The stack with a via's drill read; other stacks are returned as they are.
+    fn resolved(&self) -> R<PadStack> {
+        match &self.drill_text {
+            None => Ok(self.clone()),
+            Some(t) => {
+                let d = parse_double(t).ok_or_else(|| {
+                    Failure(format!("input string '{t}' was not in a correct format"))
+                })?;
+                Ok(PadStack {
+                    drill: d,
+                    slot_length: d,
+                    size_x: d,
+                    size_y: d,
+                    drill_text: None,
+                    ..self.clone()
+                })
+            }
+        }
+    }
+
     fn size(&self, rules: &DesignRules, loc: Location) -> (f64, f64) {
         match self.kind {
             StackKind::Pad => {
@@ -1470,6 +1517,7 @@ fn read_pad(e: &Element) -> R<PadStack> {
         stop: attr(e, "stop").unwrap_or("yes") == "yes",
         shape: pad_shape(attr(e, "shape").unwrap_or("round")),
         kind: StackKind::Pad,
+        drill_text: None,
     })
 }
 
@@ -1495,10 +1543,24 @@ fn read_smd(e: &Element) -> R<PadStack> {
             PadShape::Square
         },
         kind: StackKind::Smd { layer },
+        drill_text: None,
     })
 }
 
-fn read_via(e: &Element, x: Option<&str>, y: Option<&str>) -> R<(PadStack, f64, f64)> {
+/// Reads a via. `pos` replaces the via's own position (a via stitch writes each
+/// stitch position into its template via, missing values included).
+fn read_via(e: &Element, pos: Option<&Element>) -> R<(PadStack, f64, f64)> {
+    let (px, py) = match pos {
+        Some(p) => (attr(p, "x"), attr(p, "y")),
+        None => (attr(e, "x"), attr(e, "y")),
+    };
+    let coord = |v: Option<&str>, name: &str| -> R<f64> {
+        let v = v.ok_or_else(|| Failure(format!("value cannot be null: via.{name}")))?;
+        parse_double(v)
+            .ok_or_else(|| Failure(format!("input string '{v}' was not in a correct format")))
+    };
+    let xv = coord(px, "x")?;
+    let yv = coord(py, "y")?;
     let ext =
         attr(e, "extent").ok_or_else(|| Failure("value cannot be null: via.extent".into()))?;
     let parts: Vec<&str> = ext.split('-').collect();
@@ -1508,15 +1570,9 @@ fn read_via(e: &Element, x: Option<&str>, y: Option<&str>) -> R<(PadStack, f64, 
     };
     let start = p(parts[0])?;
     let end = p(parts[parts.len() - 1])?;
-    let drill = num(e, "drill")?;
-    let px = x.or(attr(e, "x"));
-    let py = y.or(attr(e, "y"));
-    let xv = px
-        .and_then(parse_double)
-        .ok_or_else(|| Failure("via x is not a number".into()))?;
-    let yv = py
-        .and_then(parse_double)
-        .ok_or_else(|| Failure("via y is not a number".into()))?;
+    let drill_text = attr(e, "drill")
+        .ok_or_else(|| Failure("value cannot be null: via.drill".into()))?
+        .to_string();
     let shape = match attr(e, "shape").unwrap_or("round") {
         "square" => PadShape::Square,
         "octagon" => PadShape::Octagon,
@@ -1526,19 +1582,30 @@ fn read_via(e: &Element, x: Option<&str>, y: Option<&str>) -> R<(PadStack, f64, 
         PadStack {
             start,
             end,
-            drill,
-            slot_length: drill,
-            size_x: drill,
-            size_y: drill,
+            drill: 0.0,
+            slot_length: 0.0,
+            size_x: 0.0,
+            size_y: 0.0,
             rotation: 0.0,
             roundness: 0.0,
             stop: attr(e, "alwaysstop").unwrap_or("no") == "yes",
             shape,
             kind: StackKind::Via,
+            drill_text: Some(drill_text),
         },
         xv,
         yv,
     ))
+}
+
+/// The via of a via stitch: the via of its last template, or `None` when the
+/// stitch has no template. A template without a via element still holds an
+/// empty via (`Some(None)`), which fails to load for want of an extent.
+fn stitch_template(stitch: &Element) -> Option<Option<&Element>> {
+    stitch
+        .children_named("template")
+        .last()
+        .map(|t| t.child("via"))
 }
 
 #[derive(Clone, Debug)]
@@ -1665,8 +1732,8 @@ impl RcSettings {
                 _ => "0x00FF0000".to_string(),
             };
             let hex = text.replace("0x", "").to_lowercase();
-            // The value must fit a signed 32-bit integer.
-            if let Ok(v) = u32::from_str_radix(&hex, 16) {
+            // An entry that does not read is skipped.
+            if let Some(v) = parse_hex_u32(&hex) {
                 out.insert(
                     i.to_string(),
                     (
@@ -1681,62 +1748,122 @@ impl RcSettings {
     }
 }
 
+/// Reads a hexadecimal number the way the palette reader does: an optional `+`,
+/// an optional `0x`/`0X`, then at least one hex digit and nothing else; the
+/// value must fit 32 bits. A `-` sign is refused.
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    match b.first()? {
+        b'-' => return None,
+        b'+' => i += 1,
+        _ => {}
+    }
+    if i + 1 < b.len() && b[i] == b'0' && (b[i + 1] == b'x' || b[i + 1] == b'X') {
+        i += 2;
+    }
+    if i == b.len() {
+        return None;
+    }
+    let mut v: u32 = 0;
+    for &c in &b[i..] {
+        let d = (c as char).to_digit(16)?;
+        v = v.checked_mul(16)?.checked_add(d)?;
+    }
+    Some(v)
+}
+
+/// First code points of the decimal-digit runs (ten digits each) a regular
+/// expression's `\d` matches. Matching works on UTF-16 units, so only digits of
+/// the basic multilingual plane count.
+const DECIMAL_DIGIT_ZEROS: [u32; 37] = [
+    0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,
+    0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+    0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
+];
+
+fn is_decimal_digit(c: char) -> bool {
+    let c = c as u32;
+    DECIMAL_DIGIT_ZEROS
+        .iter()
+        .any(|&z| (z..z + 10).contains(&c))
+}
+
+/// Number of decimal digits starting at `from`.
+fn digit_run(s: &[char], from: usize) -> usize {
+    s.iter()
+        .skip(from)
+        .take_while(|&&c| is_decimal_digit(c))
+        .count()
+}
+
+/// `^…$` for a name: the end is the end of the text or a single final line feed.
+fn matches_to_end(s: &[char], at: usize) -> bool {
+    at == s.len() || (at + 1 == s.len() && s[at] == '\n')
+}
+
+/// Whether a signal name marks a power or ground net: it contains `GND`, `VCC`,
+/// `VDD` or `VSS`, or starts with a voltage such as `3V`, `3.3V`, `3V3`, `+5V`,
+/// `-12V`, `+V` or `V+` (letters in any case).
 fn is_power_net(name: &str) -> bool {
-    let up = name.to_ascii_uppercase();
-    if ["GND", "VCC", "VDD", "VSS"].iter().any(|k| up.contains(k)) {
+    let s: Vec<char> = name.chars().collect();
+    let lower: Vec<char> = s.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let has = |k: &str| {
+        let k: Vec<char> = k.chars().collect();
+        lower.windows(k.len()).any(|w| w == k.as_slice())
+    };
+    if has("gnd") || has("vcc") || has("vdd") || has("vss") {
         return true;
     }
-    let b = up.as_bytes();
-    let digits = |from: usize| -> usize {
-        let mut i = from;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        i - from
-    };
+    let v = |i: usize| lower.get(i) == Some(&'v');
     // ^\d+\.\d+v | ^\d+v\d+ | ^\d+v
-    let d = digits(0);
+    let d = digit_run(&s, 0);
     if d > 0 {
-        if b.get(d) == Some(&b'V') {
+        if v(d) {
             return true;
         }
-        if b.get(d) == Some(&b'.') {
-            let f = digits(d + 1);
-            if f > 0 && b.get(d + 1 + f) == Some(&b'V') {
+        if s.get(d) == Some(&'.') {
+            let f = digit_run(&s, d + 1);
+            if f > 0 && v(d + 1 + f) {
                 return true;
             }
         }
     }
     // ^[+-]\d+v\d+ | ^[+-]\d+v | ^[+-]v
-    if matches!(b.first(), Some(b'+') | Some(b'-')) {
-        let d = digits(1);
-        if b.get(1 + d) == Some(&b'V') {
-            return true;
-        }
+    if matches!(s.first(), Some('+') | Some('-')) && v(1 + digit_run(&s, 1)) {
+        return true;
     }
     // ^v[+-]
-    b.first() == Some(&b'V') && matches!(b.get(1), Some(b'+') | Some(b'-'))
+    v(0) && matches!(s.get(1), Some('+') | Some('-'))
 }
 
+/// Component type from an element name: 4 IC (`U1`, `IC2`), 1 resistor (`R1`),
+/// 3 capacitor (`C1`), 2 inductor (`L1`), 0 other; letters in either case.
 fn component_type(name: &str) -> u32 {
-    let b = name.as_bytes();
-    let rest_digits = |from: usize| from < b.len() && b[from..].iter().all(u8::is_ascii_digit);
-    let (u0, u1) = (
-        b.first().copied().unwrap_or(0),
-        b.get(1).copied().unwrap_or(0),
-    );
-    if (u0 == b'U' || u0 == b'u') && rest_digits(1) {
+    let s: Vec<char> = name.chars().collect();
+    let prefixed = |prefix: &[&[char]]| -> bool {
+        if s.len() < prefix.len() {
+            return false;
+        }
+        if !prefix.iter().zip(&s).all(|(set, c)| set.contains(c)) {
+            return false;
+        }
+        let d = digit_run(&s, prefix.len());
+        d > 0 && matches_to_end(&s, prefix.len() + d)
+    };
+    if prefixed(&[&['U', 'u']]) || prefixed(&[&['I', 'i'], &['C', 'c']]) {
         return 4;
     }
-    if (u0 == b'I' || u0 == b'i') && (u1 == b'C' || u1 == b'c') && rest_digits(2) {
-        return 4;
+    if prefixed(&[&['R', 'r']]) {
+        return 1;
     }
-    match u0 {
-        b'R' | b'r' if rest_digits(1) => 1,
-        b'C' | b'c' if rest_digits(1) => 3,
-        b'L' | b'l' if rest_digits(1) => 2,
-        _ => 0,
+    if prefixed(&[&['C', 'c']]) {
+        return 3;
     }
+    if prefixed(&[&['L', 'l']]) {
+        return 2;
+    }
+    0
 }
 
 fn items<'a>(e: Option<&'a Element>, container: &str, item: &'a str) -> Vec<&'a Element> {
@@ -1833,7 +1960,7 @@ impl<'a> EdbBoard<'a> {
             for it in s.elements() {
                 match it.name.as_str() {
                     "via" => {
-                        let (stack, x, y) = read_via(it, None, None)?;
+                        let (stack, x, y) = read_via(it, None)?;
                         b.vias.push(Via {
                             x,
                             y,
@@ -1842,33 +1969,14 @@ impl<'a> EdbBoard<'a> {
                         });
                     }
                     "viastitch" => {
-                        let Some(tpl) = it
-                            .children_named("template")
-                            .filter_map(|t| t.child("via"))
-                            .last()
-                        else {
-                            // A template without a via still yields an empty via
-                            // object; one without any template is skipped.
-                            if it.child("template").is_some() {
-                                for vs in it.children_named("vias") {
-                                    for pos in vs.children_named("pos") {
-                                        let empty = Element::new("via");
-                                        let (stack, x, y) =
-                                            read_via(&empty, attr(pos, "x"), attr(pos, "y"))?;
-                                        b.vias.push(Via {
-                                            x,
-                                            y,
-                                            stack,
-                                            signal: name.clone(),
-                                        });
-                                    }
-                                }
-                            }
+                        let Some(tpl) = stitch_template(it) else {
                             continue;
                         };
+                        let empty = Element::new("via");
+                        let tpl = tpl.unwrap_or(&empty);
                         for vs in it.children_named("vias") {
                             for pos in vs.children_named("pos") {
-                                let (stack, x, y) = read_via(tpl, attr(pos, "x"), attr(pos, "y"))?;
+                                let (stack, x, y) = read_via(tpl, Some(pos))?;
                                 b.vias.push(Via {
                                     x,
                                     y,
@@ -2066,22 +2174,17 @@ impl<'a> EdbBoard<'a> {
         for (s, _, _) in &self.signals {
             for it in s.elements() {
                 if it.name == "via" {
-                    out.push(read_via(it, None, None)?.0);
+                    out.push(read_via(it, None)?.0);
                 }
                 if it.name == "viastitch" {
-                    let tpl = it
-                        .children_named("template")
-                        .filter_map(|t| t.child("via"))
-                        .last();
-                    let has_template = it.child("template").is_some();
-                    if !has_template {
+                    let Some(tpl) = stitch_template(it) else {
                         continue;
-                    }
+                    };
                     let empty = Element::new("via");
-                    let v = tpl.unwrap_or(&empty);
+                    let tpl = tpl.unwrap_or(&empty);
                     for vs in it.children_named("vias") {
                         for pos in vs.children_named("pos") {
-                            out.push(read_via(v, attr(pos, "x"), attr(pos, "y"))?.0);
+                            out.push(read_via(tpl, Some(pos))?.0);
                         }
                     }
                 }
@@ -2203,7 +2306,7 @@ fn wire_arc(w: &Wire) -> EdbArc {
 
 /// Runs the export of a loaded board into a fresh database named after
 /// `destination`. Returns the database content and whether every step succeeded.
-pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)> {
+pub fn export(board: &EdbBoard<'_>, destination: &str) -> (EdbDatabase, R<bool>) {
     let cell = Path::new(destination)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -2213,6 +2316,13 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         cell_name: cell,
         ..Default::default()
     };
+    let result = export_into(board, &mut db);
+    (db, result)
+}
+
+/// The export steps in order. A failure leaves `db` holding what was created
+/// before it.
+fn export_into(board: &EdbBoard<'_>, db: &mut EdbDatabase) -> R<bool> {
     let legacy = board.rules.stackup.is_empty();
     // 1. Materials.
     if let Some(i) = db.create_material("air") {
@@ -2240,12 +2350,14 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         }
     }
     // 2. Stack-up.
-    write_stackup(board, &mut db)?;
+    write_stackup(board, db)?;
     // 3. Pad stacks.
+    // A via's drill is read here, when its stack is first hashed.
     let stacks = board.all_stacks()?;
     let mut table: Vec<(PadStack, String, i32)> = Vec::new();
     let mut k = 0;
     for p in stacks {
+        let p = p.resolved()?;
         let h = p.hash();
         if table.iter().any(|(q, _, qh)| *qh == h && q.equals(&p)) {
             continue;
@@ -2363,6 +2475,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         db.padstack_defs.push(def);
     }
     let lookup = |p: &PadStack| -> R<String> {
+        let p = &p.resolved()?;
         let h = p.hash();
         table
             .iter()
@@ -2376,7 +2489,8 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
             db.nets.push((name.clone(), *power));
         }
     }
-    // 5. Outline.
+    // 5. Outline. Holes are read first; an outline polygon goes on the
+    // `outline` layer, which only the legacy stack has.
     let mut holes = Vec::new();
     for (x, y, drill) in board.holes()? {
         holes.push(EdbPolygon::Circle {
@@ -2388,7 +2502,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
     let outline = board.outline()?;
     if !outline.is_empty() {
         let arcs: Vec<EdbArc> = outline.iter().map(wire_arc).collect();
-        db.primitives.push(EdbPrimitive::Polygon {
+        let base = db.create_primitive(EdbPrimitive::Polygon {
             layer: "outline".into(),
             net: String::new(),
             data: EdbPolygon::Arcs {
@@ -2399,20 +2513,24 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         });
         db.extent = Some(EdbExtent {
             extent_type: 3,
-            base_polygon: db.primitives.len() - 1,
+            base_polygon: base,
             dielectric_extent: (0.0, true),
         });
     }
-    // 6. Signal geometry: all wires, then all teardrops, then package copper.
+    // 6. Signal geometry: each signal's wires (all read before any is written),
+    // then each signal's teardrops, then the package copper of every element.
     for (s, name, _) in &board.signals {
-        for w in s.children_named("wire") {
-            let w = Wire::read(w)?;
-            write_wire(board, &mut db, &w, name);
+        let wires: Vec<Wire> = s.children_named("wire").map(Wire::read).collect::<R<_>>()?;
+        for w in &wires {
+            write_wire(board, db, w, name);
         }
     }
     for (s, name, _) in &board.signals {
-        for t in s.children_named("teardrop") {
-            let t = Teardrop::read(t)?;
+        let drops: Vec<Teardrop> = s
+            .children_named("teardrop")
+            .map(Teardrop::read)
+            .collect::<R<_>>()?;
+        for t in drops {
             let layer = board
                 .layer(t.layer)
                 .ok_or_else(|| Failure("object reference not set: teardrop layer".into()))?
@@ -2427,7 +2545,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
                 })
                 .collect();
             let net = db.net_name(Some(name));
-            db.primitives.push(EdbPrimitive::Polygon {
+            db.create_primitive(EdbPrimitive::Polygon {
                 layer,
                 net,
                 data: EdbPolygon::Points {
@@ -2444,7 +2562,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
             .into_iter()
             .filter(|w| (1..=16).contains(&w.layer))
         {
-            write_wire(board, &mut db, &w, "");
+            write_wire(board, db, &w, "");
         }
     }
     // 7. Vias.
@@ -2463,7 +2581,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         };
         db.padstack_instances.push(inst);
         let last = db.padstack_instances.len() - 1;
-        set_layer_mapping(&mut db, last);
+        set_layer_mapping(db, last)?;
     }
     // 8. Components.
     for e in &board.elements {
@@ -2479,11 +2597,16 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         } else {
             1
         };
-        let placement = board
+        let placement_name = board
             .layer(layer_no)
             .ok_or_else(|| Failure("object reference not set: placement layer".into()))?
             .name
             .clone();
+        let placement = db
+            .layers
+            .iter()
+            .any(|l| l.name == placement_name)
+            .then_some(placement_name);
         let mut pins: Vec<usize> = Vec::new();
         for p in &pkg.pads {
             let stack = if e.mirror && p.stack.start == p.stack.end {
@@ -2511,7 +2634,7 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
             pins.push(db.padstack_instances.len() - 1);
         }
         for &i in &pins {
-            set_layer_mapping(&mut db, i);
+            set_layer_mapping(db, i)?;
         }
         for &i in &pins {
             db.padstack_instances[i].is_layout_pin = true;
@@ -2559,46 +2682,60 @@ pub fn export(board: &EdbBoard<'_>, destination: &str) -> R<(EdbDatabase, bool)>
         db.package_defs
             .push((p.name.clone(), EdbValue::Expr("0.25mm".into())));
     }
-    // 10. Polygons.
+    // 10. Polygons. Shapes are read per group (a pour's shapes, the board's,
+    // an element's) before any of the group is written; a pour's hatching
+    // wires follow its shapes.
     for (s, name, _) in &board.signals {
         for pour in s.children_named("polygonpour") {
-            for fd in pour.children_named("polygonfilldetails") {
-                for shape in fd.children_named("polygonshape") {
-                    write_shape(board, &mut db, Some(name), shape, None)?;
-                }
+            let shapes: Vec<(&Element, i32)> = pour
+                .children_named("polygonfilldetails")
+                .flat_map(|fd| fd.children_named("polygonshape"))
+                .map(|sh| Ok((sh, int(sh, "layer")?)))
+                .collect::<R<_>>()?;
+            for (shape, layer) in shapes {
+                write_shape(board, db, Some(name), shape, layer, None)?;
             }
-            for fd in pour.children_named("polygonfilldetails") {
-                for w in fd.children_named("wire") {
-                    let w = Wire::read(w)?;
-                    if let Some(l) = board.layer(w.layer) {
-                        let net = db.net_name(Some(name));
-                        db.primitives.push(EdbPrimitive::Path {
-                            layer: l.name.clone(),
-                            net,
-                            width: EdbValue::mm(w.width),
-                            data: EdbPolygon::Points {
-                                points: vec![EdbPoint::mm(w.x1, w.y1), EdbPoint::mm(w.x2, w.y2)],
-                                closed: false,
-                                holes: Vec::new(),
-                            },
-                        });
-                    }
+            let hatching: Vec<Wire> = pour
+                .children_named("polygonfilldetails")
+                .flat_map(|fd| fd.children_named("wire"))
+                .map(Wire::read)
+                .collect::<R<_>>()?;
+            for w in hatching {
+                if let Some(l) = board.layer(w.layer) {
+                    let net = db.net_name(Some(name));
+                    db.create_primitive(EdbPrimitive::Path {
+                        layer: l.name.clone(),
+                        net,
+                        width: EdbValue::mm(w.width),
+                        data: EdbPolygon::Points {
+                            points: vec![EdbPoint::mm(w.x1, w.y1), EdbPoint::mm(w.x2, w.y2)],
+                            closed: false,
+                            holes: Vec::new(),
+                        },
+                    });
                 }
             }
         }
     }
-    for shape in board.plain()?.children_named("polygonshape") {
-        write_shape(board, &mut db, None, shape, None)?;
+    let shapes: Vec<(&Element, i32)> = board
+        .plain()?
+        .children_named("polygonshape")
+        .map(|sh| Ok((sh, int(sh, "layer")?)))
+        .collect::<R<_>>()?;
+    for (shape, layer) in shapes {
+        write_shape(board, db, None, shape, layer, None)?;
     }
     for e in &board.elements {
-        for shape in board.packages[e.package]
+        let shapes: Vec<(&Element, i32)> = board.packages[e.package]
             .source
             .children_named("polygonshape")
-        {
-            write_shape(board, &mut db, None, shape, Some(e))?;
+            .map(|sh| Ok((sh, int(sh, "layer")?)))
+            .collect::<R<_>>()?;
+        for (shape, layer) in shapes {
+            write_shape(board, db, None, shape, layer, Some(e))?;
         }
     }
-    Ok((db, true))
+    Ok(true)
 }
 
 fn write_wire(board: &EdbBoard<'_>, db: &mut EdbDatabase, w: &Wire, signal: &str) {
@@ -2623,7 +2760,7 @@ fn write_wire(board: &EdbBoard<'_>, db: &mut EdbDatabase, w: &Wire, signal: &str
             holes: Vec::new(),
         }
     };
-    db.primitives.push(EdbPrimitive::Path {
+    db.create_primitive(EdbPrimitive::Path {
         layer: l.name.clone(),
         net,
         width: EdbValue::mm(w.width),
@@ -2636,9 +2773,9 @@ fn write_shape(
     db: &mut EdbDatabase,
     signal: Option<&str>,
     shape: &Element,
+    layer: i32,
     element: Option<&Elem<'_>>,
 ) -> R<()> {
-    let layer = int(shape, "layer")?;
     let Some(l) = board.layer(layer) else {
         return Ok(());
     };
@@ -2674,7 +2811,7 @@ fn write_shape(
         }
     }
     let net = db.net_name(signal);
-    db.primitives.push(EdbPrimitive::Polygon {
+    db.create_primitive(EdbPrimitive::Polygon {
         layer: l.name.clone(),
         net,
         data: EdbPolygon::Arcs {
@@ -2686,10 +2823,10 @@ fn write_shape(
     Ok(())
 }
 
-fn set_layer_mapping(db: &mut EdbDatabase, inst: usize) {
+fn set_layer_mapping(db: &mut EdbDatabase, inst: usize) -> R<()> {
     let def_name = db.padstack_instances[inst].def.clone();
     let Some(def) = db.padstack_defs.iter().find(|d| d.name == def_name) else {
-        return;
+        return Ok(());
     };
     let layout: Vec<String> = db.layers.iter().map(|l| l.name.clone()).collect();
     let mut map = Vec::new();
@@ -2698,13 +2835,16 @@ fn set_layer_mapping(db: &mut EdbDatabase, inst: usize) {
             map.push((name.clone(), name.clone()));
         }
     }
+    // The range runs from the first to the last mapped layer; with none mapped
+    // the export fails (a sequence without elements has no first one).
     let range = match (map.first(), map.last()) {
-        (Some(a), Some(b)) => Some((a.0.clone(), b.0.clone())),
-        _ => None,
+        (Some(a), Some(b)) => (a.0.clone(), b.0.clone()),
+        _ => return fail("sequence contains no elements"),
     };
     let i = &mut db.padstack_instances[inst];
     i.layer_map = map;
-    i.layer_range = range;
+    i.layer_range = Some(range);
+    Ok(())
 }
 
 fn write_stackup(board: &EdbBoard<'_>, db: &mut EdbDatabase) -> R<()> {
@@ -2924,28 +3064,118 @@ pub fn load_board_file(path: &Path) -> Result<Option<XmlDocument>, Failure> {
             .map_err(|e| Failure(e.to_string())),
         "fbrd" => {
             let archive = cw_zip::ZipArchive::new(&bytes).map_err(|e| Failure(e.to_string()))?;
-            let prefix = "PCB Document Asset[Active]/electron.BlobParts/";
             let names: Vec<String> = archive
                 .entries()
                 .iter()
                 .map(|e| e.decoded_name().into_owned())
                 .collect();
-            if !names.iter().any(|n| n.starts_with(prefix)) {
-                return fail("could not find a part of the path: the board folder is missing");
-            }
-            let first = archive.entries().iter().zip(&names).find(|(_, n)| {
-                n.len() > prefix.len() && n.starts_with(prefix) && !n[prefix.len()..].contains('/')
-            });
-            let Some((entry, _)) = first else {
+            let Some(k) = fbrd_board_member(&names)? else {
                 return Ok(None);
             };
-            let data = archive.read(entry).map_err(|e| Failure(e.to_string()))?;
+            let data = archive
+                .read(&archive.entries()[k])
+                .map_err(|e| Failure(e.to_string()))?;
             XmlDocument::parse_bytes(&data)
                 .map(Some)
                 .map_err(|e| Failure(e.to_string()))
         }
         _ => Ok(None),
     }
+}
+
+/// Folder of a board archive that holds the board file.
+const FBRD_BOARD_FOLDER: [&str; 2] = ["PCB Document Asset[Active]", "electron.BlobParts"];
+
+/// Upper-cases one UTF-16 unit the way the file system orders names: a unit
+/// with a single-unit upper case maps to it, everything else stays.
+fn fs_upcase(u: u16) -> u16 {
+    match char::from_u32(u32::from(u)) {
+        Some(c) => {
+            let mut up = c.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(x), None) if (x as u32) <= 0xFFFF => x as u16,
+                _ => u,
+            }
+        }
+        None => u,
+    }
+}
+
+fn fs_key(name: &str) -> Vec<u16> {
+    name.encode_utf16().map(fs_upcase).collect()
+}
+
+/// The path components an archive member extracts to, or a failure for a name
+/// the file system refuses or one that leaves the target folder. Both `/` and
+/// `\\` separate components; `.` is dropped, `..` goes up, and trailing dots
+/// and blanks of a component are removed.
+fn member_components(name: &str) -> R<Vec<String>> {
+    if name
+        .chars()
+        .any(|c| (c as u32) < 32 || matches!(c, '"' | '<' | '>' | '|' | ':' | '*' | '?'))
+    {
+        return fail(format!("illegal characters in path: {name}"));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in name.split(['/', '\\']) {
+        if part == ".." {
+            if out.pop().is_none() {
+                return fail(format!("extracting would leave the target folder: {name}"));
+            }
+            continue;
+        }
+        let t = part.trim_end_matches(['.', ' ']);
+        if !t.is_empty() {
+            out.push(t.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Picks the board file of a board archive: the archive is extracted and the
+/// first file directly inside `PCB Document Asset[Active]/electron.BlobParts`
+/// in the folder's listing order (names compared upper-cased, unit by unit) is
+/// the board. `Ok(None)` when that folder holds no file; a failure when the
+/// folder does not exist or the extraction fails (two members landing on the
+/// same file, names differing only in case included).
+pub fn fbrd_board_member(names: &[String]) -> R<Option<usize>> {
+    let mut seen: Vec<Vec<Vec<u16>>> = Vec::new();
+    let mut folder_exists = false;
+    let mut candidates: Vec<(Vec<u16>, usize)> = Vec::new();
+    let folder: Vec<Vec<u16>> = FBRD_BOARD_FOLDER.iter().map(|p| fs_key(p)).collect();
+    for (k, name) in names.iter().enumerate() {
+        let comps = member_components(name)?;
+        let is_dir = name.ends_with('/') || name.ends_with('\\') || comps.is_empty();
+        let keys: Vec<Vec<u16>> = comps.iter().map(|c| fs_key(c)).collect();
+        if keys.len() >= folder.len() && keys[..folder.len()] == folder[..] {
+            folder_exists = true;
+        }
+        if is_dir {
+            continue;
+        }
+        if seen.contains(&keys) {
+            return fail(format!("the file '{name}' already exists"));
+        }
+        if keys.len() == folder.len() + 1 && keys[..folder.len()] == folder[..] {
+            candidates.push((keys[folder.len()].clone(), k));
+        }
+        seen.push(keys);
+    }
+    if !folder_exists {
+        return fail("could not find a part of the path: the board folder is missing");
+    }
+    // A member whose path is also used as a folder by another member cannot be
+    // extracted as a file.
+    for keys in &seen {
+        if seen
+            .iter()
+            .any(|other| other.len() > keys.len() && other[..keys.len()] == keys[..])
+        {
+            return fail("cannot create a file where a folder of the same name exists");
+        }
+    }
+    candidates.sort();
+    Ok(candidates.first().map(|&(_, k)| k))
 }
 
 /// Result of a converter run.
@@ -2955,8 +3185,11 @@ pub struct RunResult {
     pub exit_code: i32,
     /// Text written to standard error.
     pub stderr: String,
-    /// The database content, when the export ran.
+    /// The database content, when the export ran: complete, or what was created
+    /// before [`RunResult::export_failure`].
     pub database: Option<EdbDatabase>,
+    /// The failure that stopped the export part-way.
+    pub export_failure: Option<String>,
     /// The desktop launch the run asked for: program and its argument.
     pub launch: Option<(PathBuf, String)>,
 }
@@ -2969,6 +3202,7 @@ pub fn run(args: &[String], desktop: Option<&Path>) -> RunResult {
         exit_code: 0,
         stderr: String::new(),
         database: None,
+        export_failure: None,
         launch: None,
     };
     if args.is_empty() {
@@ -3001,7 +3235,8 @@ pub fn run(args: &[String], desktop: Option<&Path>) -> RunResult {
         res.exit_code = 3;
         return res;
     }
-    let outcome = (|| -> R<EdbDatabase> {
+    // Loading the board (and the rc file) fails before any database exists.
+    let loaded = (|| -> R<(XmlDocument, RcSettings)> {
         let rc = match &a.rc_file {
             Some(p) if !p.is_empty() => RcSettings::with_overrides(
                 &std::fs::read_to_string(p).map_err(|e| Failure(e.to_string()))?,
@@ -3011,20 +3246,41 @@ pub fn run(args: &[String], desktop: Option<&Path>) -> RunResult {
         let doc = load_board_file(Path::new(&a.input))?.ok_or_else(|| {
             Failure("object reference not set to an instance of an object".into())
         })?;
-        let board = EdbBoard::read(&doc.root, &rc)?;
-        let out = Path::new(&a.output);
-        if out.is_dir() {
-            std::fs::remove_dir_all(out).map_err(|e| Failure(e.to_string()))?;
-        }
-        Ok(export(&board, &a.output)?.0)
+        Ok((doc, rc))
     })();
-    match outcome {
-        Ok(db) => res.database = Some(db),
+    let (doc, rc) = match loaded {
+        Ok(v) => v,
         Err(f) => {
             res.stderr = format!("Unhandled Exception: {f}\n");
             res.exit_code = UNHANDLED_FAILURE_EXIT;
             return res;
         }
+    };
+    let board = match EdbBoard::read(&doc.root, &rc) {
+        Ok(b) => b,
+        Err(f) => {
+            res.stderr = format!("Unhandled Exception: {f}\n");
+            res.exit_code = UNHANDLED_FAILURE_EXIT;
+            return res;
+        }
+    };
+    // The export replaces an existing database folder, then writes the content;
+    // a failure part-way leaves what was created before it.
+    let out = Path::new(&a.output);
+    if out.is_dir()
+        && let Err(e) = std::fs::remove_dir_all(out)
+    {
+        res.stderr = format!("Unhandled Exception: {e}\n");
+        res.exit_code = UNHANDLED_FAILURE_EXIT;
+        return res;
+    }
+    let (db, result) = export(&board, &a.output);
+    res.database = Some(db);
+    if let Err(f) = result {
+        res.export_failure = Some(f.0.clone());
+        res.stderr = format!("Unhandled Exception: {f}\n");
+        res.exit_code = UNHANDLED_FAILURE_EXIT;
+        return res;
     }
     if a.launch {
         match desktop {
@@ -3142,8 +3398,8 @@ mod tests {
     fn exports_a_legacy_board() {
         let doc = XmlDocument::parse(&board_xml()).unwrap();
         let board = EdbBoard::read(&doc.root, &RcSettings::default()).unwrap();
-        let (db, ok) = export(&board, "/x/out.edb").unwrap();
-        assert!(ok);
+        let (db, ok) = export(&board, "/x/out.edb");
+        assert_eq!(ok, Ok(true));
         assert_eq!(db.cell_name, "out");
         let names: Vec<&str> = db.layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(
@@ -3183,7 +3439,7 @@ mod tests {
         );
         let r1 = db.components.iter().find(|c| c.name == "R1").unwrap();
         assert_eq!(r1.component_type, 1);
-        assert_eq!(r1.placement_layer, "Bottom");
+        assert_eq!(r1.placement_layer.as_deref(), Some("Bottom"));
         assert_eq!(
             r1.rlc.as_ref().unwrap().r,
             (EdbValue::Expr("10k".into()), true)
@@ -3199,7 +3455,143 @@ mod tests {
         assert!(
             matches!(db.primitives[0], EdbPrimitive::Polygon { ref layer, .. } if layer == "outline")
         );
-        assert_eq!(db.extent.as_ref().unwrap().base_polygon, 0);
+        assert_eq!(db.extent.as_ref().unwrap().base_polygon, Some(0));
+    }
+
+    #[test]
+    fn a_bad_via_drill_fails_during_the_export() {
+        let xml = board_xml().replace(
+            r#"extent="1-16" drill="0.6" alwaysstop="yes""#,
+            r#"extent="1-16" drill="x" alwaysstop="yes""#,
+        );
+        let doc = XmlDocument::parse(&xml).unwrap();
+        // Loading reads the via's position and span only.
+        let board = EdbBoard::read(&doc.root, &RcSettings::default()).unwrap();
+        let (db, ok) = export(&board, "/x/out.edb");
+        assert!(ok.is_err());
+        // Materials and the stack exist; no pad stack was created.
+        assert_eq!(db.materials.len(), 4);
+        assert_eq!(db.layers.len(), 6);
+        assert!(db.padstack_defs.is_empty());
+        // A bad via position fails while loading.
+        let xml = board_xml().replace(r#"<via x="3""#, r#"<via x="x""#);
+        let doc = XmlDocument::parse(&xml).unwrap();
+        assert!(EdbBoard::read(&doc.root, &RcSettings::default()).is_err());
+    }
+
+    #[test]
+    fn via_stitches_use_the_last_template() {
+        let stitch = |templates: &str| {
+            board_xml().replace(
+                "<wire x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" width=\"0.2\" layer=\"1\"/></signal>",
+                &format!(
+                    "<wire x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\" width=\"0.2\" layer=\"1\"/>\
+                     <viastitch>{templates}<vias><pos x=\"7\" y=\"8\"/></vias></viastitch></signal>"
+                ),
+            )
+        };
+        let read = |xml: String| {
+            let doc = XmlDocument::parse(&xml).unwrap();
+            EdbBoard::read(&doc.root, &RcSettings::default()).map(|b| {
+                b.vias
+                    .iter()
+                    .map(|v| (v.x, v.y, v.stack.drill_text.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let via = |d: &str| format!("<template><via extent=\"1-16\" drill=\"{d}\"/></template>");
+        // The last template's via, at the stitch position.
+        let v = read(stitch(&format!("{}{}", via("0.3"), via("0.4")))).unwrap();
+        assert_eq!(v[1], (7.0, 8.0, Some("0.4".to_string())));
+        // A last template without a via holds an empty via, which has no extent.
+        assert!(read(stitch(&format!("{}<template/>", via("0.3")))).is_err());
+        // No template: the stitch adds nothing.
+        assert_eq!(read(stitch("")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn primitives_need_their_layer_in_the_stack() {
+        let mut db = EdbDatabase::default();
+        let poly = |layer: &str| EdbPrimitive::Polygon {
+            layer: layer.into(),
+            net: String::new(),
+            data: EdbPolygon::Points {
+                points: Vec::new(),
+                closed: true,
+                holes: Vec::new(),
+            },
+        };
+        assert_eq!(db.create_primitive(poly("outline")), None);
+        db.layers.push(EdbLayer {
+            name: "outline".into(),
+            layer_type: 8,
+            thickness: None,
+            elevation: None,
+            material: None,
+            fill_material: None,
+            color: None,
+            top_bottom_association: None,
+            transparency: 60,
+        });
+        assert_eq!(db.create_primitive(poly("outline")), Some(0));
+    }
+
+    #[test]
+    fn board_archive_member_choice() {
+        let n = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let dir = "PCB Document Asset[Active]/electron.BlobParts/";
+        // Listing order compares upper-cased names: `a` before `B`.
+        let names = n(&[
+            &format!("{dir}b.xml"),
+            &format!("{dir}a.xml"),
+            &format!("{dir}sub/0.xml"),
+        ]);
+        assert_eq!(fbrd_board_member(&names).unwrap(), Some(1));
+        // Only a sub-folder: no board file.
+        assert_eq!(
+            fbrd_board_member(&n(&[&format!("{dir}sub/0.xml")])).unwrap(),
+            None
+        );
+        // Folder missing, or names colliding when case is ignored: failures.
+        assert!(fbrd_board_member(&n(&["other/x.xml"])).is_err());
+        assert!(fbrd_board_member(&n(&[&format!("{dir}A.xml"), &format!("{dir}a.xml")])).is_err());
+        assert!(fbrd_board_member(&n(&["../x.xml"])).is_err());
+        // Back-slashes separate folders too, and folder names ignore case.
+        assert_eq!(
+            fbrd_board_member(&n(&[
+                "pcb document asset[active]\\ELECTRON.BLOBPARTS\\b.xml"
+            ]))
+            .unwrap(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn number_and_name_rules() {
+        use super::super::dotnet::parse_int;
+        assert_eq!(parse_double(" 1,000.5 "), Some(1000.5));
+        assert_eq!(parse_double(",1"), None);
+        assert_eq!(parse_double("1.2,3"), None);
+        assert_eq!(parse_double("\u{a0}1"), None);
+        assert_eq!(parse_double("1e400"), None);
+        assert_eq!(parse_double("1e"), None);
+        assert!(parse_double("\u{a0}+NaN ").unwrap().is_nan());
+        assert_eq!(parse_double("-Infinity"), Some(f64::NEG_INFINITY));
+        assert_eq!(parse_int("\t-12 "), Some(-12));
+        assert_eq!(parse_int("\u{a0}1"), None);
+        // Decimal digits of other scripts count as digits; a final line feed ends a name.
+        assert_eq!(component_type("R\u{663}"), 1);
+        assert_eq!(component_type("C1\n"), 3);
+        assert_eq!(component_type("C1\n\n"), 0);
+        assert_eq!(component_type("R\u{1D7CE}"), 0);
+        assert!(is_power_net("\u{665}V"));
+        assert_eq!(parse_hex_u32("0xff"), Some(255));
+        assert_eq!(parse_hex_u32("+ff"), Some(255));
+        assert_eq!(parse_hex_u32("-ff"), None);
+        assert_eq!(parse_hex_u32("0x"), None);
+        assert_eq!(parse_hex_u32("1ffffffff"), None);
+        let rc = RcSettings::with_overrides("Palette.0.3 = 0X00102030");
+        assert_eq!(rc.colors().get("3"), Some(&(0x10, 0x20, 0x30)));
     }
 
     #[test]
