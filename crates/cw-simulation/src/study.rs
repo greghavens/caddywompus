@@ -104,6 +104,7 @@ fn bad_api(message: impl Into<String>) -> SimError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrecheckMessage {
     severity: PrecheckMessageSeverities,
+    rule: String,
     message: String,
     resolutions: Vec<String>,
 }
@@ -117,9 +118,32 @@ impl PrecheckMessage {
     ) -> Self {
         Self {
             severity,
+            rule: String::new(),
             message: message.into(),
             resolutions,
         }
+    }
+
+    /// A message raised by the pre-check rule `rule` (see
+    /// [`crate::precheck::rules`]).
+    pub(crate) fn for_rule(
+        severity: PrecheckMessageSeverities,
+        rule: &str,
+        message: String,
+    ) -> Self {
+        Self {
+            severity,
+            rule: rule.to_owned(),
+            message,
+            resolutions: Vec::new(),
+        }
+    }
+
+    /// The id of the rule that raised the message; empty for messages not
+    /// raised by the pre-check.
+    #[must_use]
+    pub fn rule(&self) -> &str {
+        &self.rule
     }
 
     /// The severity of the message (§5.5: no Unknown member, 0 is real).
