@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 
 use crate::error::{MaterialsError, Result};
 use crate::store::{
-    Connection, Reader, Schema, SchemaProperty, StoreProperty, StoreValue, UNSTORED,
-    chain_properties, read_single,
+    Connection, Reader, Schema, SchemaProperty, StoreProperty, StoreValue, UNSTORED, Writer,
+    chain_properties, read_single, write_value,
 };
 
 /// The only block size a stream may have.
@@ -399,6 +399,97 @@ fn read_properties(r: &mut Reader<'_>, props: &[&SchemaProperty]) -> Result<Vec<
     Ok(out)
 }
 
+/// The declarations of a schema chain stored in a definition record and in an instance
+/// record, in byte order of their ids.
+///
+/// # Errors
+/// A schema of the chain is missing or loops.
+pub fn record_properties<'s>(
+    schemas: &'s BTreeMap<String, Schema>,
+    schema: &str,
+) -> Result<(Vec<&'s SchemaProperty>, Vec<&'s SchemaProperty>)> {
+    let chain = chain_properties(schemas, schema)?;
+    let def = chain
+        .iter()
+        .copied()
+        .filter(|p| p.is_definition_data() && p.id != "BaseSchema")
+        .collect();
+    let inst = chain
+        .iter()
+        .copied()
+        .filter(|p| {
+            !p.is_definition_data() && !p.is_read_only() && !UNSTORED.contains(&p.id.as_str())
+        })
+        .collect();
+    Ok((def, inst))
+}
+
+fn write_properties(
+    w: &mut Writer,
+    decls: &[&SchemaProperty],
+    props: &[StoreProperty],
+) -> Result<()> {
+    if decls.len() != props.len() {
+        return Err(bad("property list does not match the schema chain"));
+    }
+    for (d, p) in decls.iter().zip(props) {
+        if d.id != p.id {
+            return Err(bad(&format!("property {} out of place", p.id)));
+        }
+        if let Some(v) = &p.value {
+            write_value(w, v)?;
+        }
+        if d.allows_connections() {
+            match &p.connection {
+                Some(c) => {
+                    w.0.push(1);
+                    w.0.push(c.enabled);
+                    w.strings(&c.assets)?;
+                }
+                None => w.0.push(0),
+            }
+        }
+    }
+    Ok(())
+}
+
+impl PackageAsset {
+    /// Encode the definition record (schema name, then the definition-data properties) and
+    /// the instance record (schema name, asset id, then the other stored properties).
+    ///
+    /// # Errors
+    /// The properties do not follow the schema chain, or a value is too long.
+    pub fn encode(&self, schemas: &BTreeMap<String, Schema>) -> Result<(Vec<u8>, Vec<u8>)> {
+        let (def, inst) = record_properties(schemas, &self.entry.schema)?;
+        let mut d = Writer(Vec::new());
+        d.bytes(self.entry.schema.as_bytes())?;
+        write_properties(&mut d, &def, &self.definition)?;
+        let mut i = Writer(Vec::new());
+        i.bytes(self.entry.schema.as_bytes())?;
+        i.bytes(self.entry.id.as_bytes())?;
+        write_properties(&mut i, &inst, &self.instance)?;
+        Ok((d.0, i.0))
+    }
+}
+
+/// Encode a table of contents. Entries are written in byte order of their asset ids, each as
+/// the id, the asset type, the definition block, the instance block and the schema name.
+///
+/// # Errors
+/// A string is too long.
+pub fn encode_table_of_contents(entries: &[TocEntry]) -> Result<Vec<u8>> {
+    let mut sorted: Vec<&TocEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    let mut w = Writer(Vec::new());
+    for e in sorted {
+        w.bytes(e.id.as_bytes())?;
+        w.bytes(e.kind.as_bytes())?;
+        w.u32(e.definition_block);
+        w.u32(e.instance_block);
+        w.bytes(e.schema.as_bytes())?;
+    }
+    Ok(w.0)
+}
 /// A decoded package library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageLibrary {
@@ -443,21 +534,7 @@ impl PackageLibrary {
         }
         let mut assets = Vec::new();
         for entry in toc {
-            let chain = chain_properties(&schemas, &entry.schema)?;
-            let def_props: Vec<_> = chain
-                .iter()
-                .copied()
-                .filter(|p| p.is_definition_data() && p.id != "BaseSchema")
-                .collect();
-            let inst_props: Vec<_> = chain
-                .iter()
-                .copied()
-                .filter(|p| {
-                    !p.is_definition_data()
-                        && !p.is_read_only()
-                        && !UNSTORED.contains(&p.id.as_str())
-                })
-                .collect();
+            let (def_props, inst_props) = record_properties(&schemas, &entry.schema)?;
             let record = |map: &BTreeMap<u32, Vec<u8>>, at: u32| {
                 map.get(&at)
                     .cloned()
