@@ -860,10 +860,10 @@ impl<'a> Manager<'a> {
     /// reversed, and merged ([`ops::add_merged_face`]):
     ///
     /// * corners on one body: into that body;
-    /// * corners on several bodies: the first corner's body, then the others
-    ///   in creation order, are merged into one cage (the last of them keeps
-    ///   its numbering, the rest and the new face are appended), which the
-    ///   first corner's body takes; the others leave the collection;
+    /// * corners on several bodies: every corner body, in creation order, is
+    ///   merged into one cage (the newest keeps its numbering, the rest are
+    ///   appended newest first, then the new face), which the first corner's
+    ///   body takes; the others leave the collection;
     /// * points only: into a new blank body of the collection.
     ///
     /// A face that cannot be built (two corners on one vertex) is code 3.
@@ -938,20 +938,17 @@ impl<'a> Manager<'a> {
             let cage = self.bodies[first].cage();
             return Ok(Entity::face(cage.face_id(face).expect("new face")));
         }
-        // Several bodies: the merge list is the first corner's body, then
-        // the others in creation order. The last one receives and keeps its
-        // numbering; the rest are appended in reverse list order, then the
-        // new face. The first corner's body takes the merged cage and the
-        // others leave the collection.
+        // Several bodies: the merge list is every corner body in creation
+        // order. The newest receives and keeps its numbering; the rest are
+        // appended newest first, then the new face. The first corner's body
+        // takes the merged cage and the others leave the collection.
         if self.bodies.collection().is_none() {
             return Err(TsplineError::internal(
                 "the manager has no collection to remove merged bodies from",
             ));
         }
-        let mut list = vec![first];
-        let mut rest = others.to_vec();
-        rest.sort_by_key(|&i| self.bodies[i].serial());
-        list.extend(rest);
+        let mut list = corner_bodies.clone();
+        list.sort_by_key(|&i| self.bodies[i].serial());
         let receiver = *list.last().expect("several bodies");
         let mut merged = self.bodies[receiver].cage().clone();
         for &index in list.iter().rev().skip(1) {
@@ -963,7 +960,7 @@ impl<'a> Manager<'a> {
             Ok(())
         })?;
         let survivor = self.bodies[first].serial();
-        let mut absorbed: Vec<usize> = list[1..].to_vec();
+        let mut absorbed: Vec<usize> = others.to_vec();
         absorbed.sort_unstable_by(|a, b| b.cmp(a));
         let collection = self.bodies.collection().expect("checked above");
         for index in absorbed {
