@@ -165,6 +165,11 @@ fn read_lines(path: &Path) -> Vec<String> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
+    decode_lines(&bytes)
+}
+
+/// The lines of a table's bytes, decoded as [`read_lines`] reads a file.
+fn decode_lines(bytes: &[u8]) -> Vec<String> {
     let end = bytes.iter().position(|&b| b == 0x1a).unwrap_or(bytes.len());
     let text: String = bytes[..end].iter().map(|&b| char::from(b)).collect();
     let text = text.replace("\r\n", "\n");
@@ -186,7 +191,15 @@ pub struct ThreadDataSet {
 impl ThreadDataSet {
     /// Reads a thread table file. A file that cannot be opened is an empty set.
     pub fn from_file(path: &Path) -> Result<Self, ThreadDataError> {
-        let lines = read_lines(path);
+        Self::from_lines(&read_lines(path), path)
+    }
+
+    /// Reads a thread table from its bytes; `path` names it in errors.
+    pub fn from_bytes(bytes: &[u8], path: &Path) -> Result<Self, ThreadDataError> {
+        Self::from_lines(&decode_lines(bytes), path)
+    }
+
+    fn from_lines(lines: &[String], path: &Path) -> Result<Self, ThreadDataError> {
         let mut it = lines.iter();
         let mut set = Self::default();
         let mut inch = false;
@@ -264,11 +277,21 @@ impl ThreadDataLibrary {
             .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("csv")))
             .collect();
         files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
+        let mut sets = Vec::new();
         for f in files {
-            let set = ThreadDataSet::from_file(&f)?;
+            sets.push(ThreadDataSet::from_file(&f)?);
+        }
+        Ok(Self::from_sets(sets))
+    }
+
+    /// A library of tables in file order: the first table of a category is kept.
+    #[must_use]
+    pub fn from_sets(sets: Vec<ThreadDataSet>) -> Self {
+        let mut lib = Self::default();
+        for set in sets {
             lib.sets.entry(set.category.clone()).or_insert(set);
         }
-        Ok(lib)
+        lib
     }
 
     /// `getAllCategoryNames`.
@@ -392,23 +415,17 @@ pub fn thread_data_library() -> std::sync::Arc<ThreadDataLibrary> {
 mod tests {
     use super::*;
 
-    fn write(dir: &Path, name: &str, text: &str) {
-        std::fs::write(dir.join(name), text).unwrap();
+    fn table(text: &str) -> ThreadDataSet {
+        ThreadDataSet::from_bytes(text.as_bytes(), Path::new("t.csv")).unwrap()
     }
 
     #[test]
     fn reads_tables_and_keeps_the_first_category_file() {
-        let dir = std::env::temp_dir().join(format!("cw-threads-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        write(
-            &dir,
-            "a.csv",
-            "Units,mm\r\nCategory,Metric\r\nh\r\nM6x1,6H,4.917,5.153,6,1\r\nM6x1,6H,9,9,9,9\r\nM6x1,5H,4.9,5.1,6,1,12\r\n",
-        );
-        write(&dir, "b.csv", "Units,Inch\nCategory,Unified\nh\n1/4-20,2B,0.1887,0.2,0.25,20\n");
-        write(&dir, "c.CSV", "Units,mm\nCategory,Metric\nh\nM8x1.25,6H,6.6,6.9,8,1.25\n");
-        let lib = ThreadDataLibrary::load_folder(&dir).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
+        let lib = ThreadDataLibrary::from_sets(vec![
+            table("Units,mm\r\nCategory,Metric\r\nh\r\nM6x1,6H,4.917,5.153,6,1\r\nM6x1,6H,9,9,9,9\r\nM6x1,5H,4.9,5.1,6,1,12\r\n"),
+            table("Units,Inch\nCategory,Unified\nh\n1/4-20,2B,0.1887,0.2,0.25,20\n"),
+            table("Units,mm\nCategory,Metric\nh\nM8x1.25,6H,6.6,6.9,8,1.25\n"),
+        ]);
         assert_eq!(lib.all_category_names(), vec!["Metric".to_string(), "Unified".to_string()]);
         let m = &lib.sets["Metric"];
         assert_eq!(m.classes_for("M6x1"), vec!["6H".to_string(), "5H".to_string()]);
@@ -428,16 +445,11 @@ mod recommend_tests {
 
     #[test]
     fn recommended_thread_is_the_closest_minor_diameter_tap() {
-        let dir = std::env::temp_dir().join(format!("cw-threads-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("iso.csv"),
-            "Units,mm\nCategory,ISO Metric profile\nh\nM10x1.5,6H,8.376,8.676,10,1.5\nM8x1.25,6H,6.647,6.912,8,1.25\n",
-        )
-        .unwrap();
-        std::fs::write(dir.join("other.csv"), "Units,mm\nCategory,Not a design family\nh\nX1,1,8.5,8.5,9,1\n").unwrap();
-        let lib = ThreadDataLibrary::load_folder(&dir).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
+        let table = |text: &str| ThreadDataSet::from_bytes(text.as_bytes(), Path::new("t.csv")).unwrap();
+        let lib = ThreadDataLibrary::from_sets(vec![
+            table("Units,mm\nCategory,ISO Metric profile\nh\nM10x1.5,6H,8.376,8.676,10,1.5\nM8x1.25,6H,6.647,6.912,8,1.25\n"),
+            table("Units,mm\nCategory,Not a design family\nh\nX1,1,8.5,8.5,9,1\n"),
+        ]);
         // The design tables pick M10x1.5 6H (minor 8.526 mm) for 8.5 mm; the category the
         // design tables do not know is passed over.
         let t = lib.find_recommended_thread(8.5).unwrap();
