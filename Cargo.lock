@@ -2147,9 +2147,11 @@ dependencies = [
 name = "cw-materials"
 version = "0.1.0"
 dependencies = [
+ "cw-math",
  "cw-zip",
  "flate2",
  "libz-sys",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]

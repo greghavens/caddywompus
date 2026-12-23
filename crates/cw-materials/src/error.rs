@@ -10,9 +10,9 @@ use std::fmt;
 pub enum MaterialsError {
     /// The file does not start with the `spd!` magic.
     BadMagic,
-    /// The format version has a nonzero low 16 bits (rejected by the translator's header check).
+    /// The format version has a nonzero low 16 bits.
     BadVersion(u32),
-    /// The index offset is below 8 (rejected by the translator's header check).
+    /// The index offset is below 8.
     IndexTooLow(u64),
     /// The header is shorter than the 48-byte layout needs.
     TruncatedHeader,
@@ -58,11 +58,11 @@ pub enum MaterialsError {
     },
     /// An atom-encoded document is missing a part the grammar requires.
     MalformedDocument(String),
-    /// A JSON document (ATF physical-material extension data, section 7.3) is malformed.
+    /// A JSON document (physical-material extension data, section 7.3) is malformed.
     Json(String),
     /// A link names an asset that is not in this library (kept by the reader, reported).
     UnresolvedLink(String),
-    /// A material-library container (`.matlib`) ZIP layout problem (section 7.4).
+    /// A material-library container ZIP layout problem (section 7.4).
     MatLib(String),
     /// A small XML side-car file is malformed (section 8).
     XmlCar(String),

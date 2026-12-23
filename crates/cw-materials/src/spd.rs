@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! offset 0x00  4 bytes   magic "spd!"
-//! offset 0x04  u32 LE    format version = 0x00010000
+//! offset 0x04  u16 LE    archive format version = 0 (the only value a reader accepts)
+//! offset 0x06  u16 LE    writer revision = 1 (never checked on read)
 //! offset 0x08  u64 LE    header size = 48
 //! offset 0x10  u64 LE    checksum of the compressed index (§3.2)
 //! offset 0x18  u64 LE    file offset of the index segment
@@ -12,18 +13,19 @@
 //!               end rounded up to a multiple of 16 (gaps are zero), index segment last
 //! ```
 //!
-//! Segments are raw zlib streams (RFC 1950), not ZIP members. The reader follows the
+//! Segments are zlib-framed deflate streams (RFC 1950), not ZIP members. The reader follows the
 //! normative algorithm of §3.7: magic/version check, index checksum, inflate and parse the
 //! index, then per segment verify the stored-bytes checksum and inflate (or pass through when
 //! `dsize` is 0). Container or zlib errors fail the whole library — duplicate index entry
-//! names included, which the native reader also fails the whole open on (U-AL-28);
-//! link-level problems are reported by the document layer instead.
+//! names included, which fail the whole open; link-level problems are reported by the document layer instead.
 
 use crate::checksum;
 
 /// Container magic.
 pub const MAGIC: &[u8; 4] = b"spd!";
-/// Format version of both shipped libraries.
+/// The version word the writer records: archive format version 0 in the low 16 bits
+/// (offset 4) and writer revision 1 in the high 16 bits (offset 6). Both shipped libraries
+/// carry it. A reader accepts any writer revision but only archive format version 0.
 pub const FORMAT_VERSION: u32 = 0x0001_0000;
 /// Header size (both shipped files).
 pub const HEADER_SIZE: u64 = 48;
@@ -36,9 +38,9 @@ pub const ALIGNMENT: u64 = 16;
 pub enum SpdError {
     /// The data does not start with the `spd!` magic.
     NotSpd,
-    /// The format version has a nonzero low 16 bits (the translator rejects this).
+    /// The format version has a nonzero low 16 bits.
     UnsupportedVersion(u32),
-    /// The index offset is below 8 (the translator rejects this).
+    /// The index offset is below 8.
     IndexOffsetTooSmall(u64),
     /// A structure runs past the end of the data.
     Truncated(&'static str),
@@ -62,7 +64,7 @@ pub enum SpdError {
     Corrupt(&'static str),
     /// The index XML does not have the expected `spdindex` shape.
     BadIndex(&'static str),
-    /// A duplicate `<spdentry>` name in the index: the whole open fails (U-AL-28).
+    /// A duplicate `<spdentry>` name in the index: the whole open fails.
     DuplicateEntry(String),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
@@ -158,8 +160,10 @@ pub struct SpdFile {
     pub segments: Vec<Segment>,
 }
 
-/// Parse the header at the start of `data` (magic, version, low-16 version bits, index
-/// offset — the checks the translator's header readers make).
+/// Parse the header at the start of `data`: the magic, the archive format version (the
+/// 16-bit field at offset 4 must be 0; the writer revision at offset 6 is not checked, so
+/// any value 0–0xFFFF is accepted) and the index offset (at least 8). Any failure rejects
+/// the whole container.
 pub fn parse_header(data: &[u8]) -> Result<Header> {
     if data.len() < HEADER_SIZE as usize {
         return Err(SpdError::Truncated("header"));
@@ -202,7 +206,7 @@ pub fn write_header(header: &Header) -> [u8; HEADER_SIZE as usize] {
     out
 }
 
-/// Serialize the index XML exactly as Fusion writes it: indented, tab indentation, `\n`
+/// Serialize the index XML in the container's layout: indented, tab indentation, `\n`
 /// line ends, no trailing NUL, ending with `</spdindex>` followed by two `\n`. Attribute
 /// values (segment names) are XML-escaped.
 pub fn write_index_xml(segments: &[SegmentRecord]) -> Vec<u8> {
@@ -282,7 +286,7 @@ pub struct IndexEntry {
 /// instructions are rejected. Character references in the `name` attribute are decoded.
 /// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the parser
 /// keeps a name map while walking the entries and fails the whole open on a collision
-/// (U-AL-28). Names differing only in case are distinct.
+/// Names differing only in case are distinct.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
     let text = std::str::from_utf8(xml).map_err(|_| SpdError::BadIndex("index is not UTF-8"))?;
     let mut s = Scanner { s: text, pos: 0 };
@@ -306,8 +310,7 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         }
         let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
         let name = decode_entities(&name_attr);
-        // Each entry name goes into the seen-name set; a collision fails the whole
-        // open (U-AL-28).
+        // Each entry name goes into the seen-name set; a collision fails the whole open.
         if !seen_names.insert(name.clone()) {
             return Err(SpdError::DuplicateEntry(name));
         }
@@ -735,16 +738,77 @@ pub fn read_with_limits(data: &[u8], limits: &ReadLimits) -> Result<SpdFile> {
     Ok(SpdFile { header, segments })
 }
 
+/// The deflate implementation used for every stream the writer stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Compressor {
+    /// The default SPD writer: a single-pass greedy deflate with 128 match probes,
+    /// zlib framing and an adler-32 trailer, whose stream header is always `78 01`. This
+    /// reproduces the shipped `library.spdc` byte for byte.
+    #[default]
+    Product,
+    /// Stock zlib at the given level. Level 6 reproduces the shipped `prism_library.spdc`
+    /// byte for byte (stream header `78 9c`); it was produced by a different build.
+    Zlib(flate2::Compression),
+}
+
+impl Compressor {
+    /// Compress one stream (a segment payload or the index).
+    pub fn compress(self, payload: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Product => product_deflate(payload),
+            Self::Zlib(level) => {
+                use flate2::write::ZlibEncoder;
+                use std::io::Write;
+                // Writing to a Vec cannot fail.
+                let mut enc = ZlibEncoder::new(Vec::new(), level);
+                enc.write_all(payload).expect("write to Vec");
+                enc.finish().expect("finish zlib")
+            }
+        }
+    }
+}
+
+/// Match probes of the default writer's deflate.
+const PRODUCT_PROBES: u32 = 128;
+
+/// The default writer's deflate: greedy parsing, 128 probes, zlib header and adler-32, the
+/// whole buffer in one call with finish set. Its stream header is always `78 01` (the
+/// compressor records FLEVEL 0 whatever the probe count).
+fn product_deflate(payload: &[u8]) -> Vec<u8> {
+    use miniz_oxide::deflate::core::deflate_flags::{
+        TDEFL_GREEDY_PARSING_FLAG, TDEFL_WRITE_ZLIB_HEADER,
+    };
+    use miniz_oxide::deflate::core::{CompressorOxide, TDEFLFlush, TDEFLStatus, compress};
+
+    let mut compressor =
+        CompressorOxide::new(PRODUCT_PROBES | TDEFL_GREEDY_PARSING_FLAG | TDEFL_WRITE_ZLIB_HEADER);
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut input = payload;
+    loop {
+        let (status, consumed, produced) =
+            compress(&mut compressor, input, &mut chunk, TDEFLFlush::Finish);
+        input = &input[consumed..];
+        out.extend_from_slice(&chunk[..produced]);
+        match status {
+            TDEFLStatus::Done => break,
+            TDEFLStatus::Okay => continue,
+            // Only reachable with invalid parameters, which are constants here.
+            other => panic!("deflate failed: {other:?}"),
+        }
+    }
+    // The zlib header of the default writer: CMF 0x78, FLG 0x01 (FLEVEL 0, check bits valid).
+    out[0] = 0x78;
+    out[1] = 0x01;
+    out
+}
+
 /// Writer options.
 #[derive(Debug, Clone, Default)]
 pub struct WriterOptions {
-    /// zlib compression level for every segment and the index. The default level (6)
-    /// reproduces the shipped `prism_library.spdc` byte-for-byte: a default-level rewrite
-    /// of that file is identical to the original (verified 2026-12-21, both segments;
-    /// only level 6 matches — other levels differ). The shipped `library.spdc` streams
-    /// (header byte `78 01`) are not reproducible by this backend at any level — see
-    /// UNCERTAIN.md U-SP-1.
-    pub level: flate2::Compression,
+    /// The deflate used for every compressed segment and the index. The default,
+    /// [`Compressor::Product`], is the default writer.
+    pub compressor: Compressor,
 }
 
 /// A segment as the writer takes it: name, payload bytes, and whether to compress.
@@ -765,9 +829,6 @@ pub struct WriteSegment<'a> {
 /// and the header patched in place (the exporter's finalization step). Fails on inputs the
 /// format cannot record (empty names, compressing an empty payload).
 pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Result<Vec<u8>> {
-    use flate2::write::ZlibEncoder;
-    use std::io::Write;
-
     let mut out = vec![0u8; HEADER_SIZE as usize];
     let mut records = Vec::with_capacity(segments.len());
     let mut pos = HEADER_SIZE;
@@ -780,11 +841,8 @@ pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Result<V
                 "cannot compress an empty payload: dsize 0 is the stored-as-is marker",
             ));
         }
-        // Writing to a Vec cannot fail; the errors below are input validation, not I/O.
         let stored = if seg.compress {
-            let mut enc = ZlibEncoder::new(Vec::new(), options.level);
-            enc.write_all(seg.payload).expect("write to Vec");
-            enc.finish().expect("finish zlib")
+            options.compressor.compress(seg.payload)
         } else {
             seg.payload.to_vec()
         };
@@ -809,9 +867,7 @@ pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Result<V
 
     // Index last.
     let index_xml = write_index_xml(&records);
-    let mut enc = ZlibEncoder::new(Vec::new(), options.level);
-    enc.write_all(&index_xml).expect("write to Vec");
-    let stored_index = enc.finish().expect("finish zlib");
+    let stored_index = options.compressor.compress(&index_xml);
     let index_checksum = checksum::checksum(&stored_index);
     let index_offset = pos;
     out.resize(index_offset as usize + stored_index.len(), 0);
@@ -910,13 +966,24 @@ mod tests {
         let mut bad = data.clone();
         bad[0] = b'x';
         assert!(matches!(parse_header(&bad), Err(SpdError::NotSpd)));
-        // Nonzero low 16 version bits.
-        let mut bad = data.clone();
-        bad[4] |= 1;
-        assert!(matches!(
-            parse_header(&bad),
-            Err(SpdError::UnsupportedVersion(_))
-        ));
+        // A nonzero archive format version (offset 4) is rejected, in either byte.
+        for (byte, value) in [(4usize, 1u8), (5, 0x80)] {
+            let mut bad = data.clone();
+            bad[byte] = value;
+            assert!(matches!(
+                parse_header(&bad),
+                Err(SpdError::UnsupportedVersion(_))
+            ));
+        }
+        // The writer revision (offset 6) is never checked: every value is accepted, and
+        // the whole container still reads.
+        for revision in [0u16, 1, 2, 0x7fff, 0xffff] {
+            let mut ok = data.clone();
+            ok[6..8].copy_from_slice(&revision.to_le_bytes());
+            let header = parse_header(&ok).expect("any writer revision is accepted");
+            assert_eq!(header.version, u32::from(revision) << 16);
+            assert!(read(&ok).is_ok());
+        }
         // Index offset below 8.
         let mut bad = data.clone();
         bad[24..32].copy_from_slice(&4u64.to_le_bytes());
@@ -996,8 +1063,7 @@ mod tests {
         // prism_library.spdc's index segment is byte-identical to stock zlib level 6
         // output (verified against the shipped file; the real-file round trip lives in
         // tests/fixtures.rs, skipped without CW_TEST_SPDC_DIR). The record shape below
-        // is what the shipped index holds; the stored bytes themselves are in the
-        // registry.
+        // is what the shipped index holds.
         let records = vec![
             SegmentRecord {
                 name: "__spd_index__.xml".into(),
@@ -1031,11 +1097,43 @@ mod tests {
                 compress: true,
             }],
             &WriterOptions {
-                level: flate2::Compression::new(6),
+                compressor: Compressor::Zlib(flate2::Compression::new(6)),
             },
         )
         .expect("write");
         assert_eq!(data[48..50], [0x78, 0x9c]);
+    }
+
+    #[test]
+    fn product_compressor_writes_the_fixed_header_and_inflates_back() {
+        let payloads: [&[u8]; 4] = [
+            b"x",
+            b"the quick brown fox jumps over the lazy dog",
+            &[0u8; 100_000],
+            &(0..200_000u32)
+                .map(|i| (i * 7 % 251) as u8)
+                .collect::<Vec<_>>(),
+        ];
+        for payload in payloads {
+            let stored = Compressor::Product.compress(payload);
+            assert_eq!(stored[..2], [0x78, 0x01], "fixed stream header");
+            // `78 01` is a valid zlib header (check bits), so stock inflate accepts it.
+            assert_eq!((u16::from(stored[0]) << 8 | u16::from(stored[1])) % 31, 0);
+            let mut back = Vec::new();
+            use std::io::Read;
+            flate2::read::ZlibDecoder::new(&stored[..])
+                .read_to_end(&mut back)
+                .expect("inflates");
+            assert_eq!(back, payload);
+            // Deterministic: the same input always yields the same bytes.
+            assert_eq!(Compressor::Product.compress(payload), stored);
+        }
+        // The default writer uses it for segments and the index alike.
+        let data = synthetic_container();
+        let header = parse_header(&data).unwrap();
+        assert_eq!(data[48..50], [0x78, 0x01]);
+        let index = header.index_offset as usize;
+        assert_eq!(data[index..index + 2], [0x78, 0x01]);
     }
 
     #[test]
@@ -1126,8 +1224,8 @@ mod tests {
 
     #[test]
     fn duplicate_index_entry_names_fail_the_whole_read() {
-        // U-AL-28: the parser keeps a map of <spdentry> names while walking the index
-        // and fails the whole open on a collision.
+        // The parser keeps a map of <spdentry> names while walking the index and fails
+        // the whole open on a collision.
         let entry = "\t<spdentry name=\"dup\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
         let dup = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{entry}{entry}</spdindex>\n"

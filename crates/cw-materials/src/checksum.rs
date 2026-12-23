@@ -14,7 +14,7 @@
 //! assertions across the three tests (the 12-byte case exercises the full
 //! tail; the first block-loop iteration is exercised at 13 bytes).
 //!
-//! Crate boundary — seeds and output packing: Fusion's call sites seed the
+//! Crate boundary — seeds and output packing: SPD containers seed the
 //! primary with 33 ([`PRIMARY_SEED`]) and the secondary with 0
 //! ([`SECONDARY_SEED`]); the reference's `*pc`/`*pb` inputs are these seeds,
 //! and the combined result is `(primary << 32) | secondary` — in the port's
@@ -26,10 +26,10 @@
 //! only on the bytes. Finalization runs for every input except the empty one
 //! (pinned by the synthetic vectors below).
 
-/// Primary seed supplied at Fusion's hash call sites.
+/// Primary seed of SPD container checksums.
 pub const PRIMARY_SEED: u32 = 33;
 
-/// Secondary seed supplied at Fusion's hash call sites (always zero).
+/// Secondary seed of SPD container checksums (always zero).
 pub const SECONDARY_SEED: u32 = 0;
 
 /// The initialization constant: `0xdeadbeef` (as a signed word, `-0x21524111`).
@@ -74,7 +74,7 @@ pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     (c as u64) << 32 | b as u64
 }
 
-/// Hash `data` with Fusion's SPD seeds ([`PRIMARY_SEED`], [`SECONDARY_SEED`]).
+/// Hash `data` with the SPD seeds ([`PRIMARY_SEED`], [`SECONDARY_SEED`]).
 pub fn checksum(data: &[u8]) -> u64 {
     hashlittle2(data, PRIMARY_SEED, SECONDARY_SEED)
 }

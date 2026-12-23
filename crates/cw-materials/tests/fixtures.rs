@@ -56,13 +56,11 @@ fn shipped_libraries_read_and_checksums_match() {
 #[test]
 fn prism_library_index_vector() {
     // §3.2: the 221-byte compressed index shipped with `prism_library.spdc` and the header
-    // checksum recorded for it. This is a real Fusion output vector: it pins the whole
-    // algorithm (word order, tail handling, finalization, seed placement) end to end. The
-    // 221-byte hex is held in the private registry; here the index is read back from the
-    // shipped file at the header's recorded offset/size and its observable contract —
-    // length 221 and the recorded checksum — is asserted. (Re-added per the r2 ruling as a
-    // sample-file read, not an embedded vector; the reader's own index verification is the
-    // same `slice_at`/`checksum` pair this test pins independently.)
+    // checksum recorded for it. It pins the whole algorithm (word order, tail handling,
+    // finalization, seed placement) end to end. The index is read back from the shipped
+    // file at the header's recorded offset/size and its observable contract — length 221
+    // and the recorded checksum — is asserted; the reader's own index verification is the
+    // same `slice_at`/`checksum` pair this test pins independently.
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -127,10 +125,9 @@ fn prism_library_round_trips_semantically() {
     // verify on its own terms, and — the stronger claim verified on 2026-12-21 — the
     // re-encoded file must be BYTE-IDENTICAL to the shipped one.
     //
-    // The statically linked libz-sys zlib reproduces all three prism streams at level 6
-    // (the crate's default `WriterOptions::level`); only level 6 matches, other levels
-    // differ. The `library.spdc` streams (`78 01` CMF) remain unreproducible at every
-    // level (UNCERTAIN.md U-SP-1), so byte identity is asserted for prism only.
+    // The statically linked libz-sys zlib reproduces all three prism streams at level 6;
+    // only level 6 matches, other levels differ. (`library.spdc` was written by the
+    // product's own deflate, the writer default: see `library_spdc_rewrite_is_byte_identical`.)
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -151,8 +148,10 @@ fn prism_library_round_trips_semantically() {
                 compress: s.dsize != 0,
             })
             .collect();
-        let ours = spd::write(&write_segments, &spd::WriterOptions::default())
-            .expect("re-encode prism_library.spdc");
+        let options = spd::WriterOptions {
+            compressor: spd::Compressor::Zlib(flate2::Compression::new(6)),
+        };
+        let ours = spd::write(&write_segments, &options).expect("re-encode prism_library.spdc");
         let where_ = short(&root, path);
         assert_eq!(
             ours.len(),
@@ -235,18 +234,19 @@ fn atom_table_counts_match_documented_values() {
 
 #[test]
 fn atom_reference_coverage_matches_documented_facts() {
-    // U-AL-1 (§3.3/§3.4): the per-record atom encoding, observed at decode level on the
-    // shipped documents. A successful parse already pins every reference in range —
+    // §3.3/§3.4: the per-record atom encoding, observed at decode level on the shipped
+    // documents. A successful parse already pins every reference in range —
     // `resolve` rejects out-of-range indices with `DocumentError::AtomOutOfRange` — so
-    // this test pins the remaining §3.3 facts a byte-exact re-encoder would depend on:
+    // this test pins the remaining §3.3 facts the re-encoder depends on:
     // - the skeleton: prologue `<?xml version="1.0" encoding="utf-8"?><spdfile
     //   version="0.1">` and epilogue `</spdfile>` + one NUL byte;
     // - atoms 0-3 are `name`, `unit`, `type`, `tag` in all four documents;
     // - every atom is referenced at least once, except atom 3 (`tag`), which no shipped
     //   document references, and atom 1 (`unit`), which both binary segments do not;
     // - the table order is not first-use order: the first five distinct references in
-    //   `library.spdc` segment 0 are atoms 28, 0, 4942, 156, 2, so the serialized table
-    //   is the only authority for the index-to-text mapping.
+    //   `library.spdc` segment 0 are atoms 28, 0, 4942, 156, 2: those tables were loaded
+    //   and extended before being written, so the serialized table is the only authority
+    //   for the index-to-text mapping.
     // Coverage is computed from resolved tokens mapped back through the atom table; the
     // uniqueness assertion below makes that mapping sound (a duplicate atom text would
     // leave one index falsely uncovered).
@@ -354,12 +354,12 @@ fn atom_reference_coverage_matches_documented_facts() {
 
 #[test]
 fn binary_property_values_name_binary_table_entries() {
-    // U-AL-4: the `__spd_binaries__.xml` segment is an index, not a payload carrier. Every
+    // §3.6: the `__spd_binaries__.xml` segment is an index, not a payload carrier. Every
     // binary property value (after stripping the leading `#`) must name a `<binary>` entry;
     // every entry is internally consistent — unique name, exactly the `off`/`csize`/`dsize`/
     // `hash` children, `size`/`hash` attributes equal to the `csize`/`hash` children; and
     // the entry sizes sum to far more than the container, proving the image bytes are NOT
-    // stored in the `.spdc` (UNCERTAIN.md U-AL-4).
+    // stored in the `.spdc` (they index the separately packaged original content).
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -479,11 +479,11 @@ fn binary_property_values_name_binary_table_entries() {
 
 #[test]
 fn shipped_libraries_have_unique_asset_names() {
-    // U-AL-28: the native reader enforces uniqueness only for container-index names — a
-    // duplicate `<spdentry>` name fails the whole open (enforced by `spd::parse_index_xml`,
-    // so a successful read below already pins TOC-entry uniqueness). No asset-name mechanism
-    // exists in the binaries, and the shipped libraries carry no duplicates to collide:
-    // this test pins the sample-side fact behind that finding.
+    // The reader enforces uniqueness only for container-index names — a duplicate
+    // `<spdentry>` name fails the whole open (enforced by `spd::parse_index_xml`, so a
+    // successful read below already pins TOC-entry uniqueness). Asset names are not checked
+    // for uniqueness, and the shipped libraries carry no duplicates to collide: this test
+    // pins that sample-side fact.
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -513,10 +513,9 @@ fn shipped_libraries_have_unique_asset_names() {
 
 #[test]
 fn protein_library_link_contract_matches_documented_facts() {
-    // U-AL-5 (§5, §2.1): the observable link contract prism_library.spdc carries toward
-    // the `ProteinLibrary` library. ProteinLibrary itself ships in neither sample
-    // (UNCERTAIN.md U-AL-5 keeps its identity open), so this test pins every fact the
-    // documents DO carry:
+    // §5, §2.1: the link contract prism_library.spdc carries toward `ProteinLibrary`, the
+    // fixed library name of `library.spdc` (see `cw_materials::content`). This test pins
+    // every fact the documents carry:
     // - the four record classes and their counts (741 MaterialAsset / 741 Microfacet /
     //   190 UnifiedBitmap / 148 BumpMap = 1,820 assets);
     // - the 2,208 link values split 1,263 local + 945 cross-library, every local target
@@ -935,15 +934,13 @@ fn protein_library_link_contract_matches_documented_facts() {
 
 #[test]
 fn interior_model_values_match_documented_facts() {
-    // U-AL-6 (§6): the renderer settles interior_model 4 as the wood lobe set — the
-    // dispatch accepts exactly stored 0..5 (anything else: a diagnostic) and the renderer
-    // registers the `wood_*` parameter set for case 4 (the full registration facts are in
-    // UNCERTAIN.md U-AL-6). The sample-side facts this test pins:
+    // §6: interior_model 4 is the wood lobe set — the valid stored domain is exactly 0..5
+    // (anything else: a diagnostic), and 4 selects the `wood_*` parameter set. The
+    // sample-side facts this test pins:
     // - library.spdc stores 603 interior_model values, {0: 417, 1: 104, 2: 20, 3: 38,
     //   5: 24}; prism_library.spdc stores 741, {0: 594, 1: 97, 2: 16, 3: 34};
     // - every stored value is an integer within 0..=5 — the renderer's valid domain — and
-    //   no record stores 4, so no shipped sample uses the wood lobe set; the contract is
-    //   renderer-evidenced, not sample-evidenced;
+    //   no record stores 4, so no shipped sample uses the wood lobe set;
     // - no property id starts with `wood_` in either library (the Hardwood records carry
     //   `hardwood_*`, an unrelated texture family);
     // - the single PrismWood record (library.spdc) is the template stub: exactly
@@ -1076,4 +1073,88 @@ fn interior_model_values_match_documented_facts() {
             .all(|asset| asset.class != "PrismWood"),
         "{prism_where}: prism_library.spdc must have no PrismWood record"
     );
+}
+
+#[test]
+fn library_spdc_rewrite_is_byte_identical() {
+    // The default SPD deflate (greedy parsing, 128 probes, `78 01` header) is the
+    // writer default; a default rewrite of library.spdc — both data segments and the index
+    // — is byte-identical to the shipped file.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut found = false;
+    for path in &paths {
+        if path.file_name().unwrap() != "library.spdc" {
+            continue;
+        }
+        found = true;
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        for seg in &file.segments {
+            assert_eq!(
+                seg.stored[..2],
+                [0x78, 0x01],
+                "{where_}: {} header",
+                seg.name
+            );
+            assert_eq!(
+                spd::Compressor::Product.compress(&seg.payload),
+                seg.stored,
+                "{where_}: {} stream",
+                seg.name
+            );
+        }
+        let write_segments: Vec<spd::WriteSegment<'_>> = file
+            .segments
+            .iter()
+            .map(|s| spd::WriteSegment {
+                name: &s.name,
+                payload: &s.payload,
+                compress: s.dsize != 0,
+            })
+            .collect();
+        let ours = spd::write(&write_segments, &spd::WriterOptions::default()).unwrap();
+        assert_eq!(ours.len(), bytes.len(), "{where_}: rewrite length");
+        assert!(ours == bytes, "{where_}: byte-identical rewrite");
+    }
+    assert!(
+        found,
+        "{SAMPLE_DIR_VAR} is set but library.spdc is not among the samples: {paths:?}"
+    );
+}
+
+#[test]
+fn shipped_segments_re_encode_byte_for_byte() {
+    // Every atom document of both libraries, parsed and written back through the atom
+    // writer with its own table, reproduces the inflated segment exactly (trailing NUL
+    // included), and the shipped container versions are all 0x00010000.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut segments = 0;
+    for path in &paths {
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        assert_eq!(
+            file.header.version, 0x0001_0000,
+            "{where_}: container version"
+        );
+        for seg in &file.segments {
+            let doc = document::parse(&seg.payload)
+                .unwrap_or_else(|e| panic!("{where_}: {}: {e}", seg.name));
+            let ours = doc.encode();
+            assert_eq!(
+                ours.len(),
+                seg.payload.len(),
+                "{where_}: {} length",
+                seg.name
+            );
+            assert!(ours == seg.payload, "{where_}: {} re-encodes", seg.name);
+            segments += 1;
+        }
+    }
+    eprintln!("{SAMPLE_DIR_VAR}: {segments} segments re-encoded");
 }

@@ -1,142 +1,18 @@
-//! Pins for the items recorded in `UNCERTAIN.md`: ignored while the item is open, kept as
-//! active regressions (no `#[ignore]`) once the item is resolved.
-//!
-//! Run with `cargo test -p cw-materials -- --ignored`. Pins backed by the shipped sample
-//! libraries need `CW_TEST_SPDC_DIR` and skip (early return) when it is unset; the rest run
-//! anywhere. Each pin encodes the current best understanding so a differential run against
-//! Fusion, a different sample set, or a matching zlib backend confirms or refutes it.
+//! Behavioural regressions for the migrator, the side-car readers and the content lookup,
+//! plus sample-backed checks of the library link and binary contracts. Tests backed by the
+//! shipped sample libraries need `CW_TEST_SPDC_DIR` and skip (early return) when it is
+//! unset; the rest run anywhere.
 
 mod common;
 
-use cw_materials::{document, migrator, spd, xmlcars};
+use cw_materials::{content, document, migrator, spd, xmlcars};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{samples, short};
 
-/// Recompress `payload` with the crate's zlib backend at the given level.
-fn recompress(payload: &[u8], level: u32) -> Vec<u8> {
-    use flate2::{Compression, write::ZlibEncoder};
-    use std::io::Write;
-    let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(level));
-    enc.write_all(payload).expect("write to Vec");
-    enc.finish().expect("finish zlib")
-}
-
-/// U-SP-1 (compression variants): no stock zlib level reproduces any `library.spdc` stream,
-/// the compressed index included.
-///
-/// Every stored stream — both data segments and the compressed index — carries CMF `78 01`
-/// (FLEVEL 0), unlike prism's `78 9c`, and recompressing the inflated payload at any level
-/// 0–9 never yields the stored bytes. If a future backend or sample set changes this, the
-/// differential run refutes the entry and the writer can claim byte-exact reproduction of
-/// that file. The named fixture is required once the sample directory is configured: the pin
-/// must not pass by finding nothing to check.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn library_spdc_streams_not_reproducible_by_stock_zlib() {
-    let Some((root, paths)) = samples() else {
-        return;
-    };
-    let mut found = false;
-    for path in &paths {
-        let base = path.file_name().unwrap().to_string_lossy().into_owned();
-        if base != "library.spdc" {
-            continue;
-        }
-        found = true;
-        let bytes = fs::read(path).unwrap();
-        let file = spd::read(&bytes).unwrap();
-        let where_ = short(&root, path);
-        // The data segments: CMF byte and stock-zlib irreproducibility at every level.
-        for seg in &file.segments {
-            assert_eq!(
-                seg.stored[0..2],
-                [0x78, 0x01],
-                "{where_}: {} CMF byte",
-                seg.name
-            );
-            for level in 0u32..=9 {
-                assert_ne!(
-                    recompress(&seg.payload, level),
-                    seg.stored,
-                    "{where_}: {} reproduced by stock zlib level {level}",
-                    seg.name
-                );
-            }
-        }
-        // The compressed index is a stream like any other (the registry entry describes
-        // *all* streams): same CMF check, same irreproducibility, on the header's index
-        // bytes inflated through the header's own size fields.
-        let h = &file.header;
-        let index = &bytes[h.index_offset as usize..(h.index_offset + h.index_csize) as usize];
-        assert_eq!(index[0..2], [0x78, 0x01], "{where_}: index CMF byte");
-        let mut dec = flate2::read::ZlibDecoder::new(index);
-        let mut payload = Vec::new();
-        use std::io::Read;
-        dec.read_to_end(&mut payload).expect("index inflates");
-        assert_eq!(
-            payload.len() as u64 + 1,
-            h.index_dsize_plus_one,
-            "{where_}: index size field disagrees with the inflation"
-        );
-        for level in 0u32..=9 {
-            assert_ne!(
-                recompress(&payload, level),
-                index,
-                "{where_}: index reproduced by stock zlib level {level}"
-            );
-        }
-    }
-    assert!(
-        found,
-        "{} is set but library.spdc is not among the samples: {:?}",
-        common::SAMPLE_DIR_VAR,
-        paths
-    );
-}
-
-/// U-SP-3 (schema version gap): `0x00010000` is the only observed container version, and the
-/// translator's rejection rule (nonzero low 16 version bits) holds for synthetic containers.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn only_version_1_0_observed_and_low_bits_rejected() {
-    // The rejection rule, on a synthetic container (no sample needed).
-    let payload = b"low-bit-rejection-check";
-    let mut data = spd::write(
-        &[spd::WriteSegment {
-            name: "__spd_binaries__.xml",
-            payload,
-            compress: true,
-        }],
-        &spd::WriterOptions::default(),
-    )
-    .expect("write synthetic container");
-    assert_eq!(spd::parse_header(&data).unwrap().version, 0x0001_0000);
-    data[4] |= 1;
-    assert!(matches!(
-        spd::parse_header(&data),
-        Err(spd::SpdError::UnsupportedVersion(_))
-    ));
-
-    // The observed versions: both shipped libraries are `0x00010000`.
-    let Some((root, paths)) = samples() else {
-        return;
-    };
-    for path in &paths {
-        let bytes = fs::read(path).unwrap();
-        let header = spd::parse_header(&bytes).unwrap();
-        assert_eq!(
-            header.version,
-            0x0001_0000,
-            "{}: container version",
-            short(&root, path)
-        );
-    }
-}
-
-/// A canned history for the migrator pins: current `5.0.0`, one legacy tag `16021701`.
+/// A canned history for the migrator tests: current `5.0.0`, one legacy tag `16021701`.
 const HISTORY_XML: &[u8] =
     b"<MaterialLibraryHistory><Current GUID=\"5.0.0\"/><Legacy ID=\"0\" GUID=\"16021701\"/></MaterialLibraryHistory>";
 
@@ -244,20 +120,17 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
     Path::new(base).join(tag).join(name)
 }
 
-/// U-MIG-4 (texture-folder semantics, RESOLVED 2026-12-22): the decoded order holds —
-/// working folder stat required; preferred Mats optional (clears
+/// The texture probe order: working folder stat required; preferred Mats optional (clears
 /// the preferred state on a miss and continues); fallback Mats required; both exported
 /// files stat; both open, and a second-open failure unloads the first and clears the
-/// opened-library state. The stat check is type-classified (file, directory or resolved
-/// symlink pass; not-found and unknown fail; the native classes and threshold are
-/// recorded in the private registry) — see UNCERTAIN.md U-MIG-4.
+/// opened-library state.
 #[test]
-fn texture_probe_decoded_order_holds() {
+fn texture_probe_order_holds() {
     let working = Path::new("/base").join("5.0.0");
     let preferred = working.join(migrator::files::TEXTURE_PREFERRED);
     let fallback = working.join(migrator::files::TEXTURE_FALLBACK);
-    let physical = working.join(migrator::files::EXPORT_PHYSICAL);
-    let base = working.join(migrator::files::EXPORT_BASE);
+    let physical = working.join(migrator::files::file(migrator::files::EXPORT_PHYSICAL));
+    let base = working.join(migrator::files::file(migrator::files::EXPORT_BASE));
 
     // Working folder missing → fail immediately, nothing cleared.
     let mut env = ProbeEnv::new();
@@ -301,22 +174,13 @@ fn texture_probe_decoded_order_holds() {
     assert_eq!(env.cleared_opened, 1);
 }
 
-/// U-MIG-5 (T-MIG-1 fixed wording): only two log lines are verbatim — the
-/// history failure line (typo included, 35 characters) and the favourites copy line
-/// (`"Favorites Library: Copy from  "` + source + `"to"` + dest, two spaces after "from",
-/// bare "to"). Every other message is this port's own wording.
+/// The favourites copy line: [`migrator::FAVOURITES_COPY_LABEL`], the quoted source, ` to `,
+/// the quoted destination; `"` and `&` inside a path are preceded by `&`.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn only_two_verbatim_log_lines_are_known() {
-    assert_eq!(
-        migrator::HISTORY_FAILURE_LINE,
-        "Faild : GetMaterialLibraryHistory()"
-    );
-    assert_eq!(migrator::HISTORY_FAILURE_LINE.len(), 35);
-
+fn fixed_log_templates() {
     // The favourites copy line, driven through the real favourites step. The fallback
     // search walks the compiled-in ids, so the source lives under the first of them. The
-    // template is verbatim; the port renders the native paths it actually probed.
+    // paths render as probed.
     let mut env = ProbeEnv::new();
     let source = under("/base", "15050701", "Favorites.matlib");
     env.existing.push(source.clone());
@@ -334,18 +198,21 @@ fn only_two_verbatim_log_lines_are_known() {
     assert_eq!(
         env.logs,
         vec![format!(
-            "Favorites Library: Copy from  {}to{}",
+            "{}\"{}\" to \"{}\"",
+            migrator::FAVOURITES_COPY_LABEL,
             source.display(),
             dest.display()
         )]
     );
+    // Quote and ampersand inside a path are preceded by `&`.
+    assert_eq!(
+        migrator::quote_path(Some("C:\\A&B \"x\"\\f")),
+        "\"C:\\A&&B &\"x&\"\\f\""
+    );
 }
 
-/// U-AL-14 (resolved, migrator side): the worker's exit code never changes the migrator's
-/// own exit code. `migratelib` exits 0 whenever the history was read, whatever
-/// `cmenginebuilder.exe` returned. The worker side (conflict handling after dispatch) is
-/// documented in UNCERTAIN.md §U-AL-14; this test is the regression guard for the
-/// migrator-side contract.
+/// The worker's exit code never changes the migrator's own exit code: `migratelib` exits 0
+/// whenever the history was read, whatever the worker returned.
 #[test]
 fn worker_exit_code_never_changes_migrator_exit() {
     let mut env = ProbeEnv::new();
@@ -360,35 +227,43 @@ fn worker_exit_code_never_changes_migrator_exit() {
         "/base".into(),
     ];
     assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
-    // The history-driven branch starts logging (§9.5) and runs the favourites step.
+    // No banner: the source-path line comes first, then the favourites step runs.
     assert_eq!(
-        env.logs.first().map(String::as_str),
-        Some("Material Library Migrator started")
+        env.logs.first(),
+        Some(&format!(
+            "{}\"{}\"",
+            migrator::SOURCE_PATH_LABEL,
+            under("/base", "16021701", "adexmtsv.cfg").display()
+        ))
     );
     assert_eq!(env.copies.len(), 1);
 }
 
-/// U-AL-12: the sidecar reader exposes `ID`, `UUID` and `Updated` only — a `Status` attribute is silently ignored and no writer exists yet. Which process changes `Updated`
-/// and `Status` is unconfirmed.
+/// `LocalMaterialRecords.xml` is an inert shipped file (nothing reads or writes it at run
+/// time): the reader exposes `ID`, `UUID` and `Updated` verbatim and ignores `Status`, so
+/// records differing only in `Status` parse identically.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn local_material_records_reader_ignores_status() {
-    let records = xmlcars::LocalMaterialRecords::parse(
-        br#"<LocalMaterials Updated="0">
-  <Material ID="ACADGen-082" UUID="a75ebeda-6075-41fa-8337-48999b076724" Updated="0" Status="1" />
-</LocalMaterials>"#,
-    )
-    .unwrap();
+    let parse = |status: &str| {
+        xmlcars::LocalMaterialRecords::parse(
+            format!(
+                r#"<LocalMaterials Updated="0">
+  <Material ID="ACADGen-082" UUID="a75ebeda-6075-41fa-8337-48999b076724" Updated="0" Status="{status}" />
+</LocalMaterials>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let records = parse("1");
     assert_eq!(records.updated, "0");
     assert_eq!(records.records.len(), 1);
     assert_eq!(records.records[0].id, "ACADGen-082");
     assert_eq!(records.records[0].updated, "0");
-    // `Status="1"` parsed without error and is not exposed anywhere: the struct has no
-    // status field. If a future differential run pins the mutation rule, this pin is the
-    // place that changes.
+    assert_eq!(records, parse("0"));
 }
 
-/// U-MIG-6 (export chain gate, RESOLVED 2026-12-22): the filter file is
+/// The export chain gate: the filter file is
 /// `<base>/<current tag>/ReducedLibraryContent.xml`, read by the gate BEFORE any platform
 /// action — a read/parse failure exits 1 with nothing done and logs
 /// nothing. The gate also requires BOTH Mats folders of the current tag to stat (status >=
@@ -419,12 +294,12 @@ fn export_gate_reads_filter_and_requires_both_mats() {
         env.actions,
         vec![
             migrator::PlatformAction::LoadOldLibraries {
-                physical: folder.join(migrator::files::PHYSICAL),
-                base: folder.join(migrator::files::BASE),
+                physical: folder.join(migrator::files::file(migrator::files::PHYSICAL)),
+                base: folder.join(migrator::files::file(migrator::files::BASE)),
             },
             migrator::PlatformAction::CreateExportLibraries {
-                physical: folder.join(migrator::files::EXPORT_PHYSICAL),
-                base: folder.join(migrator::files::EXPORT_BASE),
+                physical: folder.join(migrator::files::file(migrator::files::EXPORT_PHYSICAL)),
+                base: folder.join(migrator::files::file(migrator::files::EXPORT_BASE)),
             },
             migrator::PlatformAction::CopyDefinitionsById {
                 ids: vec!["A".to_string(), "B".to_string(), "PhysMat".to_string()],
@@ -432,8 +307,8 @@ fn export_gate_reads_filter_and_requires_both_mats() {
                 to: folder.clone(),
             },
             migrator::PlatformAction::CommitLibraries {
-                physical: folder.join(migrator::files::EXPORT_PHYSICAL),
-                base: folder.join(migrator::files::EXPORT_BASE),
+                physical: folder.join(migrator::files::file(migrator::files::EXPORT_PHYSICAL)),
+                base: folder.join(migrator::files::file(migrator::files::EXPORT_BASE)),
             },
         ]
     );
@@ -453,85 +328,72 @@ fn export_gate_reads_filter_and_requires_both_mats() {
     assert!(env.actions.is_empty());
 }
 
-/// U-AL-4 (content location, OPEN): the resolution mechanism is settled (UNCERTAIN.md
-/// U-AL-4), but where the texture content lives on disk is environment-dependent. The
-/// binary table is an index: the `off`/`csize` fields are offsets into the separately
-/// installed content package — the entry sizes sum to far more than both shipped containers
-/// — and the golden runtime prefix's material library root
-/// (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`) holds the `.matlib` packages and
-/// `ReducedLibraryContent.xml` but no `assetlibrary_base.fbm` and no image files. A
-/// differential run that finds the content relative to the container, or at a fixed
-/// install location, refutes this pin.
+/// Binary values of the shipped libraries map to local texture candidates: every
+/// `unifiedbitmap_Bitmap` / `bumpmap_Bitmap` value names its library by the fixed name of
+/// `library.spdc` (or none), and its candidate lies under the single local tier folder.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn binary_content_location_environment_dependent() {
+fn binary_values_map_to_local_tier_candidates() {
     let Some((root, paths)) = samples() else {
         return;
     };
-    let mut found = false;
+    let mut mapped = 0usize;
     for path in &paths {
-        let base = path.file_name().unwrap().to_string_lossy().into_owned();
         let where_ = short(&root, path);
         let bytes = fs::read(path).unwrap();
         let file = spd::read(&bytes).unwrap();
-        let table_seg = file
+        let segment = file
             .segments
             .iter()
-            .find(|s| s.name == "__spd_binaries__.xml")
-            .unwrap_or_else(|| panic!("{where_}: no binaries segment"));
-        let table = document::parse(&table_seg.payload).expect("binaries segment parses");
-        let mut size_sum = 0u64;
-        let mut max_off = 0u64;
-        for el in &table.spd {
-            if el.name != "binary" {
-                continue;
-            }
-            if let Some(ch) = el.child("csize") {
-                size_sum += ch.text.parse::<u64>().expect("csize is an integer");
-            }
-            if let Some(ch) = el.child("off") {
-                max_off = max_off.max(ch.text.parse::<u64>().expect("off is an integer"));
+            .find(|s| s.name == "__spd_index__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no library segment"));
+        let (library, _) = document::parse(&segment.payload).unwrap().to_library();
+        for asset in library.assets() {
+            let (owner, id) = match asset.class.as_str() {
+                "UnifiedBitmap" => (content::TextureOwner::UnifiedBitmap, "unifiedbitmap_Bitmap"),
+                "BumpMap" => (content::TextureOwner::BumpMap, "bumpmap_Bitmap"),
+                _ => continue,
+            };
+            for property in asset.all_of(id) {
+                let value = property.value.as_str();
+                if value.is_empty() {
+                    continue;
+                }
+                if let Some((lib, _)) = value.rsplit_once('#')
+                    && !lib.is_empty()
+                {
+                    assert_eq!(
+                        content::library_file_name(lib),
+                        Some("library.spdc"),
+                        "{where_}: {value}"
+                    );
+                }
+                let candidate = content::texture_candidate(owner, value, |_| false)
+                    .unwrap_or_else(|e| panic!("{where_}: {e}"))
+                    .unwrap_or_else(|| panic!("{where_}: {value} has no candidate"));
+                assert!(
+                    candidate.starts_with("1/Mats/") || candidate.starts_with("cloud/resource/1/"),
+                    "{where_}: {value} -> {candidate}"
+                );
+                mapped += 1;
             }
         }
-        assert!(
-            size_sum > 64 * bytes.len() as u64,
-            "{where_}: {base}: entry sizes {size_sum} could fit the container {} bytes",
-            bytes.len()
-        );
-        assert!(
-            max_off > 64 * bytes.len() as u64,
-            "{where_}: {base}: largest offset {max_off} inside the container"
-        );
-        found = true;
     }
-    assert!(
-        found,
-        "{} is set but no samples were found: {:?}",
-        common::SAMPLE_DIR_VAR,
-        paths
-    );
+    assert!(mapped > 0, "no bitmap values in the samples");
 }
 
-/// U-AL-5 (library identity, OPEN): the schema and identity of the `ProteinLibrary`
-/// library are runtime state, not observable from the shipped artifacts. Current best
-/// understanding, asserted below so a differential run can refute it: the writer side
-/// spells the target library literally `ProteinLibrary`; every
-/// cross-library link in prism_library.spdc carries that prefix
-/// (945/945 — the active fixture test pins the full profile); no shipped file
-/// self-identifies as ProteinLibrary — the literal occurs only inside link-typed values
-/// (zero element names, attribute keys, attribute values or other texts in either
-/// sample), the prologue root `<spdfile version="0.1">` stores no library name and the
-/// crate's `Library` has no name field; all 344 protein_implementation links are
-/// self-references whose target set equals the `Protein-…` MaterialAsset names in prism
-/// exactly, and none of those names exists in library.spdc; 596/601 cross
-/// surface_normal/opaque_albedo targets name `library.spdc` UnifiedBitmap assets, but
-/// that overlap does not establish identity (5 targets name nothing shipped, 0/601 name
-/// any prism asset); and the identifier-lookup accessor resolves at runtime, so identity lives in runtime state. If a future
-/// sample ships the ProteinLibrary library, or a differential run observes the identity
-/// mechanism, this pin fails and the writer can carry the resolved schema.
+/// `ProteinLibrary` is the fixed name of `library.spdc`. Every cross-library link in
+/// prism_library.spdc carries that name (945/945); no shipped file stores the name itself —
+/// the literal occurs only inside link-typed values; all 344 protein_implementation links
+/// are self-references whose target set equals the `Protein-…` MaterialAsset names in prism
+/// exactly (none of those names exists in library.spdc, so they never resolve there); 596
+/// of the 601 cross surface_normal/opaque_albedo targets name `library.spdc`
+/// UnifiedBitmap assets and the other 5 name nothing shipped.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn protein_library_identity_requires_runtime_observation() {
+fn protein_library_is_library_spdc() {
+    assert_eq!(
+        content::library_file_name(content::PROTEIN_LIBRARY),
+        Some("library.spdc")
+    );
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -655,9 +517,8 @@ fn protein_library_identity_requires_runtime_observation() {
         common::SAMPLE_DIR_VAR,
         paths
     );
-    // The 596/601 overlap between the cross texture targets and library.spdc's
-    // UnifiedBitmap names — evidence for the writer path, NOT an identity: 5 targets
-    // name nothing shipped, and 0/601 name any prism asset.
+    // The cross texture targets resolve against library.spdc's UnifiedBitmap names: 596 of
+    // 601 hit, 5 name nothing shipped, and none names a prism asset.
     let prism_lib = prism_lib.expect("prism_library.spdc parsed");
     let library_lib = library_lib.expect("library.spdc parsed");
     let bitmap_names: HashSet<&str> = library_lib
