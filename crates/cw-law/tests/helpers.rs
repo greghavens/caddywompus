@@ -1,0 +1,60 @@
+//! Laws that build a law for themselves when they are made: FRENET, NORM, SIZE and SURFNORM.
+
+use cw_law::{Law, Session, evaluate, str_to_law};
+
+fn law(text: &str) -> Law {
+    str_to_law(text.as_bytes(), &[], &mut { Session::STOP })
+        .expect("reads")
+        .expect("gives a law")
+}
+
+fn at(text: &str, x: &[f64]) -> Vec<f64> {
+    evaluate(&law(text), x, None).expect("evaluates")
+}
+
+fn close(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 1e-12)
+}
+
+#[test]
+fn norm_is_the_unit_vector() {
+    let v = at("NORM(VEC(X,2*X,2*X))", &[3.0]);
+    assert!(close(&v, &[1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0]), "{v:?}");
+}
+
+#[test]
+fn size_is_the_length() {
+    assert!(close(&at("SIZE(VEC(3,4,0))", &[]), &[5.0]));
+    assert!(close(&at("SIZE(VEC(X,0,0))", &[-2.0]), &[2.0]));
+}
+
+#[test]
+fn surfnorm_is_the_cross_product_of_the_partials() {
+    let v = at("SURFNORM(VEC(X,Y,X*Y))", &[2.0, 3.0]);
+    // d/dX = (1, 0, Y), d/dY = (0, 1, X); their cross product is (-Y, -X, 1).
+    assert!(close(&v, &[-3.0, -2.0, 1.0]), "{v:?}");
+}
+
+#[test]
+fn frenet_is_the_principal_normal() {
+    let v = at("FRENET(VEC(COS(X),SIN(X),0))", &[0.0]);
+    assert!(close(&v, &[-1.0, 0.0, 0.0]), "{v:?}");
+    let v = at("FRENET(VEC(2*COS(X),2*SIN(X),X))", &[0.0]);
+    assert!(close(&v, &[-1.0, 0.0, 0.0]), "{v:?}");
+}
+
+#[test]
+fn helpers_differentiate_and_simplify() {
+    let n = law("NORM(VEC(X,1,0))");
+    let d = n
+        .derivative(&mut { Session::STOP }, 0)
+        .expect("differentiates");
+    // d/dX of (X, 1, 0)/sqrt(X^2+1) at X = 0 is (1, 0, 0).
+    let v = evaluate(&d, &[0.0], None).expect("evaluates");
+    assert!(close(&v, &[1.0, 0.0, 0.0]), "{v:?}");
+    let s = law("SIZE(VEC(3,4,0))")
+        .simplified(&mut { Session::STOP })
+        .expect("simplifies");
+    assert!(s.is_constant().unwrap());
+    assert!(close(&evaluate(&s, &[], None).unwrap(), &[5.0]));
+}
