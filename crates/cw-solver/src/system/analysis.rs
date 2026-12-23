@@ -428,8 +428,9 @@ fn remove_freedoms(
         }
     };
     match c {
-        // A limit removes nothing.
-        Constraint2D::AngleLimit { .. } => {}
+        // A limit removes nothing; equal point-line distances are only ever a piece of
+        // a symmetry, which the analysis reads in their place.
+        Constraint2D::AngleLimit { .. } | Constraint2D::EqualPointLineDistances { .. } => {}
         Constraint2D::DirectionAngle { .. }
         | Constraint2D::Perpendicular { .. }
         | Constraint2D::Parallel { .. } => {
