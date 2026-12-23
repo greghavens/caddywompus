@@ -20,7 +20,7 @@ use crate::shell::Shell;
 use crate::viewport::{self, Primitive, Shape, Source, ViewRect};
 
 /// The commands this module runs.
-pub const IDS: [&str; 16] = [
+pub const IDS: [&str; 24] = [
     "SketchCreate",
     "SketchStop",
     "DrawPolyline",
@@ -37,6 +37,14 @@ pub const IDS: [&str; 16] = [
     "PrimitiveTorus",
     "PatternRectangular",
     "FusionCombineCommand",
+    "SketchMidpointLine",
+    "ShapeRectangleThreePoint",
+    "ShapeRectangleCenter",
+    "ShapePolygonCircumscribed",
+    "ShapePolygonInscribed",
+    "ShapePolygonEdge",
+    "CircleTwoPoint",
+    "CircleThreePoint",
 ];
 
 /// Segments drawn for a full circle.
@@ -51,6 +59,146 @@ pub enum SketchTool {
     Rectangle,
     /// Center Diameter Circle: the centre, then a point on the circle.
     Circle,
+    /// Midpoint Line: the midpoint, then one end.
+    MidpointLine,
+    /// 3-Point Rectangle: one edge's two ends, then the opposite side.
+    ThreePointRectangle,
+    /// Center Rectangle: the centre, then a corner.
+    CenterRectangle,
+    /// Circumscribed Polygon: the centre, then the middle of a side.
+    CircumscribedPolygon,
+    /// Inscribed Polygon: the centre, then a corner.
+    InscribedPolygon,
+    /// Edge Polygon: the two ends of one side.
+    EdgePolygon,
+    /// 2-Point Circle: the two ends of a diameter.
+    TwoPointCircle,
+    /// 3-Point Circle: three points on the circle.
+    ThreePointCircle,
+}
+
+/// The sides of a new polygon.
+const POLYGON_SIDES: usize = 6;
+
+impl SketchTool {
+    /// The tool of a sketch command.
+    fn of(id: &str) -> Option<Self> {
+        Some(match id {
+            "DrawPolyline" => Self::Line,
+            "ShapeRectangleTwoPoint" => Self::Rectangle,
+            "CircleCenterRadius" => Self::Circle,
+            "SketchMidpointLine" => Self::MidpointLine,
+            "ShapeRectangleThreePoint" => Self::ThreePointRectangle,
+            "ShapeRectangleCenter" => Self::CenterRectangle,
+            "ShapePolygonCircumscribed" => Self::CircumscribedPolygon,
+            "ShapePolygonInscribed" => Self::InscribedPolygon,
+            "ShapePolygonEdge" => Self::EdgePolygon,
+            "CircleTwoPoint" => Self::TwoPointCircle,
+            "CircleThreePoint" => Self::ThreePointCircle,
+            _ => return None,
+        })
+    }
+
+    /// The clicks the tool takes (the line takes any number).
+    const fn clicks(self) -> usize {
+        match self {
+            Self::ThreePointRectangle | Self::ThreePointCircle => 3,
+            _ => 2,
+        }
+    }
+}
+
+/// What a finished tool adds: a closed chain of lines, one line or one circle.
+enum ToolShape {
+    Closed(Vec<[f64; 2]>),
+    Line([f64; 2], [f64; 2]),
+    Circle([f64; 2], f64),
+}
+
+/// The shape a tool makes from its clicks (the last one may be the pointer).
+fn tool_shape(tool: SketchTool, p: &[[f64; 2]]) -> Option<ToolShape> {
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let add = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
+    let len = |a: [f64; 2]| a[0].hypot(a[1]);
+    let polygon = |c: [f64; 2], corner: [f64; 2]| {
+        let d = sub(corner, c);
+        let (r, a0) = (len(d), d[1].atan2(d[0]));
+        (0..POLYGON_SIDES)
+            .map(|k| {
+                #[allow(clippy::cast_precision_loss)]
+                let a = a0 + std::f64::consts::TAU * k as f64 / POLYGON_SIDES as f64;
+                [c[0] + r * a.cos(), c[1] + r * a.sin()]
+            })
+            .collect::<Vec<_>>()
+    };
+    Some(match (tool, p) {
+        (SketchTool::Rectangle, [a, b]) => {
+            ToolShape::Closed(vec![*a, [b[0], a[1]], *b, [a[0], b[1]]])
+        }
+        (SketchTool::Circle, [c, e]) => ToolShape::Circle(*c, len(sub(*e, *c))),
+        (SketchTool::MidpointLine, [m, e]) => ToolShape::Line(sub(add(*m, *m), *e), *e),
+        (SketchTool::ThreePointRectangle, [a, b]) => ToolShape::Line(*a, *b),
+        (SketchTool::ThreePointRectangle, [a, b, c]) => {
+            let ab = sub(*b, *a);
+            let l = len(ab);
+            if l <= 1e-12 {
+                return None;
+            }
+            let n = [-ab[1] / l, ab[0] / l];
+            let h = sub(*c, *a);
+            let k = h[0] * n[0] + h[1] * n[1];
+            let off = [n[0] * k, n[1] * k];
+            ToolShape::Closed(vec![*a, *b, add(*b, off), add(*a, off)])
+        }
+        (SketchTool::CenterRectangle, [c, e]) => {
+            let d = sub(*e, *c);
+            ToolShape::Closed(vec![
+                [c[0] - d[0], c[1] - d[1]],
+                [c[0] + d[0], c[1] - d[1]],
+                [c[0] + d[0], c[1] + d[1]],
+                [c[0] - d[0], c[1] + d[1]],
+            ])
+        }
+        (SketchTool::InscribedPolygon, [c, e]) => ToolShape::Closed(polygon(*c, *e)),
+        (SketchTool::CircumscribedPolygon, [c, m]) => {
+            // The pointer is the middle of a side: the corners lie further out.
+            #[allow(clippy::cast_precision_loss)]
+            let half = std::f64::consts::PI / POLYGON_SIDES as f64;
+            let d = sub(*m, *c);
+            let (r, a) = (len(d) / half.cos(), d[1].atan2(d[0]) + half);
+            ToolShape::Closed(polygon(*c, [c[0] + r * a.cos(), c[1] + r * a.sin()]))
+        }
+        (SketchTool::EdgePolygon, [a, b]) => {
+            // The polygon lies to the left of the side from the first click to the second.
+            #[allow(clippy::cast_precision_loss)]
+            let half = std::f64::consts::PI / POLYGON_SIDES as f64;
+            let ab = sub(*b, *a);
+            let l = len(ab);
+            if l <= 1e-12 {
+                return None;
+            }
+            let apothem = l / 2.0 / half.tan();
+            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let c = add(mid, [-ab[1] / l * apothem, ab[0] / l * apothem]);
+            ToolShape::Closed(polygon(c, *a))
+        }
+        (SketchTool::TwoPointCircle, [a, b]) => ToolShape::Circle(
+            [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+            len(sub(*b, *a)) / 2.0,
+        ),
+        (SketchTool::ThreePointCircle, [a, b]) => ToolShape::Line(*a, *b),
+        (SketchTool::ThreePointCircle, [a, b, c]) => {
+            let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+            if d.abs() <= 1e-12 {
+                return None;
+            }
+            let s = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+            let x = (s(*a) * (b[1] - c[1]) + s(*b) * (c[1] - a[1]) + s(*c) * (a[1] - b[1])) / d;
+            let y = (s(*a) * (c[0] - b[0]) + s(*b) * (a[0] - c[0]) + s(*c) * (b[0] - a[0])) / d;
+            ToolShape::Circle([x, y], len(sub(*a, [x, y])))
+        }
+        _ => return None,
+    })
 }
 
 /// The sketch being edited.
@@ -386,11 +534,9 @@ impl Shell {
         match id {
             "SketchCreate" => self.feature_dialog = Some(FeatureDialog::CreateSketch),
             "SketchStop" => self.sketch = None,
-            "DrawPolyline" | "ShapeRectangleTwoPoint" | "CircleCenterRadius" => {
-                let tool = match id {
-                    "DrawPolyline" => SketchTool::Line,
-                    "ShapeRectangleTwoPoint" => SketchTool::Rectangle,
-                    _ => SketchTool::Circle,
+            other if SketchTool::of(other).is_some() => {
+                let Some(tool) = SketchTool::of(other) else {
+                    return true;
                 };
                 match &mut self.sketch {
                     Some(s) => {
@@ -509,22 +655,25 @@ impl Shell {
                 }
                 vec![SketchCurve::Line { start: *a, end }]
             }
-            (SketchTool::Rectangle, [a, b]) => {
+            (SketchTool::Line, _) => Vec::new(),
+            _ if pts.len() < tool.clicks() => Vec::new(),
+            _ => {
                 session.points.clear();
-                let (a, b, key) = (*a, *b, session.sketch);
-                if let Err(e) = doc.design_mut().add_sketch_two_point_rectangle(key, a, b) {
-                    self.status = e.message().to_owned();
+                let key = session.sketch;
+                match tool_shape(tool, &pts) {
+                    Some(ToolShape::Closed(corners)) => {
+                        if let Err(e) = doc.design_mut().add_sketch_closed_polyline(key, &corners) {
+                            self.status = e.message().to_owned();
+                        }
+                        return true;
+                    }
+                    Some(ToolShape::Line(a, b)) => vec![SketchCurve::Line { start: a, end: b }],
+                    Some(ToolShape::Circle(center, radius)) => {
+                        vec![SketchCurve::Circle { center, radius }]
+                    }
+                    None => Vec::new(),
                 }
-                return true;
             }
-            (SketchTool::Circle, [c, e]) => {
-                session.points.clear();
-                vec![SketchCurve::Circle {
-                    center: *c,
-                    radius: (e[0] - c[0]).hypot(e[1] - c[1]),
-                }]
-            }
-            _ => Vec::new(),
         };
         let key = session.sketch;
         for curve in curves {
@@ -567,14 +716,23 @@ impl Shell {
         let Some(p) = plane_point(&session.plane, &camera, rect, px) else {
             return;
         };
+        let mut taken = session.points.clone();
+        taken.push(p);
         let pts: Vec<[f64; 2]> = match tool {
             SketchTool::Line => vec![*last, p],
-            SketchTool::Rectangle => vec![*last, [p[0], last[1]], p, [last[0], p[1]], *last],
-            SketchTool::Circle => {
-                let mut c = circle_points(*last, (p[0] - last[0]).hypot(p[1] - last[1]));
-                c.push(c[0]);
-                c
-            }
+            _ => match tool_shape(tool, &taken) {
+                Some(ToolShape::Closed(mut c)) => {
+                    c.push(c[0]);
+                    c
+                }
+                Some(ToolShape::Line(a, b)) => vec![a, b],
+                Some(ToolShape::Circle(c, r)) => {
+                    let mut c = circle_points(c, r);
+                    c.push(c[0]);
+                    c
+                }
+                None => vec![*last, p],
+            },
         };
         #[allow(clippy::cast_possible_truncation)]
         let screen: Option<Vec<egui::Pos2>> = pts
