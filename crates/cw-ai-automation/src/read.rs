@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use cw_design::{Design, EntryKind, ParameterValueType};
 use cw_features::FeatureClass;
 
+use crate::filter_options::{Property, filter_and_paginate};
 use crate::geometry::{EdgeType, GeometrySeam};
 use crate::screenshot::GraphicsView;
 use crate::tokens::{
@@ -1082,7 +1083,7 @@ fn feature_query(design: &Design, args: &Value, tokens: &mut TokenCache) -> Valu
             }
         }
     }
-    feature_page(features, args)
+    feature_page(features, args, feature_type)
 }
 
 fn feature_summary(
@@ -1131,42 +1132,49 @@ fn feature_summary(
     Value::Object(object)
 }
 
-fn feature_page(mut features: Vec<Value>, args: &Value) -> Value {
-    // The range filter on timelineIndex (§3.4).
-    if arg_str(args, "filterProperty") == Some("timelineIndex") {
-        let min = arg_f64(args, "minValue");
-        let max = arg_f64(args, "maxValue");
-        features.retain(|feature| {
-            let index = feature
-                .get("summary")
-                .and_then(|s| s.get("timelineIndex"))
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as f64;
-            if let Some(min) = min
-                && index < min
-            {
-                return false;
-            }
-            if let Some(max) = max
-                && index > max
-            {
-                return false;
-            }
-            true
-        });
+/// The properties a feature list filters and sorts on.
+const FEATURE_REGISTRY: [Property; 1] = [Property::TimelineIndex];
+
+/// Filters, sorts and pages the collected features. A short list asked for without
+/// list controls comes back whole as `features` and `count`; any other list also
+/// carries `pagination`, and `count` is the number returned.
+fn feature_page(features: Vec<Value>, args: &Value, feature_type: &str) -> Value {
+    let timeline_index =
+        |_: Property, feature: &Value| feature["summary"]["timelineIndex"].as_f64().unwrap_or(-1.0);
+    let page = match filter_and_paginate(features, args, &FEATURE_REGISTRY, timeline_index) {
+        Ok(page) => page,
+        Err(message) => return error(message),
+    };
+    let returned = page.items.len();
+    // Keys in the order the response object holds them.
+    let mut object = Map::new();
+    object.insert("count".to_owned(), json!(returned));
+    object.insert("features".to_owned(), json!(page.items));
+    let message = if page.auto_paginated {
+        "Queried the features; the long list was paged automatically".to_owned()
+    } else if page.has_pagination {
+        "Queried the features with paging".to_owned()
+    } else if page.has_filters {
+        "Queried the features with filters".to_owned()
+    } else {
+        format!("Found {returned} feature(s) of type '{feature_type}'")
+    };
+    object.insert("message".to_owned(), json!(message));
+    if page.auto_paginated || page.has_pagination || page.has_filters {
+        object.insert(
+            "pagination".to_owned(),
+            json!({
+                "autoPaginated": page.auto_paginated,
+                "hasMore": page.has_more,
+                "limit": page.limit,
+                "offset": page.offset,
+                "returnedCount": returned,
+                "totalAvailable": page.total,
+            }),
+        );
     }
-    let count = features.len();
-    // Sort and paginate like the list queries (§3.4).
-    match paginate(features, args, None, None) {
-        Ok((page, pagination)) => {
-            let mut object = Map::new();
-            object.insert("success".to_owned(), json!(true));
-            object.insert("features".to_owned(), json!(page));
-            object.insert("count".to_owned(), json!(count));
-            with_pagination(object, pagination)
-        }
-        Err(message) => error(message),
-    }
+    object.insert("success".to_owned(), json!(true));
+    Value::Object(object)
 }
 
 fn pattern_query(design: &Design, args: &Value, kind: &str, tokens: &mut TokenCache) -> Value {
@@ -2052,6 +2060,38 @@ mod tests {
         assert_eq!(query("hole")["count"], 1);
         // The word must match exactly.
         assert!(query("Hole")["error"].is_string());
+    }
+
+    #[test]
+    fn feature_query_sorts_on_timeline_index_and_reports_the_page() {
+        let mut design = design();
+        for _ in 0..3 {
+            design.add_feature(FeatureClass::Fillet, &[]).unwrap();
+        }
+        let mut tokens = TokenCache::new();
+        let mut buffers = TokenBufferStore::new();
+        let mut query = |args: Value| run(&design, &args, &mut tokens, &mut buffers, None, None);
+        let plain = query(json!({"queryType": "feature", "featureType": "fillet"}));
+        assert!(plain.get("pagination").is_none());
+        let value = query(json!({"queryType": "feature", "featureType": "fillet",
+            "sortBy": "timelineIndex", "sortOrder": "descending", "limit": 2}));
+        let indices: Vec<i64> = value["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["summary"]["timelineIndex"].as_i64().unwrap())
+            .collect();
+        assert_eq!(indices, [2, 1]);
+        assert_eq!(value["count"], 2);
+        assert_eq!(
+            value["pagination"],
+            json!({"autoPaginated": false, "hasMore": true, "limit": 2, "offset": 0,
+                   "returnedCount": 2, "totalAvailable": 3})
+        );
+        // A limit above the maximum is refused, not clamped.
+        let value =
+            query(json!({"queryType": "feature", "featureType": "fillet", "limit": 99_999}));
+        assert!(value["error"].is_string());
     }
 
     #[test]
