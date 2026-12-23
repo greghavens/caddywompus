@@ -10,6 +10,7 @@
 //! - [`model`]: the design geometry CAM references (the seam with the design layer).
 //! - [`nesting`]: sheet nesting studies, results and their DXF export.
 //! - [`holes`]: hole recognition, the Hole Manager, hole machining and hole filters.
+//! - [`library`]: the CAM manager, library manager and the local asset libraries.
 //! - [`machining_plan`]: Automated CAM machining plans.
 //! - [`inspection`]: inspection and PMI schema validation, metrology fitting, probing results.
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
@@ -48,6 +49,7 @@ pub mod expr;
 pub mod extended_enums;
 pub mod holes;
 pub mod inspection;
+pub mod library;
 pub mod machine;
 pub mod machining_plan;
 pub mod metaparams;
