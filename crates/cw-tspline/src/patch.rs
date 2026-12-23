@@ -5,8 +5,10 @@
 use std::collections::BTreeSet;
 
 use crate::face_frame::FaceFrame;
-use crate::grip_walker::{GripLine, Groups, sector_form};
+use crate::grip_walker::{GripLine, GripWalker, Groups, sector_form};
+use crate::knots::KnotVectors;
 use crate::repair::{has_many_knot_edges, is_creased, is_fully_clamped, is_sharp};
+use crate::walker::AT_VERTEX;
 use crate::walker::Links;
 
 /// The faces, vertices and edges of a patch, and the faces added to close
@@ -196,6 +198,11 @@ pub(crate) struct PatchMesh {
     pub nodes: Vec<PatchNode>,
     /// The node of [`PatchMesh::grip`], `-1` until it is added.
     pub home: i32,
+    /// The ring direction of the home node's first half-edge, `-1` for
+    /// none found.
+    pub slot: i32,
+    /// The distinct knot intervals the patch edges index.
+    pub knots: Vec<f64>,
 }
 
 /// The lookups a patch mesh is built with.
@@ -215,6 +222,7 @@ impl PatchMesh {
             grip,
             positions: 4,
             home: NONE,
+            slot: NONE,
             ..Self::default()
         }
     }
@@ -1269,5 +1277,560 @@ impl PatchMesh {
             }
         }
         true
+    }
+}
+
+/// The ring of half-edges round a patch node, padded to four spokes on
+/// the border: a node with fewer than four edges that is on the border
+/// gets empty spokes after each border half-edge.
+#[derive(Clone, Copy, Debug)]
+struct NodeRing {
+    start: i32,
+    cur: i32,
+    k: i32,
+    idx: i32,
+    sub: i32,
+    count: i32,
+    pad: i32,
+}
+
+impl NodeRing {
+    fn new(mesh: &PatchMesh, node: i32) -> Self {
+        let h0 = usize::try_from(node)
+            .ok()
+            .and_then(|n| mesh.nodes.get(n))
+            .map_or(NONE, |n| n.half_edge);
+        let mut ring = NodeRing {
+            start: h0,
+            cur: h0,
+            k: 0,
+            idx: 0,
+            sub: 0,
+            count: 0,
+            pad: NONE,
+        };
+        if h0 == NONE {
+            return ring;
+        }
+        let mut border = false;
+        let mut h = h0;
+        loop {
+            if mesh.face_of(h) == NONE {
+                border = true;
+            }
+            h = mesh.next(PatchMesh::twin(h));
+            ring.count += 1;
+            if h == h0 || ring.count > 2 * mesh.edges.len() as i32 {
+                break;
+            }
+        }
+        if border {
+            ring.pad = if ring.count < 4 { 4 - ring.count } else { 0 };
+        }
+        if mesh.node_of(h0) == mesh.home {
+            ring.idx = if mesh.positions == 0 {
+                0
+            } else {
+                mesh.slot.rem_euclid(mesh.positions)
+            };
+        }
+        ring.k = ring.idx;
+        ring
+    }
+
+    fn total(&self) -> i32 {
+        if self.pad < 1 {
+            self.count
+        } else {
+            self.count + self.pad
+        }
+    }
+
+    /// One spoke back round the ring.
+    fn back(&mut self, mesh: &PatchMesh) {
+        self.idx -= 1;
+        if self.idx < 0 {
+            self.idx = self.total() - 1;
+        }
+        if self.sub < 1 {
+            self.cur = mesh.next(PatchMesh::twin(self.cur));
+            if mesh.face_of(self.cur) == NONE {
+                self.sub = self.pad;
+            }
+        } else {
+            self.sub -= 1;
+        }
+    }
+
+    /// Steps back to the spoke of half-edge `h`.
+    fn seek(&mut self, mesh: &PatchMesh, h: i32) {
+        let k = self.idx;
+        self.k = k;
+        loop {
+            if self.cur == h && self.sub == 0 {
+                break;
+            }
+            self.back(mesh);
+            if self.idx == k {
+                break;
+            }
+        }
+        self.k = self.idx;
+    }
+
+    /// The ring at the far end of the current spoke, turned to the spoke
+    /// straight on; `None` (stop) where that ring is not four spokes.
+    fn across(&self, mesh: &PatchMesh) -> Option<NodeRing> {
+        let t = PatchMesh::twin(self.cur);
+        let mut far = NodeRing::new(mesh, mesh.node_of(t));
+        far.seek(mesh, t);
+        if far.total() != 4 {
+            return None;
+        }
+        far.back(mesh);
+        far.back(mesh);
+        far.k = far.idx;
+        Some(far)
+    }
+}
+
+/// The line of grips of an edge a grip stands on, counted from the
+/// edge's own line.
+fn line_index(groups: &Groups<'_>, grip: i32, edge: i32) -> i32 {
+    let links = groups.links();
+    let v = groups.owner(grip);
+    if !groups.has_group(v) {
+        return 0;
+    }
+    let pos = links.ring_position(links.edge_leaving(edge, v));
+    let leaves = links.vertex(first_link(links, edge)) == v;
+    let (s, a, b) = groups.offsets_of(grip);
+    let n = links.positions(v);
+    let (before, after) = if n == 0 {
+        (0, 0)
+    } else {
+        ((pos - 1).rem_euclid(n), (pos + 1).rem_euclid(n))
+    };
+    let mut t = 0;
+    if (s, a, b) != (0, 0, 0) {
+        if s == pos {
+            t = -b;
+        } else if s == after {
+            t = -a;
+        } else if s == before {
+            t = a;
+        } else if s
+            == if n == 0 {
+                0
+            } else {
+                (before - 1).rem_euclid(n)
+            }
+        {
+            t = b;
+        }
+    }
+    if leaves {
+        groups.cross_count(v, pos) - 1 + t
+    } else if groups.cross_count(v, before) == groups.line_count(v, pos) {
+        groups.line_count(v, before) - t - 1
+    } else {
+        -t
+    }
+}
+
+/// No knot interval index: a span that does not exist.
+pub(crate) const NO_INTERVAL: u16 = 0x7fff;
+
+impl PatchMesh {
+    /// The index of a knot interval in the patch's table, added at the
+    /// end when new; [`NO_INTERVAL`] for a negative one.
+    fn knot_index(&mut self, value: f64) -> u16 {
+        if value < 0.0 {
+            return NO_INTERVAL;
+        }
+        if let Some(i) = self.knots.iter().position(|&k| k == value) {
+            return i as u16;
+        }
+        self.knots.push(value);
+        (self.knots.len() - 1) as u16
+    }
+
+    /// Walks from a border half-edge along the border past three-edge
+    /// nodes and creased edges; whether it ends at a node that is not
+    /// three-edged (or back where it started).
+    fn border_run(&self, h: &mut i32) -> bool {
+        let mut x = *h;
+        if self.face_of(x) != NONE {
+            x = PatchMesh::twin(x);
+            *h = x;
+            if self.face_of(x) != NONE {
+                return false;
+            }
+        }
+        let start = x;
+        if self.valence(self.node_of(x)) == 3 {
+            loop {
+                x = self.prev(x);
+                *h = x;
+                if x == start || self.valence(self.node_of(x)) != 3 {
+                    break;
+                }
+            }
+        }
+        let mut cur = x;
+        let mut y = x;
+        loop {
+            let pair = usize::try_from(y >> 1)
+                .ok()
+                .filter(|&p| p < self.edges.len());
+            let Some(pair) = pair else {
+                return false;
+            };
+            if y == NONE || self.edges[pair].flags & EDGE_CREASED == 0 {
+                return false;
+            }
+            cur = self.next(cur);
+            *h = cur;
+            if self.valence(self.node_of(cur)) != 3 || cur == x {
+                return true;
+            }
+            y = cur;
+        }
+    }
+
+    /// Sets the knot interval index (and, unless `mark` is `None`, the
+    /// mark) of half `which` of every edge along a run from `h`: round a
+    /// face's border, or across three-edge nodes.
+    fn set_run(&mut self, h: i32, index: u16, mark: Option<bool>, which: u8) {
+        let start = h;
+        let mut h = h;
+        if h == NONE {
+            return;
+        }
+        loop {
+            let pair = (h >> 1) as usize;
+            let f = &mut self.edges[pair].flags;
+            if which == 0 {
+                *f = (*f & 0xffff_8000) | u32::from(index);
+            } else {
+                *f = (u32::from(index) << 16) | (*f & 0x8000_ffff);
+            }
+            if let Some(on) = mark {
+                let bit = if which == 0 {
+                    EDGE_CREASED
+                } else {
+                    0x8000_0000
+                };
+                if on {
+                    *f |= bit;
+                } else {
+                    *f &= !bit;
+                }
+            }
+            h = if self.face_of(h) == NONE {
+                self.next(h)
+            } else {
+                let p = self.prev(PatchMesh::twin(h));
+                if p == NONE { NONE } else { PatchMesh::twin(p) }
+            };
+            if h == start || h == NONE || self.valence(self.node_of(h)) != 3 {
+                return;
+            }
+        }
+    }
+}
+
+/// The walk direction of ring offset `k` (6, none, past the fourth).
+fn walk_direction(k: i32) -> Option<usize> {
+    const WALK: [usize; 4] = [0, 3, 2, 1];
+    usize::try_from(k).ok().and_then(|k| WALK.get(k).copied())
+}
+
+/// Gives the patch edges their knot intervals: finds which ring direction
+/// of the patch's grip each spoke of its node is, then walks each spoke's
+/// two spans (from the grip's knot vectors at a four-way vertex, by grip
+/// walk elsewhere) onto the edges along it, and evens out the edges round
+/// each face corner whose node has more than three edges.
+pub(crate) fn assign_knots(
+    mesh: &mut PatchMesh,
+    maps: &PatchMaps,
+    strips: &std::collections::BTreeMap<(i32, i32), i32>,
+    groups: &Groups<'_>,
+    kv: Option<&KnotVectors>,
+) {
+    let links = groups.links();
+    mesh.slot = NONE;
+    let g = mesh.grip;
+    let n = if groups.is_position(g) {
+        links.positions(groups.owner(g))
+    } else {
+        4
+    };
+    for k in 0..n {
+        let mut gw = GripWalker::new(groups, g, k);
+        if !gw.inner.valid {
+            continue;
+        }
+        let before = if gw.grouped {
+            (gw.s, gw.a, gw.b)
+        } else {
+            (0, 0, -1)
+        };
+        let edge_before = if gw.inner.turn == 0 {
+            links.edge(gw.inner.link)
+        } else {
+            NONE
+        };
+        gw.step(groups);
+        if !gw.inner.valid {
+            continue;
+        }
+        let mut pe = NONE;
+        if gw.value == 0.0 {
+            let after = if gw.grouped {
+                (gw.s, gw.a, gw.b)
+            } else {
+                (0, 0, -1)
+            };
+            if after != (0, 0, -1) {
+                let w = gw.inner_vertex(groups);
+                let key = step_key(before, after, links.positions(w));
+                if let Some(&e) = maps.lines.get(&(w, key.0, key.1, key.2)) {
+                    pe = e;
+                }
+            }
+        } else {
+            let here = gw.grip_here(groups);
+            if edge_before != NONE && here != NONE {
+                let k2 = line_index(groups, here, edge_before);
+                if let Some(&e) = strips.get(&(edge_before, k2)) {
+                    pe = e;
+                }
+            }
+        }
+        if pe != NONE {
+            let home = mesh.home;
+            if mesh.node_of(2 * pe) == home {
+                mesh.slot = k;
+                mesh.nodes[home as usize].half_edge = 2 * pe;
+                break;
+            }
+            if mesh.node_of(2 * pe + 1) == home {
+                mesh.slot = k;
+                mesh.nodes[home as usize].half_edge = 2 * pe + 1;
+                break;
+            }
+        }
+    }
+    let mut ring = NodeRing::new(mesh, mesh.home);
+    let first = ring.idx;
+    while ring.idx != 0 {
+        ring.back(mesh);
+        if ring.idx == first {
+            break;
+        }
+    }
+    let start = ring.idx;
+    let mut k = ring.idx;
+    let mut cur = ring.cur;
+    let mut sub = ring.sub;
+    loop {
+        let mut it = NodeRing {
+            cur,
+            sub,
+            k,
+            idx: k,
+            ..ring
+        };
+        let mut gw = if n != 4 {
+            Some(GripWalker::new(groups, g, k))
+        } else {
+            None
+        };
+        let f = mesh.face_of(cur);
+        if f != NONE {
+            even_corners(mesh, f);
+        }
+        let mut assigned = 0;
+        for i in 0..2usize {
+            let mut value = -1.0;
+            let mut mark = false;
+            if n == 4 {
+                if let (Some(d), Some(kv)) = (walk_direction(k), kv) {
+                    value = kv.spans[d][i];
+                    if i == 1 {
+                        mark = kv.is_marked(d, 1);
+                    }
+                }
+            } else if let Some(gw) = gw.as_mut().filter(|w| w.inner.valid) {
+                let step = i == 0 || gw.inner.param != AT_VERTEX || {
+                    let w = links.vertex(gw.inner.link);
+                    links.positions(w) == 4
+                        && links.vertex_record(w).1 != crate::tsm::VertexDirection::Invalid
+                };
+                if step {
+                    gw.step(groups);
+                    value = gw.value;
+                }
+            }
+            if it.sub == 0 && it.cur != NONE {
+                match it.across(mesh) {
+                    Some(next) => it = next,
+                    None => break,
+                }
+                continue;
+            }
+            let mut blocked = false;
+            if let Some(kv) = kv
+                && let Some(d) = walk_direction(k)
+                && kv.spans[d][1] < 0.0
+            {
+                blocked = true;
+            }
+            if assigned < i as i32 {
+                blocked = true;
+            }
+            let flag = if assigned != 0 { Some(mark) } else { None };
+            let which = assigned as u8;
+            if it.pad == 2 {
+                let mut target = it.cur;
+                let w = if it.sub == 1 {
+                    0
+                } else if mesh.face_of(it.cur) == NONE && it.sub < 2 {
+                    it.sub + 1
+                } else {
+                    let p = mesh.prev(it.cur);
+                    target = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                    0
+                };
+                let chosen = if w == 0 { target } else { NONE };
+                let go = !blocked || {
+                    let mut probe = chosen;
+                    !mesh.border_run(&mut probe)
+                };
+                if go {
+                    let index = mesh.knot_index(value);
+                    mesh.set_run(chosen, index, flag, which);
+                }
+            } else {
+                let (first, w1) = if it.sub < 1 {
+                    let x = mesh.next(PatchMesh::twin(it.cur));
+                    let w = if mesh.face_of(x) == NONE {
+                        it.pad
+                    } else {
+                        it.sub
+                    };
+                    (x, w)
+                } else {
+                    (it.cur, it.sub - 1)
+                };
+                let (second, w2) = if mesh.face_of(it.cur) == NONE && it.sub < it.pad {
+                    (it.cur, it.sub + 1)
+                } else {
+                    let p = mesh.prev(it.cur);
+                    (if p == NONE { NONE } else { PatchMesh::twin(p) }, 0)
+                };
+                let go = !blocked || {
+                    let mut probe = if w2 == 0 { second } else { NONE };
+                    !mesh.border_run(&mut probe)
+                };
+                if go {
+                    let index = mesh.knot_index(value);
+                    mesh.set_run(if w1 == 0 { first } else { NONE }, index, flag, which);
+                    mesh.set_run(if w2 == 0 { second } else { NONE }, index, flag, which);
+                }
+            }
+            assigned += 1;
+        }
+        k += 1;
+        if k >= ring.total() {
+            k = 0;
+        }
+        if mesh.face_of(cur) == NONE && sub < ring.pad {
+            sub += 1;
+        } else {
+            let p = mesh.prev(cur);
+            cur = if p == NONE { NONE } else { PatchMesh::twin(p) };
+            sub = 0;
+        }
+        if k == start {
+            return;
+        }
+    }
+}
+
+/// Evens out the knot intervals round each corner of patch face `f`
+/// whose node has more than three edges: the edges on either side of a
+/// border run there take each other's lengths.
+fn even_corners(mesh: &mut PatchMesh, f: i32) {
+    let h0 = mesh.faces[f as usize];
+    let mut h = h0;
+    loop {
+        let node = mesh.node_of(h);
+        if node != NONE && mesh.valence(node) > 3 {
+            let s = mesh.nodes[node as usize].half_edge;
+            let mut t = s;
+            if s != NONE {
+                loop {
+                    if mesh.face_of(t) == NONE {
+                        let mut probe = t;
+                        if mesh.border_run(&mut probe) {
+                            let mut probe = mesh.prev(t);
+                            if mesh.border_run(&mut probe) {
+                                break;
+                            }
+                        }
+                        let p = mesh.prev(t);
+                        let u = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                        let lt = mesh.edges[(t >> 1) as usize].length;
+                        let lu = usize::try_from(u >> 1)
+                            .ok()
+                            .and_then(|i| mesh.edges.get(i))
+                            .map_or(0.0, |e| e.length);
+                        let it = mesh.knot_index(lt);
+                        let iu = if lu.is_nan() {
+                            NO_INTERVAL
+                        } else {
+                            mesh.knot_index(lu)
+                        };
+                        mesh.set_low_run(t, iu);
+                        mesh.set_low_run(u, it);
+                        break;
+                    }
+                    let p = mesh.prev(t);
+                    t = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                    if t == s || t == NONE {
+                        break;
+                    }
+                }
+            }
+        }
+        h = mesh.next(h);
+        if h == h0 || h == NONE {
+            break;
+        }
+    }
+}
+
+impl PatchMesh {
+    /// Sets the low knot interval index along a run from `h` (see
+    /// [`PatchMesh::set_run`]), without touching the marks.
+    fn set_low_run(&mut self, h: i32, index: u16) {
+        let start = h;
+        let mut h = h;
+        while h != NONE {
+            let pair = (h >> 1) as usize;
+            let f = &mut self.edges[pair].flags;
+            *f = (*f & 0xffff_8000) | u32::from(index);
+            h = if self.face_of(h) == NONE {
+                self.next(h)
+            } else {
+                let p = self.prev(PatchMesh::twin(h));
+                if p == NONE { NONE } else { PatchMesh::twin(p) }
+            };
+            if h == start || h == NONE || self.valence(self.node_of(h)) != 3 {
+                return;
+            }
+        }
     }
 }
