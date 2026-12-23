@@ -624,16 +624,26 @@ pub(crate) mod tests {
         assert!(i.set_opacity(-1).is_err());
         i.set_opacity(0).unwrap();
         assert_eq!(i.opacity(), 0);
-        let skew = Matrix3::from_coordinate_system(
-            Point2::new(0.0, 0.0),
-            Vector2::new(1.0, 0.0),
-            Vector2::new(1.0, 1.0),
-        );
-        assert!(i.set_transform(skew).is_err());
-        i.flip_horizontal();
-        assert_eq!(i.transform().m[0][0], -DEFAULT_CM_PER_PIXEL);
-        i.flip_vertical();
-        assert_eq!(i.transform().m[1][1], -DEFAULT_CM_PER_PIXEL);
+        // 200 × 100: a 1 × 0.5 frame centred on the plane origin.
+        let frame_of = |o: (f64, f64), x: (f64, f64), y: (f64, f64)| {
+            Matrix3::from_coordinate_system(
+                Point2::new(o.0, o.1),
+                Vector2::new(x.0, x.1),
+                Vector2::new(y.0, y.1),
+            )
+        };
+        assert_eq!(i.transform(), frame_of((-0.5, -0.25), (1.0, 0.0), (0.0, 0.5)));
+        // Flips keep the image in place.
+        assert!(i.flip_horizontal());
+        assert_eq!(i.transform(), frame_of((0.5, -0.25), (-1.0, 0.0), (0.0, 0.5)));
+        assert!(i.flip_vertical());
+        assert_eq!(i.transform(), frame_of((0.5, 0.25), (-1.0, 0.0), (0.0, -0.5)));
+        // Any matrix is kept on the input, and flips then apply to it.
+        let skew = frame_of((0.0, 0.0), (1.0, 0.0), (1.0, 1.0));
+        assert!(i.set_transform(skew));
+        assert_eq!(i.transform(), skew);
+        assert!(i.flip_horizontal());
+        assert_eq!(i.transform(), frame_of((1.0, 0.0), (-1.0, 0.0), (1.0, 1.0)));
         assert!(
             i.set_creation_occurrence(&geo, Some(OccurrencePath(vec![1, 2, 3])))
                 .is_err()
@@ -670,8 +680,8 @@ pub(crate) mod tests {
         c.is_light_bulb_on = false;
         assert!(!c.is_visible(true, true));
         let corners = c.corners();
-        assert_eq!(corners[0], Point3::new(-1.0, -0.5, 5.0));
-        assert_eq!(corners[2], Point3::new(1.0, 0.5, 5.0));
+        assert_eq!(corners[0], Point3::new(-0.5, -0.25, 5.0));
+        assert_eq!(corners[2], Point3::new(0.5, 0.25, 5.0));
         assert!(c.set_image_filename(Some("/nonexistent.png")).is_err());
         assert_eq!(c.image_filename(), img);
         let out = c
@@ -687,32 +697,89 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn default_placement_and_naming() {
-        // U-IMG-1, U-IMG-2, U-RND-IMG-NAME: 0.01 cm per pixel centred on the plane origin,
-        // the transform kept in plane coordinates, the feature named after the file.
+    fn default_frame_naming_and_feature_transform() {
+        // Wide, tall and square images: the longer side is 1 cm, centred on the plane origin.
+        assert_eq!(
+            default_canvas_transform((400, 100)),
+            Matrix3::from_coordinate_system(
+                Point2::new(-0.5, -0.125),
+                Vector2::new(1.0, 0.0),
+                Vector2::new(0.0, 0.25),
+            )
+        );
+        assert_eq!(
+            default_canvas_transform((100, 400)),
+            Matrix3::from_coordinate_system(
+                Point2::new(-0.125, -0.5),
+                Vector2::new(0.25, 0.0),
+                Vector2::new(0.0, 1.0),
+            )
+        );
+        let third = f64::from(1.0_f32 / 3.0_f32);
+        assert_eq!(default_canvas_transform((300, 100)).m[1][1], third);
         let (dir, img) = image_file("defaults");
         let geo = Geo { parametric: true };
-        let input = CanvasInput::new(
+        let mut input = CanvasInput::new(
             &geo,
             Some(&img),
             Some(PlanarHost::Entity(EntityRef::Face(1))),
         )
         .unwrap();
-        assert_eq!(input.transform(), default_canvas_transform());
+        // A flip of the frame alone is not kept: add makes the frame again from the image.
+        input.flip_horizontal();
         let mut cs = Canvases::default();
         let id = cs.add(&input);
-        let c = cs.get_mut(id).unwrap();
-        assert_eq!(c.transform(), input.transform());
-        assert_eq!(c.name, "logo");
+        assert_eq!(cs.get_mut(id).unwrap().transform(), default_canvas_transform((200, 100)));
+        // Names: the file name cut at its last dot, made unique among the canvases.
+        let id2 = cs.add(&input);
+        assert_eq!(cs.get_mut(id).unwrap().name, "logo");
+        assert_eq!(cs.get_mut(id2).unwrap().name, "logo 1");
+        let id3 = cs.add(&input);
+        assert_eq!(cs.get_mut(id3).unwrap().name, "logo 2");
+        let dotted = dir.join("a.b.png");
+        std::fs::copy(&img, &dotted).unwrap();
+        input.set_image_filename(dotted.to_str()).unwrap();
+        let id4 = cs.add(&input);
+        assert_eq!(cs.get_mut(id4).unwrap().name, "a.b");
+        let bare = dir.join(".png");
+        std::fs::copy(&img, &bare).unwrap();
+        input.set_image_filename(bare.to_str()).unwrap();
+        let id5 = cs.add(&input);
+        assert_eq!(cs.get_mut(id5).unwrap().name, "Canvas");
+        let id6 = cs.add(&input);
+        assert_eq!(cs.get_mut(id6).unwrap().name, "Canvas 1");
+        // A matrix set on the input is used as it is.
+        let skew = Matrix3::from_coordinate_system(
+            Point2::new(1.0, 2.0),
+            Vector2::new(1.0, 0.0),
+            Vector2::new(1.0, 1.0),
+        );
+        input.set_transform(skew);
+        let id7 = cs.add(&input);
+        let c = cs.get_mut(id7).unwrap();
+        assert_eq!(c.transform(), skew);
+        // The feature's setter: the same matrix is accepted; others need perpendicular axes.
+        assert!(c.set_transform(skew).unwrap());
+        let other = Matrix3::from_coordinate_system(
+            Point2::new(0.0, 0.0),
+            Vector2::new(2.0, 1e-11),
+            Vector2::new(0.0, 1.0),
+        );
+        assert!(c.set_transform(other).is_err());
+        let zero = Matrix3::from_coordinate_system(
+            Point2::new(0.0, 0.0),
+            Vector2::new(0.0, 0.0),
+            Vector2::new(0.0, 1.0),
+        );
+        assert!(c.set_transform(zero).unwrap());
+        let mut nan = zero;
+        nan.m[0][0] = f64::NAN;
+        assert!(c.set_transform(nan).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_image_replacement() {
-        // U-IMG-7: a failed replacement keeps the old file name and image; a successful
-        // one re-embeds and reports the new name.
+    fn image_replacement_keeps_the_old_image_on_failure() {
         let (dir, img) = image_file("replace");
         let (dir2, other) = image_file("replace2");
         let geo = Geo { parametric: true };
