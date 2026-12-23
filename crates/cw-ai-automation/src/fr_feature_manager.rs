@@ -3,6 +3,8 @@
 //! persistent tag; here a face's index is its tag.
 
 use std::collections::BTreeSet;
+
+use crate::found_feature::FoundFeature;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether recognition runs on selected faces only.
@@ -20,7 +22,7 @@ pub fn set_selective_fr(on: bool) {
 }
 
 /// The feature manager's run state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrFeatureManager {
     /// Faces recognition must not remove, in the order first added.
     pub non_removed_faces: Vec<usize>,
@@ -33,6 +35,12 @@ pub struct FrFeatureManager {
     /// The faces of the source body, keyed by tag; a working-copy face shares its
     /// source face's tag.
     pub source_faces: BTreeSet<usize>,
+    /// The features found, in the order found, on the source body's faces.
+    pub features: Vec<FoundFeature>,
+    /// The shells of the working copy when the run began.
+    pub shells: Vec<usize>,
+    /// The tags of found features' faces the working copy would not give up.
+    pub undeleted_face_tags: Vec<usize>,
 }
 
 impl FrFeatureManager {
