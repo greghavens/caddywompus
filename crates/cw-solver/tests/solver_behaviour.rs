@@ -2837,7 +2837,7 @@ fn symmetric_ellipses_mirror_the_centre_and_the_major_axis() {
     let h = s
         .add_constraint(Constraint2D::SymmetricEllipses {
             geom: pair(0, 1),
-            ellipse1: e.clone(),
+            ellipse1: e,
             ellipse2: e,
             line1: Local::pt(3.0, 0.0),
             line2: Local::pt(3.0, 1.0),
