@@ -997,9 +997,9 @@ impl Graph {
         Ok(())
     }
 
-    /// `GraphNodePin.disconnect(otherPin)`: the same checks as [`Self::connect`]; then it
-    /// succeeds only if a connector currently joins the two pins (either argument order),
-    /// otherwise code 3.
+    /// `GraphNodePin.disconnect(otherPin)`: the same checks as [`Self::connect`]; then an
+    /// undoable disconnect request; it succeeds only if a connector currently joins the two
+    /// pins (either argument order), otherwise code 3.
     pub fn disconnect(
         &mut self,
         a: PinRef,
@@ -1008,6 +1008,7 @@ impl Graph {
     ) -> Result<(), VolumeError> {
         ctx.check()?;
         let (source, target) = self.connector_pins(a, b)?;
+        self.log.push(GraphRequest::Disconnect { source, target });
         match self
             .connectors
             .iter()
@@ -1522,14 +1523,27 @@ mod tests {
         // Succeeds only if a connector currently joins the two pins.
         graph.disconnect(a_out, b_in, &ctx).unwrap();
         assert!(graph.connectors().is_empty());
+        // The disconnect ran and is logged, the request naming both pins.
+        assert_eq!(graph.request_log().count(), 4); // two adds, the connect, the disconnect
+        assert_eq!(
+            graph.request_log().entries()[3],
+            GraphRequest::Disconnect {
+                source: a_out,
+                target: b_in,
+            }
+        );
         let err = graph.disconnect(a_out, b_in, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::NoConnector);
+        // The refused request ran too — like a refused connect it is logged.
+        assert_eq!(graph.request_log().count(), 5);
         // Same checks as connect.
         graph.connect(a_out, b_in, &ctx).unwrap();
         let err = graph
             .disconnect(a_out, b_in, &EditContext::blocked())
             .unwrap_err();
         assert_eq!(err, VolumeError::EditPrecondition);
+        // The blocked context refuses before anything runs.
+        assert_eq!(graph.request_log().count(), 6); // two adds, two connects
     }
 
     #[test]
@@ -1813,6 +1827,8 @@ mod tests {
             "atan2(x)",
             "clamp(x,1)",
             "select(1,2,3)",
+            "sin(x,1)",
+            "pow(2,3,4)",
         ] {
             assert!(
                 !usable("FunctionScalarToScalar", &[("function", text(bad))]),
@@ -1820,8 +1836,8 @@ mod tests {
             );
         }
         for good in [
-            "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "sin(x,1)",
-            "2^3^2", "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
+            "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "2^3^2",
+            "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
         ] {
             assert!(
                 usable("FunctionScalarToScalar", &[("function", text(good))]),

@@ -100,8 +100,6 @@ pub mod failure {
     /// join (the flange runs along more than one edge).
     pub const CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN: &str =
         "CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN";
-    /// Corner closure: a closure validation failed (§10.4).
-    pub const CORNER_CLOSURE_FAILURE: &str = "CORNER_CLOSURE_FAILURE";
     /// Unfold: the solver failed (§13.4).
     pub const UNFOLD_ERROR: &str = "UNFOLD_ERROR";
     /// Unfold: the unfolded result interferes with itself (§13.5 step 5).
@@ -112,6 +110,9 @@ pub mod failure {
     pub const UNFOLD_FEATURE_NO_STATIONARY_FACE: &str = "UNFOLD_FEATURE_NO_STATIONARY_FACE";
     /// Unfold: no bends for the stationary face (§13.4).
     pub const UNFOLD_NO_BENDS_FOR_STATIONARAY: &str = "UNFOLD_NO_BENDS_FOR_STATIONARAY";
+    /// Unfold: the face surface is not ruled (toolkit SMRESULT code 81, registered
+    /// in the NaSheetmetal string table).
+    pub const SM_UNFOLD_FACE_NOT_RULED: &str = "SM_UNFOLD_FACE_NOT_RULED";
     /// Refold: no valid input (§13.4).
     pub const REFOLD_NO_VALID_INPUT: &str = "REFOLD_NO_VALID_INPUT";
     /// Refold: no body input (§13.4, §13.5).

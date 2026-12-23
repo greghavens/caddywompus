@@ -16,7 +16,8 @@
 //! **Structure.** A function name followed by a group takes the group as its argument list;
 //! the arguments are every operand the group's comma-separated pieces reduce to, operands that
 //! do not compile are dropped, then the count is checked (one-argument functions need 1,
-//! `atan2`/`pow`/`mod` 2, `clamp` 3, `select` 4; extra arguments are ignored). A variadic
+//! `atan2`/`pow`/`mod` 2, `clamp` 3, `select` 4; a fixed-arity call with any other count,
+//! extras included, does not compile). A variadic
 //! function without a group takes no arguments; a variadic argument list that ends up empty
 //! does not compile, and so does a fixed-arity name without a group (the constants `pi`, `pi2`
 //! and `e` stand alone). In each piece a prefix `-` (first, or right after another operator)
@@ -28,21 +29,12 @@
 //! formula, compiles to its first operand (`2 3` is 2, `1,2` is 1); an empty formula, or one
 //! whose first item is an operator, does not compile.
 //!
-//! **Functions.** One-argument `cos`, `sin`, `tan`, `cosh`, `sinh`, `tanh`, `acos`, `asin`,
-//! `atan`, `exp`, `log` (natural), `sqrt`, `abs`, `floor`, `ceil`, `round`, `isnan` (1 or 0);
-//! two-argument `atan2`, `pow`, `mod`; `clamp(x, lo, hi)` = min(hi, max(x, lo)) (a NaN `x`
-//! stays NaN); `select(a, b, p, q)` = p when a < b, otherwise q; variadic `min`, `max`
-//! (no arguments give 0), `sum`, `product`, `norm` (none: 0; one: absolute value; several:
-//! square root of the sum of squares), `norm2` (sum of squares) and `rnd`. Constants `pi`,
-//! `pi2` (2π) and `e`.
-//!
-//! **`rnd`.** Each thread has three Mersenne Twister (mt19937) generators, one per form; a
-//! uniform value is `((g2 << 21) + (g1 >> 11))·2⁻⁵³` from two consecutive 32-bit draws.
-//! `rnd()` uses a generator seeded from system randomness, so it differs between runs.
-//! `rnd(x)` uses a generator seeded with 5489 on first use in the thread and returns
-//! `lo + (hi − lo)·u` with `lo = min(0, x)`, `hi = max(0, x)`. `rnd(a, b, …)` uses a third
-//! generator seeded with 5489 and returns `lo + (hi − lo)·u` with `lo = min(a, b)`,
-//! `hi = max(a, b)` (further arguments are ignored).
+//! **Functions.** One-argument `cos`, `sin`, `tan`, `acos`, `asin`, `atan`, `exp`, `log`
+//! (natural), `sqrt`, `abs`, `floor`, `ceil`, `round`, `isnan` (1 or 0); two-argument
+//! `atan2`, `pow`, `mod`; `clamp(x, lo, hi)` = min(hi, max(x, lo)) (a NaN `x` stays NaN);
+//! `select(a, b, p, q)` = p when a < b, otherwise q; variadic `min`, `max` (no arguments
+//! give 0), `norm` (none: 0; one: absolute value; several: square root of the sum of
+//! squares), `norm2` (sum of squares). Constants `pi`, `pi2` (2π) and `e`.
 //!
 //! A compiled formula evaluates with plain IEEE arithmetic and never fails: NaN and the
 //! infinities pass through. The `Function*` nodes bind `x`; `x`, `y`; `x`, `y`, `z`; or `x`,
@@ -108,12 +100,6 @@ pub enum Function {
     Sin,
     /// `tan`.
     Tan,
-    /// `cosh`.
-    Cosh,
-    /// `sinh`.
-    Sinh,
-    /// `tanh`.
-    Tanh,
     /// `acos`.
     Acos,
     /// `asin`.
@@ -150,16 +136,10 @@ pub enum Function {
     Min,
     /// Variadic; 0 arguments give 0.
     Max,
-    /// Variadic sum.
-    Sum,
-    /// Variadic product.
-    Product,
     /// Variadic norm: 0 → 0, one → absolute value, several → sqrt of the sum of squares.
     Norm,
     /// Sum of squares.
     Norm2,
-    /// Random value (see the module documentation).
-    Rnd,
 }
 
 impl Function {
@@ -169,9 +149,6 @@ impl Function {
             "cos" => Self::Cos,
             "sin" => Self::Sin,
             "tan" => Self::Tan,
-            "cosh" => Self::Cosh,
-            "sinh" => Self::Sinh,
-            "tanh" => Self::Tanh,
             "acos" => Self::Acos,
             "asin" => Self::Asin,
             "atan" => Self::Atan,
@@ -190,11 +167,8 @@ impl Function {
             "select" => Self::Select,
             "min" => Self::Min,
             "max" => Self::Max,
-            "sum" => Self::Sum,
-            "product" => Self::Product,
             "norm" => Self::Norm,
             "norm2" => Self::Norm2,
-            "rnd" => Self::Rnd,
             _ => return None,
         })
     }
@@ -205,9 +179,6 @@ impl Function {
             Self::Cos
             | Self::Sin
             | Self::Tan
-            | Self::Cosh
-            | Self::Sinh
-            | Self::Tanh
             | Self::Acos
             | Self::Asin
             | Self::Atan
@@ -222,13 +193,7 @@ impl Function {
             Self::Atan2 | Self::Pow | Self::Mod => 2,
             Self::Clamp => 3,
             Self::Select => 4,
-            Self::Min
-            | Self::Max
-            | Self::Sum
-            | Self::Product
-            | Self::Norm
-            | Self::Norm2
-            | Self::Rnd => return None,
+            Self::Min | Self::Max | Self::Norm | Self::Norm2 => return None,
         })
     }
 }
@@ -259,110 +224,6 @@ impl FormulaEnv {
             .find(|(n, _)| *n == name)
             .map_or(0.0, |(_, v)| *v)
     }
-}
-
-// ---------------------------------------------------------------- rnd ----------------
-
-/// The 32-bit Mersenne Twister (mt19937) generator.
-#[derive(Clone)]
-struct Mt19937 {
-    state: [u32; 624],
-    index: usize,
-}
-
-impl Mt19937 {
-    fn new(seed: u32) -> Self {
-        let mut state = [0u32; 624];
-        state[0] = seed;
-        for i in 1..624 {
-            let prev = state[i - 1];
-            state[i] = 1_812_433_253u32
-                .wrapping_mul(prev ^ (prev >> 30))
-                .wrapping_add(i as u32);
-        }
-        Self { state, index: 624 }
-    }
-
-    fn twist(&mut self) {
-        for i in 0..624 {
-            let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
-            let mut next = self.state[(i + 397) % 624] ^ (y >> 1);
-            if y & 1 != 0 {
-                next ^= 0x9908_b0df;
-            }
-            self.state[i] = next;
-        }
-        self.index = 0;
-    }
-
-    fn next_u32(&mut self) -> u32 {
-        if self.index >= 624 {
-            self.twist();
-        }
-        let mut y = self.state[self.index];
-        self.index += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c_5680;
-        y ^= (y << 15) & 0xefc6_0000;
-        y ^ (y >> 18)
-    }
-
-    /// A uniform value in `[0, 1)` from two consecutive draws.
-    fn uniform(&mut self) -> f64 {
-        let g1 = u64::from(self.next_u32());
-        let g2 = u64::from(self.next_u32());
-        (((g2 << 21) + (g1 >> 11)) as f64) * (1.0 / 9_007_199_254_740_992.0)
-    }
-}
-
-/// A 32-bit seed from system randomness (the per-process random hasher keys).
-fn system_random_seed() -> u32 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64),
-    );
-    h.finish() as u32
-}
-
-/// Which of the three per-thread `rnd` generators a call draws from.
-#[derive(Clone, Copy)]
-enum RndForm {
-    NoArgument,
-    OneArgument,
-    TwoArguments,
-}
-
-thread_local! {
-    static RND: std::cell::RefCell<[Option<Mt19937>; 3]> =
-        const { std::cell::RefCell::new([None, None, None]) };
-}
-
-/// Draws the next uniform value from this thread's generator for `form`, seeding it on
-/// first use.
-fn rnd_uniform(form: RndForm) -> f64 {
-    RND.with(|cell| {
-        let mut gens = cell.borrow_mut();
-        let slot = &mut gens[form as usize];
-        let g = slot.get_or_insert_with(|| {
-            Mt19937::new(match form {
-                RndForm::NoArgument => system_random_seed(),
-                RndForm::OneArgument | RndForm::TwoArguments => 5489,
-            })
-        });
-        g.uniform()
-    })
-}
-
-/// `std::min` / `std::max` ordering: `min(a, b)` is `b` only when `b < a`.
-fn std_min(a: f64, b: f64) -> f64 {
-    if b < a { b } else { a }
-}
-
-fn std_max(a: f64, b: f64) -> f64 {
-    if a < b { b } else { a }
 }
 
 /// A parse error of the formula engine.
@@ -553,11 +414,11 @@ fn convert(items: &[Raw]) -> Vec<Node> {
                     if let Some(Raw::Group(g)) = items.get(i + 1) {
                         i += 1;
                         let args = compile_args(g);
-                        let enough = match f.arity() {
-                            Some(want) => args.len() >= want,
+                        let exact = match f.arity() {
+                            Some(want) => args.len() == want,
                             None => !args.is_empty(),
                         };
-                        enough.then_some(Formula::Call(f, args))
+                        exact.then_some(Formula::Call(f, args))
                     } else if f.arity().is_none() {
                         Some(Formula::Call(f, Vec::new()))
                     } else {
@@ -721,7 +582,8 @@ pub fn eval(f: &Formula, env: &FormulaEnv) -> f64 {
     }
 }
 
-/// Evaluates one function call; the argument list holds at least the function's arity.
+/// Evaluates one function call; a compiled call holds exactly the function's arity, except
+/// for the variadic family, which holds any number of arguments.
 fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
     match f {
         Function::Min | Function::Max => {
@@ -734,8 +596,6 @@ fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
             }
             return acc;
         }
-        Function::Sum => return args.iter().map(|a| eval(a, env)).sum(),
-        Function::Product => return args.iter().map(|a| eval(a, env)).product(),
         Function::Norm => {
             return match args.len() {
                 0 => 0.0,
@@ -759,22 +619,6 @@ fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
                 })
                 .sum();
         }
-        Function::Rnd => {
-            return match args.len() {
-                0 => rnd_uniform(RndForm::NoArgument),
-                1 => {
-                    let x = eval(&args[0], env);
-                    let (lo, hi) = (std_min(0.0, x), std_max(0.0, x));
-                    lo + (hi - lo) * rnd_uniform(RndForm::OneArgument)
-                }
-                _ => {
-                    let a = eval(&args[0], env);
-                    let b = eval(&args[1], env);
-                    let (lo, hi) = (std_min(a, b), std_max(a, b));
-                    lo + (hi - lo) * rnd_uniform(RndForm::TwoArguments)
-                }
-            };
-        }
         _ => {}
     }
     let mut v = [0.0f64; 4];
@@ -785,9 +629,6 @@ fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
         Function::Cos => v[0].cos(),
         Function::Sin => v[0].sin(),
         Function::Tan => v[0].tan(),
-        Function::Cosh => v[0].cosh(),
-        Function::Sinh => v[0].sinh(),
-        Function::Tanh => v[0].tanh(),
         Function::Acos => v[0].acos(),
         Function::Asin => v[0].asin(),
         Function::Atan => v[0].atan(),
@@ -826,13 +667,7 @@ fn eval_call(f: Function, args: &[Formula], env: &FormulaEnv) -> f64 {
             }
         }
         // Handled above.
-        Function::Min
-        | Function::Max
-        | Function::Sum
-        | Function::Product
-        | Function::Norm
-        | Function::Norm2
-        | Function::Rnd => 0.0,
+        Function::Min | Function::Max | Function::Norm | Function::Norm2 => 0.0,
     }
 }
 
@@ -978,8 +813,9 @@ mod tests {
         assert_eq!(ev("X"), 3.0);
         // There are no `S`/`P` aliases: `S(1,2)` reads the unbound variable `s`.
         assert_eq!(ev("S(1,2)"), 0.0);
-        assert_eq!(ev("sum(1,2)"), 3.0);
-        assert_eq!(ev("product(2,3)"), 6.0);
+        // `sum` and `product` are not registered names: unbound variables read 0.
+        assert_eq!(ev("sum(1,2)"), 0.0);
+        assert_eq!(ev("product(2,3)"), 0.0);
         assert_eq!(ev("foo"), 0.0);
         assert_eq!(ev("inf"), 0.0);
         assert_eq!(ev("nan"), 0.0);
@@ -990,13 +826,21 @@ mod tests {
     }
 
     #[test]
-    fn argument_lists_drop_failures_and_ignore_extras() {
-        assert_eq!(ev("sqrt(4,9)"), 2.0);
-        assert_eq!(ev("pow(2,3,4)"), 8.0);
+    fn argument_lists_drop_failures_and_reject_extras() {
+        // The product evaluator throws "Operator had too many operands" on every
+        // fixed-arity operator; an over-long argument list does not compile here.
+        assert!(parse("sqrt(4,9)").is_err());
+        assert!(parse("pow(2,3,4)").is_err());
+        assert!(parse("sin(x,1)").is_err());
+        assert!(parse("atan2(1,2,3)").is_err());
+        assert!(parse("mod(1,2,3)").is_err());
+        assert!(parse("clamp(1,0,2,3)").is_err());
+        assert!(parse("select(1,2,3,4,5)").is_err());
+        // Two operands in one comma-free piece still fill a two-argument call.
         assert_eq!(ev("pow(2 3)"), 8.0);
+        // A dropped non-compiling argument still leaves the exact count.
         assert_eq!(ev("pow(2, sin, 3)"), 8.0);
         assert_eq!(ev("min()"), 0.0);
-        assert_eq!(ev("sin(x,1)"), 3f64.sin());
         assert_eq!(ev("1/0"), f64::INFINITY);
     }
 
@@ -1064,44 +908,10 @@ mod tests {
         assert_eq!(ev("max()"), 0.0);
         assert_eq!(ev("min(3, 1, 2)"), 1.0);
         assert_eq!(ev("max(3, 1, 2)"), 3.0);
-        assert_eq!(ev("sum(1, 2, 3)"), 6.0);
-        assert_eq!(ev("product(2, 3, 4)"), 24.0);
         assert_eq!(ev("norm()"), 0.0);
         assert_eq!(ev("norm(-3)"), 3.0);
         assert_eq!(ev("norm(3, 4)"), 5.0);
         assert_eq!(ev("norm2(3, 4)"), 25.0);
-    }
-
-    #[test]
-    fn mersenne_twister_reference_stream() {
-        let mut g = Mt19937::new(5489);
-        let first: Vec<u32> = (0..4).map(|_| g.next_u32()).collect();
-        assert_eq!(
-            first,
-            [3_499_211_612, 581_869_302, 3_890_346_734, 3_586_334_585]
-        );
-    }
-
-    #[test]
-    fn rnd_forms_on_a_fresh_thread() {
-        std::thread::spawn(|| {
-            let e = env();
-            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 1.3547700429678045);
-            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 8.350085899945794);
-            assert_eq!(evaluate("rnd(10)", &e).unwrap(), 9.688677711242313);
-            assert_eq!(evaluate("rnd(2,5)", &e).unwrap(), 2.4064310128903412);
-            let u = evaluate("rnd()", &e).unwrap();
-            assert!((0.0..1.0).contains(&u), "{u}");
-        })
-        .join()
-        .unwrap();
-        std::thread::spawn(|| {
-            let e = env();
-            assert_eq!(evaluate("rnd(5,2,100)", &e).unwrap(), 2.4064310128903412);
-            assert_eq!(evaluate("rnd(-10)", &e).unwrap(), -8.645229957032196);
-        })
-        .join()
-        .unwrap();
     }
 
     #[test]
