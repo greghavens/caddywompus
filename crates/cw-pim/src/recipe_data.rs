@@ -956,18 +956,54 @@ mod tests {
     #[test]
     fn uv_orders_compare_by_order_range_and_shift() {
         let s = uvo(4, [1, 0, 2], [2, 1, 3]);
-        assert_eq!(s.compare_with_computed(&uvo(0, [1, 0, 2], [2, 1, 3])), (false, 4));
-        assert_eq!(s.compare_with_computed(&uvo(4, [1, 9, 9], [2, 9, 9])), (true, 1));
-        assert_eq!(s.compare_with_computed(&uvo(4, [1, 0, 2], [0, 0, 0])), (false, 4));
-        assert_eq!(s.compare_with_computed(&uvo(4, [1, 0, 2], [5, 0, 0])), (true, 4));
-        assert_eq!(s.compare_with_computed(&uvo(4, [3, 0, 0], [2, 0, 0])), (true, 4));
-        assert_eq!(s.compare_with_computed(&uvo(4, [-1, 0, 0], [2, 0, 0])), (false, 4));
-        assert_eq!(s.compare_with_computed(&uvo(5, [1, 0, 2], [7, 7, 7])), (true, 2));
-        assert_eq!(s.compare_with_computed(&uvo(5, [1, 5, 2], [7, 7, 7])), (false, 4));
-        assert_eq!(s.compare_with_computed(&uvo(3, [0, -1, 1], [9, 9, 9])), (true, 3));
-        assert_eq!(s.compare_with_computed(&uvo(6, [3, 2, 4], [9, 9, 9])), (true, 3));
-        assert_eq!(s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 5])), (true, 3));
-        assert_eq!(s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 6])), (false, 4));
+        assert_eq!(
+            s.compare_with_computed(&uvo(0, [1, 0, 2], [2, 1, 3])),
+            (false, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(4, [1, 9, 9], [2, 9, 9])),
+            (true, 1)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(4, [1, 0, 2], [0, 0, 0])),
+            (false, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(4, [1, 0, 2], [5, 0, 0])),
+            (true, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(4, [3, 0, 0], [2, 0, 0])),
+            (true, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(4, [-1, 0, 0], [2, 0, 0])),
+            (false, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(5, [1, 0, 2], [7, 7, 7])),
+            (true, 2)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(5, [1, 5, 2], [7, 7, 7])),
+            (false, 4)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(3, [0, -1, 1], [9, 9, 9])),
+            (true, 3)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(6, [3, 2, 4], [9, 9, 9])),
+            (true, 3)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 5])),
+            (true, 3)
+        );
+        assert_eq!(
+            s.compare_with_computed(&uvo(6, [8, 2, 4], [4, 3, 6])),
+            (false, 4)
+        );
     }
 
     #[derive(Default)]
