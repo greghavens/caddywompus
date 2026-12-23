@@ -84,9 +84,10 @@ pub struct StaticCase {
     /// Homogeneous linear constraints `Σ c·u[dof] = 0`, each a list of
     /// `(dof, c)` with `dof = 3·node + axis`. They carry the supports that
     /// are not along a global axis (a frictionless face holds only its
-    /// normal) and the ties that bond two meshes. Each is enforced by a
-    /// penalty stiffness [`PENALTY_SCALE`] times the largest diagonal term,
-    /// after normalising its coefficients to unit length.
+    /// normal) and the ties that bond two meshes. After normalising the
+    /// coefficients to unit length, each is enforced by an augmented
+    /// Lagrangian: a penalty stiffness [`PENALTY_SCALE`] times the largest
+    /// diagonal term, plus a multiplier updated until the constraint holds.
     pub constraints: Vec<Vec<(usize, f64)>>,
     /// Extra stiffness blocks: a dof list and the symmetric matrix over it
     /// (beams and springs that are not tetrahedra, such as a bolt shank).
@@ -95,10 +96,16 @@ pub struct StaticCase {
 }
 
 /// The penalty of a linear constraint, relative to the largest diagonal
-/// stiffness term: large enough that the constraint residual is about
-/// `1 / PENALTY_SCALE` of the free motion, small enough that the
-/// preconditioned iteration still converges.
-pub const PENALTY_SCALE: f64 = 1.0e6;
+/// stiffness term. Each multiplier update shrinks the constraint residual by
+/// about this factor; kept moderate so the conjugate-gradient iteration stays
+/// well conditioned.
+pub const PENALTY_SCALE: f64 = 1.0e3;
+
+/// The most multiplier updates of the augmented-Lagrangian constraint loop.
+const MAX_MULTIPLIER_UPDATES: usize = 40;
+
+/// The constraint residual accepted, relative to the largest displacement.
+const CONSTRAINT_TOLERANCE: f64 = 1.0e-9;
 
 /// The results of one static analysis.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +124,11 @@ pub struct StaticResult {
     pub safety_factor: Vec<f64>,
     /// Reaction forces at the fixed nodes.
     pub reactions: Vec<(usize, [f64; 3])>,
+    /// The multiplier of each linear constraint of the case, in its order:
+    /// the constraint force along the constraint's unit coefficients (0 for a
+    /// constraint that was skipped as malformed). The force on dof `d` is
+    /// `−multiplier · c_d`.
+    pub multipliers: Vec<f64>,
     /// Conjugate-gradient iterations used.
     pub iterations: usize,
 }
@@ -271,17 +283,31 @@ impl Csr {
     }
 }
 
-/// Jacobi-preconditioned conjugate gradient for `A x = b`.
-fn pcg(a: &Csr, b: &[f64], tol: f64, max_iter: usize) -> Result<(Vec<f64>, usize), FemError> {
+/// Jacobi-preconditioned conjugate gradient for `A x = b`, from `x0`. The
+/// tolerance is relative to `|b|`.
+fn pcg(
+    a: &Csr,
+    b: &[f64],
+    x0: &[f64],
+    tol: f64,
+    max_iter: usize,
+) -> Result<(Vec<f64>, usize), FemError> {
     let n = b.len();
     let diag = a.diagonal();
     if diag.iter().any(|&d| d <= 0.0 || !d.is_finite()) {
         return Err(FemError::Unrestrained);
     }
-    let mut x = vec![0.0; n];
-    let mut r = b.to_vec();
     let bnorm = b.iter().map(|v| v * v).sum::<f64>().sqrt();
     if bnorm == 0.0 {
+        return Ok((vec![0.0; n], 0));
+    }
+    let mut x = x0.to_vec();
+    let mut r = vec![0.0; n];
+    a.mul(&x, &mut r);
+    for i in 0..n {
+        r[i] = b[i] - r[i];
+    }
+    if r.iter().map(|v| v * v).sum::<f64>().sqrt() <= tol * bnorm {
         return Ok((x, 0));
     }
     let mut z: Vec<f64> = r.iter().zip(&diag).map(|(r, d)| r / d).collect();
@@ -414,23 +440,30 @@ pub fn solve_static(
     }
     // Keep the unconstrained rows for the reactions.
     let full = Csr::from_rows(rows.clone());
-    // The penalty constraints.
+    // The linear constraints, normalised to unit coefficient length, enforced
+    // by an augmented Lagrangian: a penalty stiffness plus a multiplier per
+    // constraint, updated until the constraints hold.
     let max_diag = rows
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.get(&i).copied())
         .fold(0.0_f64, f64::max);
     let penalty = PENALTY_SCALE * max_diag;
-    for c in &case.constraints {
+    let mut cons: Vec<Vec<(usize, f64)>> = Vec::new();
+    let mut cons_index: Vec<usize> = Vec::new();
+    for (index, c) in case.constraints.iter().enumerate() {
         let norm = c.iter().map(|(_, v)| v * v).sum::<f64>().sqrt();
         if norm == 0.0 || !norm.is_finite() || c.iter().any(|&(d, _)| d >= ndof) {
             continue;
         }
-        for &(i, ci) in c {
-            for &(j, cj) in c {
-                *rows[i].entry(j).or_insert(0.0) += penalty * ci * cj / (norm * norm);
+        let c: Vec<(usize, f64)> = c.iter().map(|&(d, v)| (d, v / norm)).collect();
+        for &(i, ci) in &c {
+            for &(j, cj) in &c {
+                *rows[i].entry(j).or_insert(0.0) += penalty * ci * cj;
             }
         }
+        cons.push(c);
+        cons_index.push(index);
     }
     // Eliminate the prescribed components.
     let mut prescribed = vec![None; ndof];
@@ -460,7 +493,45 @@ pub fn solve_static(
         }
     }
     let k = Csr::from_rows(rows);
-    let (u, iterations) = pcg(&k, &f, 1e-10, 20 * ndof + 100)?;
+    let max_iter = 20 * ndof + 100;
+    let mut lambda = vec![0.0; cons.len()];
+    let mut u = vec![0.0; ndof];
+    let mut iterations = 0;
+    let mut settled = cons.is_empty();
+    for _ in 0..MAX_MULTIPLIER_UPDATES {
+        let mut rhs = f.clone();
+        for (c, l) in cons.iter().zip(&lambda) {
+            for &(d, v) in c {
+                if prescribed[d].is_none() {
+                    rhs[d] -= l * v;
+                }
+            }
+        }
+        let (x, it) = pcg(&k, &rhs, &u, 1e-12, max_iter)?;
+        u = x;
+        iterations += it;
+        if cons.is_empty() {
+            break;
+        }
+        let umax = u.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let mut worst = 0.0_f64;
+        for (c, l) in cons.iter().zip(&mut lambda) {
+            let g: f64 = c.iter().map(|&(d, v)| v * u[d]).sum();
+            *l += penalty * g;
+            worst = worst.max(g.abs());
+        }
+        if worst <= CONSTRAINT_TOLERANCE * umax || umax == 0.0 {
+            settled = true;
+            break;
+        }
+    }
+    if !settled {
+        return Err(FemError::NoConvergence);
+    }
+    let mut multipliers = vec![0.0; case.constraints.len()];
+    for (&index, &l) in cons_index.iter().zip(&lambda) {
+        multipliers[index] = l;
+    }
     let displacement: Vec<[f64; 3]> = (0..mesh.nodes.len())
         .map(|n| [u[3 * n], u[3 * n + 1], u[3 * n + 2]])
         .collect();
@@ -536,6 +607,7 @@ pub fn solve_static(
         safety_factor,
         reactions: reactions.into_iter().collect(),
         iterations,
+        multipliers,
     })
 }
 
@@ -597,7 +669,12 @@ pub fn beam_stiffness(a: [f64; 3], b: [f64; 3], s: &BeamSection) -> Option<Vec<V
     let ea = s.youngs_modulus * s.area / l;
     let gj = s.shear_modulus * s.torsion / l;
     let ei = s.youngs_modulus * s.inertia;
-    let (k1, k2, k3, k4) = (12.0 * ei / l.powi(3), 6.0 * ei / (l * l), 4.0 * ei / l, 2.0 * ei / l);
+    let (k1, k2, k3, k4) = (
+        12.0 * ei / l.powi(3),
+        6.0 * ei / (l * l),
+        4.0 * ei / l,
+        2.0 * ei / l,
+    );
     // Local dofs: 0 ux, 1 uy, 2 uz, 3 rx, 4 ry, 5 rz at a; 6..12 at b.
     let mut kl = [[0.0; 12]; 12];
     let mut put = |i: usize, j: usize, v: f64| {
@@ -823,8 +900,16 @@ mod tests {
         let force = 1.0e5;
         let mut case = tension_case(&mesh, 1.0, force);
         case.fixed.clear();
-        let origin = mesh.nodes.iter().position(|p| *p == [0.0, 0.0, 0.0]).unwrap();
-        let other = mesh.nodes.iter().position(|p| *p == [0.0, 0.1, 0.0]).unwrap();
+        let origin = mesh
+            .nodes
+            .iter()
+            .position(|p| *p == [0.0, 0.0, 0.0])
+            .unwrap();
+        let other = mesh
+            .nodes
+            .iter()
+            .position(|p| *p == [0.0, 0.1, 0.0])
+            .unwrap();
         for (n, p) in mesh.nodes.iter().enumerate() {
             if p[0] == 0.0 {
                 case.constraints.push(vec![(3 * n, 2.0)]);
@@ -835,7 +920,11 @@ mod tests {
         case.fixed.insert((other, 2), 0.0);
         let r = solve_static(&mesh, &[STEEL], &case).unwrap();
         let sigma = force / 0.01;
-        let tip = mesh.nodes.iter().position(|p| *p == [1.0, 0.1, 0.1]).unwrap();
+        let tip = mesh
+            .nodes
+            .iter()
+            .position(|p| *p == [1.0, 0.1, 0.1])
+            .unwrap();
         let ux = r.displacement[tip][0];
         let exact = sigma / STEEL.youngs_modulus;
         assert!((ux - exact).abs() < 1e-4 * exact, "{ux} {exact}");
@@ -1012,10 +1101,10 @@ mod tests {
         }
         let rel = sub(b, a);
         let w = cross(omega, rel);
+        rigid[3..6].copy_from_slice(&omega);
+        rigid[9..12].copy_from_slice(&omega);
         for i in 0..3 {
-            rigid[3 + i] = omega[i];
             rigid[6 + i] += w[i];
-            rigid[9 + i] = omega[i];
         }
         let scale = k.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
         for row in &k {
@@ -1064,7 +1153,10 @@ mod tests {
         let ux_free = free.displacement[end[0]][0];
         let ux_held = held.displacement[end[0]][0];
         assert!(ux_free > 0.0);
-        assert!(ux_held > 0.0 && ux_held < 0.1 * ux_free, "{ux_held} {ux_free}");
+        assert!(
+            ux_held > 0.0 && ux_held < 0.1 * ux_free,
+            "{ux_held} {ux_free}"
+        );
     }
 
     #[test]
