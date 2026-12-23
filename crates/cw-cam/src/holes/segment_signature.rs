@@ -694,6 +694,19 @@ impl SegmentSignature {
     /// `FlatSegmentSignature(id, above, below, radialChange)`: a flat from the bottom radius
     /// of the segment above to the top radius of the one below. Its radial change follows
     /// the radii when both have nominals that differ, else it is `rc` (kept as inferred when
+    /// `FlatSegmentSignature(id, above)`: a flat closing the hole under `above`, from its
+    /// bottom radius in to 0, narrowing.
+    #[must_use]
+    pub fn flat_under(segment_id: u64, above: &Self) -> Self {
+        let mut s = Self::flat(segment_id);
+        s.set_top_radius(&above.bottom_radius());
+        s.set_bottom_radius(&Dc::exact(0.0));
+        if let SegmentKind::Flat(r) = &mut s.kind {
+            r.radial_change = RadialChange::Decreasing;
+        }
+        s
+    }
+
     /// the nominals are equal).
     #[must_use]
     pub fn flat_between(segment_id: u64, above: &Self, below: &Self, rc: RadialChange) -> Self {
