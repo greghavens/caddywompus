@@ -640,9 +640,10 @@ impl SheetMetalRule {
     /// `name` setter (§4.2, §1.10): rejects a name already used by **any** rule of the
     /// owning collection, itself included (`"Invalid name, rule already exists"`, code 3;
     /// the duplicate check is a pure name lookup with no self-exclusion — UNCERTAIN.md
-    /// SM-14). An empty rename fails with code 3 and preserves the name (§22.1); its exact
-    /// message is not in the dumped string table, so it is modelled with the null-check
-    /// literal and pinned (UNCERTAIN.md SM-12). Renaming a rule never moves the library
+    /// SM-14). The product also rejects a NULL name pointer (`"Invalid name"`, code 3),
+    /// but that is unreachable from this `&str` API; an empty rename is therefore accepted
+    /// and the rule takes the empty name (UNCERTAIN.md SM-12, settled 2026-12-22).
+    /// Renaming a rule never moves the library
     /// default preference: it is stored by **name**, so after renaming the rule the
     /// preference still names the old name and `defaultRule` reads None (UNCERTAIN.md
     /// SM-13, settled 2026-12-21).
@@ -652,11 +653,8 @@ impl SheetMetalRule {
             log(&err);
             return Err(err);
         };
-        if name.is_empty() {
-            let err = SheetMetalError::BadApi("Invalid name");
-            log(&err);
-            return Err(err);
-        }
+        // The product rejects a NULL name pointer here ("Invalid name", code 3), but a
+        // &str is never NULL, so an empty name flows through the duplicate lookup below.
         // The duplicate check is the collection's name lookup (`itemByName`): a pure name
         // match with no self-exclusion, so renaming a rule to its own name fails
         // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write, as in
@@ -1505,10 +1503,11 @@ mod tests {
         let err = rule.set_name("R").expect_err("rename-to-self fails");
         assert_eq!(err.message(), "Invalid name, rule already exists");
         assert_eq!(rule.name(), "R");
-        // Empty rename fails with code 3 and preserves the name (§22.1).
-        let err = rule.set_name("").expect_err("empty");
-        assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
-        assert_eq!(rule.name(), "R");
+        // An empty rename is accepted: the product's only name rejection is the NULL
+        // pointer gate ("Invalid name"), which a &str never hits; "" flows through the
+        // duplicate lookup (no empty-named rule exists) and the rule takes "".
+        rule.set_name("").expect("empty rename accepted");
+        assert_eq!(rule.name(), "");
         drop(other);
     }
 
