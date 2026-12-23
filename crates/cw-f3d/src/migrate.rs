@@ -429,6 +429,38 @@ pub fn zero(encoding: &Encoding) -> Result<Value> {
 ///
 /// [`F3dError::Invalid`] for a type without a schema or a member without a defined empty state.
 pub fn fresh(type_id: &str) -> Result<Object> {
+    let (s, version, members) = fresh_members(type_id)?;
+    let base = match s.base {
+        Some(b) => Some(Box::new(fresh(b)?)),
+        None => None,
+    };
+    Ok(Object {
+        type_id: s.id,
+        version,
+        members,
+        base,
+    })
+}
+
+/// A type's schema, the version a new object's members are laid out at, and the members.
+type FreshMembers = (
+    &'static crate::members::TypeSchema,
+    u32,
+    Vec<(&'static str, Value)>,
+);
+
+/// The members of type `type_id`'s own part of a new object, as its constructor makes them, and
+/// the registered version they are laid out at.
+///
+/// # Errors
+///
+/// As [`fresh`].
+pub fn fresh_part(type_id: &str) -> Result<(u32, Vec<Value>)> {
+    let (_, version, members) = fresh_members(type_id)?;
+    Ok((version, members.into_iter().map(|(_, v)| v).collect()))
+}
+
+fn fresh_members(type_id: &str) -> Result<FreshMembers> {
     let s = schema(type_id.as_bytes())
         .ok_or_else(|| invalid(format!("type {type_id} has no schema")))?;
     let version = registered_version(type_id.as_bytes())
@@ -443,16 +475,7 @@ pub fn fresh(type_id: &str) -> Result<Object> {
         };
         members.push((m.name, v));
     }
-    let base = match s.base {
-        Some(b) => Some(Box::new(fresh(b)?)),
-        None => None,
-    };
-    Ok(Object {
-        type_id: s.id,
-        version,
-        members,
-        base,
-    })
+    Ok((s, version, members))
 }
 
 fn invalid(message: String) -> F3dError {

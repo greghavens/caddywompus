@@ -17,9 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
+use cw_f3d::assembly_tracking::{TrackingSegment, create_assembly_tracking};
 use cw_f3d::asset_migrate::migrate_design;
+use cw_f3d::creation::{AnnotationDefaults, Creation, Options, create_after_load};
+use cw_f3d::design::Design;
 use cw_f3d::document::F3dDocument;
-use cw_f3d::members::schema;
+use cw_f3d::members::{Value, schema};
+use cw_f3d::prefix::{Place, Reference};
 
 const ORIGINALS_VAR: &str = "CW_TEST_F3D_ORIGINALS_DIR";
 
@@ -49,42 +53,324 @@ const MODEL: &[(&str, usize)] = &[
 
 /// Members, by type id and position in the registered member set, set after the whole document
 /// has loaded by migrations not yet carried out here: the objects they create.
-const AFTER_LOAD: &[(&str, usize)] = &[
-    // construction geometry: the custom group that now holds it
-    ("1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 1),
-    // component instances: their assembly-tracking instances
-    ("21F379C8-CAFD-4985-B461-767673A4C502", 0),
-    // document settings: the annotation settings object created for it
-    ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 32),
-    // document settings: the named lights object created for it
-    ("23FD63FB-4EBE-4c85-A42B-5D9809AA3499", 34),
-    // sketch: the custom group that now holds it
-    ("37AD519C-AFB3-4CE2-9E6D-E3269FC6CDB9", 4),
-    // component: the sketch custom groups created for it
-    ("42054630-20A0-40E1-B969-CFE9E742F5C9", 0),
-    // component: the construction custom groups created for it
-    ("42054630-20A0-40E1-B969-CFE9E742F5C9", 1),
-    // sketches: the groups added to them
-    ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 0),
-    // sketches: their custom groups
-    ("5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF", 4),
-    // occurrence: its path moved to assembly tracking
-    ("549FBB80-B890-473E-A5C0-415D3D9BF4E6", 2),
-    // groups: the objects created and added to them
-    ("834C9DEF-4C39-4587-A08D-A5BD1267B7B4", 0),
-    // construction geometries: the groups added to them
-    ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 0),
-    // construction geometries: their custom groups
-    ("A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E", 7),
-    // component instance: its assembly-tracking instance
-    ("D4CBC599-0FFB-4d32-BF14-A7F0AFA25013", 6),
-    // design component: the annotations object created for it
-    ("E03784ED-5E19-4E14-B9F2-3B07017018CD", 12),
-    // design component: the arrangements container created for it
-    ("E03784ED-5E19-4E14-B9F2-3B07017018CD", 15),
-    // component: its assembly-tracking component
-    ("EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA", 7),
-];
+const AFTER_LOAD: &[(&str, usize)] = &[];
+
+/// The options the reference documents were re-saved with: the application's default
+/// annotation settings, and a design asset that supports configurations.
+const OPTIONS: Options = Options {
+    annotations: AnnotationDefaults {
+        drawing_standard: 0,
+        annotation_size: 0.5,
+        tolerance: 0.01,
+        precision: 3,
+        leading_zero: true,
+        trailing_zero: false,
+        general_note_size_option: 1,
+        general_note_custom_size: 0.0,
+    },
+    design_configurations: true,
+};
+
+/// Ids 2707 allocates after the design configuration manager's objects for objects it does not
+/// save, whose source is not traced yet: the reference's next object id is this much above the
+/// creation's.
+const UNTRACED_ALLOCATIONS: u64 = 1;
+
+/// The objects created after load are the reference re-save's, with the same ids, roots and
+/// members, except the triggers' random blob part names; the reserved ids hold no object of ours
+/// and the reference's next object id is the creation's.
+fn check_created(
+    c: &Creation,
+    sdz: &Design<'_>,
+    srev: u32,
+    failures: &mut Vec<String>,
+    original: &std::path::Path,
+) {
+    const TRIGGER: &str = "130A0711-4E92-4FCD-AADE-B9C82238BB27";
+    let name = original.display();
+    for o in &c.created {
+        let Some(sr) = sdz.record_by_id(o.id) else {
+            failures.push(format!(
+                "{name}: created object {} is not in the re-save",
+                o.id
+            ));
+            continue;
+        };
+        if sr.root_name() != o.root_name.unwrap_or("").as_bytes() {
+            failures.push(format!("{name}: object {} root name differs", o.id));
+        }
+        let st = sdz.decode_record(&sr, srev).unwrap();
+        let mut sparts: Vec<_> = st.parts.iter().collect();
+        sparts.extend(st.section.iter().flat_map(|(_, _, p)| p.iter()));
+        let theirs: Vec<(String, &Vec<_>)> = sparts
+            .iter()
+            .map(|p| {
+                (
+                    String::from_utf8_lossy(sdz.types()[p.type_index as usize].id.as_bytes())
+                        .into_owned(),
+                    &p.values,
+                )
+            })
+            .collect();
+        let ours: Vec<(String, &Vec<_>)> = o
+            .record
+            .parts
+            .iter()
+            .map(|p| (p.type_id.clone(), &p.values))
+            .collect();
+        if ours.iter().map(|p| &p.0).ne(theirs.iter().map(|p| &p.0)) {
+            failures.push(format!("{name}: object {} has other type parts", o.id));
+            continue;
+        }
+        for ((t, a), (_, b)) in ours.iter().zip(&theirs) {
+            if t == TRIGGER {
+                continue;
+            }
+            if a != b {
+                failures.push(format!("{name}: object {} part {t}: {a:?} != {b:?}", o.id));
+            }
+        }
+    }
+    for r in &c.reservations {
+        for id in r.first_id..r.first_id + r.count {
+            if sdz.record_by_id(id).is_none() {
+                failures.push(format!(
+                    "{name}: reserved id {id} is not used by the re-save"
+                ));
+            }
+        }
+    }
+    for u in &c.unsaved {
+        if sdz.record_by_id(u.id).is_some() {
+            failures.push(format!("{name}: unsaved object {} is in the re-save", u.id));
+        }
+    }
+    if c.next_object_id + UNTRACED_ALLOCATIONS != sdz.meta().next_object_id {
+        failures.push(format!(
+            "{name}: next object id {} against the re-save's {}",
+            c.next_object_id,
+            sdz.meta().next_object_id
+        ));
+    }
+}
+
+/// The tracking instance's type, and the position of its name: the root component's name, which
+/// the session that saves sets (see [`SESSION`]).
+const INSTANCE: (&str, usize) = ("D956D02C-2806-4E57-8B2E-EFA323A5C2B8", 3);
+
+/// `parts` with the session-set name of a tracking instance cleared.
+fn without_session_name(mut parts: Parts) -> Parts {
+    for (t, v) in &mut parts {
+        if t == INSTANCE.0 && v.len() > INSTANCE.1 {
+            v[INSTANCE.1] = Value::Wide(String::new().into());
+        }
+    }
+    parts
+}
+
+/// The change data's type, whose objects 2707 numbers in an order that varies between its runs.
+const CHANGE_DATA: &str = "ABC8C0E3-50FB-4E8C-AFF3-116759A36073";
+
+/// A record's type parts as (type id, values), its own type first.
+type Parts = Vec<(String, Vec<Value>)>;
+/// A record: its root name and its parts.
+type Object = (Vec<u8>, Parts);
+/// A segment's records by id.
+type Objects = BTreeMap<u64, Object>;
+
+/// A record's parts as (type id, values), its own type first.
+fn parts_of(dz: &Design<'_>, rev: u32, id: u64) -> Option<Object> {
+    let r = dz.record_by_id(id)?;
+    let t = dz.decode_record(&r, rev).ok()?;
+    let parts = t
+        .parts
+        .iter()
+        .chain(t.section.iter().flat_map(|(_, _, p)| p.iter()))
+        .map(|p| {
+            (
+                String::from_utf8_lossy(dz.types()[p.type_index as usize].id.as_bytes())
+                    .into_owned(),
+                p.values.clone(),
+            )
+        })
+        .collect();
+    Some((r.root_name().to_vec(), parts))
+}
+
+/// `v` with each same-segment reference to change data replaced by the data's identifier.
+fn by_identifier(v: &Value, names: &BTreeMap<u64, String>) -> Value {
+    match v {
+        Value::Strong(Reference::Object {
+            id,
+            place: Place::SameSegment,
+            ..
+        }) if names.contains_key(id) => Value::Wide(names[id].clone().into()),
+        Value::Seq(items) => Value::Seq(items.iter().map(|i| by_identifier(i, names)).collect()),
+        Value::Object(o) => {
+            let mut o = o.clone();
+            for (_, m) in &mut o.members {
+                *m = by_identifier(m, names);
+            }
+            Value::Object(o)
+        }
+        other => other.clone(),
+    }
+}
+
+/// The identifier a change data object records.
+fn identifier(parts: &[(String, Vec<Value>)]) -> String {
+    parts
+        .iter()
+        .flat_map(|(_, v)| v)
+        .find_map(|v| match v {
+            Value::Wide(w) => Some(w.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The assembly-tracking segment is the reference re-save's: the same objects under the same ids
+/// and roots, the same change data under the same identifiers, nothing saved under the dropped
+/// ids, and the same next object id.
+fn check_tracking(
+    t: &TrackingSegment,
+    ssa: &cw_f3d::document::SubAsset<'_, '_>,
+    srev: u32,
+    failures: &mut Vec<String>,
+    original: &std::path::Path,
+) {
+    let name = original.display();
+    let Some(sdz) = ssa.segment_folders().into_iter().find_map(|f| {
+        ssa.design_in(f)
+            .ok()
+            .filter(|d| d.meta().header.segment_id == t.segment_id)
+    }) else {
+        failures.push(format!(
+            "{name}: the re-save has no segment {}",
+            t.segment_id
+        ));
+        return;
+    };
+    let ours: Objects = t
+        .objects
+        .iter()
+        .map(|o| {
+            (
+                o.id,
+                (
+                    o.root_name.unwrap_or("").as_bytes().to_vec(),
+                    o.record
+                        .parts
+                        .iter()
+                        .map(|p| (p.type_id.clone(), p.values.clone()))
+                        .collect(),
+                ),
+            )
+        })
+        .collect();
+    let theirs: Objects = sdz
+        .records()
+        .filter_map(|r| parts_of(sdz, srev, r.id()).map(|p| (r.id(), p)))
+        .collect();
+    let names = |m: &Objects| -> BTreeMap<u64, String> {
+        m.iter()
+            .filter(|(_, (_, p))| p.first().is_some_and(|(t, _)| t == CHANGE_DATA))
+            .map(|(id, (_, p))| (*id, identifier(p)))
+            .collect()
+    };
+    let (our_names, their_names) = (names(&ours), names(&theirs));
+    let data = |m: &Objects, n: &BTreeMap<u64, String>| -> BTreeMap<String, Parts> {
+        n.iter()
+            .map(|(id, i)| (i.clone(), m[id].1.clone()))
+            .collect()
+    };
+    if data(&ours, &our_names) != data(&theirs, &their_names) {
+        failures.push(format!("{name}: the tracking change data differs"));
+    }
+    let ids = |n: &BTreeMap<u64, String>| n.keys().copied().collect::<BTreeSet<_>>();
+    if ids(&our_names) != ids(&their_names) {
+        failures.push(format!("{name}: the tracking change data has other ids"));
+    }
+    for (id, (root, parts)) in &ours {
+        if our_names.contains_key(id) {
+            continue;
+        }
+        let Some((sroot, sparts)) = theirs.get(id) else {
+            failures.push(format!(
+                "{name}: tracking object {id} is not in the re-save"
+            ));
+            continue;
+        };
+        if root != sroot {
+            failures.push(format!("{name}: tracking object {id} root name differs"));
+        }
+        let a: Vec<_> = parts
+            .iter()
+            .map(|(t, v)| {
+                (
+                    t.clone(),
+                    v.iter()
+                        .map(|x| by_identifier(x, &our_names))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let b: Vec<_> = sparts
+            .iter()
+            .map(|(t, v)| {
+                (
+                    t.clone(),
+                    v.iter()
+                        .map(|x| by_identifier(x, &their_names))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let (a, b) = (without_session_name(a), without_session_name(b));
+        if a != b {
+            failures.push(format!("{name}: tracking object {id}: {a:?} != {b:?}"));
+        }
+    }
+    for id in theirs.keys() {
+        if !ours.contains_key(id) {
+            failures.push(format!(
+                "{name}: re-saved tracking object {id} is not created"
+            ));
+        }
+    }
+    for id in &t.dropped {
+        if theirs.contains_key(id) {
+            failures.push(format!(
+                "{name}: dropped tracking id {id} is in the re-save"
+            ));
+        }
+    }
+    if t.next_object_id != sdz.meta().next_object_id {
+        failures.push(format!(
+            "{name}: tracking next object id {} against the re-save's {}",
+            t.next_object_id,
+            sdz.meta().next_object_id
+        ));
+    }
+}
+
+/// `v` without the references to the reserved ids: the objects the design crate builds in them
+/// and adds to lists (the parameters of a thread, in their groups) are not this crate's to
+/// compare.
+fn without(v: &Value, reserved: &BTreeSet<u64>) -> Value {
+    match v {
+        Value::Seq(items) => Value::Seq(
+            items
+                .iter()
+                .filter(|i| {
+                    !matches!(i, Value::Strong(Reference::Object { id, place: Place::SameSegment, .. }) if reserved.contains(id))
+                })
+                .cloned()
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
 
 fn pairs() -> Vec<(PathBuf, PathBuf)> {
     let (_, saved) = common::samples();
@@ -124,13 +410,41 @@ fn migrated_records_match_the_reference_resave() {
         let orev = osa.manifest().unwrap().format_constant;
         let srev = ssa.manifest().unwrap().format_constant;
         let (odz, sdz) = (osa.design().unwrap(), ssa.design().unwrap());
-        let migrated = match migrate_design(odz, orev) {
+        let mut migrated = match migrate_design(odz, orev) {
             Ok(m) => m,
             Err(e) => {
                 failures.push(format!("{}: {e}", original.display()));
                 continue;
             }
         };
+        let creation = match create_after_load(odz, &mut migrated, &OPTIONS) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(format!("{}: {e}", original.display()));
+                continue;
+            }
+        };
+        check_created(&creation, sdz, srev, &mut failures, original);
+        let manifest = osa.manifest().unwrap();
+        let tracking = match create_assembly_tracking(
+            odz,
+            orev,
+            &mut migrated,
+            manifest.counter,
+            &manifest.version_id.to_string(),
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!("{}: {e}", original.display()));
+                continue;
+            }
+        };
+        check_tracking(&tracking, &ssa, srev, &mut failures, original);
+        let reserved: BTreeSet<u64> = creation
+            .reservations
+            .iter()
+            .flat_map(|r| r.first_id..r.first_id + r.count)
+            .collect();
         for r in odz.records() {
             let Some(sr) = sdz.record_by_id(r.id()) else {
                 continue;
@@ -162,7 +476,7 @@ fn migrated_records_match_the_reference_resave() {
                 assert!(schema(id.as_bytes()).is_some());
                 for (i, (ours, theirs)) in m.values.iter().zip(&sp.values).enumerate() {
                     let e = stats.entry((id.clone(), i)).or_default();
-                    if ours == theirs {
+                    if ours == theirs || *ours == without(theirs, &reserved) {
                         e.0 += 1;
                     } else {
                         e.1 += 1;

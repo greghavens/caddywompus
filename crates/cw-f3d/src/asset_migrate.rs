@@ -37,7 +37,7 @@ impl MigratedRecord {
         self.parts.iter().find(|p| p.type_id == type_id)
     }
 
-    fn part_mut(&mut self, type_id: &str) -> Option<&mut MigratedPart> {
+    pub(crate) fn part_mut(&mut self, type_id: &str) -> Option<&mut MigratedPart> {
         self.parts.iter_mut().find(|p| p.type_id == type_id)
     }
 }
@@ -49,7 +49,7 @@ impl MigratedPart {
         position(&self.type_id, self.version, f).map(|k| &self.values[k])
     }
 
-    fn set(&mut self, f: Field, v: Value) -> Result<()> {
+    pub(crate) fn set(&mut self, f: Field, v: Value) -> Result<()> {
         let k = position(&self.type_id, self.version, f).ok_or_else(|| {
             F3dError::invalid(
                 "migration",
@@ -120,8 +120,11 @@ pub struct Segment {
 pub type AssetMigration = fn(&mut MigratedRecords, &Segment) -> Result<()>;
 
 /// The asset migrations, in the order they run.
-pub static ASSET_MIGRATIONS: &[AssetMigration] =
-    &[assembly_tracking_identifiers, placement_rotation];
+pub static ASSET_MIGRATIONS: &[AssetMigration] = &[
+    assembly_tracking_identifiers,
+    placement_rotation,
+    custom_group_children,
+];
 
 /// The types whose objects stored before a version are given their assembly-tracking
 /// identifier when migrated: type id, the version, the identifier's field, and a flag that
@@ -183,6 +186,71 @@ fn target(v: Option<&Value>) -> Option<u64> {
         })) => Some(*id),
         _ => None,
     }
+}
+
+/// A same-segment passive reference to object `id`.
+fn passive_to(id: u64) -> Value {
+    Value::Passive(Reference::Object {
+        id,
+        type_id: None,
+        place: Place::SameSegment,
+    })
+}
+
+const GROUP: &str = "834C9DEF-4C39-4587-A08D-A5BD1267B7B4";
+
+/// The groups that became custom groups of their members: the group type, the version it is
+/// migrated from when stored below it, its list of members and the member type with the field
+/// that names its custom group.
+const CUSTOM_GROUP_PARENTS: &[(&str, u32, Field, &str, Field)] = &[
+    // the sketches of a component, stored before version 4
+    (
+        "5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF",
+        4,
+        Field::Slot(2),
+        "37AD519C-AFB3-4CE2-9E6D-E3269FC6CDB9",
+        Field::Slot(6),
+    ),
+    // the construction geometry of a component, stored before version 2
+    (
+        "A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E",
+        2,
+        Field::Slot(4),
+        "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40",
+        Field::Slot(6),
+    ),
+];
+
+/// A component's sketches and construction geometry stored before custom groups existed list
+/// each of their children, in order, as members of their custom group, and each child names
+/// its parent as the custom group that holds it.
+fn custom_group_children(records: &mut MigratedRecords, _: &Segment) -> Result<()> {
+    const CHILDREN: Field = Field::Slot(0);
+    let mut updates = Vec::new();
+    for (id, r) in records.iter() {
+        for &(parent, below, list, child_type, holder) in CUSTOM_GROUP_PARENTS {
+            if !r.part(parent).is_some_and(|p| p.from < below) {
+                continue;
+            }
+            let children: Vec<u64> = match r.part(GROUP).and_then(|g| g.get(CHILDREN)) {
+                Some(Value::Seq(c)) => c.iter().filter_map(|v| target(Some(v))).collect(),
+                _ => Vec::new(),
+            };
+            updates.push((*id, parent, list, child_type, holder, children));
+        }
+    }
+    for (id, parent, list, child_type, holder, children) in updates {
+        let refs = children.iter().map(|&c| passive_to(c)).collect();
+        if let Some(p) = records.get_mut(&id).and_then(|r| r.part_mut(parent)) {
+            p.set(list, Value::Seq(refs))?;
+        }
+        for c in children {
+            if let Some(p) = records.get_mut(&c).and_then(|r| r.part_mut(child_type)) {
+                p.set(holder, passive_to(id))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 const PLACEMENT: &str = "7B6C3C2D-4096-4E6D-B225-699E8C2D9355";
@@ -359,6 +427,55 @@ mod tests {
             let mut r = records(from, ref_type);
             placement_rotation(&mut r, &Segment { id: 0 }).unwrap();
             assert_eq!(rotation(&r), Value::F64(0), "{from} {ref_type}");
+        }
+    }
+
+    #[test]
+    fn old_sketches_become_the_custom_group_of_each_of_their_sketches() {
+        const SKETCHES: &str = "5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF";
+        const SKETCH: &str = "37AD519C-AFB3-4CE2-9E6D-E3269FC6CDB9";
+        let strong = |id| {
+            Value::Strong(Reference::Object {
+                id,
+                type_id: None,
+                place: Place::SameSegment,
+            })
+        };
+        let group = |from| MigratedRecord {
+            parts: vec![
+                part(SKETCHES, from, &[]),
+                part(
+                    GROUP,
+                    2,
+                    &[(Field::Slot(0), Value::Seq(vec![strong(20), strong(10)]))],
+                ),
+            ],
+        };
+        let sketch = || MigratedRecord {
+            parts: vec![part(SKETCH, 4, &[])],
+        };
+        for (from, migrated) in [(3, true), (4, false)] {
+            let mut r = MigratedRecords::from([(5, group(from)), (10, sketch()), (20, sketch())]);
+            custom_group_children(&mut r, &Segment { id: 0 }).unwrap();
+            let list = r[&5]
+                .part(SKETCHES)
+                .unwrap()
+                .get(Field::Slot(2))
+                .unwrap()
+                .clone();
+            let holder = r[&10]
+                .part(SKETCH)
+                .unwrap()
+                .get(Field::Slot(6))
+                .unwrap()
+                .clone();
+            if migrated {
+                assert_eq!(list, Value::Seq(vec![passive_to(20), passive_to(10)]));
+                assert_eq!(holder, passive_to(5));
+            } else {
+                assert_eq!(list, Value::Seq(vec![]));
+                assert_eq!(holder, zero(&crate::members::Encoding::Passive).unwrap());
+            }
         }
     }
 }
