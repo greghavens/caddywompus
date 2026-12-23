@@ -279,15 +279,16 @@ fn material_library_history_matches_documented_content() {
     }
 }
 
+/// Names the material-dump sample to check (an absolute path); unset skips the check.
+const MATERIAL_DUMP_VAR: &str = "CW_TEST_MATERIAL_DUMP";
+
 #[test]
 fn material_dump_fixture_parses() {
-    let Some((root, _)) = samples() else {
+    let Some(path) = std::env::var_os(MATERIAL_DUMP_VAR) else {
+        eprintln!("{MATERIAL_DUMP_VAR} unset, check skipped");
         return;
     };
-    let rel = "Fusion/Server/Fusion/Library/Test/LibraryTemplateHydrator_PanPhillips/LibraryTemplateHydrator_PanPhillips/v1.fusionmaterial.xml";
-    let Some(data) = car(&root, rel) else {
-        return;
-    };
+    let data = fs::read(&path).unwrap();
     let dump = xmlcars::MaterialDump::parse(&data).unwrap();
     assert_eq!(dump.components.len(), 1, "component count");
     let component = &dump.components[0];
