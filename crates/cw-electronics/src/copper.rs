@@ -3329,6 +3329,52 @@ mod tests {
     }
 
     #[test]
+    fn a_class_width_is_a_copper_width_rule_scoped_to_the_class() {
+        let (mut b, s, _, _) = board();
+        let c = b.classes_mut().add("WIDE", 0, 0, 0).unwrap();
+        b.set_signal_class(s, c).unwrap();
+        b.route_path(
+            s,
+            &[p(0, mil2u(200.0)), p(mil2u(100.0), mil2u(200.0))],
+            1,
+            mil2u(8.0),
+        )
+        .unwrap();
+        let fails = |b: &mut Board| {
+            b.run_drc()
+                .iter()
+                .filter(|e| e.code == rule::COPPER_WIDTH)
+                .count()
+        };
+        assert_eq!(fails(&mut b), 0);
+        // Wider than the built-in rule: the class rule sorts ahead of it and
+        // applies to the class's wires.
+        assert_eq!(b.set_class_width(c, mil2u(10.0)), Ok(true));
+        assert_eq!(b.class_width(c), mil2u(10.0));
+        assert_eq!(b.classes().item_by_number(c).unwrap().width(), mil2u(10.0));
+        let list = b.rules().rules(crate::rule::RuleKind(7));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].value, Some(mil2u(10.0)));
+        assert_eq!(list[0].name, "");
+        assert_eq!(list.iter().map(|r| r.priority).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(fails(&mut b), 1);
+        assert_eq!(b.set_class_width(c, mil2u(10.0)), Ok(false));
+        // Narrower than the built-in rule: it sorts behind it, so the built-in
+        // rule applies first.
+        assert_eq!(b.set_class_width(c, mil2u(5.0)), Ok(true));
+        assert_eq!(
+            b.rules().rules(crate::rule::RuleKind(7))[1].value,
+            Some(mil2u(5.0))
+        );
+        assert_eq!(fails(&mut b), 0);
+        // 0 removes the class's rule.
+        assert_eq!(b.set_class_width(c, 0), Ok(true));
+        assert_eq!(b.class_width(c), 0);
+        assert_eq!(b.rules().rules(crate::rule::RuleKind(7)).len(), 1);
+        assert_eq!(b.set_class_width(c, 0), Ok(false));
+    }
+
+    #[test]
     fn copper_width_measures_smds_by_their_shorter_side() {
         let mut lib = Library::new("L");
         let pkg = lib.add_package("THIN", "").unwrap();
