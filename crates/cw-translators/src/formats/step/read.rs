@@ -330,7 +330,12 @@ impl<'a> Reader<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let props = NurbsSurfaceProperties::NONE;
+            // A rational surface states it in both directions.
+            let props = if w.is_empty() {
+                NurbsSurfaceProperties::NONE
+            } else {
+                NurbsSurfaceProperties::RATIONAL
+            };
             let n = NurbsSurface::create(du, dv, cu, cv, &pts, &ku, &kv, &w, props, props)
                 .map_err(|e| bad(format!("surface #{id}: {e}")))?;
             return Ok(Surface::Nurbs(n));
