@@ -121,9 +121,11 @@ impl BendRadiusOverride {
     }
 
     /// `bendRadiusValue` setter (§1.6, U-5): input context only; on a feature it throws
-    /// BadApiCallError with the verified literal. Setting stores the value; whether it also
-    /// activates the override is unsettled (UNCERTAIN.md) — modelled as storing without
-    /// activating.
+    /// BadApiCallError with the verified literal. The setter stores the value **and** turns
+    /// the override on — the decompiled body writes the value and then the overridden flag
+    /// (`field_0x40 = 1`), which `isOverridden` reads in the input context (UNCERTAIN.md
+    /// SM-18). The null-argument rejection is unrepresentable (the signature carries a value,
+    /// not an option).
     pub fn set_bend_radius_value(&mut self, radius: ValueInput) -> Result<bool, SheetMetalError> {
         if !self.temporary {
             let err = SheetMetalError::BadApi(BEND_RADIUS_VALUE_MSG);
@@ -131,6 +133,7 @@ impl BendRadiusOverride {
             return Err(err);
         }
         self.radius = Some(radius);
+        self.overridden = true;
         Ok(true)
     }
 
@@ -879,19 +882,19 @@ mod tests {
     }
 
     #[test]
-    fn value_setter_stores_without_activating() {
-        // Modelled reading, pinned in UNCERTAIN.md: setting an *Value on an inactive input
-        // override stores the value but does not turn the override on.
+    fn value_setter_activates_the_override() {
+        // Settled 2026-12-22 (UNCERTAIN.md SM-18): the decompiled *Value setter stores the
+        // value and then writes the overridden flag, so setting an *Value on an inactive
+        // input override turns the override on and the value accessor reads it back.
         let mut input = BendRadiusOverride::input();
         assert!(
             input
                 .set_bend_radius_value(ValueInput::Real(0.5))
                 .expect("input")
         );
-        assert!(!input.is_overridden());
-        assert!(input.bend_radius_value().is_none());
-        // The stored value is what a later activation... replaces; the getter stays null
-        // until setOverride turns the override on.
+        assert!(input.is_overridden());
+        assert_eq!(input.bend_radius_value(), Some(&ValueInput::Real(0.5)));
+        // A later activation replaces the stored value.
         input.set_override(Some(ValueInput::Real(0.25)));
         assert_eq!(input.bend_radius_value(), Some(&ValueInput::Real(0.25)));
     }
