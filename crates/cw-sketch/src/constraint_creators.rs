@@ -589,7 +589,7 @@ mod tests {
         assert!((length(&s, l2) - 1.0).abs() < 1e-9);
         s.add_equal(Some(c1), Some(c2))
             .expect("circle-circle equal");
-        let arc2 = cw_geom::Arc3D::create_by_center(
+        let arc2 = cw_geom::Arc3D::create_proper(
             Point3::new(-4.0, 0.0, 0.0),
             Vector3::Z,
             Vector3::X,
