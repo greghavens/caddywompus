@@ -469,6 +469,10 @@ pub struct ConstraintSystem {
     /// The attach order of each user constraint, by handle id.
     seqs: HashMap<usize, u64>,
     next_seq: u64,
+    /// The key the next helper body gets (keys are never reused).
+    next_helper_key: usize,
+    /// The id the next nested compound gets (above every handle id).
+    next_sub_id: usize,
     /// The line-line distances created with a value below the linear tolerance.
     zero_lines: std::collections::HashSet<usize>,
     /// The at-most and at-least distances: their mode and the value they bound, taken
@@ -543,6 +547,8 @@ impl ConstraintSystem {
             prepared: HashMap::new(),
             seqs: HashMap::new(),
             next_seq: 0,
+            next_helper_key: 0,
+            next_sub_id: compound::SUB_BASE,
             zero_lines: std::collections::HashSet::new(),
             modes: HashMap::new(),
             equations: crate::equations::EquationSystem::new(
