@@ -374,8 +374,7 @@ fn infinite_line_assignment_and_screen_boxes() {
             Point3::ORIGIN,
             crate::enums::ViewCorner::UpperLeft,
             cw_math::Point2::new(5.0, 5.0),
-        )
-        .unwrap(),
+        ),
     );
     at.view_scale = Some(ViewScale::create(10.0, Point3::ORIGIN).unwrap());
     let bb = g.bounding_box(c).unwrap();
