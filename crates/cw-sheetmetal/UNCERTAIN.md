@@ -558,14 +558,16 @@ unsettled.
 ### SM-32 — rip naming convention
 No rip-name measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
 rips). The rip naming is flange/hem analogy.
-**Modeled:** the first rip is `Rip`, the nth `Rip{n}` (the add counter semantics mirror
-the hem collection: the counter increments per successful `add`).
-**Checked (2026-12-21, decompiled):** no rip naming string exists in any dumped string table
-— the only `"Rip"`-bearing strings are class names (`"Xl::Fusion::RipFeature"`,
-`"Na::DesignCapture::DcRipFeature"`); the counter semantics are not answerable
-from the dumped bodies.
-**Needs:** oracle naming of two rip features in one design.
-**Pin:** `rip_default_naming`.
+**Settled (2026-12-22, decompiled): the rip base name is "Rip".** The
+`DcRipFeature` constructor resolves it from the string-table key
+`"FeatureSheetMetalRip"` (the name itself is a compiler immediate, which is why
+no standalone string exists) and stores it in the same `+0x240` name member the
+flange names use. `DcFeature::featureBaseName` composes the stored base name
+with the per-metatype counter (`DcRipFeature` has its own metatype, so the
+counter is per-rip), giving `Rip2`, … for later instances; the first-instance
+plain form matches the flange/hem convention.
+**Needs:** nothing further.
+**Pin:** `rip_default_naming` (active regression test, no longer ignored).
 
 ### SM-33 — null point two in `setBetweenPoints`
 The raw setter (`XLayerRipFeatureInput.cpp`) null-checks point one
