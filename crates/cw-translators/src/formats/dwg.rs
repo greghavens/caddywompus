@@ -2925,8 +2925,48 @@ struct Sections {
 }
 
 /// A section's place in the containers: page sizes (2004 style, 2007), compression,
-/// encryption value, 2007 hash code and 2007 encoding.
-struct Layout(usize, usize, bool, u32, u32, u32);
+/// encryption value and 2007 encoding.
+struct Layout(usize, usize, bool, u32, u32);
+
+/// The release 2007 hash code of a section name: an Adler-32 style sum over the name's
+/// UTF-16 bytes with its terminator, started with the character count plus one as the
+/// first sum and taking each eight-byte block's 16-bit units last to first. A zero sum
+/// becomes 1.
+fn section_hash(name: &str) -> u32 {
+    let mut bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.extend_from_slice(&[0, 0]);
+    let (mut a, mut b) = (((bytes.len() >> 1) as u32) & 0xffff, 0u32);
+    let mut add = |x: u8| {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    };
+    let (blocks, tail) = bytes.as_chunks::<8>();
+    for block in blocks {
+        for k in [6, 7, 4, 5, 2, 3, 0, 1] {
+            add(block[k]);
+        }
+    }
+    let order: &[usize] = match tail.len() {
+        4 => &[2, 3, 0, 1],
+        5 => &[2, 3, 0, 1, 4],
+        6 => &[2, 3, 0, 1, 4, 5],
+        7 => &[2, 3, 0, 1, 4, 5, 6],
+        n => &[0, 1, 2][..n],
+    };
+    for &k in order {
+        add(tail[k]);
+    }
+    match (b << 16) | a {
+        0 => 1,
+        h => h,
+    }
+}
+
+/// The 2004-style page size of a section whose size is given when it is opened: the
+/// size rounded up to a multiple of 0x80.
+fn sized_page(len: usize) -> usize {
+    (len + 0x7f) & !0x7f
+}
 
 fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
     let (objects_data, map) = objects_section(objects);
@@ -2937,72 +2977,84 @@ fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
         max_size_21: l.1,
         compressed: l.2,
         encrypted: l.3,
-        hash: l.4,
-        encoding: l.5,
+        hash: if name.is_empty() {
+            0
+        } else {
+            section_hash(name)
+        },
+        encoding: l.4,
     };
+    let app_info = app_info_section();
+    let app_history = app_info_history_section();
     Sections {
         map: vec![
-            s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 0, 4)),
+            s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 4)),
+            s(
+                "AcDb:AppInfoHistory",
+                app_history.clone(),
+                Layout(sized_page(app_history.len()), 0x300, false, 0, 1),
+            ),
             s(
                 "AcDb:AppInfo",
-                app_info_section(),
-                Layout(0x80, 0x300, false, 0, 0x3fa0_043e, 1),
+                app_info.clone(),
+                Layout(sized_page(app_info.len()), 0x300, false, 0, 1),
             ),
             s(
                 "AcDb:Preview",
                 preview_section(),
-                Layout(0x400, 0x400, false, 0, 0x40aa_0473, 1),
+                Layout(0x400, 0x400, false, 0, 1),
             ),
             s(
                 "AcDb:SummaryInfo",
                 summary_section(p),
-                Layout(0x100, 0x80, false, 0, 0x717a_060f, 1),
+                Layout(0x100, 0x80, false, 0, 1),
             ),
             s(
                 "AcDb:RevHistory",
                 rev_history_section(),
-                Layout(0x7400, 0x1000, true, 0, 0x60a2_05b3, 4),
+                Layout(0x7400, 0x1000, true, 0, 4),
             ),
             s(
                 "AcDb:AcDbObjects",
                 objects_data,
-                Layout(0x7400, 0xf800, true, 0, 0x674c_05a9, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:ObjFreeSpace",
                 free_space_section(p, objects.len()),
-                Layout(0x7400, 0xf800, true, 0, 0x77e2_061f, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:Template",
                 template_section(p),
-                Layout(0x7400, 0x400, true, 0, 0x4a14_04ce, 4),
+                Layout(0x7400, 0x400, true, 0, 4),
             ),
             s(
                 "AcDb:Handles",
                 object_map_section(&map),
-                Layout(0x7400, 0xf800, true, 0, 0x3f6e_0450, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:Classes",
                 classes_section(p, objects),
-                Layout(0x7400, 0xf800, true, 0, 0x3f54_045f, 4),
+                Layout(0x7400, 0xf800, true, 0, 4),
             ),
             s(
                 "AcDb:AuxHeader",
                 aux_header_section(p),
-                Layout(0x7400, 0x800, true, 0, 0x54f0_050a, 4),
+                Layout(0x7400, 0x800, true, 0, 4),
             ),
             s(
                 "AcDb:Header",
                 header_section(p),
-                Layout(0x7400, 0x800, true, 0, 0x32b8_03d9, 4),
+                Layout(0x7400, 0x800, true, 0, 4),
             ),
         ],
         stream: vec![
             "AcDb:SummaryInfo",
             "AcDb:Preview",
             "AcDb:AppInfo",
+            "AcDb:AppInfoHistory",
             "AcDb:RevHistory",
             "AcDb:AcDbObjects",
             "AcDb:ObjFreeSpace",
@@ -3059,6 +3111,22 @@ fn app_info_section() -> Vec<u8> {
         &mut out,
         &format!("caddywompus {}", env!("CARGO_PKG_VERSION")),
     );
+    out
+}
+
+/// The fixed block a reader looks for to find the application-information history.
+const APP_INFO_HISTORY_MARKER: [u8; 32] = [
+    0x53, 0xde, 0x38, 0x1d, 0xec, 0x43, 0x21, 0xca, 0x96, 0x19, 0xe1, 0xe2, 0x17, 0x1a, 0x2a, 0x67,
+    0x3b, 0xd9, 0x7f, 0xf7, 0x3c, 0xbb, 0xce, 0x08, 0xa0, 0x53, 0xd8, 0xed, 0xd2, 0x8d, 0xc5, 0xc7,
+];
+
+/// The application-information history: the marker block, class version 0, the list
+/// name and the same single entry as the application information, since a new drawing
+/// adds its entry to both lists.
+fn app_info_history_section() -> Vec<u8> {
+    let mut out = APP_INFO_HISTORY_MARKER.to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&app_info_section()[4..]);
     out
 }
 
@@ -5292,6 +5360,7 @@ mod tests {
             [
                 "AcDb:AcDbObjects",
                 "AcDb:AppInfo",
+                "AcDb:AppInfoHistory",
                 "AcDb:AuxHeader",
                 "AcDb:Classes",
                 "AcDb:Handles",
@@ -5806,8 +5875,34 @@ mod tests {
                 read_r2004(&file)
             };
             assert!(section(&sections, "AcDb:AppInfo").starts_with(&app));
+            let history = section(&sections, "AcDb:AppInfoHistory");
+            assert_eq!(&history[..32], &APP_INFO_HISTORY_MARKER);
+            assert_eq!(&history[32..36], &[0, 0, 0, 0], "class version 0");
+            assert!(history[36..].starts_with(&app[4..]), "the same entry");
             assert!(section(&sections, "AcDb:RevHistory").starts_with(&rev));
         }
+    }
+
+    #[test]
+    fn section_hashes_follow_the_names() {
+        for (name, hash) in [
+            ("AcDb:Header", 0x32b8_03d9),
+            ("AcDb:AuxHeader", 0x54f0_050a),
+            ("AcDb:Classes", 0x3f54_045f),
+            ("AcDb:Handles", 0x3f6e_0450),
+            ("AcDb:Template", 0x4a14_04ce),
+            ("AcDb:ObjFreeSpace", 0x77e2_061f),
+            ("AcDb:AcDbObjects", 0x674c_05a9),
+            ("AcDb:RevHistory", 0x60a2_05b3),
+            ("AcDb:SummaryInfo", 0x717a_060f),
+            ("AcDb:Preview", 0x40aa_0473),
+            ("AcDb:AppInfo", 0x3fa0_043e),
+            ("AcDb:AppInfoHistory", 0x96de_0737),
+        ] {
+            assert_eq!(section_hash(name), hash, "{name}");
+        }
+        assert_eq!(sized_page(96), 0x80);
+        assert_eq!(sized_page(0x81), 0x100);
     }
 
     #[test]
