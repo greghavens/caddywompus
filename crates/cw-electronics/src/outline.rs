@@ -1321,6 +1321,455 @@ pub fn via_outline(
     }
 }
 
+/// The pad shapes a document's design rules set per layer: `-1` keeps the
+/// library's shape. `long` and `offset` are the elongation of long and offset pads
+/// in percent of their diameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadShapeRules {
+    /// The shape on the top copper layer and `tStop`.
+    pub top: i32,
+    /// The shape on the bottom copper layer and `bStop`.
+    pub bottom: i32,
+    /// The shape of first pads on the outer layers.
+    pub first: i32,
+    /// The elongation of long pads.
+    pub long: u8,
+    /// The elongation of offset pads.
+    pub offset: u8,
+}
+
+impl Default for PadShapeRules {
+    fn default() -> Self {
+        Self {
+            top: -1,
+            bottom: -1,
+            first: -1,
+            long: 100,
+            offset: 100,
+        }
+    }
+}
+
+/// The `Pads` layer, on which a pad has its own shape and diameter.
+pub const PADS_LAYER: i32 = 17;
+
+/// The shape of a pad of `own` shape on `layer`. In a library, on the `Pads` layer
+/// and for slots the pad's own shape. Otherwise the top copper layer and `tStop`
+/// (29) take the rules' top shape, the bottom copper layer and `bStop` (30) the
+/// bottom shape, and inner layers are round; on the outer layers a first pad takes
+/// the first shape when the rules set one, and a shape left at `-1` keeps the own.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pad_layer_shape(
+    rules: &PadShapeRules,
+    library: bool,
+    top: i32,
+    bottom: i32,
+    layer: i32,
+    own: i32,
+    first: bool,
+) -> i32 {
+    if layer == PADS_LAYER || own == 5 || library {
+        return own;
+    }
+    let side = if layer == top || layer == 29 {
+        rules.top
+    } else if layer == bottom || layer == 30 {
+        rules.bottom
+    } else {
+        return 1;
+    };
+    let s = if first && rules.first != -1 {
+        rules.first
+    } else {
+        side
+    };
+    if s == -1 { own } else { s }
+}
+
+/// The elongation a pad of `shape` and diameter `d` has: long (3) and offset (4)
+/// pads by the rules' percentage, truncated; other shapes none.
+#[must_use]
+pub fn pad_elongation(rules: &PadShapeRules, shape: i32, d: i32) -> i32 {
+    let pct = match shape {
+        3 => rules.long,
+        4 => rules.offset,
+        _ => return 0,
+    };
+    if pct == 0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+    let v = (u32::from(pct).wrapping_mul(d as u32) as i32) / 100;
+    v
+}
+
+/// A pad, for its outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadGeometry {
+    /// The centre.
+    pub at: (i32, i32),
+    /// The drill.
+    pub drill: i32,
+    /// The pad's own shape.
+    pub shape: i32,
+    /// The slot length (slot pads).
+    pub slot_length: i32,
+    /// The placed rotation and mirror ([`Transform`] flags).
+    pub flags: u16,
+}
+
+/// The outline of a pad on `layer`, grown by `offset`.
+///
+/// On the drill layer it is the circle of the drill (at the finest tolerance,
+/// whatever `flags` ask). Elsewhere `diameter` is its diameter on that layer and
+/// `shape` its shape there ([`pad_layer_shape`]); a stop layer widens the diameter
+/// by the mask on each side, or has no outline without an opening.
+///
+/// * Square: a square of the diameter, turned by the pad, grown by the offset.
+/// * Round: a circle of the grown diameter, or with `flags` bit 1 an exact disc.
+/// * Octagon: turned by the pad, widened by the offset.
+/// * Long, offset and slot: a round-ended line as wide as the grown diameter (at
+///   least 2), as long as the elongation (a slot's is its length less its drill),
+///   turned by the pad's rotation (not its mirror); an offset pad's line starts at
+///   the centre, the others are centred on it. With no elongation it is a circle.
+///
+/// The elongation of long and offset pads is taken from `elong_base`, the pad's
+/// diameter on that layer before any stop mask.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pad_outline(
+    pad: &PadGeometry,
+    rules: &PadShapeRules,
+    layer: ContactLayer,
+    diameter: i32,
+    shape: i32,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let at = pad.at;
+    let base = diameter;
+    let d = match layer {
+        ContactLayer::Drill => {
+            let c = circle(
+                at.0,
+                at.1,
+                pad.drill.wrapping_add(offset.wrapping_mul(2)),
+                -1,
+                0.0,
+                0,
+            );
+            return vec![Piece::Contour(c)];
+        }
+        ContactLayer::Stop(None) => return Vec::new(),
+        ContactLayer::Stop(Some(m)) => diameter.wrapping_add(m.wrapping_mul(2)),
+        ContactLayer::Copper => diameter,
+    };
+    let code = flag_code(flags);
+    match shape {
+        0 => {
+            let t = Transform::new(pad.flags, (0, 0), None);
+            vec![Piece::Contour(rect_shape(at, d, d, offset, 0, &t, code))]
+        }
+        1 => {
+            let grown = d.wrapping_add(offset.wrapping_mul(2));
+            if flags & 1 != 0 {
+                vec![Piece::Disc {
+                    centre: at,
+                    radius: grown / 2,
+                }]
+            } else {
+                vec![Piece::Contour(circle(at.0, at.1, grown, code, 0.0, 0))]
+            }
+        }
+        2 => {
+            let t = Transform::new(pad.flags, (0, 0), None);
+            vec![Piece::Contour(octagon_shape(at, d, offset, &t, 0, 0, true))]
+        }
+        3..=5 => {
+            let w = d.wrapping_add(offset.wrapping_mul(2)).max(2);
+            let mut e = pad_elongation(rules, shape, base);
+            if pad.shape == 5 {
+                e = pad.slot_length.wrapping_sub(pad.drill);
+            }
+            let (mut x, mut y) = at;
+            let (mut ex, mut ey) = (0, 0);
+            if e != 0 {
+                let t = Transform::new(pad.flags & 0xfff, (0, 0), None);
+                (ex, ey) = t.apply((e / 2, 0));
+                if shape != 4 {
+                    x = x.wrapping_sub(ex);
+                    y = y.wrapping_sub(ey);
+                }
+            }
+            let end = (
+                x.wrapping_add(ex.wrapping_mul(2)),
+                y.wrapping_add(ey.wrapping_mul(2)),
+            );
+            vec![Piece::Contour(thick_line((x, y), end, w, 0, 3, code))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The SMD roundness a document's design rules ask for: a fraction of the shorter
+/// side, clamped to a minimum and maximum radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmdRoundness {
+    /// The radius as a fraction of the shorter side.
+    pub fraction: f64,
+    /// The smallest radius.
+    pub minimum: i32,
+    /// The largest radius.
+    pub maximum: i32,
+}
+
+/// The roundness (percent) an SMD of `dx` by `dy` and own roundness `own` has on a
+/// board: in a library, or when it is fully round, its own; otherwise the rules'
+/// radius (the shorter side times half the fraction, truncated, raised to the
+/// minimum, then lowered to the maximum) as a percentage of the shorter side,
+/// rounded and at most 100, but never below the own roundness.
+#[must_use]
+pub fn smd_roundness(rules: &SmdRoundness, library: bool, dx: i32, dy: i32, own: u8) -> u8 {
+    if library || own == 100 {
+        return own;
+    }
+    let m = dx.min(dy);
+    let r = trunc(f64::from(m) * rules.fraction * 0.5)
+        .max(rules.minimum)
+        .min(rules.maximum);
+    if m == 0 {
+        return own;
+    }
+    let pct = round(f64::from(r) * 200.0 / f64::from(m)).min(100);
+    if pct < i32::from(own) {
+        own
+    } else {
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        let b = pct as u8;
+        b
+    }
+}
+
+/// The roundness an SMD keeps once its shorter side `m` grows by `mask` on each
+/// side: the same corner radius as a percentage of the grown side, rounded and at
+/// most 100. Nothing is left round when the side is gone or the mask shrinks it
+/// away, or when it was not round.
+#[must_use]
+pub fn stop_roundness(m: i32, roundness: u8, mask: i32) -> u8 {
+    if m <= 0 || mask.wrapping_mul(-2) >= m || roundness == 0 {
+        return 0;
+    }
+    if mask == 0 {
+        return roundness;
+    }
+    if roundness > 99 {
+        return 100;
+    }
+    let grown = f64::from(roundness) / 100.0 * f64::from(m) + f64::from(mask.wrapping_mul(2));
+    if grown <= 0.0 {
+        return 0;
+    }
+    let den = f64::from(mask.wrapping_mul(2).wrapping_add(m));
+    if den <= 0.0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let b = (grown / den * 100.0).round() as i64 as u8;
+    b.min(100)
+}
+
+/// An SMD, for its outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmdGeometry {
+    /// The centre.
+    pub at: (i32, i32),
+    /// The width.
+    pub dx: i32,
+    /// The height.
+    pub dy: i32,
+    /// The roundness the design rules give it ([`smd_roundness`]).
+    pub roundness: u8,
+    /// The placed rotation and mirror ([`Transform`] flags).
+    pub flags: u16,
+}
+
+/// The outline of an SMD on a layer it is on, grown by `offset`: a rectangle of
+/// its size turned by it, its corners rounded. On a stop layer it grows by the
+/// mask on each side (with [`stop_roundness`]), or has no outline without an
+/// opening. A square SMD that is fully round, with `flags` bit 1, is an exact
+/// disc. An SMD with a half side of 0 has no outline.
+#[must_use]
+pub fn smd_outline(smd: &SmdGeometry, layer: ContactLayer, offset: i32, flags: u32) -> Vec<Piece> {
+    let (mut hw, mut hh) = (smd.dx / 2, smd.dy / 2);
+    if hw == 0 || hh == 0 {
+        return Vec::new();
+    }
+    let mut roundness = smd.roundness;
+    match layer {
+        ContactLayer::Stop(None) => return Vec::new(),
+        ContactLayer::Stop(Some(m)) => {
+            roundness = stop_roundness(smd.dx.min(smd.dy), roundness, m);
+            hw = hw.wrapping_add(m);
+            hh = hh.wrapping_add(m);
+        }
+        ContactLayer::Drill | ContactLayer::Copper => {}
+    }
+    if flags & 1 != 0 && hw == hh && roundness == 100 {
+        return vec![Piece::Disc {
+            centre: smd.at,
+            radius: hw.wrapping_add(offset),
+        }];
+    }
+    let t = Transform::new(smd.flags, (0, 0), None);
+    vec![Piece::Contour(rect_shape(
+        smd.at,
+        hw.wrapping_mul(2),
+        hh.wrapping_mul(2),
+        offset,
+        roundness,
+        &t,
+        flag_code(flags),
+    ))]
+}
+
+/// The outline of a rectangle with corners `a` and `b` turned by `flags`
+/// ([`Transform`] flags) about its centre, grown by `offset`: centred halfway
+/// between the corners (truncated), as wide and high as their distances.
+#[must_use]
+pub fn rectangle_outline(
+    a: (i32, i32),
+    b: (i32, i32),
+    rotation: u16,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let t = Transform::new(rotation, (0, 0), None);
+    let centre = (b.0.wrapping_add(a.0) / 2, b.1.wrapping_add(a.1) / 2);
+    let w = b.0.wrapping_sub(a.0).wrapping_abs();
+    let h = b.1.wrapping_sub(a.1).wrapping_abs();
+    vec![Piece::Contour(rect_shape(
+        centre,
+        w,
+        h,
+        offset,
+        0,
+        &t,
+        flag_code(flags),
+    ))]
+}
+
+/// The outline of a circle of `radius` and line `width` at `centre`, grown by
+/// `offset`: a filled circle when the half width is 0, otherwise a ring of
+/// segments from the radius less half the width and the offset to the radius plus
+/// them.
+#[must_use]
+pub fn circle_outline(
+    centre: (i32, i32),
+    radius: i32,
+    width: i32,
+    offset: i32,
+    flags: u32,
+) -> Vec<Piece> {
+    let hw = width / 2;
+    let outer = radius.wrapping_add(hw).wrapping_add(offset);
+    let code = flag_code(flags);
+    if hw == 0 {
+        return vec![Piece::Contour(circle(
+            centre.0,
+            centre.1,
+            outer.wrapping_mul(2),
+            code,
+            0.0,
+            0,
+        ))];
+    }
+    let inner = radius.wrapping_sub(hw).wrapping_sub(offset);
+    annulus(centre.0, centre.1, inner, inner, outer, outer, true, code)
+        .into_iter()
+        .map(Piece::Contour)
+        .collect()
+}
+
+/// The outline of a hole of `drill` at `at`, grown by `offset`: its circle, or with
+/// `flags` bit 1 an exact disc.
+#[must_use]
+pub fn hole_outline(at: (i32, i32), drill: i32, offset: i32, flags: u32) -> Vec<Piece> {
+    let d = drill.wrapping_add(offset.wrapping_mul(2));
+    if flags & 1 != 0 {
+        return vec![Piece::Disc {
+            centre: at,
+            radius: d / 2,
+        }];
+    }
+    vec![Piece::Contour(circle(
+        at.0,
+        at.1,
+        d,
+        flag_code(flags),
+        0.0,
+        0,
+    ))]
+}
+
+/// A polygon's own outline (its vertices with curved edges already flattened),
+/// grown by `offset`.
+///
+/// The vertices are taken as the outline engine appends them ([`push_point`]).
+/// With an offset the run is turned counter-clockwise when it is not, offset as a
+/// closed line with round joins (miter limit 2, arc tolerance 320), the result
+/// simplified even-odd, and the path with the most vertices (the first of them)
+/// taken; when nothing is left the unoffset run is kept. The run is then finished
+/// into one contour, or none when it has two vertices or fewer.
+#[must_use]
+pub fn polygon_outline(points: &[(i32, i32)], offset: i32) -> Vec<Piece> {
+    use crate::clipper::{
+        ClipperOffset, EndType, IntPoint, JoinType, PolyFillType, orientation, simplify_polygons,
+    };
+    let mut run = Vec::new();
+    for &p in points {
+        push_point(&mut run, p);
+    }
+    if offset != 0 {
+        let mut path: Vec<IntPoint> = run
+            .iter()
+            .map(|&(x, y)| IntPoint::new(i64::from(x), i64::from(y)))
+            .collect();
+        if !orientation(&path) {
+            path.reverse();
+        }
+        let mut co = ClipperOffset::new(2.0, 0.25);
+        co.arc_tolerance = 320.0;
+        co.add_path(&path, JoinType::Round, EndType::ClosedLine);
+        let sol = co
+            .execute(f64::from(offset))
+            .and_then(|s| simplify_polygons(&s, PolyFillType::EvenOdd))
+            .unwrap_or_default();
+        let mut best = 0;
+        for (i, p) in sol.iter().enumerate() {
+            if i != best && sol[best].len() < p.len() {
+                best = i;
+            }
+        }
+        if let Some(p) = sol.get(best) {
+            let mut grown = Vec::new();
+            for q in p {
+                #[allow(clippy::cast_possible_truncation)]
+                push_point(&mut grown, (q.x as i32, q.y as i32));
+            }
+            if grown.len() > 1 && grown[grown.len() - 1] == grown[0] {
+                grown.pop();
+            }
+            run = grown;
+        }
+    }
+    let mut pts = Vec::new();
+    for p in run {
+        push_point(&mut pts, p);
+    }
+    finish(pts).map(Piece::Contour).into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1773,5 +2222,245 @@ mod tests {
         assert!(via_outline((0, 0), 1000, ContactLayer::Stop(None), 2000, 1, 0, 1).is_empty());
         assert!(via_outline((0, 0), 1000, ContactLayer::Copper, 2000, 7, 0, 0).is_empty());
         assert_eq!(flag_code(4 | 8), -4);
+    }
+
+    fn pad(shape: i32, flags: u16) -> PadGeometry {
+        PadGeometry {
+            at: (0, 0),
+            drill: 1000,
+            shape,
+            slot_length: 3000,
+            flags,
+        }
+    }
+
+    #[test]
+    fn pad_shapes_follow_the_layer_rules() {
+        let mut r = PadShapeRules::default();
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 1, 0, false), 0);
+        r.top = 2;
+        r.bottom = 3;
+        r.first = 0;
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 1, 1, false), 2);
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 29, 1, false), 2);
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 30, 1, false), 3);
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 16, 1, true), 0);
+        // Inner layers are round, first pad or not.
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 2, 0, true), 1);
+        // The Pads layer, slots and libraries keep the own shape.
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 17, 4, false), 4);
+        assert_eq!(pad_layer_shape(&r, false, 1, 16, 1, 5, true), 5);
+        assert_eq!(pad_layer_shape(&r, true, 1, 16, 2, 0, false), 0);
+    }
+
+    #[test]
+    fn long_offset_and_slot_pads_are_round_ended_lines() {
+        let mut r = PadShapeRules::default();
+        assert_eq!(pad_elongation(&r, 3, 1000), 1000);
+        r.offset = 50;
+        assert_eq!(pad_elongation(&r, 4, 61), 30);
+        assert_eq!(pad_elongation(&r, 2, 1000), 0);
+        r.offset = 100;
+        let line = |a, b, w| vec![Piece::Contour(thick_line(a, b, w, 0, 3, -1))];
+        let o = pad_outline(&pad(3, 0), &r, ContactLayer::Copper, 1000, 3, 0, 0);
+        assert_eq!(o, line((-500, 0), (500, 0), 1000));
+        let o = pad_outline(&pad(4, 0), &r, ContactLayer::Copper, 1000, 4, 10, 0);
+        assert_eq!(o, line((0, 0), (1000, 0), 1020));
+        let o = pad_outline(&pad(5, 0), &r, ContactLayer::Copper, 1000, 5, 0, 0);
+        assert_eq!(o, line((-1000, 0), (1000, 0), 1000));
+        // A quarter turn; the mirror bit is dropped.
+        let o = pad_outline(&pad(3, 0x400), &r, ContactLayer::Copper, 1000, 3, 0, 0);
+        assert_eq!(o, line((0, -500), (0, 500), 1000));
+        let o = pad_outline(&pad(3, 0x1000), &r, ContactLayer::Copper, 1000, 3, 0, 0);
+        assert_eq!(o, line((-500, 0), (500, 0), 1000));
+        // The elongation is the copper diameter's; the stop mask only widens.
+        let o = pad_outline(&pad(3, 0), &r, ContactLayer::Stop(Some(50)), 1000, 3, 0, 0);
+        assert_eq!(o, line((-500, 0), (500, 0), 1100));
+        // No elongation: a circle-like zero-length line, at least 2 wide.
+        r.long = 0;
+        let o = pad_outline(&pad(3, 0), &r, ContactLayer::Copper, 0, 3, 0, 0);
+        assert_eq!(o, line((0, 0), (0, 0), 2));
+    }
+
+    #[test]
+    fn pads_on_drill_stop_and_copper_layers() {
+        let r = PadShapeRules::default();
+        let o = pad_outline(&pad(0, 0), &r, ContactLayer::Drill, 2000, 0, 5, 4);
+        assert_eq!(o, vec![Piece::Contour(circle(0, 0, 1010, -1, 0.0, 0))]);
+        assert!(pad_outline(&pad(0, 0), &r, ContactLayer::Stop(None), 2000, 0, 0, 0).is_empty());
+        let o = pad_outline(&pad(1, 0), &r, ContactLayer::Stop(Some(100)), 2000, 1, 0, 1);
+        assert_eq!(
+            o,
+            vec![Piece::Disc {
+                centre: (0, 0),
+                radius: 1100
+            }]
+        );
+        let t = Transform::new(0x200, (0, 0), None);
+        let o = pad_outline(&pad(0, 0x200), &r, ContactLayer::Copper, 2000, 0, 0, 0);
+        assert_eq!(
+            o,
+            vec![Piece::Contour(rect_shape((0, 0), 2000, 2000, 0, 0, &t, -1))]
+        );
+        let o = pad_outline(&pad(2, 0x200), &r, ContactLayer::Copper, 2000, 2, 3, 0);
+        assert_eq!(
+            o,
+            vec![Piece::Contour(octagon_shape(
+                (0, 0),
+                2000,
+                3,
+                &t,
+                0,
+                0,
+                true
+            ))]
+        );
+        assert!(pad_outline(&pad(6, 0), &r, ContactLayer::Copper, 2000, 6, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn smd_roundness_follows_the_rules_and_the_mask() {
+        let r = SmdRoundness {
+            fraction: 0.5,
+            minimum: 0,
+            maximum: 1000,
+        };
+        // 1000 x 2000, fraction 0.5: radius 250, 50 % of the shorter side.
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 0), 50);
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 70), 70);
+        assert_eq!(smd_roundness(&r, true, 1000, 2000, 10), 10);
+        assert_eq!(smd_roundness(&r, false, 1000, 2000, 100), 100);
+        let tight = SmdRoundness { maximum: 100, ..r };
+        assert_eq!(smd_roundness(&tight, false, 1000, 2000, 0), 20);
+        let wide = SmdRoundness { minimum: 900, ..r };
+        assert_eq!(smd_roundness(&wide, false, 1000, 2000, 0), 100);
+        // The mask keeps the corner radius: 50 % of 1000 grown by 100 a side is
+        // (500 + 200) / 1200, 58 %.
+        assert_eq!(stop_roundness(1000, 50, 100), 58);
+        assert_eq!(stop_roundness(1000, 50, 0), 50);
+        assert_eq!(stop_roundness(1000, 100, 100), 100);
+        assert_eq!(stop_roundness(1000, 0, 100), 0);
+        assert_eq!(stop_roundness(1000, 50, -500), 0);
+        assert_eq!(stop_roundness(0, 50, 10), 0);
+    }
+
+    #[test]
+    fn smds_are_rounded_rectangles_or_discs() {
+        let smd = SmdGeometry {
+            at: (10, 20),
+            dx: 1000,
+            dy: 1000,
+            roundness: 100,
+            flags: 0,
+        };
+        let id = Transform::new(0, (0, 0), None);
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Copper, 5, 1),
+            vec![Piece::Disc {
+                centre: (10, 20),
+                radius: 505
+            }]
+        );
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Copper, 5, 0),
+            vec![Piece::Contour(rect_shape(
+                (10, 20),
+                1000,
+                1000,
+                5,
+                100,
+                &id,
+                -1
+            ))]
+        );
+        assert_eq!(
+            smd_outline(&smd, ContactLayer::Stop(Some(50)), 0, 1),
+            vec![Piece::Disc {
+                centre: (10, 20),
+                radius: 550
+            }]
+        );
+        assert!(smd_outline(&smd, ContactLayer::Stop(None), 0, 0).is_empty());
+        let thin = SmdGeometry { dx: 1, ..smd };
+        assert!(smd_outline(&thin, ContactLayer::Copper, 0, 0).is_empty());
+        let rect = SmdGeometry {
+            dy: 2000,
+            roundness: 50,
+            flags: 0x400,
+            ..smd
+        };
+        let t = Transform::new(0x400, (0, 0), None);
+        assert_eq!(
+            smd_outline(&rect, ContactLayer::Stop(Some(100)), 0, 4),
+            vec![Piece::Contour(rect_shape(
+                (10, 20),
+                1200,
+                2200,
+                0,
+                58,
+                &t,
+                -2
+            ))]
+        );
+    }
+
+    #[test]
+    fn rectangles_circles_and_holes() {
+        let t = Transform::new(0x400, (0, 0), None);
+        assert_eq!(
+            rectangle_outline((30, 0), (-11, 10), 0x400, 2, 4),
+            vec![Piece::Contour(rect_shape((9, 5), 41, 10, 2, 0, &t, -2))]
+        );
+        assert_eq!(
+            circle_outline((5, 5), 100, 1, 3, 0),
+            vec![Piece::Contour(circle(5, 5, 206, -1, 0.0, 0))]
+        );
+        let ring: Vec<Piece> = annulus(5, 5, 87, 87, 113, 113, true, -1)
+            .into_iter()
+            .map(Piece::Contour)
+            .collect();
+        assert_eq!(circle_outline((5, 5), 100, 20, 3, 0), ring);
+        assert_eq!(
+            hole_outline((1, 2), 100, 5, 1),
+            vec![Piece::Disc {
+                centre: (1, 2),
+                radius: 55
+            }]
+        );
+        assert_eq!(
+            hole_outline((1, 2), 100, 5, 0),
+            vec![Piece::Contour(circle(1, 2, 110, -1, 0.0, 0))]
+        );
+    }
+
+    #[test]
+    fn polygons_are_their_run_or_its_offset_outer_edge() {
+        let sq = [(0, 0), (1000, 0), (1000, 1000), (1000, 1000), (0, 1000)];
+        let o = polygon_outline(&sq, 0);
+        assert_eq!(
+            o,
+            vec![Piece::Contour(Contour::close(vec![
+                (0, 0),
+                (1000, 0),
+                (1000, 1000),
+                (0, 1000)
+            ]))]
+        );
+        assert!(polygon_outline(&[(0, 0), (5, 5)], 0).is_empty());
+        // Grown by 100: the outer edge of the band, its corners cut by the arc
+        // tolerance (a quarter of the offset at most), so its
+        // extent is the square grown by 100 on every side.
+        let Piece::Contour(c) = &polygon_outline(&sq, 100)[0] else {
+            panic!("a contour");
+        };
+        let xs = c.points.iter().map(|p| p.0);
+        let ys = c.points.iter().map(|p| p.1);
+        assert_eq!((xs.clone().min(), xs.max()), (Some(-100), Some(1100)));
+        assert_eq!((ys.clone().min(), ys.max()), (Some(-100), Some(1100)));
+        assert!(c.points.len() >= 8);
+        // Clockwise input is turned first: the same outer edge results.
+        let mut cw = sq.to_vec();
+        cw.reverse();
+        assert_eq!(polygon_outline(&cw, 100), polygon_outline(&sq, 100));
     }
 }

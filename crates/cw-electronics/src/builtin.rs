@@ -12,9 +12,9 @@
 //! as fields yet (the annular ring, solder mask and stencil sizing) are kept as
 //! their key and text in [`BuiltinRule::params`].
 
-use crate::rule::{Rule, RuleKind, RuleSet};
+use crate::rule::{RingVariant, Rule, RuleKind, RuleSet, Sizing, SizingType};
 use crate::rules::RuleOption;
-use crate::scope::parse_scope;
+use crate::scope::{LengthUnit, parse_length, parse_scope};
 
 /// One built-in rule.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -360,8 +360,42 @@ impl BuiltinRule {
             r.value = Some(tol);
             r.gap_factor = Some(g);
         }
+        r.sizing = sizing(self.params);
         r
     }
+}
+
+/// The sizing parameters of a rule entry, or `None` when it has none.
+fn sizing(params: &[(&str, &str)]) -> Option<Sizing> {
+    if params.is_empty() {
+        return None;
+    }
+    let len = |v: &str| parse_length(v, LengthUnit::Inch).unwrap_or(0);
+    let yes = |v: &str| v == "yes";
+    let mut s = Sizing::default();
+    for &(k, v) in params {
+        match k {
+            "rule_variant" => s.variant = RingVariant::from_keyword(v),
+            "parameter_type" => {
+                s.parameter_type = match v {
+                    "absolute" => SizingType::Absolute,
+                    "calculated" => SizingType::Calculated,
+                    _ => SizingType::Undefined,
+                }
+            }
+            "absolute" => s.absolute = len(v),
+            "percentage" => s.percentage = v.parse().unwrap_or(0.0),
+            "minimum" => s.minimum = len(v),
+            "maximum" => s.maximum = len(v),
+            "auto_resize" => s.auto_resize = yes(v),
+            "auto_tent" => s.auto_tent = yes(v),
+            "tent_vias" => s.tent_vias = Some(len(v)),
+            "match_outer" => s.match_outer = Some(yes(v)),
+            "remove_nf_pads" => s.remove_nf_pads = Some(yes(v)),
+            _ => {}
+        }
+    }
+    Some(s)
 }
 
 /// The built-in rule set of a new board: each kind's rules in priority order.
@@ -410,5 +444,25 @@ mod tests {
         assert_eq!(t.teardrop, [None, None, Some(1.0), Some(2.0)]);
         let m = &set.rules(RuleKind(12))[0];
         assert_eq!(m.gap_factor, Some(2.5));
+    }
+
+    #[test]
+    fn sizing_parameters_become_fields() {
+        let set = builtin_rule_set();
+        let via = set.builtin(30).and_then(|r| r.sizing.clone()).unwrap();
+        assert_eq!(via.variant, Some(RingVariant::InnerVia));
+        assert_eq!(via.parameter_type, SizingType::Calculated);
+        assert_eq!(
+            (via.absolute, via.minimum, via.maximum),
+            (65_024, 65_024, 162_560)
+        );
+        assert!((via.percentage - 0.25).abs() < 1e-12);
+        assert_eq!(via.match_outer, Some(false));
+        let nf = set.builtin(33).and_then(|r| r.sizing.clone()).unwrap();
+        assert_eq!(nf.remove_nf_pads, Some(false));
+        let mask = set.builtin(34).and_then(|r| r.sizing.clone()).unwrap();
+        assert!(mask.auto_tent);
+        assert_eq!(mask.tent_vias, Some(260_096));
+        assert!(set.builtin(0).unwrap().sizing.is_none());
     }
 }

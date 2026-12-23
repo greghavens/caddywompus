@@ -223,8 +223,8 @@ pub struct Rule {
 /// maximum.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sizing {
-    /// Calculated (fraction, clamped) rather than absolute.
-    pub calculated: bool,
+    /// How the size is given.
+    pub parameter_type: SizingType,
     /// The absolute length.
     pub absolute: i32,
     /// The fraction of the reference size.
@@ -243,6 +243,105 @@ pub struct Sizing {
     pub match_outer: Option<bool>,
     /// Non-functional pads: whether they are removed.
     pub remove_nf_pads: Option<bool>,
+    /// Annular rings: which pads or vias the rule sizes.
+    pub variant: Option<RingVariant>,
+}
+
+impl Sizing {
+    /// The sizing a new rule of `kind` starts with, as the engine constructs it:
+    /// an annular ring absolute 8 mil (a quarter of the drill, 8 to 20 mil when
+    /// calculated); a solder mask of undefined type, all of the size clamped to
+    /// 4 mil, tenting below 9 999 mil; a stencil of undefined type and no size.
+    /// Other kinds have no sizing.
+    #[must_use]
+    pub fn for_kind(kind: RuleKind) -> Option<Self> {
+        const MIL: i32 = 8128;
+        Some(match kind.0 {
+            15 => Self {
+                absolute: 8 * MIL,
+                percentage: 0.25,
+                minimum: 8 * MIL,
+                maximum: 20 * MIL,
+                ..Self::default()
+            },
+            16 => Self {
+                parameter_type: SizingType::Undefined,
+                percentage: 1.0,
+                minimum: 4 * MIL,
+                maximum: 4 * MIL,
+                tent_vias: Some(9_999 * MIL),
+                ..Self::default()
+            },
+            17 => Self {
+                parameter_type: SizingType::Undefined,
+                ..Self::default()
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// How a sizing rule gives its size, numbered as the engine numbers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SizingType {
+    /// An absolute length.
+    #[default]
+    Absolute = 0,
+    /// A fraction of the reference size, clamped.
+    Calculated = 1,
+    /// Neither (a solder mask or stencil rule never given a type). Ring sizing
+    /// counts it as calculated; mask sizing as no size at all.
+    Undefined = 2,
+}
+
+/// The pads or vias an annular ring rule sizes, numbered as the engine numbers
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingVariant {
+    /// Plated pads on the top layer.
+    TopPthPad = 0,
+    /// Plated pads on the bottom layer.
+    BottomPthPad = 1,
+    /// Plated pads on inner layers.
+    InnerPthPad = 2,
+    /// Non-functional pads.
+    NonFunctionalPad = 3,
+    /// Vias on the outer layers.
+    OuterVia = 4,
+    /// Vias on inner layers.
+    InnerVia = 5,
+    /// Micro vias on the outer layers.
+    OuterMicroVia = 6,
+    /// Micro vias on inner layers.
+    InnerMicroVia = 7,
+}
+
+impl RingVariant {
+    /// The variant a rule file keyword names.
+    #[must_use]
+    pub fn from_keyword(text: &str) -> Option<Self> {
+        Some(match text {
+            "top_pth_pad" => Self::TopPthPad,
+            "bottom_pth_pad" => Self::BottomPthPad,
+            "inner_pth_pad" => Self::InnerPthPad,
+            "non_functional_pad" => Self::NonFunctionalPad,
+            "outer_via" => Self::OuterVia,
+            "inner_via" => Self::InnerVia,
+            "outer_micro_via" => Self::OuterMicroVia,
+            "inner_micro_via" => Self::InnerMicroVia,
+            _ => return None,
+        })
+    }
+
+    /// Whether the variant sizes inner-layer rings, the ones that ignore the pad's
+    /// own diameter unless they match the outer ring.
+    #[must_use]
+    pub fn is_inner(self) -> bool {
+        matches!(
+            self,
+            Self::InnerPthPad | Self::InnerVia | Self::InnerMicroVia
+        )
+    }
 }
 
 /// The built-in identity of the teardrop rule whose ratios are the trace pair.
@@ -299,7 +398,7 @@ impl Rule {
             preferred: None,
             gap_factor: None,
             teardrop: [None; 4],
-            sizing: None,
+            sizing: Sizing::for_kind(kind),
         }
     }
 
