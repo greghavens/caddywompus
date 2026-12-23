@@ -162,7 +162,7 @@ pub const TRAILING_OUTPUTS: [(&str, &str); 4] = [
     ("summary.xml", "solve summary"),
     ("feacsErrors.xml", "error list (§6.4)"),
     (
-        "dbg-gewiz_adp.json",
+        "dbg-adaptivity.json",
         "written only when DebugFullReturn is non-zero",
     ),
     (
@@ -180,11 +180,11 @@ pub fn geometry_file(present: impl Fn(&str) -> bool) -> Option<&'static str> {
     CANDIDATES.into_iter().find(|name| present(name))
 }
 
-/// The assert-notification file name: `FEACSCommandLineNotifyAsserts-{n}.txt`
+/// The assert-notification file name: `SolverNotifyAsserts-{n}.txt`
 /// where `{}` is filled at run time (the controller's format is `-%1%`).
 #[must_use]
 pub fn notify_asserts_file(number: u32) -> String {
-    format!("FEACSCommandLineNotifyAsserts-{number}.txt")
+    format!("SolverNotifyAsserts-{number}.txt")
 }
 
 /// The two debug collector files, written only when `DebugFullReturn` is
@@ -192,7 +192,7 @@ pub fn notify_asserts_file(number: u32) -> String {
 #[must_use]
 pub fn debug_files(debug_full_return: i32) -> Vec<&'static str> {
     if debug_full_return != 0 {
-        vec!["dbg-gewiz_adp.json", "dbg-dataCollector_default.json"]
+        vec!["dbg-adaptivity.json", "dbg-dataCollector_default.json"]
     } else {
         Vec::new()
     }
@@ -281,16 +281,13 @@ mod tests {
 
     #[test]
     fn notify_asserts_and_debug_files() {
-        assert_eq!(
-            notify_asserts_file(3),
-            "FEACSCommandLineNotifyAsserts-3.txt"
-        );
+        assert_eq!(notify_asserts_file(3), "SolverNotifyAsserts-3.txt");
         // Debug files only when DebugFullReturn is non-zero.
         assert_eq!(debug_files(0).len(), 0);
         let dbg = debug_files(1);
         assert_eq!(
             dbg,
-            vec!["dbg-gewiz_adp.json", "dbg-dataCollector_default.json"]
+            vec!["dbg-adaptivity.json", "dbg-dataCollector_default.json"]
         );
     }
 
