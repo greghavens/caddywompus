@@ -337,6 +337,84 @@ impl ConstraintSystem {
                     pieces,
                 )
             }
+            Constraint2D::SignedLineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (Some(ba), Some(bb)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let v = *value;
+                let parallel = Constraint2D::Parallel {
+                    geom: pair(ba, bb),
+                    dir1: Local::dir(a2.x - a1.x, a2.y - a1.y),
+                    dir2: Local::dir(b2.x - b1.x, b2.y - b1.y),
+                };
+                let pa1 = self.world_point(ba, *a1);
+                let da = self.world_point(ba, *a2).minus(pa1);
+                let pb1 = self.world_point(bb, *b1);
+                let pb2 = self.world_point(bb, *b2);
+                let db = pb2.minus(pb1);
+                if v.abs() < lin {
+                    let foot = pa1.plus(da.scale(pb1.minus(pa1).dot(da) / da.dot(da)));
+                    let on = Constraint2D::PointOnLine {
+                        geom: pair(ba, bb),
+                        point: to_local(self.pose_of(ba), foot),
+                        line1: *b1,
+                        line2: *b2,
+                    };
+                    let pieces = vec![(self.next_seq(), parallel), (self.next_seq(), on)];
+                    return (Shape::Single, pieces);
+                }
+                // The reference points: with no sense set, the centroid of each line's
+                // points (projected onto its line); with the sense set, each line's first
+                // point.
+                let sense = self
+                    .constraints
+                    .iter()
+                    .find(|(h, _)| h.id == id)
+                    .is_some_and(|(h, _)| h.sense);
+                let (p1, p2) = if sense {
+                    (pa1, pb1)
+                } else {
+                    let pa2 = self.world_point(ba, *a2);
+                    let c1 = pa1.plus(pa2).scale(0.5);
+                    let c2 = pb1.plus(pb2).scale(0.5);
+                    (c1, pb1.plus(db.scale(c2.minus(pb1).dot(db) / db.dot(db))))
+                };
+                let piece = if self.bodies[bb].grounded {
+                    // Line b cannot move: line a's point is measured from line b turned to
+                    // face against line a, so the sign stays that of line b on line a's left.
+                    let foot = pa1.plus(da.scale(p1.minus(pa1).dot(da) / da.dot(da)));
+                    let ua = da.unit();
+                    let mut ub = db.unit();
+                    if ub.dot(ua) > 0.0 {
+                        ub = ub.scale(-1.0);
+                    }
+                    let pose_b = self.pose_of(bb);
+                    Constraint2D::SignedPointLineDistance {
+                        geom: pair(ba, bb),
+                        point: to_local(self.pose_of(ba), foot),
+                        line1: to_local(pose_b, pb1),
+                        line2: to_local(pose_b, pb1.plus(ub)),
+                        value: v,
+                    }
+                } else {
+                    Constraint2D::SignedPointLineDistance {
+                        geom: pair(bb, ba),
+                        point: to_local(self.pose_of(bb), p2),
+                        line1: *a1,
+                        line2: *a2,
+                        value: v,
+                    }
+                };
+                let pieces = vec![(self.next_seq(), piece), (self.next_seq(), parallel)];
+                (Shape::Single, pieces)
+            }
             _ => (Shape::Direct, Vec::new()),
         }
     }
