@@ -42,6 +42,7 @@ pub mod materials;
 pub mod meshcontrols;
 pub mod persist;
 pub mod pointmass;
+pub mod precheck;
 pub mod progress;
 pub mod ranges;
 pub mod reference;
