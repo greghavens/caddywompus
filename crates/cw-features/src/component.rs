@@ -2875,6 +2875,12 @@ impl Component {
         self.unique_owner(|body| body.edge(edge).is_some())
     }
 
+    /// The one resolved body whose geometry holds a loop with this id.
+    #[must_use]
+    pub fn loop_owner(&self, id: cw_topology::LoopId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.topology().loop_(id).is_some())
+    }
+
     /// The one resolved body whose geometry holds a vertex with this id.
     #[must_use]
     pub fn vertex_owner(
