@@ -5,8 +5,9 @@ mod common;
 
 use common::{line, p3, v3};
 use cw_geom::{Plane, Surface};
+use cw_math::Interval;
 use cw_math::{Point3, Vector3};
-use cw_topology::convexity::TripleProduct;
+use cw_topology::convexity::{EdgeConvexity, TripleProduct, calc_cvty_segments};
 use cw_topology::{EdgeId, Topology};
 
 /// Two planar faces sharing the edge from (0,0,0) to (1,0,0): the top face
@@ -89,4 +90,48 @@ fn a_coplanar_continuation_is_tangent() {
     let f = TripleProduct::of_edge(&topo, e).unwrap().evaluate(0.5);
     assert!(f.f.abs() < 1e-12, "{f:?}");
     assert!(f.point.cvty.has(cw_topology::convexity::Cvty::TANGENT));
+}
+
+/// The sine of one degree, the tangent tolerance faces are walked with.
+const TOL: f64 = 0.017_452_406_437_283_51;
+
+#[test]
+fn a_convex_edge_is_one_convex_stretch() {
+    let (topo, e) = two_faces([p3(0.0, 0.0, -1.0), p3(1.0, 0.0, -1.0)], v3(0.0, -1.0, 0.0));
+    let segs = calc_cvty_segments(&topo, e, TOL, None);
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    assert_eq!(segs[0].class, EdgeConvexity::Convex);
+    assert_eq!(segs[0].start, 0.0);
+    assert_eq!(segs[0].point, v3(0.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_concave_edge_is_one_concave_stretch() {
+    let (topo, e) = two_faces([p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)], v3(0.0, 1.0, 0.0));
+    let segs = calc_cvty_segments(&topo, e, TOL, None);
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    assert_eq!(segs[0].class, EdgeConvexity::Concave);
+}
+
+#[test]
+fn a_coplanar_edge_is_one_tangent_stretch() {
+    let (topo, e) = two_faces([p3(0.0, -1.0, 0.0), p3(1.0, -1.0, 0.0)], v3(0.0, 0.0, 1.0));
+    let segs = calc_cvty_segments(&topo, e, TOL, None);
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    assert_eq!(segs[0].class, EdgeConvexity::Tangent);
+}
+
+#[test]
+fn a_range_limits_the_stretches_to_the_edge() {
+    let (topo, e) = two_faces([p3(0.0, 0.0, -1.0), p3(1.0, 0.0, -1.0)], v3(0.0, -1.0, 0.0));
+    let segs = calc_cvty_segments(&topo, e, TOL, Some(Interval::new(0.25, 0.75)));
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    assert_eq!(segs[0].start, 0.25);
+    assert_eq!(segs[0].point, v3(0.25, 0.0, 0.0));
+    // A range past the edge's end keeps only the part on the edge.
+    let segs = calc_cvty_segments(&topo, e, TOL, Some(Interval::new(0.5, 3.0)));
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    assert_eq!(segs[0].start, 0.5);
+    // A range off the edge gives nothing.
+    assert!(calc_cvty_segments(&topo, e, TOL, Some(Interval::new(2.0, 3.0))).is_empty());
 }
