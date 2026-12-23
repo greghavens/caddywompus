@@ -237,10 +237,7 @@ pub fn in_domain(p: &mut dyn Problems, law: &Law, x: &[f64]) -> Result<bool> {
             }
             let mut v = || first(p, s, x, None);
             Ok(match class {
-                C::Arccos | C::Arcsin => {
-                    let v = v()?;
-                    v <= 1.0 && -1.0 <= v
-                }
+                C::Arccos | C::Arcsin => (-1.0..=1.0).contains(&v()?),
                 C::Arccoth => {
                     let v = v()?;
                     1.0 < v || v < -1.0
@@ -317,7 +314,11 @@ pub fn in_domain(p: &mut dyn Problems, law: &Law, x: &[f64]) -> Result<bool> {
                     subs.first()
                         .ok_or(LawError::Crash("a missing law is used"))?,
                 )?;
-                if !in_domain(p, f, x)? || !(0.0 < first(p, f, x, None)?) {
+                if !in_domain(p, f, x)? {
+                    return Ok(false);
+                }
+                let v = first(p, f, x, None)?;
+                if v <= 0.0 || v.is_nan() {
                     return Ok(false);
                 }
                 let mut ok = true;
