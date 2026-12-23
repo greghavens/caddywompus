@@ -55,6 +55,8 @@ pub enum PropValue {
     Floats(Vec<f64>),
     /// Colours as RGBA channels in 0..1.
     Colors(Vec<[f64; 4]>),
+    /// Three-component vectors (stored, never shown).
+    Vectors(Vec<[f64; 3]>),
     /// The stored integer of a choice.
     Choice(i64),
     /// No value (texture slots, hidden kinds).
@@ -255,6 +257,18 @@ pub struct ApiAsset {
     pub parts: Vec<ApiAsset>,
     /// For a material: its linked appearance.
     pub appearance: Option<Box<ApiAsset>>,
+    /// For a material: the stored order of its `physmat_aspects` links, naming the
+    /// appearance and the parts (by index into [`Self::parts`]).
+    pub aspects: Vec<Aspect>,
+}
+
+/// One link of a material's `physmat_aspects` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aspect {
+    /// The linked appearance.
+    Appearance,
+    /// A part, by index into the material's parts.
+    Part(usize),
 }
 
 impl ApiAsset {
@@ -277,6 +291,7 @@ impl ApiAsset {
             properties: Vec::new(),
             parts: Vec::new(),
             appearance: None,
+            aspects: Vec::new(),
         }
     }
 
