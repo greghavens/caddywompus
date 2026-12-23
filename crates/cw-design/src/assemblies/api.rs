@@ -1003,13 +1003,22 @@ impl Design {
         })
     }
 
-    /// `deleteMe`.
+    /// `deleteMe`. An assembly constraint set whose timeline entry is rolled back first
+    /// rolls the timeline forward to the end (its own step), then is deleted.
     ///
     /// # Errors
     /// Code 4 for a deleted object.
     pub fn delete_assembly_object(&mut self, k: &AssemblyKey) -> DesignResult<bool> {
         api(|| {
             let i = self.assembly_index(k, &ALL)?;
+            if self.state.assemblies.kind(i) == Some(AssemblyKind::ConstraintSet)
+                && self.state.entry(i).is_some()
+                && self.state.is_rolled_back(i)
+            {
+                let end = self.state.entries.len();
+                self.commit(crate::design::ROLL_LABEL, true, vec![Op::SetMarker(end)])
+                    .map_err(|_| bad("the timeline could not be rolled forward"))?;
+            }
             self.delete_assembly(i)
         })
     }
