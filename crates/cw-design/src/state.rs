@@ -371,6 +371,9 @@ pub(crate) struct State {
     pub assemblies: crate::assemblies::store::AssemblyStore,
     /// The solids of bodies without history that were added with one, by source.
     pub direct_solids: BTreeMap<u64, crate::properties::solid::BodySolid>,
+    /// The exact B-Rep bodies of bodies without history that were added with one, by
+    /// source.
+    pub direct_breps: BTreeMap<u64, crate::properties::brep::InlineBrep>,
 }
 
 /// Interns a role string for the feature layer, which keeps roles as static strings.
@@ -547,6 +550,7 @@ impl State {
             selection_sets: crate::selection_sets::SelectionSetStore::default(),
             assemblies: crate::assemblies::store::AssemblyStore::default(),
             direct_solids: BTreeMap::new(),
+            direct_breps: BTreeMap::new(),
         }
     }
 
@@ -1286,6 +1290,34 @@ impl State {
                         extent: solid.extent(),
                     });
                     self.direct_solids.insert(source, solid.clone());
+                }
+                self.touch(*component);
+            }
+            Op::AddDirectBodies(component, solids) => {
+                use crate::properties::brep::DirectSolid;
+                if !self.components.contains_key(component) {
+                    return Err(DesignError::internal("bodies for an unknown component"));
+                }
+                for solid in solids {
+                    let source = self.alloc();
+                    let extent = match solid {
+                        DirectSolid::Pieces(s) => s.extent(),
+                        DirectSolid::Exact(b) => Some(b.extent()),
+                    };
+                    self.direct_bodies.push(DirectBody {
+                        source,
+                        ordinal: 0,
+                        component: *component,
+                        extent,
+                    });
+                    match solid {
+                        DirectSolid::Pieces(s) => {
+                            self.direct_solids.insert(source, s.clone());
+                        }
+                        DirectSolid::Exact(b) => {
+                            self.direct_breps.insert(source, b.clone());
+                        }
+                    }
                 }
                 self.touch(*component);
             }
