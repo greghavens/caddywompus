@@ -161,3 +161,39 @@ fn library_package_streams_close_back_to_their_bytes() {
         }
     }
 }
+
+#[test]
+fn library_package_records_and_contents_encode_to_their_bytes() {
+    use cw_materials::libpackage::{
+        PackageLibrary, encode_table_of_contents, members, stream_records,
+    };
+    use cw_materials::matlib::MatLib;
+    let Some(dir) = std::env::var_os("CW_TEST_LIBRARY_PACKAGES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for (file, id) in [
+        ("Additive", "37F4D96F-FA9A-42A9-B954-B4E6A53A2515"),
+        (
+            "Nonlinear Material Library",
+            "3C7662D2-1441-4D2C-8CF9-1EC6E8BBF2FB",
+        ),
+    ] {
+        let zip = MatLib::parse(&std::fs::read(dir.join(file)).unwrap()).unwrap();
+        let member = |m: &str| zip.member(&format!("{id}/{m}")).map(<[u8]>::to_vec);
+        let lib = PackageLibrary::decode(id, member).unwrap();
+        let defs = stream_records(&member(members::DEFINITIONS).unwrap()).unwrap();
+        let insts = stream_records(&member(members::INSTANCES).unwrap()).unwrap();
+        for a in &lib.assets {
+            let (d, i) = a.encode(&lib.schemas).unwrap();
+            assert_eq!(d, defs[&a.entry.definition_block], "{file} {}", a.entry.id);
+            assert_eq!(i, insts[&a.entry.instance_block], "{file} {}", a.entry.id);
+        }
+        let entries: Vec<_> = lib.assets.iter().map(|a| a.entry.clone()).collect();
+        assert_eq!(
+            encode_table_of_contents(&entries).unwrap(),
+            member(members::TABLE_OF_CONTENTS).unwrap(),
+            "{file}"
+        );
+    }
+}
