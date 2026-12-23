@@ -22,7 +22,8 @@ use cw_math::Point3;
 use cw_nurbs::NurbsCurve;
 
 use super::bbox::Bbox;
-use super::cvec::RESNOR;
+use super::curve_function::{minsd, vlen};
+use super::cvec::{RESABS, RESNOR};
 use super::interval::Interval;
 use super::periodic::{MapSetting, map_into_range};
 use super::spline_surface::{binomial, kernel_span, side_towards_middle};
@@ -425,6 +426,73 @@ impl Bs3 {
         (count, t)
     }
 
+    /// The kernel's split of the curve at `t` as its spans ask for it (no point to meet
+    /// there, and the curve's ends not to be kept clear of): the piece below and the piece
+    /// above.
+    ///
+    /// - `t` before the first knot, or after the last, leaves the whole curve on one side.
+    /// - So does `t` closer than `tol_t` to an end whose point the curve point at `t` lies
+    ///   on (within the absolute resolution), where `tol_t` is a tenth of the range, or
+    ///   `2·resabs/|P'(t)|` when that is smaller and `|P'(t)|` exceeds the angular resolution.
+    /// - Otherwise the curve is cut by [`Bs3::split`] with the knot tolerance
+    ///   `resabs/|P'(t)|` (`P'` looked at from above) — cut to the smaller of half the
+    ///   distances to the ends when it exceeds `0.001`, and never below `1e-10`; `1e-10`
+    ///   when `|P'(t)|` is not above the absolute resolution.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub(crate) fn kernel_split(self, t: f64) -> (Option<Self>, Option<Self>) {
+        let p = self.degree;
+        let n = self.points.len();
+        let (t0, t1) = (self.knots[p], self.knots[n]);
+        let p0 = self.evaluate_sided(t0, 0, 0)[0];
+        let p1 = self.evaluate_sided(t1, 0, 0)[0];
+        let at = self.evaluate_sided(t, 1, 0);
+        let (pt, dt) = (at[0], at[1]);
+        let res = RESABS;
+        let near = |q: [f64; 3]| {
+            let d = [pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]];
+            for c in d {
+                if !(c <= res) || !(-res <= c) {
+                    return false;
+                }
+            }
+            let sum = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+            res * res >= sum
+        };
+        let start_coin = near(p0);
+        let end_coin = near(p1);
+        let mut tol_t = (t1 - t0) / 10.0;
+        let sp = vlen(dt);
+        if sp > RESNOR {
+            tol_t = minsd(tol_t, (res + res) / sp);
+        }
+        let at_start = start_coin && tol_t > (t - t0).abs();
+        let at_end = end_coin && tol_t > (t - t1).abs();
+        if t0 > t || at_start {
+            return (None, Some(self));
+        }
+        if t > t1 || at_end {
+            return (Some(self), None);
+        }
+        let d_above = self.evaluate_sided(t, 1, 1)[1];
+        let sp = vlen(d_above);
+        let tol = if sp > res {
+            let mut q = res / sp;
+            if q > 0.001 {
+                let mut best = q;
+                for c in [(t - t0) * 0.5, (t1 - t) * 0.5] {
+                    if c < best {
+                        best = c;
+                    }
+                }
+                q = best;
+            }
+            if 1e-10 > q { 1e-10 } else { q }
+        } else {
+            1e-10
+        };
+        self.split(t, tol)
+    }
+
     /// The curve's spans, between successive distinct knots of its parameter range, in
     /// order.
     pub(crate) fn spans(&self) -> Vec<Interval> {
@@ -631,6 +699,10 @@ mod tests {
             lo.spans(),
             vec![Interval::new(0.0, 0.25), Interval::new(0.25, 0.4)]
         );
+        let (kl, kh) = b.clone().kernel_split(0.4);
+        assert_eq!(kl.unwrap().knots.last(), Some(&0.4));
+        assert_eq!(kh.unwrap().knots[0], 0.4);
+        assert!(b.clone().kernel_split(1.7 - 1e-9).1.is_none());
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
