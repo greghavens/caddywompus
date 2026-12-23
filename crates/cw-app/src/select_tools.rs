@@ -106,7 +106,11 @@ impl Shell {
     }
 
     fn toggle_priority(&mut self, p: Priority) {
-        self.priority = if self.priority == p { Priority::None } else { p };
+        self.priority = if self.priority == p {
+            Priority::None
+        } else {
+            p
+        };
     }
 
     /// Selects every entity of the kinds selected now that is not selected, and
@@ -155,7 +159,8 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        for (label, value) in [("Minimum", &mut dialog.min), ("Maximum", &mut dialog.max)]
+                        for (label, value) in
+                            [("Minimum", &mut dialog.min), ("Maximum", &mut dialog.max)]
                         {
                             ui.label(label);
                             ui.horizontal(|ui| {
@@ -237,17 +242,19 @@ impl Shell {
             .default_width(320.0)
             .show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Name"));
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for (label, e) in &items {
-                        if !needle.is_empty() && !label.to_lowercase().contains(&needle) {
-                            continue;
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (label, e) in &items {
+                            if !needle.is_empty() && !label.to_lowercase().contains(&needle) {
+                                continue;
+                            }
+                            let r = ui.selectable_label(false, label);
+                            if r.clicked() {
+                                picked = Some((e.clone(), ui.input(|i| i.modifiers.shift)));
+                            }
                         }
-                        let r = ui.selectable_label(false, label);
-                        if r.clicked() {
-                            picked = Some((e.clone(), ui.input(|i| i.modifiers.shift)));
-                        }
-                    }
-                });
+                    });
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.button("Close").clicked();
@@ -286,7 +293,10 @@ fn every(meshes: &BodyMeshes, kind: &str) -> Vec<Selection> {
         }
         "vertex" => {
             for i in 0..meshes.vertices.len() {
-                let id = format!("vertex:{}:{}", meshes.vertex_bodies[i], meshes.vertex_ids[i]);
+                let id = format!(
+                    "vertex:{}:{}",
+                    meshes.vertex_bodies[i], meshes.vertex_ids[i]
+                );
                 out.push(Selection::new(EntityRef::new("Vertices", id), None));
             }
         }
@@ -365,7 +375,12 @@ pub fn in_outline(outline: &[[f64; 2]], p: [f64; 2]) -> bool {
 /// A pick made under a priority: with body or component priority a face, edge or vertex
 /// picks its body; face priority keeps faces; edge priority keeps edges.
 #[must_use]
-pub fn prioritised(priority: Priority, hit: Option<Selection>, face: Option<Selection>, edge: Option<Selection>) -> Option<Selection> {
+pub fn prioritised(
+    priority: Priority,
+    hit: Option<Selection>,
+    face: Option<Selection>,
+    edge: Option<Selection>,
+) -> Option<Selection> {
     match priority {
         Priority::None => hit,
         Priority::Face => face.or(hit),
