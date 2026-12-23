@@ -13,7 +13,7 @@
 //! solved, over-constrained (the constraint is implied by the others), or failed.
 
 use crate::bridge::{DISTURBANCE_TOLERANCE, SKETCH_RESTORED_TOLERANCES, SKETCH_SOLVE_TOLERANCE};
-use crate::constraints::{BodyPair, Constraint2D, Local};
+use crate::constraints::{BodyPair, Constraint2D, DistanceMode, Local};
 use crate::rigid::RigidBody;
 use crate::system::{ConstraintStatus, ConstraintSystem, SolverError};
 
@@ -236,6 +236,38 @@ impl SketchVcsInterface {
             },
         };
         self.add(c)
+    }
+
+    /// Point `p` of `point_body` held on the circle of `circle` (centred on that body's
+    /// origin). Returns the constraint handle.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown body.
+    pub fn mate_pt_cir(
+        &mut self,
+        point_body: usize,
+        p: Xy,
+        circle: usize,
+    ) -> Result<usize, SolverError> {
+        let c = Constraint2D::PointOnCircle {
+            geom: Self::pair(point_body, circle),
+            point: self.local_point(point_body, p)?,
+        };
+        self.add(c)
+    }
+
+    /// Makes the distance `handle` an at-most or at-least distance, or an equal one again
+    /// (see [`ConstraintSystem::set_distance_mode`]).
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown handle or one that is not an unsigned
+    /// distance.
+    pub fn set_distance_mode(
+        &mut self,
+        handle: usize,
+        mode: DistanceMode,
+    ) -> Result<(), SolverError> {
+        self.system.set_distance_mode(handle, mode)
     }
 
     /// Equal radii of two circle bodies. Returns the constraint handle.

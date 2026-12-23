@@ -630,13 +630,15 @@ fn least_motion_moves_only_the_free_side() {
 
 #[test]
 fn least_motion_reports_a_redundant_new_constraint() {
+    // A second distance of 5 between the same two points: met, no rank verdict (the
+    // grounded body ends its side), and both perturbed targets fail.
     let mut s = anchored_pair();
-    let first = s.add_constraint(coincident()).unwrap();
+    let first = s.add_constraint(dist(5.0)).unwrap();
     assert!(
         s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true)
             .is_success()
     );
-    let dup = s.add_constraint(coincident()).unwrap();
+    let dup = s.add_constraint(dist(5.0)).unwrap();
     let out = s.least_motion_solve_with(
         Some(dup.id),
         &[],
@@ -653,6 +655,12 @@ fn least_motion_reports_a_redundant_new_constraint() {
     );
     assert_eq!(s.handle(first.id).unwrap().status, ConstraintStatus::Solved);
     // The equal-constraints variant: both new constraints implied by the others.
+    let mut s = anchored_pair();
+    let first = s.add_constraint(coincident()).unwrap();
+    assert!(
+        s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true)
+            .is_success()
+    );
     let a = s.add_constraint(coincident()).unwrap();
     let b = s.add_constraint(coincident()).unwrap();
     assert_eq!(
@@ -661,6 +669,34 @@ fn least_motion_reports_a_redundant_new_constraint() {
     );
     assert_eq!(s.handle(a.id).unwrap().status, ConstraintStatus::Redundant);
     assert_eq!(s.handle(b.id).unwrap().status, ConstraintStatus::Redundant);
+}
+
+#[test]
+fn least_motion_takes_a_met_duplicate_without_a_value_as_solved() {
+    // Equal radii twice between a grounded circle and a free one: the second is met, the
+    // rank gives no verdict (the grounded body ends its side) and there is no target to
+    // perturb, so it is taken as solved.
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+    s.set_radius(0, 1.0).unwrap();
+    s.set_radius(1, 2.0).unwrap();
+    s.set_radius_variable(0, true).unwrap();
+    s.set_radius_variable(1, true).unwrap();
+    let first = s
+        .add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    assert!(
+        s.least_motion_solve(Some(first.id), DISTURBANCE_TOLERANCE, true)
+            .is_success()
+    );
+    let dup = s
+        .add_constraint(Constraint2D::EqualRadii { geom: pair(0, 1) })
+        .unwrap();
+    assert_eq!(
+        s.least_motion_solve(Some(dup.id), DISTURBANCE_TOLERANCE, true),
+        ConstraintStatus::Solved
+    );
 }
 
 #[test]

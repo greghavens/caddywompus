@@ -588,24 +588,33 @@ impl ConstraintSystem {
             return Ok(None);
         }
         let new = news[0];
-        let rest_rank = self.rank_of(&without(self, &[new]))?;
-        if rest_rank < full_rank {
-            // Independent: already met, nothing moves.
+        match self.rank_verdict(new, full_rank)? {
+            Some(true) => {
+                self.mark_redundant(&[new]);
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Redundant,
+                    disturbed: [None, None],
+                }));
+            }
+            Some(false) => {
+                // Independent: already met, nothing moves.
+                self.mark_processed(&[new]);
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Solved,
+                    disturbed: [None, None],
+                }));
+            }
+            None => {}
+        }
+        if self.value(new).is_none() {
+            // No rank verdict and no target to perturb: taken as met.
             self.mark_processed(&[new]);
             return Ok(Some(LeastMotionOutcome {
                 status: ConstraintStatus::Solved,
                 disturbed: [None, None],
             }));
         }
-        if self.value(new).is_none() {
-            // Implied by the other constraints.
-            self.mark_redundant(&[new]);
-            return Ok(Some(LeastMotionOutcome {
-                status: ConstraintStatus::Redundant,
-                disturbed: [None, None],
-            }));
-        }
-        // Met at a configuration where the rows are dependent: perturb the target.
+        // No rank verdict: perturb the target.
         if self.disturbance_test(new, tol, restore)? {
             self.mark_redundant(&[new]);
             return Ok(Some(LeastMotionOutcome {
@@ -619,9 +628,74 @@ impl ConstraintSystem {
         }))
     }
 
+    /// The rank verdict on a new constraint that is already met: `Some(true)` when it is
+    /// redundant (leaving it out keeps the rank of the active constraint equations),
+    /// `Some(false)` when it is independent, `None` when the rank does not decide and the
+    /// target is perturbed instead. There is no verdict when a dimension variable drives
+    /// the constraint; when its two bodies lie on different sides (each body's related
+    /// bodies without the constraint, see [`Self::related_bodies`], must hold the other
+    /// and be as many); when a constraint touching the side involves an ellipse, a
+    /// B-spline or a host curve; when the side has fewer than 40
+    /// bodies and one of them is neither a point (a translation-only body) nor a line (a
+    /// rigid body without radius) — a compound's moving helper counts as such a body;
+    /// and when the rank of the active equations is zero.
+    fn rank_verdict(&self, new: usize, full_rank: usize) -> Result<Option<bool>, SolverError> {
+        if self.dimension_variable(new).is_some() {
+            return Ok(None);
+        }
+        let Some(c) = self.constraint(new) else {
+            return Ok(None);
+        };
+        let bodies = c.bodies();
+        let (Some(b1), Some(b2)) = (bodies.iter().copied().min(), bodies.iter().copied().max())
+        else {
+            return Ok(None);
+        };
+        let side1 = self.related_bodies(b1, new);
+        let side2 = self.related_bodies(b2, new);
+        if side1.len() != side2.len() || !side2.contains(&b1) || !side1.contains(&b2) {
+            return Ok(None);
+        }
+        let mut simple = true;
+        for &b in &side1 {
+            if self.bodies[b].grounded {
+                continue;
+            }
+            let state = self.bodies[b].state();
+            let point = state.rotation_dof == 0 && state.translation_dof == 2;
+            let line = !point && self.radii[b] == 0.0 && !self.radius_variable[b];
+            if !point && !line {
+                simple = false;
+            }
+        }
+        for (h, k) in self.active_iter(&[new]) {
+            if !k.bodies().iter().any(|b| side1.contains(b)) {
+                continue;
+            }
+            if on_curve(k) {
+                return Ok(None);
+            }
+            if self
+                .helpers
+                .iter()
+                .any(|hp| hp.owner == h.id && !hp.body.grounded)
+            {
+                simple = false;
+            }
+        }
+        if !simple && side1.len() < 40 {
+            return Ok(None);
+        }
+        if full_rank == 0 {
+            return Ok(None);
+        }
+        let without: Vec<Constraint2D> = self.active_iter(&[new]).map(|(_, c)| c.clone()).collect();
+        Ok(Some(self.rank_of(&without)? == full_rank))
+    }
+
     /// The disturbance test of a value constraint: its target is tried at `+tol`, then at
-    /// `-tol`; true when both perturbed solves are inconsistent (the constraint is
-    /// implied). The target is put back; the poses come back when `restore` is on (off,
+    /// `-tol`, each through the minimum-movement solve of an unmet constraint; true when
+    /// both perturbed solves are inconsistent (the constraint is implied). The target is put back; the poses come back when `restore` is on (off,
     /// the last perturbed solution stays).
     fn disturbance_test(
         &mut self,
@@ -633,14 +707,12 @@ impl ConstraintSystem {
             return Ok(true);
         };
         let start = self.poses();
-        let cons_with = |sys: &Self| sys.active_solve_list();
         let mut inconsistent = 0;
         for delta in [tol, -tol] {
             self.write_value(id, value + delta);
-            let cons = cons_with(self);
-            match self.newton_solve_with(&cons, None, None) {
+            match self.min_movement_solve(id) {
+                Ok(ConstraintStatus::Inconsistent) => inconsistent += 1,
                 Ok(_) => {}
-                Err(SolverError::Inconsistent { .. }) => inconsistent += 1,
                 Err(e) => {
                     self.write_value(id, value);
                     self.restore_poses(&start);
@@ -1214,6 +1286,7 @@ impl ConstraintSystem {
                 .collect();
             let mut free: Vec<usize> = vec![from];
             for _ in 0..=max_rings {
+                self.analytic_placement(Some(&free));
                 match self.newton_solve_with(&cons, Some(&free), None) {
                     Ok(_) if self.all_constraints_met() => {
                         self.mark_region(&free);
@@ -1251,6 +1324,7 @@ impl ConstraintSystem {
                 free.sort_unstable();
             }
         }
+        self.analytic_placement(None);
         match self.newton_solve_with(&cons, None, None) {
             Ok(_) if self.all_constraints_met() => {
                 let all: Vec<usize> = (0..self.bodies.len()).collect();
@@ -1267,6 +1341,26 @@ impl ConstraintSystem {
             }
         }
     }
+}
+
+/// Whether a constraint involves an ellipse, a B-spline or a host curve.
+fn on_curve(c: &Constraint2D) -> bool {
+    matches!(
+        c,
+        Constraint2D::SymmetricEllipses { .. }
+            | Constraint2D::PointOnEllipse { .. }
+            | Constraint2D::PerpendicularLineEllipse { .. }
+            | Constraint2D::TangentLineEllipse { .. }
+            | Constraint2D::TangentCircleEllipse { .. }
+            | Constraint2D::EqualEllipses { .. }
+            | Constraint2D::TangentEllipses { .. }
+            | Constraint2D::TangentEllipseCurve { .. }
+            | Constraint2D::PointOnBSpline { .. }
+            | Constraint2D::PerpendicularLineBSpline { .. }
+            | Constraint2D::TangentLineBSpline { .. }
+            | Constraint2D::PointOnCurve { .. }
+            | Constraint2D::TangentCircleCurve { .. }
+    )
 }
 
 /// The status of a solve result.

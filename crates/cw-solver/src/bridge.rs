@@ -732,19 +732,23 @@ mod tests {
             sys.add_body(anchored);
             sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
         }
-        let coincide = Constraint2D::CoincidentPoints {
+        // The same distance of 5 twice: the second is implied.
+        let distance = Constraint2D::PointPointDistance {
             geom: BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::dir(1.0, 0.0),
         };
-        let (first, solved) = s.add_constraint(coincide.clone()).unwrap();
+        let (first, solved) = s.add_constraint(distance.clone()).unwrap();
         assert!(solved);
         assert_eq!(s.error_code(), 0);
         assert_eq!(first.status, ConstraintStatus::Solved);
-        let (second, solved) = s.add_constraint(coincide).unwrap();
+        let (second, solved) = s.add_constraint(distance).unwrap();
         assert!(!solved);
         assert_eq!(s.error_code(), OVER_CONSTRAINED);
         assert_eq!(s.error(), Some(FailureClass::OverConstrained));

@@ -24,6 +24,7 @@ mod do_solve;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
+mod reduction;
 
 use std::collections::HashMap;
 
