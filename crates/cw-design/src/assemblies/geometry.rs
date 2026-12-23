@@ -453,10 +453,12 @@ impl JointGeometry {
         key_point: i32,
     ) -> DesignResult<Self> {
         api(|| {
+            // The key point is read and range-checked first, as for every method; it is not
+            // checked against the entity.
+            let kp = KeyPoint::from_api(key_point)?;
             null(plane_one, "planeOne")?;
             null(plane_two, "planeTwo")?;
             null(entity_one, "entityOne")?;
-            let kp = KeyPoint::from_api(key_point).unwrap_or(KeyPoint::Center);
             let is_plane = |e: &ConstructionEntity| {
                 e.is_construction(ConstructionKind::Plane)
                     || face_kind(e) == Some(SurfaceKind::Plane)
