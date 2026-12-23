@@ -37,6 +37,12 @@ pub struct BodyMeshes {
     pub edge_bodies: Vec<usize>,
     /// The index of each edge polyline in its body's edge list.
     pub edge_ids: Vec<usize>,
+    /// The body vertices.
+    pub vertices: Vec<Point3>,
+    /// The body index of each vertex.
+    pub vertex_bodies: Vec<usize>,
+    /// The index of each vertex in its body's vertex list.
+    pub vertex_ids: Vec<usize>,
 }
 
 /// `m` (row-major 4x4, translation in the last column) applied to a point.
@@ -86,6 +92,13 @@ impl BodyMeshes {
                     out.edge_ids.push(n);
                 }
             }
+            for (n, v) in body.vertices().into_iter().enumerate() {
+                if let Some(v) = topo.vertex(v) {
+                    out.vertices.push(v.point);
+                    out.vertex_bodies.push(b);
+                    out.vertex_ids.push(n);
+                }
+            }
         }
         out
     }
@@ -118,11 +131,24 @@ impl BodyMeshes {
                 });
             }
         }
-        for (edge, b) in self.edges.iter().zip(&self.edge_bodies) {
+        for ((edge, b), n) in self.edges.iter().zip(&self.edge_bodies).zip(&self.edge_ids) {
             for m in of(*b) {
                 out.edges
                     .push(edge.iter().map(|p| place_point(m, *p)).collect());
                 out.edge_bodies.push(*b);
+                out.edge_ids.push(*n);
+            }
+        }
+        for ((p, b), n) in self
+            .vertices
+            .iter()
+            .zip(&self.vertex_bodies)
+            .zip(&self.vertex_ids)
+        {
+            for m in of(*b) {
+                out.vertices.push(place_point(m, *p));
+                out.vertex_bodies.push(*b);
+                out.vertex_ids.push(*n);
             }
         }
         out
