@@ -44,11 +44,6 @@ const REMNANT_VALUE_MSG: &str = "remnantValue can only be set on temporary (inpu
 const SIZE_VALUE_MSG: &str = "sizeValue can only be set on temporary (input) overrides";
 const RADIUS_VALUE_MSG: &str = "radiusValue can only be set on temporary (input) overrides";
 
-/// The U-23 failure message of the corner-closure override getters when `closureType` is
-/// Undefined (0): code 3, exact literal not captured (UNCERTAIN.md).
-const CORNER_UNDEFINED_MSG: &str =
-    "corner relief override is not available when the corner closure type is undefined";
-
 /// Logs a failure the way the XLayer catch handlers do.
 fn log(err: &SheetMetalError) {
     log_error(err.message(), err.code());
@@ -606,20 +601,27 @@ impl ThreeBendCornerOverride {
 /// The U-23 / §5.6 corner-closure gate of `CornerClosureFeature(Input)`'s corner-relief
 /// override accessors: the two-bend accessor is non-null only when `closureType` is
 /// `TwoBend`, the three-bend accessor only when it is `ThreeBend`; the getters of the
-/// Undefined (0) type fail with code 3 **before** retrieving any override (the raw getters
-/// compare the kind to 1 and 2 first). Missing corner data is a separate internal failure
-/// (code 2) this signature cannot reach.
+/// Undefined (0) type fail with code 3 **before** retrieving any override — the raw getters
+/// compare the kind to 1 and 2 first, so the Undefined kind throws the same kind-gate literal
+/// as any wrong kind (verified `0x13b`/`0x14b`, UNCERTAIN.md SM-17). Missing corner data is a
+/// separate internal failure (code 2) this signature cannot reach.
 ///
 /// # Errors
-/// [`SheetMetalError::BadApi`] with [`CORNER_UNDEFINED_MSG`] (literal unverified,
-/// UNCERTAIN.md) when `closure_type` is Undefined.
+/// [`SheetMetalError::BadApi`] with the matching kind-gate literal when `closure_type` is
+/// Undefined: "Not a three-bend corner closure" for the three-bend accessor, "Not a two-bend
+/// corner closure" for the two-bend accessor (code 3).
 pub fn corner_override_access(
     closure_type: CornerClosureTypes,
     three_bend: bool,
 ) -> Result<bool, SheetMetalError> {
     match closure_type {
         CornerClosureTypes::Undefined => {
-            let err = SheetMetalError::BadApi(CORNER_UNDEFINED_MSG);
+            let msg = if three_bend {
+                crate::corner::NOT_A_THREE_BEND_CLOSURE_MSG
+            } else {
+                crate::corner::NOT_A_TWO_BEND_CLOSURE_MSG
+            };
+            let err = SheetMetalError::BadApi(msg);
             log(&err);
             Err(err)
         }
@@ -896,9 +898,16 @@ mod tests {
 
     #[test]
     fn corner_gate() {
-        // Undefined fails both with code 3 (§5.6, U-23).
+        // Undefined fails both accessors with code 3 and the verified kind-gate literals
+        // (§5.6, U-23): the raw check compares the kind to 1 and 2, so the Undefined kind
+        // throws the same literal as any wrong kind (UNCERTAIN.md SM-17).
         let err =
             corner_override_access(CornerClosureTypes::Undefined, false).expect_err("undefined");
+        assert_eq!(err.message(), "Not a two-bend corner closure");
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err =
+            corner_override_access(CornerClosureTypes::Undefined, true).expect_err("undefined");
+        assert_eq!(err.message(), "Not a three-bend corner closure");
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(corner_undefined_code(), FeatureErrorCode::BadApiCallError);
         // Two: the two-bend accessor is non-null, the three-bend reads null.
