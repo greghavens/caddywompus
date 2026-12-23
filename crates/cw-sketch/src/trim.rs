@@ -237,7 +237,7 @@ impl Shape {
             Self::Ellipse(e) => e.center() - p,
             Self::EllipticalArc(e) => e.center() - p,
             Self::Nurbs(n) => {
-                let d = n.eval_mapped(n.map_parameter(t), 2)[2];
+                let d = n.eval_at(t, 2)[2];
                 Vector3::new(d[0], d[1], d[2])
             }
         };
@@ -253,7 +253,7 @@ impl Shape {
     pub(crate) fn eval_extended(&self, t: f64) -> (Point3, Vector3) {
         match self {
             Self::Nurbs(n) => {
-                let d = n.eval_mapped(n.evaluation_parameter(t), 1);
+                let d = n.eval_at(t, 1);
                 (
                     Point3::new(d[0][0], d[0][1], d[0][2]),
                     Vector3::new(d[1][0], d[1][1], d[1][2]),
@@ -710,7 +710,7 @@ fn fitted_piece(original: &CurveGeometry, t0: f64, t1: f64) -> Option<CurveGeome
     let params = fit_parameters(fit_points)?;
     let piece = piece_on_unit(&full, t0, t1)?;
     let at = |t: f64| {
-        let d = full.eval_mapped(full.map_parameter(t), 0)[0];
+        let d = full.eval_at(t, 0)[0];
         Point3::new(d[0], d[1], d[2])
     };
     // The piece's fit points and where they lie on it.
