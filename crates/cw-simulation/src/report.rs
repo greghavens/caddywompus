@@ -853,7 +853,7 @@ mod tests {
         assert!(extract_variables("$$Unclosed").is_empty());
         assert_eq!(extract_variables("$$A$ and $$B$"), ["A", "B"]);
         // Underscores and digits are name characters.
-        assert_eq!(extract_variables("$$SimReportItem_1$"), ["SimReportItem_1"]);
+        assert_eq!(extract_variables("$$ReportItem_1$"), ["ReportItem_1"]);
     }
 
     #[test]
