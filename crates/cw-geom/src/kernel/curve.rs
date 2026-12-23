@@ -117,6 +117,41 @@ impl KernelCurve {
         }
     }
 
+    /// The parameter range, for a straight narrowed to where it passes through the box `bx`
+    /// (grown by the absolute resolution) along each axis its direction is not within
+    /// `1000 · 1e-10` of square to. A box empty along x narrows it to nothing.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    pub(crate) fn param_range_in(&self, bx: Option<&Bbox>) -> Interval {
+        let mut r = self.param_range();
+        let (
+            Self::Straight {
+                root,
+                direction,
+                scale,
+                ..
+            },
+            Some(b),
+        ) = (self, bx)
+        else {
+            return r;
+        };
+        let tol = Interval::new(-RESABS, RESABS);
+        let d = [direction.x, direction.y, direction.z];
+        let o = [root.x, root.y, root.z];
+        for i in 0..3 {
+            if d[i].abs() > RESNOR * 1000.0 {
+                let s = scale * d[i];
+                let side = if !(b.lo[0] > b.hi[0]) {
+                    Interval::new(b.lo[i], b.hi[i])
+                } else {
+                    Interval::empty_interval()
+                };
+                r.intersect(&side.add(&tol).sub_scalar(o[i]).div(s));
+            }
+        }
+        r
+    }
+
     /// Whether the parameter is periodic: an ellipse not limited to a bounded subset.
     pub(crate) fn periodic(&self) -> bool {
         matches!(self, Self::Ellipse { subset, .. } if subset.bounds != Bounds::Both)
