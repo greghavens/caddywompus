@@ -21,7 +21,9 @@
 
 use std::collections::BTreeMap;
 
-use super::asset::{ApiAsset, ApiProperty, AssetKind, Choice, Connection, PropKind, PropValue};
+use super::asset::{
+    ApiAsset, ApiProperty, Aspect, AssetKind, Choice, Connection, PropKind, PropValue,
+};
 use super::library::{LibraryContent, MaterialLibraries, ids};
 use super::wide::Wide;
 use crate::error::Result;
@@ -186,6 +188,7 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
     let mut floats = Vec::new();
     let mut ints = Vec::new();
     let mut colors = Vec::new();
+    let mut vectors = Vec::new();
     let mut text = None;
     let mut boolean = None;
     for x in &items {
@@ -208,7 +211,8 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
                 floats.push(*value);
             }
             StoreValue::Color(c) => colors.push(*c),
-            StoreValue::Vector(_) | StoreValue::Multi(_) => {}
+            StoreValue::Vector(v) => vectors.push(*v),
+            StoreValue::Multi(_) => {}
         }
     }
     let value = match kind {
@@ -220,6 +224,7 @@ fn stored_value(v: &StoreValue, kind: PropKind) -> (PropValue, Option<String>) {
         PropKind::Color => PropValue::Colors(colors),
         PropKind::Texture | PropKind::Hidden => match text {
             Some(t) => PropValue::Str(t),
+            None if !vectors.is_empty() => PropValue::Vectors(vectors),
             None => PropValue::None,
         },
     };
@@ -340,18 +345,28 @@ impl<'a> Converter<'a> {
                     .filter(|n| self.types.get(n.as_str()).is_some_and(|x| x == t))
                     .collect::<Vec<_>>()
             };
+            let mut used: Vec<(&String, Aspect)> = Vec::new();
             if let Some(n) = typed("materialappearance").first() {
                 a.appearance = self
                     .convert(n, AssetKind::Appearance, depth + 1)
                     .map(Box::new);
+                if a.appearance.is_some() {
+                    used.push((n, Aspect::Appearance));
+                }
             }
             for t in ["Structural", "Thermal", "Fatigue"] {
                 if let Some(n) = typed(t).first()
                     && let Some(part) = self.convert(n, AssetKind::Material, depth + 1)
                 {
+                    used.push((n, Aspect::Part(a.parts.len())));
                     a.parts.push(part);
                 }
             }
+            // The links in their stored order.
+            a.aspects = aspects
+                .iter()
+                .filter_map(|n| used.iter().find(|(u, _)| *u == n).map(|(_, x)| *x))
+                .collect();
         }
         Some(a)
     }
