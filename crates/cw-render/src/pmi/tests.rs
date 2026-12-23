@@ -60,6 +60,7 @@ impl PmiGeometryHost for Host {
             EntityRef::Face(1) => Some(LeaderGeometryKind::PlanarFace),
             EntityRef::Face(3) => Some(LeaderGeometryKind::CylinderOrConeFace),
             EntityRef::Edge(5) => Some(LeaderGeometryKind::CircularEdge),
+            EntityRef::Edge(6) => Some(LeaderGeometryKind::LinearEdge(Vector3::Z)),
             EntityRef::Vertex(_) => Some(LeaderGeometryKind::Vertex(Point3::new(1.0, 0.0, 0.0))),
             _ => None,
         }
@@ -74,10 +75,29 @@ impl PmiGeometryHost for Host {
         matches!(f, EntityRef::Face(1 | 7))
     }
     fn adjacent_planar_faces(&self, e: &EntityRef) -> Vec<EntityRef> {
-        if matches!(e, EntityRef::Face(3)) {
+        if matches!(e, EntityRef::Face(3) | EntityRef::Vertex(_)) {
             vec![EntityRef::Face(7)]
         } else {
             Vec::new()
+        }
+    }
+    fn candidate_plane_normal(
+        &self,
+        k: LeaderLineNotePlaneType,
+        _g: &EntityRef,
+        f: Option<&EntityRef>,
+    ) -> Option<Vector3> {
+        match (k, f) {
+            (LeaderLineNotePlaneType::NormalToFace, Some(EntityRef::Face(1))) => Some(Vector3::Z),
+            (LeaderLineNotePlaneType::NormalToFace, Some(EntityRef::Face(7))) => Some(Vector3::X),
+            (
+                LeaderLineNotePlaneType::NormalToCircularEdge
+                | LeaderLineNotePlaneType::PrincipalXY,
+                _,
+            ) => Some(Vector3::Z),
+            (LeaderLineNotePlaneType::PrincipalYZ, _) => Some(Vector3::X),
+            (LeaderLineNotePlaneType::PrincipalZX, _) => Some(Vector3::Y),
+            _ => None,
         }
     }
     fn annotation_plane(
@@ -193,18 +213,29 @@ fn leader_line_input_rules() {
         Some(Point3::new(1.0, 0.0, 0.0))
     );
     let kinds = l.supported_annotation_plane_types(&HOST).unwrap();
-    assert_eq!(kinds[0], LeaderLineNotePlaneType::NormalToFace);
+    assert_eq!(kinds[0], LeaderLineNotePlaneType::NormalToCustomFace);
     assert!(kinds.contains(&LeaderLineNotePlaneType::AxisCylinderAndCone));
     assert!(l.set_annotation_plane(&HOST, 0, None).is_err());
-    assert!(l.set_annotation_plane(&HOST, 1, None).is_err());
+    // A face offers no adjacent-face planes.
     assert!(
-        l.set_annotation_plane(&HOST, 1, Some(&EntityRef::Face(8)))
+        l.set_annotation_plane(&HOST, 1, Some(&EntityRef::Face(7)))
             .is_err()
     );
-    l.set_annotation_plane(&HOST, 1, Some(&EntityRef::Face(7)))
+    let mut v = LeaderNoteData::new(&HOST, &EntityRef::Vertex(2)).unwrap();
+    assert_eq!(
+        v.set_annotation_plane(&HOST, 1, None)
+            .unwrap_err()
+            .code_value(),
+        3
+    );
+    assert!(
+        v.set_annotation_plane(&HOST, 1, Some(&EntityRef::Face(8)))
+            .is_err()
+    );
+    v.set_annotation_plane(&HOST, 1, Some(&EntityRef::Face(7)))
         .unwrap();
     assert_eq!(
-        l.annotation_plane_referenced_face().unwrap(),
+        v.annotation_plane_referenced_face().unwrap(),
         &EntityRef::Face(7)
     );
     assert!(
@@ -349,7 +380,9 @@ fn created_notes_and_conversion() {
     let settings = iso();
     let mut all = PmiAnnotations::default();
     let input = HoleThreadNoteInput::new(&HOST, &settings, &[EntityRef::Face(1)]).unwrap();
-    let h = all.add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input).unwrap();
+    let h = all
+        .add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input)
+        .unwrap();
     let note = all.get(h).unwrap();
     assert_eq!(note.name(), "HoleThreadNote 1");
     assert!(note.is_parametric());
@@ -602,7 +635,10 @@ fn tolerance_storage() {
     assert_eq!((t.lower_tolerance(), t.upper_tolerance()), (-1.0, -2.0));
     t.set_has_tolerances(false);
     assert!(!t.has_tolerances());
-    assert_eq!(t.tolerance_type(), crate::enums::PmiToleranceType::LimitsStacked);
+    assert_eq!(
+        t.tolerance_type(),
+        crate::enums::PmiToleranceType::LimitsStacked
+    );
 }
 
 #[test]
@@ -718,26 +754,120 @@ fn queries_listing_tree_order_and_suppression() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn pin_leader_planes_and_text_point() {
-    // U-PMI-9: default plane per geometry kind. U-PMI-7: an off-plane text point is kept
-    // as given.
+fn leader_default_planes_supported_types_and_text_point() {
+    use LeaderLineNotePlaneType as T;
+    let plane_of = |e: EntityRef| {
+        let l = LeaderNoteData::new(&HOST, &e).unwrap();
+        (
+            l.annotation_plane_type(),
+            l.supported_annotation_plane_types(&HOST).unwrap(),
+        )
+    };
+    // A planar face's own plane comes first; the principal plane parallel to it is dropped.
     assert_eq!(
-        notes::default_plane_type(LeaderGeometryKind::PlanarFace),
-        LeaderLineNotePlaneType::PrincipalXY
+        plane_of(EntityRef::Face(1)),
+        (
+            T::NormalToFace,
+            vec![
+                T::NormalToFace,
+                T::NormalToCustomFace,
+                T::PrincipalYZ,
+                T::PrincipalZX
+            ]
+        )
+    );
+    let face = LeaderNoteData::new(&HOST, &EntityRef::Face(1)).unwrap();
+    assert_eq!(
+        face.annotation_plane_referenced_face().unwrap(),
+        &EntityRef::Face(1)
     );
     assert_eq!(
-        notes::default_plane_type(LeaderGeometryKind::CircularEdge),
-        LeaderLineNotePlaneType::NormalToCircularEdge
+        plane_of(EntityRef::Face(3)),
+        (
+            T::AxisCylinderAndCone,
+            vec![
+                T::NormalToCustomFace,
+                T::AxisCylinderAndCone,
+                T::PrincipalXY,
+                T::PrincipalYZ,
+                T::PrincipalZX
+            ]
+        )
     );
+    // A circular edge offers only the plane normal to it.
     assert_eq!(
-        notes::default_plane_type(LeaderGeometryKind::CylinderOrConeFace),
-        LeaderLineNotePlaneType::AxisCylinderAndCone
+        plane_of(EntityRef::Edge(5)),
+        (
+            T::NormalToCircularEdge,
+            vec![T::NormalToCustomFace, T::NormalToCircularEdge]
+        )
     );
+    // A straight edge along Z drops the XY plane.
+    assert_eq!(
+        plane_of(EntityRef::Edge(6)),
+        (
+            T::PrincipalYZ,
+            vec![T::NormalToCustomFace, T::PrincipalYZ, T::PrincipalZX]
+        )
+    );
+    // A vertex offers its adjacent planar faces first; YZ is parallel to the face and dropped.
+    assert_eq!(
+        plane_of(EntityRef::Vertex(2)),
+        (
+            T::NormalToFace,
+            vec![
+                T::NormalToFace,
+                T::NormalToCustomFace,
+                T::PrincipalXY,
+                T::PrincipalZX
+            ]
+        )
+    );
+    // A plane normal to a custom face survives a change of geometry.
+    let mut l = LeaderNoteData::new(&HOST, &EntityRef::Face(3)).unwrap();
+    l.set_annotation_plane(
+        &HOST,
+        T::NormalToCustomFace.value(),
+        Some(&EntityRef::Face(1)),
+    )
+    .unwrap();
+    l.set_geometries(&HOST, &[EntityRef::Face(1)]).unwrap();
+    assert_eq!(l.annotation_plane_type(), T::NormalToCustomFace);
+    // A first geometry that is not a face, edge or vertex, or has no plane, is an internal
+    // error; the geometries stay stored.
+    let err = l.set_geometries(&HOST, &[EntityRef::Body(1)]).unwrap_err();
+    assert_eq!(err.code_value(), 2);
+    assert_eq!(l.geometries(), &[EntityRef::Body(1)]);
+    assert_eq!(
+        LeaderNoteData::new(&HOST, &EntityRef::Edge(9))
+            .unwrap_err()
+            .code_value(),
+        2
+    );
+    assert_eq!(l.set_geometries(&HOST, &[]).unwrap_err().code_value(), 3);
+    // The text point must lie on the plane and follows it.
     let mut l = LeaderNoteData::new(&HOST, &EntityRef::Face(1)).unwrap();
+    assert_eq!(
+        l.layout.annotation_text_point().unwrap_err().code_value(),
+        3
+    );
     let off = Point3::new(0.0, 0.0, 5.0);
-    l.layout.set_annotation_text_point(off).unwrap();
-    assert_eq!(l.layout.annotation_text_point(), Some(off));
+    assert_eq!(
+        l.layout
+            .set_annotation_text_point(off)
+            .unwrap_err()
+            .code_value(),
+        3
+    );
+    let on = Point3::new(3.0, 2.0, 0.0);
+    l.layout.set_annotation_text_point(on).unwrap();
+    assert_eq!(l.layout.annotation_text_point().unwrap(), on);
+    l.set_annotation_target_point(&HOST, Point3::new(2.0, 0.0, 0.0))
+        .unwrap();
+    assert_eq!(
+        l.layout.annotation_text_point().unwrap(),
+        Point3::new(4.0, 2.0, 0.0)
+    );
 }
 
 #[test]
@@ -754,7 +884,9 @@ fn pin_hole_note_inputs() {
     basic.tolerance.set_basic();
     input.data.set_diameter(basic).unwrap();
     let mut all = PmiAnnotations::default();
-    let id = all.add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input).unwrap();
+    let id = all
+        .add_hole_thread_note(&HOST, &mut PmiSettings::default(), &input)
+        .unwrap();
     assert!(all.get(id).unwrap().is_parametric());
     let single = HoleThreadNoteInput::new(&HOST, &iso(), &[EntityRef::Face(2)]).unwrap();
     assert!(!single.data.is_want_quantity_note());
