@@ -343,6 +343,7 @@ impl ConstraintSystem {
             );
         }
         self.reproject(id, &c);
+        self.link_line_ellipse(id, &c);
         self.resnap_param(&c);
         let subs: Vec<(usize, Constraint2D)> = self
             .prepared
@@ -570,12 +571,189 @@ impl ConstraintSystem {
         (false, true, p)
     }
 
+    /// The starting parameter of a line tangent to an ellipse: the point closest to the
+    /// bias point with `use_bias`, else the point whose tangent is parallel to the line,
+    /// nearer the line.
+    pub(super) fn tangent_ellipse_start(&self, c: &Constraint2D) -> Option<f64> {
+        let Constraint2D::TangentLineEllipse {
+            geom,
+            ellipse,
+            use_bias,
+            bias,
+            ..
+        } = c
+        else {
+            return None;
+        };
+        if *use_bias {
+            return Some(ellipse.closest_param(V2::new(bias.x, bias.y), 0.0));
+        }
+        let eb = geom.body_b?;
+        let (l1, dir) = self.perpendicular_ellipse_line(c)?;
+        let pose = self.pose_of(eb);
+        let p = to_local(pose, l1);
+        let tip = to_local(pose, l1.plus(dir));
+        Some(ellipse.closest_param_to_line(V2::new(p.x, p.y), V2::new(tip.x - p.x, tip.y - p.y)))
+    }
+
+    /// Sets the `linked` flag of stored constraint `id` and points the parameter of
+    /// point-on-ellipse constraint `point_id` (if any) at auxiliary variable `param`.
+    fn link_ellipse(&mut self, id: usize, point_id: Option<usize>, param: usize) {
+        for (h, c) in &mut self.constraints {
+            if h.id == id {
+                match c {
+                    Constraint2D::PerpendicularLineEllipse { linked, .. } => {
+                        *linked = point_id.is_some();
+                    }
+                    Constraint2D::TangentLineEllipse { linked, .. } => {
+                        *linked |= point_id.is_some();
+                    }
+                    _ => {}
+                }
+            } else if Some(h.id) == point_id
+                && let Constraint2D::PointOnEllipse { param: p, .. } = c
+            {
+                *p = param;
+            }
+        }
+    }
+
+    /// The parameter links of the line-ellipse constraints, then the re-snap of a line
+    /// tangent to an ellipse. A line perpendicular to an ellipse with a mate point is
+    /// linked (its mate rows dropped) while a point-on-ellipse constraint joins the mate
+    /// point's body to the ellipse's body; that constraint then shares the parameter. A
+    /// tangency looks, among the zero point-line distances (no dimension variable) on the
+    /// line's body, for one whose other body carries a point-on-ellipse constraint on an
+    /// equal ellipse of the ellipse's body: that constraint shares the parameter, the
+    /// tangency stays linked, and the parameter goes to the point's closest ellipse point.
+    /// Otherwise it starts over as at creation, with the line's first point in place of
+    /// the bias point. Then `σ = ±1/|T|`, signed so that `σ·T` runs along the line.
+    pub(super) fn link_line_ellipse(&mut self, id: usize, c: &Constraint2D) {
+        match c {
+            Constraint2D::PerpendicularLineEllipse {
+                geom,
+                mate: Some((mb, _)),
+                aux,
+                ..
+            } => {
+                let Some(eb) = geom.body_b else { return };
+                let found = self.constraints.iter().find_map(|(h, c2)| match c2 {
+                    Constraint2D::PointOnEllipse { geom: g2, .. }
+                        if h.active && g2.body_b == Some(eb) && c2.bodies().contains(mb) =>
+                    {
+                        Some(h.id)
+                    }
+                    _ => None,
+                });
+                self.link_ellipse(id, found, aux[0]);
+            }
+            Constraint2D::PerpendicularLineEllipse { .. } => self.link_ellipse(id, None, 0),
+            Constraint2D::TangentLineEllipse {
+                geom,
+                ellipse,
+                use_bias,
+                aux,
+                ..
+            } => {
+                let (Some(lb), Some(eb)) = (geom.body_a, geom.body_b) else {
+                    return;
+                };
+                let lin = self.tol.linear_tolerance();
+                let ang = self.tol.angular_tolerance();
+                let same = |e: &crate::geom::Ellipse| {
+                    e.center.minus(ellipse.center).len() <= lin
+                        && (e.major.minus(ellipse.major).len() <= ang
+                            || e.major.plus(ellipse.major).len() <= ang)
+                        && (e.a - ellipse.a).abs() < lin
+                        && (e.b - ellipse.b).abs() < lin
+                };
+                let mut found = None;
+                for (h, c1) in &self.constraints {
+                    let Constraint2D::PointLineDistance {
+                        point_body,
+                        line1_body,
+                        ..
+                    } = c1
+                    else {
+                        continue;
+                    };
+                    if !h.active
+                        || !c1.bodies().contains(&lb)
+                        || self.value(h.id).unwrap_or(0.0).abs() >= lin
+                        || self.dim_vars.contains_key(&h.id)
+                    {
+                        continue;
+                    }
+                    let b = if *point_body == lb {
+                        *line1_body
+                    } else {
+                        *point_body
+                    };
+                    found = self.constraints.iter().find_map(|(h2, c2)| match c2 {
+                        Constraint2D::PointOnEllipse {
+                            geom: g2,
+                            point,
+                            ellipse: e2,
+                            ..
+                        } if h2.active
+                            && g2.body_b == Some(eb)
+                            && c2.bodies().contains(&b)
+                            && same(e2) =>
+                        {
+                            Some((h2.id, self.world_point(g2.body_a?, *point)))
+                        }
+                        _ => None,
+                    });
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                let pose = self.pose_of(eb);
+                let t = if let Some((pid, q)) = found {
+                    self.link_ellipse(id, Some(pid), aux[0]);
+                    let q = to_local(pose, q);
+                    ellipse.closest_param(V2::new(q.x, q.y), self.aux[aux[0]])
+                } else if *use_bias {
+                    let Some((l1, _)) = self.perpendicular_ellipse_line(c) else {
+                        return;
+                    };
+                    let q = to_local(pose, l1);
+                    ellipse.closest_param(V2::new(q.x, q.y), self.aux[aux[0]])
+                } else {
+                    let Some(t) = self.tangent_ellipse_start(c) else {
+                        return;
+                    };
+                    t
+                };
+                self.aux[aux[0]] = t;
+                let Some((_, dir)) = self.perpendicular_ellipse_line(c) else {
+                    return;
+                };
+                let tan = ellipse.tangent(t);
+                let origin = self.world_point(eb, Local::pt(0.0, 0.0));
+                let tan = self.world_point(eb, Local::pt(tan.x, tan.y)).minus(origin);
+                let len = tan.len();
+                if len >= 1e-9 {
+                    self.aux[aux[1]] = if tan.scale(1.0 / len).dot(dir) < 0.0 {
+                        -1.0 / len
+                    } else {
+                        1.0 / len
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The world line of a line perpendicular to an ellipse: its first point and its unit
     /// body-frame direction turned with the body.
     fn perpendicular_ellipse_line(&self, c: &Constraint2D) -> Option<(V2<f64>, V2<f64>)> {
-        let Constraint2D::PerpendicularLineEllipse {
+        let (Constraint2D::PerpendicularLineEllipse {
             geom, line1, line2, ..
-        } = c
+        }
+        | Constraint2D::TangentLineEllipse {
+            geom, line1, line2, ..
+        }) = c
         else {
             return None;
         };
