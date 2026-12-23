@@ -22,3 +22,8 @@ pub(crate) fn eval_derivative(
 ) -> Result<f64> {
     Err(LawError::Unported("evaluating a derivative"))
 }
+
+/// Whether `law` is zero to within `tol`.
+pub(crate) fn zero(_p: &mut dyn Problems, _law: &Law, _tol: f64) -> Result<bool> {
+    Err(LawError::Unported("the zero test"))
+}
