@@ -333,7 +333,12 @@ impl ConstraintSystem {
     /// internal one, taken again from the current radii at every preparation; with a
     /// variable radius it is solved as itself.
     fn effective(&self, c: &Constraint2D) -> Constraint2D {
-        if let Constraint2D::TangentCircles { geom, internal } = c
+        if let Constraint2D::TangentCircles {
+            geom,
+            internal,
+            gap,
+        } = c
+            && gap.abs() <= self.tol.linear_tolerance()
             && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
         {
             let fixed = self.radii_fixed(c);
@@ -705,6 +710,26 @@ impl ConstraintSystem {
                 let pieces = vec![
                     (self.next_seq(), radii),
                     (self.next_seq(), coincidence(a, origin, b, origin)),
+                ];
+                (Shape::Single, pieces)
+            }
+            // A circle tangency with a gap and fixed radii: one helper holding both
+            // centres where the gap puts them about the midpoint of the tangent points.
+            Constraint2D::TangentCircles { geom, gap, .. }
+                if gap.abs() > lin && self.radii_fixed(c) =>
+            {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let origin = Local::pt(0.0, 0.0);
+                let c1 = self.world_point(a, origin);
+                let c2 = self.world_point(b, origin);
+                let (r1, r2) = (self.radius(a).unwrap_or(0.0), self.radius(b).unwrap_or(0.0));
+                let (p1, p2) = gap_centres(c1, r1, c2, r2, *gap, lin);
+                let s = helper(self.new_helper(id, false));
+                let pieces = vec![
+                    (self.next_seq(), coincidence(s, lp(p1), a, origin)),
+                    (self.next_seq(), coincidence(s, lp(p2), b, origin)),
                 ];
                 (Shape::Single, pieces)
             }
@@ -1750,6 +1775,32 @@ fn intersect(l: (V2<f64>, V2<f64>), k: (V2<f64>, V2<f64>), lin: f64, ang: f64) -
     (e.cross(x.minus(q)).abs() <= lin).then_some(x)
 }
 
+/// Where a circle tangency with gap `v` puts the centres, about the midpoint `M` of the
+/// tangent points: each centre along the centre line `u` on its own side of `M`, at its
+/// radius less half the gap (the gap's sign flipped for the larger circle of a pair whose
+/// centres lie on one side of `M`).
+fn gap_centres(c1: V2<f64>, r1: f64, c2: V2<f64>, r2: f64, v: f64, lin: f64) -> (V2<f64>, V2<f64>) {
+    let (t1, t2) = tangent_points(c1, r1, c2, r2, lin);
+    let m = t1.plus(t2).scale(0.5);
+    let d = c2.minus(c1);
+    let u = if d.len() >= 1e-9 {
+        d.unit()
+    } else {
+        V2::new(1.0, 0.0)
+    };
+    let s1 = c1.minus(m).unit().dot(u);
+    let s2 = c2.minus(m).unit().dot(u);
+    let same_side = s1 * s2 > 0.0;
+    let d1 = if s1 >= 0.0 { u } else { u.scale(-1.0) };
+    let d2 = if s2 >= 0.0 { u } else { u.scale(-1.0) };
+    let va = if same_side && r2 < r1 { -v } else { v };
+    let vb = if same_side && r1 < r2 { -v } else { v };
+    (
+        m.plus(d1.scale(r1)).minus(d1.scale(va * 0.5)),
+        m.plus(d2.scale(r2)).minus(d2.scale(vb * 0.5)),
+    )
+}
+
 fn tangent_points(c1: V2<f64>, r1: f64, c2: V2<f64>, r2: f64, lin: f64) -> (V2<f64>, V2<f64>) {
     let d = c2.minus(c1);
     let u = if d.len() <= 1e-9 {
@@ -1895,6 +1946,7 @@ mod tests {
                 body_b: Some(2),
             },
             internal,
+            gap: 0.0,
         };
         let ext = s.add_constraint(tangent(false)).unwrap();
         let int = s.add_constraint(tangent(true)).unwrap();
