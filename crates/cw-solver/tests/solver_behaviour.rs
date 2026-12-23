@@ -1298,17 +1298,75 @@ fn only_unsigned_point_distances_take_a_mode() {
 }
 
 #[test]
-fn a_variable_in_no_equation_sets_the_distance() {
+fn a_free_variable_no_equation_names_measures_its_distance() {
     let mut s = anchored_pair();
     let id = point_distance(&mut s, 1.0);
     let (a, _) = s.equations_mut().create_variable("a", 10.0);
     s.set_dimension_variable(id, Some(a)).unwrap();
     s.solve().unwrap();
+    // The distance sits out the solve; the variable takes its measure.
+    assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
+    assert!((s.equations().value(a).unwrap() - 5.0).abs() < 1e-12);
+    assert!(!s.equations().is_constant(a));
+    assert_eq!(s.dimension_variable(id), Some(a));
+}
+
+#[test]
+fn a_constant_variable_sets_its_distance() {
+    let mut s = anchored_pair();
+    let id = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 10.0);
+    s.equations_mut().set_constant(a, true);
+    s.set_dimension_variable(id, Some(a)).unwrap();
+    s.solve().unwrap();
     let (x, y, _) = pose(&s, 1);
     assert!((x.hypot(y) - 10.0).abs() < 1e-9);
     assert_eq!(s.equations().value(a), Some(10.0));
-    assert!(!s.equations().is_constant(a));
-    assert_eq!(s.dimension_variable(id), Some(a));
+}
+
+#[test]
+fn a_variable_shared_by_two_distances_makes_them_equal() {
+    let mut s = ConstraintSystem::new();
+    s.add_body(grounded(0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s.add_body(grounded(2, 10.0, 0.0));
+    let d1 = point_distance(&mut s, 1.0);
+    let d2 = s
+        .add_constraint(Constraint2D::PointPointDistance {
+            geom: pair(1, 2),
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap()
+        .id;
+    let (a, _) = s.equations_mut().create_variable("a", 6.0);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(a)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    let va = s.equations().value(a).unwrap();
+    assert!((x.hypot(y) - va).abs() < 1e-9);
+    assert!(((x - 10.0).hypot(y) - va).abs() < 1e-9);
+}
+
+#[test]
+fn a_variable_copies_a_constant_one_on_the_same_bodies() {
+    let mut s = anchored_pair();
+    let d1 = point_distance(&mut s, 1.0);
+    let d2 = point_distance(&mut s, 1.0);
+    let (a, _) = s.equations_mut().create_variable("a", 8.0);
+    let (b, _) = s.equations_mut().create_variable("b", 2.0);
+    s.equations_mut().set_constant(a, true);
+    s.set_dimension_variable(d1, Some(a)).unwrap();
+    s.set_dimension_variable(d2, Some(b)).unwrap();
+    s.solve().unwrap();
+    let (x, y, _) = pose(&s, 1);
+    assert!((x.hypot(y) - 8.0).abs() < 1e-9);
+    assert_eq!(s.equations().value(b), Some(8.0));
+    assert!(!s.equations().is_constant(b));
 }
 
 #[test]
