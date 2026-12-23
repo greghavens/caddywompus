@@ -203,8 +203,10 @@ pub struct Component {
     /// The registered sketch point positions, in model space.
     sketch_point_positions: HashMap<crate::loft::SketchPointId, cw_math::Point3>,
     /// The sketch points at the two ends of an open sketch curve.
-    sketch_curve_ends:
-        HashMap<crate::loft::SketchCurveId, (crate::loft::SketchPointId, crate::loft::SketchPointId)>,
+    sketch_curve_ends: HashMap<
+        crate::loft::SketchCurveId,
+        (crate::loft::SketchPointId, crate::loft::SketchPointId),
+    >,
     /// The coincident-constraint groups of sketch points: each point maps to
     /// the point that names its group.
     coincident_groups: HashMap<crate::loft::SketchPointId, crate::loft::SketchPointId>,
