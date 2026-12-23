@@ -12,7 +12,7 @@
 //! as fields yet (the annular ring, solder mask and stencil sizing) are kept as
 //! their key and text in [`BuiltinRule::params`].
 
-use crate::rule::{RingVariant, Rule, RuleKind, RuleSet, Sizing};
+use crate::rule::{RingVariant, Rule, RuleKind, RuleSet, Sizing, SizingType};
 use crate::rules::RuleOption;
 use crate::scope::{LengthUnit, parse_length, parse_scope};
 
@@ -376,7 +376,13 @@ fn sizing(params: &[(&str, &str)]) -> Option<Sizing> {
     for &(k, v) in params {
         match k {
             "rule_variant" => s.variant = RingVariant::from_keyword(v),
-            "parameter_type" => s.calculated = v == "calculated",
+            "parameter_type" => {
+                s.parameter_type = match v {
+                    "absolute" => SizingType::Absolute,
+                    "calculated" => SizingType::Calculated,
+                    _ => SizingType::Undefined,
+                }
+            }
             "absolute" => s.absolute = len(v),
             "percentage" => s.percentage = v.parse().unwrap_or(0.0),
             "minimum" => s.minimum = len(v),
@@ -445,7 +451,7 @@ mod tests {
         let set = builtin_rule_set();
         let via = set.builtin(30).and_then(|r| r.sizing.clone()).unwrap();
         assert_eq!(via.variant, Some(RingVariant::InnerVia));
-        assert!(via.calculated);
+        assert_eq!(via.parameter_type, SizingType::Calculated);
         assert_eq!(
             (via.absolute, via.minimum, via.maximum),
             (65_024, 65_024, 162_560)
