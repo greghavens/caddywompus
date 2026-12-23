@@ -18,6 +18,9 @@
 
 use super::bbox::Bbox;
 use super::curve::KernelCurve;
+use super::cvec::RESABS;
+use super::discontinuity::{discontinuities_up_to, discontinuous_at, spline_discontinuities};
+use super::para_span::{coincident, split_parameter};
 use super::spline_curve::Bs3;
 use super::cvec::{Cvec, RESMCH};
 use super::interval::Interval;
@@ -97,16 +100,79 @@ impl<'a> SpanTree<'a> {
         Interval::new(self.points[sp.lo].t, self.points[sp.hi].t)
     }
 
-    /// The halves of a span, made the first time they are asked for.
-    pub(crate) fn halves(&mut self, s: usize) -> (usize, usize) {
+    /// The halves of a span, made the first time they are asked for. `None` where the kernel
+    /// cannot halve a spline span (see [`SpanTree::halve_spline`]).
+    pub(crate) fn halves(&mut self, s: usize) -> Option<(usize, usize)> {
         if let Some(h) = self.spans[s].halves {
-            return h;
+            return Some(h);
+        }
+        if matches!(self.curve, KernelCurve::Spline { .. }) {
+            return self.halve_spline(s);
         }
         let (lo, mid, hi) = (self.spans[s].lo, self.spans[s].mid, self.spans[s].hi);
         let a = self.child(lo, mid);
         let b = self.child(mid, hi);
         self.spans[s].halves = Some((a, b));
-        (a, b)
+        Some((a, b))
+    }
+
+    /// Halves a spline span as the kernel's `PARA_SPAN::subdivide` does.
+    ///
+    /// The split parameter comes from [`split_parameter`]. When it is not the middle, the
+    /// middle point moves there, looked at from below if the curve has a discontinuity of
+    /// order 1 or 2 at it. A middle point within the absolute resolution of either end point
+    /// leaves the span whole (`None`). The span's piece is then cut at the middle, meeting the
+    /// middle point and unit tangent when the piece is a single knot span; with both parts,
+    /// they become the halves' pieces (the shared middle point looked at from above for the
+    /// upper half after a discontinuity), and with only one the span keeps it and stays whole.
+    fn halve_spline(&mut self, s: usize) -> Option<(usize, usize)> {
+        let KernelCurve::Spline { curve: c, .. } = self.curve else {
+            return None;
+        };
+        let all = spline_discontinuities(c)?;
+        let discs = discontinuities_up_to(&all, 3);
+        let (lo, hi, mid) = (self.spans[s].lo, self.spans[s].hi, self.spans[s].mid);
+        let spans = self.spans[s].piece.as_ref()?.spans();
+        let lo_end = (self.points[lo].t, self.points[lo].p());
+        let hi_end = (self.points[hi].t, self.points[hi].p());
+        let mid_t = self.points[mid].t;
+        let curve = self.curve;
+        let point_at = |t: f64| curve.evaluate(t, 0, 0).map_or([f64::NAN; 3], |d| d.point);
+        let split = split_parameter(lo_end, hi_end, mid_t, &discs, &spans, point_at);
+        let mut order = 0;
+        #[allow(clippy::float_cmp)] // The kernel compares exactly.
+        if split != mid_t {
+            order = discontinuous_at(&all, split);
+            if order == 3 {
+                order = 0;
+            }
+            self.points[mid].overwrite(split, if order != 0 { -1 } else { 0 });
+            self.points[mid].prepare(2);
+        }
+        let m = self.points[mid].p();
+        if coincident(m, lo_end.1, RESABS) || coincident(m, self.points[hi].p(), RESABS) {
+            return None;
+        }
+        let piece = self.spans[s].piece.take()?;
+        let t = self.points[mid].t;
+        let meet = (spans.len() == 1).then(|| (m, self.points[mid].tangent()));
+        match piece.kernel_split_meeting(t, meet) {
+            (Some(lower), Some(upper)) => {
+                let a = self.child(lo, mid);
+                self.spans[a].piece = Some(lower);
+                if order != 0 {
+                    self.points[mid].overwrite(t, 1);
+                }
+                let b = self.child(mid, hi);
+                self.spans[b].piece = Some(upper);
+                self.spans[s].halves = Some((a, b));
+                Some((a, b))
+            }
+            (lower, upper) => {
+                self.spans[s].piece = lower.or(upper);
+                None
+            }
+        }
     }
 
     /// Whether a span has been halved.
@@ -305,7 +371,7 @@ mod tests {
         let c = arc();
         let mut t = SpanTree::new(&c, &Interval::new(0.0, std::f64::consts::PI));
         let whole = t.bx(0).unwrap();
-        let (a, b) = t.halves(0);
+        let (a, b) = t.halves(0).unwrap();
         assert_eq!(t.spans[a].hi, t.spans[0].mid);
         assert_eq!(t.spans[b].lo, t.spans[0].mid);
         let ba = t.bx(a).unwrap();
@@ -343,6 +409,25 @@ mod tests {
         let whole = SpanTree::new(&c, &Interval::new(0.0, 2.0));
         assert_eq!(whole.spans[0].piece.as_ref().unwrap().points.len(), 5);
         assert!(SpanTree::new(&arc(), &Interval::new(0.0, 1.0)).spans[0].piece.is_none());
+    }
+
+    #[test]
+    fn spline_spans_halve_at_knots_and_pass_their_pieces_down() {
+        let c = cubic();
+        let mut t = SpanTree::new(&c, &Interval::new(0.0, 2.0));
+        let (a, b) = t.halves(0).unwrap();
+        assert!(t.spans[0].piece.is_none());
+        assert_eq!(t.points[t.spans[0].mid].t, 1.0);
+        let (pa, pb) = (t.spans[a].piece.clone().unwrap(), t.spans[b].piece.clone().unwrap());
+        assert_eq!(pa.spans().len(), 1);
+        assert_eq!(pb.spans().len(), 1);
+        assert_eq!(pa.points.last(), pb.points.first());
+        let (aa, _) = t.halves(a).unwrap();
+        let m = t.spans[a].mid;
+        assert_eq!(t.points[m].t, 0.5);
+        let joint = t.points[m].p();
+        assert_eq!(*t.spans[aa].piece.as_ref().unwrap().points.last().unwrap(), joint);
+        assert_eq!(t.halves(0), Some((a, b)));
     }
 
     #[test]
