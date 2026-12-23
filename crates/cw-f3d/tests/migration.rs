@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
+use cw_f3d::asset_migrate::migrate_design;
 use cw_f3d::document::F3dDocument;
 use cw_f3d::members::schema;
-use cw_f3d::migrate::migrate_part;
 
 const ORIGINALS_VAR: &str = "CW_TEST_F3D_ORIGINALS_DIR";
 
@@ -60,8 +60,6 @@ const AFTER_LOAD: &[(&str, usize)] = &[
     ("5D89B935-3F04-4CAB-81F5-E7B309E7E13F", 0),
     // angular sketch dimension: recomputed by its migrator
     ("6EEAFDE5-59C4-424D-8EBE-77CDBC562017", 0),
-    // placement matrix: the rotation its migrator computes
-    ("7B6C3C2D-4096-4E6D-B225-699E8C2D9355", 15),
     // groups: the objects created and added to them
     ("834C9DEF-4C39-4587-A08D-A5BD1267B7B4", 0),
     // construction geometries: the groups added to them
@@ -122,11 +120,12 @@ fn migrated_records_match_the_reference_resave() {
         let orev = osa.manifest().unwrap().format_constant;
         let srev = ssa.manifest().unwrap().format_constant;
         let (odz, sdz) = (osa.design().unwrap(), ssa.design().unwrap());
-        let stored = |id: &str| {
-            odz.types()
-                .iter()
-                .find(|t| t.id.as_bytes() == id.as_bytes())
-                .map(|t| t.version)
+        let migrated = match migrate_design(&odz, orev) {
+            Ok(m) => m,
+            Err(e) => {
+                failures.push(format!("{}: {e}", original.display()));
+                continue;
+            }
         };
         for r in odz.records() {
             let Some(sr) = sdz.record_by_id(r.id()) else {
@@ -152,12 +151,9 @@ fn migrated_records_match_the_reference_resave() {
                 }
                 let id = String::from_utf8_lossy(oe.id.as_bytes()).into_owned();
                 parts += 1;
-                let m = match migrate_part(&id, oe.version, &op.values, &stored) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        failures.push(format!("{id} v{}: {e}", oe.version));
-                        continue;
-                    }
+                let Some(m) = migrated.get(&r.id()).and_then(|m| m.part(&id)) else {
+                    failures.push(format!("{id} v{}: not migrated", oe.version));
+                    continue;
                 };
                 assert!(schema(id.as_bytes()).is_some());
                 for (i, (ours, theirs)) in m.values.iter().zip(&sp.values).enumerate() {
