@@ -250,6 +250,7 @@ pub(crate) fn pull_back_to_knot(
 /// moves a side only when it is strictly beyond it (`lo = lo < p ? lo : p`,
 /// `hi = hi > p ? hi : p`). `None` while a weight is not positive: the kernel then splits
 /// the curve and joins the boxes of its pieces.
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN weights count as not positive.
 pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Option<Bbox> {
     let rational = c.is_rational();
     let hw = c.homogeneous_points();
