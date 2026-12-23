@@ -6,12 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cw-brep = { path = "../cw-brep" }
 cw-design = { path = "../cw-design" }
 cw-electronics = { path = "../cw-electronics" }
 cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }
 cw-geom = { path = "../cw-geom" }
 cw-math = { path = "../cw-math" }
+cw-topology = { path = "../cw-topology" }
 cw-units = { path = "../cw-units" }
 # The MCP wire format is JSON; the same serde versions cw-design already uses, so the
 # lock file gains no new package beyond this crate itself.
