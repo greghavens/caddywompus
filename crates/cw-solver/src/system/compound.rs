@@ -422,18 +422,32 @@ impl ConstraintSystem {
                 if !h.active || !k.bodies().contains(&body) {
                     continue;
                 }
-                let Constraint2D::PointLineDistance {
-                    point,
-                    point_body,
-                    line1,
-                    line1_body,
-                    line2,
-                    line2_body,
-                    value,
-                    ..
-                } = k
-                else {
-                    continue;
+                // Unsigned and signed point-line distances both count.
+                let (point, point_body, line1, line1_body, line2, line2_body, value) = match k {
+                    Constraint2D::PointLineDistance {
+                        point,
+                        point_body,
+                        line1,
+                        line1_body,
+                        line2,
+                        line2_body,
+                        value,
+                        ..
+                    } => (
+                        point, point_body, line1, line1_body, line2, line2_body, value,
+                    ),
+                    Constraint2D::SignedPointLineDistance {
+                        geom:
+                            BodyPair {
+                                body_a: Some(a),
+                                body_b: Some(b),
+                            },
+                        point,
+                        line1,
+                        line2,
+                        value,
+                    } => (point, a, line1, b, line2, b, value),
+                    _ => continue,
                 };
                 if value.abs() >= lin {
                     continue;
