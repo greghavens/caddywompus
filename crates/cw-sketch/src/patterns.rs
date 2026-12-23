@@ -72,10 +72,19 @@ impl ValueInput {
         parameters: &ParameterTable,
         length: bool,
     ) -> Result<f64, SketchError> {
+        self.evaluate_in(parameters, if length { "DefaultDistance" } else { "" })
+    }
+
+    /// The value in internal units, an expression's bare numbers read in `units` (for
+    /// example `"deg"` for an angle, `"DefaultDistance"` for a length).
+    pub(crate) fn evaluate_in(
+        &self,
+        parameters: &ParameterTable,
+        units: &str,
+    ) -> Result<f64, SketchError> {
         match self {
             Self::Real(v) => Ok(*v),
             Self::Expression(text) => {
-                let units = if length { "DefaultDistance" } else { "" };
                 let expected = cw_expr::expected_from_units(units, parameters.context())
                     .map_err(|_| SketchError::InvalidExpression)?;
                 let opts = CompileOptions {
