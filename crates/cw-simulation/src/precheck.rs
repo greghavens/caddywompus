@@ -25,7 +25,12 @@
 //!    motions it holds. Groups left fully or partly free are reported.
 //! 4. **Bonded contacts that duplicate a connector** between the same bodies.
 //!
-//! The thermal and electronics-cooling rules are evaluated per study.
+//! Thermal stress adds the thermal-load pass and reports body groups no
+//! thermal load reaches. A thermal study checks its thermal loads per load
+//! case, blocks when a group of bodies has neither a thermal load nor a
+//! contact to the rest, and needs a load that can take heat out (applied
+//! temperature, convection or radiation). The electronics-cooling rules are
+//! evaluated per study.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,7 +64,7 @@ pub(crate) fn run_study_precheck(
         StudyTypes::ThermalStressStudyType => {
             run_structural(study, registry, Variant::ThermalStress, &mut out);
         }
-        StudyTypes::ThermalStudyType => run_thermal(study, &mut out),
+        StudyTypes::ThermalStudyType => run_thermal(study, registry, &mut out),
         StudyTypes::ElectronicsCoolingStudyType => run_electronics_cooling(study, &mut out),
         // Injection moulding needs melt, viscosity and runner data the port
         // does not model; unknown and generative studies have no local setup
@@ -171,8 +176,12 @@ pub mod rules {
     pub const MAYBE_FREE_GROUPS: &str = "potentially-unconstrained-groups";
     /// A bonded contact duplicates a connector between the same bodies.
     pub const CONTACT_DUPLICATES_CONNECTOR: &str = "contact-duplicates-connector";
-    /// A thermal study without a thermal load.
+    /// A load case without a thermal load.
     pub const NO_THERMAL_LOAD: &str = "no-thermal-load";
+    /// Body groups no thermal load reaches.
+    pub const THERMALLY_FREE_GROUPS: &str = "groups-without-thermal-load";
+    /// A thermal load case with no load that can take heat out.
+    pub const NO_HEAT_SINK: &str = "no-heat-sink";
     /// An internal heat load with a power that is not positive.
     pub const HEAT_POWER_NOT_POSITIVE: &str = "heat-power-not-positive";
     /// An electronics-cooling study without an internal heat load.
@@ -246,11 +255,165 @@ fn run_structural(study: &Study, registry: &EntityRegistry, variant: Variant, ou
     for lc in &cases {
         validate_loads(study, lc, registry, variant, bolt_preload, out);
     }
-    let groups = BodyGroups::build(study, registry);
+    if variant == Variant::ThermalStress {
+        for lc in &cases {
+            validate_thermal_loads(study, lc, registry, out);
+        }
+    }
+    let groups = BodyGroups::build(study, registry, true);
+    let thermal_groups = BodyGroups::build(study, registry, false);
     for lc in &cases {
         validate_dof(study, lc, registry, &groups, variant, out);
+        if variant == Variant::ThermalStress {
+            let free = thermally_free_groups(lc, registry, &thermal_groups);
+            if free > 0 {
+                out.warning(
+                    rules::THERMALLY_FREE_GROUPS,
+                    format!(
+                        "{free} group(s) of bodies carry no thermal load{}.",
+                        case_suffix(study, lc)
+                    ),
+                );
+            }
+        }
     }
     validate_contact_connector_conflicts(study, registry, out);
+}
+
+/// The thermal study: thermal loads per load case, body groups without any
+/// thermal load, bonded contacts beside connectors, and a way for heat to
+/// leave the model.
+fn run_thermal(study: &Study, registry: &EntityRegistry, out: &mut Messages) {
+    let cases: Vec<&LoadCase> = study
+        .load_cases()
+        .items()
+        .iter()
+        .filter(|lc| lc.is_valid() && !lc.is_suppressed())
+        .collect();
+    for lc in &cases {
+        validate_thermal_loads(study, lc, registry, out);
+    }
+    let groups = BodyGroups::build(study, registry, false);
+    for lc in &cases {
+        let free = thermally_free_groups(lc, registry, &groups);
+        if groups.count >= 2 && free >= 1 {
+            out.error(
+                rules::THERMALLY_FREE_GROUPS,
+                format!(
+                    "{free} group(s) of bodies carry no thermal load and touch no other body{}. \
+                     Add a thermal load or a contact.",
+                    case_suffix(study, lc)
+                ),
+            );
+        }
+    }
+    validate_contact_connector_conflicts(study, registry, out);
+    for lc in &cases {
+        if lc.health_status(registry) != Ok(HealthStatuses::UpToDateHealthStatus) {
+            continue;
+        }
+        let has_sink = lc.loads().items().iter().any(|l| {
+            l.is_valid()
+                && is_thermal_load(l.kind())
+                && !is_heat_source(l.kind())
+                && l.health_status(registry) == HealthStatuses::UpToDateHealthStatus
+        });
+        if !has_sink {
+            out.error(
+                rules::NO_HEAT_SINK,
+                format!(
+                    "Heat has no way to leave the model in load case \"{}\". Add an applied \
+                     temperature, a convection or a radiation load.",
+                    lc.name()
+                ),
+            );
+        }
+    }
+}
+
+/// Whether the load kind is a thermal load.
+const fn is_thermal_load(kind: LoadTypes) -> bool {
+    matches!(
+        kind,
+        LoadTypes::AppliedTemperatureLoadType
+            | LoadTypes::ThermalConvectionLoadType
+            | LoadTypes::RadiationLoadType
+            | LoadTypes::ThermalInternalHeatLoadType
+            | LoadTypes::ThermalSurfaceHeatLoadType
+    )
+}
+
+/// Whether the thermal load only adds heat (it cannot take heat out).
+const fn is_heat_source(kind: LoadTypes) -> bool {
+    matches!(
+        kind,
+        LoadTypes::ThermalInternalHeatLoadType | LoadTypes::ThermalSurfaceHeatLoadType
+    )
+}
+
+/// The thermal loads of one load case: lost targets are reported, and the
+/// load case needs at least one thermal load.
+fn validate_thermal_loads(
+    study: &Study,
+    lc: &LoadCase,
+    registry: &EntityRegistry,
+    out: &mut Messages,
+) {
+    let suffix = case_suffix(study, lc);
+    let mut has_thermal_load = false;
+    for l in lc.loads().items() {
+        if !l.is_valid() || l.is_suppressed() || !is_thermal_load(l.kind()) {
+            continue;
+        }
+        match l.health_status(registry) {
+            HealthStatuses::InvalidHealthStatus => out.warning(
+                rules::INVALID_LOAD,
+                format!(
+                    "Load \"{}\"{suffix} has no target left and is ignored.",
+                    l.name()
+                ),
+            ),
+            HealthStatuses::LostReferenceHealthStatus => {
+                out.warning(
+                    rules::LOAD_LOST_TARGETS,
+                    format!("Load \"{}\"{suffix} lost some of its targets.", l.name()),
+                );
+                has_thermal_load = true;
+            }
+            HealthStatuses::UpToDateHealthStatus => has_thermal_load = true,
+            _ => {}
+        }
+    }
+    if !has_thermal_load {
+        out.error(
+            rules::NO_THERMAL_LOAD,
+            format!("There is no thermal load{suffix}."),
+        );
+    }
+}
+
+/// The number of body groups no healthy thermal load of the load case
+/// reaches.
+fn thermally_free_groups(lc: &LoadCase, registry: &EntityRegistry, groups: &BodyGroups) -> usize {
+    let mut reached = vec![false; groups.count];
+    for l in lc.loads().items() {
+        if !l.is_valid()
+            || l.is_suppressed()
+            || !is_thermal_load(l.kind())
+            || !matches!(
+                l.health_status(registry),
+                HealthStatuses::UpToDateHealthStatus | HealthStatuses::LostReferenceHealthStatus
+            )
+        {
+            continue;
+        }
+        for r in l.entities().iter().filter(|r| registry.contains(r)) {
+            if let Some(&g) = groups.group_of.get(&r.body) {
+                reached[g] = true;
+            }
+        }
+    }
+    reached.iter().filter(|&&r| !r).count()
 }
 
 /// The live, unsuppressed connectors of the study.
@@ -731,7 +894,8 @@ fn validate_loads(
 
 /// The bodies of the study's model grouped by what bonds them: contacts,
 /// bolts and fully fixed rigid connectors. Line contacts on solid bodies and
-/// flexible connectors leave the bodies apart.
+/// flexible connectors leave the bodies apart. For heat flow (`structural`
+/// false) every non-free contact joins its bodies and connectors are left out.
 struct BodyGroups {
     /// Body id to group index.
     group_of: BTreeMap<u32, usize>,
@@ -740,7 +904,7 @@ struct BodyGroups {
 }
 
 impl BodyGroups {
-    fn build(study: &Study, registry: &EntityRegistry) -> Self {
+    fn build(study: &Study, registry: &EntityRegistry, structural: bool) -> Self {
         let bodies: Vec<u32> = registry
             .bodies()
             .filter(|b| registry.model_of(*b) == Some(study.model()))
@@ -790,14 +954,14 @@ impl BodyGroups {
                     .iter()
                     .filter(|r| registry.contains(r))
                 {
-                    if p.body == s.body || line_on_solid(p) || line_on_solid(s) {
+                    if p.body == s.body || (structural && (line_on_solid(p) || line_on_solid(s))) {
                         continue;
                     }
                     union(p.body, s.body);
                 }
             }
         }
-        for connector in live_connectors(study) {
+        for connector in live_connectors(study).filter(|_| structural) {
             if !healthy(connector.health_status(registry)) {
                 continue;
             }
@@ -1070,34 +1234,6 @@ fn validate_contact_connector_conflicts(
 
 // -- thermal ----------------------------------------------------------------------------
 
-/// A thermal study needs at least one live, unsuppressed thermal load.
-fn run_thermal(study: &Study, out: &mut Messages) {
-    let has_thermal_load = study
-        .load_cases()
-        .items()
-        .iter()
-        .filter(|lc| lc.is_valid())
-        .flat_map(|lc| lc.loads().items().iter())
-        .any(|l| {
-            l.is_valid()
-                && !l.is_suppressed()
-                && matches!(
-                    l.kind(),
-                    LoadTypes::AppliedTemperatureLoadType
-                        | LoadTypes::ThermalConvectionLoadType
-                        | LoadTypes::RadiationLoadType
-                        | LoadTypes::ThermalInternalHeatLoadType
-                        | LoadTypes::ThermalSurfaceHeatLoadType
-                )
-        });
-    if !has_thermal_load {
-        out.error(
-            rules::NO_THERMAL_LOAD,
-            "A thermal study needs at least one thermal load.".to_owned(),
-        );
-    }
-}
-
 /// The electronics-cooling rules. The study has one load case; loads are
 /// grouped by body, a multi-body load counting once toward each body.
 fn run_electronics_cooling(study: &Study, out: &mut Messages) {
@@ -1266,6 +1402,8 @@ mod tests {
             MAYBE_FREE_GROUPS,
             CONTACT_DUPLICATES_CONNECTOR,
             NO_THERMAL_LOAD,
+            THERMALLY_FREE_GROUPS,
+            NO_HEAT_SINK,
             HEAT_POWER_NOT_POSITIVE,
             NO_HEAT_SOURCE,
             HEAT_WITH_FAN_OR_SINK,
@@ -1572,19 +1710,60 @@ mod tests {
     }
 
     #[test]
-    fn thermal_stress_needs_constraints_but_no_load() {
+    fn thermal_stress_needs_constraints_and_a_thermal_load_but_no_structural_load() {
         let mut r = EntityRegistry::new();
-        let (_, [a, _], _) = add_body(&mut r);
+        let (_, [a, b], _) = add_body(&mut r);
         let mut s = study(StudyTypes::ThermalStressStudyType, &r);
         assert_eq!(
             check(&s, &r).1,
             [
+                (rules::NO_THERMAL_LOAD, ERROR),
                 (rules::NO_CONSTRAINT, ERROR),
-                (rules::RIGID_BODY_MODES_HINT, WARNING)
+                (rules::RIGID_BODY_MODES_HINT, WARNING),
+                (rules::THERMALLY_FREE_GROUPS, WARNING)
             ]
         );
         gravity_off(&mut s);
         fix(&mut s, &r, vec![a], None);
+        let loads = s.load_cases_mut().items_mut()[0].loads_mut();
+        let input = loads
+            .create_applied_temperature_load_input(vec![b], 350.0)
+            .unwrap();
+        loads.add(Some(&input), &r).unwrap();
         assert_eq!(check(&s, &r).1, []);
+    }
+
+    #[test]
+    fn thermal_bodies_need_a_load_or_a_contact_and_heat_needs_a_sink() {
+        let mut r = EntityRegistry::new();
+        let (_, [a, a2], _) = add_body(&mut r);
+        let (_, [b, _], _) = add_body(&mut r);
+        let mut s = study(StudyTypes::ThermalStudyType, &r);
+        let loads = s.load_cases_mut().items_mut()[0].loads_mut();
+        let input = loads
+            .create_thermal_internal_heat_load_input(vec![a], 5.0, false)
+            .unwrap();
+        loads.add(Some(&input), &r).unwrap();
+        assert_eq!(
+            check(&s, &r).1,
+            [
+                (rules::THERMALLY_FREE_GROUPS, ERROR),
+                (rules::NO_HEAT_SINK, ERROR)
+            ]
+        );
+        let contacts = s.contacts_mut();
+        let mut input = contacts.create_bonded_contact_input(false, None);
+        input.set_primary_entities(vec![a2], &r).unwrap();
+        input.set_secondary_entities(vec![b], &r).unwrap();
+        contacts.add(&input, &r).unwrap();
+        let loads = s.load_cases_mut().items_mut()[0].loads_mut();
+        let input = loads
+            .create_applied_temperature_load_input(vec![b], 300.0)
+            .unwrap();
+        loads.add(Some(&input), &r).unwrap();
+        assert_eq!(
+            check(&s, &r),
+            (PrecheckStates::ReadyToSolvePrecheckState, vec![])
+        );
     }
 }
