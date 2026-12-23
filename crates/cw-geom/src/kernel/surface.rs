@@ -1844,6 +1844,43 @@ mod tests {
     }
 
     #[test]
+    fn perpendicular_feet_on_cones_and_cylinders() {
+        use crate::surface::{EllipticalCone, EllipticalCylinder};
+        let o = Point3::new(1.0, -2.0, 0.5);
+        let ax = Vector3::new(0.0, 0.6, 0.8);
+        let maj = Vector3::new(1.0, 0.0, 0.0);
+        let surfaces = [
+            Surface::Cylinder(Cylinder::create(o, ax, 2.0).unwrap()),
+            Surface::Cone(Cone::create(o, ax, 2.0, 0.4).unwrap()),
+            Surface::EllipticalCylinder(EllipticalCylinder::create(o, ax, maj, 3.0, 2.0).unwrap()),
+            Surface::EllipticalCone(EllipticalCone::create(o, ax, maj, 3.0, 2.0, 0.3).unwrap()),
+        ];
+        for s in &surfaces {
+            let k = KernelSurface::from_surface(s);
+            for &uv in &[[0.3, 0.7], [-0.4, 2.5], [0.9, -1.2]] {
+                let (d, _) = k.evaluate(uv, 0).unwrap();
+                let nrm = k.point_normal(d.point);
+                let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+                assert!((len - 1.0).abs() < 1e-12, "{s:?}: normal {nrm:?}");
+                let off = [
+                    d.point[0] + 0.1 * nrm[0],
+                    d.point[1] + 0.1 * nrm[1],
+                    d.point[2] + 0.1 * nrm[2],
+                ];
+                for g in [None, Some(uv)] {
+                    let (foot, n) = k.point_perp(off, g).unwrap();
+                    assert!(
+                        (0..3).all(|i| (foot[i] - d.point[i]).abs() < 1e-8),
+                        "{s:?} {uv:?} {g:?}: {foot:?} vs {:?}",
+                        d.point
+                    );
+                    assert!((0..3).all(|i| (n[i] - nrm[i]).abs() < 1e-8));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn analytic_forms_evaluate_as_the_geometry() {
         let o = Point3::new(1.0, -2.0, 0.5);
         let ax = Vector3::new(0.0, 0.6, 0.8);
