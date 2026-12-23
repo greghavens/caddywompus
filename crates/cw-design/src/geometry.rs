@@ -415,6 +415,48 @@ pub enum FeatureGeometry {
         /// The mirror plane's normal.
         normal: [f64; 3],
     },
+    /// A revolve of a sketch profile about an axis, by `AlongAngle`.
+    Revolve {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The profile index in the sketch's profile order.
+        profile: usize,
+        /// A point on the axis (cm).
+        origin: [f64; 3],
+        /// The axis direction.
+        axis: [f64; 3],
+        /// The body operation.
+        operation: BodyOperation,
+    },
+    /// A shell of a body, by its index in the component's bodies at that point: the faces
+    /// at the open points removed and the walls `InsideThickness` thick.
+    Shell {
+        /// The body.
+        body: usize,
+        /// A point on each face left open.
+        open: Vec<[f64; 3]>,
+    },
+    /// Bodies moved, or copies of them, by a row-major 4×4 transform.
+    MoveBodies {
+        /// The bodies.
+        bodies: Vec<usize>,
+        /// The transform.
+        matrix: [f64; 16],
+        /// Whether copies move and the bodies stay.
+        copy: bool,
+    },
+    /// Bodies scaled by `ScaleFactor` about a point.
+    ScaleBodies {
+        /// The bodies.
+        bodies: Vec<usize>,
+        /// The point (cm).
+        origin: [f64; 3],
+    },
+    /// Bodies taken out of the design.
+    RemoveBodies {
+        /// The bodies.
+        bodies: Vec<usize>,
+    },
     /// A circular pattern of feature entries around an axis.
     CircularPattern {
         /// The patterned feature entry indexes.
@@ -760,6 +802,97 @@ pub(crate) fn build_bodies<'a>(
                     };
                     apply_tool(&mut bodies, &tool);
                     tools.push((f.index, tool));
+                }
+            }
+            FeatureGeometry::Revolve {
+                sketch: s,
+                profile,
+                origin,
+                axis,
+                operation,
+            } => {
+                let Some(angle) = role(&f.parameters, "AlongAngle") else {
+                    continue;
+                };
+                let Some((plane, profiles)) = sketch(*s) else {
+                    continue;
+                };
+                let Some(profile) = profiles.into_iter().nth(*profile) else {
+                    continue;
+                };
+                let Some(body) =
+                    crate::feature_bridge::revolve_body(&plane, &profile, *origin, *axis, angle)
+                else {
+                    continue;
+                };
+                let tool = Tool {
+                    body,
+                    padded: None,
+                    operation: *operation,
+                    source: None,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
+            }
+            FeatureGeometry::Shell { body, open } => {
+                let Some(t) = role(&f.parameters, "InsideThickness") else {
+                    continue;
+                };
+                let Some(target) = bodies.get(*body) else {
+                    continue;
+                };
+                if let Some(mut out) = crate::feature_bridge::shell_bodies(target, open, t)
+                    && !out.is_empty()
+                {
+                    let first = out.remove(0);
+                    bodies[*body] = first;
+                    bodies.extend(out);
+                }
+            }
+            FeatureGeometry::MoveBodies {
+                bodies: which,
+                matrix,
+                copy,
+            } => {
+                for b in which {
+                    let Some(moved) = bodies
+                        .get(*b)
+                        .and_then(|body| crate::feature_bridge::transformed(body, matrix))
+                    else {
+                        continue;
+                    };
+                    if *copy {
+                        bodies.push(moved);
+                    } else {
+                        bodies[*b] = moved;
+                    }
+                }
+            }
+            FeatureGeometry::ScaleBodies {
+                bodies: which,
+                origin,
+            } => {
+                let Some(factor) = role(&f.parameters, "ScaleFactor") else {
+                    continue;
+                };
+                let m = crate::feature_bridge::scale_matrix(*origin, factor);
+                for b in which {
+                    if let Some(scaled) = bodies
+                        .get(*b)
+                        .and_then(|body| crate::feature_bridge::transformed(body, &m))
+                    {
+                        bodies[*b] = scaled;
+                    }
+                }
+            }
+            FeatureGeometry::RemoveBodies { bodies: which } => {
+                let mut gone: Vec<usize> = which.clone();
+                gone.sort_unstable();
+                gone.dedup();
+                for b in gone.into_iter().rev() {
+                    if b < bodies.len() {
+                        bodies.remove(b);
+                    }
                 }
             }
             FeatureGeometry::SplitBody {
