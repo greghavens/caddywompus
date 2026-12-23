@@ -1049,3 +1049,40 @@ fn a_signed_point_line_distance_puts_a_positive_value_on_the_left() {
         assert!((py - y).abs() < 1e-6, "value {value}: y {py}");
     }
 }
+
+#[test]
+fn a_signed_line_line_distance_puts_line_b_on_the_left_of_line_a() {
+    // Line b moves (body 1) or is grounded (body 0 moves instead): either way a positive
+    // value ends with line b on the left of line a.
+    for b_grounded in [false, true] {
+        for value in [2.0, -2.0] {
+            let mut s = ConstraintSystem::new();
+            let (a_body, b_body) = if b_grounded { (1, 0) } else { (0, 1) };
+            s.add_body(grounded(0, 0.0, 0.0));
+            s.add_body(RigidBody::new(1, 0.3, 0.5, 0.1));
+            s.add_constraint(Constraint2D::SignedLineLineDistance {
+                geom: pair(a_body, b_body),
+                a1: Local::pt(0.0, 0.0),
+                a2: Local::pt(1.0, 0.0),
+                b1: Local::pt(0.0, 0.0),
+                b2: Local::pt(1.0, 0.0),
+                value,
+            })
+            .unwrap();
+            s.solve().unwrap();
+            let (_, y, angle) = pose(&s, 1);
+            assert!(angle.sin().abs() < 1e-6, "angle {angle}");
+            // Body 1 carries line a when line b is grounded: line b at y = 0 sits on
+            // line a's left at `value`, so line a is at -value along its own normal.
+            let left = if b_grounded {
+                -y * angle.cos().signum()
+            } else {
+                y
+            };
+            assert!(
+                (left - value).abs() < 1e-6,
+                "grounded {b_grounded} value {value}: y {y}"
+            );
+        }
+    }
+}
