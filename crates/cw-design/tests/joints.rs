@@ -454,3 +454,18 @@ fn deleting_a_joined_occurrence_takes_its_joint_with_it() {
     d.undo().unwrap();
     assert_eq!(d.joints(r).unwrap(), vec![j]);
 }
+
+#[test]
+fn two_free_occurrences_joined_on_their_origins_meet_at_the_first() {
+    let mut d = Design::new_parametric();
+    let a = occurrence(&mut d, 0.0);
+    let b = occurrence(&mut d, 10.0);
+    let one = origin_point(&d, &a);
+    let two = origin_point(&d, &b);
+    let r = root(&d);
+    let input = d.create_joint_input(r, Some(one), Some(two)).unwrap();
+    let j = d.add_joint(&input).unwrap();
+    assert_eq!(d.joint_motion(&j).unwrap().joint_type(), JointType::Rigid);
+    assert!(x_of(&d, &a).abs() < 1e-9);
+    assert!(x_of(&d, &b).abs() < 1e-9);
+}
