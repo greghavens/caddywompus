@@ -387,7 +387,6 @@ pub struct Component {
     /// number (`Gear1`, `Gear2`, ... for a default name of `Gear`). Keyed by
     /// definition id, so a renamed definition keeps its series. Wide (u64) and
     /// checked on increment (finding 14).
-    custom_name_counters: HashMap<String, u64>,
     /// The stored trim state (M-Z §17.1), indexed by [`FeatureId`]; `None`
     /// for features that are not trims or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
@@ -504,7 +503,6 @@ impl Component {
             base_feature_states: Vec::new(),
             form_states: Vec::new(),
             custom_states: Vec::new(),
-            custom_name_counters: HashMap::new(),
             thread_states: Vec::new(),
             trim_states: Vec::new(),
             unstitch_states: Vec::new(),
@@ -584,19 +582,19 @@ impl Component {
         self.add_feature_impl(class, roles, false, None)
     }
 
-    /// Adds a feature whose default-name base is `name_base` instead of the
-    /// class's default-name key: the base carries its own running number
-    /// (§22.2: custom-feature instances are named `defaultName` plus a running
-    /// number, the number being the definition's own). The name is uniqueified
-    /// against the names in use as usual.
-    pub(crate) fn add_feature_with_name_base(
+    /// Adds a feature named `label` plus the class's running number instead of
+    /// the class's default-name key (§22.2: a custom-feature instance takes
+    /// its definition's default name; the number is the one counter every
+    /// custom feature shares, and the name is used as built, never made
+    /// unique).
+    pub(crate) fn add_feature_with_label(
         &mut self,
         class: FeatureClass,
         roles: &[&'static str],
         with_timeline: bool,
-        name_base: &str,
+        label: &str,
     ) -> FeatureId {
-        self.add_feature_impl(class, roles, with_timeline, Some(name_base))
+        self.add_feature_impl(class, roles, with_timeline, Some(label))
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
@@ -606,26 +604,23 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
         with_timeline: bool,
-        name_base: Option<&str>,
+        label: Option<&str>,
     ) -> FeatureId {
-        // The default name: display value + the per-class running number (finding 14:
-        // the counter is checked, so exhaustion reports before it is written). A name
-        // base carries its own running number instead (§22.2 custom-feature
-        // instances); the class counter is not used.
-        let base = match name_base {
-            Some(name_base) => name_base.to_owned(),
-            None => {
-                let class_slot = class.index();
-                self.class_counters[class_slot] =
-                    counter_next(self.class_counters[class_slot], class.default_name());
-                format!(
-                    "{}{}",
-                    class.default_name(),
-                    self.class_counters[class_slot]
-                )
-            }
+        // The default name: the label + the per-class running number (finding 14:
+        // the counter is checked, so exhaustion reports before it is written). The
+        // class's display value is the label unless one is given (§22.2 custom-feature
+        // instances), and a given label's name is used as built.
+        let class_slot = class.index();
+        self.class_counters[class_slot] =
+            counter_next(self.class_counters[class_slot], class.default_name());
+        let counter = self.class_counters[class_slot];
+        let name = match label {
+            Some(label) => format!("{label}{counter}"),
+            None => crate::feature::unique_name(
+                &format!("{}{counter}", class.default_name()),
+                &self.taken_names,
+            ),
         };
-        let name = crate::feature::unique_name(&base, &self.taken_names);
         self.taken_names.insert(name.clone());
 
         let id = FeatureId(self.id, arena_index(self.features.len()));
@@ -2090,20 +2085,6 @@ impl Component {
             self.custom_states.resize(idx + 1, None);
         }
         self.custom_states[idx] = Some(state);
-    }
-
-    /// The per-definition running number for a custom-feature instance name
-    /// (A-L §22.2): each definition counts its own instances; the number is
-    /// checked on increment (finding 14: exhaustion reports before it is
-    /// written). The `add_custom` path pairs it with the definition's current
-    /// default name to build the instance name base.
-    pub(crate) fn counter_next_custom_name(&mut self, definition_id: &str) -> u64 {
-        let entry = self
-            .custom_name_counters
-            .entry(definition_id.to_owned())
-            .or_insert(0);
-        *entry = counter_next(*entry, "custom-feature name");
-        *entry
     }
 
     /// The stored thread state of a live thread feature (§14.3), when it has one.
