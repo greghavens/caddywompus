@@ -593,6 +593,30 @@ impl Design {
         })
     }
 
+    /// `ConfigurationRow.parentRow`: the row a custom configuration row was made from.
+    /// Custom configurations are off, so no row has one.
+    ///
+    /// # Errors
+    /// Code 4 for a deleted row.
+    pub fn config_row_parent(&self, k: &ConfigRowKey) -> DesignResult<Option<ConfigRowKey>> {
+        api(|| {
+            self.config_row(k)?;
+            Ok(None)
+        })
+    }
+
+    /// `ConfigurationRow.childRows`: the custom configuration rows made from a row.
+    /// Custom configurations are off, so the list is empty.
+    ///
+    /// # Errors
+    /// Code 4 for a deleted row.
+    pub fn config_row_children(&self, k: &ConfigRowKey) -> DesignResult<Vec<ConfigRowKey>> {
+        api(|| {
+            self.config_row(k)?;
+            Ok(Vec::new())
+        })
+    }
+
     /// `ConfigurationRow.parentTable`.
     ///
     /// # Errors
