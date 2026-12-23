@@ -454,15 +454,17 @@ impl Bs3 {
         t: f64,
         end: Option<([f64; 3], [f64; 3])>,
     ) -> (Option<Self>, Option<Self>) {
+        let degree = self.degree;
         let (lo, hi) = self.kernel_split_free(t);
         let Some((pos, tan)) = end else {
             return (lo, hi);
         };
+        // One flag for both pieces: a removal on either side stops the tangent move on both.
+        let mut tangent = degree > 1;
         let lo = lo.map(|mut c| {
             let n = c.points.len();
             let old = c.points[n - 1];
             c.points[n - 1] = pos;
-            let mut tangent = c.degree > 1;
             while c.points.len() > c.degree + 1 && c.end_point_removable(pos) {
                 let m = c.points.len();
                 c.points.remove(m - 2);
@@ -487,7 +489,15 @@ impl Bs3 {
         let hi = hi.map(|mut c| {
             let old = c.points[0];
             c.points[0] = pos;
-            if c.degree > 1 && c.points.len() > 1 {
+            while c.points.len() > c.degree + 1 && c.start_point_removable(pos) {
+                c.points.remove(1);
+                if let Some(w) = c.weights.as_mut() {
+                    w.remove(1);
+                }
+                c.knots.remove(c.degree + 1);
+                tangent = false;
+            }
+            if tangent && c.points.len() > 1 {
                 let q = c.points[1];
                 let d = vlen([q[0] - old[0], q[1] - old[1], q[2] - old[2]]);
                 c.points[1] = [
@@ -549,6 +559,64 @@ impl Bs3 {
             let l = vlen(r);
             worst = if l > worst { l } else { worst };
             let dt = u[k + i - 1] - a;
+            acc += if RESMCH > dt.abs() {
+                worst
+            } else {
+                worst * span / dt
+            };
+            prev = cur;
+        }
+        RESABS > acc.abs()
+    }
+
+    /// The kernel's test for dropping the control point after the start of a piece whose
+    /// start has been set to `pos`, with the first interior knot — the counterpart of
+    /// [`Bs3::end_point_removable`], whose accumulation runs from the far side inwards.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    fn start_point_removable(&self, pos: [f64; 3]) -> bool {
+        let p = self.degree;
+        let u = &self.knots;
+        let tol = RESABS / p as f64;
+        let q = self.points[1];
+        let d = [pos[0] - q[0], pos[1] - q[1], pos[2] - q[2]];
+        for c in d {
+            if !(tol >= c) || !(c >= -tol) {
+                return false;
+            }
+        }
+        if !(tol * tol >= (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]) {
+            return false;
+        }
+        if u[p + 1] - u[p] > 0.001 {
+            return false;
+        }
+        let a = u[p];
+        let span = u[p + 1] - a;
+        // The points from the far side in: P[p + 1], P[p], …, P[2], then P[0].
+        let seq: Vec<[f64; 3]> = (0..p)
+            .map(|i| self.points[p + 1 - i])
+            .chain(std::iter::once(self.points[0]))
+            .collect();
+        let dir = normalise([
+            seq[1][0] - seq[0][0],
+            seq[1][1] - seq[0][1],
+            seq[1][2] - seq[0][2],
+        ]);
+        let mut prev = seq[0];
+        let mut worst = 0.0_f64;
+        let mut acc = 0.0;
+        for i in 1..=p {
+            let cur = seq[i];
+            let w = [prev[0] - cur[0], prev[1] - cur[1], prev[2] - cur[2]];
+            let dot = (w[1] * dir[1] + w[0] * dir[0]) + w[2] * dir[2];
+            let r = [
+                w[0] - dot * dir[0],
+                w[1] - dot * dir[1],
+                w[2] - dot * dir[2],
+            ];
+            let l = vlen(r);
+            worst = if l > worst { l } else { worst };
+            let dt = u[2 + 2 * p - i] - a;
             acc += if RESMCH > dt.abs() {
                 worst
             } else {
@@ -884,6 +952,24 @@ mod tests {
         let mut bent = c.clone();
         bent.points[2] = [2.0, 1.0, 0.0];
         assert!(!bent.end_point_removable([3.0, 0.0, 0.0]));
+        let k = [0.0, 0.0, 0.0, 0.0, 0.0005, 1.0, 1.0, 1.0, 1.0];
+        let q = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = Bs3 {
+            degree: 3,
+            knots: k.to_vec(),
+            points: q.to_vec(),
+            weights: None,
+        };
+        assert!(c.start_point_removable([0.0, 0.0, 0.0]));
+        let mut bent = c.clone();
+        bent.points[2] = [1.0, 1.0, 0.0];
+        assert!(!bent.start_point_removable([0.0, 0.0, 0.0]));
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
     }
