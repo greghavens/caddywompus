@@ -570,7 +570,7 @@ impl HoleGroupSignature {
 }
 
 fn approx_equal(a: Vector3, b: Vector3, tol: f64) -> bool {
-    (a.x - b.x).abs() <= tol && (a.y - b.y).abs() <= tol && (a.z - b.z).abs() <= tol
+    (a.x - b.x).abs() < tol && (a.y - b.y).abs() < tol && (a.z - b.z).abs() < tol
 }
 
 fn has_pmi_counterbore_radius(c: &CylinderData) -> bool {
