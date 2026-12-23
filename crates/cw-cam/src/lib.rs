@@ -20,6 +20,7 @@
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`tool_xml`]: the tool XML of templates and XML tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
+//! - [`sim_model`]: the hidden simulation-model asset of a CAM document ("CAM Component").
 //! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
@@ -62,6 +63,7 @@ pub mod post;
 pub mod sandvik;
 pub mod selection;
 pub mod sim;
+pub mod sim_model;
 pub mod spun_profile;
 pub mod strategy;
 pub mod template;
