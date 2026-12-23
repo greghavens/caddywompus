@@ -40,7 +40,7 @@ fn is_parallel(a: V3, b: V3) -> bool {
     dot(c, c).sqrt() <= VECTOR_TOLERANCE
 }
 
-fn is_perpendicular(a: V3, b: V3) -> bool {
+pub(crate) fn is_perpendicular(a: V3, b: V3) -> bool {
     dot(unit(a), unit(b)).abs() <= VECTOR_TOLERANCE
 }
 
@@ -105,18 +105,18 @@ impl FuzzyMap {
 
 /// What the step keeps for one view.
 #[derive(Clone, Debug)]
-struct ViewInfo {
+pub(crate) struct ViewInfo {
     /// The base-view axis each of the view's sheet axes runs along (see [`direction3`]).
-    dirs: [i32; 2],
+    pub(crate) dirs: [i32; 2],
     /// The view's dimension points by their sheet coordinate along each axis.
     sorted: [FuzzyMap; 2],
     /// For each dimension point, the linear dimensions on the view that start or end there.
-    incident: Vec<Vec<usize>>,
+    pub(crate) incident: Vec<Vec<usize>>,
 }
 
 impl ViewInfo {
     /// Which of the view's axes runs along a base-view axis.
-    fn axis_of(&self, d3: i32) -> Option<usize> {
+    pub(crate) fn axis_of(&self, d3: i32) -> Option<usize> {
         if d3 == self.dirs[0] {
             Some(0)
         } else if d3 == self.dirs[1] {
@@ -129,12 +129,12 @@ impl ViewInfo {
 
 /// How the views of a chain line up with each other.
 #[derive(Clone, Debug)]
-struct InterViewInfo {
-    views: Vec<ViewInfo>,
+pub(crate) struct InterViewInfo {
+    pub(crate) views: Vec<ViewInfo>,
 }
 
 impl InterViewInfo {
-    fn new(views: &[EngineViewData], recipe: &DimensionRecipe) -> InterViewInfo {
+    pub(crate) fn new(views: &[EngineViewData], recipe: &DimensionRecipe) -> InterViewInfo {
         let base = views.iter().position(|v| v.parent.is_none()).unwrap_or(0);
         let bf = views.get(base).map(|v| v.view.frame);
         let mut out = Vec::with_capacity(views.len());
@@ -239,7 +239,7 @@ impl InterViewInfo {
 
 /// The dimension points of every view, lined up along a base-view axis with any of the
 /// sheet points of one dimension point of view `v`.
-fn points_including_fungible_ones(
+pub(crate) fn points_including_fungible_ones(
     info: &InterViewInfo,
     views: &[EngineViewData],
     v: usize,
