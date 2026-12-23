@@ -3,6 +3,7 @@
 //! edge tangent and the faces' normals, split into stretches of one class.
 
 mod cvty;
+pub mod function;
 mod point;
 mod triple;
 
