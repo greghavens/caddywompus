@@ -10,7 +10,7 @@ use cw_features::FeatureClass;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{
-    BlendEdge, BodyOperation, FeatureGeometry, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
+    BlendEdge, BodyOperation, FeatureGeometry, PrimitiveShape, LiveFeature, SketchPlane, SketchProfile, SketchShapes,
     build_bodies, curve_shape, exceeds, profiles_of,
 };
 use crate::journal::Op;
@@ -152,6 +152,46 @@ impl Design {
                 &["HoleDepth", "HoleDiameter", "TipAngle"],
                 &[depth, diameter, "118 deg"],
                 FeatureGeometry::Hole { point, direction },
+            )
+        })
+    }
+
+    /// Adds a box, cylinder, sphere or torus on a plane: `values` give its parameters in
+    /// the order of [`PrimitiveShape::roles`]; one undo step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for a count of values that does not match the roles,
+    /// or for an expression that does not evaluate.
+    pub fn add_primitive(
+        &mut self,
+        shape: PrimitiveShape,
+        plane: SketchPlane,
+        values: &[&str],
+        operation: i32,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let roles = shape.roles();
+            if values.len() != roles.len() {
+                return Err(DesignError::bad_call(
+                    "one expression is needed for each parameter",
+                ));
+            }
+            let class = match shape {
+                PrimitiveShape::Box => FeatureClass::Box,
+                PrimitiveShape::Cylinder => FeatureClass::Cylinder,
+                PrimitiveShape::Sphere => FeatureClass::Sphere,
+                PrimitiveShape::Torus => FeatureClass::Torus,
+            };
+            self.add_feature_with_geometry(
+                class,
+                roles,
+                values,
+                FeatureGeometry::Primitive {
+                    shape,
+                    plane,
+                    operation: BodyOperation::from_api(operation),
+                },
             )
         })
     }
