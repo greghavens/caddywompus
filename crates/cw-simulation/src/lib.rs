@@ -55,6 +55,7 @@ pub mod simpkg;
 pub mod solve;
 pub mod solvefolder;
 pub mod study;
+pub mod tetmesh;
 pub mod units;
 pub mod values;
 pub mod variations;
