@@ -418,6 +418,7 @@ pub(crate) fn insert_edges(
             }
             let (point, tail) = match refiner.as_mut() {
                 Some(r) => {
+                    r.sync(cage)?;
                     let e = cage.raw_edge(rail).expect("live");
                     let at = if e.start().index() == vertex {
                         offset
@@ -428,6 +429,7 @@ pub(crate) fn insert_edges(
                         refuse("the insertion offset does not fall inside a rail")
                     })?;
                     pieces.adopt(rail, point, tail);
+                    pieces.mark_t_junctions(cage, &HashSet::new());
                     (point, tail)
                 }
                 None => pieces.split_with_tail(cage, rail, vertex, fraction_of[&rail]),
@@ -447,6 +449,9 @@ pub(crate) fn insert_edges(
         } else {
             interval(cage, side_face.edge)
         };
+        if let Some(r) = refiner.as_mut() {
+            r.sync(cage)?;
+        }
         let (edge, _) = cage.connect(side_face.face, a, b);
         cage.set_knot_interval(edge, along);
         result.edges.push(edge);
@@ -455,7 +460,12 @@ pub(crate) fn insert_edges(
         }
     }
     pieces.mark_t_junctions(cage, &HashSet::new());
-    crate::grip_rows::line_up(cage, &TsmSurface::new())?;
+    match refiner.as_mut() {
+        Some(r) => r.sync(cage)?,
+        None => {
+            crate::grip_rows::line_up(cage, &TsmSurface::new())?;
+        }
+    }
     if let Some(mut r) = refiner {
         r.run(cage)?;
     }
@@ -1688,27 +1698,28 @@ mod tests {
         assert_eq!(extra, ["ver 64"]);
     }
 
-    /// Across a whole row the refined control points match the expected ones;
-    /// the border vertices the row splits still lack their direction and
-    /// their clamped end grips.
+    /// Exact insertion across a whole row refines the surface as expected,
+    /// the grip rows grown at the two split border vertices included. Not
+    /// yet written: the border edge sets (extension 100002) and the edit
+    /// counter.
     #[test]
-    fn exact_insertion_across_a_row_matches_the_expected_points() {
+    fn exact_insertion_across_a_row_matches_the_expected_text() {
         let ours = plane6_insertion(0, 6, 0.5, true);
         let (missing, extra) = line_differences(
             include_str!("../tests/data/plane6-row-exact-half.tsm"),
             &ours,
         );
-        assert_eq!(missing.len(), 15, "{missing:?}");
-        assert!(missing.iter().all(|l| {
-            l.starts_with("v ")
-                || l.starts_with("0m ")
-                || l.starts_with("0g 0.333")
-                || l.starts_with("0g 5.666")
-                || l.starts_with("50000grip")
-                || l.starts_with("100002rset")
-                || l.starts_with("ver ")
-        }));
-        assert_eq!(extra.len(), 30, "{extra:?}");
+        assert_eq!(
+            missing,
+            [
+                "100002rset 0 EDGE_INDEX_TYPE",
+                "100002rset 1 EDGE_INDEX_TYPE",
+                "100002rset 2 EDGE_INDEX_TYPE 0 1 2 3 4 5 78 79 80 81 82 83 95",
+                "100002rset 3 EDGE_INDEX_TYPE 36 37 38 39 40 41 42 43 44 45 46 47 84",
+                "ver 518",
+            ]
+        );
+        assert_eq!(extra, ["ver 64"]);
     }
 
     #[test]
