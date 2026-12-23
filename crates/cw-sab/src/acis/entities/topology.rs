@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use cw_geom::Surface;
 use cw_math::Point3;
-use cw_math::eval::CurveEvaluator;
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
@@ -122,13 +121,13 @@ pub struct Built {
 }
 
 /// Builds a body from the neutral form, straight into a topology (pole edges and
-/// loop-less faces included, which a full sphere or a cone apex needs). Every
-/// non-degenerate edge must run along its curve from its start vertex to its end
-/// vertex; the result passes the topology validity check.
+/// loop-less faces included, which a full sphere or a cone apex needs). Like the
+/// kernel's restore, it checks nothing about the geometry or the topology it builds:
+/// edges are taken as the file states them, and no validity check runs.
 ///
 /// # Errors
-/// An index out of range, an edge whose curve ends miss its vertices, a surface that
-/// cannot be reversed, or a topology the validity check refuses.
+/// An index out of range, a surface that cannot be reversed, or a structure the
+/// topology arena refuses.
 pub fn to_topology(x: &XBody) -> Result<Built> {
     let mut owned = split_shared_edges(x);
     if let Some(moved) = apex_vertices(owned.as_ref().unwrap_or(x)) {
@@ -151,30 +150,11 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
             }
         }
     }
-    let scale = x.vertices.iter().fold(1.0f64, |m, p| {
-        m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
-    });
     let mut eids = Vec::with_capacity(x.edges.len());
     for (k, e) in x.edges.iter().enumerate() {
         let (Some(&a), Some(&b)) = (vids.get(ends[k].0), vids.get(ends[k].1)) else {
             return Err(invalid("edge vertex index out of range"));
         };
-        if !e.degenerate {
-            let r = e.curve.parameter_range();
-            let ends = (e.curve.evaluate(r.start, 0), e.curve.evaluate(r.end, 0));
-            let ok = match ends {
-                (Ok(s0), Ok(s1)) => {
-                    s0.point.distance_to(x.vertices[e.start]) <= 1e-6 * scale
-                        && s1.point.distance_to(x.vertices[e.end]) <= 1e-6 * scale
-                }
-                _ => false,
-            };
-            if !ok {
-                return Err(invalid(format!(
-                    "edge {k} does not run between its vertices"
-                )));
-            }
-        }
         eids.push(t.add_edge(e.curve.clone(), a, b).map_err(topo_err)?);
     }
     let mut points: Vec<Point3> = x.vertices.clone();
@@ -226,75 +206,6 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                 }
             }
         }
-    }
-    // A face with no loops is a whole surface; that is valid for a sphere or a torus
-    // (the kernel's own sphere is one) and for a NURBS surface, whose domain is bounded.
-    let whole = |i: u32| {
-        t.face(cw_topology::FaceId::new(i)).is_some_and(|f| {
-            matches!(
-                &f.surface,
-                Surface::Sphere(_) | Surface::Torus(_) | Surface::Nurbs(_)
-            )
-        })
-    };
-    // A shell made only of such faces has no edges at all, which the closed-shell check
-    // counts as open.
-    let whole_shell = |i: u32| {
-        t.shell(cw_topology::ShellId::new(i)).is_some_and(|sh| {
-            !sh.faces.is_empty()
-                && sh
-                    .faces
-                    .iter()
-                    .all(|f| whole(f.index()) && t.face_loops(*f).is_empty())
-        })
-    };
-    // A seam (an edge used both ways in one loop) is taken on a NURBS surface that
-    // closes on itself without being periodic in form (a clamped closed spline): the
-    // faceter treats such a surface as periodic.
-    let closed_seam = |i: u32| {
-        if t.edge(EdgeId::new(i)).is_none() {
-            return false;
-        }
-        let uses: Vec<_> = t
-            .edge_coedges(EdgeId::new(i))
-            .iter()
-            .filter_map(|c| t.coedge(*c))
-            .collect();
-        // The same error kind names a loop whose co-edges do not chain; such a loop
-        // with this index is not exempt.
-        let chain_ok = t.loop_(cw_topology::LoopId::new(i)).is_none_or(|_| {
-            let ces: Vec<_> = t
-                .loop_coedges(cw_topology::LoopId::new(i))
-                .iter()
-                .filter_map(|c| t.coedge(*c))
-                .collect();
-            (0..ces.len()).all(|k| {
-                let (a, b) = (ces[k], ces[(k + 1) % ces.len()]);
-                let (Some(ea), Some(eb)) = (t.edge(a.edge), t.edge(b.edge)) else {
-                    return false;
-                };
-                let end = if a.forward { ea.end } else { ea.start };
-                let start = if b.forward { eb.start } else { eb.end };
-                end == start
-            })
-        });
-        chain_ok
-            && uses.len() == 2
-            && uses[0].in_loop == uses[1].in_loop
-            && uses[0].forward != uses[1].forward
-            && t.loop_(uses[0].in_loop)
-                .and_then(|l| t.face(l.face))
-                .is_some_and(|f| matches!(&f.surface, Surface::Nurbs(n) if n.is_closed_u() || n.is_closed_v()))
-    };
-    let problem = cw_topology::validity::check(&t).into_iter().find(|e| {
-        !matches!(e, cw_topology::TopologyError::SelfIntersectingLoop { index } if pinched(&t, cw_topology::LoopId::new(*index)))
-            &&
-        !matches!(e, cw_topology::TopologyError::FaceWithoutLoops { index } if whole(*index))
-            && !matches!(e, cw_topology::TopologyError::ClosedShellWithBoundary { index } if whole_shell(*index))
-            && !matches!(e, cw_topology::TopologyError::BrokenCoedgeStructure { index } if closed_seam(*index))
-    });
-    if let Some(e) = problem {
-        return Err(failed(format!("topology: {e}")));
     }
     Ok(Built {
         topology: t,
@@ -386,61 +297,6 @@ fn split_slits(loops: &[Vec<XCoedge>]) -> Vec<Vec<XCoedge>> {
     }
     done.reverse();
     done
-}
-
-/// Whether a loop touches itself only by passing through one of its vertices (or
-/// coincident ones) more than once (a pinch), each of the pieces it splits into there being a simple polygon in
-/// the face's plane. A stored body may bound a face that way (a hole touching the outer
-/// boundary at one vertex, written as one loop); the kernel's loop check reads the
-/// repeated vertex as the loop touching itself.
-fn pinched(t: &Topology, l: cw_topology::LoopId) -> bool {
-    let Some(face) = t.loop_(l).and_then(|lp| t.face(lp.face)) else {
-        return false;
-    };
-    let Surface::Plane(plane) = &face.surface else {
-        return false;
-    };
-    // Vertices are compared by position: a vertex where the faces around it do not form
-    // one fan has been split into coincident vertices, a pinch among them.
-    let mut stack: Vec<(cw_topology::CoEdgeId, Point3)> = Vec::new();
-    let mut pieces: Vec<Vec<cw_topology::CoEdgeId>> = Vec::new();
-    for &ce in t.loop_coedges(l) {
-        let Some(c) = t.coedge(ce) else { return false };
-        let Some(e) = t.edge(c.edge) else {
-            return false;
-        };
-        let Some(start) = t.vertex(if c.forward { e.start } else { e.end }) else {
-            return false;
-        };
-        let start = start.point;
-        if let Some(p) = stack
-            .iter()
-            .position(|(_, v)| v.distance_to(start) <= 1e-12)
-        {
-            pieces.push(stack.drain(p..).map(|(c, _)| c).collect());
-        }
-        stack.push((ce, start));
-    }
-    if pieces.is_empty() {
-        return false;
-    }
-    pieces.push(stack.into_iter().map(|(c, _)| c).collect());
-    pieces.iter().all(|piece| {
-        let mut pts: Vec<cw_topology::planar::Pt> = Vec::new();
-        for &ce in piece {
-            let Some(c) = t.coedge(ce) else { return false };
-            let Ok(mut run) = super::senses::edge_polyline(t, c.edge, super::senses::SENSE_CHORD)
-            else {
-                return false;
-            };
-            if !c.forward {
-                run.reverse();
-            }
-            run.pop();
-            pts.extend(run.iter().map(|p| cw_topology::planar::project(plane, *p)));
-        }
-        pts.len() >= 3 && !cw_topology::planar::polygon_self_intersects(&pts)
-    })
 }
 
 /// The vertex slot of each edge's start and end once every vertex where faces meet
