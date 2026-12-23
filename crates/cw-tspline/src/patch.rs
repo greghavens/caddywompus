@@ -2231,7 +2231,7 @@ impl PatchMesh {
     /// its first half-edge `h` taken as spoke `slot`: two per spoke, in
     /// spoke order.
     pub(crate) fn home_spans(&self, h: i32, slot: i32) -> (Vec<(i32, f64)>, Vec<bool>) {
-        let mut ring = NodeRing::new(self, self.home);
+        let mut ring = NodeRing::new(self, self.node_of(h));
         if ring.start == NONE {
             return (Vec::new(), Vec::new());
         }
@@ -2323,10 +2323,10 @@ impl PatchMesh {
     }
 
     /// The irregular nodes and nodes next to a polygon on the faces round
-    /// the home node, with the nodes joined to them by edges of no length.
-    pub(crate) fn special_nodes(&self) -> BTreeSet<i32> {
+    /// node `home`, with the nodes joined to them by edges of no length.
+    pub(crate) fn special_nodes(&self, home: i32) -> BTreeSet<i32> {
         let mut out = BTreeSet::new();
-        let Some(h0) = usize::try_from(self.home)
+        let Some(h0) = usize::try_from(home)
             .ok()
             .and_then(|n| self.nodes.get(n))
             .map(|n| n.half_edge)
@@ -2383,11 +2383,10 @@ impl PatchMesh {
         faces
     }
 
-    /// Completes the ring of a four-edge home node whose faces are three
-    /// of `faces`, or two without an edge between them: every face round
-    /// it joins `faces`. Whether any did.
-    pub(crate) fn fill_home_ring(&self, faces: &mut BTreeSet<i32>) -> bool {
-        let home = self.home;
+    /// Completes the ring of a four-edge node `home` whose faces are
+    /// three of `faces`, or two without an edge between them: every face
+    /// round it joins `faces`. Whether any did.
+    pub(crate) fn fill_home_ring(&self, home: i32, faces: &mut BTreeSet<i32>) -> bool {
         if self.valence(home) != 4 {
             return false;
         }
@@ -2940,7 +2939,7 @@ impl PatchMesh {
 /// The record of a non-tensor control point: its spoke count, its knot
 /// vectors where it has four spokes, and the sub-patch its blend is
 /// evaluated on, with the knot interval across each sub-patch half-edge.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NonTensorRecord {
     pub spokes: i32,
     pub kv: Option<KnotVectors>,
@@ -2948,16 +2947,33 @@ pub(crate) struct NonTensorRecord {
     pub intervals: std::collections::BTreeMap<i32, f64>,
 }
 
-/// Builds the record of a non-tensor control point from its local patch
-/// `q`. `None` where the patch has no seated home spoke or no weight at
-/// the home node.
-pub(crate) fn non_tensor_record(q: &PatchMesh) -> Option<NonTensorRecord> {
-    let home = q.home;
-    let h = usize::try_from(home).ok().and_then(|n| q.nodes.get(n))?;
-    if q.slot < 0 || h.value == 0.0 {
-        return None;
+/// What filling a non-tensor control point's record from its patch gives.
+#[derive(Clone, Debug)]
+pub(crate) enum NonTensorFill {
+    /// The patch has no seated home spoke: the record keeps its knot
+    /// vectors.
+    Unseated,
+    /// The home node carries no weight: the record is cleared.
+    Cleared,
+    /// The record's spoke count, knot vectors and sub-patch.
+    Filled(Box<NonTensorRecord>),
+}
+
+/// Builds the record of the function of node `node_of(h)` of the patch
+/// `q`, its half-edge `h` taken as spoke `slot`.
+pub(crate) fn non_tensor_record(q: &PatchMesh, h: i32, slot: i32) -> NonTensorFill {
+    if slot < 0 {
+        return NonTensorFill::Unseated;
     }
-    let (spans, marks) = q.home_spans(h.half_edge, q.slot);
+    let home = q.node_of(h);
+    let value = usize::try_from(home)
+        .ok()
+        .and_then(|n| q.nodes.get(n))
+        .map_or(0.0, |n| n.value);
+    if value == 0.0 {
+        return NonTensorFill::Cleared;
+    }
+    let (spans, marks) = q.home_spans(h, slot);
     let spokes = (spans.len() / 2) as i32;
     let kv = if spokes == 4 {
         KnotVectors::from_spokes(&spans.iter().map(|s| s.1).collect::<Vec<_>>(), &marks)
@@ -2970,12 +2986,12 @@ pub(crate) fn non_tensor_record(q: &PatchMesh) -> Option<NonTensorRecord> {
         patch: None,
         intervals: std::collections::BTreeMap::new(),
     };
-    let special = q.special_nodes();
+    let special = q.special_nodes(home);
     if special.is_empty() {
-        return Some(record);
+        return NonTensorFill::Filled(Box::new(record));
     }
     let mut faces = q.faces_round(&special);
-    q.fill_home_ring(&mut faces);
+    q.fill_home_ring(home, &mut faces);
     let mut sub = q.sub_patch(&faces);
     for &f in &faces {
         let newf = sub.faces[&f];
@@ -3008,7 +3024,7 @@ pub(crate) fn non_tensor_record(q: &PatchMesh) -> Option<NonTensorRecord> {
     sub.mesh.fix_home_spans(&sub.pairs, &spans, &marks);
     sub.mesh.remap_creases(&sub.pairs);
     record.patch = Some(sub.mesh);
-    Some(record)
+    NonTensorFill::Filled(Box::new(record))
 }
 
 impl PatchMesh {
@@ -3024,5 +3040,150 @@ impl PatchMesh {
             return -1.0;
         }
         self.knots.get(idx as usize).copied().unwrap_or(-1.0)
+    }
+}
+
+/// A home span of a non-tensor patch the surface no longer agrees with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpanDifference {
+    /// The home spoke.
+    pub spoke: i32,
+    /// The span along it (0 or 1).
+    pub span: i32,
+    /// The span the patch holds.
+    pub patch: f64,
+    /// The span the surface walk found.
+    pub surface: f64,
+    /// Whether the surface walk could go no further.
+    pub ended: bool,
+}
+
+impl PatchMesh {
+    /// The ring directions round a grip: its vertex's ring positions for a
+    /// position grip, four for any other.
+    fn grip_ring(groups: &Groups<'_>, grip: i32) -> i32 {
+        if groups.is_position(grip) {
+            groups.links().positions(groups.owner(grip))
+        } else {
+            4
+        }
+    }
+
+    /// Whether the patch still sits on the surface: a walk out from the
+    /// home node over every spoke of every node reached, stepping a grip
+    /// walker on the surface alongside, finds a grip at the end of each
+    /// spoke; a zero-length spoke keeps to the grip's group and any other
+    /// spoke is as long as the surface step, within `tol`.
+    pub(crate) fn matches_surface(&self, groups: &Groups<'_>, tol: f64) -> bool {
+        let twin_of = |h: i32| if h == NONE { NONE } else { PatchMesh::twin(h) };
+        let start = usize::try_from(self.home)
+            .ok()
+            .and_then(|n| self.nodes.get(n))
+            .map_or(NONE, |n| n.half_edge);
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back((self.grip, start, self.slot));
+        let mut seen = BTreeSet::new();
+        while let Some((grip, h, dir)) = queue.pop_front() {
+            let n = Self::grip_ring(groups, grip);
+            let step = |d: i32, by: i32| if n == 0 { 0 } else { (d + by).rem_euclid(n) };
+            // Find `h` in its node's ring.
+            let node = self.node_of(h);
+            let first = usize::try_from(node)
+                .ok()
+                .and_then(|n| self.nodes.get(n))
+                .map_or(NONE, |n| n.half_edge);
+            let mut cur = first;
+            while cur != h {
+                cur = self.next(twin_of(cur));
+                if cur == first {
+                    break;
+                }
+            }
+            // Back to the first spoke of its fan.
+            let mut d = dir;
+            if self.face_of(cur) != NONE {
+                loop {
+                    cur = twin_of(self.prev(cur));
+                    d = step(d, 1);
+                    if self.face_of(cur) == NONE || d == dir {
+                        break;
+                    }
+                }
+            }
+            let fan = d;
+            loop {
+                let pair = if cur == NONE { NONE } else { cur >> 1 };
+                if seen.insert(pair + 1) {
+                    let length = self.pair_length(pair);
+                    let mut w = GripWalker::new(groups, grip, d);
+                    if length != 0.0 && w.inner.turn != 0 {
+                        return false;
+                    }
+                    w.step(groups);
+                    let next = w.grip_here(groups);
+                    let fits = if length == 0.0 {
+                        w.value == 0.0
+                    } else {
+                        let gap = w.value - length;
+                        gap <= tol && -tol <= gap
+                    };
+                    if next == NONE || !fits {
+                        return false;
+                    }
+                    let along = w.direction(groups, 2);
+                    queue.push_back((next, twin_of(cur), along));
+                }
+                cur = self.next(twin_of(cur));
+                d = step(d, -1);
+                if self.face_of(cur) == NONE || d == fan {
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    /// The home spans the surface walk from the patch's grip no longer
+    /// agrees with, at most one per spoke; `true` when there are none.
+    /// Where the grip's ring has another number of directions than the
+    /// patch, `false` with nothing listed.
+    pub(crate) fn span_differences(
+        &self,
+        groups: &Groups<'_>,
+        tol: f64,
+        out: &mut Vec<SpanDifference>,
+    ) -> bool {
+        let n = Self::grip_ring(groups, self.grip);
+        if n != self.positions {
+            return false;
+        }
+        let mut all = true;
+        for j in 0..n {
+            let mut w = GripWalker::new(groups, self.grip, j);
+            for i in 0..2 {
+                let d = self.span_value(j, i);
+                let marked_empty = i > 0
+                    && self.positions == 4
+                    && self.get_span(j, i) < 0
+                    && (!self.get_span(j, i)) >> 15 & 1 != 0;
+                if marked_empty || !w.inner.valid {
+                    break;
+                }
+                w.step(groups);
+                let gap = d - w.value;
+                if 0.0 <= d && 0.0 <= w.value && (tol < gap || (gap <= -tol && -tol != gap)) {
+                    out.push(SpanDifference {
+                        spoke: j,
+                        span: i,
+                        patch: d,
+                        surface: w.value,
+                        ended: !w.inner.valid,
+                    });
+                    all = false;
+                    break;
+                }
+            }
+        }
+        all
     }
 }
