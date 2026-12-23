@@ -76,11 +76,8 @@ pub const QAT_RIGHT_SHOWN: [&str; 5] = [
 
 /// The commands that need the vendor's cloud services: they show, and report that they are
 /// not available, as the reference does when it is offline.
-pub const CLOUD_COMMANDS: [&str; 24] = [
+pub const CLOUD_COMMANDS: [&str; 21] = [
     "ShowFusionHomeCmd",
-    "DashboardModeSwitchCommand",
-    "DashboardModeOpenCommand",
-    "DashboardModeCloseCommand",
     "UploadCommand",
     "PLM360SaveAsLatestOnQATCommand",
     "AdvanceToLatestCmd",
@@ -174,6 +171,8 @@ pub struct Chrome {
     pub component_color_swatch: bool,
     /// How many recovered documents wait (File → Open Recovered Documents shows them).
     pub recovered: usize,
+    /// Whether the Data Panel is open.
+    pub data_panel: bool,
     /// The theme the style was last set for.
     pub(crate) styled: Option<Theme>,
 }
@@ -182,6 +181,7 @@ impl Default for Chrome {
     fn default() -> Self {
         Self {
             recovered: 0,
+            data_panel: false,
             view_cube: true,
             browser: true,
             comments: true,
@@ -262,8 +262,8 @@ impl Chrome {
             return !*f;
         }
         match id {
-            // The data panel is a cloud feature and never opens.
-            "DashboardModeCloseCommand" => false,
+            "DashboardModeCloseCommand" => self.data_panel,
+            "DashboardModeOpenCommand" => !self.data_panel,
             "ShowWorkspaceFullScreenCommand" => !self.full_screen,
             "ShowWorkspaceNormalCommand" => self.full_screen,
             // Shown only while recovered documents wait.
