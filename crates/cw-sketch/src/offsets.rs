@@ -809,7 +809,7 @@ fn spline_child(carrier: &Carrier, a: f64, b: f64, link: &Link) -> Option<CurveG
         let piece = approximate(|t| carrier.point(t), x, y, OFFSET_TOL)?;
         curve = Some(match curve {
             None => piece,
-            Some(c) => c.merge(&piece).ok()?,
+            Some(c) => c.merge(&piece),
         });
     }
     let c = curve?;
