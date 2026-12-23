@@ -10,6 +10,7 @@
 //! - **Area:** the shoelace sum over the ring, summed four terms at a time, halved.
 
 use super::interval::Interval;
+use super::cvec::{is_zero, len_sq, normalise};
 use super::surface::map_into_interval;
 
 /// The absolute resolution, the tolerance a polygon is built to.
@@ -640,6 +641,182 @@ pub(crate) fn find_root_point(
     *root = result;
     true
 }
+
+/// The polygon's own state beside its ring: the winding number once found (0 until then),
+/// the step it was sampled at and whether its ring crosses itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PsState {
+    pub winding: f64,
+    pub sample_tol: f64,
+    pub self_intersecting: bool,
+}
+
+fn uv_vec(a: [f64; 2], b: [f64; 2]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], 0.0]
+}
+
+/// The total turn of the direction from a root point inside the ring to each point in turn,
+/// the ring made continuous meanwhile. False when the ring has under two points, no root
+/// point is found, or the turn passes 3π.
+pub(crate) fn winding_angle(frame: &PsFrame, state: &PsState, ring: &mut [PsLoc], w: &mut f64) -> bool {
+    *w = 0.0;
+    let n = ring.len();
+    if n < 2 {
+        return false;
+    }
+    let mut cur = [0.0; 3];
+    frame.adjust_ring(ring, true);
+    let mut r = [0.0; 2];
+    if !find_root_point(frame, ring, state.self_intersecting, true, &mut r, None) {
+        frame.adjust_ring(ring, false);
+        return false;
+    }
+    let mut prev = normalise(uv_vec(ring[0].uv, r));
+    for i in 0..n {
+        let d = uv_vec(ring[(i + 1) % n].uv, r);
+        if !is_zero(d, 1e-11) {
+            cur = normalise(d);
+            *w += turn_angle(prev, cur, 1e-11);
+            prev = cur;
+        }
+    }
+    *w += turn_angle(prev, cur, 1e-11);
+    frame.adjust_ring(ring, false);
+    w.abs() <= 9.42477796076938
+}
+
+/// The ring's winding number as a turn in radians, kept in `state` once found. Without
+/// `from` and `to` the turn about a root point is taken when it is within π/100 of a whole
+/// turn. Otherwise the ring is started at `from` and the turns of its edges summed up to
+/// `to` (both the start when not given), skipping edges shorter than a tolerance: `resabs`
+/// (ten times that for a coarsely sampled ring), or half the longest edge when no edge is
+/// longer than it. An edge along an iso line, a half-turn, or a turn past π after a skipped
+/// edge, or a total of at most π, gives way to the turn about the middle of the ring's box,
+/// nudged off it by a fraction of `resfit`.
+pub(crate) fn winding_number(
+    frame: &PsFrame,
+    state: &mut PsState,
+    ring: &mut [PsLoc],
+    from: Option<usize>,
+    to: Option<usize>,
+) -> f64 {
+    let pi = std::f64::consts::PI;
+    if frame.tol <= (state.winding - 0.0).abs() {
+        return state.winding;
+    }
+    let n = ring.len();
+    if from.is_none() && to.is_none() {
+        let mut w = 0.0;
+        if winding_angle(frame, state, ring, &mut w) && 0.0314159 > (w.abs() - 2.0 * pi).abs() {
+            state.winding = w;
+            return w;
+        }
+    }
+    if n == 0 {
+        return state.winding;
+    }
+    let p1 = from.unwrap_or(0);
+    let p2 = to.unwrap_or(0);
+    if (p1 + 1) % n == p2 {
+        return state.winding;
+    }
+    let mut tol = frame.tol;
+    if state.sample_tol > RESFIT + 1e-11 {
+        tol *= 10.0;
+    }
+    ring.rotate_left(p1);
+    let p2 = (p2 + n - p1) % n;
+    let next = |i: usize| (i + 1) % n;
+    let tt = tol * tol;
+    let mut exceeded = false;
+    let mut max = 0.0f64;
+    let mut i = 0;
+    loop {
+        let e = len_sq(uv_vec(ring[next(next(i))].uv, ring[next(i)].uv));
+        if e > tt {
+            exceeded = true;
+        }
+        if i == 0 || e > max {
+            max = e;
+        }
+        i = next(i);
+        if exceeded || i == 0 {
+            break;
+        }
+    }
+    if !exceeded {
+        tol = max.sqrt() * 0.5;
+    }
+    frame.adjust_ring(ring, true);
+    let mut prev = normalise(uv_vec(ring[1 % n].uv, ring[0].uv));
+    let (mut minu, mut maxu, mut minv, mut maxv) = (f64::MAX, -f64::MAX, f64::MAX, -f64::MAX);
+    for p in ring.iter() {
+        minu = if p.uv[0] < minu { p.uv[0] } else { minu };
+        maxu = if p.uv[0] > maxu { p.uv[0] } else { maxu };
+        minv = if p.uv[1] < minv { p.uv[1] } else { minv };
+        maxv = if p.uv[1] > maxv { p.uv[1] } else { maxv };
+    }
+    state.winding = 0.0;
+    let mut cur = [0.0; 3];
+    let mut flag = false;
+    let mut skip = false;
+    let mut i = 0;
+    loop {
+        let m = next(i);
+        let d = uv_vec(ring[next(m)].uv, ring[m].uv);
+        if is_zero(d, tol) {
+            skip = true;
+        } else {
+            cur = normalise(d);
+            let kind = ring[m].kind;
+            if kind == 3 || kind == 4 {
+                flag = true;
+                break;
+            }
+            let a = turn_angle_of_kind(prev, cur, true, kind, 0.0, Some(&mut flag));
+            if skip && a.abs() > 3.1405926535897932 {
+                flag = true;
+                break;
+            }
+            if flag {
+                break;
+            }
+            state.winding += a;
+            prev = cur;
+            skip = false;
+        }
+        i = m;
+        if i == p2 {
+            break;
+        }
+    }
+    state.winding += turn_angle_of_kind(prev, cur, true, ring[i].kind, 0.0, Some(&mut flag));
+    if flag || state.winding.abs() <= pi {
+        let c = [
+            (maxu + minu) * 0.5 + RESFIT * 0.33,
+            (maxv + minv) * 0.5 - RESFIT * 0.17,
+        ];
+        let mut prev = normalise(uv_vec(ring[0].uv, c));
+        state.winding = 0.0;
+        let mut i = 0;
+        loop {
+            let m = next(i);
+            let d = uv_vec(ring[m].uv, c);
+            if !is_zero(d, tol) {
+                cur = normalise(d);
+                state.winding += turn_angle_of_kind(prev, cur, true, ring[m].kind, 0.0, None);
+                prev = cur;
+            }
+            i = m;
+            if i == 0 {
+                break;
+            }
+        }
+        state.winding += turn_angle_of_kind(prev, cur, true, ring[0].kind, 0.0, None);
+    }
+    frame.adjust_ring(ring, false);
+    state.winding
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,5 +909,27 @@ mod tests {
         let (mut r, mut d) = ([0.0; 2], 0.0);
         assert!(find_root_point(&f, &mut ring, false, true, &mut r, Some(&mut d)));
         assert_eq!((r, d), ([0.25, 0.5], 1.0));
+    }
+
+    #[test]
+    fn winding_number_is_a_signed_whole_turn() {
+        let f = frame();
+        let mut ring = vec![
+            loc(0.0, 0.0),
+            loc(1.0, 0.0),
+            loc(1.0, 1.0),
+            loc(0.0, 1.0),
+            loc(0.0, 0.0),
+        ];
+        let mut s = PsState::default();
+        let w = winding_number(&f, &mut s, &mut ring, None, None);
+        assert!((w - std::f64::consts::TAU).abs() < 1e-6, "{w}");
+        ring.reverse();
+        let mut s = PsState::default();
+        let w = winding_number(&f, &mut s, &mut ring, None, None);
+        assert!((w + std::f64::consts::TAU).abs() < 1e-6, "{w}");
+        let mut s = PsState::default();
+        let w = winding_number(&f, &mut s, &mut ring, Some(0), Some(0));
+        assert!((w + std::f64::consts::TAU).abs() < 1e-6, "{w}");
     }
 }
