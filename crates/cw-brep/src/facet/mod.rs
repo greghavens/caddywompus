@@ -4,6 +4,7 @@ pub mod calculator;
 pub mod discontinuity;
 pub mod edge;
 pub mod grid;
+pub mod mesh;
 pub mod refinement;
 pub mod spline_grid;
 pub mod stdsort;
