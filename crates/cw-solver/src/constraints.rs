@@ -664,6 +664,14 @@ pub enum Constraint2D {
     /// tolerance, the parameters go to the nearest points again (from the current ones);
     /// then `σ = ±|T₁|/|T₂|` (unturned tangents), negative when they point apart. The met
     /// row is `|1 − |T̂₂·rot(T̂₁)|| + |E₁ − E₂|`, met at or below the linear tolerance.
+    /// Ellipse `ellipse1` on body A of the same size as `ellipse2` on body B. With fixed
+    /// radii it has no equation rows: the met row is `½·|b₁ − b₂| + ½·|a₁ − a₂|`, met at or
+    /// below the linear tolerance.
+    EqualEllipses {
+        geom: BodyPair,
+        ellipse1: crate::geom::Ellipse,
+        ellipse2: crate::geom::Ellipse,
+    },
     TangentEllipses {
         geom: BodyPair,
         ellipse1: crate::geom::Ellipse,
@@ -918,6 +926,7 @@ impl Constraint2D {
             | Self::TangentLineEllipse { geom, .. }
             | Self::TangentCircleEllipse { geom, .. }
             | Self::TangentEllipses { geom, .. }
+            | Self::EqualEllipses { geom, .. }
             | Self::TangentCurves { geom, .. }
             | Self::TangentCircleCurve { geom, .. }
             | Self::TangentEllipseCurve { geom, .. }
@@ -1010,6 +1019,7 @@ impl Constraint2D {
             | Self::TangentCurves { .. }
             | Self::TangentEllipseCurve { .. } => 5,
             Self::TangentCircleCurve { .. } => 2,
+            Self::EqualEllipses { .. } => 0,
             Self::TangentCircleEllipse { anchor, .. } => {
                 if anchor.is_some() {
                     4
@@ -1212,6 +1222,7 @@ impl Constraint2D {
             | Self::TangentLineEllipse { .. }
             | Self::TangentCircleEllipse { .. }
             | Self::TangentEllipses { .. }
+            | Self::EqualEllipses { .. }
             | Self::TangentCurves { .. }
             | Self::TangentCircleCurve { .. }
             | Self::TangentEllipseCurve { .. }
@@ -1258,6 +1269,7 @@ impl Constraint2D {
             Self::TangentLineEllipse { .. } => "TangentLineEllipse",
             Self::TangentCircleEllipse { .. } => "TangentCircleEllipse",
             Self::TangentEllipses { .. } => "TangentEllipses",
+            Self::EqualEllipses { .. } => "EqualEllipses",
             Self::TangentCurves { .. } => "TangentCurves",
             Self::TangentCircleCurve { .. } => "TangentCircleCurve",
             Self::TangentEllipseCurve { .. } => "TangentEllipseCurve",
@@ -1400,6 +1412,7 @@ impl Constraint2D {
             | Self::TangentLineEllipse { geom, .. }
             | Self::TangentCircleEllipse { geom, .. }
             | Self::TangentEllipses { geom, .. }
+            | Self::EqualEllipses { geom, .. }
             | Self::TangentCurves { geom, .. }
             | Self::TangentCircleCurve { geom, .. }
             | Self::TangentEllipseCurve { geom, .. }
@@ -2421,6 +2434,17 @@ impl Constraint2D {
                     };
                     out[0] = (R::c(1.0) - unit(tan).dot(d1.unit()).abs()).abs() * 0.5
                         + p.minus(e).len() * 0.5;
+                }
+            }
+            Self::EqualEllipses {
+                ellipse1, ellipse2, ..
+            } => {
+                // No equation rows: only the met row is written.
+                if !equations {
+                    out[0] = R::c(
+                        (ellipse1.b - ellipse2.b).abs() * 0.5
+                            + (ellipse1.a - ellipse2.a).abs() * 0.5,
+                    );
                 }
             }
             Self::TangentEllipses {
