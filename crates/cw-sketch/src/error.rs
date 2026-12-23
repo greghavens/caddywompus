@@ -365,6 +365,11 @@ impl SketchError {
                     "trim is not available here: the segment point lies on an intersection"
                 }
                 "trim_failed" => "the trimmed curve could not be built",
+                // Detaching a point from a curve.
+                "point_not_shared" => "the point is not shared, so there is nothing to detach",
+                "detach_projected_point" => "a projected point cannot be detached",
+                "detach_curve" => "the curve to detach is missing or not usable",
+                "curve_does_not_use_point" => "the curve does not use the point",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -468,6 +473,12 @@ impl SketchError {
                 "circle_not_computed" => "internal check failed: the circle could not be computed",
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
                 "project_nothing" => "internal check failed: the projection produced no geometry",
+                "detach_point" => {
+                    "internal check failed: the point is not a sketch point of this sketch"
+                }
+                "detach_not_a_curve" => {
+                    "internal check failed: the entity to detach is not a sketch curve"
+                }
                 // The retired Sketch.offset's internal checks: an entry that is
                 // not a curve of this sketch, a line along the sketch normal.
                 "offset_entry" => "internal check failed: an entry is not a curve of this sketch",
