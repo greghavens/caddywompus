@@ -29,6 +29,7 @@ pub mod export;
 pub mod json_text;
 pub mod pim_blob;
 pub mod properties;
+pub mod recipe_data;
 pub mod restore_context;
 pub mod schema;
 pub mod tag_info;
