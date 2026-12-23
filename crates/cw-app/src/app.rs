@@ -35,7 +35,7 @@ use crate::uitree::{DEFAULT_LAYOUT, parse};
 pub const RECENT_FILE: &str = "MRU.xml";
 
 /// The native workspaces: (environment id, name, product type, asset toolbar).
-pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 4] = [
+pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 6] = [
     (
         DEFAULT_WORKSPACE,
         "Design",
@@ -59,6 +59,18 @@ pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 4] = [
         "Drawing",
         "FusionDrawingProductType",
         "FusionDrawingAssetType",
+    ),
+    (
+        "Publisher3DEnvironment",
+        "Animation",
+        "AnimationProductType",
+        "AnimationAssetType",
+    ),
+    (
+        "SimulationEnvironment",
+        "Simulation",
+        "SimStudiesProductType",
+        "SimulationToolbar",
     ),
 ];
 
