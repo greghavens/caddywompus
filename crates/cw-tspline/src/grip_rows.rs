@@ -251,3 +251,29 @@ fn expression(surface: &TsmSurface, grip: i32) -> Result<BTreeMap<i32, f64>, Tsp
     *out.entry(q).or_insert(0.0) += d1 / total;
     Ok(out)
 }
+
+/// Grows `count` grip rows along ring position `pos` of the vertex with
+/// record `vertex`, placing and linking the new grips. Returns the new
+/// grips' slots.
+pub(crate) fn grow_rows(
+    cage: &mut Cage,
+    meta: &TsmSurface,
+    vertex: i32,
+    pos: i32,
+    count: i32,
+) -> Result<Vec<u32>, TsplineError> {
+    let surface = encode_cage(cage, meta);
+    let links = Links::new(&surface);
+    let empty = empty_sectors(&links, vertex, pos);
+    let slot = cage
+        .vertices()
+        .find(|v| v.record() as i32 == vertex)
+        .map(|v| v.id().index())
+        .ok_or_else(|| unsupported("a vertex the mesh no longer has"))?;
+    let mut created = Vec::new();
+    for _ in 0..count {
+        created.extend(cage.grow_grip_row(slot, pos as usize, empty)?);
+    }
+    place_linked(cage, meta, &created)?;
+    Ok(created)
+}
