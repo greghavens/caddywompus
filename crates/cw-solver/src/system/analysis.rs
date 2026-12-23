@@ -495,6 +495,12 @@ fn remove_freedoms(
             }
         }
         Constraint2D::TangentCircles { .. } => slide(rot, trans),
+        // The centre keeps its distance from the line: one translation.
+        Constraint2D::TangentLineCircle { .. } => {
+            if *trans > 0 {
+                *trans -= 1;
+            }
+        }
         Constraint2D::MirroredPoints { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;
