@@ -433,6 +433,14 @@ impl DimensionEngine {
     /// step that is on, in the engine's order; the groups are sorted at the end.
     pub fn execute(&mut self) {
         for i in 0..self.recipes.len() {
+            self.execute_one(i);
+        }
+    }
+
+    /// Run one recipe (entry `i`): the dimensions found before the run, then each per-recipe
+    /// step that is on, then the sort.
+    pub fn execute_one(&mut self, i: usize) {
+        {
             let mut r = std::mem::replace(
                 &mut self.recipes[i].recipe,
                 DimensionRecipe::new(RecipeSettings::default()),
