@@ -37,7 +37,7 @@ fn engine_curve(
     if c.view != ev.view {
         return None;
     }
-    let origin = drawing.view(c.view).ok()?.curve(c.handle)?.origin;
+    let origin = drawing.view(c.view).ok()?.attached(c.handle)?.1;
     ev.curves.iter().position(|k| k.origin == origin)
 }
 
