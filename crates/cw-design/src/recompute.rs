@@ -359,6 +359,9 @@ pub struct ComputeOutput {
     /// component the entry belongs to. A missing or empty solid is unknown: mass
     /// properties and interference skip the body.
     pub solids: Vec<crate::properties::solid::BodySolid>,
+    /// The exact B-Rep body of each body, in the order of the bodies, when the compute
+    /// has one; mass properties prefer it to the body's solid.
+    pub breps: Vec<Option<cw_brep::BRepBody>>,
 }
 
 /// An axis-aligned box around a body (cm).
@@ -433,6 +436,14 @@ impl FeatureComputer for DefaultComputer {
                         [0.0; 3],
                         [x.abs(), y.abs(), z.abs()],
                     ));
+                    out.breps.push(
+                        crate::properties::brep::solid_body(
+                            &crate::properties::solid::BodySolid::cuboid(
+                                [0.0; 3],
+                                [x.abs(), y.abs(), z.abs()],
+                            ),
+                        ),
+                    );
                 }
             }
             EntryKind::Feature(FeatureClass::Cylinder) => {
@@ -442,6 +453,17 @@ impl FeatureComputer for DefaultComputer {
                         min: [-r, -r, 0.0],
                         max: [r, r, h.abs()],
                     });
+                    // The exact cylinder: its axis is Z, its base at the origin.
+                    out.breps.push(
+                        cw_brep::TemporaryBRepManager::get()
+                            .create_cylinder_or_cone(
+                                cw_math::Point3::new(0.0, 0.0, 0.0),
+                                r,
+                                cw_math::Point3::new(0.0, 0.0, h.abs()),
+                                r,
+                            )
+                            .ok(),
+                    );
                 }
             }
             _ => {}
@@ -537,6 +559,7 @@ fn compute_edited(
             output.bodies = 0;
             output.extents.clear();
             output.solids.clear();
+            output.breps.clear();
         }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
@@ -544,6 +567,7 @@ fn compute_edited(
         r.bodies = output.bodies;
         r.extents = output.extents;
         r.solids = output.solids;
+        r.breps = output.breps;
         r.values = parameters;
         r.computations += 1;
         r.compute_seconds = seconds;
