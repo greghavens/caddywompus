@@ -17,7 +17,7 @@ use cw_math::Vector3;
 
 use crate::enums::ConstraintTypes;
 use crate::error::{ErrorCode, NOT_IMPLEMENTED_MESSAGE, SimError};
-use crate::reference::{EntityKind, EntityRef, EntityRegistry, FaceSurface, object_health};
+use crate::reference::{EdgeCurve, EntityKind, EntityRef, EntityRegistry, FaceSurface, object_health};
 use crate::values::AxisMaskDefinition;
 
 /// The identity stamp a constraint input carries: an input created for a different
@@ -526,33 +526,53 @@ fn build_constraints(kind: ConstraintTypes, input: &ConstraintInput) -> Vec<Cons
 /// Whether an entity is valid geometry for the constraint kind (§7.1 step 2):
 /// whole bodies are never valid, mixing kinds is never valid, and the
 /// surface-restricted kinds accept only their surfaces.
-fn entity_valid_for_kind(kind: ConstraintTypes, entities: &[EntityRef]) -> bool {
-    if entities.is_empty() {
+fn entity_valid_for_kind(
+    kind: ConstraintTypes,
+    entities: &[EntityRef],
+    registry: &EntityRegistry,
+) -> bool {
+    let Some(first) = entities.first().map(|e| e.kind) else {
         return false;
-    }
-    let first = entities[0].kind;
+    };
     if !entities.iter().all(|e| e.kind == first) {
         return false;
     }
-    match kind {
-        // Faces, edges or vertices of any subtype.
-        ConstraintTypes::FixedConstraintType
-        | ConstraintTypes::PrescribedDisplacementConstraintType => {
-            matches!(
-                first,
+    entities.iter().all(|e| {
+        let sheet = registry.is_sheet_body(e.body);
+        match kind {
+            // Faces, edges or vertices of any subtype.
+            ConstraintTypes::FixedConstraintType
+            | ConstraintTypes::PrescribedDisplacementConstraintType => matches!(
+                e.kind,
                 EntityKind::Face | EntityKind::Edge | EntityKind::Vertex
-            )
+            ),
+            // Faces only.
+            ConstraintTypes::RemoteConstraintType => e.kind == EntityKind::Face,
+            // Cylindrical faces, or circular edges of sheet bodies.
+            ConstraintTypes::PinConstraintType => match e.kind {
+                EntityKind::Face => registry.surface_of(e) == Some(FaceSurface::Cylindrical),
+                EntityKind::Edge => sheet && registry.curve_of(e) == Some(EdgeCurve::Circular),
+                _ => false,
+            },
+            // Planar, cylindrical or spherical faces, or straight or planar edges
+            // of sheet bodies.
+            ConstraintTypes::FrictionlessConstraintType => match e.kind {
+                EntityKind::Face => matches!(
+                    registry.surface_of(e),
+                    Some(FaceSurface::Planar | FaceSurface::Cylindrical | FaceSurface::Spherical)
+                ),
+                EntityKind::Edge => {
+                    sheet
+                        && matches!(
+                            registry.curve_of(e),
+                            Some(EdgeCurve::Linear | EdgeCurve::Circular | EdgeCurve::Planar)
+                        )
+                }
+                _ => false,
+            },
+            _ => false,
         }
-        // Faces only.
-        ConstraintTypes::RemoteConstraintType => first == EntityKind::Face,
-        // Cylindrical faces (pin) and planar, cylindrical or spherical faces
-        // (frictionless): the surface is checked by the caller against the
-        // registry, so this only restricts the entity kind to faces.
-        ConstraintTypes::PinConstraintType | ConstraintTypes::FrictionlessConstraintType => {
-            first == EntityKind::Face
-        }
-        _ => false,
-    }
+    })
 }
 
 /// The per-load-case `Constraints` collection (§7.1).
@@ -799,40 +819,32 @@ impl Constraints {
                 ));
             }
         }
-        // Step 2: at least one entity must be valid geometry for the kind
-        // (this also refuses whole bodies and mixed kinds), with the surface
-        // rules of the surface-restricted kinds.
-        if !entity_valid_for_kind(kind, entities) {
+        // Step 2: every entity must map to a selection of the study — all or
+        // nothing: none mapping and some not mapping fail with their own messages.
+        let mapped = entities
+            .iter()
+            .filter(|e| registry.contains(e) && !registry.is_unsupported(e))
+            .count();
+        let deleted = entities.iter().any(|e| registry.was_deleted_body(e.body));
+        if !deleted {
+            if mapped == 0 {
+                return Err(bad_api("none of the entities is valid for a constraint"));
+            }
+            if mapped < entities.len() {
+                return Err(bad_api("one or more of the entities is not valid for a constraint"));
+            }
+        }
+        // Step 3: whole-body selections are refused, solid and sheet alike.
+        if entities.iter().any(|e| e.kind == EntityKind::Body) {
+            return Err(bad_api("solid bodies cannot be selected for a constraint"));
+        }
+        // The server check: no mixed entity kinds, and every selection passes one
+        // of the kind's filter groups.
+        if !entity_valid_for_kind(kind, entities, registry) {
             return Err(bad_api(
-                "the entities are not valid geometry for this constraint kind",
+                "the entity type is not supported for this constraint kind",
             ));
         }
-        match kind {
-            ConstraintTypes::PinConstraintType => {
-                for e in entities {
-                    if registry.surface_of(e) != Some(FaceSurface::Cylindrical) {
-                        return Err(bad_api("a pin constraint requires cylindrical faces"));
-                    }
-                }
-            }
-            ConstraintTypes::FrictionlessConstraintType => {
-                for e in entities {
-                    match registry.surface_of(e) {
-                        Some(FaceSurface::Planar)
-                        | Some(FaceSurface::Cylindrical)
-                        | Some(FaceSurface::Spherical) => {}
-                        _ => {
-                            return Err(bad_api(
-                                "a frictionless constraint requires planar, cylindrical or spherical faces",
-                            ));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        // Step 3 (solid bodies refused) is covered by the kind validity above:
-        // whole bodies are never valid for any constraint kind.
         // Step 4: a kind the API cannot build fails with code 5.
         if !matches!(
             kind,
@@ -1318,5 +1330,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cs.items()[0].entities().len(), 2);
+    }
+
+    /// Selections are all or nothing, whole bodies are refused, and pins and
+    /// frictionless constraints take edges only on sheet bodies.
+    #[test]
+    fn selection_filters() {
+        let mut reg = EntityRegistry::new();
+        let solid = reg.add_body_in_model(1);
+        let sheet = reg.add_body_in_model(1);
+        reg.mark_body_sheet(sheet);
+        let cyl = reg.add_face_with_surface(solid, FaceSurface::Cylindrical).unwrap();
+        let plane = reg.add_face_with_surface(solid, FaceSurface::Planar).unwrap();
+        let solid_arc = reg.add_edge_with_curve(solid, EdgeCurve::Circular).unwrap();
+        let sheet_arc = reg.add_edge_with_curve(sheet, EdgeCurve::Circular).unwrap();
+        let sheet_curve = reg.add_edge_with_curve(sheet, EdgeCurve::Planar).unwrap();
+        let body = reg.add_entity(solid, EntityKind::Body).unwrap();
+        let mut cs = Constraints::new(OwnerId(1), 1);
+        let ok = |cs: &mut Constraints, input: ConstraintInput| cs.add(Some(&input), &reg).is_ok();
+        let pin = cs.create_pin_constraint_input(vec![cyl, plane], None);
+        let err = cs.add(Some(&pin), &reg).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadApiCall);
+        assert_eq!(cs.count(), 0);
+        let i = cs.create_pin_constraint_input(vec![sheet_arc], None);
+        assert!(ok(&mut cs, i));
+        let i = cs.create_pin_constraint_input(vec![solid_arc], None);
+        assert!(!ok(&mut cs, i));
+        let i = cs.create_frictionless_constraint_input(vec![sheet_curve]);
+        assert!(ok(&mut cs, i));
+        let i = cs.create_fixed_constraint_input(vec![body], None);
+        assert!(!ok(&mut cs, i));
     }
 }
