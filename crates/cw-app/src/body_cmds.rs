@@ -1,0 +1,461 @@
+//! Revolve, Shell, Move/Copy, Scale and Remove: the commands that make or change bodies
+//! through the feature layer's revolve and shell and the kernel's transform.
+
+use cw_design::geometry::BodyOperation;
+use eframe::egui;
+
+use crate::shell::Shell;
+use crate::viewport::{Shape, Source};
+
+/// The commands this module runs.
+pub const IDS: [&str; 5] = [
+    "Revolve",
+    "FusionShellBodyCommand",
+    "FusionMoveCommand",
+    "ModifyScale",
+    "SoftDeleteCommand",
+];
+
+/// How Move/Copy moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveType {
+    /// Along X, Y and Z.
+    Translate,
+    /// About an axis.
+    Rotate,
+}
+
+/// An open body command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BodyDialog {
+    /// Revolve.
+    Revolve {
+        /// The Angle field.
+        angle: String,
+        /// The Operation.
+        operation: BodyOperation,
+    },
+    /// Shell.
+    Shell {
+        /// The Inside Thickness field.
+        thickness: String,
+    },
+    /// Move/Copy.
+    Move {
+        /// The Move Type.
+        kind: MoveType,
+        /// The X, Y and Z Distance fields.
+        distance: [String; 3],
+        /// The Angle field.
+        angle: String,
+        /// Create Copy.
+        copy: bool,
+    },
+    /// Scale.
+    Scale {
+        /// The Scale Factor field.
+        factor: String,
+    },
+}
+
+fn operation_label(op: BodyOperation) -> &'static str {
+    match op {
+        BodyOperation::Join => "Join",
+        BodyOperation::Cut => "Cut",
+        BodyOperation::Intersect => "Intersect",
+        BodyOperation::NewBody => "New Body",
+    }
+}
+
+/// The row-major transform turning `angle` (rad) about the axis through `o` along `d`.
+fn rotation(o: [f64; 3], d: [f64; 3], angle: f64) -> Option<[f64; 16]> {
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if l <= 1e-12 {
+        return None;
+    }
+    let (x, y, z) = (d[0] / l, d[1] / l, d[2] / l);
+    let (s, c) = angle.sin_cos();
+    let t = 1.0 - c;
+    let r = [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ];
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i * 4 + j] = r[i][j];
+        }
+        m[i * 4 + 3] = o[i] - (r[i][0] * o[0] + r[i][1] * o[1] + r[i][2] * o[2]);
+    }
+    m[15] = 1.0;
+    Some(m)
+}
+
+impl Shell {
+    /// Runs the command `id` when it is one of [`IDS`]; returns whether it was.
+    pub(crate) fn run_body_command(&mut self, id: &str) -> bool {
+        if !IDS.contains(&id) {
+            return false;
+        }
+        match id {
+            "Revolve" => {
+                let has_bodies = self
+                    .app
+                    .documents
+                    .active()
+                    .is_some_and(|d| !d.design().solid_bodies().is_empty());
+                self.body_dialog = Some(BodyDialog::Revolve {
+                    angle: "360 deg".to_owned(),
+                    operation: if has_bodies {
+                        BodyOperation::Join
+                    } else {
+                        BodyOperation::NewBody
+                    },
+                });
+            }
+            "FusionShellBodyCommand" => {
+                self.body_dialog = Some(BodyDialog::Shell {
+                    thickness: "0".to_owned(),
+                });
+            }
+            "FusionMoveCommand" => {
+                self.body_dialog = Some(BodyDialog::Move {
+                    kind: MoveType::Translate,
+                    distance: ["0".to_owned(), "0".to_owned(), "0".to_owned()],
+                    angle: "0 deg".to_owned(),
+                    copy: false,
+                });
+            }
+            "ModifyScale" => {
+                self.body_dialog = Some(BodyDialog::Scale {
+                    factor: "1".to_owned(),
+                });
+            }
+            _ => {
+                let bodies = self.selected_bodies();
+                if bodies.is_empty() {
+                    self.status = "Remove: select bodies".to_owned();
+                } else if let Some(doc) = self.app.documents.active_mut() {
+                    match doc.design_mut().add_remove_bodies(&bodies) {
+                        Ok(_) => {
+                            doc.selection.clear();
+                        }
+                        Err(e) => self.status = format!("Remove: {}", e.message()),
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The selected axis: a construction axis, a straight body edge or a sketch line.
+    fn picked_axis(&self) -> Option<([f64; 3], [f64; 3])> {
+        if let Some(a) = self.selected_axis() {
+            return Some(a);
+        }
+        let doc = self.app.documents.active()?;
+        let prims = crate::modeling::sketch_scene(doc.design());
+        doc.selection.iter().find_map(|s| {
+            prims.iter().find_map(|p| match (&p.source, &p.shape, &p.entity) {
+                (Source::Sketch(_), Shape::Line(a, b), Some(e)) if e.id() == s.entity.id() => {
+                    Some(([a.x, a.y, a.z], [b.x - a.x, b.y - a.y, b.z - a.z]))
+                }
+                _ => None,
+            })
+        })
+    }
+
+    /// The selected body vertex, or the design origin.
+    fn picked_point(&mut self) -> [f64; 3] {
+        let meshes = self.body_meshes();
+        let Some(doc) = self.app.documents.active() else {
+            return [0.0; 3];
+        };
+        doc.selection
+            .iter()
+            .find_map(|s| {
+                let rest = s.entity.id().strip_prefix("vertex:")?;
+                let mut parts = rest.split(':').filter_map(|v| v.parse::<usize>().ok());
+                let (b, v) = (parts.next()?, parts.next()?);
+                (0..meshes.vertices.len())
+                    .find(|k| meshes.vertex_bodies[*k] == b && meshes.vertex_ids[*k] == v)
+                    .map(|k| {
+                        let p = meshes.vertices[k];
+                        [p.x, p.y, p.z]
+                    })
+            })
+            .unwrap_or([0.0; 3])
+    }
+
+    /// The model points of the selected body faces.
+    fn picked_face_points(&self) -> Vec<[f64; 3]> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        doc.selection
+            .iter()
+            .filter(|s| s.entity.id().starts_with("face:"))
+            .filter_map(|s| s.point)
+            .collect()
+    }
+
+    /// Draws the open body command's dialog.
+    pub(crate) fn body_dialog_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(mut dialog) = self.body_dialog.take() else {
+            return;
+        };
+        let id = match dialog {
+            BodyDialog::Revolve { .. } => "Revolve",
+            BodyDialog::Shell { .. } => "FusionShellBodyCommand",
+            BodyDialog::Move { .. } => "FusionMoveCommand",
+            BodyDialog::Scale { .. } => "ModifyScale",
+        };
+        let title = crate::labels::label(id);
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let profiles = self.selected_profiles().len();
+        let bodies = self.selected_bodies().len();
+        let faces = self.picked_face_points().len();
+        let axis = self.picked_axis().is_some();
+        let picked = |n: usize| {
+            if n == 0 {
+                "Select".to_owned()
+            } else {
+                format!("{n} selected")
+            }
+        };
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+            .id(egui::Id::unique("body-dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("body-fields")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| match &mut dialog {
+                        BodyDialog::Revolve { angle, operation } => {
+                            ui.label("Profile");
+                            ui.label(picked(profiles));
+                            ui.end_row();
+                            ui.label("Axis");
+                            ui.label(picked(usize::from(axis)));
+                            ui.end_row();
+                            ui.label("Type");
+                            ui.label("Angle");
+                            ui.end_row();
+                            ui.label("Angle");
+                            ui.text_edit_singleline(angle);
+                            ui.end_row();
+                            ui.label("Operation");
+                            egui::ComboBox::from_id_salt("revolve-op")
+                                .selected_text(operation_label(*operation))
+                                .show_ui(ui, |ui| {
+                                    for op in [
+                                        BodyOperation::Join,
+                                        BodyOperation::Cut,
+                                        BodyOperation::Intersect,
+                                        BodyOperation::NewBody,
+                                    ] {
+                                        ui.selectable_value(operation, op, operation_label(op));
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                        BodyDialog::Shell { thickness } => {
+                            ui.label("Faces/Body");
+                            ui.label(picked(faces.max(bodies)));
+                            ui.end_row();
+                            ui.label("Inside Thickness");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(thickness);
+                                ui.label(&unit);
+                            });
+                            ui.end_row();
+                        }
+                        BodyDialog::Move {
+                            kind,
+                            distance,
+                            angle,
+                            copy,
+                        } => {
+                            ui.label("Objects");
+                            ui.label(picked(bodies));
+                            ui.end_row();
+                            ui.label("Move Type");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(kind, MoveType::Translate, "Translate");
+                                ui.selectable_value(kind, MoveType::Rotate, "Rotate");
+                            });
+                            ui.end_row();
+                            match kind {
+                                MoveType::Translate => {
+                                    for (k, name) in
+                                        ["X Distance", "Y Distance", "Z Distance"].iter().enumerate()
+                                    {
+                                        ui.label(*name);
+                                        ui.horizontal(|ui| {
+                                            ui.text_edit_singleline(&mut distance[k]);
+                                            ui.label(&unit);
+                                        });
+                                        ui.end_row();
+                                    }
+                                }
+                                MoveType::Rotate => {
+                                    ui.label("Axis");
+                                    ui.label(picked(usize::from(axis)));
+                                    ui.end_row();
+                                    ui.label("Angle");
+                                    ui.text_edit_singleline(angle);
+                                    ui.end_row();
+                                }
+                            }
+                            ui.label("Create Copy");
+                            ui.checkbox(copy, "");
+                            ui.end_row();
+                        }
+                        BodyDialog::Scale { factor } => {
+                            ui.label("Entities");
+                            ui.label(picked(bodies));
+                            ui.end_row();
+                            ui.label("Scale Type");
+                            ui.label("Uniform");
+                            ui.end_row();
+                            ui.label("Scale Factor");
+                            ui.text_edit_singleline(factor);
+                            ui.end_row();
+                        }
+                    });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel |= ui.button("Cancel").clicked();
+                    ok |= ui.button("OK").clicked();
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            return;
+        }
+        if !ok {
+            self.body_dialog = Some(dialog);
+            return;
+        }
+        match self.apply_body_dialog(&dialog) {
+            Ok(()) => {
+                if let Some(doc) = self.app.documents.active_mut() {
+                    doc.selection.clear();
+                }
+            }
+            Err(m) => {
+                self.status = format!("{title}: {m}");
+                self.body_dialog = Some(dialog);
+            }
+        }
+    }
+
+    fn apply_body_dialog(&mut self, dialog: &BodyDialog) -> Result<(), String> {
+        let unit = crate::grid_dialogs::active_unit(self).unit();
+        let with_unit = |t: &str| {
+            let t = t.trim();
+            if t.parse::<f64>().is_ok() {
+                format!("{t} {unit}")
+            } else {
+                t.to_owned()
+            }
+        };
+        let with_deg = |t: &str| {
+            let t = t.trim();
+            if t.parse::<f64>().is_ok() {
+                format!("{t} deg")
+            } else {
+                t.to_owned()
+            }
+        };
+        let profiles = self.selected_profiles();
+        let bodies = self.selected_bodies();
+        let faces = self.picked_face_points();
+        let axis = self.picked_axis();
+        let point = self.picked_point();
+        let doc = self
+            .app
+            .documents
+            .active_mut()
+            .ok_or_else(|| "no design is open".to_owned())?;
+        let design = doc.design_mut();
+        let message = |e: cw_design::DesignError| e.message().to_owned();
+        match dialog {
+            BodyDialog::Revolve { angle, operation } => {
+                if profiles.is_empty() {
+                    return Err("Select a profile".to_owned());
+                }
+                let (o, d) = axis.ok_or_else(|| "Select an axis".to_owned())?;
+                for (sketch, i) in profiles {
+                    design
+                        .add_revolve(sketch, i, o, d, &with_deg(angle), *operation)
+                        .map_err(message)?;
+                }
+                Ok(())
+            }
+            BodyDialog::Shell { thickness } => {
+                let body = *bodies.first().ok_or_else(|| "Select a face or body".to_owned())?;
+                design
+                    .add_shell(body, &faces, &with_unit(thickness))
+                    .map(drop)
+                    .map_err(message)
+            }
+            BodyDialog::Move {
+                kind,
+                distance,
+                angle,
+                copy,
+            } => {
+                if bodies.is_empty() {
+                    return Err("Select bodies".to_owned());
+                }
+                let matrix = match kind {
+                    MoveType::Translate => {
+                        let mut v = [0.0; 3];
+                        for k in 0..3 {
+                            v[k] = design
+                                .evaluate_expression(&with_unit(&distance[k]), "cm")
+                                .map_err(message)?;
+                        }
+                        let mut m = [0.0; 16];
+                        m[0] = 1.0;
+                        m[5] = 1.0;
+                        m[10] = 1.0;
+                        m[15] = 1.0;
+                        m[3] = v[0];
+                        m[7] = v[1];
+                        m[11] = v[2];
+                        m
+                    }
+                    MoveType::Rotate => {
+                        let a = design
+                            .evaluate_expression(&with_deg(angle), "rad")
+                            .map_err(message)?;
+                        let (o, d) = axis.unwrap_or(([0.0; 3], [0.0, 0.0, 1.0]));
+                        rotation(o, d, a).ok_or_else(|| "the axis has no direction".to_owned())?
+                    }
+                };
+                design
+                    .add_move_bodies(&bodies, matrix, *copy)
+                    .map(drop)
+                    .map_err(message)
+            }
+            BodyDialog::Scale { factor } => {
+                if bodies.is_empty() {
+                    return Err("Select bodies".to_owned());
+                }
+                design
+                    .add_scale_bodies(&bodies, point, factor)
+                    .map(drop)
+                    .map_err(message)
+            }
+        }
+    }
+}
