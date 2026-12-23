@@ -105,11 +105,11 @@ pub struct PsFace {
 pub struct Component {
     /// Representative vertex (the lexicographically lowest one).
     pub root: VertId,
-    /// The component's extent is known.
+    /// The component touches the axis, so its extent along the axis is known.
     pub has_extent: bool,
-    /// Lowest x of the component.
+    /// Lowest x where the component touches the axis.
     pub min_x: f64,
-    /// Highest x of the component.
+    /// Highest x where the component touches the axis.
     pub max_x: f64,
 }
 
@@ -206,7 +206,8 @@ impl PlanarSubdivision {
     /// root position already exists. A radius within the minimum distance of the axis snaps
     /// to it.
     pub fn make_new_component(&mut self, mut p: V2) -> Option<VertId> {
-        if p[1].abs() < MIN_DIST {
+        let on_axis = p[1].abs() < MIN_DIST;
+        if on_axis {
             p[1] = 0.0;
         }
         let v = self.vertices.len();
@@ -228,9 +229,9 @@ impl PlanarSubdivision {
             at,
             Component {
                 root: v,
-                has_extent: true,
-                min_x: p[0],
-                max_x: p[0],
+                has_extent: on_axis,
+                min_x: if on_axis { p[0] } else { 0.0 },
+                max_x: if on_axis { p[0] } else { 0.0 },
             },
         );
         Some(v)
@@ -2544,6 +2545,199 @@ impl PlanarSubdivision {
         }
         self.make_union_of_components(vn, v1);
         vn
+    }
+}
+
+impl PlanarSubdivision {
+    /// The segment after `s` around its far end from `v`: the next one counter-clockwise
+    /// (`succ`) or clockwise in the vertex's angular order, and that far end; `None` when
+    /// `s` is not listed there.
+    #[must_use]
+    pub fn get_next_segment(&self, s: SegId, v: VertId, succ: bool) -> (Option<SegId>, VertId) {
+        let seg = &self.segments[s];
+        let nv = if seg.start == v { seg.end } else { seg.start };
+        let list = &self.vertices[nv].segments;
+        let Some(i) = list.iter().position(|&x| x == s) else {
+            return (None, nv);
+        };
+        let n = list.len();
+        let j = if succ { (i + 1) % n } else { (i + n - 1) % n };
+        (Some(list[j]), nv)
+    }
+
+    /// Direction in which the walk arrives at `v` along `s`.
+    fn arrival(&self, s: SegId, v: VertId) -> V2 {
+        let seg = &self.segments[s];
+        let vp = self.vertices[v].pos;
+        if seg.is_arc {
+            let c = seg.center;
+            if v == seg.start {
+                [vp[1] - c[1], -(vp[0] - c[0])]
+            } else {
+                [-(vp[1] - c[1]), vp[0] - c[0]]
+            }
+        } else if v == seg.start {
+            sub(self.start_of(s), self.end_of(s))
+        } else {
+            sub(self.end_of(s), self.start_of(s))
+        }
+    }
+
+    /// Direction in which the walk leaves `v` along `s`.
+    fn departure(&self, s: SegId, v: VertId) -> V2 {
+        let seg = &self.segments[s];
+        let vp = self.vertices[v].pos;
+        if seg.is_arc {
+            let c = seg.center;
+            if v == seg.start {
+                [-(vp[1] - c[1]), vp[0] - c[0]]
+            } else {
+                [vp[1] - c[1], -(vp[0] - c[0])]
+            }
+        } else if v == seg.start {
+            sub(self.end_of(s), self.start_of(s))
+        } else {
+            sub(self.start_of(s), self.end_of(s))
+        }
+    }
+
+    fn radius_sq(&self, s: SegId) -> f64 {
+        let seg = &self.segments[s];
+        if !seg.is_arc {
+            return 0.0;
+        }
+        let sp = self.start_of(s);
+        let (dx, dy) = (sp[0] - seg.center[0], sp[1] - seg.center[1]);
+        dy * dy + dx * dx
+    }
+
+    /// True when the side of segment `s` to the left, walking away from `v`, is the interior
+    /// of its face: two walks round the boundary (one turning each way) run in turn, and the
+    /// first to come back decides by its total turning.
+    #[must_use]
+    pub fn is_left_side_of_segment_interior(&self, s: SegId, v: VertId) -> bool {
+        const TWO_PI: f64 = 6.283185307179586;
+        const PI: f64 = 3.141592653589793;
+        struct Walk {
+            prev: SegId,
+            v: VertId,
+            next: Option<SegId>,
+            sum: f64,
+            count: i32,
+        }
+        let (n0, v0) = self.get_next_segment(s, v, false);
+        let mut walks = [
+            Walk {
+                prev: s,
+                v: v0,
+                next: n0,
+                sum: 0.0,
+                count: 0,
+            },
+            Walk {
+                prev: s,
+                v,
+                next: Some(s),
+                sum: 0.0,
+                count: 0,
+            },
+        ];
+        if walks[0].next.is_none() {
+            return true;
+        }
+        let mut w = true;
+        loop {
+            let k = if w { 0 } else { 1 };
+            let (p, vv, n) = (walks[k].prev, walks[k].v, walks[k].next.unwrap());
+            let t = if n == p {
+                TWO_PI
+            } else {
+                let vp = self.vertices[vv].pos;
+                let dp = self.arrival(p, vv);
+                let dn = self.departure(n, vv);
+                let mut a1 = ((vp[1] - dp[1]) - vp[1]).atan2((vp[0] - dp[0]) - vp[0]);
+                if !(a1 >= 0.0) {
+                    a1 += TWO_PI;
+                }
+                let mut a2 = ((dn[1] + vp[1]) - vp[1]).atan2((vp[0] + dn[0]) - vp[0]);
+                if !(a2 >= 0.0) {
+                    a2 += TWO_PI;
+                }
+                let mut t = if w {
+                    (TWO_PI - a2) - (TWO_PI - a1)
+                } else {
+                    a2 - a1
+                };
+                if 0.0 > t {
+                    t += TWO_PI;
+                }
+                if 0.00017453292519943294 > t || t > 6.283010774254387 {
+                    let (ps, ns) = (&self.segments[p], &self.segments[n]);
+                    // `wide` turns a full circle on the first walk and none on the second;
+                    // `narrow` the other way round.
+                    let wide = if w { TWO_PI } else { 0.0 };
+                    let narrow = if w { 0.0 } else { TWO_PI };
+                    if !ps.is_arc {
+                        if !ns.is_arc {
+                            t
+                        } else if ns.start == vv {
+                            wide
+                        } else {
+                            narrow
+                        }
+                    } else if ps.end == vv {
+                        if !ns.is_arc || ns.start == vv {
+                            wide
+                        } else if self.radius_sq(n) > self.radius_sq(p) {
+                            wide
+                        } else {
+                            narrow
+                        }
+                    } else if !ns.is_arc || ns.end == vv {
+                        narrow
+                    } else if self.radius_sq(n) > self.radius_sq(p) {
+                        narrow
+                    } else {
+                        wide
+                    }
+                } else {
+                    t
+                }
+            };
+            let walk = &mut walks[k];
+            walk.sum += t;
+            walk.count += 1;
+            let ns = &self.segments[n];
+            if ns.is_arc {
+                let c = ns.center;
+                let (sp, ep) = (self.start_of(n), self.end_of(n));
+                let a = (sp[1] - c[1]).atan2(sp[0] - c[0]);
+                let mut e = (ep[1] - c[1]).atan2(ep[0] - c[0]);
+                if a > e {
+                    e += TWO_PI;
+                }
+                let sweep = e - a;
+                let forward = vv == ns.start;
+                let x = if forward != w { sweep + PI } else { PI - sweep };
+                walk.sum += x;
+                walk.count += 1;
+            }
+            walk.prev = n;
+            if n == s && vv == v {
+                let base = f64::from(walk.count) * PI;
+                let a = (walk.sum - (base - TWO_PI)).abs();
+                let b = (walk.sum - (base + TWO_PI)).abs();
+                return if b > a { w } else { !w };
+            }
+            w = !w;
+            let k = if w { 0 } else { 1 };
+            let (nn, nv) = self.get_next_segment(walks[k].next.unwrap(), walks[k].v, !w);
+            walks[k].next = nn;
+            walks[k].v = nv;
+            if nn.is_none() {
+                return true;
+            }
+        }
     }
 }
 
