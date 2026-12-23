@@ -55,13 +55,13 @@ fn point_in_face(topo: &Topology, face: FaceId, surface: &Surface, p: Point3) ->
     if loops.is_empty() {
         return true;
     }
-    let Ok(uv) = surface.parameter_at_point(p) else {
+    let (period, swap) = periodic_direction(surface);
+    let Some(uv) = face_parameter(surface, p, swap) else {
         return false;
     };
-    let period = surface.period_u();
     let mut crossings = 0usize;
     for &loop_id in loops {
-        let samples = loop_parameters(topo, loop_id, surface, period);
+        let samples = loop_parameters(topo, loop_id, surface, period, swap);
         let m = samples.len();
         if m < 2 {
             continue;
@@ -84,6 +84,23 @@ fn point_in_face(topo: &Topology, face: FaceId, surface: &Surface, p: Point3) ->
     crossings % 2 == 1
 }
 
+/// The surface's periodic parameter direction, if any: its period, and whether
+/// it is the second direction (the parameters are then swapped so the
+/// periodic one comes first).
+fn periodic_direction(surface: &Surface) -> (Option<f64>, bool) {
+    match (surface.period_u(), surface.period_v()) {
+        (Some(t), _) => (Some(t), false),
+        (None, Some(t)) => (Some(t), true),
+        (None, None) => (None, false),
+    }
+}
+
+/// The parameters of `p` on the surface, with the periodic direction first.
+fn face_parameter(surface: &Surface, p: Point3, swap: bool) -> Option<Point2> {
+    let uv = surface.parameter_at_point(p).ok()?;
+    Some(if swap { Point2::new(uv.y, uv.x) } else { uv })
+}
+
 /// The loop's sample points in the surface's parameter plane, unwrapped
 /// across the periodic first direction.
 fn loop_parameters(
@@ -91,6 +108,7 @@ fn loop_parameters(
     loop_id: cw_topology::LoopId,
     surface: &Surface,
     period: Option<f64>,
+    swap: bool,
 ) -> Vec<Point2> {
     let mut points: Vec<Point3> = Vec::new();
     for &coedge_id in topo.loop_coedges(loop_id) {
@@ -110,7 +128,7 @@ fn loop_parameters(
     }
     let mut out: Vec<Point2> = Vec::with_capacity(points.len());
     for p in points {
-        let Ok(mut uv) = surface.parameter_at_point(p) else {
+        let Some(mut uv) = face_parameter(surface, p, swap) else {
             continue;
         };
         if let (Some(t), Some(prev)) = (period, out.last()) {
