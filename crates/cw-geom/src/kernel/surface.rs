@@ -27,7 +27,7 @@ use cw_nurbs::NurbsSurface;
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use super::cvec::{RESABS, RESNOR, normalise};
+use super::cvec::{RESABS, RESNOR, len_sq, normalise};
 use super::interval::{Bounds, Interval};
 use super::periodic::{MapSetting, map_into_range};
 use crate::surface::Surface;
@@ -662,8 +662,34 @@ impl<'a> KernelSurface<'a> {
                     nn
                 }
             }
-            // The elliptical cone and the spline take their normal from the derivatives.
-            Self::Cone { .. } | Self::Spline { .. } => [0.0; 3],
+            Self::Cone {
+                centre: c,
+                normal: n,
+                major: m,
+                ratio,
+                sine,
+                cosine,
+                ..
+            } => {
+                let t = ellipse_direction(*c, *n, *m, *ratio, pos);
+                let k = sine / len(*m);
+                let a = [
+                    (c[0] - pos[0]) * k - cosine * n[0],
+                    (c[1] - pos[1]) * k - cosine * n[1],
+                    (c[2] - pos[2]) * k - cosine * n[2],
+                ];
+                let x = [
+                    t[2] * a[1] - t[1] * a[2],
+                    t[0] * a[2] - t[2] * a[0],
+                    t[1] * a[0] - t[0] * a[1],
+                ];
+                if is_zero(x, RESABS) {
+                    return [0.0; 3];
+                }
+                normalise(x)
+            }
+            // The spline takes its normal from the derivatives.
+            Self::Spline { .. } => [0.0; 3],
         }
     }
 
@@ -845,6 +871,34 @@ fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
         m[1] * ct + c[1] + w[1] * st,
         m[2] * ct + c[2] + w[2] * st,
     ]
+}
+
+/// The kernel's unit tangent of an ellipse (centre `c`, unit normal `n`, major vector `m`,
+/// radius ratio `ratio`) at the angle of `pos`; zero for a point within the smaller of the
+/// absolute tolerance and a tenth of the major radius of the axis.
+fn ellipse_direction(c: V, n: V, m: V, ratio: f64, pos: V) -> V {
+    let mh = normalise(m);
+    let w = [
+        n[1] * mh[2] - n[2] * mh[1],
+        n[2] * mh[0] - n[0] * mh[2],
+        n[0] * mh[1] - n[1] * mh[0],
+    ];
+    let d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+    let x = d[1] * mh[1] + d[0] * mh[0] + d[2] * mh[2];
+    let y = w[1] * d[1] + w[0] * d[0] + w[2] * d[2];
+    let lim = len_sq(m) * 0.01;
+    let tol = if RESABS * RESABS <= lim { RESABS * RESABS } else { lim };
+    if tol <= y * y + x * x {
+        let y = y / ratio;
+        let x = ratio * x;
+        normalise([
+            x * w[0] - y * mh[0],
+            x * w[1] - y * mh[1],
+            x * w[2] - y * mh[2],
+        ])
+    } else {
+        [0.0; 3]
+    }
 }
 
 /// The kernel's central angle of `pos` about an unbounded ellipse, near the angle `guess`
