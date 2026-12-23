@@ -520,6 +520,245 @@ pub fn wrap(map: &Cellmap) -> CellmapResult<Cellmap> {
     Ok(out)
 }
 
+/// Which side two mirrored cells must match on: their own place or a neighbour of it.
+fn mirrored_match(map: &Cellmap, a: (u32, u32), b: (u32, u32)) -> bool {
+    const TOP: u64 = 0xff00_0000_0000_0000;
+    let va = map.get_cell(a.0, a.1).0 | TOP;
+    let vb = map.get_cell(b.0, b.1).0 | TOP;
+    if va ^ vb == 0 {
+        return true;
+    }
+    let near_b = map.get_adjecent_cells(b.0, b.1, 1);
+    if !near_b.iter().any(|&i| (map.cells()[i].0 | TOP) ^ va == 0) {
+        return false;
+    }
+    let near_a = map.get_adjecent_cells(a.0, a.1, 1);
+    near_a.iter().any(|&i| (map.cells()[i].0 | TOP) ^ vb == 0)
+}
+
+/// Whether the map is the same mirrored top to bottom (ignoring the top byte of each cell,
+/// allowing a neighbouring cell to stand in). Returns that and a map marking bit 0 on each
+/// mismatched pair; with `first_only` the check stops at the first mismatch.
+pub fn is_hz_symmetric(map: &Cellmap, first_only: bool) -> CellmapResult<(bool, Cellmap)> {
+    check(map)?;
+    let mut marks = Cellmap::like(map, 0);
+    let mut symmetric = true;
+    let last = map.rows() - 1;
+    'scan: for c in 0..map.cols() {
+        for r in 0..map.rows() / 2 {
+            if !mirrored_match(map, (r, c), (last - r, c)) {
+                marks.get_cell_mut(r, c).0 |= 1;
+                marks.get_cell_mut(last - r, c).0 |= 1;
+                symmetric = false;
+                if first_only {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    Ok((symmetric, marks))
+}
+
+/// Whether the map is the same mirrored left to right, as [`is_hz_symmetric`] does top to
+/// bottom; mismatches are marked with bit 1.
+pub fn is_vl_symmetric(map: &Cellmap, first_only: bool) -> CellmapResult<(bool, Cellmap)> {
+    check(map)?;
+    let mut marks = Cellmap::like(map, 0);
+    let mut symmetric = true;
+    let last = map.cols() - 1;
+    'scan: for c in 0..map.cols() / 2 {
+        for r in 0..map.rows() {
+            if !mirrored_match(map, (r, c), (r, last - c)) {
+                marks.get_cell_mut(r, c).0 |= 2;
+                marks.get_cell_mut(r, last - c).0 |= 2;
+                symmetric = false;
+                if first_only {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    Ok((symmetric, marks))
+}
+
+/// Which mirror symmetries the map has: bit 0 top to bottom, bit 1 left to right. The map
+/// returned alongside is empty.
+pub fn is_symmetric(map: &Cellmap, first_only: bool) -> CellmapResult<(u8, Cellmap)> {
+    check(map)?;
+    let mut flags = 0;
+    if let Ok((true, _)) = is_hz_symmetric(map, first_only) {
+        flags = 1;
+    }
+    if let Ok((true, _)) = is_vl_symmetric(map, first_only) {
+        flags |= 2;
+    }
+    Ok((flags, Cellmap::like(map, 0)))
+}
+
+/// What the cells of a circular element hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CircularStructuralElementType {
+    /// `value` inside the circle, 0 outside.
+    Flat = 0,
+    /// `value` less the distance inside, 0 outside.
+    Cone = 1,
+    /// `value` inside, minus `value` outside.
+    FlatSigned = 2,
+    /// `value` less the distance, inside and out.
+    ConeSigned = 3,
+}
+
+fn cone_value(rows: u32, cols: u32, r: u32, c: u32, value: u64) -> i64 {
+    let half_r = rows >> 1;
+    let half_c = cols >> 1;
+    let dy = (half_r as i32 - r as i32).abs() as f64 * (value as f64 / half_r as f64);
+    let dx = (half_c as i32 - c as i32).abs() as f64 * (value as f64 / half_c as f64);
+    let d = (dx * dx + dy * dy).sqrt().floor();
+    (value as i64).wrapping_sub(d as i64)
+}
+
+/// A circle (an ellipse for unequal sizes) as a structuring element of `rows` by `cols`
+/// cells centred on its middle cell, distances scaled so the edge lies at `value`. Fails
+/// below 4 cells either way.
+pub fn make_circular_structural_element(
+    res: crate::cellmap::Resolution,
+    rows: u32,
+    cols: u32,
+    value: u64,
+    kind: CircularStructuralElementType,
+) -> CellmapResult<crate::structuring_element::StructuringElement> {
+    if rows < 4 || cols < 4 {
+        return Err(CellmapError::Empty);
+    }
+    let mut map = Cellmap::with_size(res, rows, cols, 0);
+    for r in 0..rows {
+        for c in 0..cols {
+            let diff = cone_value(rows, cols, r, c, value);
+            let v = if diff < 0 {
+                match kind {
+                    CircularStructuralElementType::Flat | CircularStructuralElementType::Cone => 0,
+                    CircularStructuralElementType::FlatSigned => value.wrapping_neg(),
+                    CircularStructuralElementType::ConeSigned => diff as u64,
+                }
+            } else {
+                match kind {
+                    CircularStructuralElementType::Flat | CircularStructuralElementType::FlatSigned => value,
+                    _ => diff as u64,
+                }
+            };
+            *map.get_cell_mut(r, c) = Cell(v);
+        }
+    }
+    Ok(crate::structuring_element::StructuringElement::new(map, rows >> 1, cols >> 1))
+}
+
+/// A square circular element of `size` cells.
+pub fn make_square_circular_structural_element(
+    res: crate::cellmap::Resolution,
+    size: u32,
+    value: u64,
+    kind: CircularStructuralElementType,
+) -> CellmapResult<crate::structuring_element::StructuringElement> {
+    make_circular_structural_element(res, size, size, value, kind)
+}
+
+/// How closeness to a circle is scored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CircularCheckLogic {
+    /// Cone weights inside the inscribed circle, weights 3.65 times steeper outside it.
+    Penalised = 0,
+    /// One per filled cell inside, the cone value outside.
+    Counted = 1,
+    /// Cone weights inside and out.
+    Weighted = 2,
+}
+
+/// How close to a circle a shape scored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CircularCheckTolarance {
+    /// Not circular.
+    None = 0,
+    /// Above 98 %.
+    Tight = 1,
+    /// Above 96 %, up to 98 %.
+    Medium = 2,
+    /// Above 94 %, up to 96 %.
+    Loose = 4,
+}
+
+/// The cone over the map's size, its height half the larger side; none below 4 cells.
+fn circle_cone(map: &Cellmap, scale: f64) -> Option<Vec<i64>> {
+    let (rows, cols) = (map.rows(), map.cols());
+    if rows < 4 || cols < 4 {
+        return None;
+    }
+    let half = if cols <= rows { rows >> 1 } else { cols >> 1 } as u64;
+    let value = (half as f64 * scale) as u64;
+    let mut out = Vec::with_capacity((rows * cols) as usize);
+    for r in 0..rows {
+        for c in 0..cols {
+            out.push(cone_value(rows, cols, r, c, value));
+        }
+    }
+    Some(out)
+}
+
+fn circle_score(map: &Cellmap, logic: CircularCheckLogic) -> f64 {
+    let Some(cone) = circle_cone(map, 1.0) else {
+        return 0.0;
+    };
+    let weights: Vec<i64> = match logic {
+        CircularCheckLogic::Penalised => {
+            let Some(steep) = circle_cone(map, 3.65) else {
+                return 0.0;
+            };
+            cone.iter().zip(&steep).map(|(&a, &b)| if a < 1 { b } else { a }).collect()
+        }
+        CircularCheckLogic::Counted => cone.iter().map(|&a| if a > 0 { 1 } else { a }).collect(),
+        CircularCheckLogic::Weighted => cone.clone(),
+    };
+    let total: i64 = cone.iter().filter(|&&a| a >= 1).sum();
+    let score: i64 = map
+        .cells()
+        .iter()
+        .zip(&weights)
+        .map(|(c, &w)| if c.0 == 0 { 0 } else { w })
+        .sum();
+    (score as f64 * 100.0) / total as f64
+}
+
+/// Whether a shape is round: its filled outline is scored against a circle over its box.
+/// Returns (circular, score in percent, tolerance band). A shape with no outline cells left
+/// scores 100 and is not circular.
+pub fn is_circular(
+    map: &Cellmap,
+    logic: CircularCheckLogic,
+) -> CellmapResult<(bool, f64, CircularCheckTolarance)> {
+    check(map)?;
+    let mut shape = map.clone();
+    shape.trim(side::ALL);
+    let _ = fill_convex_cellmap(&mut shape);
+    let mut outline = shape.clone();
+    isolate_edge_cells_of_convex_cellmap(&mut outline)?;
+    if outline.cells().is_empty() {
+        return Ok((false, 100.0, CircularCheckTolarance::None));
+    }
+    let percent = circle_score(&shape, logic);
+    if 94.0 < percent {
+        let band = if percent <= 98.0 {
+            if 96.0 < percent {
+                CircularCheckTolarance::Medium
+            } else {
+                CircularCheckTolarance::Loose
+            }
+        } else {
+            CircularCheckTolarance::Tight
+        };
+        return Ok((true, percent, band));
+    }
+    Ok((false, percent, CircularCheckTolarance::None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +813,23 @@ mod tests {
         assert_eq!((m.rows(), m.cols()), (2, 7));
         assert_eq!(m.get_cell(0, 6), Cell(1));
         assert_eq!(m.get_cell(0, 3), Cell(0));
+    }
+
+    #[test]
+    fn a_disc_is_circular_and_a_bar_is_not() {
+        let mut disc = Cellmap::with_size(res(), 21, 21, 0);
+        for r in 0..21i32 {
+            for c in 0..21i32 {
+                if (r - 10) * (r - 10) + (c - 10) * (c - 10) <= 100 {
+                    *disc.get_cell_mut(r as u32, c as u32) = Cell(1);
+                }
+            }
+        }
+        let (round, percent, _) = is_circular(&disc, CircularCheckLogic::Weighted).unwrap();
+        assert!(round, "{percent}");
+        let bar = Cellmap::with_size(res(), 4, 20, 1);
+        assert!(!is_circular(&bar, CircularCheckLogic::Penalised).unwrap().0);
+        assert_eq!(is_symmetric(&disc, false).unwrap().0, 3);
     }
 
     #[test]
