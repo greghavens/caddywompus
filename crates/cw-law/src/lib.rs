@@ -25,6 +25,7 @@ mod interval;
 mod inverse;
 pub mod law;
 pub mod lawcur;
+pub mod lawfit;
 mod make;
 mod minrot;
 mod multicur;
