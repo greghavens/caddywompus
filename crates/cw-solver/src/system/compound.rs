@@ -1606,8 +1606,8 @@ impl ConstraintSystem {
                         self.next_seq(),
                         Constraint2D::EqualEllipses {
                             geom: *geom,
-                            ellipse1: ellipse1.clone(),
-                            ellipse2: ellipse2.clone(),
+                            ellipse1: *ellipse1,
+                            ellipse2: *ellipse2,
                         },
                     ),
                     (
