@@ -28,6 +28,7 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::Perpendicular { .. } => "Perpendicular",
         Constraint2D::Parallel { .. } => "Parallel",
         Constraint2D::TangentCircles { .. } => "TangentCircles",
+        Constraint2D::TangentLineCircle { .. } => "TangentLineCircle",
         Constraint2D::PointOnLine { .. } => "PointOnLine",
         Constraint2D::MirroredPoints { .. } => "MirroredPoints",
         Constraint2D::CircleDistance { .. } => "CircleDistance",
@@ -194,6 +195,14 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 swap: false,
             },
         ),
+        (
+            "TangentLineCircle",
+            Constraint2D::TangentLineCircle {
+                geom: geom(),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+            },
+        ),
     ]
 }
 
@@ -208,10 +217,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
 }
 
 #[test]
