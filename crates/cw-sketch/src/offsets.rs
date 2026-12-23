@@ -845,13 +845,13 @@ fn child_geometry(
             Shape::Circle(_) => Some((
                 CurveKind::Circle,
                 CurveGeometry::Circle(
-                    Circle3D::create_by_center(*center, *normal, *radius).map_err(|_| failed())?,
+                    Circle3D::create_proper(*center, *normal, *radius).map_err(|_| failed())?,
                 ),
             )),
             _ => Some((
                 CurveKind::Arc,
                 CurveGeometry::Arc(
-                    Arc3D::create_by_center(
+                    Arc3D::create_proper(
                         *center,
                         *normal,
                         *u,
@@ -1288,7 +1288,7 @@ mod tests {
 
     /// An arc about the sketch normal, counter-clockwise from `start` to `end` (radians).
     fn push_arc(s: &mut Sketch, c: Point3, r: f64, start: f64, end: f64) -> EntityId {
-        let arc = Arc3D::create_by_center(c, Vector3::Z, Vector3::X, r, start, end).expect("arc");
+        let arc = Arc3D::create_proper(c, Vector3::Z, Vector3::X, r, start, end).expect("arc");
         s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![])
     }
 
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn closed_circles_grow_outward_and_single_arcs_follow_their_direction() {
         let mut s = sketch();
-        let circle = Circle3D::create_by_center(p(1.0, 1.0), Vector3::Z, 2.0).unwrap();
+        let circle = Circle3D::create_proper(p(1.0, 1.0), Vector3::Z, 2.0).unwrap();
         let id = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
         for (d, r) in [(0.3, 2.3), (-0.7, 1.3)] {
             let c = s.add_offset2(&input(&s, &[id], d)).unwrap();
@@ -1470,7 +1470,7 @@ mod tests {
             }
         }
         // A circle whose normal is −Z still flows counter-clockwise about the sketch normal.
-        let flipped = Circle3D::create_by_center(p(1.0, 1.0), -Vector3::Z, 2.0).unwrap();
+        let flipped = Circle3D::create_proper(p(1.0, 1.0), -Vector3::Z, 2.0).unwrap();
         let id = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(flipped), vec![]);
         let c = s.add_offset2(&input(&s, &[id], 0.3)).unwrap();
         match curve_of(&s, c.child_curve_ids()[0]).curve {
@@ -1599,7 +1599,7 @@ mod tests {
     #[test]
     fn an_ellipse_offsets_to_a_spline_at_the_distance() {
         let mut s = sketch();
-        let e = Ellipse3D::create(p(0.0, 0.0), Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
+        let e = Ellipse3D::create_proper(p(0.0, 0.0), Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
         let geometry = CurveGeometry::Ellipse(e);
         let id = s.push_curve(CurveKind::Ellipse, geometry.clone(), vec![]);
         let c = s.add_offset2(&input(&s, &[id], 0.1)).unwrap();
@@ -1627,7 +1627,7 @@ mod tests {
     fn a_spline_child_joins_its_neighbours() {
         // An elliptical arc (2, 0) → (0, 1) counter-clockwise, then a line on to (−3, 1).
         let mut s = sketch();
-        let arc = EllipticalArc3D::create(
+        let arc = EllipticalArc3D::create_proper(
             p(0.0, 0.0),
             Vector3::Z,
             Vector3::X,
@@ -1697,7 +1697,7 @@ mod tests {
         let err = s.add_offset2(&input(&s, &[a, b, c], 0.1)).unwrap_err();
         assert_eq!(err, SketchError::OffsetInput("not_simple_chain"));
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-        let circle = Circle3D::create_by_center(p(5.0, 0.0), Vector3::Z, 1.0).unwrap();
+        let circle = Circle3D::create_proper(p(5.0, 0.0), Vector3::Z, 1.0).unwrap();
         let circle = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
         let err = s.add_offset2(&input(&s, &[a, circle], 0.1)).unwrap_err();
         assert_eq!(err, SketchError::OffsetInput("not_simple_chain"));
@@ -1730,7 +1730,7 @@ mod tests {
         let dim = c.dimension().expect("dimension");
         assert!(s.dimensions().iter().any(|d| d.id() == dim));
         // On an ellipse the point is measured to the true nearest point.
-        let e = Ellipse3D::create(p(10.0, 0.0), Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
+        let e = Ellipse3D::create_proper(p(10.0, 0.0), Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
         let id = s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(e), vec![]);
         let t: f64 = 0.7;
         let mut off = input(&s, &[id], 0.1);
@@ -1909,7 +1909,7 @@ mod tests {
             .unwrap();
         assert_near(line_of(&s, ids[0]).start(), p(1.0, 0.7));
         // A circle with the direction point outside grows.
-        let circle = Circle3D::create_by_center(p(0.0, 0.0), Vector3::Z, 1.0).unwrap();
+        let circle = Circle3D::create_proper(p(0.0, 0.0), Vector3::Z, 1.0).unwrap();
         let cid = s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![]);
         let ids = s
             .offset(&[curve_of(&s, cid)], p(3.0, 0.0), Some(0.3))
