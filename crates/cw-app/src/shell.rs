@@ -244,6 +244,19 @@ impl Prompter for DesktopPrompter {
     }
 }
 
+/// Commands that do what another command does: the Simulation workspace's copies of the
+/// selection, visibility and measure tools, and Compute Unresolved (computing all also
+/// computes what is unresolved).
+const ALIASES: [(&str, &str); 7] = [
+    ("SimIsolateCommand", "IsolateCmd"),
+    ("SimUnisolateCommand", "UnisolateCmd"),
+    ("SimMeasureCommand", "MeasureCommand"),
+    ("SimSelectBodiesBySizeCommand", "FusionSelectBodiesBySizeCommand"),
+    ("SimSelectByInvertCommand", "SelectByInvertCommand"),
+    ("SimVisibilityAllCommand", "ShowAllBodiesCmd"),
+    ("FusionComputeUnresolvedCommand", "FusionComputeAllCommand"),
+];
+
 /// A drag in the viewport.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Drag {
@@ -461,6 +474,9 @@ impl Shell {
     /// Whether a command id can run now.
     #[must_use]
     pub fn is_available(&self, id: &str) -> bool {
+        if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == id) {
+            return self.is_available(target);
+        }
         SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
             || crate::material_dialogs::IDS.contains(&id)
@@ -495,6 +511,10 @@ impl Shell {
     /// Runs a command by id with its argument, using `prompter` for questions.
     pub fn run_command(&mut self, id: &str, argument: &str, prompter: &mut dyn Prompter) {
         self.status.clear();
+        if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == id) {
+            self.run_command(target, argument, prompter);
+            return;
+        }
         match id {
             "NewDocumentCommand" => {
                 self.app.new_design();
