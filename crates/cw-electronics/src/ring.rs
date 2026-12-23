@@ -142,7 +142,7 @@ pub fn ring_size(
     } else if s.variant.is_some_and(|v| v.is_inner()) {
         out.own = 0;
     }
-    let ring = if s.calculated {
+    let ring = if s.parameter_type != crate::rule::SizingType::Absolute {
         crate::outline::round(f64::from(input.drill) * s.percentage)
             .max(s.minimum)
             .min(s.maximum)
@@ -410,10 +410,20 @@ mod tests {
     }
 
     #[test]
+    fn an_undefined_sizing_type_sizes_as_calculated() {
+        let mut set = builtin_rule_set();
+        let s = set.builtin_mut(29).unwrap().sizing.as_mut().unwrap();
+        s.parameter_type = crate::rule::SizingType::Undefined;
+        s.absolute = 1;
+        let r = ring_size(&set, 1, 16, 1, via(40 * MIL, 0), None).unwrap();
+        assert_eq!(r.ring, 10 * MIL);
+    }
+
+    #[test]
     fn an_absolute_ring_ignores_the_drill() {
         let mut set = builtin_rule_set();
         let s = set.builtin_mut(26).unwrap().sizing.as_mut().unwrap();
-        s.calculated = false;
+        s.parameter_type = crate::rule::SizingType::Absolute;
         s.absolute = 12 * MIL;
         let pad = RingInput {
             object: RingObject::Pad { exact: false },
