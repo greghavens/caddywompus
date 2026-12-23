@@ -1792,7 +1792,7 @@ fn mirror_entity(
                     let stored = match curve {
                         Some(n) => {
                             let mut n = n.clone();
-                            n.transform_by(&m).map_err(|_| degenerate.clone())?;
+                            n.transform_by(&m);
                             Some(n)
                         }
                         None => None,
@@ -2019,7 +2019,7 @@ pub(crate) fn conic_nurbs(
 fn split_uneven_spans(curve: &mut NurbsCurve3) -> Option<()> {
     const MAX_INSERTIONS: usize = 64;
     let speed = |c: &NurbsCurve3, u: f64| {
-        let d = c.eval_mapped(u, 1)[1];
+        let d = c.eval_at(u, 1)[1];
         Vector3::new(d[0], d[1], d[2]).length()
     };
     let weight = |c: &NurbsCurve3, u: f64| {
@@ -2433,8 +2433,7 @@ pub(crate) fn transform_curve(
             let stored = match curve {
                 Some(n) => {
                     let mut n = n.clone();
-                    n.transform_by(m)
-                        .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+                    n.transform_by(m);
                     Some(n)
                 }
                 None => None,
@@ -4542,7 +4541,7 @@ mod tests {
         let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
         let u = crate::spline_fit::fit_parameters(&fit).unwrap();
         let t = (u[1] + u[2]) / 2.0;
-        let d = curve.eval_mapped(curve.map_parameter(t), 0)[0];
+        let d = curve.eval_at(t, 0)[0];
         let split = Point3::new(d[0], d[1], d[2]);
         let out = s.split(spline, split, true).unwrap();
         assert_eq!(out.len(), 3);
@@ -4582,7 +4581,7 @@ mod tests {
         let spline = s.add_fitted_spline(&args).unwrap();
         let curve = crate::spline_fit::fitted_curve(&fit).unwrap();
         let on = |c: &NurbsCurve3, t: f64| {
-            let d = c.eval_mapped(c.map_parameter(t), 0)[0];
+            let d = c.eval_at(t, 0)[0];
             Point3::new(d[0], d[1], d[2])
         };
         let split = on(&curve, 0.25);
@@ -4759,7 +4758,7 @@ mod tests {
         assert!(control_points[2].is_equal_to(Point3::new(3.0, 0.75, 0.0)));
         // A different conic: its middle passes (1.75, 1.1875), off the old curve.
         let half = *nurbs.knots().last().unwrap() * 0.5;
-        let mid = nurbs.eval_mapped(half, 0)[0];
+        let mid = nurbs.eval_at(half, 0)[0];
         assert!(Point3::new(mid[0], mid[1], mid[2]).is_equal_to(Point3::new(1.75, 1.1875, 0.0)));
         // The old end point was used by nothing else and is gone.
         assert!(s.entity_by_id(end_point).is_none());
@@ -5164,7 +5163,7 @@ mod tests {
                 // ρ/(1−ρ) = 1 and the clamped knots repeat each end three times over
                 // [0, L]: the shoulder is (−2.5, 2), so L = √3.25 + √7.25.
                 assert_eq!(nurbs.degree(), 2);
-                assert_eq!(nurbs.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+                assert_eq!(nurbs.weights(), Some(vec![1.0, 1.0, 1.0]));
                 let l = 3.25_f64.sqrt() + 7.25_f64.sqrt();
                 let knots = nurbs.knots();
                 assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
@@ -6268,15 +6267,15 @@ mod tests {
         .expect("plain");
         for i in 0..=16 {
             let u = l * f64::from(i) / 16.0;
-            let d = n.eval_mapped(u, 0)[0];
+            let d = n.eval_at(u, 0)[0];
             let p = Point3::new(d[0], d[1], d[2]);
-            let q = plain.eval_mapped(plain.closest_parameter(p), 0)[0];
+            let q = plain.eval_at(plain.closest_parameter(p), 0)[0];
             assert!(p.distance_to(Point3::new(q[0], q[1], q[2])) < 1e-9);
         }
         // An even conic gets none, and a ρ within 1e-10 of ½ is ½.
         let even = conic_nurbs(a, Point3::new(2.0, 2.0, 0.0), b, 0.5 + 5e-11).expect("conic");
         assert_eq!(even.knots().len(), 6);
-        assert_eq!(even.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+        assert_eq!(even.weights(), Some(vec![1.0, 1.0, 1.0]));
     }
 
     #[test]
