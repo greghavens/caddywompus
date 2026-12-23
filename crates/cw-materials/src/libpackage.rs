@@ -113,6 +113,138 @@ pub fn stream_records(data: &[u8]) -> Result<BTreeMap<u32, Vec<u8>>> {
     Ok(out)
 }
 
+/// Payload bytes per block.
+const PAYLOAD: usize = 0x80;
+
+/// A block stream being written: records are laid out in blocks of [`BLOCK_SIZE`] bytes.
+///
+/// A record of `n` bytes takes `ceil(n / 128)` consecutive blocks. Space comes from the first
+/// free run (by start block) long enough to hold it, taken from the run's start; when none
+/// is, the stream grows at its end. Freed runs merge with their neighbours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockStreamWriter {
+    data: Vec<u8>,
+    /// Free runs as `[start, end)` block ranges, ordered by start.
+    free: Vec<(u32, u32)>,
+}
+
+impl Default for BlockStreamWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BlockStreamWriter {
+    /// An empty stream: the header alone, with no free blocks.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut data = Vec::with_capacity(16);
+        for w in [BLOCK_SIZE, u32::MAX, u32::MAX, 0] {
+            data.extend_from_slice(&w.to_le_bytes());
+        }
+        Self {
+            data,
+            free: Vec::new(),
+        }
+    }
+
+    fn blocks(&self) -> u32 {
+        u32::try_from((self.data.len() - 16) / BLOCK_SIZE as usize).unwrap_or(u32::MAX)
+    }
+
+    /// Write a record and return its first block.
+    ///
+    /// # Panics
+    /// The record is empty (the product never writes one).
+    pub fn write(&mut self, record: &[u8]) -> u32 {
+        assert!(!record.is_empty(), "empty block-stream record");
+        let need = u32::try_from(record.len().div_ceil(PAYLOAD)).unwrap_or(u32::MAX);
+        let first = if let Some(i) = self.free.iter().position(|(s, e)| e - s >= need) {
+            let (s, e) = self.free[i];
+            if s + need == e {
+                self.free.remove(i);
+            } else {
+                self.free[i].0 = s + need;
+            }
+            s
+        } else {
+            let s = self.blocks();
+            self.data
+                .resize(self.data.len() + need as usize * BLOCK_SIZE as usize, 0);
+            s
+        };
+        for (k, chunk) in record.chunks(PAYLOAD).enumerate() {
+            let at = first + u32::try_from(k).unwrap_or(u32::MAX);
+            let last = (k + 1) * PAYLOAD >= record.len();
+            let o = 16 + at as usize * BLOCK_SIZE as usize;
+            let next = if last { u32::MAX } else { at + 1 };
+            let used = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+            self.data[o..o + 4].copy_from_slice(&next.to_le_bytes());
+            self.data[o + 4..o + 6].copy_from_slice(&used.to_le_bytes());
+            self.data[o + 6..o + 8].copy_from_slice(&u16::from(k == 0).to_le_bytes());
+            self.data[o + 8..o + 8 + chunk.len()].copy_from_slice(chunk);
+        }
+        first
+    }
+
+    /// Free the record starting at `first`, following its chain; each run of consecutive
+    /// blocks is returned to the free set and merged with its neighbours.
+    ///
+    /// # Errors
+    /// A block of the chain is out of range or the chain loops.
+    pub fn free(&mut self, first: u32) -> Result<()> {
+        let mut at = first;
+        let mut run = first;
+        for _ in 0..=self.blocks() {
+            if at >= self.blocks() {
+                return Err(bad("block index out of range"));
+            }
+            let o = 16 + at as usize * BLOCK_SIZE as usize;
+            let next = u32::from_le_bytes([
+                self.data[o],
+                self.data[o + 1],
+                self.data[o + 2],
+                self.data[o + 3],
+            ]);
+            if next != at + 1 {
+                self.release(run, at + 1);
+                if next == u32::MAX {
+                    return Ok(());
+                }
+                run = next;
+            }
+            at = next;
+        }
+        Err(bad("block chain loops"))
+    }
+
+    fn release(&mut self, start: u32, end: u32) {
+        let i = self.free.partition_point(|(s, _)| *s < start);
+        self.free.insert(i, (start, end));
+        if i + 1 < self.free.len() && self.free[i].1 == self.free[i + 1].0 {
+            self.free[i].1 = self.free[i + 1].1;
+            self.free.remove(i + 1);
+        }
+        if i > 0 && self.free[i - 1].1 == self.free[i].0 {
+            self.free[i - 1].1 = self.free[i].1;
+            self.free.remove(i);
+        }
+    }
+
+    /// The free runs, as `[start, end)` block ranges ordered by start.
+    #[must_use]
+    pub fn free_runs(&self) -> &[(u32, u32)] {
+        &self.free
+    }
+
+    /// The stream bytes. The header's free-list words stay at -1: how the product writes
+    /// them back on close is not part of this writer yet.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+}
+
 /// One table-of-contents entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocEntry {
@@ -350,6 +482,32 @@ mod tests {
             }
         }
         d
+    }
+
+    #[test]
+    fn writer_lays_records_out_in_consecutive_blocks_and_reuses_freed_runs() {
+        let mut w = BlockStreamWriter::new();
+        let a: Vec<u8> = (0..=255u8).cycle().take(300).collect();
+        let fa = w.write(&a);
+        let fb = w.write(b"bb");
+        let fc = w.write(&[7u8; 128]);
+        assert_eq!((fa, fb, fc), (0, 3, 4));
+        assert_eq!(w.bytes().len(), 16 + 5 * 0x88);
+        let r = stream_records(w.bytes()).unwrap();
+        assert_eq!(
+            (&r[&0], &r[&3][..], &r[&4][..]),
+            (&a, &b"bb"[..], &[7u8; 128][..])
+        );
+        // Block 2 holds the last 44 bytes of the first record.
+        let o = 16 + 2 * 0x88;
+        assert_eq!(&w.bytes()[o..o + 8], &[0xff, 0xff, 0xff, 0xff, 44, 0, 0, 0]);
+        w.free(fb).unwrap();
+        w.free(fa).unwrap();
+        assert_eq!(w.free_runs(), &[(0, 4)]);
+        // First fit, from the run's start.
+        assert_eq!(w.write(b"x"), 0);
+        assert_eq!(w.free_runs(), &[(1, 4)]);
+        assert_eq!(w.write(&[1u8; 400]), 5);
     }
 
     #[test]
