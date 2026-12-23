@@ -1,8 +1,8 @@
-//! The unstable introsort the engine orders its lists with.
+//! The unstable introsort and the stable merge sort the engine orders its lists with.
 //!
 //! Where the order of equal elements is observable (actions that start together, explode
 //! leaves with equal keys) the result must match element for element, so this is a direct
-//! port of the C++ standard-library sort of the Microsoft toolchain (Apache-2.0 WITH
+//! port of the C++ standard-library `sort` and `stable_sort` of the Microsoft toolchain (Apache-2.0 WITH
 //! LLVM-exception): insertion sort for ranges of at most 32 elements, otherwise quicksort
 //! with a median-of-three pivot (a ninther above 40 elements) and three-way partitioning,
 //! recursing into the smaller side, with a heap-sort fallback once the division budget
@@ -244,6 +244,215 @@ fn sort_heap<T, F: FnMut(&T, &T) -> bool>(
     }
 }
 
+/// Sorts `v` with the reference stable sort: insertion sort for at most 32 elements,
+/// otherwise each half (the first one rounded up) is sorted by insertion-sorting runs of 32
+/// and merging runs pairwise through a buffer of half the length, and the halves are then
+/// merged in place through that buffer. Only the comparisons the reference makes are made,
+/// so a `less` that is not a strict weak order gives the same result as there.
+pub fn stable_sort_by<T: Clone, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
+    let n = v.len();
+    if n <= INSERTION_MAX {
+        insertion_sort(v, 0, n, &mut less);
+        return;
+    }
+    let half = n / 2;
+    let mid = n - half;
+    let mut temp = Vec::with_capacity(mid);
+    buffered_merge_sort(v, 0, mid, &mut temp, &mut less);
+    buffered_merge_sort(v, mid, n, &mut temp, &mut less);
+    inplace_merge(v, 0, mid, n, &mut temp, &mut less);
+}
+
+/// Insertion-sorts runs of 32, then merges runs pairwise into the buffer and back until one
+/// run is left; the passes always come in pairs, so the result ends up in `v`.
+fn buffered_merge_sort<T: Clone, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    first: usize,
+    last: usize,
+    temp: &mut Vec<T>,
+    less: &mut F,
+) {
+    let count = last - first;
+    let mut start = first;
+    while last - start > INSERTION_MAX {
+        insertion_sort(v, start, start + INSERTION_MAX, less);
+        start += INSERTION_MAX;
+    }
+    insertion_sort(v, start, last, less);
+    if count <= INSERTION_MAX {
+        return;
+    }
+    let mut chunk = INSERTION_MAX;
+    loop {
+        let merged = chunked_merge(&v[first..last], chunk, less);
+        temp.clear();
+        temp.extend(merged);
+        chunk *= 2;
+        let back = chunked_merge(temp, chunk, less);
+        v[first..last].clone_from_slice(&back);
+        chunk *= 2;
+        if count <= chunk {
+            return;
+        }
+    }
+}
+
+/// One merge pass: adjacent runs of `chunk` merged pairwise, a trailing single run copied.
+fn chunked_merge<T: Clone, F: FnMut(&T, &T) -> bool>(
+    src: &[T],
+    chunk: usize,
+    less: &mut F,
+) -> Vec<T> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut first = 0;
+    let mut count = src.len();
+    while chunk < count {
+        let mid = first + chunk;
+        let end = mid + chunk.min(count - chunk);
+        let (mut l, mut r) = (first, mid);
+        loop {
+            if less(&src[r], &src[l]) {
+                out.push(src[r].clone());
+                r += 1;
+                if r == end {
+                    out.extend_from_slice(&src[l..mid]);
+                    break;
+                }
+            } else {
+                out.push(src[l].clone());
+                l += 1;
+                if l == mid {
+                    out.extend_from_slice(&src[r..end]);
+                    break;
+                }
+            }
+        }
+        count -= end - first;
+        first = end;
+    }
+    out.extend_from_slice(&src[first..]);
+    out
+}
+
+/// Merges the sorted `[first, mid)` and `[mid, last)` in place: leading elements already in
+/// place and trailing ones above the left run's highest are skipped, a single element left on
+/// either side is rotated into place, otherwise the shorter run (the left one on a tie) goes
+/// through the buffer.
+fn inplace_merge<T: Clone, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    mut first: usize,
+    mid: usize,
+    mut last: usize,
+    temp: &mut Vec<T>,
+    less: &mut F,
+) {
+    if mid == last {
+        return;
+    }
+    loop {
+        if first == mid {
+            return;
+        }
+        if less(&v[mid], &v[first]) {
+            break;
+        }
+        first += 1;
+    }
+    let highest = mid - 1;
+    loop {
+        last -= 1;
+        if mid == last {
+            v[first..=mid].rotate_right(1);
+            return;
+        }
+        if less(&v[last], &v[highest]) {
+            break;
+        }
+    }
+    last += 1;
+    let (count1, count2) = (mid - first, last - mid);
+    if count1 == 1 {
+        v[first..last].rotate_left(1);
+    } else if count1 <= count2 {
+        merge_buffer_left(v, first, mid, last, temp, less);
+    } else {
+        merge_buffer_right(v, first, mid, last, temp, less);
+    }
+}
+
+/// The left run goes to the buffer and is merged forwards; the right run's first element is
+/// known to come first.
+fn merge_buffer_left<T: Clone, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    first: usize,
+    mut mid: usize,
+    last: usize,
+    temp: &mut Vec<T>,
+    less: &mut F,
+) {
+    temp.clear();
+    temp.extend_from_slice(&v[first..mid]);
+    let mut out = first;
+    let mut left = 0;
+    v[out] = v[mid].clone();
+    out += 1;
+    mid += 1;
+    while mid != last {
+        if less(&v[mid], &temp[left]) {
+            v[out] = v[mid].clone();
+            mid += 1;
+        } else {
+            v[out] = temp[left].clone();
+            left += 1;
+            if left == temp.len() {
+                return;
+            }
+        }
+        out += 1;
+    }
+    v[out..last].clone_from_slice(&temp[left..]);
+}
+
+/// The right run goes to the buffer and is merged backwards; the left run's highest element
+/// is known to come last, and once one buffered element is left it goes to the front
+/// unasked.
+fn merge_buffer_right<T: Clone, F: FnMut(&T, &T) -> bool>(
+    v: &mut [T],
+    first: usize,
+    mid: usize,
+    last: usize,
+    temp: &mut Vec<T>,
+    less: &mut F,
+) {
+    temp.clear();
+    temp.extend_from_slice(&v[mid..last]);
+    let mut dest = last - 1;
+    v[dest] = v[mid - 1].clone();
+    let mut left = mid - 2;
+    let mut right = temp.len() - 1;
+    loop {
+        if less(&temp[right], &v[left]) {
+            dest -= 1;
+            v[dest] = v[left].clone();
+            if left == first {
+                v[first..dest].clone_from_slice(&temp[..=right]);
+                return;
+            }
+            left -= 1;
+        } else {
+            dest -= 1;
+            v[dest] = temp[right].clone();
+            right -= 1;
+            if right == 0 {
+                for i in (first..=left).rev() {
+                    v[i + 1] = v[i].clone();
+                }
+                v[first] = temp[0].clone();
+                return;
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
