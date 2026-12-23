@@ -72,6 +72,29 @@ pub(crate) trait RootFunction {
         true
     }
 
+    /// The function's period, or null when it is not periodic (the kernel's base answer).
+    fn period(&mut self) -> f64 {
+        NULL_VALUE
+    }
+
+    /// Whether the roots at `a` and `b` must not be merged, with the kernel's merge code
+    /// (0 for the base, which merges everything).
+    fn unmergeable(&mut self, _a: usize, _b: usize) -> Option<u32> {
+        None
+    }
+
+    /// A copy of `r` one period on (the kernel's base periodic copy of a root).
+    fn periodic_copy(&mut self, r: &Root) -> Root {
+        let p = self.period();
+        let mut c = self.new_root(r.at.periodic_copy(p), None);
+        if let Some(coi) = &r.coi_region {
+            c.coi_region = Some(coi.periodic_copy(p));
+        }
+        c.entry = r.entry;
+        c.leave = r.leave;
+        c
+    }
+
     /// Merges the root at `i` in the finder's list with the one after it, whose leaving
     /// side was not classified; returns the index the merge walk continues from.
     fn merge_roots(&mut self, i: usize) -> usize {
@@ -1549,6 +1572,125 @@ pub(crate) fn order<F: RootFunction + ?Sized>(f: &mut F) {
     }
 }
 
+/// The kernel's last pass over the roots: orders them, then merges each root with the
+/// following ones that the function crawls to without leaving its zero band; for a periodic
+/// function, also merges the last root with the first one, a period on.
+pub(crate) fn post_process<F: RootFunction + ?Sized>(f: &mut F) {
+    if f.state().roots.is_empty() {
+        return;
+    }
+    order(f);
+    // The far end reached so far from the current root, and whether the last step merged.
+    let mut reach: Option<Fval> = None;
+    let mut merged = false;
+    let mut cur = 0;
+    let mut next = 0;
+    while cur < f.state().roots.len() {
+        if !merged {
+            reach = None;
+            next = cur + 1;
+        }
+        loop {
+            if next >= f.state().roots.len() {
+                break;
+            }
+            merged = false;
+            if let Some(code) = f.unmergeable(cur, next) {
+                if code & !2 != 0 {
+                    break;
+                }
+                next += 1;
+                continue;
+            }
+            let from = *reach.get_or_insert_with(|| {
+                let r = &f.state().roots[cur];
+                r.coi_region.unwrap_or(r.at)
+            });
+            let to = f.state().roots[next].at;
+            if from.t < to.t {
+                let (code, out) = crawl(f, &from, &to);
+                match code {
+                    Crawl::Reached => {}
+                    Crawl::Near => {
+                        f.state().roots[cur].classify_leave(&out);
+                        break;
+                    }
+                    Crawl::Failed => {
+                        f.state().abort = 0;
+                        break;
+                    }
+                    Crawl::Exhausted => break,
+                }
+            }
+            let end = {
+                let r = &f.state().roots[next];
+                r.coi_region.unwrap_or(r.at)
+            };
+            if end.t > from.t {
+                reach = Some(end);
+            }
+            if next != cur + 1 {
+                let r = f.state().roots.remove(next);
+                f.state().roots.insert(cur + 1, r);
+            }
+            cur = f.merge_roots(cur);
+            next = cur + 1;
+            merged = true;
+        }
+        if !(merged && next >= f.state().roots.len()) {
+            merged = false;
+        }
+        cur += 1;
+    }
+    if f.period() == NULL_VALUE || f.state().roots.len() < 2 {
+        return;
+    }
+    let head = f.state().roots[0].clone();
+    let pc = f.periodic_copy(&head);
+    let last = f.state().roots.len() - 1;
+    let from = reach.unwrap_or_else(|| {
+        let r = &f.state().roots[last];
+        r.coi_region.unwrap_or(r.at)
+    });
+    f.state().roots.push(pc.clone());
+    if f.state().roots[last].at.t < pc.at.t {
+        if f.unmergeable(last, last + 1).is_some() {
+            f.state().roots.pop();
+            return;
+        }
+        let (code, out) = crawl(f, &from, &pc.at);
+        match code {
+            Crawl::Reached => {}
+            Crawl::Near => {
+                f.state().roots.pop();
+                f.state().roots[last].classify_leave(&out);
+                return;
+            }
+            Crawl::Failed => {
+                f.state().roots.pop();
+                f.state().abort = 0;
+                return;
+            }
+            Crawl::Exhausted => {
+                f.state().roots.pop();
+                return;
+            }
+        }
+    }
+    let res = f.merge_roots(last);
+    if res != last {
+        let kept = f.state().roots[res].clone();
+        let h = &mut f.state().roots[0];
+        if h.entry == RootType::Unknown {
+            h.entry = kept.entry;
+        }
+        if h.leave == RootType::Unknown {
+            h.leave = kept.leave;
+        }
+    }
+    f.state().roots.remove(0);
+}
+
 /// The kernel's cube root (the C library's `cbrt`).
 fn cube_root(x: f64) -> f64 {
     x.cbrt()
@@ -2182,5 +2324,41 @@ mod tests {
         order(&mut l);
         let ts: Vec<f64> = l.state.roots.iter().map(Root::t).collect();
         assert_eq!(ts, [0.1, 0.1, 0.3, 0.5]);
+    }
+
+    #[test]
+    fn post_processing_merges_roots_joined_by_the_zero_band() {
+        struct Band(Finder, f64);
+        impl RootFunction for Band {
+            fn state(&mut self) -> &mut Finder {
+                &mut self.0
+            }
+            fn epsilon(&self) -> f64 {
+                1e-10
+            }
+            fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
+                Some(Fval::new(t, self.1 * t, self.1, 0.0, 0))
+            }
+            fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
+                a.t == b.t
+            }
+        }
+        // Within the band all the way: the two roots become one.
+        let mut flat = Band(Finder::default(), 1e-11);
+        for t in [0.6, 0.2] {
+            let v = flat.fval(t, 0).unwrap();
+            flat.0.roots.push(Root::new(v, None));
+        }
+        post_process(&mut flat);
+        assert_eq!(flat.0.roots.len(), 1);
+        // Leaving the band between them: both stay, in order.
+        let mut steep = Band(Finder::default(), 1.0);
+        for t in [0.6, 0.2] {
+            let v = steep.fval(t, 0).unwrap();
+            steep.0.roots.push(Root::new(v, None));
+        }
+        post_process(&mut steep);
+        let ts: Vec<f64> = steep.0.roots.iter().map(Root::t).collect();
+        assert_eq!(ts, [0.2, 0.6]);
     }
 }
