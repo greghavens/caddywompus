@@ -27,13 +27,15 @@ pub enum LawError {
     Hard(u32),
     /// Input the kernel does not survive.
     Crash(&'static str),
+    /// Work this crate does not do yet (the kernel does it; the result would follow from it).
+    Unported(&'static str),
 }
 
 impl LawError {
     /// The kernel's error code (for a crash, the problem code).
     pub const fn code(self) -> u32 {
         match self {
-            Self::Problem | Self::Crash(_) => PROBLEM_CODE,
+            Self::Problem | Self::Crash(_) | Self::Unported(_) => PROBLEM_CODE,
             Self::Hard(code) => code,
         }
     }
@@ -45,6 +47,7 @@ impl fmt::Display for LawError {
             Self::Problem => write!(f, "law problem ({PROBLEM_CODE})"),
             Self::Hard(code) => write!(f, "law error {code}"),
             Self::Crash(what) => write!(f, "law input the kernel does not survive: {what}"),
+            Self::Unported(what) => write!(f, "law work not done yet: {what}"),
         }
     }
 }
@@ -107,5 +110,24 @@ impl Problems for Session {
 
     fn checks_skipped(&self) -> bool {
         self.carry_on && self.found
+    }
+}
+
+/// A number as the kernel turns it into an integer: a problem when it lies outside the 32-bit
+/// range, then truncated (outside the range and NaN become the lowest integer).
+pub(crate) fn safe_int(problems: &mut dyn Problems, x: f64) -> Result<i32> {
+    if !(-2_147_483_648.0..=2_147_483_647.0).contains(&x) && !x.is_nan() {
+        problems.problem()?;
+    }
+    Ok(truncate(x))
+}
+
+/// The processor's truncating conversion: values outside the 32-bit range and NaN become the
+/// lowest integer.
+pub(crate) fn truncate(x: f64) -> i32 {
+    if x.is_nan() || !(-2_147_483_649.0..2_147_483_648.0).contains(&x) {
+        i32::MIN
+    } else {
+        x as i32
     }
 }
