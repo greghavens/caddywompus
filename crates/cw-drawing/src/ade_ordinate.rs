@@ -11,6 +11,13 @@ pub const ORDINATE_FOOTPRINT: u64 = 0x2000_0000_0000;
 /// The ordinate step's default priority.
 pub const ORDINATE_PRIORITY: i64 = 2500;
 
+/// The symmetric-with-ordinate step's footprint bit (its end-to-end dimensions; its
+/// ordinates carry the ordinate step's).
+pub const SYMMETRIC_ORDINATE_FOOTPRINT: u64 = 0x8000_0000_0000;
+
+/// The symmetric-with-ordinate step's default priority.
+pub const SYMMETRIC_ORDINATE_PRIORITY: i64 = 100;
+
 /// The tolerance two coordinates are the same within.
 const TOLERANCE: f64 = 1e-6;
 
@@ -43,8 +50,9 @@ pub fn origin(view: &EngineViewData, datum: i32) -> Option<usize> {
     out
 }
 
-/// Dimensions along one axis from the origin to every coordinate of a view; the origin
+/// Dimensions along one axis from the origin to every coordinate of `points`; the origin
 /// becomes the view's fixed point.
+#[allow(clippy::too_many_arguments)]
 fn ordinate_axis(
     views: &[EngineViewData],
     recipe: &mut DimensionRecipe,
@@ -52,9 +60,10 @@ fn ordinate_axis(
     datum: i32,
     axis: usize,
     origin: Option<usize>,
+    points: &[usize],
     priority: i64,
 ) {
-    if views[v].dims.is_empty() {
+    if points.is_empty() {
         return;
     }
     let helper = AxisAlignedHelper::new(views, v, axis, [ORDINATE_FOOTPRINT, 0, 0, 0], priority);
@@ -68,8 +77,7 @@ fn ordinate_axis(
     if let Some(o) = origin {
         recipe.fixed_points.push((v, o));
     }
-    let all: Vec<usize> = (0..views[v].dims.len()).collect();
-    let sorted = sort_dimension_points(&views[v], axis, &all);
+    let sorted = sort_dimension_points(&views[v], axis, points);
     if sorted.len() <= 1 {
         return;
     }
@@ -103,8 +111,120 @@ pub fn run_ordinate_step(views: &[EngineViewData], recipe: &mut DimensionRecipe,
         } else {
             origin(&views[v], datum)
         };
-        ordinate_axis(views, recipe, v, datum, 1, o, priority);
-        ordinate_axis(views, recipe, v, datum, 0, o, priority);
+        let all: Vec<usize> = (0..views[v].dims.len()).collect();
+        ordinate_axis(views, recipe, v, datum, 1, o, &all, priority);
+        ordinate_axis(views, recipe, v, datum, 0, o, &all, priority);
+    }
+}
+
+/// The point of a loop on the datum's side: the first with the lowest or highest `x`
+/// (`horizontal`) or `y`, toward the datum corner; for a fixed-point datum, the first
+/// nearest `origin` in that coordinate.
+#[must_use]
+pub fn datum_point(
+    view: &EngineViewData,
+    points: &[usize],
+    datum: i32,
+    horizontal: bool,
+    origin: [f64; 3],
+) -> Option<usize> {
+    let toward_max = if horizontal {
+        matches!(datum, 1 | 3)
+    } else {
+        matches!(datum, 2 | 3)
+    };
+    let mut best = if toward_max && datum != 4 {
+        f64::MIN_POSITIVE
+    } else {
+        f64::MAX
+    };
+    let k = usize::from(!horizontal);
+    let mut out = None;
+    for &d in points {
+        let mut c = view.dims[d].position[k];
+        if datum == 4 {
+            c = (c - origin[k]).abs();
+        }
+        let better = if toward_max && datum != 4 {
+            c > best
+        } else {
+            c < best
+        };
+        if better {
+            out = Some(d);
+        }
+        best = if toward_max && datum != 4 {
+            best.max(c)
+        } else {
+            best.min(c)
+        };
+    }
+    out
+}
+
+/// Run the symmetric-with-ordinate step on every view whose loops all have their symmetry
+/// known, until the recipe is full. For the first loop of each group of same loops:
+/// across a symmetric direction the loop is dimensioned end to end, and in that direction
+/// only its datum-side point stays among the view's points. Then ordinates run from the
+/// origin over the remaining points, vertically and then horizontally.
+pub fn run_symmetric_with_ordinate_step(
+    views: &[EngineViewData],
+    recipe: &mut DimensionRecipe,
+    priority: i64,
+) {
+    for v in 0..views.len() {
+        if recipe.is_limit_reached() {
+            break;
+        }
+        let view = &views[v];
+        let Some(loops) = &view.loops else {
+            continue;
+        };
+        if loops.loops.is_empty()
+            || loops.symmetry.is_empty()
+            || loops.loops.len() != loops.symmetry.len()
+        {
+            continue;
+        }
+        let datum = recipe.settings.datum;
+        let fixed = recipe.fixed_point(v);
+        let o = if datum == 4 && fixed.is_some() {
+            fixed
+        } else {
+            origin(view, datum)
+        };
+        let at = o.map(|o| view.dims[o].position).unwrap_or([0.0; 3]);
+        let mut horizontal: Vec<usize> = (0..view.dims.len()).collect();
+        let mut vertical = horizontal.clone();
+        for group in &loops.same_loops {
+            let Some(&first) = group.first() else {
+                continue;
+            };
+            let (Some(lp), Some(&symmetry)) = (loops.loops.get(first), loops.symmetry.get(first))
+            else {
+                continue;
+            };
+            for (bit, list, flag) in [(2u8, &mut horizontal, true), (1, &mut vertical, false)] {
+                if symmetry & bit == 0 {
+                    continue;
+                }
+                crate::ade_symmetric::end_to_end(
+                    views,
+                    recipe,
+                    v,
+                    &lp.points,
+                    usize::from(!flag),
+                    SYMMETRIC_ORDINATE_FOOTPRINT,
+                    priority,
+                );
+                list.retain(|d| !lp.points.contains(d));
+                if let Some(d) = datum_point(view, &lp.points, datum, flag, at) {
+                    list.push(d);
+                }
+            }
+        }
+        ordinate_axis(views, recipe, v, datum, 1, o, &vertical, priority);
+        ordinate_axis(views, recipe, v, datum, 0, o, &horizontal, priority);
     }
 }
 
@@ -194,5 +314,48 @@ mod tests {
             vec![(LinearDirection::Y, 60.0), (LinearDirection::X, 100.0)]
         );
         assert_eq!(r.fixed_point(0), origin(&e.views[0], 0));
+    }
+
+    #[test]
+    fn a_symmetric_block_is_dimensioned_end_to_end_and_its_ordinates_have_one_point_each() {
+        let e = block_front();
+        let mut r = DimensionRecipe::new(RecipeSettings::default());
+        run_symmetric_with_ordinate_step(&e.views, &mut r, SYMMETRIC_ORDINATE_PRIORITY);
+        let got: Vec<(LinearDirection, f64, u64)> = r
+            .groups
+            .iter()
+            .map(|g| {
+                let c = &r.constraints[g.members[0]];
+                let ConstraintKind::Linear(l) = &c.kind else {
+                    panic!("not linear");
+                };
+                (l.direction, l.measuring_distance(&e.views), c.footprint[0])
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (LinearDirection::X, 100.0, SYMMETRIC_ORDINATE_FOOTPRINT),
+                (LinearDirection::Y, 60.0, SYMMETRIC_ORDINATE_FOOTPRINT)
+            ]
+        );
+        assert_eq!(r.fixed_point(0), origin(&e.views[0], 0));
+    }
+
+    #[test]
+    fn the_datum_point_of_a_loop_lies_toward_the_datum_corner() {
+        let e = block_front();
+        let view = &e.views[0];
+        let all: Vec<usize> = (0..view.dims.len()).collect();
+        let x = |d: usize| view.dims[d].position[0];
+        let y = |d: usize| view.dims[d].position[1];
+        let lo_x = all.iter().map(|&d| x(d)).fold(f64::MAX, f64::min);
+        let hi_y = all.iter().map(|&d| y(d)).fold(f64::MIN, f64::max);
+        let p = datum_point(view, &all, 2, true, [0.0; 3]).unwrap();
+        assert_eq!(x(p), lo_x);
+        let p = datum_point(view, &all, 2, false, [0.0; 3]).unwrap();
+        assert_eq!(y(p), hi_y);
+        let p = datum_point(view, &all, 4, true, [lo_x + 1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(x(p), lo_x);
     }
 }
