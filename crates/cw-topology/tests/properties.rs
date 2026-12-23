@@ -141,10 +141,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                     })
                     .collect();
                 TopologyParts {
-                    vertices: vertices
-                        .iter()
-                        .map(|point| Vertex { point: *point })
-                        .collect(),
+                    vertices: vertices.iter().map(|point| Vertex::new(*point)).collect(),
                     edges: edges
                         .iter()
                         .map(|curve| Edge {
@@ -153,6 +150,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                             end: VertexId::new(0),
                             reversed: false,
                             range: None,
+                            coedge: None,
                         })
                         .collect(),
                     coedges,
@@ -302,6 +300,7 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             end: VertexId::new(0),
             reversed: false,
             range: None,
+            coedge: None,
         }],
         coedges: vec![
             CoEdge::in_loop_of(EdgeId::new(0), LoopId::new(0), true),
