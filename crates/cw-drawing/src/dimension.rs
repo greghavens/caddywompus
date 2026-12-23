@@ -518,7 +518,7 @@ pub(crate) struct Measured {
 
 impl Drawing {
     fn geometry_of(&self, c: CurveRef) -> Option<&ViewGeometry> {
-        self.view(c.view).ok()?.curve(c.handle).map(|r| &r.geometry)
+        self.view(c.view).ok()?.attached(c.handle).map(|(g, _)| g)
     }
 
     pub(crate) fn attachment_point(&self, a: &Attachment) -> Option<Point2> {
@@ -1020,7 +1020,7 @@ impl Drawing {
         let Ok(view) = self.view(start.curve.view) else {
             return false;
         };
-        let origin = |a: Attachment| view.curve(a.curve.handle).map(|c| c.origin);
+        let origin = |a: Attachment| view.attached(a.curve.handle).map(|(_, o)| o);
         let (
             Some(CurveOrigin::Silhouette { body, face }),
             Some(CurveOrigin::Silhouette {
