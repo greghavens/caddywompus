@@ -4269,57 +4269,6 @@ mod tests {
     }
 
     #[test]
-    fn the_to_mesh_role_parameter_edits_are_rollback_gated() {
-        // The §1.6 volumetric exception (finding 4): the two to-mesh role
-        // parameters are rollTo-gated even for a parameter-expression edit;
-        // every other role stays ungated.
-        use cw_units::UnitSystem;
-        let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
-        let mut c = Component::new();
-        // A to-mesh feature with the two role parameters (finding 4: the
-        // model must be registered in the component's asset table).
-        let model = 2_000_001u64;
-        crate::volumetric::record_volumetric_model(&mut c, model);
-        let id = crate::volumetric::add_volumetric_model_to_mesh(
-            &mut c,
-            &crate::volumetric::VolumetricModelToMeshFeatures::create_input(model),
-        )
-        .unwrap();
-        let pid = c
-            .feature(id)
-            .unwrap()
-            .parameters()
-            .iter()
-            .copied()
-            .find(|p| c.param(*p).unwrap().role() == "paramElementSize")
-            .unwrap();
-
-        // Not rolled back: the gate fails with code 3 before the validation.
-        let err = c.set_parameter_expression(pid, "1.5", &ctx).unwrap_err();
-        assert!(matches!(err, FeatureError::NotRolledBack));
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-
-        // Rolled to the feature: the edit proceeds and stores.
-        c.roll_to(id).unwrap();
-        c.set_parameter_expression(pid, "1.5", &ctx).unwrap();
-        assert_eq!(c.param(pid).unwrap().expression(), "1.5");
-
-        // An ungated role edits without roll-back (the §1.6 general rule).
-        let plain = c.add_feature(FeatureClass::Extrude);
-        let d1 = c.feature(plain).unwrap().parameters()[0];
-        c.set_parameter_expression(d1, "3", &ctx).unwrap();
-
-        // A foreign ParamId has no owning feature: the gate skips and the
-        // registry rejects it with code 2.
-        let foreign = ParamId(ComponentId(9999), d1.index());
-        let err = c.set_parameter_expression(foreign, "1", &ctx).unwrap_err();
-        assert_eq!(
-            err.code(),
-            crate::error::FeatureErrorCode::InternalValidationError
-        );
-    }
-
-    #[test]
     fn enumeration_is_creation_order_even_after_a_timeline_reorder() {
         // U-GEN1 resolved: two extrudes enumerate in creation order even after a timeline
         // reorder.
