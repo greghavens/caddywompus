@@ -1945,6 +1945,21 @@ impl TagData {
         )
     }
 
+    /// Appends a one-line description: the primary id's bytes, the secondary id, the
+    /// approach id and each operation id followed by a comma, ending in a line break.
+    pub fn debug_output(&self, out: &mut String) {
+        out.push_str("primary=");
+        out.push_str(&String::from_utf8_lossy(&self.primary_id));
+        out.push_str(&format!(
+            " secondary={} approach={} ops=[",
+            self.secondary_id, self.approach_id
+        ));
+        for op in &self.operation_ids {
+            out.push_str(&format!("{op},"));
+        }
+        out.push_str("]\n");
+    }
+
     /// Appends the text form: the name length, each name byte as it is, the secondary id,
     /// the operation-id count, each operation id, then the approach id, every value led
     /// by a space. Always succeeds.
