@@ -14,13 +14,14 @@ use super::hole_signature::{
 };
 use super::pmi::BadOptionalAccess;
 use super::recognition::{self, HoleCode, Segment as RecognisedSegment, SegmentKind as RecognisedKind};
-use super::segment::{ConeData, ConeDefinitionType, HoleFaceType, RadialChange, TopBottom};
+use super::operation::HoleGeometryIndex;
+use super::segment::{ConeData, ConeDefinitionType, DimensionMatchingType, HoleFaceType, RadialChange, TopBottom};
 use super::segment_signature::{
     CylinderData, GeometryIssue, SegmentBase, SegmentGeometry, SegmentKind, SegmentOperations,
     SegmentSignature,
 };
 use super::thread::{ThreadDirection, ThreadSignature};
-use super::thread_data::ThreadData;
+use super::thread_data::{ThreadData, ThreadDataLibrary};
 use super::torus::TorusData;
 
 /// Lengths closer than this are equal when segment roles are set (`updateSegmentRoles`).
@@ -104,6 +105,9 @@ pub struct HoleGroupSignature {
     pub codes: Vec<GroupHoleCode>,
     /// Every segment is split over several faces.
     pub split: bool,
+    /// The thread diameter set by hand (`setThreadDiameter`), used in place of the one
+    /// measured from the hole.
+    pub thread_diameter_override: Option<f64>,
 }
 
 fn v(p: [f64; 3]) -> Vector3 {
@@ -357,7 +361,7 @@ impl HoleGroupSignature {
                 _ => None,
             })
             .collect();
-        let mut g = Self { signature, top: v(hole.top), normal: v(hole.normal), codes, split: hole.partial };
+        let mut g = Self { signature, top: v(hole.top), normal: v(hole.normal), codes, split: hole.partial, thread_diameter_override: None };
         g.check_and_add_fillet_for_counterbore_pmi();
         g.signature.set_hole_type(if hole.hole_type == 1 { HoleType::Through } else { HoleType::Blind });
         g.signature.repair_threaded_through();
@@ -417,6 +421,89 @@ impl HoleGroupSignature {
     }
 
     /// `addHoleOperations`: each segment adds the operations of its faces and of its top and
+    /// `setThreadDiameter`.
+    pub fn set_thread_diameter(&mut self, diameter: f64) {
+        self.thread_diameter_override = Some(diameter);
+    }
+
+    /// `getThreadDiameterHelper`: of the cylinders among `indices` (the hole's bottom left
+    /// out), the one with the smallest bottom radius, a radius counting as smaller only when
+    /// it is more than 1e-5 below; its index (-1 when none) and diameter.
+    #[must_use]
+    pub fn thread_diameter_helper(&self, indices: &BTreeSet<HoleGeometryIndex>) -> (i32, f64) {
+        let mut best = f64::MAX;
+        let mut index = -1;
+        let n = self.signature.segments.len();
+        for g in indices {
+            if usize::try_from(g.index).ok() == Some(n) {
+                continue;
+            }
+            let Ok(i) = usize::try_from(g.index) else { continue };
+            let Some(seg) = self.signature.segments.get(i) else { continue };
+            if seg.base.face_type != HoleFaceType::Cylinder {
+                continue;
+            }
+            let r = seg.bottom_radius().nominal;
+            if r - best < -1e-5 {
+                best = r;
+                index = g.index;
+            }
+        }
+        (index, best + best)
+    }
+
+    /// `getThreadDiameter`: the diameter set by hand, else that of the narrowest cylinder
+    /// among `indices`, none when there is none.
+    #[must_use]
+    pub fn thread_diameter(&self, indices: &BTreeSet<HoleGeometryIndex>) -> Option<f64> {
+        if let Some(d) = self.thread_diameter_override {
+            return Some(d);
+        }
+        let (index, d) = self.thread_diameter_helper(indices);
+        (index != -1).then_some(d)
+    }
+
+    /// `getPMIThreadData`: of the threaded cylinders whose thread comes from PMI and names a
+    /// category and designation, the library thread with the smallest minor diameter (the
+    /// first on equal ones).
+    #[must_use]
+    pub fn pmi_thread_data<'a>(&self, library: &'a ThreadDataLibrary) -> Option<&'a ThreadData> {
+        let mut best: Option<&ThreadData> = None;
+        for seg in &self.signature.segments {
+            let Some(c) = seg.cylinder_data() else { continue };
+            if !c.is_threaded() || c.thread_matching != DimensionMatchingType::Pmi {
+                continue;
+            }
+            let t = &c.pmi_thread;
+            if t.category.is_empty() || t.designation.is_empty() {
+                continue;
+            }
+            if let Some(td) = library.thread_data(&t.category, &t.designation, &t.thread_class) {
+                if best.is_none_or(|b| b.minor_diameter_low > td.minor_diameter_low) {
+                    best = Some(td);
+                }
+            }
+        }
+        best
+    }
+
+    /// `getThreadData`: of the threads the hole's faces are modelled with, the one with the
+    /// smallest minor diameter (the first on equal ones).
+    #[must_use]
+    pub fn thread_data(&self) -> Option<&ThreadData> {
+        let mut best: Option<&ThreadData> = None;
+        for seg in &self.signature.segments {
+            if !seg.base.has_source_geometry() {
+                continue;
+            }
+            let Some(td) = seg.base.geometry.as_ref().and_then(|g| g.thread_data.as_ref()) else { continue };
+            if best.is_none_or(|b| b.minor_diameter_low > td.minor_diameter_low) {
+                best = Some(td);
+            }
+        }
+        best
+    }
+
     /// bottom contour edges to the ones it has.
     pub fn add_hole_operations(&mut self, map: &dyn HoleGeometryToOperations) {
         for s in &mut self.signature.segments {
@@ -691,6 +778,43 @@ mod tests {
         let oriented = HoleMatchingOptions { orientation: true, ..HoleMatchingOptions::default() };
         assert!(plain.matches(&flipped, &HoleMatchingOptions::default()).unwrap());
         assert!(!plain.matches(&flipped, &oriented).unwrap());
+    }
+
+    fn td(designation: &str, minor_low: f64) -> ThreadData {
+        ThreadData {
+            designation: designation.into(),
+            thread_class: "6H".into(),
+            minor_diameter_low: minor_low,
+            minor_diameter_high: minor_low + 0.3,
+            major_diameter: minor_low + 1.6,
+            pitch: 1.0,
+            extra: None,
+        }
+    }
+
+    #[test]
+    fn thread_diameter_is_the_narrowest_cylinder_unless_set() {
+        use super::super::operation::GeometryType;
+        let mut g = HoleGroupSignature::from_recognised(&counterbored(), &NoDesign, None);
+        let idx = |i| HoleGeometryIndex::new(i, i, GeometryType::CircularFace);
+        // Both cylinders, the flat and the hole's bottom (index 3): the 6 mm bore wins.
+        let all = BTreeSet::from([idx(0), idx(1), idx(2), idx(3)]);
+        assert_eq!(g.thread_diameter_helper(&all), (2, 6.0));
+        assert_eq!(g.thread_diameter(&BTreeSet::from([idx(0)])), Some(12.0));
+        assert_eq!(g.thread_diameter(&BTreeSet::from([idx(1), idx(3)])), None);
+        g.set_thread_diameter(5.0);
+        assert_eq!(g.thread_diameter(&BTreeSet::new()), Some(5.0));
+    }
+
+    #[test]
+    fn modelled_thread_data_is_the_smallest_minor_diameter() {
+        let mut g = HoleGroupSignature::from_recognised(&counterbored(), &NoDesign, None);
+        assert!(g.thread_data().is_none());
+        for (i, t) in [(0, td("M12", 10.1)), (2, td("M6", 4.9))] {
+            g.signature.segments[i].base.geometry.as_mut().unwrap().thread_data = Some(t);
+        }
+        assert_eq!(g.thread_data().map(|t| t.designation.as_str()), Some("M6"));
+        assert!(g.pmi_thread_data(&ThreadDataLibrary::default()).is_none());
     }
 
     struct Ops;
