@@ -184,6 +184,18 @@ pub enum Constraint2D {
         line2: Local,
         value: f64,
     },
+    /// Signed line-line distance: line `b1 b2` on body b lies on the left of line `a1 a2`
+    /// on body a at `value` (negative on the right), the lines parallel. Solved through
+    /// pieces (a signed point-line distance and a parallel); its own two residual rows are
+    /// the signed point-line row of `b1` against line a and the angle from parallel.
+    SignedLineLineDistance {
+        geom: BodyPair,
+        a1: Local,
+        a2: Local,
+        b1: Local,
+        b2: Local,
+        value: f64,
+    },
     /// Line-line distance between line `a1 a2` on body a and line `b1 b2` on body b,
     /// compared by absolute value. It is solved through pieces: the two lines parallel and
     /// the distance from `a1` to line b (see the compound build). Its own two residual rows
@@ -278,6 +290,7 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedLineLineDistance { geom, .. }
             | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
@@ -310,7 +323,9 @@ impl Constraint2D {
     #[must_use]
     pub fn rows(&self) -> usize {
         match self {
-            Self::MirroredPoints { .. } | Self::LineLineDistance { .. } => 2,
+            Self::MirroredPoints { .. }
+            | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. } => 2,
             _ => 1,
         }
     }
@@ -327,7 +342,10 @@ impl Constraint2D {
                 | Self::Perpendicular { .. }
                 | Self::AngleLimit { .. }
         ) && row == 0
-            || matches!(self, Self::LineLineDistance { .. }) && row == 1
+            || matches!(
+                self,
+                Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
+            ) && row == 1
     }
 
     /// Number of equation rows the numeric solver drives to zero ([`Self::equations`]).
@@ -339,7 +357,8 @@ impl Constraint2D {
         match self {
             Self::CoincidentPoints { .. }
             | Self::MirroredPoints { .. }
-            | Self::LineLineDistance { .. } => 2,
+            | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. } => 2,
             _ => 1,
         }
     }
@@ -348,7 +367,10 @@ impl Constraint2D {
     #[must_use]
     pub fn eq_row_is_angular(&self, row: usize) -> bool {
         matches!(self, Self::DirectionAngle { .. }) && row == 0
-            || matches!(self, Self::LineLineDistance { .. }) && row == 1
+            || matches!(
+                self,
+                Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
+            ) && row == 1
     }
 
     /// The target value of a value-carrying constraint.
@@ -358,6 +380,7 @@ impl Constraint2D {
             Self::PointPointDistance { value, .. }
             | Self::PointLineDistance { value, .. }
             | Self::LineLineDistance { value, .. }
+            | Self::SignedLineLineDistance { value, .. }
             | Self::SignedPointLineDistance { value, .. }
             | Self::DirectionAngle { value, .. } => Some(*value),
             _ => None,
@@ -378,6 +401,7 @@ impl Constraint2D {
             Self::PointPointDistance { .. }
                 | Self::PointLineDistance { .. }
                 | Self::LineLineDistance { .. }
+                | Self::SignedLineLineDistance { .. }
                 | Self::SignedPointLineDistance { .. }
                 | Self::DirectionAngle { .. }
         )
@@ -402,6 +426,7 @@ impl Constraint2D {
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
             | Self::LineLineDistance { .. }
+            | Self::SignedLineLineDistance { .. }
             | Self::SignedPointLineDistance { .. }
             | Self::TangentCircles { .. } => 3,
             Self::PointOnLine { .. } => 6,
@@ -417,6 +442,7 @@ impl Constraint2D {
             Self::PointPointDistance { .. } => "PointPointDistance",
             Self::PointLineDistance { .. } => "PointLineDistance",
             Self::LineLineDistance { .. } => "LineLineDistance",
+            Self::SignedLineLineDistance { .. } => "SignedLineLineDistance",
             Self::SignedPointLineDistance { .. } => "SignedPointLineDistance",
             Self::DirectionAngle { .. } => "DirectionAngle",
             Self::EqualRadii { .. } => "EqualRadii",
@@ -474,6 +500,7 @@ impl Constraint2D {
             Self::PointPointDistance { geom, .. }
             | Self::PointLineDistance { geom, .. }
             | Self::LineLineDistance { geom, .. }
+            | Self::SignedLineLineDistance { geom, .. }
             | Self::SignedPointLineDistance { geom, .. }
             | Self::DirectionAngle { geom, .. }
             | Self::EqualRadii { geom }
@@ -612,6 +639,35 @@ impl Constraint2D {
                 };
                 // The target compares by absolute value, like the point-point distance.
                 out[0] = abs_if(measured - value.abs());
+            }
+            Self::SignedLineLineDistance {
+                geom,
+                a1,
+                a2,
+                b1,
+                b2,
+                value,
+            } => {
+                let (ba, bb) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let l1 = pt(ba, *a1);
+                let da = pt(ba, *a2).minus(l1);
+                let q = pt(bb, *b1);
+                let db = pt(bb, *b2).minus(q);
+                let len = da.len();
+                let e = if len.v() > 0.0 {
+                    q.minus(l1).cross(da) / len + *value
+                } else {
+                    q.minus(l1).len()
+                };
+                out[0] = abs_if(e);
+                let (ua, ub) = (da.unit(), db.unit());
+                out[1] = if equations {
+                    ua.cross(ub)
+                } else {
+                    let a = ua.cross(ub).atan2(ua.dot(ub)).abs();
+                    let to_pi = (R::c(pi) - a).abs();
+                    if a.v() <= to_pi.v() { a } else { to_pi }
+                };
             }
             Self::SignedPointLineDistance {
                 geom,
