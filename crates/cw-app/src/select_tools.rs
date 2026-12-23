@@ -42,7 +42,7 @@ pub enum Priority {
 }
 
 /// The commands this module runs.
-pub const IDS: [&str; 10] = [
+pub const IDS: [&str; 11] = [
     "selectWindow",
     "selectFreeForm",
     "selectPaint",
@@ -53,6 +53,7 @@ pub const IDS: [&str; 10] = [
     "SelectByInvertCommand",
     "FusionSelectBodiesBySizeCommand",
     "SelectCommand",
+    "SelectByNameCommand",
 ];
 
 /// The open Select By Size dialog: the size range as typed.
@@ -92,6 +93,7 @@ impl Shell {
             "SelectEdgePriorityCommand" => self.toggle_priority(Priority::Edge),
             "SelectComponentPriorityCommand" => self.toggle_priority(Priority::Component),
             "SelectByInvertCommand" => self.invert_selection(),
+            "SelectByNameCommand" => self.name_dialog = Some(String::new()),
             "FusionSelectBodiesBySizeCommand" => {
                 self.size_dialog = Some(SizeDialog {
                     min: "0".to_owned(),
@@ -199,6 +201,70 @@ impl Shell {
                 doc.selection.add(body_selection(i));
             }
         }
+    }
+}
+
+impl Shell {
+    /// Draws the open Select By Name dialog: the named objects of the design, filtered by
+    /// the text typed; a click selects one (Shift adds it).
+    pub(crate) fn name_dialog_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(mut filter) = self.name_dialog.take() else {
+            return;
+        };
+        let Some(tree) = self.browser_tree() else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let prims = viewport::construction_scene(doc.design());
+        let items: Vec<(String, EntityRef)> = tree
+            .walk()
+            .into_iter()
+            .filter_map(|(_, n)| {
+                crate::shell::node_entity(&n.kind, &prims).map(|e| (n.label.clone(), e))
+            })
+            .collect();
+        let needle = filter.to_lowercase();
+        let mut picked: Option<(EntityRef, bool)> = None;
+        let mut close = false;
+        let title = crate::labels::label("SelectByNameCommand");
+        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+            .id(egui::Id::unique("name-dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.right() - 324.0, canvas.top() + 4.0))
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Name"));
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for (label, e) in &items {
+                        if !needle.is_empty() && !label.to_lowercase().contains(&needle) {
+                            continue;
+                        }
+                        let r = ui.selectable_label(false, label);
+                        if r.clicked() {
+                            picked = Some((e.clone(), ui.input(|i| i.modifiers.shift)));
+                        }
+                    }
+                });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button("Close").clicked();
+                });
+            });
+        if let Some((e, add)) = picked
+            && let Some(doc) = self.app.documents.active_mut()
+        {
+            if !add {
+                doc.selection.clear();
+            }
+            doc.selection.add(Selection::new(e, None));
+        }
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        self.name_dialog = Some(filter);
     }
 }
 
