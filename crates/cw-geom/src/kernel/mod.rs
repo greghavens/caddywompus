@@ -1,0 +1,6 @@
+//! Ports of the modelling kernel's own geometry routines, step for step, so their results come
+//! out bit for bit as the kernel's.
+
+// Wired into the intersection code as each kernel routine lands.
+#[allow(dead_code)]
+pub(crate) mod spline_surface;
