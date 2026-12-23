@@ -86,6 +86,17 @@ pub struct ViewCurve {
     /// The centre point of an arc (kept with the arc; in the view's point list only for a
     /// full circle).
     pub center: Option<ViewPoint>,
+    /// The hole or thread feature the edge belongs to.
+    pub feature: Option<CurveFeature>,
+}
+
+/// A feature a view edge can belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveFeature {
+    /// A hole.
+    Hole,
+    /// A thread.
+    Thread,
 }
 
 /// The kind of a view geometry, as the engine numbers it.
@@ -446,6 +457,7 @@ pub fn engine_view(drawing: &Drawing, view: ViewId) -> DrawingResult<Option<Engi
             model: e.curve.clone(),
             visible: e.visible,
             center,
+            feature: None,
         });
         out.points.extend(points);
     }
