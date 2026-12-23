@@ -22,7 +22,7 @@ pub mod body_tree;
 mod compound;
 mod dimensions;
 mod do_solve;
-mod edges;
+pub mod edges;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
@@ -520,8 +520,11 @@ pub struct ConstraintSystem {
     dim_reference: std::collections::BTreeSet<usize>,
     /// The geometry kind each body was given by [`Self::initialize`], by body index.
     body_kinds: HashMap<usize, body_kinds::BodyKind>,
-    /// The precedence of each system constraint as last built, by handle id.
+    /// The precedence of each system constraint (and of each nested compound) as last
+    /// set, by handle id (nested id).
     precedences: HashMap<usize, u8>,
+    /// The precedence of each piece as last set, by its attach order.
+    piece_precs: HashMap<u64, u8>,
 }
 
 impl Default for ConstraintSystem {
@@ -598,6 +601,7 @@ impl ConstraintSystem {
             dim_reference: std::collections::BTreeSet::new(),
             body_kinds: HashMap::new(),
             precedences: HashMap::new(),
+            piece_precs: HashMap::new(),
         }
     }
 
@@ -1413,7 +1417,10 @@ impl ConstraintSystem {
             self.attach_offset_variable(id, *value, partner)?;
         }
         self.build_at_creation(id, &c);
-        self.constraints.push((h.clone(), c));
+        self.constraints.push((h.clone(), c.clone()));
+        if let Some(r) = self.resolved(&c) {
+            self.shared_point(edges::PrecKey::Id(id), &r);
+        }
         Ok(h)
     }
 
@@ -2524,9 +2531,7 @@ impl ConstraintSystem {
     /// What a solve works on for the active constraints: each compound's pieces or the
     /// constraint itself, with its attach order, then the children of every group.
     fn active_solve_list(&self) -> Vec<(u64, Constraint2D)> {
-        let mut list = self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)));
-        list.extend(self.group_children());
-        list
+        self.active_solve_list_without(&[])
     }
 
     /// The solve list of the constraints behind `ids` (unknown ids are skipped).
@@ -3211,17 +3216,39 @@ impl ConstraintSystem {
         self.solve_vars(None, &[])
     }
 
-    /// Rank of the equation Jacobian of `cons` over every movable body's DOF at the
-    /// current pose. A non-finite Jacobian propagates as [`SolverError::Numerical`].
-    fn rank_of(&self, cons: &[Constraint2D]) -> Result<usize, SolverError> {
-        let vars = self.free_body_vars();
+    /// Rank of the equation Jacobian of the solve list `list` at the current pose, over
+    /// the unknowns a solve of it would have (every moving body, helpers included, by its
+    /// translation and its angle; the variable radii and the auxiliary variables it
+    /// brings). A non-finite Jacobian propagates as [`SolverError::Numerical`].
+    fn rank_of(&self, list: &[(u64, Constraint2D)]) -> Result<usize, SolverError> {
+        let cons: Vec<Constraint2D> = list.iter().map(|(_, c)| c.clone()).collect();
+        let seqs: Vec<u64> = list.iter().map(|(s, _)| *s).collect();
         let rows: usize = cons.iter().map(Constraint2D::eq_rows).sum();
-        if vars.is_empty() || rows == 0 {
+        let layout = self.solve_layout(&cons, &seqs, None, &[]);
+        // The angle stands for the two rotation unknowns of a body.
+        let unknowns: Vec<Unknown> = layout
+            .unknowns
+            .iter()
+            .filter_map(|&u| match u {
+                Unknown::P0(b) => Some(Unknown::Angle(b)),
+                Unknown::P1(_) => None,
+                other => Some(other),
+            })
+            .collect();
+        if unknowns.is_empty() || rows == 0 {
             return Ok(0);
         }
-        let jac = self.build_jacobian(cons, &vars);
-        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, vars.len())?;
+        let jac = equation_jacobian(&cons, &self.state(), &unknowns);
+        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, unknowns.len())?;
         Ok(rank)
+    }
+
+    /// The solve list of the active constraints other than `excluded` (see
+    /// [`Self::active_solve_list`]).
+    fn active_solve_list_without(&self, excluded: &[usize]) -> Vec<(u64, Constraint2D)> {
+        let mut list = self.expand(self.active_iter(excluded).map(|(h, c)| (h.id, c)));
+        list.extend(self.group_children());
+        list
     }
 
     /// Dimension of the projection of the equation Jacobian's null space onto the
@@ -6557,15 +6584,16 @@ mod tests {
         // row means rank 0, not rank 1.
         assert!(s.all_constraints_met());
         assert_eq!(
-            s.rank_of(&s.active_constraints()).unwrap(),
+            s.rank_of(&s.active_solve_list()).unwrap(),
             0,
             "disabled row leaked into rank"
         );
         assert!(!s.is_fully_constrained().unwrap());
-        // Re-enabling restores the solve and the rank.
+        // Re-enabling restores the solve and the rank: the distance's two coincidences
+        // with its stick helper give four independent rows.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 4);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
@@ -6602,20 +6630,20 @@ mod tests {
                 value: 0.0,
             })
             .unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 3);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 3);
         assert!(s.is_fully_constrained().unwrap());
         // Disable the last independent row: rank drops to 2, the check flips.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 2);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 2);
         assert!(!s.is_fully_constrained().unwrap());
         // Disable the coincidence and re-enable the angle: the angle row alone has rank 1.
         s.set_handle_active(h_coincident.id, false).unwrap();
         s.set_handle_active(h_angle.id, true).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 1);
         assert!(!s.is_fully_constrained().unwrap());
         // No active rows at all: rank 0.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 0);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 0);
         assert!(!s.is_fully_constrained().unwrap());
     }
 

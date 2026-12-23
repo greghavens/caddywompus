@@ -173,7 +173,8 @@ impl SketchVcsInterface {
     }
 
     /// Distance `value` from point `p` of `point_body` to the line through `on` along
-    /// `dir` carried by `line_body`. Returns the constraint handle.
+    /// `dir` carried by `line_body` (a zero distance holds the point on the line). Returns
+    /// the constraint handle.
     ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for an unknown body.
@@ -190,26 +191,15 @@ impl SketchVcsInterface {
         let line1 = self.local_point(line_body, on)?;
         let line2 = self.local_point(line_body, (on.0 + dir.0, on.1 + dir.1))?;
         let geom = Self::pair(point_body, line_body);
-        // A zero distance holds the point on the line: the row is the signed distance,
-        // smooth through zero.
-        let c = if value == 0.0 {
-            Constraint2D::PointOnLine {
-                geom,
-                point,
-                line1,
-                line2,
-            }
-        } else {
-            Constraint2D::PointLineDistance {
-                geom,
-                point,
-                point_body,
-                line1,
-                line1_body: line_body,
-                line2,
-                line2_body: line_body,
-                value,
-            }
+        let c = Constraint2D::PointLineDistance {
+            geom,
+            point,
+            point_body,
+            line1,
+            line1_body: line_body,
+            line2,
+            line2_body: line_body,
+            value,
         };
         self.add(c)
     }

@@ -1,8 +1,8 @@
 //! Compound constraints: the constraints the solver replaces by pieces on internal helper
 //! bodies.
 //!
-//! At the start of every solve call a preparation pass visits every constraint. A
-//! constraint is (re)built when its value moved by at least the linear tolerance since the
+//! At the start of every solve call a preparation pass visits every constraint (an
+//! inactive compound is skipped and left as it is). A constraint is (re)built when its value moved by at least the linear tolerance since the
 //! last build (a new constraint starts at [`UNBUILT`], so its first solve builds it) or its
 //! sense changed: the build drops the constraint's old helper bodies and pieces and makes
 //! new ones from the current world geometry. Every constraint is then re-projected: the
@@ -81,6 +81,9 @@ pub(super) struct Prepared {
     /// The pieces that are compounds themselves: piece index and the nested id they are
     /// prepared under.
     pub nested: Vec<(usize, usize)>,
+    /// The points on a line among the pieces (by attach order) that their builder marks:
+    /// they are made with precedence 5 rather than their family's.
+    pub flagged: Vec<u64>,
 }
 
 /// Which piece layout a build made (the re-projection reads it).
@@ -286,6 +289,10 @@ impl ConstraintSystem {
     /// nested in it.
     pub(super) fn drop_compound(&mut self, id: usize) {
         self.helpers.retain(|h| h.owner != id);
+        self.forget_pieces(id);
+        if id >= SUB_BASE {
+            self.precedences.remove(&id);
+        }
         if let Some(p) = self.prepared.remove(&id) {
             for (_, sub) in p.nested {
                 self.drop_compound(sub);
@@ -318,8 +325,7 @@ impl ConstraintSystem {
         self.build_all();
     }
 
-    /// Builds every group, then every constraint (see [`Self::prepare_one`]), then updates
-    /// the precedences.
+    /// Builds every group, then every constraint (see [`Self::prepare_one`]).
     pub(super) fn build_all(&mut self) {
         // Groups are built before any constraint is prepared.
         self.build_groups();
@@ -331,7 +337,6 @@ impl ConstraintSystem {
         for (id, c, sense) in items {
             self.prepare_one(id, &c, sense);
         }
-        self.update_precedences();
     }
 
     /// Prepares one constraint (a handle, or a compound nested in another under its
@@ -339,6 +344,12 @@ impl ConstraintSystem {
     /// last build, re-projects its pieces, then prepares the compounds among its pieces in
     /// piece order.
     fn prepare_one(&mut self, id: usize, c: &Constraint2D, sense: bool) {
+        let nested_id = id >= SUB_BASE;
+        let compound = super::edges::is_compound(super::body_kinds::type_code(c));
+        // An inactive compound is left as it is.
+        if compound && !nested_id && !self.is_active(id) {
+            return;
+        }
         let lin = self.tol.linear_tolerance();
         let fixed = self.radii_fixed(c);
         let base = self.effective(c);
@@ -359,6 +370,7 @@ impl ConstraintSystem {
             }
         };
         if rebuild {
+            self.forget_pieces(id);
             let kept = self.prepared.get(&id).cloned();
             self.helpers.retain(|h| h.owner != id);
             if let Some(old) = &kept {
@@ -392,8 +404,10 @@ impl ConstraintSystem {
                     pieces,
                     shape,
                     nested,
+                    flagged: Vec::new(),
                 },
             );
+            self.place_pieces(id, &c);
         }
         self.reproject(id, &c);
         self.link_line_ellipse(id, &c);
@@ -401,18 +415,32 @@ impl ConstraintSystem {
         self.resnap_circle_ellipse(id, &c);
         self.resnap_tangent_ellipses(&c);
         self.resnap_host_tangency(&c);
-        let subs: Vec<(usize, Constraint2D)> = self
+        if rebuild {
+            self.settle_precedence(id, &c, nested_id);
+        }
+        // A compound prepares its pieces in order (the nested compounds among them),
+        // each time taking the least of its own precedence and the piece's.
+        let pieces: Vec<(usize, u64, Constraint2D, Option<usize>)> = self
             .prepared
             .get(&id)
             .map(|p| {
-                p.nested
+                p.pieces
                     .iter()
-                    .map(|&(i, sub)| (sub, p.pieces[i].1.clone()))
+                    .enumerate()
+                    .map(|(i, (seq, piece))| {
+                        let sub = p.nested.iter().find(|(k, _)| *k == i).map(|&(_, s)| s);
+                        (i, *seq, piece.clone(), sub)
+                    })
                     .collect()
             })
             .unwrap_or_default();
-        for (sub, piece) in subs {
-            self.prepare_one(sub, &piece, false);
+        for (_, seq, piece, sub) in pieces {
+            if let Some(sub) = sub {
+                self.prepare_one(sub, &piece, false);
+            }
+            if compound && !(seq == self.seq_of(id) && piece == c) {
+                self.lower_to_piece(id, seq, &piece, sub, nested_id);
+            }
         }
     }
 
@@ -3107,8 +3135,10 @@ impl ConstraintSystem {
                 pieces,
                 shape: Shape::Kept,
                 nested: Vec::new(),
+                flagged: Vec::new(),
             },
         );
+        self.place_pieces(id, c);
     }
 
     /// The symmetry pieces of points `l1` and `l2` on one body `b` about line `a → c` on

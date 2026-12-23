@@ -1697,13 +1697,18 @@ mod tests {
         s.add_constraint(c).unwrap().id
     }
 
-    /// Point `p` of body `pb` held on the line through `o` along `d` of body `lb`.
+    /// Point `p` of body `pb` held on the line through `o` along `d` of body `lb`: a zero
+    /// point-line distance.
     fn on_line(s: &mut ConstraintSystem, pb: usize, p: Xy, lb: usize, o: Xy, d: Xy) -> usize {
-        let c = Constraint2D::PointOnLine {
+        let c = Constraint2D::PointLineDistance {
             geom: pair(pb, lb),
             point: at(s, pb, p),
+            point_body: pb,
             line1: at(s, lb, o),
+            line1_body: lb,
             line2: at(s, lb, (o.0 + d.0, o.1 + d.1)),
+            line2_body: lb,
+            value: 0.0,
         };
         add(s, c)
     }

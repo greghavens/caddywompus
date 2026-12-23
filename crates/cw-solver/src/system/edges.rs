@@ -7,16 +7,22 @@
 //! a compound and the children of a group are constraints of their own on their own
 //! edges, marked as belonging to their compound or group.
 //!
-//! **Order of precedence.** Every constraint has a precedence: from its family when it is
-//! made (2 for an angle between directions, 3 for a point coincidence, 6 for a point on a
-//! line and for a signed point-line distance, 10 for a point on a curve, a circle distance
-//! and the ellipse and curve families, 12 for a gear, 13 for the equal point-line
-//! distances of a symmetry, 14 for every compound), then, each time the constraint is
-//! built:
-//! - an angle between directions becomes 0 when its value is a multiple of π (within the
-//!   angular tolerance) and it is of the kind *directions* or *lines*, 1 when its value is
-//!   a multiple of π otherwise, 2 when it is not;
-//! - an active compound becomes the least of its own precedence and its pieces'.
+//! **Order of precedence.** Every constraint, system constraint or piece, keeps a
+//! precedence. It starts from its family when it is made (2 for an angle between
+//! directions, 3 for a point coincidence, 6 for a point on a line and for a signed
+//! point-line distance, 10 for a point on a curve, a circle distance and the ellipse and
+//! curve families, 12 for a gear, 13 for the equal point-line distances of a symmetry, 14
+//! for every compound; 5 for a point on a line made by a builder that marks it), then:
+//! - when a point on a line or a signed point-line distance is made, every other one on
+//!   an edge of the body carrying its point, with its own point on that body at the same
+//!   place (within the linear tolerance), takes precedence 4, and so does the new one when
+//!   there is such another;
+//! - an angle between directions, each time it is built, becomes 0 when its value is a
+//!   multiple of π (within the angular tolerance) and it is of the kind *directions* or
+//!   *lines*, 1 when its value is a multiple of π otherwise, 2 when it is not;
+//! - an active compound, each time it is prepared (built or not), prepares its pieces in
+//!   order and takes the least of its own precedence and each piece's as it is then. An
+//!   inactive compound is not prepared at all.
 //!
 //! A body's constraints are listed in ascending order of precedence; constraints of equal
 //! precedence follow the order of the body's edges (each edge where the first constraint
@@ -25,7 +31,7 @@
 use std::collections::BTreeMap;
 
 use super::ConstraintSystem;
-use super::body_kinds;
+use super::body_kinds::{self, Geo};
 use crate::constraints::Constraint2D;
 
 /// A constraint on the edge it joins (see [`Links`]).
@@ -69,7 +75,54 @@ impl Links {
     }
 }
 
+/// One constraint on an edge, as [`ConstraintSystem::edge_report`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeEntry {
+    /// The system constraint it is, or whose piece it is; `None` for a group's child.
+    pub owner: Option<usize>,
+    /// A piece of a compound or a group's child rather than a system constraint.
+    pub piece: bool,
+    /// The type code of its family.
+    pub code: Option<u16>,
+    /// Its order of precedence.
+    pub precedence: u8,
+    /// Whether it is active.
+    pub active: bool,
+}
+
 impl ConstraintSystem {
+    /// The edges of `body` in order (the body at the other end, helpers at their global
+    /// index after the user bodies) with the constraints on each in attach order: the
+    /// view the system's quick checks and kind tests walk.
+    #[must_use]
+    pub fn edge_report(&self, body: usize) -> Vec<(usize, Vec<EdgeEntry>)> {
+        let links = self.links();
+        links
+            .edges(body)
+            .iter()
+            .map(|(o, ks)| {
+                let entries = ks
+                    .iter()
+                    .map(|&k| {
+                        let l = &links.all[k];
+                        EdgeEntry {
+                            owner: l.owner,
+                            piece: l.piece,
+                            code: if l.piece {
+                                body_kinds::piece_code(&l.c)
+                            } else {
+                                body_kinds::type_code(&l.c)
+                            },
+                            precedence: l.prec,
+                            active: self.link_active(l),
+                        }
+                    })
+                    .collect();
+                (*o, entries)
+            })
+            .collect()
+    }
+
     /// Whether `link` is plain: an equality, and when it is a piece, a piece of an
     /// equality (a group's children count as an equality's).
     pub(super) fn link_plain(&self, link: &Link) -> bool {
@@ -186,49 +239,38 @@ impl ConstraintSystem {
     }
 
     /// Appends the pieces of constraint `id` (a system constraint `owner` or a compound
-    /// nested in it), each nested compound followed by its own pieces, and gives the least
-    /// precedence among them (none when it has none). A constraint that stands in for
-    /// itself has none.
-    fn push_pieces(
-        &self,
-        owner: usize,
-        id: usize,
-        c: &Constraint2D,
-        out: &mut Vec<Link>,
-    ) -> Option<u8> {
-        let p = self.prepared.get(&id)?;
-        let mut least: Option<u8> = None;
+    /// nested in it), each nested compound followed by its own pieces. A constraint that
+    /// stands in for itself has none.
+    fn push_pieces(&self, owner: usize, id: usize, c: &Constraint2D, out: &mut Vec<Link>) {
+        let Some(p) = self.prepared.get(&id) else {
+            return;
+        };
         for (i, (seq, piece)) in p.pieces.iter().enumerate() {
             if *seq == self.seq_of(id) && piece == c {
                 continue;
             }
-            let at = out.len();
-            let pushed = self.resolved(piece).map(|r| {
+            let sub = p.nested.iter().find(|(k, _)| *k == i).map(|&(_, sub)| sub);
+            let prec = match sub {
+                Some(sub) => self.nested_precedence(sub, piece),
+                None => self.stored_piece_precedence(*seq, piece),
+            };
+            if let Some(r) = self.resolved(piece) {
                 out.push(Link {
                     seq: *seq,
                     c: r,
                     owner: Some(owner),
                     piece: true,
-                    prec: self.piece_precedence(piece),
+                    prec,
                 });
-            });
-            let mut prec = self.piece_precedence(piece);
-            if let Some(&(_, sub)) = p.nested.iter().find(|(k, _)| *k == i)
-                && let Some(inner) = self.push_pieces(owner, sub, piece, out)
-            {
-                // A nested compound takes the least of its own and its pieces'.
-                prec = prec.min(inner);
-                if pushed.is_some() {
-                    out[at].prec = prec;
-                }
             }
-            least = Some(least.map_or(prec, |l| l.min(prec)));
+            if let Some(sub) = sub {
+                self.push_pieces(owner, sub, piece, out);
+            }
         }
-        least
     }
 
-    /// The precedence of a piece or a group's child: its family's, an angle's by its
-    /// value (see the module notes).
+    /// The precedence of a piece or a group's child when it is made: its family's, an
+    /// angle's by its value (see the module notes).
     pub(super) fn piece_precedence(&self, c: &Constraint2D) -> u8 {
         let code = body_kinds::piece_code(c);
         if code == Some(body_kinds::code::ANGLE) {
@@ -237,7 +279,24 @@ impl ConstraintSystem {
         creation_precedence(code)
     }
 
-    /// The precedence of system constraint `id`: as last built, else its family's.
+    /// The precedence of the piece made with attach order `seq`: as last set, else as
+    /// made.
+    pub(super) fn stored_piece_precedence(&self, seq: u64, c: &Constraint2D) -> u8 {
+        self.piece_precs
+            .get(&seq)
+            .copied()
+            .unwrap_or_else(|| self.piece_precedence(c))
+    }
+
+    /// The precedence of the compound nested under `sub`: as last set, else as made.
+    fn nested_precedence(&self, sub: usize, c: &Constraint2D) -> u8 {
+        self.precedences
+            .get(&sub)
+            .copied()
+            .unwrap_or_else(|| self.piece_precedence(c))
+    }
+
+    /// The precedence of system constraint `id`: as last set, else its family's.
     pub(super) fn precedence_of(&self, id: usize, c: &Constraint2D) -> u8 {
         self.precedences
             .get(&id)
@@ -261,28 +320,132 @@ impl ConstraintSystem {
         }
     }
 
-    /// Updates the precedence of every system constraint after a build (see the module
-    /// notes): an angle's from its value; an active compound's to the least of its own
-    /// and its pieces'.
-    pub(super) fn update_precedences(&mut self) {
-        let mut next: Vec<(usize, u8)> = Vec::new();
-        for (h, c) in &self.constraints {
-            let code = body_kinds::type_code(c);
-            let own = self.precedence_of(h.id, c);
-            let prec = if code == Some(body_kinds::code::ANGLE) {
-                self.angle_precedence(c)
-            } else if is_compound(code) && h.active {
-                // A compound built as itself (a point held on a line made as a zero
-                // point-line distance) is its own single piece.
-                let mut scratch = Vec::new();
-                self.push_pieces(h.id, h.id, c, &mut scratch)
-                    .map_or_else(|| own.min(self.piece_precedence(c)), |least| own.min(least))
-            } else {
-                own
-            };
-            next.push((h.id, prec));
+    /// Sets the precedence of a constraint built just now (system constraint `id`, or the
+    /// compound nested under `id` when `nested`; see the module notes): an angle's from
+    /// its value.
+    pub(super) fn settle_precedence(&mut self, id: usize, c: &Constraint2D, nested: bool) {
+        if body_kinds::type_code(c) == Some(body_kinds::code::ANGLE) && !nested {
+            let prec = self.angle_precedence(c);
+            self.precedences.insert(id, prec);
         }
-        self.precedences = next.into_iter().collect();
+    }
+
+    /// Lowers the precedence of compound `id` (nested under `id` when `nested`) to that of
+    /// its piece made with attach order `seq` (a compound nested under `sub`) when the
+    /// piece's is less.
+    pub(super) fn lower_to_piece(
+        &mut self,
+        id: usize,
+        seq: u64,
+        piece: &Constraint2D,
+        sub: Option<usize>,
+        nested: bool,
+    ) {
+        let own = match (nested, self.constraint(id)) {
+            (false, Some(c)) => self.precedence_of(id, &c.clone()),
+            _ => self.precedences.get(&id).copied().unwrap_or(COMPOUND),
+        };
+        let p = match sub {
+            Some(sub) => self.nested_precedence(sub, piece),
+            None => self.stored_piece_precedence(seq, piece),
+        };
+        self.precedences.insert(id, own.min(p));
+    }
+
+    /// Gives every piece of compound `id` that has no precedence yet its precedence as
+    /// made, in piece order, each followed by the shared-point step of
+    /// [`Self::shared_point`].
+    pub(super) fn place_pieces(&mut self, id: usize, c: &Constraint2D) {
+        let Some(p) = self.prepared.get(&id) else {
+            return;
+        };
+        let own = self.seq_of(id);
+        let fresh: Vec<(u64, Constraint2D, bool)> = p
+            .pieces
+            .iter()
+            .filter(|(seq, piece)| !(*seq == own && piece == c))
+            .filter(|(seq, _)| !self.piece_precs.contains_key(seq))
+            .map(|(seq, piece)| (*seq, piece.clone(), p.flagged.contains(seq)))
+            .collect();
+        for (seq, piece, flagged) in fresh {
+            let made = if flagged {
+                FLAGGED_POINT_ON_LINE
+            } else {
+                self.piece_precedence(&piece)
+            };
+            self.piece_precs.insert(seq, made);
+            if let Some(r) = self.resolved(&piece) {
+                self.shared_point(PrecKey::Piece(seq), &r);
+            }
+        }
+    }
+
+    /// Forgets the precedences of the pieces of compound `id`.
+    pub(super) fn forget_pieces(&mut self, id: usize) {
+        if let Some(p) = self.prepared.get(&id) {
+            for (seq, _) in &p.pieces {
+                self.piece_precs.remove(seq);
+            }
+        }
+    }
+
+    /// The shared-point step when a point on a line or a signed point-line distance `c`
+    /// (helpers at their global index) is made: every other point on a line and signed
+    /// point-line distance, system constraint or piece, that sits on an edge of the body
+    /// of `c`'s point with its own point on that body at the same position (within the
+    /// linear tolerance) takes precedence 4, and so does `c` when there is one.
+    pub(super) fn shared_point(&mut self, new: PrecKey, c: &Constraint2D) {
+        if !point_on_line_family(c) {
+            return;
+        }
+        let g = self.geometries(c);
+        let Some(&(body, Geo::Point(at))) = g.first() else {
+            return;
+        };
+        let lin = self.linear_tolerance();
+        let candidates: Vec<(PrecKey, Constraint2D)> = self
+            .constraints
+            .iter()
+            .map(|(h, k)| (PrecKey::Id(h.id), k.clone()))
+            .chain(self.prepared.values().flat_map(|p| {
+                p.pieces
+                    .iter()
+                    .filter(|(seq, _)| self.piece_precs.contains_key(seq))
+                    .map(|(seq, piece)| (PrecKey::Piece(*seq), piece.clone()))
+            }))
+            .collect();
+        let mut matched: Vec<PrecKey> = Vec::new();
+        for (key, k) in candidates {
+            if key == new || !point_on_line_family(&k) {
+                continue;
+            }
+            let Some(r) = self.resolved(&k) else {
+                continue;
+            };
+            let kg = self.geometries(&r);
+            let (Some(&(pb, Geo::Point(p))), Some(&(lb, _))) = (kg.first(), kg.get(1)) else {
+                continue;
+            };
+            // On an edge of `body`, with its point on `body` at the same place.
+            if pb != body || lb == body || p.minus(at).len() > lin {
+                continue;
+            }
+            matched.push(key);
+        }
+        if matched.is_empty() {
+            return;
+        }
+        matched.push(new);
+        for key in matched {
+            match key {
+                PrecKey::Id(id) => {
+                    self.precedences.insert(id, SHARED_POINT);
+                }
+                PrecKey::Piece(seq) => {
+                    self.piece_precs.insert(seq, SHARED_POINT);
+                }
+            }
+        }
     }
 
     /// The constraints on `body`'s edges in `links` (only those to `other` when given):
@@ -319,6 +482,33 @@ impl ConstraintSystem {
         out.sort_by_key(|&k| links.all[k].prec);
         out
     }
+}
+
+/// What the system keeps a precedence for: a system constraint or a nested compound by
+/// id, a piece by its attach order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PrecKey {
+    Id(usize),
+    Piece(u64),
+}
+
+/// The precedence of a point on a line or a signed point-line distance that shares its
+/// point with another (see [`ConstraintSystem::shared_point`]).
+const SHARED_POINT: u8 = 4;
+
+/// The precedence of a compound when it is made.
+const COMPOUND: u8 = 14;
+
+/// The precedence of a point on a line made by the builders that mark it (see the module
+/// notes).
+pub(super) const FLAGGED_POINT_ON_LINE: u8 = 5;
+
+/// Whether `c` is a point on a line or a signed point-line distance.
+fn point_on_line_family(c: &Constraint2D) -> bool {
+    matches!(
+        body_kinds::piece_code(c),
+        Some(body_kinds::code::POINT_ON_LINE | body_kinds::code::SIGNED_POINT_LINE)
+    )
 }
 
 /// The precedence of a family when a constraint of it is made (see the module notes).

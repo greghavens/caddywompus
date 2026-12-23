@@ -21,10 +21,7 @@
 //! A kind once given stays: later calls only look at bodies without one.
 //!
 //! **Order of precedence.** A body's constraints are listed in ascending order of
-//! precedence (2 for angles between vectors, 3 for point coincidences, 6 for signed
-//! point-line distances, 10 for points on curves and circle distances, 14 for every
-//! other constraint); constraints of equal precedence follow the order in which they
-//! first joined their pair of bodies, then their creation order.
+//! precedence (see [`super::edges`]).
 
 use super::ConstraintSystem;
 use super::edges::Links;
@@ -119,10 +116,10 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         C::PointPointDistance { .. }
         | C::PointPointLimit { .. }
         | C::PointPointVarDistance { .. } => code::POINT_POINT,
-        C::PointLineDistance { .. }
-        | C::PointOnLine { .. }
-        | C::PointLineLimit { .. }
-        | C::PointLineVarDistance { .. } => code::POINT_LINE,
+        C::PointOnLine { .. } => code::POINT_ON_LINE,
+        C::PointLineDistance { .. } | C::PointLineLimit { .. } | C::PointLineVarDistance { .. } => {
+            code::POINT_LINE
+        }
         C::SignedPointLineDistance { .. }
         | C::SignedPointLineLimit { .. }
         | C::SignedPointLineVarDistance { .. } => code::SIGNED_POINT_LINE,
