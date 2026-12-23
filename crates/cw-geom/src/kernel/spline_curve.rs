@@ -234,6 +234,18 @@ fn points_box(pts: &[[f64; 3]], tol: f64) -> Bbox {
     )
 }
 
+/// The kernel's tangent cone of a spline piece: its axis and half-angle, and whether every
+/// control point lies together (`degenerate`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PieceCone {
+    /// The axis.
+    pub axis: [f64; 3],
+    /// The half-angle.
+    pub angle: f64,
+    /// Whether all the control points coincide.
+    pub degenerate: bool,
+}
+
 /// A spline curve as the kernel holds it: unweighted control points with their weights
 /// beside them (none for a polynomial curve), its knots and its degree.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +269,104 @@ impl Bs3 {
     /// unweighted, grown by `tol` (see [`control_box`]).
     pub fn control_box(&self, tol: f64) -> Bbox {
         points_box(&self.points, tol)
+    }
+
+    /// The kernel's tangent cone of the spline (`bs3_curve_tangent_cone`), from its stored
+    /// control polygon. A periodic spline gets the X axis and half-angle π.
+    ///
+    /// Otherwise the start direction is the unit vector from the first control point to the
+    /// first one apart from it (`i` its index), and the end direction the unit vector to the
+    /// last point from the last one apart from it (`j`). With every point together the cone is
+    /// degenerate: the X axis, half-angle 0. The axis is the unit vector of the sum of the
+    /// two directions; where that vanishes, the X axis with half-angle π. The half-angle is π
+    /// when the chord from the first point to the last, or the start direction, does not point
+    /// strictly along the axis; else the arc cosine of the least cosine with the axis among
+    /// the start direction and, unless `lower` asks only for that or the start direction runs
+    /// to the last point, the legs from point `i` up to point `j` — any leg not strictly along
+    /// the axis giving π.
+    pub fn tangent_cone(&self, lower: bool) -> PieceCone {
+        const X: [f64; 3] = [1.0, 0.0, 0.0];
+        let pi = std::f64::consts::PI;
+        let degenerate = PieceCone {
+            axis: X,
+            angle: 0.0,
+            degenerate: true,
+        };
+        let wide = |axis| PieceCone {
+            axis,
+            angle: pi,
+            degenerate: false,
+        };
+        if self.periodic {
+            return wide(X);
+        }
+        let p = &self.points;
+        let n = p.len();
+        if n < 2 {
+            return degenerate;
+        }
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let mut i = 1;
+        let start = loop {
+            let u = normalise(sub(p[i], p[0]));
+            if u != [0.0; 3] {
+                break u;
+            }
+            if i == n - 1 {
+                return degenerate;
+            }
+            i += 1;
+        };
+        let last = p[n - 1];
+        let mut j = n - 2;
+        let end = loop {
+            let u = normalise(sub(last, p[j]));
+            if u != [0.0; 3] {
+                break u;
+            }
+            if j == 0 {
+                return degenerate;
+            }
+            j -= 1;
+        };
+        let a = normalise([end[0] + start[0], end[1] + start[1], end[2] + start[2]]);
+        if super::cvec::is_zero(a, 0.0) {
+            return wide(X);
+        }
+        let d = sub(last, p[0]);
+        let chord = (d[1] * a[1] + d[0] * a[0]) + d[2] * a[2];
+        if 0.0 >= chord {
+            return wide(a);
+        }
+        let first = (a[1] * start[1] + a[0] * start[0]) + a[2] * start[2];
+        if 0.0 >= first {
+            return wide(a);
+        }
+        let mut m = minsd(first, 1.0);
+        if !lower && i != n - 1 {
+            let mut prev = p[i];
+            for &q in p.iter().take(j + 1).skip(i + 1) {
+                let u = normalise(sub(q, prev));
+                let c = (u[0] * a[0] + u[1] * a[1]) + u[2] * a[2];
+                if 0.0 >= c {
+                    return wide(a);
+                }
+                m = minsd(c, m);
+                prev = q;
+            }
+        }
+        let angle = if m > 1.0 {
+            0.0
+        } else if -1.0 > m {
+            pi
+        } else {
+            m.acos()
+        };
+        PieceCone {
+            axis: a,
+            angle,
+            degenerate: false,
+        }
     }
 
     /// The kernel's turning angle of the spline (`bs3_curve_angle`), from its control
@@ -926,6 +1036,37 @@ mod tests {
         assert_eq!(line.angle(), 0.0);
         let b = square.control_box(0.5);
         assert_eq!((b.lo, b.hi), ([-0.5, -0.5, -0.5], [1.5, 2.5, 0.5]));
+    }
+
+    /// The cone axis bisects the start and end directions; the half-angle takes in the inner
+    /// legs only for the upper use, and a leg not along the axis widens it to π.
+    #[test]
+    fn tangent_cone_of_the_stored_polygon() {
+        let mk = |points: Vec<[f64; 3]>| Bs3 {
+            degree: points.len() - 1,
+            knots: [vec![0.0; points.len()], vec![1.0; points.len()]].concat(),
+            points,
+            weights: None,
+            periodic: false,
+        };
+        let zig = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [1.2, 0.9, 0.0], [1.0, 2.0, 0.0]]);
+        let lower = zig.tangent_cone(true);
+        let end = normalise([-0.2, 1.1, 0.0]);
+        let a = normalise([end[0] + 1.0, end[1], end[2]]);
+        assert_eq!(lower.axis, a);
+        assert_eq!(lower.angle, a[0].acos());
+        let upper = zig.tangent_cone(false);
+        let leg = normalise([0.2, 0.9, 0.0]);
+        let c = (leg[0] * a[0] + leg[1] * a[1]) + leg[2] * a[2];
+        assert_eq!(upper.angle, c.min(a[0]).acos());
+        let back = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        assert_eq!(back.tangent_cone(false).angle, std::f64::consts::PI);
+        let diag = normalise([1.0, 1.0, 0.0]);
+        assert_eq!(back.tangent_cone(true).angle, diag[0].acos());
+        let dot = mk(vec![[2.0, 1.0, 0.0]; 3]);
+        assert!(dot.tangent_cone(false).degenerate);
+        let u = mk(vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+        assert_eq!(u.tangent_cone(true).angle, std::f64::consts::PI);
     }
 
     /// The kernel builds a curve's knot records from its knot array sharing a record only
