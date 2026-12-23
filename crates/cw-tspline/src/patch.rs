@@ -203,6 +203,12 @@ pub(crate) struct PatchMesh {
     pub slot: i32,
     /// The distinct knot intervals the patch edges index.
     pub knots: Vec<f64>,
+    /// The creases held at a node: the two creased edges (pair ids)
+    /// through it; or one creased edge and the complement of the spoke
+    /// opposite it on the border; or, for the home node with only one of
+    /// its own knots marked, `(!v, -3 - v)` with `v` whether its `v` knot
+    /// is the marked one.
+    pub creases: std::collections::BTreeMap<i32, (i32, i32)>,
 }
 
 /// The lookups a patch mesh is built with.
@@ -1831,6 +1837,142 @@ impl PatchMesh {
             if h == start || h == NONE || self.valence(self.node_of(h)) != 3 {
                 return;
             }
+        }
+    }
+}
+
+/// Flags the patch nodes and records the creases held at them: nodes of
+/// the irregular vertices `irregular`, nodes on faces that are not
+/// four-sided, sharp nodes (more than two creased edges), the two creased
+/// edges through a node, the single crease reaching a border node, and
+/// for the home node with only one of its own knots marked, which one.
+pub(crate) fn mark_nodes(
+    mesh: &mut PatchMesh,
+    maps: &PatchMaps,
+    groups: &Groups<'_>,
+    irregular: impl IntoIterator<Item = i32>,
+    kv: Option<&KnotVectors>,
+) {
+    for v in irregular {
+        let g = groups.position_grip(v);
+        if let Some(&n) = maps.nodes.get(&g) {
+            mesh.nodes[n as usize].flags |= NODE_IRREGULAR;
+        }
+    }
+    for f in 0..mesh.faces.len() {
+        let h0 = mesh.faces[f];
+        let mut count = 0;
+        let mut h = h0;
+        loop {
+            count += 1;
+            h = mesh.next(h);
+            if h == h0 || h == NONE {
+                break;
+            }
+        }
+        if count != 4 {
+            let mut h = h0;
+            loop {
+                let n = mesh.node_of(h);
+                if let Some(node) = usize::try_from(n).ok().and_then(|n| mesh.nodes.get_mut(n)) {
+                    node.flags |= NODE_NEAR_POLYGON;
+                }
+                h = mesh.next(h);
+                if h == h0 || h == NONE {
+                    break;
+                }
+            }
+        }
+    }
+    for n in 0..mesh.nodes.len() as i32 {
+        let ring = NodeRing::new(mesh, n);
+        if ring.start == NONE {
+            continue;
+        }
+        let total = ring.total();
+        let (mut cur, mut sub, mut idx) = (ring.cur, ring.sub, ring.idx);
+        let (mut count, mut first, mut second, mut first_idx) = (0, NONE, NONE, NONE);
+        let mut border = false;
+        loop {
+            if sub == 0 && cur != NONE {
+                let pair = cur >> 1;
+                if (pair as usize) < mesh.edges.len()
+                    && mesh.edges[pair as usize].flags & EDGE_CREASED != 0
+                {
+                    if count == 0 {
+                        count = 1;
+                        first = pair;
+                        first_idx = idx;
+                    } else {
+                        if count == 1 {
+                            first_idx = NONE;
+                            second = pair;
+                        }
+                        count += 1;
+                    }
+                }
+            } else {
+                border = true;
+            }
+            idx += 1;
+            if idx >= total {
+                idx = 0;
+            }
+            if mesh.face_of(cur) == NONE && sub < ring.pad {
+                sub += 1;
+            } else {
+                let p = mesh.prev(cur);
+                cur = if p == NONE { NONE } else { PatchMesh::twin(p) };
+                sub = 0;
+            }
+            if idx == ring.k {
+                break;
+            }
+        }
+        if first_idx == NONE || !border {
+            if count == 2 {
+                if mesh.nodes[n as usize].flags & NODE_SHARP == 0 {
+                    mesh.creases.insert(n, (first, second));
+                }
+            } else if count > 2 {
+                mesh.nodes[n as usize].flags |= NODE_SHARP;
+            }
+        } else {
+            let target = (first_idx + 2) % 4;
+            let mut r = NodeRing {
+                cur,
+                sub,
+                idx,
+                ..ring
+            };
+            let end = r.idx;
+            loop {
+                if r.idx == target {
+                    break;
+                }
+                r.back(mesh);
+                if r.idx == end {
+                    break;
+                }
+            }
+            if !(r.sub == 0 && r.cur != NONE) {
+                mesh.creases.insert(n, (first, !target));
+            }
+        }
+    }
+    let home = mesh.home;
+    let node = usize::try_from(home).ok().and_then(|h| mesh.nodes.get(h));
+    if node.is_some_and(|n| n.flags & NODE_SHARP != 0) || mesh.creases.contains_key(&home) {
+        return;
+    }
+    if node.is_some_and(|n| n.flags & NODE_IRREGULAR != 0) {
+        return;
+    }
+    if let Some(kv) = kv {
+        let v = i32::from(kv.marks[0][1]);
+        let u = i32::from(kv.marks[1][1]);
+        if v != u {
+            mesh.creases.insert(home, (!v, -3 - v));
         }
     }
 }
