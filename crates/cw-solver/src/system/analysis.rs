@@ -472,6 +472,18 @@ fn remove_freedoms(
                 slide(rot, trans);
             }
         }
+        // The lines parallel take the rotation, the distance one translation (a
+        // collinearity below the linear tolerance slides like a point on a line).
+        Constraint2D::LineLineDistance { value, .. } => {
+            if *rot > 0 {
+                *rot = 0;
+            }
+            if value.abs() < lin {
+                slide(rot, trans);
+            } else if *trans > 0 {
+                *trans -= 1;
+            }
+        }
         Constraint2D::PointLineDistance { value, .. } => {
             if value.abs() < lin {
                 slide(rot, trans);
