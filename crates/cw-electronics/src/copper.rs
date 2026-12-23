@@ -2580,7 +2580,7 @@ impl Board {
                         continue;
                     }
                     let vector =
-                        self.always_vector_font || t.font() == crate::enums::Fonts::VectorFont;
+                        self.drc_text_mode() != 0 || t.font() == crate::enums::Fonts::VectorFont;
                     let pos = (t.position().x(), t.position().y());
                     let obj = scope_facts::text(
                         u16::try_from(t.layer()).unwrap_or(u16::MAX),
