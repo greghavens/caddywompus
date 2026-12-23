@@ -552,3 +552,40 @@ pub(crate) fn contact(one: &BRepBody, two: &BRepBody) -> Result<Outcome, BRepErr
     }
     assemble(faces)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use cw_math::{Point3, Vector3};
+
+    use crate::{OrientedBoundingBox3D, TemporaryBRepManager};
+
+    /// The general sheet over curved faces: a shaft in a matching bore touches over its
+    /// whole side, and the end faces, which face the same way as the block's, do not.
+    #[test]
+    fn a_shaft_in_its_bore_touches_over_its_side() {
+        let manager = TemporaryBRepManager::get();
+        let shaft = manager
+            .create_cylinder_or_cone(Point3::new(0.0, 0.0, -2.0), 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
+            .expect("shaft");
+        let obb =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 4.0, 4.0, 4.0)
+                .expect("box");
+        let mut block = manager.create_box(&obb).expect("block");
+        assert!(manager
+            .boolean_operation(Some(&mut block), Some(&shaft), 0)
+            .expect("bore"));
+        for (one, two) in [(&shaft, &block), (&block, &shaft)] {
+            let outcome = super::contact(one, two).expect("contact");
+            let mut sheet = crate::kernel::copy_body(one);
+            sheet.replace_topology(outcome.topology);
+            for face in outcome.reversed {
+                sheet.mark_param_reversed(face);
+            }
+            assert_eq!(sheet.faces().len(), 1);
+            let area = sheet.area().expect("area");
+            assert!((area - 8.0 * PI).abs() < 1e-6, "{area}");
+        }
+    }
+}
