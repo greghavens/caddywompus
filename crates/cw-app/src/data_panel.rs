@@ -158,7 +158,7 @@ fn when(t: Option<SystemTime>) -> String {
     let Ok(ts) = jiff::Timestamp::try_from(t) else {
         return String::new();
     };
-    ts.to_zoned(jiff::tz::TimeZone::system())
+    ts.to_zoned_datetime(jiff::tz::TimeZone::system())
         .strftime("%b %-d, %Y %-I:%M %p")
         .to_string()
 }
@@ -216,7 +216,7 @@ impl Shell {
         let close = Rect::from_center_size(pos2(header.right() - 16.0, header.center().y), vec2(16.0, 16.0));
         icons::paint(ui.painter(), close, Icon::Close, pal.icon);
         if ui
-            .interact(close, ui.id().with("dp-close"), Sense::click())
+            .interact(close, ui.scope_id().with("dp-close"), Sense::click())
             .on_hover_text("Close Data Panel")
             .clicked()
         {
