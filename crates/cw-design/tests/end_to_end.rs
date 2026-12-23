@@ -189,6 +189,33 @@ fn build_edit_roll_save_reload_export_import() {
 }
 
 #[test]
+fn a_cancelled_save_fails_and_leaves_the_document_dirty() {
+    let dir = scratch_dir("cancel");
+    let mut design = Design::new_parametric();
+    feature(&mut design, FeatureClass::Extrude, &["10", "0"]);
+    let events: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = events.clone();
+    design.subscribe_document_saving(move |n| {
+        log.borrow_mut().push(format!("saving {}", n.is_save_as));
+        n.is_operation_cancelled = true;
+    });
+    let log = events.clone();
+    design.subscribe(move |e| {
+        if matches!(e, DesignEvent::DocumentSaved { .. }) {
+            log.borrow_mut().push("saved".into());
+        }
+    });
+    let path = dir.join("c.c3d");
+    let mut doc = Document::new(design);
+    let err = doc.save_as(&path, "s").expect_err("cancelled");
+    assert_eq!(err.code().value(), 3);
+    assert!(!path.exists(), "a cancelled save as creates no file");
+    assert!(doc.path().is_none() && doc.is_dirty());
+    assert_eq!(*events.borrow(), ["saving true"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn undo_and_redo_walk_the_history_and_survive_a_reload() {
     let dir = scratch_dir("undo");
     let mut design = Design::new_parametric();
