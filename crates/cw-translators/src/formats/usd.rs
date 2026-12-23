@@ -282,8 +282,8 @@ pub struct Layer {
     pub default_prim: String,
     /// `metersPerUnit`.
     pub meters_per_unit: f64,
-    /// `upAxis`: `Y` or `Z`.
-    pub up_axis: &'static str,
+    /// `upAxis`: `Y` or `Z`, or not stated.
+    pub up_axis: Option<&'static str>,
     /// The root prims.
     pub prims: Vec<Prim>,
 }
@@ -306,26 +306,21 @@ impl Names {
     }
 }
 
-/// The stage up axis from the view data: the dominant axis of the active (else first)
-/// view's up vector, `Y` or `Z`; `Z` when the source has no view.
+/// The stage up axis from the universe's viewing data: `Y` when its up vector's Y
+/// component is 1, else `Z` when its Z component is 1 (each within 1e-13), and no up axis
+/// at all for any other up vector. With no viewing data or no up vector in it, `Z`.
 #[must_use]
-pub fn up_axis(u: &Universe) -> &'static str {
-    let views: Vec<(&Camera, bool)> = u
-        .nodes()
-        .iter()
-        .filter_map(|n| match &n.data {
-            AtfData::View { camera, active } => Some((camera, *active)),
-            _ => None,
-        })
-        .collect();
-    let chosen = views
-        .iter()
-        .find(|(_, a)| *a)
-        .or_else(|| views.first())
-        .map(|(c, _)| c.up);
-    match chosen {
-        Some(up) if up.y.abs() >= up.z.abs() => "Y",
-        _ => "Z",
+pub fn up_axis(u: &Universe) -> Option<&'static str> {
+    const ZERO_TOLERANCE: f64 = 1e-13;
+    let Some(up) = u.viewing.and_then(|v| v.up) else {
+        return Some("Z");
+    };
+    if (up.y - 1.0).abs() <= ZERO_TOLERANCE {
+        Some("Y")
+    } else if (up.z - 1.0).abs() <= ZERO_TOLERANCE {
+        Some("Z")
+    } else {
+        None
     }
 }
 
@@ -711,7 +706,10 @@ pub fn write_usda(layer: &Layer) -> String {
     let mut s = String::from("#usda 1.0\n(\n");
     let _ = writeln!(s, "    defaultPrim = {}", usda_string(&layer.default_prim));
     let _ = writeln!(s, "    metersPerUnit = {}", layer.meters_per_unit);
-    let _ = writeln!(s, "    upAxis = \"{}\"\n)", layer.up_axis);
+    if let Some(axis) = layer.up_axis {
+        let _ = writeln!(s, "    upAxis = \"{axis}\"");
+    }
+    s.push_str(")\n");
     for p in &layer.prims {
         s.push('\n');
         write_prim(&mut s, p, 0, "");
@@ -889,6 +887,37 @@ mod tests {
     use crate::atf::processor::{HostProductInfo, Producer, TranslationProcessor};
     use cw_math::{Point3, Vector3};
 
+    /// The up axis follows the viewing data's up vector only: a view node's camera does
+    /// not set it, an up vector that is neither +Y nor +Z states none, and no viewing
+    /// data gives `Z`.
+    #[test]
+    fn up_axis_from_viewing_data() {
+        let mut u = Universe::new("a", Some(AtfUnit::Centimeter), false);
+        assert_eq!(up_axis(&u), Some("Z"));
+        let with = |x: f64, y: f64, z: f64| crate::atf::model::ViewingData {
+            up: Some(Vector3::new(x, y, z)),
+            ..Default::default()
+        };
+        u.viewing = Some(crate::atf::model::ViewingData::default());
+        assert_eq!(up_axis(&u), Some("Z"));
+        u.viewing = Some(with(0.0, 1.0, 0.0));
+        assert_eq!(up_axis(&u), Some("Y"));
+        u.viewing = Some(with(0.0, 0.0, 1.0));
+        assert_eq!(up_axis(&u), Some("Z"));
+        u.viewing = Some(with(0.0, 0.0, -1.0));
+        assert_eq!(up_axis(&u), None);
+        u.viewing = Some(with(1.0, 0.0, 0.0));
+        assert_eq!(up_axis(&u), None);
+        let layer = Layer {
+            default_prim: "a".into(),
+            meters_per_unit: 0.01,
+            up_axis: None,
+            prims: Vec::new(),
+        };
+        let text = write_usda(&layer);
+        assert!(!text.contains("upAxis") && text.contains("metersPerUnit = 0.01\n)\n"));
+    }
+
     #[test]
     fn suffixes_and_path_checks() {
         assert_eq!(format_for(Path::new("a.USDZ")).unwrap(), UsdFormat::Usdz);
@@ -1047,6 +1076,10 @@ mod tests {
                 },
             ),
         );
+        u.viewing = Some(crate::atf::model::ViewingData {
+            up: Some(Vector3::new(0.0, 1.0, 0.0)),
+            ..Default::default()
+        });
         let dir = std::env::temp_dir().join(format!("cw-usd-b-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.usdz");
