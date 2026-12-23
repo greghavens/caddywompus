@@ -1152,7 +1152,7 @@ fn build_grid(tris_m: &[[f64; 9]], nominal: f64, (max_div, min_div): (usize, usi
 // ---------------------------------------------------------------------------
 
 /// The undercut scan result (§2.8.1): the three axis percentages and the
-/// three filtered candidate lists (the Z list is the one Fusion reads).
+/// three filtered candidate lists (the Z list is the one the host reads).
 #[derive(Debug, Clone)]
 pub struct UndercutScan {
     /// Per-axis percentage `undercutLines × 100 / materialLines`, 0 when the
@@ -1536,7 +1536,7 @@ fn run_wall_thickness(
             continue;
         }
         let t = grid.thickness[i] as f32;
-        // The four mutually exclusive classes (none consumed by Fusion).
+        // The four mutually exclusive classes (none consumed by the host).
         if p3 <= t {
             if t < p4 {
                 // too thin
@@ -1744,7 +1744,7 @@ impl MouldResultsExt {
     }
 
     /// `getVoxelTriangles(id, group)`: the voxel's box as 12 triangles for
-    /// display (ext §2.9). Not consumed by Fusion; the winding is fixed.
+    /// display (ext §2.9). Not consumed by the host; the winding is fixed.
     #[must_use]
     pub fn voxel_triangles(&self, id: usize, grid: &VoxelGrid) -> [[f64; 9]; 12] {
         let (x, y, z) = grid.coords(id);
@@ -2050,7 +2050,7 @@ impl MouldResultsExt {
 /// The base rule (§2.10 `RuleBase`): the nine traced members — name,
 /// description, key factor, id, run switch, indicator value, dominant value
 /// and weight, plus the run action. `executeRules` runs each enabled rule's
-/// `run` to produce the indicator results; Fusion never reads them, so the
+/// `run` to produce the indicator results; the host never reads them, so the
 /// indicator and dominant values are carried at model level and their scales
 /// are U-7 (the port writes the raw inspection percentage/area as the
 /// indicator).
@@ -2205,7 +2205,7 @@ pub fn mould_rules() -> RuleCollection {
 }
 
 /// The indicator results (§2.10 `executeRules` → `indicatorResults()`): the
-/// per-rule indicator values. Fusion never reads them; they exist to back the
+/// per-rule indicator values. the host never reads them; they exist to back the
 /// `indicatorResults()` accessor.
 #[derive(Debug, Clone, Default)]
 pub struct EngineResults {
@@ -2988,7 +2988,7 @@ mod tests {
         // Unknown names are ignored.
         manager.update_rule("NoSuchRule", 9.0, true);
         assert!(manager.collection().get_rule("NoSuchRule").is_none());
-        // execute_rules writes the indicators Fusion never reads: the draft
+        // execute_rules writes the indicators the host never reads: the draft
         // indicator is the Z percentage (0 before any run) and the undercut
         // indicator is the Z percentage (the negative sentinel, −1).
         let engine = Engine::new();
