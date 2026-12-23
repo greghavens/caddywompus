@@ -1086,3 +1086,54 @@ fn a_signed_line_line_distance_puts_line_b_on_the_left_of_line_a() {
         }
     }
 }
+
+/// Two circles on body 0 (grounded, radius `ra`) and body 1 (free at (3, 4), variable
+/// radius `rb`).
+fn circle_pair(ra: f64, rb: f64) -> ConstraintSystem {
+    let mut s = anchored_pair();
+    s.set_radius(0, ra).unwrap();
+    s.set_radius(1, rb).unwrap();
+    s.set_radius_variable(1, true).unwrap();
+    s
+}
+
+fn signed_circles(value: f64) -> Constraint2D {
+    Constraint2D::SignedCircleDistance {
+        geom: pair(0, 1),
+        value,
+        sqrt: [0, 0],
+    }
+}
+
+#[test]
+fn a_signed_circle_distance_sets_the_radius_difference() {
+    let mut s = circle_pair(5.0, 2.0);
+    s.add_constraint(signed_circles(1.0)).unwrap();
+    s.solve().unwrap();
+    assert!((s.radius(1).unwrap() - 4.0).abs() < 1e-9);
+    // The radii alone are tied: the centre does not move.
+    assert!(close(pose(&s, 1), (3.0, 4.0, 0.0)));
+    // A difference that would leave the circle with a negative radius cannot be met:
+    // the square-root row keeps the radius from crossing zero, and the radius comes back.
+    let mut s = circle_pair(1.0, 0.5);
+    s.add_constraint(signed_circles(1.5)).unwrap();
+    assert!(s.solve().is_err());
+    assert_eq!(s.radius(1), Some(0.5));
+}
+
+#[test]
+fn an_offset_makes_two_circles_concentric_at_the_radius_difference() {
+    for (swap, rb) in [(false, 4.0), (true, 6.0)] {
+        let mut s = circle_pair(5.0, 2.0);
+        s.add_constraint(Constraint2D::OffsetCircles {
+            geom: pair(0, 1),
+            value: 1.0,
+            swap,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y, _) = pose(&s, 1);
+        assert!(x.hypot(y) < 1e-9, "centres apart: ({x}, {y})");
+        assert!((s.radius(1).unwrap() - rb).abs() < 1e-9, "swap {swap}");
+    }
+}
