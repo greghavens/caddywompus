@@ -980,9 +980,7 @@ mod tests {
             for j in 1..12 {
                 let (u, v) = (f64::from(i) / 12.0, f64::from(j) / 12.0);
                 let (p, q) = (before.at(u, v), after.at(u, v));
-                if p.distance_to(q) > 1e-9 {
-                    eprintln!("BAD {u:.3} {v:.3}: {p:?} {q:?}");
-                }
+                assert!(p.distance_to(q) <= 1e-9, "the surface moved at ({u}, {v})");
             }
         }
     }
