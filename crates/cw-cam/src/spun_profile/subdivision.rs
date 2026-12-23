@@ -836,6 +836,11 @@ impl PlanarSubdivision {
     }
 }
 
+/// True unless `a < b`; true when either is NaN.
+fn not_less(a: f64, b: f64) -> bool {
+    a.partial_cmp(&b) != Some(std::cmp::Ordering::Less)
+}
+
 fn is_improper(v: V2) -> bool {
     let s = v[1] * v[1] + v[0] * v[0];
     -1e-18 < s && s < 1e-18
@@ -1063,6 +1068,257 @@ impl PlanarSubdivision {
     }
 }
 
+impl PlanarSubdivision {
+    fn parent_of(&self, b: BoxId) -> BoxId {
+        self.boxes[b].parent.expect("a non-root box has a parent")
+    }
+
+    /// The leaf box left (or right) of `b` at the height of `exit`.
+    #[must_use]
+    pub fn left_right_neighbour(&self, b: BoxId, right: bool, exit: V2) -> Option<BoxId> {
+        let root = &self.boxes[Self::ROOT];
+        let ny = self.split_rows;
+        let row_at = |n: &PsBox| -> usize {
+            let mut j = 0;
+            loop {
+                let c = &self.boxes[n.children[0][j]];
+                if exit[1] < c.ymax || ny - 1 <= j as i32 {
+                    return j;
+                }
+                j += 1;
+            }
+        };
+        let mut n;
+        if right {
+            if self.boxes[b].xmax == root.xmax {
+                return None;
+            }
+            let mut a = b;
+            loop {
+                let p = self.parent_of(a);
+                if self.boxes[a].column as usize != self.boxes[p].children.len() - 1 {
+                    break;
+                }
+                a = p;
+            }
+            let p = self.parent_of(a);
+            let ab = &self.boxes[a];
+            n = self.boxes[p].children[ab.column as usize + 1][ab.row as usize];
+            while !self.boxes[n].children.is_empty() {
+                let j = row_at(&self.boxes[n]);
+                n = self.boxes[n].children[0][j];
+            }
+        } else {
+            if self.boxes[b].xmin == root.xmin {
+                return None;
+            }
+            let mut a = b;
+            while self.boxes[a].column == 0 {
+                a = self.parent_of(a);
+            }
+            let p = self.parent_of(a);
+            let ab = &self.boxes[a];
+            n = self.boxes[p].children[ab.column as usize - 1][ab.row as usize];
+            while !self.boxes[n].children.is_empty() {
+                let j = row_at(&self.boxes[n]);
+                n = self.boxes[n].children.last().expect("split box")[j];
+            }
+        }
+        Some(n)
+    }
+
+    /// The leaf box below (or above) `b` at the abscissa of `exit`.
+    #[must_use]
+    pub fn above_below_neighbour(&self, b: BoxId, above: bool, exit: V2) -> Option<BoxId> {
+        let root = &self.boxes[Self::ROOT];
+        let nx = self.split_columns;
+        let column_at = |n: &PsBox| -> usize {
+            let mut i = 0;
+            loop {
+                let c = &self.boxes[n.children[i][0]];
+                if exit[0] < c.xmax || nx - 1 <= i as i32 {
+                    return i;
+                }
+                i += 1;
+            }
+        };
+        let mut n;
+        if above {
+            if self.boxes[b].ymax == root.ymax {
+                return None;
+            }
+            let mut a = b;
+            loop {
+                let p = self.parent_of(a);
+                if self.boxes[a].row as usize != self.boxes[p].children[0].len() - 1 {
+                    break;
+                }
+                a = p;
+            }
+            let p = self.parent_of(a);
+            let ab = &self.boxes[a];
+            n = self.boxes[p].children[ab.column as usize][ab.row as usize + 1];
+            while !self.boxes[n].children.is_empty() {
+                let i = column_at(&self.boxes[n]);
+                n = self.boxes[n].children[i][0];
+            }
+        } else {
+            if self.boxes[b].ymin == root.ymin {
+                return None;
+            }
+            let mut a = b;
+            while self.boxes[a].row == 0 {
+                a = self.parent_of(a);
+            }
+            let p = self.parent_of(a);
+            let ab = &self.boxes[a];
+            n = self.boxes[p].children[ab.column as usize][ab.row as usize - 1];
+            while !self.boxes[n].children.is_empty() {
+                let i = column_at(&self.boxes[n]);
+                n = *self.boxes[n].children[i].last().expect("split box");
+            }
+        }
+        Some(n)
+    }
+
+    /// The box the curve enters when it leaves box `b`, and the point where it leaves.
+    #[must_use]
+    pub fn neighbour(&self, b: BoxId, curve: &InputCurve) -> Option<(BoxId, V2)> {
+        let bx = &self.boxes[b];
+        let (xmin, xmax, ymin, ymax) = (bx.xmin, bx.xmax, bx.ymin, bx.ymax);
+        let bl = [xmin, ymin];
+        let tl = [xmin, ymax];
+        let br = [xmax, ymin];
+        let tr = [xmax, ymax];
+        let clamp_y = |mut p: V2, x: f64| {
+            p[0] = x;
+            if p[1] < ymin {
+                p[1] = ymin;
+            }
+            if ymax < p[1] {
+                p[1] = ymax;
+            }
+            p
+        };
+        let clamp_x = |mut p: V2, y: f64| {
+            p[1] = y;
+            if p[0] < xmin {
+                p[0] = xmin;
+            }
+            if xmax < p[0] {
+                p[0] = xmax;
+            }
+            p
+        };
+        let lr = |right: bool, p: V2| self.left_right_neighbour(b, right, p).map(|n| (n, p));
+        let ab = |above: bool, p: V2| self.above_below_neighbour(b, above, p).map(|n| (n, p));
+        if curve.is_arc {
+            let c = curve.center;
+            let tangent = |h: V2| normalized2([-(h[1] - c[1]), h[0] - c[0]]);
+            let hit = |q1: V2, q2: V2| {
+                intersect_segment_arc(q1, q2, curve.start, curve.end, c, true, true)
+            };
+            if let Some(h) = hit(tl, bl)
+                && tangent(h)[0] < -MIN_DIST
+            {
+                return lr(false, h);
+            }
+            if let Some(h) = hit(bl, br)
+                && tangent(h)[1] < -MIN_DIST
+            {
+                return ab(false, h);
+            }
+            if let Some(h) = hit(br, tr)
+                && MIN_DIST < tangent(h)[0]
+            {
+                return lr(true, h);
+            }
+            let h = hit(tr, tl)?;
+            if tangent(h)[1] <= MIN_DIST {
+                return None;
+            }
+            return ab(true, h);
+        }
+        let (p1, p2) = (curve.start, curve.end);
+        let ss = |q1: V2, q2: V2| intersect_segment_segment_simple(q1, q2, p1, p2, 1e-18);
+        if 0.0 <= (tl[0] - bl[0]) * (p2[1] - tl[1]) - (p2[0] - tl[0]) * (tl[1] - bl[1])
+            && let Some(x) = ss(bl, tl)
+        {
+            return lr(false, clamp_y(x, xmin));
+        }
+        if not_less(
+            (bl[0] - br[0]) * (p2[1] - bl[1]) - (p2[0] - bl[0]) * (bl[1] - br[1]),
+            0.0,
+        ) && let Some(x) = ss(br, bl)
+        {
+            return ab(false, clamp_x(x, ymin));
+        }
+        if 0.0 <= (br[0] - tr[0]) * (p2[1] - br[1]) - (p2[0] - br[0]) * (br[1] - tr[1])
+            && let Some(x) = ss(tr, br)
+        {
+            return lr(true, clamp_y(x, xmax));
+        }
+        if not_less(
+            (p2[1] - tr[1]) * (tr[0] - tl[0]) - (p2[0] - tr[0]) * (tr[1] - tl[1]),
+            0.0,
+        ) && let Some(x) = ss(tl, tr)
+        {
+            return ab(true, clamp_x(x, ymax));
+        }
+        let ms = MIN_DIST_SQ;
+        let along = |a: V2, b2: V2| {
+            line_contains_point(a, b2, p1, ms) && line_contains_point(a, b2, p2, ms)
+        };
+        if along(tl, bl) {
+            if p2[1] <= ymin {
+                return ab(false, bl);
+            }
+            if ymax < p2[1] {
+                return ab(true, tl);
+            }
+        }
+        if along(bl, br) {
+            if p2[0] <= xmin {
+                return lr(false, bl);
+            }
+            if xmax < p2[0] {
+                return lr(true, br);
+            }
+        }
+        if along(br, tr) {
+            if p2[1] <= ymin {
+                return ab(false, br);
+            }
+            if ymax < p2[1] {
+                return ab(true, tr);
+            }
+        }
+        if along(tr, tl) {
+            if p2[0] <= xmin {
+                return lr(false, tl);
+            }
+            if xmax < p2[0] {
+                return lr(true, tr);
+            }
+        }
+        for p in [p2, p1] {
+            if segment_contains_point(tl, bl, p, ms, true) && p2[0] < p1[0] {
+                return lr(false, clamp_y(p, xmin));
+            }
+            if segment_contains_point(bl, br, p, ms, true) && p2[1] < p1[1] {
+                return ab(false, clamp_x(p, ymin));
+            }
+            if segment_contains_point(br, tr, p, ms, true) && p1[0] < p2[0] {
+                return lr(true, clamp_y(p, xmax));
+            }
+            if segment_contains_point(tr, tl, p, ms, true) && p1[1] < p2[1] {
+                return ab(true, clamp_x(p, ymax));
+            }
+        }
+        None
+    }
+}
+
 /// The four edges of a box in the order the box tests visit them: left, right, bottom, top.
 fn box_edges(bx: &PsBox) -> [(V2, V2); 4] {
     [
@@ -1257,6 +1513,22 @@ mod tests {
         assert_eq!(ps.segments[0].boxes, vec![2, 4, 8, 10]);
         assert_eq!(ps.locate_box([3.0, 3.0], None), Some(12));
         assert_eq!(ps.locate_box([0.5, 0.5], Some(12)), Some(2));
+        // Walking right along y = 0.5 crosses into the sibling, then into the next column of
+        // the root, descending to its lower-left leaf.
+        let walk = InputCurve::line([0.5, 0.5], [3.5, 0.5]);
+        assert_eq!(ps.neighbour(2, &walk), Some((4, [1.0, 0.5])));
+        let walk = InputCurve::line([1.5, 0.5], [3.5, 0.5]);
+        assert_eq!(ps.neighbour(4, &walk), Some((8, [2.0, 0.5])));
+        let up = InputCurve::line([0.5, 0.5], [0.5, 3.5]);
+        assert_eq!(ps.neighbour(2, &up), Some((3, [0.5, 1.0])));
+        assert_eq!(
+            ps.neighbour(3, &InputCurve::line([0.5, 1.5], [0.5, 3.5])),
+            Some((6, [0.5, 2.0]))
+        );
+        assert_eq!(
+            ps.neighbour(6, &InputCurve::line([0.5, 2.5], [0.5, 4.5])),
+            None
+        );
     }
 
     #[test]
