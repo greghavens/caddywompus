@@ -102,7 +102,11 @@ fn good_divisions(unit: DistanceUnits, span: f64) -> (f64, i32) {
     } else {
         (total_hi, n_hi)
     };
-    if count == 0 { (span, 1) } else { (total, count) }
+    if count == 0 {
+        (span, 1)
+    } else {
+        (total, count)
+    }
 }
 
 /// Rounds a candidate step to a tidy value, kept only if it stays near the aimed pixel span.
