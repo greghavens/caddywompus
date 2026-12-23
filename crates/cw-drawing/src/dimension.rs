@@ -34,6 +34,9 @@ pub enum AttachRole {
     /// The centre of the paper extent of the curve's view: where its vertical and horizontal
     /// centre lines cross. Symmetric automatic dimensions measure to it.
     ViewCenter,
+    /// An end of the lines of the center mark on the curve: 0 leftmost, 1 rightmost, 2
+    /// lowest, 3 highest. Automatic dimensions to a marked centre start there.
+    CenterMarkEnd(u8),
 }
 
 /// One end of a dimension: a curve and a point role on it.
@@ -126,6 +129,10 @@ pub struct Dimension {
     pub(crate) user_placed: bool,
     /// The last value measured (kept when the curves are gone).
     pub(crate) last_value: f64,
+    /// The text shown in place of the measurement, `<>` standing for it (auto-dimension
+    /// sets `\u{2205}<>` on diameters seen edge-on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text_override: Option<String>,
 }
 
 impl Dimension {
@@ -336,8 +343,8 @@ fn role_point(g: &ViewGeometry, role: AttachRole) -> Option<Point2> {
         AttachRole::Mid => g.mid_point(),
         AttachRole::Center => g.center(),
         AttachRole::Parameter(t) => g.point_at(t),
-        // Depends on the whole view, not on the curve alone.
-        AttachRole::ViewCenter => None,
+        // Depend on the whole view or on a center mark, not on the curve alone.
+        AttachRole::ViewCenter | AttachRole::CenterMarkEnd(_) => None,
     }
 }
 
@@ -514,7 +521,7 @@ pub(crate) struct Measured {
 
 impl Drawing {
     fn geometry_of(&self, c: CurveRef) -> Option<&ViewGeometry> {
-        self.view(c.view).ok()?.curve(c.handle).map(|r| &r.geometry)
+        self.view(c.view).ok()?.attached(c.handle).map(|(g, _)| g)
     }
 
     pub(crate) fn attachment_point(&self, a: &Attachment) -> Option<Point2> {
@@ -522,6 +529,11 @@ impl Drawing {
         if a.role == AttachRole::ViewCenter {
             let (lo, hi) = self.view(a.curve.view).ok()?.extent_mm()?;
             return Some(lo.midpoint(hi));
+        }
+        if let AttachRole::CenterMarkEnd(i) = a.role {
+            return self
+                .center_mark_ends(a.curve)
+                .and_then(|(_, ends)| ends.get(usize::from(i)).copied());
         }
         role_point(g, a.role)
     }
@@ -750,6 +762,7 @@ impl Drawing {
             automatic,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         d.last_value = self.dimension_value_of(&d);
         self.sheet_mut(sheet)?.content.dimensions.push(d);
@@ -843,6 +856,7 @@ impl Drawing {
             automatic: false,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         if self.measure(&probe).is_none() {
             // Parallel lines have no angle.
@@ -1014,7 +1028,7 @@ impl Drawing {
         let Ok(view) = self.view(start.curve.view) else {
             return false;
         };
-        let origin = |a: Attachment| view.curve(a.curve.handle).map(|c| c.origin);
+        let origin = |a: Attachment| view.attached(a.curve.handle).map(|(_, o)| o);
         let (
             Some(CurveOrigin::Silhouette { body, face }),
             Some(CurveOrigin::Silhouette {
@@ -1040,11 +1054,18 @@ impl Drawing {
         let d = self.dimension(id)?;
         let value = self.dimension_value_of(d);
         if matches!(d.kind, DimensionKind::Angular { .. }) {
-            return Ok(self.settings.format_angle(value));
+            let shown = self.settings.format_angle(value);
+            return Ok(match &d.text_override {
+                Some(t) => t.replace("<>", &shown),
+                None => shown,
+            });
         }
         // Model size in mm, then the document unit.
         let mm = value * crate::units::drawing_length_unit_mm(self.standard());
         let shown = self.settings.format_paper_length(mm);
+        if let Some(t) = &d.text_override {
+            return Ok(t.replace("<>", &shown));
+        }
         Ok(match d.kind {
             DimensionKind::Diameter { .. } => format!("\u{2300}{shown}"),
             DimensionKind::Linear { start, end, .. } if self.ends_on_one_cylinder(start, end) => {

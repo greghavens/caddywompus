@@ -9,8 +9,36 @@
 //! API boundary follow the drawing's document dimension unit; sheet geometry is held in
 //! millimetres internally (paper space).
 pub mod ade;
+pub mod ade_algos;
+pub mod ade_aligned;
+pub mod ade_aligned_priority;
+pub mod ade_angular;
+pub mod ade_center_mark;
+pub mod ade_chamfer;
+pub mod ade_circular;
+pub mod ade_command;
+pub mod ade_constraint;
+pub mod ade_engine;
+pub mod ade_existing;
+pub mod ade_hole_note;
+pub mod ade_interloop;
+pub mod ade_interview;
+pub mod ade_linear;
+pub mod ade_loops;
+pub mod ade_modifiers;
+pub mod ade_ordinate;
+pub mod ade_output;
+pub mod ade_overall;
+pub mod ade_redundant;
+pub mod ade_region;
+pub mod ade_sections;
+pub mod ade_symmetric;
+pub mod ade_three_edges;
+pub mod ade_zone_moves;
 pub mod auto_dimension;
 pub mod cellmap;
+pub mod cellmap_debug;
+pub mod cellmap_utils;
 pub mod center_mark;
 pub mod content;
 pub mod creation;
@@ -35,6 +63,8 @@ pub mod render;
 pub mod serde_util;
 pub mod settings;
 pub mod sketch;
+pub mod stl_sort;
+pub mod structuring_element;
 pub mod symbol;
 pub mod table;
 #[cfg(test)]

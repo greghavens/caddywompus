@@ -963,18 +963,10 @@ impl Drawing {
                     .iter()
                     .find(|v| v.id == m.curve.view)
                     .map_or(m.center, |v| v.break_map(m.center));
-                let half = CENTER_MARK_CROSS_MM / 2.0;
-                let mut v = Vec::new();
-                for dir in [Vector2::X, Vector2::Y] {
-                    v.push(line(c - dir * half, c + dir * half, &solid));
-                    if m.radius >= half + CENTER_MARK_GAP_MM {
-                        let from = half + CENTER_MARK_GAP_MM;
-                        let to = m.radius + extension;
-                        v.push(line(c + dir * from, c + dir * to, &solid));
-                        v.push(line(c - dir * from, c - dir * to, &solid));
-                    }
-                }
-                v
+                crate::center_mark::mark_lines(c, m.radius, extension)
+                    .into_iter()
+                    .map(|(a, b)| line(a, b, &solid))
+                    .collect::<Vec<_>>()
             })
             .collect();
         pic.layer(layers::SMART_CENTERS).extend(out_marks);
