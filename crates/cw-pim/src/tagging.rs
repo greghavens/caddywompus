@@ -1,12 +1,11 @@
-//! The feature tag managers: one per feature kind, each stamping the faces its feature
-//! creates and answering which role a face plays.
+//! The feature tag managers: one type per manager class, each stamping the faces its
+//! feature creates and answering which role a face plays.
 //!
-//! A manager is versioned independently of the record versions. Each kind's manager starts
-//! at its own version ([`TagManagerKind::starting_tagging_version`]); a feature then sets
+//! A manager is versioned independently of the record versions. Every class starts at
+//! version 1 unless its constructor sets its own starting version; a feature then sets
 //! the version its creation stamp maps to, the latest one for a new feature. The version is
-//! held as an unsigned 32-bit value, so every ordering comparison on it is unsigned (a
-//! negative version counts as above every limit). The face-role queries and the drawing
-//! categories below are what drawings use to classify model faces.
+//! an unsigned 32-bit value, so every ordering comparison on it is unsigned. The face-role
+//! queries and the drawing categories are what drawings use to classify model faces.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
