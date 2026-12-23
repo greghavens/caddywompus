@@ -17,6 +17,7 @@ pub mod ade_constraint;
 pub mod ade_engine;
 pub mod ade_hole_note;
 pub mod ade_interloop;
+pub mod ade_interview;
 pub mod ade_linear;
 pub mod ade_loops;
 pub mod ade_modifiers;
