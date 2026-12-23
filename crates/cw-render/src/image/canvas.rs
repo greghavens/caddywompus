@@ -480,7 +480,11 @@ impl Canvases {
     /// its timeline item at the marker.
     pub fn add(&mut self, input: &CanvasInput) -> CanvasId {
         let base = image_base_name(&input.image);
-        let base = if base.is_empty() { "Canvas".to_owned() } else { base };
+        let base = if base.is_empty() {
+            "Canvas".to_owned()
+        } else {
+            base
+        };
         let name = unique_name(&base, self.items.iter().map(|c| c.name.as_str()));
         self.next += 1;
         let id = CanvasId(self.next);
@@ -632,12 +636,21 @@ pub(crate) mod tests {
                 Vector2::new(y.0, y.1),
             )
         };
-        assert_eq!(i.transform(), frame_of((-0.5, -0.25), (1.0, 0.0), (0.0, 0.5)));
+        assert_eq!(
+            i.transform(),
+            frame_of((-0.5, -0.25), (1.0, 0.0), (0.0, 0.5))
+        );
         // Flips keep the image in place.
         assert!(i.flip_horizontal());
-        assert_eq!(i.transform(), frame_of((0.5, -0.25), (-1.0, 0.0), (0.0, 0.5)));
+        assert_eq!(
+            i.transform(),
+            frame_of((0.5, -0.25), (-1.0, 0.0), (0.0, 0.5))
+        );
         assert!(i.flip_vertical());
-        assert_eq!(i.transform(), frame_of((0.5, 0.25), (-1.0, 0.0), (0.0, -0.5)));
+        assert_eq!(
+            i.transform(),
+            frame_of((0.5, 0.25), (-1.0, 0.0), (0.0, -0.5))
+        );
         // Any matrix is kept on the input, and flips then apply to it.
         let skew = frame_of((0.0, 0.0), (1.0, 0.0), (1.0, 1.0));
         assert!(i.set_transform(skew));
@@ -684,9 +697,7 @@ pub(crate) mod tests {
         assert_eq!(corners[2], Point3::new(0.5, 0.25, 5.0));
         assert!(c.set_image_filename(Some("/nonexistent.png")).is_err());
         assert_eq!(c.image_filename(), img);
-        let out = c
-            .save_image(dir.join("out").to_str().unwrap())
-            .unwrap();
+        let out = c.save_image(dir.join("out").to_str().unwrap()).unwrap();
         assert_eq!(out, dir.join("out.png"));
         cs.get_mut(id).unwrap().is_derived = true;
         assert!(cs.delete(id).is_err());
@@ -729,7 +740,10 @@ pub(crate) mod tests {
         input.flip_horizontal();
         let mut cs = Canvases::default();
         let id = cs.add(&input);
-        assert_eq!(cs.get_mut(id).unwrap().transform(), default_canvas_transform((200, 100)));
+        assert_eq!(
+            cs.get_mut(id).unwrap().transform(),
+            default_canvas_transform((200, 100))
+        );
         // Names: the file name cut at its last dot, made unique among the canvases.
         let id2 = cs.add(&input);
         assert_eq!(cs.get_mut(id).unwrap().name, "logo");
