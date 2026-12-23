@@ -8,7 +8,10 @@
 //! - `stores/<name>/records.json`: the store's records in file order (see [`store`]);
 //! - `stores/<name>/info.json`: the info index (`master` and `detail` rows);
 //! - `stores/<name>/localization/<code>.json`: one table per language, `[[id, text]...]`
-//!   sorted by id.
+//!   sorted by id;
+//! - `packages/<name>/library.json`: a decoded library package (see [`crate::libpackage`]):
+//!   its library id, stream version table, schemas, assets and resource names;
+//! - `packages/<name>/resources/<path>`: the package's resource files, as stored.
 //!
 //! Numbers are written with Rust's shortest round-trip spelling, so every value reads back
 //! to the same bits; [`NativeStore::store`] writes back the original `data` file byte for
@@ -17,6 +20,7 @@
 //! [`store`]: crate::store
 
 use crate::error::{MaterialsError, Result};
+use crate::libpackage::{PackageAsset, PackageLibrary, TocEntry};
 use crate::localization::Localization;
 use crate::matlib::{MatLib, Member};
 use crate::physical::json::{self, Json};
@@ -118,6 +122,19 @@ impl NativeStore {
 pub struct NativeCatalog {
     /// The stores, in stored order.
     pub stores: Vec<NativeStore>,
+    /// The library packages, in stored order.
+    pub packages: Vec<NativePackage>,
+}
+
+/// One library package, decoded, with its resource files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativePackage {
+    /// The package's file name without extension.
+    pub name: String,
+    /// The decoded library.
+    pub library: PackageLibrary,
+    /// Resource files (thumbnails), by path inside the library folder's `Resources/`.
+    pub resources: Vec<(String, Vec<u8>)>,
 }
 
 fn err(msg: &str) -> MaterialsError {
@@ -248,8 +265,14 @@ fn asset_json(out: &mut String, a: &StoreAsset) -> Result<()> {
     out.push_str(&a.hidden.to_string());
     out.push(',');
     key(out, "properties");
+    properties_json(out, &a.properties)?;
+    out.push('}');
+    Ok(())
+}
+
+fn properties_json(out: &mut String, props: &[StoreProperty]) -> Result<()> {
     out.push('[');
-    for (i, p) in a.properties.iter().enumerate() {
+    for (i, p) in props.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -274,7 +297,7 @@ fn asset_json(out: &mut String, a: &StoreAsset) -> Result<()> {
         }
         out.push('}');
     }
-    out.push_str("]}");
+    out.push(']');
     Ok(())
 }
 
@@ -430,8 +453,24 @@ fn read_value(j: &Json) -> Result<StoreValue> {
 
 fn read_asset(j: &Json) -> Result<StoreAsset> {
     let s = |k: &str| -> Result<String> { Ok(as_str(field(j, k)?)?.to_owned()) };
+    let properties = read_properties(field(j, "properties")?)?;
+    Ok(StoreAsset {
+        id: s("id")?,
+        base_schema: s("base_schema")?,
+        ui_name: s("ui_name")?,
+        keywords: texts(field(j, "keywords")?)?,
+        categories: texts(field(j, "categories")?)?,
+        description: s("description")?,
+        thumbnails: texts(field(j, "thumbnails")?)?,
+        version_guid: s("version_guid")?,
+        hidden: small(field(j, "hidden")?)?,
+        properties,
+    })
+}
+
+fn read_properties(j: &Json) -> Result<Vec<StoreProperty>> {
     let mut properties = Vec::new();
-    for p in arr(field(j, "properties")?)? {
+    for p in arr(j)? {
         let connection = match p.get("connection") {
             Some(c) => Some(Connection {
                 enabled: small(field(c, "enabled")?)?,
@@ -445,17 +484,102 @@ fn read_asset(j: &Json) -> Result<StoreAsset> {
             connection,
         });
     }
-    Ok(StoreAsset {
-        id: s("id")?,
-        base_schema: s("base_schema")?,
-        ui_name: s("ui_name")?,
-        keywords: texts(field(j, "keywords")?)?,
-        categories: texts(field(j, "categories")?)?,
-        description: s("description")?,
-        thumbnails: texts(field(j, "thumbnails")?)?,
-        version_guid: s("version_guid")?,
-        hidden: small(field(j, "hidden")?)?,
-        properties,
+    Ok(properties)
+}
+
+fn package_json(p: &NativePackage) -> Result<String> {
+    let mut out = String::from("{");
+    key(&mut out, "library_id");
+    json::push_string(&mut out, &p.library.library_id);
+    out.push(',');
+    key(&mut out, "version_table");
+    json::push_string(&mut out, &p.library.version_table);
+    out.push(',');
+    key(&mut out, "schemas");
+    out.push('[');
+    for (i, s) in p.library.schemas.values().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json::push_string(
+            &mut out,
+            std::str::from_utf8(&s.source).map_err(|_| err("a schema is not UTF-8"))?,
+        );
+    }
+    out.push_str("],");
+    key(&mut out, "assets");
+    out.push('[');
+    for (i, a) in p.library.assets.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        for (k, v) in [
+            ("id", &a.entry.id),
+            ("kind", &a.entry.kind),
+            ("schema", &a.entry.schema),
+        ] {
+            key(&mut out, k);
+            json::push_string(&mut out, v);
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "\"definition_block\":{},\"instance_block\":{},",
+            a.entry.definition_block, a.entry.instance_block
+        ));
+        key(&mut out, "definition");
+        properties_json(&mut out, &a.definition)?;
+        out.push(',');
+        key(&mut out, "instance");
+        properties_json(&mut out, &a.instance)?;
+        out.push('}');
+    }
+    out.push_str("],");
+    key(&mut out, "resources");
+    let names: Vec<String> = p.resources.iter().map(|(n, _)| n.clone()).collect();
+    strings(&mut out, &names);
+    out.push('}');
+    Ok(out)
+}
+
+fn read_package(name: &str, j: &Json, c: &MatLib, dir: &str) -> Result<NativePackage> {
+    let mut schemas = std::collections::BTreeMap::new();
+    for s in arr(field(j, "schemas")?)? {
+        let s = Schema::parse(as_str(s)?.as_bytes())?;
+        schemas.insert(s.uid.clone(), s);
+    }
+    let mut assets = Vec::new();
+    for a in arr(field(j, "assets")?)? {
+        let t = |k: &str| -> Result<String> { Ok(as_str(field(a, k)?)?.to_owned()) };
+        assets.push(PackageAsset {
+            entry: TocEntry {
+                id: t("id")?,
+                kind: t("kind")?,
+                definition_block: small(field(a, "definition_block")?)?,
+                instance_block: small(field(a, "instance_block")?)?,
+                schema: t("schema")?,
+            },
+            definition: read_properties(field(a, "definition")?)?,
+            instance: read_properties(field(a, "instance")?)?,
+        });
+    }
+    let mut resources = Vec::new();
+    for r in texts(field(j, "resources")?)? {
+        let data = c
+            .member(&format!("{dir}resources/{r}"))
+            .ok_or_else(|| err(&format!("resource {r} is missing")))?
+            .to_vec();
+        resources.push((r, data));
+    }
+    Ok(NativePackage {
+        name: name.to_owned(),
+        library: PackageLibrary {
+            library_id: as_str(field(j, "library_id")?)?.to_owned(),
+            schemas,
+            assets,
+            version_table: as_str(field(j, "version_table")?)?.to_owned(),
+        },
+        resources,
     })
 }
 
@@ -540,7 +664,12 @@ impl NativeCatalog {
             let codes: Vec<String> = s.localizations.iter().map(|(c, _)| c.clone()).collect();
             strings(&mut header, &codes);
         }
-        header.push_str("}}");
+        header.push_str("},");
+        key(&mut header, "packages");
+        list(&mut header, &self.packages, |o, p| {
+            json::push_string(o, &p.name)
+        });
+        header.push('}');
         let mut members = vec![Member {
             name: HEADER.to_owned(),
             data: header.into_bytes(),
@@ -559,6 +688,19 @@ impl NativeCatalog {
                 members.push(Member {
                     name: format!("{dir}localization/{code}.json"),
                     data: localization_json(l).into_bytes(),
+                });
+            }
+        }
+        for p in &self.packages {
+            let dir = format!("packages/{}/", p.name);
+            members.push(Member {
+                name: format!("{dir}library.json"),
+                data: package_json(p)?.into_bytes(),
+            });
+            for (r, data) in &p.resources {
+                members.push(Member {
+                    name: format!("{dir}resources/{r}"),
+                    data: data.clone(),
                 });
             }
         }
@@ -605,7 +747,14 @@ impl NativeCatalog {
                 localizations,
             });
         }
-        Ok(Self { stores })
+        let mut packages = Vec::new();
+        for name in arr(field(&header, "packages")?)? {
+            let name = as_str(name)?;
+            let dir = format!("packages/{name}/");
+            let j = member_json(&c, &format!("{dir}library.json"))?;
+            packages.push(read_package(name, &j, &c, &dir)?);
+        }
+        Ok(Self { stores, packages })
     }
 
     /// Replace text everywhere: schema documents, every asset string and property text,
@@ -695,7 +844,47 @@ impl NativeCatalog {
                 *l = Localization::from_pairs(pairs);
             }
         }
+        let props = |list: &mut Vec<StoreProperty>| {
+            for p in list {
+                fix(&mut p.id);
+                if let Some(v) = &mut p.value {
+                    value(v, &fix);
+                }
+                if let Some(c) = &mut p.connection {
+                    c.assets.iter_mut().for_each(fix);
+                }
+            }
+        };
+        for p in &mut self.packages {
+            fix(&mut p.name);
+            fix(&mut p.library.version_table);
+            let mut schemas = std::collections::BTreeMap::new();
+            for s in p.library.schemas.values() {
+                let mut text = String::from_utf8(s.source.clone())
+                    .map_err(|_| err("a schema is not UTF-8"))?;
+                fix(&mut text);
+                let s = Schema::parse(text.as_bytes())?;
+                schemas.insert(s.uid.clone(), s);
+            }
+            p.library.schemas = schemas;
+            for a in &mut p.library.assets {
+                fix(&mut a.entry.id);
+                fix(&mut a.entry.kind);
+                fix(&mut a.entry.schema);
+                props(&mut a.definition);
+                props(&mut a.instance);
+            }
+            for (r, _) in &mut p.resources {
+                fix(r);
+            }
+        }
         Ok(())
+    }
+
+    /// The package with this name.
+    #[must_use]
+    pub fn package(&self, name: &str) -> Option<&NativePackage> {
+        self.packages.iter().find(|p| p.name == name)
     }
 
     /// The store with this folder name.
