@@ -262,7 +262,7 @@ mod tests {
 
         // A sphere collection never sees a torus.
         let sphere_name = comp.feature(s1).unwrap().name().to_owned();
-        assert_eq!(sphere_name, "Sphere1");
+        assert_eq!(sphere_name, "SpherePrimitive1");
 
         // itemByName: exact case-sensitive match; null -> code 3; unknown -> null.
         assert_eq!(
@@ -315,7 +315,7 @@ mod tests {
 
         let mut comp = Component::new();
         let id = comp.add_feature(FeatureClass::Sphere);
-        assert_eq!(comp.feature(id).unwrap().name(), "Sphere1");
+        assert_eq!(comp.feature(id).unwrap().name(), "SpherePrimitive1");
         // No role parameters were allocated for the fixture.
         assert!(comp.feature(id).unwrap().parameters().is_empty());
     }
