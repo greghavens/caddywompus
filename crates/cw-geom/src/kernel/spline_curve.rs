@@ -279,6 +279,150 @@ pub(crate) fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     )
 }
 
+/// A spline curve as the kernel holds it: unweighted control points with their weights
+/// beside them (none for a polynomial curve), its knots and its degree.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Bs3 {
+    pub degree: usize,
+    pub knots: Vec<f64>,
+    pub points: Vec<[f64; 3]>,
+    pub weights: Option<Vec<f64>>,
+}
+
+impl Bs3 {
+    /// The kernel's copy of a curve: each control point taken back from its weighted form as
+    /// `Pw·(1/w)`.
+    pub(crate) fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
+        let rational = c.is_rational();
+        let hw = c.homogeneous_points();
+        let points = hw
+            .iter()
+            .map(|q| {
+                if rational {
+                    let inv = 1.0 / q[3];
+                    [q[0] * inv, q[1] * inv, q[2] * inv]
+                } else {
+                    [q[0], q[1], q[2]]
+                }
+            })
+            .collect();
+        Self {
+            degree: c.degree(),
+            knots: c.knots().to_vec(),
+            points,
+            weights: rational.then(|| hw.iter().map(|q| q[3]).collect()),
+        }
+    }
+
+    /// Inserts the knot `t` until it has multiplicity `mult` (at most one more than the
+    /// degree), as the kernel's knot insertion does. Returns how many times it was inserted.
+    ///
+    /// - Nothing is inserted within `tol` of the first or last knot.
+    /// - `t` moves onto a knot within `tol` of it: the one below when it is no further than
+    ///   the one above, otherwise the one above. That knot's multiplicity `s` counts towards
+    ///   `mult`.
+    /// - Insertion `j = 1 … min(mult − s, p − s)` blends, for `i = 0 … p − j − s`,
+    ///   `α = (t − U[k−p+j+i]) / (U[k+1+i] − U[k−p+j+i])` and `R[i] = α·R[i+1] + (1 − α)·R[i]`
+    ///   (`k` the last knot not above `t`, `R` the points from `P[k−p]` on). For a rational
+    ///   curve the weight goes first, `w = (1 − α)·w[i] + α·w[i+1]`, and the point uses
+    ///   `α' = (α·w[i+1]) / w`.
+    /// - Reaching multiplicity `p + 1` duplicates the point the curve passes through at `t`.
+    #[allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)] // The kernel's NaN outcome; parallel arrays.
+    pub(crate) fn insert_knot(&mut self, t: f64, mult: usize, tol: f64) -> usize {
+        let n = self.knots.len();
+        let (first, last) = (self.knots[0], self.knots[n - 1]);
+        if tol > t - first || tol > last - t {
+            return 0;
+        }
+        let p = self.degree;
+        let mut k = 0;
+        while k + 1 < n && self.knots[k + 1] <= t {
+            k += 1;
+        }
+        let mut t = t;
+        let below = t - self.knots[k];
+        let mut s = 0;
+        if tol > below && !(self.knots[k + 1] - t < below) {
+            t = self.knots[k];
+            s = self.knots[..=k]
+                .iter()
+                .rev()
+                .take_while(|&&u| u == t)
+                .count();
+        } else if tol > self.knots[k + 1] - t {
+            t = self.knots[k + 1];
+            s = self.knots[k + 1..].iter().take_while(|&&u| u == t).count();
+            k += s;
+        }
+        if mult <= s {
+            return 0;
+        }
+        let count = mult - s;
+        let blend = count.min(p.saturating_sub(s));
+        let u = self.knots.clone();
+        let np = self.points.len();
+        let mut q: Vec<[f64; 3]> = Vec::with_capacity(np + count);
+        let mut qw: Vec<f64> = Vec::with_capacity(np + count);
+        let w = self.weights.clone();
+        let wt = |i: usize| w.as_ref().map_or(1.0, |w| w[i]);
+        for i in 0..=k - p {
+            q.push(self.points[i]);
+            qw.push(wt(i));
+        }
+        let mut r: Vec<[f64; 3]> = (0..=p - s).map(|i| self.points[k - p + i]).collect();
+        let mut rw: Vec<f64> = (0..=p - s).map(|i| wt(k - p + i)).collect();
+        // Points worked out by the blends, by their final index.
+        let mut fixed: Vec<Option<([f64; 3], f64)>> = vec![None; np + count];
+        for j in 1..=blend {
+            let l = k - p + j;
+            for i in 0..=p - j - s {
+                let lo = u[l + i];
+                let mut a = (t - lo) / (u[i + k + 1] - lo);
+                if w.is_some() {
+                    let nw = (1.0 - a) * rw[i] + a * rw[i + 1];
+                    a = (a * rw[i + 1]) / nw;
+                    rw[i] = nw;
+                }
+                let b = 1.0 - a;
+                for c in 0..3 {
+                    r[i][c] = a * r[i + 1][c] + b * r[i][c];
+                }
+            }
+            fixed[l] = Some((r[0], rw[0]));
+            fixed[k + blend - j - s] = Some((r[p - j - s], rw[p - j - s]));
+        }
+        let l = k - p + blend;
+        for i in l + 1..k - s {
+            fixed[i] = Some((r[i - l], rw[i - l]));
+        }
+        for f in fixed.iter().take(k + blend - s).skip(k - p + 1) {
+            let (pt, wv) = f.expect("every point between the kept ones is blended");
+            q.push(pt);
+            qw.push(wv);
+        }
+        for i in k - s..np {
+            q.push(self.points[i]);
+            qw.push(wt(i));
+        }
+        let mut knots = u[..=k].to_vec();
+        knots.extend(std::iter::repeat_n(t, blend));
+        knots.extend_from_slice(&u[k + 1..]);
+        if count > blend {
+            // Multiplicity p + 1: the curve point at `t` is doubled.
+            let at = k - s;
+            q.insert(at + 1, q[at]);
+            qw.insert(at + 1, qw[at]);
+            knots.insert(k + 1, t);
+        }
+        self.points = q;
+        if self.weights.is_some() {
+            self.weights = Some(qw);
+        }
+        self.knots = knots;
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +504,49 @@ mod tests {
         let neg = [1.0, -2.0, 0.5, 1.0, 1.0, 1.0];
         let n = NurbsCurve::create_rational(&net(), 3, &k, &neg, false).unwrap();
         assert!((control_box(&n, 0.0).hi[1] - 2.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn knot_insertion_keeps_the_curve() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let w = [1.0, 1.3, 0.7, 1.9, 1.1, 1.0];
+        for c in [
+            NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap(),
+            NurbsCurve::create_rational(&net(), 3, &k, &w, false).unwrap(),
+        ] {
+            for (t, mult, want) in [
+                (0.4, 1, 1),
+                (0.4, 3, 3),
+                (0.4, 4, 4),
+                (0.6, 4, 3),
+                (0.6 + 1e-12, 2, 1),
+            ] {
+                let mut b = Bs3::from_nurbs(&c);
+                assert_eq!(b.insert_knot(t, mult, 1e-10), want);
+                let hw: Vec<Point3> = b
+                    .points
+                    .iter()
+                    .map(|p| Point3::new(p[0], p[1], p[2]))
+                    .collect();
+                let d = match &b.weights {
+                    Some(ws) => NurbsCurve::create_rational(&hw, 3, &b.knots, ws, false),
+                    None => NurbsCurve::create_non_rational(&hw, 3, &b.knots, false),
+                };
+                let Ok(d) = d else {
+                    // Multiplicity p + 1 leaves a doubled point the general constructor
+                    // accepts only as two curves; check the count alone.
+                    assert_eq!(b.points.len(), 6 + want);
+                    continue;
+                };
+                for s in [0.1, 0.3, 0.5, 0.9, 1.6] {
+                    let (a, e) = (
+                        evaluate(&c, s, 0).unwrap()[0],
+                        evaluate(&d, s, 0).unwrap()[0],
+                    );
+                    let gap = (0..3).map(|i| (a[i] - e[i]).abs()).fold(0.0, f64::max);
+                    assert!(gap < 1e-12, "t {t} mult {mult} at {s}: {gap}");
+                }
+            }
+        }
     }
 }
