@@ -1,46 +1,28 @@
-// Copyright 2026 OpenCADD
-// SPDX-License-Identifier: Apache-2.0
-//
-// PatternElements / PatternElement (M-Z §4.6) — shared by the mirror feature and
-// every pattern feature (circular, path and rectangular).
-//
-// Modelled exactly from the ground truth:
-//
-// - `PatternElements`: `item(index)`, `count`, iteration (M-Z §4.6).
-// - `PatternElement`: `id` (size_t — the values used in `suppressedElementsIds`),
-//   `parentFeature`, `isSuppressed` (bool RW — suppressing an element removes its
-//   geometry when the model recomputes), `name`, `transform` (Matrix3D — the first
-//   element is always identity) and `occurrences` (filled only when the parent's
-//   `patternEntityType == OccurrencesPatternType`).
-// - A fresh rectangular pattern enumerates zero-based ids along the first direction
-//   first; quantity edits can change ids and break index/id equality (§22.1).
-//
-// The settled surface here is the id list, the parent, the suppression flag,
-// the name and the first element's identity transform (§4.6: the first element
-// is always identity — `PatternElement::transform` reads it as a matrix).
-// `faces` and `occurrences` are compute-layer surfaces the model layer cannot
-// settle from opaque entity handles: they are capture items (`UNCERTAIN.md`),
-// and a non-first element's transform matrix is kernel output too (CF-229).
-// Suppression edits route through the owning pattern feature by element id
-// (`set_element_suppressed`, finding 9): the element copy's own setter mutates
-// the copy alone, so the routed edit is what survives a re-read.
-//
-// The element views are lazy (finding 5): a pattern quantity cast from a real
-// saturates at `i64::MAX`, so the pattern features enumerate through a span view
-// that allocates nothing until an element is read — a huge count stays readable
-// without exhausting memory.
+//! `PatternElements` / `PatternElement`: the element list shared by the
+//! mirror feature and every pattern feature (circular, path and rectangular).
+//!
+//! - An element carries its id (the values used in `suppressedElementsIds`),
+//!   its parent feature, its suppression flag, its name and its transform:
+//!   the first element is always the identity; the others carry their
+//!   placement relative to the parent objects when the pattern can place
+//!   them.
+//! - A fresh rectangular pattern numbers its elements along the first
+//!   direction first; quantity edits can change ids.
+//! - Suppression edits go through the owning pattern feature by element id:
+//!   an element is a copy, so its own setter changes only the copy.
+//! - The element views are lazy, so a huge count stays readable without
+//!   allocating every element.
 
 use cw_math::Matrix4;
 
 use crate::feature::FeatureId;
 
-/// One element of a pattern or mirror (`PatternElement`, M-Z §4.6).
+/// One element of a pattern or mirror (`PatternElement`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatternElement {
     /// The id within the pattern: the values used in `suppressedElementsIds`.
-    /// Fresh patterns enumerate zero-based ids along the first direction first
-    /// (M-Z §4.6); quantity edits can change ids and break index/id equality
-    /// (§22.1).
+    /// Fresh patterns enumerate zero-based ids along the first direction
+    /// first; quantity edits can change ids and break index/id equality.
     id: u64,
     /// The mirror or pattern feature that produced this element.
     parent: FeatureId,
@@ -49,9 +31,7 @@ pub struct PatternElement {
     is_suppressed: bool,
     /// The element name.
     name: String,
-    /// Whether this is the first element: the first element's `transform` is always
-    /// identity (M-Z §4.6). The matrix value itself is a capture item
-    /// (`UNCERTAIN.md`); the identity flag is the settled observable.
+    /// Whether this is the first element, whose `transform` is the identity.
     is_identity_transform: bool,
     /// The element's placement relative to the parent objects, when the
     /// owning pattern supplies one.
@@ -98,12 +78,12 @@ impl PatternElement {
         self.is_suppressed
     }
 
-    /// Sets the suppression flag. The element is an owned copy (finding 9):
+    /// Sets the suppression flag. The element is an owned copy:
     /// this mutation is lost on the next `pattern_elements` read. To persist
     /// the edit, route it through the owning pattern feature by element id
     /// (`set_element_suppressed` on the circular/path/rectangular features),
-    /// which updates `suppressedElementIds` — the value space §4.6 ties to
-    /// the element ids.
+    /// which updates `suppressedElementIds`, whose values are the element
+    /// ids.
     pub const fn set_is_suppressed(&mut self, suppressed: bool) {
         self.is_suppressed = suppressed;
     }
@@ -114,21 +94,16 @@ impl PatternElement {
         &self.name
     }
 
-    /// Whether the first element's identity transform applies (the settled
-    /// observable of `transform` for element 0; the matrix itself is a capture
-    /// item, `UNCERTAIN.md`).
+    /// Whether this element's transform is the identity (the first element).
     #[must_use]
     pub const fn is_identity_transform(&self) -> bool {
         self.is_identity_transform
     }
 
-    /// §4.6 `transform` (Matrix3D — cw-math's [`Matrix4`], row-major with the
-    /// translation at cells 3/7/11): the element's position relative to the
-    /// parent objects. The first element is always identity (§4.6, settled):
-    /// the readback returns [`Matrix4::IDENTITY`]. A non-first element's
-    /// matrix is kernel output the model layer cannot settle from opaque
-    /// entity handles: the readback returns `None` (pin CF-229,
-    /// `UNCERTAIN.md`).
+    /// `transform` ([`Matrix4`], row-major with the translation at cells
+    /// 3/7/11): the element's position relative to the parent objects. The
+    /// first element is the identity; another element reads `None` only when
+    /// its pattern's placement entities do not resolve.
     #[must_use]
     pub fn transform(&self) -> Option<Matrix4> {
         if self.is_identity_transform {
@@ -138,16 +113,46 @@ impl PatternElement {
     }
 }
 
-/// The element list of a mirror or pattern feature (`PatternElements`, M-Z §4.6):
+/// The element list of a mirror or pattern feature (`PatternElements`):
 /// `item(index)`, `count`, iteration.
 ///
-/// Two representations (finding 5): an explicitly materialized list (the `new`
+/// Two representations: an explicitly materialized list (the `new`
 /// constructor — the mirror's fixed two-element enumeration) or a lazy span over
 /// the `0..count` element ids. The span view allocates nothing until an element
 /// is read, so a saturated (huge) count stays readable.
 #[derive(Clone, Debug)]
 pub struct PatternElements {
     repr: ElementsRepr,
+}
+
+/// The rotation that places the elements of a circular pattern: element
+/// positions step by `step` radians about the axis through `point` along
+/// `direction` (right-handed), measured from the source position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpanRotation {
+    pub(crate) point: cw_math::Point3,
+    pub(crate) direction: cw_math::Vector3,
+    pub(crate) step: f64,
+    /// The source position: 0 for a one-sided pattern, `⌊n/2⌋` for a
+    /// symmetric one.
+    pub(crate) source: u64,
+}
+
+impl SpanRotation {
+    /// The placement of the element with `id`: id 0 is the source; the other
+    /// ids take the remaining positions in increasing order.
+    fn placement(&self, id: u64) -> Matrix4 {
+        let position = if id == 0 {
+            self.source
+        } else if id <= self.source {
+            id - 1
+        } else {
+            id
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let k = position as f64 - self.source as f64;
+        Matrix4::rotation(k * self.step, self.direction, self.point)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +165,7 @@ enum ElementsRepr {
         parent: FeatureId,
         count: u64,
         suppressed: Vec<u64>,
+        rotation: Option<SpanRotation>,
     },
     /// A rectangular grid with its quantity history.
     Grid(GridElements),
@@ -274,7 +280,7 @@ impl PatternElements {
         }
     }
 
-    /// The lazy span view (finding 5): `count` elements with ids `0..count`,
+    /// The lazy span view: `count` elements with ids `0..count`,
     /// the first (id 0) carrying the identity-transform flag, each element's
     /// suppression flag from `suppressed_element_ids`.
     #[must_use]
@@ -284,6 +290,26 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed: suppressed_element_ids,
+                rotation: None,
+            },
+        }
+    }
+
+    /// The lazy span view of a circular pattern whose elements are placed by
+    /// `rotation`.
+    #[must_use]
+    pub(crate) fn rotated_span(
+        parent: FeatureId,
+        count: u64,
+        suppressed_element_ids: Vec<u64>,
+        rotation: SpanRotation,
+    ) -> Self {
+        Self {
+            repr: ElementsRepr::Span {
+                parent,
+                count,
+                suppressed: suppressed_element_ids,
+                rotation: Some(rotation),
             },
         }
     }
@@ -297,11 +323,12 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
+                rotation,
             } => {
                 if index >= span_count(*count) {
                     None
                 } else {
-                    Some(span_element(*parent, index as u64, suppressed))
+                    Some(span_element(*parent, index as u64, suppressed, *rotation))
                 }
             }
             ElementsRepr::Grid(grid) => grid.item(index as u64),
@@ -328,10 +355,12 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
+                rotation,
             } => PatternElementsIter {
                 kind: IterKind::Span {
                     parent: *parent,
                     suppressed,
+                    rotation: *rotation,
                     next: 0,
                     end: *count,
                 },
@@ -355,9 +384,10 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
+                rotation,
             } => {
                 if id < *count {
-                    Some(span_element(*parent, id, suppressed))
+                    Some(span_element(*parent, id, suppressed, *rotation))
                 } else {
                     None
                 }
@@ -374,10 +404,18 @@ fn span_count(count: u64) -> usize {
 }
 
 /// One element of the lazy span view.
-fn span_element(parent: FeatureId, id: u64, suppressed: &[u64]) -> PatternElement {
+fn span_element(
+    parent: FeatureId,
+    id: u64,
+    suppressed: &[u64],
+    rotation: Option<SpanRotation>,
+) -> PatternElement {
     let mut element = PatternElement::new(id, parent, String::new());
     element.is_suppressed = suppressed.contains(&id);
-    element
+    match rotation {
+        Some(rotation) if id != 0 => element.with_placement(rotation.placement(id)),
+        _ => element,
+    }
 }
 
 /// The iterator over a [`PatternElements`] view: yields the elements by value.
@@ -392,6 +430,7 @@ enum IterKind<'a> {
     Span {
         parent: FeatureId,
         suppressed: &'a [u64],
+        rotation: Option<SpanRotation>,
         next: u64,
         end: u64,
     },
@@ -411,6 +450,7 @@ impl Iterator for PatternElementsIter<'_> {
             IterKind::Span {
                 parent,
                 suppressed,
+                rotation,
                 next,
                 end,
             } => {
@@ -419,7 +459,7 @@ impl Iterator for PatternElementsIter<'_> {
                 } else {
                     let id = *next;
                     *next += 1;
-                    Some(span_element(*parent, id, suppressed))
+                    Some(span_element(*parent, id, suppressed, *rotation))
                 }
             }
             IterKind::Grid { grid, next, end } => {
@@ -452,16 +492,15 @@ mod tests {
 
     #[test]
     fn the_transform_readback_covers_the_first_element() {
-        // Finding 9 / §4.6: the first element is always identity — the matrix
-        // readback returns it; a non-first element's matrix is kernel output
-        // (CF-229), so the readback reads None there.
+        // The first element is always the identity; an element built without
+        // a placement reads None.
         let elements = PatternElements::new(vec![element(0), element(1)]);
         assert_eq!(
             elements.item(0).unwrap().transform(),
             Some(Matrix4::IDENTITY)
         );
         assert!(elements.item(1).unwrap().transform().is_none());
-        // The span view reads the same settled flag.
+        // A span without a placement rule reads the same.
         let span = PatternElements::span(FeatureId(ComponentId::NULL, 0), 3, vec![]);
         assert_eq!(span.item(0).unwrap().transform(), Some(Matrix4::IDENTITY));
         assert!(span.item(2).unwrap().transform().is_none());
@@ -487,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_span_view_is_lazy_and_carries_the_suppression_flags() {
-        // Finding 5: the span view allocates nothing until an element is read,
+        // The span view allocates nothing until an element is read,
         // so a saturated (huge) count stays readable.
         let elements = PatternElements::span(FeatureId(ComponentId::NULL, 0), u64::MAX, vec![3]);
         assert_eq!(elements.count(), usize::MAX);
