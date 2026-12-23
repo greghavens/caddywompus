@@ -366,6 +366,8 @@ pub struct SplitBodyState {
     split_bodies: Vec<BodyId>,
     splitting_tool: SplitToolSource,
     is_splitting_tool_extended: bool,
+    /// The split bodies and tool bodies at the feature's timeline position.
+    inputs: crate::body_ops::InputSnapshot,
 }
 
 impl SplitBodyState {
@@ -376,6 +378,7 @@ impl SplitBodyState {
             split_bodies: input.split_bodies.clone(),
             splitting_tool: tool.clone(),
             is_splitting_tool_extended: input.is_splitting_tool_extended,
+            inputs: crate::body_ops::InputSnapshot::default(),
         }
     }
 
@@ -659,14 +662,37 @@ fn create_split_body(
     // (code 3).
     comp.check_body_inputs(tool.bodies().iter().chain(&input.split_bodies))?;
 
+    // The split runs as part of the creation: a tool that does not split
+    // the bodies fails the add (code 3) and leaves no feature.
+    let mut snapshot_bodies = input.split_bodies.clone();
+    snapshot_bodies.extend(tool.bodies());
+    let inputs = crate::body_ops::InputSnapshot::capture(comp, &snapshot_bodies);
+    let outcome = crate::split_compute::plan_split_body(
+        comp,
+        &inputs,
+        &input.split_bodies,
+        &tool,
+        input.is_splitting_tool_extended,
+    )?;
+
     let id = comp.add_feature_with_roles(FeatureClass::SplitBody, &[]);
 
     // The state is stored on parametric designs only (the §7.3/§12.1 state
     // pattern): a direct feature has no timeline object, so its readbacks
     // return null.
     if comp.is_parametric_component() {
-        let state = SplitBodyState::new(input, &tool);
+        let mut state = SplitBodyState::new(input, &tool);
+        state.inputs = inputs;
         comp.set_split_body_state(id, state);
+    }
+    if let Some(outcome) = outcome {
+        crate::body_ops::apply_outcome(
+            comp,
+            id,
+            outcome,
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )?;
     }
 
     Ok(id)
@@ -1279,6 +1305,46 @@ fn check_direction_geometry(
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
+    }
+    if let Some(state) = comp.split_body_state(id).cloned() {
+        recompute_split_body(comp, id, &state);
+    }
+}
+
+/// Recomputes a split body after an edit made at its timeline position:
+/// the captured inputs are put back and the split runs again; a split that
+/// no longer builds leaves the inputs whole and marks the feature failed.
+fn recompute_split_body(comp: &mut Component, id: FeatureId, state: &SplitBodyState) {
+    use crate::feature::FeatureHealthState;
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    let planned = crate::split_compute::plan_split_body(
+        comp,
+        &state.inputs,
+        &state.split_bodies,
+        &state.splitting_tool,
+        state.is_splitting_tool_extended,
+    );
+    match planned {
+        Ok(Some(outcome)) => {
+            let _ = crate::body_ops::apply_outcome(
+                comp,
+                id,
+                outcome,
+                FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            comp.set_result_bodies(id, Vec::new());
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = err.message();
+            }
+        }
     }
 }
 

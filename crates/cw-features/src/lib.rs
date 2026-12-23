@@ -98,6 +98,7 @@ pub mod shell;
 pub mod sketch_driven;
 pub mod sphere_torus;
 pub mod split;
+pub(crate) mod split_compute;
 pub mod stitch;
 pub mod surface_delete_face;
 pub mod sweep;

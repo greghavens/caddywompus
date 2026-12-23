@@ -195,6 +195,8 @@ pub struct Component {
     /// The bodies each body-editing feature left as its result, in result
     /// order (the edited body first, then the bodies it created).
     result_bodies: HashMap<FeatureId, Vec<BodyId>>,
+    /// The plane normal of the sketch each registered sketch curve lies in.
+    sketch_curve_normals: HashMap<crate::loft::SketchCurveId, cw_math::Vector3>,
     /// The bodies a feature placed in the new component it created, with
     /// that component's occurrence.
     new_component_results: HashMap<FeatureId, (crate::assembly::OccurrenceId, Vec<BodyId>)>,
@@ -467,6 +469,7 @@ impl Component {
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
             result_bodies: HashMap::new(),
+            sketch_curve_normals: HashMap::new(),
             new_component_results: HashMap::new(),
             plane_geometries: HashMap::new(),
             axis_geometries: HashMap::new(),
@@ -2821,6 +2824,24 @@ impl Component {
         geometry: cw_geom::Curve3D,
     ) {
         self.sketch_curve_geometries.insert(curve, geometry);
+    }
+
+    /// Registers the plane normal of the sketch a sketch curve lies in.
+    pub fn register_sketch_curve_normal(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        normal: cw_math::Vector3,
+    ) {
+        self.sketch_curve_normals.insert(curve, normal);
+    }
+
+    /// The registered plane normal of the sketch a sketch curve lies in.
+    #[must_use]
+    pub fn sketch_curve_normal(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<cw_math::Vector3> {
+        self.sketch_curve_normals.get(&curve).copied()
     }
 
     /// The registered geometry of a sketch curve.

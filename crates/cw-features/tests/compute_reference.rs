@@ -226,3 +226,115 @@ mod combine {
         assert_eq!(placed, &[b[1].0]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Split body
+// ---------------------------------------------------------------------------
+
+mod split_body {
+    use super::*;
+    use cw_features::add_split_body;
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::extent::PlaneId;
+    use cw_features::split::{SplitBodyFeatures, SplitTool, SplitToolSource};
+    use cw_geom::Plane;
+
+    type Piece = (BodyId, BodyMeasure, (Point3, Point3));
+
+    fn run(comp: &mut Component, tool: SplitTool) -> Result<Vec<Piece>, FeatureErrorCode> {
+        let mut input = SplitBodyFeatures::create_input(
+            vec![BodyId::new(0)],
+            SplitToolSource::Entity(tool),
+            true,
+        );
+        match add_split_body(comp, &mut input) {
+            Ok(id) => {
+                assert!(comp.computed(id).is_some());
+                Ok(comp
+                    .resolved_body_geometries()
+                    .into_iter()
+                    .map(|(id, b)| (id, measure(b).unwrap(), cw_features::body_ops::extent(b)))
+                    .collect())
+            }
+            Err(e) => Err(e.code()),
+        }
+    }
+
+    fn with_plane(origin: Point3, normal: Vector3) -> Result<Vec<Piece>, FeatureErrorCode> {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        comp.register_plane_geometry(PlaneId::new(1), Plane::create(origin, normal).unwrap());
+        run(&mut comp, SplitTool::ConstructionPlane(PlaneId::new(1)))
+    }
+
+    #[test]
+    fn a_plane_leaves_the_piece_behind_it_in_the_split_body() {
+        // The YZ plane (normal +X): the x < 0 half keeps the body.
+        let b = with_plane(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 16.0, 40.0, [6, 12, 8]);
+        check(&b[1].1, true, 16.0, 40.0, [6, 12, 8]);
+        assert!(
+            b[0].2.1.x.abs() < 1e-12 && b[0].2.0.x == -2.0,
+            "the x < 0 half"
+        );
+        // The XZ plane offset to y = 1: the y < 1 part keeps the body.
+        let b = with_plane(Point3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
+        check(&b[0].1, true, 24.0, 52.0, [6, 12, 8]);
+        check(&b[1].1, true, 8.0, 28.0, [6, 12, 8]);
+        // The plane through the X axis turned 30° from XY.
+        let a = 30f64.to_radians();
+        let b = with_plane(Point3::ORIGIN, Vector3::new(0.0, -a.sin(), a.cos())).unwrap();
+        check(
+            &b[0].1,
+            true,
+            4.618_802_153_517_006,
+            24.165_807_537_309_52,
+            [5, 9, 6],
+        );
+        check(
+            &b[1].1,
+            true,
+            27.381_197_846_482_994,
+            58.309_401_076_758_5,
+            [7, 15, 10],
+        );
+        // A plane that misses the body does not split it (code 3).
+        assert_eq!(
+            with_plane(Point3::new(0.0, 0.0, 5.0), Vector3::new(0.0, 0.0, 1.0)).unwrap_err(),
+            FeatureErrorCode::BadApiCallError
+        );
+    }
+
+    /// A sketch line across the box (x from −4 to 4 on the XY sketch): the
+    /// positive-Y half keeps the body.
+    #[test]
+    fn a_sketch_line_splits_along_the_sketch_normal() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let line = cw_geom::Line3D::create(Point3::new(-4.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0))
+            .unwrap();
+        let curve = comp.add_sketch_curve(cw_geom::Curve3D::Line(line));
+        comp.register_sketch_curve_normal(curve, Vector3::new(0.0, 0.0, 1.0));
+        let b = run(&mut comp, SplitTool::SketchCurve(curve)).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 16.0, 40.0, [6, 12, 8]);
+        assert!(b[0].2.0.y.abs() < 1e-12, "the y > 0 half first");
+    }
+
+    #[test]
+    fn a_solid_tool_keeps_the_inside_piece_and_stays() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        comp.register_body_geometry(BodyId::new(1), cylinder(0.0, 0.0, 1.0, 0.0, 3.0));
+        let b = run(&mut comp, SplitTool::BRepBody(BodyId::new(1))).unwrap();
+        assert_eq!(b.len(), 3);
+        let pi = std::f64::consts::PI;
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, true, 2.0 * pi, 6.0 * pi, [3, 2, 2]);
+        assert_eq!(b[1].0, BodyId::new(1));
+        check(&b[1].1, true, 3.0 * pi, 8.0 * pi, [3, 2, 2]);
+        assert_eq!(b[2].0, BodyId::new(2));
+        check(&b[2].1, true, 32.0 - 2.0 * pi, 64.0 + 2.0 * pi, [7, 14, 10]);
+    }
+}

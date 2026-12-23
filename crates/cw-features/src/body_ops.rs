@@ -512,3 +512,74 @@ impl InputSnapshot {
         }
     }
 }
+
+/// The points of one loop of a face, in loop order: the start vertex of
+/// every co-edge, and `samples` interior points along every curved edge.
+#[must_use]
+pub fn loop_polyline(topo: &Topology, loop_id: LoopId, samples: usize) -> Vec<Point3> {
+    use cw_math::eval::CurveEvaluator;
+    let mut out = Vec::new();
+    for &c in topo.loop_coedges(loop_id) {
+        let Some(coedge) = topo.coedge(c) else {
+            continue;
+        };
+        let Some(edge) = topo.edge(coedge.edge) else {
+            continue;
+        };
+        let from = if coedge.forward { edge.start } else { edge.end };
+        if let Some(v) = topo.vertex(from) {
+            out.push(v.point);
+        }
+        let Some(curve) = &edge.curve else {
+            continue;
+        };
+        if matches!(
+            curve,
+            cw_geom::Curve3D::Line(_) | cw_geom::Curve3D::InfiniteLine(_)
+        ) {
+            continue;
+        }
+        let range = edge.range.unwrap_or_else(|| curve.parameter_range());
+        let (lo, hi) = (range.start, range.end);
+        if !(lo.is_finite() && hi.is_finite()) {
+            continue;
+        }
+        // The co-edge runs along the curve when its sense and the edge's
+        // sense agree.
+        let along = coedge.forward != edge.reversed;
+        for i in 1..=samples {
+            let s = i as f64 / (samples + 1) as f64;
+            let t = if along {
+                lo + s * (hi - lo)
+            } else {
+                hi - s * (hi - lo)
+            };
+            if let Ok(p) = curve.point_at(t) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The outer boundary of a face (handle) as a polyline: the loop with the
+/// largest extent.
+#[must_use]
+pub fn face_outer_polyline(body: &BRepBody, face: FaceId) -> Option<Vec<Point3>> {
+    let slot = body.face_slot(face)?;
+    let topo = body.topology();
+    topo.face_loops(slot)
+        .iter()
+        .map(|l| loop_polyline(topo, *l, 64))
+        .max_by(|a, b| span(a).total_cmp(&span(b)))
+}
+
+fn span(points: &[Point3]) -> f64 {
+    let mut best: f64 = 0.0;
+    for a in points {
+        for b in points {
+            best = best.max((*a - *b).length());
+        }
+    }
+    best
+}
