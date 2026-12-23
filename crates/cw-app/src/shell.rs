@@ -332,6 +332,12 @@ pub struct Shell {
     pub(crate) data_folder: Option<PathBuf>,
     /// The open Appearance or Physical Material palette.
     pub(crate) material_dialog: Option<crate::material_dialogs::MaterialDialog>,
+    /// The placed body meshes.
+    pub(crate) placed_meshes: crate::modeling::PlacedMeshCache,
+    /// The open designs' animations.
+    pub(crate) animations: crate::animation::Animations,
+    /// The open Animation dialog.
+    pub(crate) animation_dialog: Option<crate::animation::AnimationDialog>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -418,6 +424,9 @@ impl Shell {
             data_panel: None,
             data_folder: None,
             material_dialog: None,
+            placed_meshes: None,
+            animations: std::collections::HashMap::new(),
+            animation_dialog: None,
         }
     }
 
@@ -439,6 +448,7 @@ impl Shell {
         SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
             || crate::material_dialogs::IDS.contains(&id)
+            || crate::animation::IDS.contains(&id)
             || is_chrome_command(id)
             || self.app.definitions.contains(id)
     }
@@ -567,6 +577,7 @@ impl Shell {
                 );
             }
             other if self.run_material_command(other) => {}
+            other if self.run_animation_command(other) => {}
             other if self.run_design_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
@@ -817,7 +828,13 @@ impl Shell {
                 .documents
                 .active()
                 .is_some_and(|d| d.design().design_type() != cw_design::DesignType::Direct);
-        if timeline {
+        if self.in_animation() {
+            egui::Panel::bottom("storyboard")
+                .exact_size(size::TIMELINE * 3.0)
+                .frame(no_frame)
+                .show_separator_line(true)
+                .show(ui, |ui| self.storyboard_bar(ui));
+        } else if timeline {
             egui::Panel::bottom("timeline")
                 .exact_size(size::TIMELINE + size::TIMELINE_GAP)
                 .frame(no_frame)
@@ -834,6 +851,8 @@ impl Shell {
         self.design_dialog_window(&ctx, canvas);
         self.feature_dialog_window(&ctx, canvas);
         self.material_dialog_window(&ctx, canvas);
+        self.animation_dialog_window(&ctx, canvas);
+        self.animation_tick(&ctx);
         self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
