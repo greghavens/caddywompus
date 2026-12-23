@@ -11,19 +11,19 @@
 //!    pairs sorted by id;
 //! 5. secondary index: same form; for some objects, the offset of the embedded base section
 //!    inside their record (see [`crate::schema`]);
-//! 6. trailer: the next object id to allocate.
+//! 6. trailer: from revision [`NEXT_ID_REVISION`] the next object id to allocate, from
+//!    revision [`CROSS_REFERENCE_REVISION`] the cross-reference table ([`CrossReference`]),
+//!    and from revision [`MIGRATOR_REVISION`] the segment migrators ([`Migrator`]).
 //!
-//! The header has the same fields at every revision, the 64-bit build version only from
-//! revision 6. Streams of revision 8 (written by Fusion 2707) carry a trailer table after the
-//! next object id ([`MetaTrailer`]); the older streams (revision 4) end there. The trailer
-//! table comes in two forms: the leading word `0` stores the module table directly, the
-//! leading word `1` stores a [`TrailerBlock`] between the leading word and the module table.
+//! Fusion 2707 reads every revision from 0 to [`MAX_STREAM_REVISION`]. The header has the
+//! same fields at every revision, the 64-bit build version only from revision
+//! [`BUILD_VERSION_REVISION`]; the older samples are revision 4, 2707 writes revision 8.
 
 use std::collections::HashMap;
 
 use crate::codec::{
-    ModuleVersion, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
-    put_u64, put_wide,
+    NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32, put_u64,
+    put_wide,
 };
 use crate::error::{F3dError, Result};
 use crate::registry::registered_version;
@@ -45,20 +45,95 @@ pub const BASE_ENTITY_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
 /// The highest `MetaStream.dat` revision ([`MetaHeader::revision`]) Fusion 2707 reads; a
 /// higher one is [`F3dError::NewerSchema`].
 pub const MAX_STREAM_REVISION: u32 = 8;
+/// The first revision that stores the next object id ([`MetaStream::next_object_id`]).
+pub const NEXT_ID_REVISION: u32 = 2;
+/// The first revision that stores the cross-reference table
+/// ([`MetaStream::cross_references`]).
+pub const CROSS_REFERENCE_REVISION: u32 = 5;
+/// The first revision that stores the segment migrators ([`MetaStream::migrators`]).
+pub const MIGRATOR_REVISION: u32 = 8;
+/// The first revision whose stored segment type and add-in are taken as read; below it the
+/// loader derives them from the asset type ([`MetaHeader::loaded_segment_type`]).
+pub const SEGMENT_TYPE_REVISION: u32 = 7;
+/// Below this revision Fusion 2707 checks once, from the header, whether the asset type
+/// allows migrating data saved by the file's build ([`migration_disallowed`]).
+pub const MIGRATION_CHECK_REVISION: u32 = 8;
+
+/// The builds whose data an asset type refuses to migrate, as (asset type, first and last
+/// packed build version, inclusive): Fusion 2707 refuses design data saved by builds 1.2.154
+/// to 1.2.157. No other asset type refuses any build.
+pub const MIGRATION_DISALLOWED_BUILDS: [(&str, u64, u64); 1] = [(
+    crate::manifest::DESIGN_ASSET_TYPE,
+    pack_build_version(1, 2, 154),
+    pack_build_version(1, 2, 157),
+)];
+
+/// Whether `asset_type` refuses to migrate data saved by the build `build_version` (packed,
+/// see [`unpack_build_version`]).
+#[must_use]
+pub fn migration_disallowed(asset_type: &[u8], build_version: u64) -> bool {
+    MIGRATION_DISALLOWED_BUILDS
+        .iter()
+        .any(|&(t, from, to)| t.as_bytes() == asset_type && (from..=to).contains(&build_version))
+}
+
+/// The packed build version of a legacy 32-bit build stamp: major in bits 31 to 26, minor in
+/// 25 to 20 and build in 19 to 0 (`0x08002A36` is 2.0.10806; the placeholder 1234 Fusion
+/// 2707 writes is 0.0.1234).
+#[must_use]
+pub const fn legacy_build_version(stamp: u32) -> u64 {
+    pack_build_version(stamp >> 26, (stamp >> 20) & 0x3F, (stamp & 0xF_FFFF) as u64)
+}
+
+/// The segment type names the loader derives, below [`SEGMENT_TYPE_REVISION`], from a
+/// segment's neutron type: the asset type id with its first `AssetType` replaced by
+/// `<name>SegmentType` (appended when it has none).
+pub const LEGACY_SEGMENT_TYPE_NAMES: [(u32, &str); 3] = [(1, "Design"), (5, "ACT"), (6, "Browser")];
+
+/// The segment type the loader derives for a stream below [`SEGMENT_TYPE_REVISION`] in a
+/// sub-asset of `asset_type` (for example `FusionDesignSegmentType`), or `None` for a neutron
+/// type without a derived name (3 and the unlisted ones keep their stored type).
+#[must_use]
+pub fn legacy_segment_type(asset_type: &str, neutron_type: u32) -> Option<String> {
+    let (_, name) = LEGACY_SEGMENT_TYPE_NAMES
+        .iter()
+        .find(|(n, _)| *n == neutron_type)?;
+    let replacement = format!("{name}SegmentType");
+    Some(match asset_type.find("AssetType") {
+        Some(at) => format!(
+            "{}{replacement}{}",
+            &asset_type[..at],
+            &asset_type[at + "AssetType".len()..]
+        ),
+        None => format!("{asset_type}{replacement}"),
+    })
+}
 
 /// The one type whose older data Fusion 2707 refuses to migrate, and the stored version it
 /// refuses (an internal test type; no product type is listed).
 pub const NOT_MIGRATABLE_TYPE: (&str, u32) = ("64261DA6-5D63-407F-A43A-3A0D7DC9DBE2", 0);
 
+/// Where a stream is loaded: the asset type of its sub-asset (empty when not known) and the
+/// packed build version of the saving application ([`MetaHeader::file_build_version`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoadContext<'a> {
+    /// The sub-asset's asset type (for example `FusionAssetType`); empty when not known, which
+    /// no build refusal applies to.
+    pub asset_type: &'a [u8],
+    /// The build that saved the stream.
+    pub build_version: u64,
+}
+
 /// Check a type-table entry against the registry ([`registered_version`]): a registered type
 /// stored at a newer version than registered is [`F3dError::NewerSchema`], and one stored at
-/// an older version whose migration is prohibited ([`NOT_MIGRATABLE_TYPE`]) is
-/// [`F3dError::NotMigratable`]. Types that are not registered are not checked.
+/// an older version is [`F3dError::NotMigratable`] when that type refuses the stored version
+/// ([`NOT_MIGRATABLE_TYPE`]) or the asset type refuses the saving build
+/// ([`migration_disallowed`]). Types that are not registered are not checked.
 ///
 /// # Errors
 ///
 /// As described.
-pub fn check_type_version(id: &NarrowString, version: u32) -> Result<()> {
+pub fn check_type_version(id: &NarrowString, version: u32, cx: LoadContext<'_>) -> Result<()> {
     let Some(registered) = registered_version(id.as_bytes()) else {
         return Ok(());
     };
@@ -69,8 +144,8 @@ pub fn check_type_version(id: &NarrowString, version: u32) -> Result<()> {
         )));
     }
     if version < registered
-        && id.as_bytes() == NOT_MIGRATABLE_TYPE.0.as_bytes()
-        && version == NOT_MIGRATABLE_TYPE.1
+        && ((id.as_bytes() == NOT_MIGRATABLE_TYPE.0.as_bytes() && version == NOT_MIGRATABLE_TYPE.1)
+            || migration_disallowed(cx.asset_type, cx.build_version))
     {
         return Err(F3dError::NotMigratable(format!(
             "type {name} at version {version}"
@@ -131,7 +206,43 @@ pub const fn pack_build_version(major: u32, minor: u32, build: u64) -> u64 {
 /// The build version Fusion 2707 writes: 2707.1.38.
 pub const BUILD_VERSION_2707: u64 = pack_build_version(2707, 1, 38);
 
+/// The add-in each asset type's segments belong to, which the loader puts in place of the
+/// stored add-in below [`SEGMENT_TYPE_REVISION`].
+pub const ASSET_TYPE_ADD_INS: [(&str, &str); 2] = [
+    (crate::manifest::DESIGN_ASSET_TYPE, "Fusion"),
+    ("AnimationAssetType", "Animation"),
+];
+
 impl MetaHeader {
+    /// The packed build version of the saving application: the stored 64-bit version from
+    /// [`BUILD_VERSION_REVISION`], the legacy stamp ([`legacy_build_version`]) below it.
+    #[must_use]
+    pub fn file_build_version(&self) -> u64 {
+        match self.build_version {
+            Some(v) if self.revision >= BUILD_VERSION_REVISION => v,
+            _ => legacy_build_version(self.build_stamp),
+        }
+    }
+
+    /// The segment type and add-in the loader uses for this header in a sub-asset of
+    /// `asset_type`: as stored from [`SEGMENT_TYPE_REVISION`] and for neutron type 3; below
+    /// it, the type derived from the neutron type ([`legacy_segment_type`], the stored one
+    /// when there is none) and the asset type's add-in ([`ASSET_TYPE_ADD_INS`], the stored
+    /// one for an asset type without a known add-in).
+    #[must_use]
+    pub fn loaded_segment_type(&self, asset_type: &str) -> (NarrowString, NarrowString) {
+        if self.revision >= SEGMENT_TYPE_REVISION || self.neutron_type == 3 {
+            return (self.segment_type.clone(), self.add_in.clone());
+        }
+        let segment_type = legacy_segment_type(asset_type, self.neutron_type)
+            .map_or_else(|| self.segment_type.clone(), |t| t.as_str().into());
+        let add_in = ASSET_TYPE_ADD_INS
+            .iter()
+            .find(|(t, _)| *t == asset_type)
+            .map_or_else(|| self.add_in.clone(), |(_, a)| (*a).into());
+        (segment_type, add_in)
+    }
+
     /// The header of a design segment written with `build_stamp` at the older documents'
     /// revision.
     #[must_use]
@@ -194,44 +305,32 @@ pub struct IndexEntry {
     pub offset: u64,
 }
 
-/// The GUID block some 2707 trailer streams store between the leading word and the module
-/// table. The block is delimited by two separator words that are `0` in every known block
-/// trailer.
+/// One entry of the cross-reference table: the target of the references in this stream that
+/// leave its sub-asset, under the key those references store.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TrailerBlock {
-    /// The first word after the leading word (meaning not known; it differs between streams).
-    pub word_a: u32,
-    /// The second word (meaning not known; it differs between streams).
-    pub word_b: u32,
-    /// The word between `word_b` and the first GUID (`0` in every known block trailer).
-    pub sep_a: u32,
-    /// The first GUID (meaning not known; the same value in every known block trailer).
-    pub guid_a: WideString,
-    /// The word between the first GUID and the second GUID (`0` in every known block
-    /// trailer).
-    pub sep_b: u32,
-    /// The second GUID (meaning not known; an asset id of one of the document's sub-assets in
-    /// every known block trailer).
-    pub guid_b: WideString,
-    /// The word between the second GUID and the module table count (meaning not known; `0` in
-    /// every known block trailer except one, which stores `3`).
-    pub word_x: u32,
+pub struct CrossReference {
+    /// The key the references store (all 64 bits, the top bit included).
+    pub key: u64,
+    /// The name of the link the target is reached through (empty in every known stream).
+    pub link_name: WideString,
+    /// The target document's id.
+    pub document_id: WideString,
+    /// The target document version's URN (empty in every known stream).
+    pub version_urn: WideString,
+    /// The target sub-asset's id.
+    pub asset_id: WideString,
+    /// The target segment's id.
+    pub segment_id: u32,
 }
 
-/// The trailer table the 2707 grammar stores after the next object id. The old grammar ends
-/// the stream at the next object id. The leading word selects the form: `0` stores the module
-/// table directly after it, `1` stores a [`TrailerBlock`] between the leading word and the
-/// module table.
+/// One segment migrator: the number of the last migration of that name the segment has had
+/// (for a design segment `Application`, `Server` and `VolField`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct MetaTrailer {
-    /// The leading word (`0` for a plain trailer, `1` for a trailer carrying a
-    /// [`TrailerBlock`]; meaning not known beyond selecting the form).
-    pub leading: u32,
-    /// The GUID block, `Some` when the leading word is `1`.
-    pub block: Option<TrailerBlock>,
-    /// The module versions this segment records, in stored order (`Application`, `Server` and
-    /// possibly others; how they relate to the document's module table is not known).
-    pub modules: Vec<ModuleVersion>,
+pub struct Migrator {
+    /// The migrator's name.
+    pub name: NarrowString,
+    /// Its number.
+    pub number: u32,
 }
 
 /// A parsed `MetaStream.dat`.
@@ -248,12 +347,13 @@ pub struct MetaStream {
     pub primary: Vec<IndexEntry>,
     /// Where the embedded base section of some objects' records starts, sorted by id.
     pub secondary: Vec<IndexEntry>,
-    /// The id the writer would allocate next.
+    /// The id the writer would allocate next. Stored from [`NEXT_ID_REVISION`]; below it the
+    /// reader gives one above the largest indexed id, and the writer stores nothing.
     pub next_object_id: u64,
-    /// The trailer table of the 2707 grammar. The 2707 grammar always stores it (a missing
-    /// one is written as an empty table); the old grammar never does, and the reader produces
-    /// `None` for it.
-    pub trailer: Option<MetaTrailer>,
+    /// The cross-reference table, stored from [`CROSS_REFERENCE_REVISION`] (empty below it).
+    pub cross_references: Vec<CrossReference>,
+    /// The segment migrators, stored from [`MIGRATOR_REVISION`] (empty below it).
+    pub migrators: Vec<Migrator>,
 }
 
 /// [`canonical_uuid`] of `text`, or [`NIL_GUID`] when `text` is not a UUID: a malformed
@@ -327,41 +427,56 @@ fn write_index(out: &mut Vec<u8>, index: &[IndexEntry]) -> Result<()> {
 }
 
 impl MetaStream {
-    /// Parse a whole `MetaStream.dat`. Only the encoding is checked here; see
-    /// [`crate::Design::check`] for the consistency rules.
+    /// Parse a whole `MetaStream.dat` whose sub-asset is not known: no asset type refuses its
+    /// build ([`Self::parse_in`] with an empty asset type).
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
-    /// unsupported header constant); [`F3dError::NewerSchema`] for a revision above
-    /// [`MAX_STREAM_REVISION`], and the errors of [`check_type_version`] for the first type
-    /// entry that fails it.
+    /// As [`Self::parse_in`].
     pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::parse_in(data, b"")
+    }
+
+    /// Parse a whole `MetaStream.dat` of a sub-asset of `asset_type`, as Fusion 2707 loads it.
+    /// Only the encoding and the schema checks are applied here; see [`crate::Design::check`]
+    /// for the consistency rules.
+    ///
+    /// The checks run in Fusion's order, and the first failure ends the read: a revision above
+    /// [`MAX_STREAM_REVISION`] is [`F3dError::NewerSchema`]; below
+    /// [`MIGRATION_CHECK_REVISION`], data saved by a build the asset type refuses
+    /// ([`migration_disallowed`]) is [`F3dError::NotMigratable`]; then each type entry is
+    /// checked as its module is read ([`check_type_version`]).
+    ///
+    /// # Errors
+    ///
+    /// As described, and [`F3dError::Truncated`] or [`F3dError::TrailingData`].
+    pub fn parse_in(data: &[u8], asset_type: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, META);
         let segment_name = r.narrow()?;
         let segment_id = r.u32()?;
         let segment_guid = r.wide()?;
         let build_stamp = r.u32()?;
-        let revision_at = r.pos();
         let revision = r.u32()?;
         if revision > MAX_STREAM_REVISION {
             return Err(F3dError::NewerSchema(format!(
                 "{META} revision {revision} is above {MAX_STREAM_REVISION}"
             )));
         }
-        if revision != STREAM_REVISION_OLD && revision != STREAM_REVISION_2707 {
-            return Err(F3dError::invalid(
-                META,
-                Some(revision_at),
-                format!(
-                    "revision {revision} (the reader knows {STREAM_REVISION_OLD} and {STREAM_REVISION_2707})"
-                ),
-            ));
-        }
         let build_version = if revision >= BUILD_VERSION_REVISION {
             Some(r.u64()?)
         } else {
             None
+        };
+        let file_build = build_version.unwrap_or_else(|| legacy_build_version(build_stamp));
+        if revision < MIGRATION_CHECK_REVISION && migration_disallowed(asset_type, file_build) {
+            let (major, minor, build) = unpack_build_version(file_build);
+            return Err(F3dError::NotMigratable(format!(
+                "{META} saved by build {major}.{minor}.{build}"
+            )));
+        }
+        let cx = LoadContext {
+            asset_type,
+            build_version: file_build,
         };
         let segment_type = r.narrow()?;
         let add_in = r.narrow()?;
@@ -393,7 +508,7 @@ impl MetaStream {
             let module = r.narrow()?;
             // Each registered type is checked against its registered version as soon as its
             // entry's module is read, before its objects: the first failing entry ends the read.
-            check_type_version(&id, version)?;
+            check_type_version(&id, version, cx)?;
             let count = r.count(8)?;
             let mut objects = Vec::with_capacity(count);
             for _ in 0..count {
@@ -414,59 +529,37 @@ impl MetaStream {
         }
         let primary = read_index(&mut r)?;
         let secondary = read_index(&mut r)?;
-        let next_object_id = r.u64()?;
-        // The 2707 grammar stores a trailer table after the next object id; the old grammar
-        // ends the stream there. The leading word selects the form: `0` stores the module
-        // table directly, `1` stores a GUID block ([`TrailerBlock`]) before it.
-        let trailer = if revision == STREAM_REVISION_2707 {
-            let leading_at = r.pos();
-            let leading = r.u32()?;
-            let block = match leading {
-                0 => None,
-                1 => {
-                    let word_a = r.u32()?;
-                    let word_b = r.u32()?;
-                    // Two words separate the block's fields; they are `0` in every known
-                    // block trailer and are stored as read.
-                    let sep_a = r.u32()?;
-                    let guid_a = r.wide()?;
-                    let sep_b = r.u32()?;
-                    let guid_b = r.wide()?;
-                    let word_x = r.u32()?;
-                    Some(TrailerBlock {
-                        word_a,
-                        word_b,
-                        sep_a,
-                        guid_a,
-                        sep_b,
-                        guid_b,
-                        word_x,
-                    })
-                }
-                other => {
-                    return Err(F3dError::invalid(
-                        META,
-                        Some(leading_at),
-                        format!("trailer leading word {other} (expected 0 or 1)"),
-                    ));
-                }
-            };
-            let n = r.count(8)?;
-            let mut modules = Vec::with_capacity(capacity_for::<ModuleVersion>(n));
+        let next_object_id = if revision >= NEXT_ID_REVISION {
+            r.u64()?
+        } else {
+            primary.iter().map(|e| e.id).max().map_or(0, |m| m + 1)
+        };
+        let mut cross_references = Vec::new();
+        if revision >= CROSS_REFERENCE_REVISION {
+            let n = r.count(28)?;
+            cross_references.reserve(n);
             for _ in 0..n {
-                modules.push(ModuleVersion {
-                    module: r.narrow()?,
-                    version: r.u32()?,
+                cross_references.push(CrossReference {
+                    key: r.u64()?,
+                    link_name: r.wide()?,
+                    document_id: r.wide()?,
+                    version_urn: r.wide()?,
+                    asset_id: r.wide()?,
+                    segment_id: r.u32()?,
                 });
             }
-            Some(MetaTrailer {
-                leading,
-                block,
-                modules,
-            })
-        } else {
-            None
-        };
+        }
+        let mut migrators = Vec::new();
+        if revision >= MIGRATOR_REVISION {
+            let n = r.count(8)?;
+            migrators.reserve(n);
+            for _ in 0..n {
+                migrators.push(Migrator {
+                    name: r.narrow()?,
+                    number: r.u32()?,
+                });
+            }
+        }
         r.finish()?;
         Ok(Self {
             header,
@@ -475,7 +568,8 @@ impl MetaStream {
             primary,
             secondary,
             next_object_id,
-            trailer,
+            cross_references,
+            migrators,
         })
     }
 
@@ -504,24 +598,29 @@ impl MetaStream {
                     + 8 * t.objects.len()
             })
             .sum();
-        let trailer = match &self.trailer {
-            Some(t) if h.revision == STREAM_REVISION_2707 => {
-                // Leading word and module count word, then the block's five words and two
-                // GUIDs when it carries one.
-                8 + t
-                    .block
-                    .as_ref()
-                    .map_or(0, |b| 20 + b.guid_a.encoded_len() + b.guid_b.encoded_len())
-                    + t.modules
-                        .iter()
-                        .map(|m| m.module.encoded_len() + 4)
-                        .sum::<usize>()
-            }
-            // The 2707 grammar always stores the table; a missing one is written as an empty
-            // table.
-            None if h.revision == STREAM_REVISION_2707 => 8,
-            _ => 0,
-        };
+        let mut trailer = 0;
+        if h.revision >= NEXT_ID_REVISION {
+            trailer += 8;
+        }
+        if h.revision >= CROSS_REFERENCE_REVISION {
+            trailer += 4 + self
+                .cross_references
+                .iter()
+                .map(|x| {
+                    12 + x.link_name.encoded_len()
+                        + x.document_id.encoded_len()
+                        + x.version_urn.encoded_len()
+                        + x.asset_id.encoded_len()
+                })
+                .sum::<usize>();
+        }
+        if h.revision >= MIGRATOR_REVISION {
+            trailer += 4 + self
+                .migrators
+                .iter()
+                .map(|m| m.name.encoded_len() + 4)
+                .sum::<usize>();
+        }
         header
             + 4
             + types
@@ -531,7 +630,6 @@ impl MetaStream {
             + 16 * self.primary.len()
             + 4
             + 16 * self.secondary.len()
-            + 8
             + trailer
     }
 
@@ -539,12 +637,34 @@ impl MetaStream {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Invalid`] when a count does not fit in 32 bits, or when the trailer's
-    /// leading word and GUID block disagree (the combinations the parser reads back are
-    /// `0` with no block and `1` with one).
+    /// [`F3dError::Invalid`] when a count does not fit in 32 bits, when the build version is
+    /// present or absent against [`BUILD_VERSION_REVISION`], when cross references or
+    /// migrators are set for a revision that does not store them, or when the revision is
+    /// above [`MAX_STREAM_REVISION`].
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.reserve(self.encoded_len());
         let h = &self.header;
+        if h.revision > MAX_STREAM_REVISION {
+            return Err(F3dError::invalid(
+                META,
+                None,
+                format!("revision {} is above {MAX_STREAM_REVISION}", h.revision),
+            ));
+        }
+        if h.revision < CROSS_REFERENCE_REVISION && !self.cross_references.is_empty() {
+            return Err(F3dError::invalid(
+                META,
+                None,
+                format!("revision {} stores no cross references", h.revision),
+            ));
+        }
+        if h.revision < MIGRATOR_REVISION && !self.migrators.is_empty() {
+            return Err(F3dError::invalid(
+                META,
+                None,
+                format!("revision {} stores no migrators", h.revision),
+            ));
+        }
+        out.reserve(self.encoded_len());
         put_narrow(out, &h.segment_name, META)?;
         put_u32(out, h.segment_id);
         put_wide(out, &h.segment_guid, META)?;
@@ -586,59 +706,25 @@ impl MetaStream {
         }
         write_index(out, &self.primary)?;
         write_index(out, &self.secondary)?;
-        put_u64(out, self.next_object_id);
-        if h.revision == STREAM_REVISION_2707 {
-            // The 2707 grammar always stores the trailer table; a missing one is stored as an
-            // empty table (no real stream is known without one).
-            match &self.trailer {
-                Some(t) => {
-                    // The combinations the parser reads back: `0` stores no block, `1`
-                    // stores one; anything else selects no known form.
-                    match (t.leading, t.block.is_some()) {
-                        (0, false) | (1, true) => {}
-                        (0, true) => {
-                            return Err(F3dError::invalid(
-                                META,
-                                None,
-                                "trailer leading word 0 with a GUID block",
-                            ));
-                        }
-                        (1, false) => {
-                            return Err(F3dError::invalid(
-                                META,
-                                None,
-                                "trailer leading word 1 without a GUID block",
-                            ));
-                        }
-                        (other, _) => {
-                            return Err(F3dError::invalid(
-                                META,
-                                None,
-                                format!("trailer leading word {other} (expected 0 or 1)"),
-                            ));
-                        }
-                    }
-                    put_u32(out, t.leading);
-                    if let Some(b) = &t.block {
-                        put_u32(out, b.word_a);
-                        put_u32(out, b.word_b);
-                        // The two words that separate the block's fields are stored as read.
-                        put_u32(out, b.sep_a);
-                        put_wide(out, &b.guid_a, META)?;
-                        put_u32(out, b.sep_b);
-                        put_wide(out, &b.guid_b, META)?;
-                        put_u32(out, b.word_x);
-                    }
-                    put_count(out, t.modules.len(), META)?;
-                    for m in &t.modules {
-                        put_narrow(out, &m.module, META)?;
-                        put_u32(out, m.version);
-                    }
-                }
-                None => {
-                    put_u32(out, 0);
-                    put_count(out, 0, META)?;
-                }
+        if h.revision >= NEXT_ID_REVISION {
+            put_u64(out, self.next_object_id);
+        }
+        if h.revision >= CROSS_REFERENCE_REVISION {
+            put_count(out, self.cross_references.len(), META)?;
+            for x in &self.cross_references {
+                put_u64(out, x.key);
+                put_wide(out, &x.link_name, META)?;
+                put_wide(out, &x.document_id, META)?;
+                put_wide(out, &x.version_urn, META)?;
+                put_wide(out, &x.asset_id, META)?;
+                put_u32(out, x.segment_id);
+            }
+        }
+        if h.revision >= MIGRATOR_REVISION {
+            put_count(out, self.migrators.len(), META)?;
+            for m in &self.migrators {
+                put_narrow(out, &m.name, META)?;
+                put_u32(out, m.number);
             }
         }
         Ok(())
@@ -871,32 +957,38 @@ mod tests {
             ],
             secondary: vec![IndexEntry { id: 0, offset: 20 }],
             next_object_id: 6,
-            trailer: None,
+            cross_references: Vec::new(),
+            migrators: Vec::new(),
+        }
+    }
+
+    fn migrator(name: &str, number: u32) -> Migrator {
+        Migrator {
+            name: name.into(),
+            number,
         }
     }
 
     fn sample_2707() -> MetaStream {
         let mut m = sample();
         m.header = MetaHeader::design_2707(1234);
-        m.trailer = Some(MetaTrailer {
-            leading: 0,
-            block: None,
-            modules: vec![
-                ModuleVersion {
-                    module: "Application".into(),
-                    version: 10,
-                },
-                ModuleVersion {
-                    module: "Server".into(),
-                    version: 7,
-                },
-                ModuleVersion {
-                    module: "VolField".into(),
-                    version: 7,
-                },
-            ],
-        });
+        m.migrators = vec![
+            migrator("Application", 10),
+            migrator("Server", 7),
+            migrator("VolField", 7),
+        ];
         m
+    }
+
+    fn cross_reference() -> CrossReference {
+        CrossReference {
+            key: 0x8000_0000_474E_FA52,
+            link_name: WideString::default(),
+            document_id: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
+            version_urn: WideString::default(),
+            asset_id: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
+            segment_id: 3,
+        }
     }
 
     #[test]
@@ -919,103 +1011,210 @@ mod tests {
         assert_eq!(&bytes[0x85..0x89], &6u32.to_le_bytes()); // len("Fusion")
         assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // neutron type
         assert_eq!(&bytes[0x93..0x97], &0u32.to_le_bytes()); // version id count (none)
-        // The trailer table follows the next object id and ends the stream: leading word,
-        // entry count, then (module, version) pairs.
+        // The trailer follows the next object id and ends the stream: the cross-reference
+        // count, the migrator count, then (name, number) pairs.
         let t = m.encoded_len() - 57;
         assert_eq!(&bytes[t..t + 4], &0u32.to_le_bytes());
         assert_eq!(&bytes[t + 4..t + 8], &3u32.to_le_bytes());
     }
 
     #[test]
-    fn trailer_block_round_trips() {
+    fn cross_references_round_trip() {
         let mut m = sample_2707();
-        m.trailer = Some(MetaTrailer {
-            leading: 1,
-            block: Some(TrailerBlock {
-                word_a: 0x5FDF_1F50,
-                word_b: 0x474E_FA52,
-                sep_a: 0,
-                guid_a: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
-                sep_b: 0,
-                guid_b: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
-                word_x: 3,
-            }),
-            modules: vec![ModuleVersion {
-                module: "Application".into(),
-                version: 10,
-            }],
-        });
+        m.cross_references = vec![cross_reference()];
+        m.migrators = vec![migrator("Application", 10)];
         let bytes = m.to_vec().unwrap();
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
-        // The block form: leading word, the two block words, a separator word, then the
-        // first GUID's length. Trailer = 7 words + 2 GUIDs + module count word + one module.
-        let t = m.encoded_len() - (4 * 7 + 2 * 76 + 19);
+        // Count, key, empty link name, document id, empty URN, asset id, segment id, then the
+        // migrators.
+        let t = m.encoded_len() - (4 + 8 + 4 + 76 + 4 + 76 + 4 + 4 + 19);
         assert_eq!(&bytes[t..t + 4], &1u32.to_le_bytes());
-        assert_eq!(&bytes[t + 4..t + 8], &0x5FDF_1F50u32.to_le_bytes());
-        assert_eq!(&bytes[t + 8..t + 12], &0x474E_FA52u32.to_le_bytes());
+        assert_eq!(
+            &bytes[t + 4..t + 12],
+            &0x8000_0000_474E_FA52u64.to_le_bytes()
+        );
         assert_eq!(&bytes[t + 12..t + 16], &0u32.to_le_bytes());
         assert_eq!(&bytes[t + 16..t + 20], &36u32.to_le_bytes());
-        // A leading word other than 0 or 1 selects no known form: the writer refuses it,
-        // and the parser rejects a stream that carries one.
-        let mut bad = m.clone();
-        bad.trailer.as_mut().unwrap().leading = 2;
-        assert!(matches!(bad.to_vec(), Err(F3dError::Invalid { .. })));
-        let mut forged = bytes.clone();
-        forged[t..t + 4].copy_from_slice(&2u32.to_le_bytes());
+        // Strings are kept as read, whatever they hold.
+        let mut odd = m.clone();
+        odd.cross_references[0].link_name = WideString::from("Link");
+        odd.cross_references[0].version_urn = WideString::from("urn:v1");
+        assert_eq!(MetaStream::parse(&odd.to_vec().unwrap()).unwrap(), odd);
+    }
+
+    #[test]
+    fn every_revision_stores_its_own_sections() {
+        // From 0 to 8: the next id from 2, the cross references from 5, the 64-bit build
+        // version from 6 and the migrators from 8.
+        for revision in 0..=MAX_STREAM_REVISION {
+            let mut m = sample();
+            m.header.revision = revision;
+            m.header.build_version = (revision >= BUILD_VERSION_REVISION).then_some(7);
+            if revision >= CROSS_REFERENCE_REVISION {
+                m.cross_references = vec![cross_reference()];
+            }
+            if revision >= MIGRATOR_REVISION {
+                m.migrators = vec![migrator("Server", 7)];
+            }
+            if revision < NEXT_ID_REVISION {
+                // Not stored: read back as one above the largest indexed id.
+                m.next_object_id = 6;
+            }
+            let bytes = m.to_vec().unwrap();
+            assert_eq!(bytes.len(), m.encoded_len(), "revision {revision}");
+            assert_eq!(MetaStream::parse(&bytes).unwrap(), m, "revision {revision}");
+        }
+        // Below revision 2 no next id is stored.
+        let mut m = sample();
+        m.header.revision = 1;
+        let with_id = {
+            let mut n = m.clone();
+            n.header.revision = 2;
+            n.to_vec().unwrap().len()
+        };
+        assert_eq!(m.to_vec().unwrap().len() + 8, with_id);
+        m.next_object_id = 6;
+        assert_eq!(
+            MetaStream::parse(&m.to_vec().unwrap())
+                .unwrap()
+                .next_object_id,
+            6
+        );
+    }
+
+    #[test]
+    fn writer_refuses_sections_the_revision_cannot_store() {
+        let mut m = sample();
+        m.cross_references = vec![cross_reference()];
+        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
+        let mut m = sample();
+        m.migrators = vec![migrator("Server", 7)];
+        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
+        let mut m = sample_2707();
+        m.header.revision = MAX_STREAM_REVISION + 1;
+        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
+    }
+
+    #[test]
+    fn a_newer_revision_is_a_newer_schema_whatever_follows() {
+        let mut bytes = sample_2707().to_vec().unwrap();
+        bytes[0x5E..0x62].copy_from_slice(&9u32.to_le_bytes());
         assert!(matches!(
-            MetaStream::parse(&forged),
-            Err(F3dError::Invalid { .. })
+            MetaStream::parse(&bytes),
+            Err(F3dError::NewerSchema(_))
+        ));
+        assert!(matches!(
+            MetaStream::parse(&bytes[..0x62]),
+            Err(F3dError::NewerSchema(_))
         ));
     }
 
     #[test]
-    fn trailer_separator_words_are_preserved() {
-        // The two words that separate the block's fields are `0` in every known block
-        // trailer, but a stream storing something else must round-trip unchanged.
+    fn legacy_stamps_unpack_to_build_versions() {
+        assert_eq!(
+            unpack_build_version(legacy_build_version(0x0800_2A36)),
+            (2, 0, 10806)
+        );
+        assert_eq!(
+            unpack_build_version(legacy_build_version(1234)),
+            (0, 0, 1234)
+        );
+        assert_eq!(
+            legacy_build_version(0x0420_009A),
+            pack_build_version(1, 2, 154)
+        );
+        // The header's build is the stored 64-bit version from revision 6, the stamp below it.
+        let mut h = MetaHeader::design(0x0800_2A36);
+        assert_eq!(h.file_build_version(), pack_build_version(2, 0, 10806));
+        h = MetaHeader::design_2707(1234);
+        assert_eq!(h.file_build_version(), BUILD_VERSION_2707);
+    }
+
+    #[test]
+    fn design_data_from_refused_builds_cannot_be_migrated() {
+        let design = crate::manifest::DESIGN_ASSET_TYPE.as_bytes();
+        for stamp in [0x0420_009A, 0x0420_009D] {
+            let bytes = MetaStream {
+                header: MetaHeader::design(stamp),
+                ..sample()
+            }
+            .to_vec()
+            .unwrap();
+            // Refused below revision 8 for a design sub-asset, from the header alone.
+            assert!(matches!(
+                MetaStream::parse_in(&bytes, design),
+                Err(F3dError::NotMigratable(_))
+            ));
+            // Another asset type, or none, refuses nothing.
+            assert!(MetaStream::parse_in(&bytes, b"AnimationAssetType").is_ok());
+            assert!(MetaStream::parse(&bytes).is_ok());
+        }
+        // The builds either side of the range are accepted.
+        for stamp in [0x0420_0099, 0x0420_009E] {
+            let bytes = MetaStream {
+                header: MetaHeader::design(stamp),
+                ..sample()
+            }
+            .to_vec()
+            .unwrap();
+            assert!(MetaStream::parse_in(&bytes, design).is_ok());
+        }
+        // At revision 8 only an entry stored below its registered version is refused.
         let mut m = sample_2707();
-        m.trailer = Some(MetaTrailer {
-            leading: 1,
-            block: Some(TrailerBlock {
-                word_a: 1,
-                word_b: 2,
-                sep_a: 7,
-                guid_a: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
-                sep_b: 9,
-                guid_b: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
-                word_x: 3,
-            }),
-            modules: Vec::new(),
+        m.header.build_version = Some(pack_build_version(1, 2, 155));
+        assert!(MetaStream::parse_in(&m.to_vec().unwrap(), design).is_ok());
+        m.types.push(TypeEntry {
+            id: "5B0ACE71 - 4983 - 471B - AEBC - 2F615DD84434".into(),
+            version: 1,
+            ..TypeEntry::default()
         });
-        let bytes = m.to_vec().unwrap();
-        assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
-    }
-
-    #[test]
-    fn writer_rejects_inconsistent_trailers() {
-        // The writer refuses the combinations its own parser cannot read back.
-        let mut m = sample_2707();
-        // Leading word 0 carries no block in every known stream.
-        m.trailer.as_mut().unwrap().block = Some(TrailerBlock::default());
-        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
-        // Leading word 1 carries one.
-        m.trailer.as_mut().unwrap().leading = 1;
-        assert!(m.to_vec().is_ok());
-        m.trailer.as_mut().unwrap().block = None;
-        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
-    }
-
-    #[test]
-    fn unknown_revisions_are_rejected() {
-        let mut m = sample_2707();
-        m.header.revision = 5;
-        m.header.build_version = None;
         assert!(matches!(
-            MetaStream::parse(&m.to_vec().unwrap()),
-            Err(F3dError::Invalid { .. })
+            MetaStream::parse_in(&m.to_vec().unwrap(), design),
+            Err(F3dError::NotMigratable(_))
         ));
+        assert!(MetaStream::parse(&m.to_vec().unwrap()).is_ok());
     }
 
+    #[test]
+    fn older_headers_load_with_derived_segment_types() {
+        let fusion = crate::manifest::DESIGN_ASSET_TYPE;
+        assert_eq!(
+            legacy_segment_type(fusion, 1).as_deref(),
+            Some("FusionDesignSegmentType")
+        );
+        assert_eq!(
+            legacy_segment_type(fusion, 5).as_deref(),
+            Some("FusionACTSegmentType")
+        );
+        assert_eq!(
+            legacy_segment_type("AnimationAssetType", 6).as_deref(),
+            Some("AnimationBrowserSegmentType")
+        );
+        assert_eq!(
+            legacy_segment_type("Plain", 1).as_deref(),
+            Some("PlainDesignSegmentType")
+        );
+        assert_eq!(legacy_segment_type(fusion, 3), None);
+        let h = MetaHeader::design(0x0800_2A36);
+        assert_eq!(
+            h.loaded_segment_type(fusion),
+            ("FusionDesignSegmentType".into(), "Fusion".into())
+        );
+        // Neutron type 3, and revision 7 and above, keep what is stored.
+        let mut kept = h.clone();
+        kept.neutron_type = 3;
+        assert_eq!(
+            kept.loaded_segment_type(fusion),
+            (kept.segment_type.clone(), kept.add_in.clone())
+        );
+        kept = h;
+        kept.revision = SEGMENT_TYPE_REVISION;
+        assert_eq!(
+            kept.loaded_segment_type(fusion),
+            (kept.segment_type.clone(), kept.add_in.clone())
+        );
+    }
     #[test]
     fn meta_2707_uuid_list_is_read_before_the_type_table() {
         // The word after the segment number counts the UUID list that follows; a nonempty
@@ -1071,9 +1270,9 @@ mod tests {
         // in-memory entry is larger, so n * size_of can overflow the reservation on
         // 32-bit targets; the clamp must keep the product within the largest allocation
         // the allocator accepts (`isize::MAX` bytes).
-        let clamped = capacity_for::<ModuleVersion>(usize::MAX);
-        assert_eq!(clamped, isize::MAX as usize / size_of::<ModuleVersion>());
-        assert!(clamped.checked_mul(size_of::<ModuleVersion>()).is_some());
+        let clamped = capacity_for::<Migrator>(usize::MAX);
+        assert_eq!(clamped, isize::MAX as usize / size_of::<Migrator>());
+        assert!(clamped.checked_mul(size_of::<Migrator>()).is_some());
         // Counts that fit are untouched.
         assert_eq!(capacity_for::<u64>(1024), 1024);
     }
@@ -1081,9 +1280,9 @@ mod tests {
     #[test]
     fn meta_2707_without_trailer_is_rejected() {
         let mut m = sample_2707();
-        m.trailer = None;
+        m.migrators.clear();
         let bytes = m.to_vec().unwrap();
-        // The writer stores an empty table; a stream with none is truncated.
+        // Revision 8 always stores both counts; a stream that ends before them is truncated.
         assert!(MetaStream::parse(&bytes[..bytes.len() - 8]).is_err());
     }
 
@@ -1106,22 +1305,22 @@ mod tests {
         // A value type from a simulation add-in, registered at version 2: equal and older
         // versions load, a newer one is a newer schema.
         let sim = "5B0ACE71 - 4983 - 471B - AEBC - 2F615DD84434";
-        assert!(check_type_version(&id(sim), 2).is_ok());
-        assert!(check_type_version(&id(sim), 0).is_ok());
+        assert!(check_type_version(&id(sim), 2, LoadContext::default()).is_ok());
+        assert!(check_type_version(&id(sim), 0, LoadContext::default()).is_ok());
         assert!(matches!(
-            check_type_version(&id(sim), 3),
+            check_type_version(&id(sim), 3, LoadContext::default()),
             Err(F3dError::NewerSchema(_))
         ));
         // The internal test type refuses its version 0 data but reads its current version.
         let test = NOT_MIGRATABLE_TYPE.0;
         assert!(matches!(
-            check_type_version(&id(test), 0),
+            check_type_version(&id(test), 0, LoadContext::default()),
             Err(F3dError::NotMigratable(_))
         ));
-        assert!(check_type_version(&id(test), 1).is_ok());
+        assert!(check_type_version(&id(test), 1, LoadContext::default()).is_ok());
         // Unregistered ids, including a registered id in another case, are not checked.
-        assert!(check_type_version(&id(&test.to_lowercase()), 99).is_ok());
-        assert!(check_type_version(&id("not a type"), u32::MAX).is_ok());
+        assert!(check_type_version(&id(&test.to_lowercase()), 99, LoadContext::default()).is_ok());
+        assert!(check_type_version(&id("not a type"), u32::MAX, LoadContext::default()).is_ok());
     }
 
     #[test]

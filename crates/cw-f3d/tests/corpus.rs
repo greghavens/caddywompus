@@ -288,9 +288,10 @@ fn check_design(
         meta.next_object_id,
     )
     .map_err(|e| format!("rebuild: {e}"))?;
-    // `build` takes no trailer and writes none; the 2707 grammar stores one, so restore it
-    // the way the builder's docs direct.
-    rebuilt.meta_mut().trailer = meta.trailer.clone();
+    // `build` takes no cross references or migrators; the 2707 grammar stores them, so
+    // restore them the way the builder's docs direct.
+    rebuilt.meta_mut().cross_references = meta.cross_references.clone();
+    rebuilt.meta_mut().migrators = meta.migrators.clone();
     if rebuilt.meta() != meta {
         return Err("rebuilt MetaStream.dat differs".into());
     }

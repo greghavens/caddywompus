@@ -421,7 +421,15 @@ impl<'a> F3dDocument<'a> {
                 // stream's bytes move into the design.
                 let meta = self.read_member(i)?;
                 let bulk = self.read_member(b)?;
-                Part::Design(Box::new(Design::parse(&meta, bulk)?))
+                // The asset type of the sub-asset the segment belongs to decides which saving
+                // builds are refused; a sub-asset without a readable manifest refuses none.
+                let asset_type = name
+                    .split_once('/')
+                    .and_then(|(folder, _)| self.index_of(&format!("{folder}/{MANIFEST_MEMBER}")))
+                    .and_then(|m| self.sub_asset_manifest_at(m).ok())
+                    .map(|m| m.asset_type.as_bytes().to_vec())
+                    .unwrap_or_default();
+                Part::Design(Box::new(Design::parse_in(&meta, bulk, &asset_type)?))
             }
             PartKind::Bulk => {
                 return Err(F3dError::invalid(

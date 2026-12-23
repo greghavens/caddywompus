@@ -114,7 +114,8 @@ pub use document::{
 pub use error::{F3dError, Result};
 pub use manifest::{Dependency, Manifest, Segment, SubAssetExtended, SubAssetManifest};
 pub use meta::{
-    IndexEntry, MetaHeader, MetaStream, MetaTrailer, TrailerBlock, TypeEntry, TypeHierarchy,
+    CrossReference, IndexEntry, LoadContext, MetaHeader, MetaStream, Migrator, TypeEntry,
+    TypeHierarchy,
 };
 pub use preview::{Png, PreviewPatterns, PreviewSize};
 pub use properties::{ComponentReference, ComponentReferenceData, Properties};
