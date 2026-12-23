@@ -449,8 +449,22 @@ impl Design {
         self.events.unsubscribe(id)
     }
 
+    /// Subscribes a handler to the notice a document sends before it writes a save; the
+    /// handler may cancel the save.
+    pub fn subscribe_document_saving(
+        &mut self,
+        handler: impl FnMut(&mut crate::events::DocumentSaving) + 'static,
+    ) -> SubscriptionId {
+        self.events.subscribe_saving(Box::new(handler))
+    }
+
     pub(crate) fn deliver(&mut self, events: &[DesignEvent]) {
         self.events.deliver(events);
+    }
+
+    /// Sends the saving notice; true when a handler cancelled the save.
+    pub(crate) fn notify_saving(&mut self, is_save_as: bool) -> bool {
+        self.events.saving(is_save_as)
     }
 
     // =================================================================== handle checks
