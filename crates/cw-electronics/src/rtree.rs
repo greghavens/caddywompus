@@ -16,6 +16,10 @@
 //!   second group). The placed entry is replaced by the last one.
 //! - **After a split:** the node keeps the first group; the second becomes a new node appended
 //!   to the parent. A root that splits gets a new root holding the old one and the new node.
+//! - **Remove:** the first matching value goes, its leaf's last value taking its slot. A node
+//!   left with fewer than 4 entries is taken out on the way up; once back at the root the
+//!   taken nodes are reinserted, last taken first, each entry at its own level. A root left
+//!   with one child is replaced by it.
 //! - **Query:** depth first, children and values in node order, boxes meeting when they touch.
 //!
 //! Areas are `f64` products of the integer side lengths.
@@ -69,6 +73,14 @@ enum Node<T> {
 pub struct RTree<T> {
     root: Node<T>,
     len: usize,
+    /// Level of the leaves, the root being level 0.
+    leaf_level: usize,
+}
+
+/// An entry to place: a value at the leaf level or a subtree one level above its own.
+enum Entry<T> {
+    Value(T),
+    Child(Box<Node<T>>),
 }
 
 impl<T: Clone> Default for RTree<T> {
@@ -159,12 +171,59 @@ fn redistribute<E: Clone>(entries: &[(RBox, E)]) -> Split<E> {
     (g1, box1, g2, box2)
 }
 
+fn bounds_of<E>(entries: &[(RBox, E)]) -> RBox {
+    match entries.split_first() {
+        None => [i32::MAX, i32::MAX, i32::MIN, i32::MIN],
+        Some((first, rest)) => {
+            let mut b = first.0;
+            for (o, _) in rest {
+                expand(&mut b, o);
+            }
+            b
+        }
+    }
+}
+
+fn covered_by(inner: &RBox, outer: &RBox) -> bool {
+    outer[0] <= inner[0] && inner[2] <= outer[2] && outer[1] <= inner[1] && inner[3] <= outer[3]
+}
+
+/// Removes entry `i` by moving the last entry into its slot.
+fn take_from_back<E>(entries: &mut Vec<(RBox, E)>, i: usize) -> (RBox, E) {
+    let last = entries.len() - 1;
+    entries.swap(i, last);
+    entries.pop().expect("entry present")
+}
+
+/// Splits an overflowing inner node's children, keeping each subtree with its box.
+fn split_children<T>(children: &mut Vec<(RBox, Box<Node<T>>)>) -> (RBox, RBox, Node<T>) {
+    let taken: Vec<(RBox, Box<Node<T>>)> = std::mem::take(children);
+    let keyed: Vec<(RBox, usize)> = taken
+        .iter()
+        .enumerate()
+        .map(|(i, (b, _))| (*b, i))
+        .collect();
+    let (g1, b1, g2, b2) = redistribute(&keyed);
+    let mut slots: Vec<Option<(RBox, Box<Node<T>>)>> = taken.into_iter().map(Some).collect();
+    let mut take = |g: Vec<(RBox, usize)>| -> Vec<(RBox, Box<Node<T>>)> {
+        g.into_iter()
+            .map(|(_, i)| slots[i].take().expect("each entry placed once"))
+            .collect()
+    };
+    *children = take(g1);
+    let second = take(g2);
+    (b1, b2, Node::Inner(second))
+}
+
+type Overflow<T> = Option<(RBox, RBox, Node<T>)>;
+
 impl<T: Clone> RTree<T> {
     /// An empty tree.
     pub fn new() -> Self {
         Self {
             root: Node::Leaf(Vec::new()),
             len: 0,
+            leaf_level: 0,
         }
     }
 
@@ -180,68 +239,74 @@ impl<T: Clone> RTree<T> {
 
     /// Inserts `value` under `bounds`.
     pub fn insert(&mut self, bounds: RBox, value: T) {
-        if let Some((b1, b2, second)) = Self::insert_into(&mut self.root, bounds, value) {
-            let old = std::mem::replace(&mut self.root, Node::Inner(Vec::new()));
-            self.root = Node::Inner(vec![(b1, Box::new(old)), (b2, Box::new(second))]);
-        }
+        self.insert_entry(bounds, Entry::Value(value), 0);
         self.len += 1;
     }
 
-    /// Inserts below `node`; on overflow splits it and returns `(box1, box2, new node)`.
-    fn insert_into(node: &mut Node<T>, bounds: RBox, value: T) -> Option<(RBox, RBox, Node<T>)> {
-        match node {
-            Node::Leaf(values) => {
-                values.push((bounds, value));
-                if values.len() > MAX_ENTRIES {
-                    let (g1, b1, g2, b2) = redistribute(values);
-                    *values = g1;
-                    return Some((b1, b2, Node::Leaf(g2)));
-                }
-                None
-            }
-            Node::Inner(children) => {
-                let mut chosen = 0usize;
-                let mut smallest_diff = f64::MAX;
-                let mut smallest = f64::MAX;
-                for (i, (b, _)) in children.iter().enumerate() {
-                    let grown = area(&expanded(b, &bounds));
-                    let diff = grown - area(b);
-                    if diff < smallest_diff || (diff == smallest_diff && grown < smallest) {
-                        smallest_diff = diff;
-                        smallest = grown;
-                        chosen = i;
+    /// Places `entry` in a node `relative_level` levels above the leaves.
+    fn insert_entry(&mut self, bounds: RBox, entry: Entry<T>, relative_level: usize) {
+        let target = self.leaf_level - relative_level;
+        if let Some((b1, b2, second)) = Self::insert_rec(&mut self.root, 0, target, bounds, entry) {
+            let old = std::mem::replace(&mut self.root, Node::Inner(Vec::new()));
+            self.root = Node::Inner(vec![(b1, Box::new(old)), (b2, Box::new(second))]);
+            self.leaf_level += 1;
+        }
+    }
+
+    fn insert_rec(
+        node: &mut Node<T>,
+        level: usize,
+        target: usize,
+        bounds: RBox,
+        entry: Entry<T>,
+    ) -> Overflow<T> {
+        if level == target {
+            return match (node, entry) {
+                (Node::Leaf(values), Entry::Value(v)) => {
+                    values.push((bounds, v));
+                    if values.len() > MAX_ENTRIES {
+                        let (g1, b1, g2, b2) = redistribute(values);
+                        *values = g1;
+                        return Some((b1, b2, Node::Leaf(g2)));
                     }
+                    None
                 }
-                expand(&mut children[chosen].0, &bounds);
-                if let Some((b1, b2, second)) =
-                    Self::insert_into(&mut children[chosen].1, bounds, value)
-                {
-                    children[chosen].0 = b1;
-                    children.push((b2, Box::new(second)));
+                (Node::Inner(children), Entry::Child(c)) => {
+                    children.push((bounds, c));
                     if children.len() > MAX_ENTRIES {
-                        // Split on boxes only: the subtrees travel with their entries.
-                        let taken: Vec<(RBox, Box<Node<T>>)> = std::mem::take(children);
-                        let keyed: Vec<(RBox, usize)> = taken
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (b, _))| (*b, i))
-                            .collect();
-                        let (g1, nb1, g2, nb2) = redistribute(&keyed);
-                        let mut slots: Vec<Option<(RBox, Box<Node<T>>)>> =
-                            taken.into_iter().map(Some).collect();
-                        let mut take = |g: Vec<(RBox, usize)>| -> Vec<(RBox, Box<Node<T>>)> {
-                            g.into_iter()
-                                .map(|(_, i)| slots[i].take().expect("each entry placed once"))
-                                .collect()
-                        };
-                        *children = take(g1);
-                        let second = take(g2);
-                        return Some((nb1, nb2, Node::Inner(second)));
+                        return Some(split_children(children));
                     }
+                    None
                 }
-                None
+                _ => unreachable!("entries are placed at their own level"),
+            };
+        }
+        let Node::Inner(children) = node else {
+            unreachable!("levels above the target are inner nodes")
+        };
+        let mut chosen = 0usize;
+        let mut smallest_diff = f64::MAX;
+        let mut smallest = f64::MAX;
+        for (i, (b, _)) in children.iter().enumerate() {
+            let grown = area(&expanded(b, &bounds));
+            let diff = grown - area(b);
+            if diff < smallest_diff || (diff == smallest_diff && grown < smallest) {
+                smallest_diff = diff;
+                smallest = grown;
+                chosen = i;
             }
         }
+        expand(&mut children[chosen].0, &bounds);
+        if let Some((b1, b2, second)) =
+            Self::insert_rec(&mut children[chosen].1, level + 1, target, bounds, entry)
+        {
+            children[chosen].0 = b1;
+            children.push((b2, Box::new(second)));
+            if children.len() > MAX_ENTRIES {
+                return Some(split_children(children));
+            }
+        }
+        None
     }
 
     /// Values whose box meets `area`, in traversal order.
@@ -272,13 +337,113 @@ impl<T: Clone> RTree<T> {
 
     /// Depth of the tree (a single leaf is 1).
     pub fn depth(&self) -> usize {
-        let mut d = 1;
-        let mut n = &self.root;
-        while let Node::Inner(c) = n {
-            d += 1;
-            n = &c[0].1;
+        self.leaf_level + 1
+    }
+}
+
+impl<T: Clone + PartialEq> RTree<T> {
+    /// Removes `value` stored under `bounds`; returns whether it was found.
+    ///
+    /// The first matching value is removed by moving its leaf's last value into its slot.
+    /// Nodes left with fewer than 4 entries are taken out on the way up and their entries
+    /// inserted again, the last taken node first, each at its own level. A root left with one
+    /// child is replaced by that child.
+    pub fn remove(&mut self, bounds: &RBox, value: &T) -> bool {
+        let mut underflowed: Vec<(usize, Node<T>)> = Vec::new();
+        let leaf_level = self.leaf_level;
+        let (removed, _) = Self::remove_rec(
+            &mut self.root,
+            0,
+            leaf_level,
+            bounds,
+            value,
+            &mut underflowed,
+        );
+        if !removed {
+            return false;
         }
-        d
+        self.len -= 1;
+        if matches!(self.root, Node::Inner(_)) {
+            for (relative, node) in underflowed.into_iter().rev() {
+                match node {
+                    Node::Leaf(values) => {
+                        for (b, v) in values {
+                            self.insert_entry(b, Entry::Value(v), relative - 1);
+                        }
+                    }
+                    Node::Inner(children) => {
+                        for (b, c) in children {
+                            self.insert_entry(b, Entry::Child(c), relative - 1);
+                        }
+                    }
+                }
+            }
+            if let Node::Inner(children) = &mut self.root
+                && children.len() <= 1
+            {
+                self.root = match children.pop() {
+                    Some((_, c)) => *c,
+                    None => Node::Leaf(Vec::new()),
+                };
+                self.leaf_level = self.leaf_level.saturating_sub(1);
+            }
+        }
+        true
+    }
+
+    /// Returns `(removed, underflow)` for `node` at `level`.
+    fn remove_rec(
+        node: &mut Node<T>,
+        level: usize,
+        leaf_level: usize,
+        bounds: &RBox,
+        value: &T,
+        underflowed: &mut Vec<(usize, Node<T>)>,
+    ) -> (bool, bool) {
+        match node {
+            Node::Leaf(values) => {
+                match values.iter().position(|(b, v)| b == bounds && v == value) {
+                    Some(i) => {
+                        take_from_back(values, i);
+                        (true, values.len() < MIN_ENTRIES)
+                    }
+                    None => (false, false),
+                }
+            }
+            Node::Inner(children) => {
+                let mut found = None;
+                for (i, child) in children.iter_mut().enumerate() {
+                    if covered_by(bounds, &child.0) {
+                        let (r, u) = Self::remove_rec(
+                            &mut child.1,
+                            level + 1,
+                            leaf_level,
+                            bounds,
+                            value,
+                            underflowed,
+                        );
+                        if r {
+                            found = Some((i, u));
+                            break;
+                        }
+                    }
+                }
+                let Some((i, child_underflow)) = found else {
+                    return (false, false);
+                };
+                children[i].0 = match children[i].1.as_ref() {
+                    Node::Leaf(v) => bounds_of(v),
+                    Node::Inner(c) => bounds_of(c),
+                };
+                let mut underflow = false;
+                if child_underflow {
+                    let (_, n) = take_from_back(children, i);
+                    underflowed.push((leaf_level - level, *n));
+                    underflow = children.len() < MIN_ENTRIES;
+                }
+                (true, underflow)
+            }
+        }
     }
 }
 
@@ -328,6 +493,93 @@ mod tests {
         let all = t.query(&[-1, -1, 1000, 1000]);
         assert_eq!(all[0], 0);
         assert_eq!(all[l1.len()], 16);
+    }
+
+    #[test]
+    fn removing_moves_the_last_value_into_the_gap() {
+        let mut t = RTree::new();
+        for i in 0..5 {
+            t.insert(pt(i, 0), i);
+        }
+        assert!(t.remove(&pt(1, 0), &1));
+        assert!(!t.remove(&pt(1, 0), &1), "a removed value is gone");
+        assert!(!t.remove(&pt(2, 1), &2), "the box must match too");
+        assert_eq!(t.query(&[-10, -10, 10, 10]), vec![0, 4, 2, 3]);
+        assert_eq!(t.len(), 4);
+    }
+
+    #[test]
+    fn an_underflowing_leaf_is_reinserted_and_the_root_shortened() {
+        // One far box and 16 near ones: the far box seeds a group that only reaches the
+        // minimum of 4 by taking the last three entries placed.
+        let mut boxes: Vec<RBox> = vec![[0, 0, 1, 1]];
+        boxes.extend((1..16).map(|_| [5, 5, 6, 6]));
+        boxes.push([100, 100, 101, 101]);
+        let mut t = RTree::new();
+        for (i, b) in boxes.iter().enumerate() {
+            t.insert(*b, i);
+        }
+        let Node::Inner(ch) = &t.root else {
+            panic!("split")
+        };
+        let leaf = |k: usize| -> Vec<usize> {
+            let Node::Leaf(l) = ch[k].1.as_ref() else {
+                panic!("leaf")
+            };
+            l.iter().map(|(_, v)| *v).collect()
+        };
+        let (big, small) = (leaf(0), leaf(1));
+        assert_eq!(small.len(), MIN_ENTRIES);
+        assert_eq!(small[0], 16, "the far box seeds the second group");
+        // Removing it: its leaf's last value fills the gap, the leaf underflows and is taken
+        // out, its three values go back into the root's one remaining child in order, and
+        // the root is replaced by that child.
+        assert!(t.remove(&boxes[16], &16));
+        assert_eq!(t.depth(), 1);
+        let mut want = big.clone();
+        want.extend([small[3], small[1], small[2]]);
+        assert_eq!(t.query(&[-1, -1, 1000, 1000]), want);
+        assert_eq!(t.len(), 16);
+    }
+
+    #[test]
+    fn queries_stay_complete_through_mixed_inserts_and_removes() {
+        let mut t = RTree::new();
+        let mut live: Vec<(RBox, usize)> = Vec::new();
+        let mut s: u32 = 777;
+        let mut next = || {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (s >> 8) as i32
+        };
+        for i in 0..600 {
+            if i % 3 == 2 && !live.is_empty() {
+                let k = next() as usize % live.len();
+                let (b, v) = live.swap_remove(k);
+                assert!(t.remove(&b, &v));
+            } else {
+                let x = next() % 5000;
+                let y = next() % 5000;
+                let b = [x, y, x + next() % 80, y + next() % 80];
+                t.insert(b, i);
+                live.push((b, i));
+            }
+        }
+        assert_eq!(t.len(), live.len());
+        for q in [
+            [0, 0, 5000, 5000],
+            [1000, 1000, 1500, 2500],
+            [4000, 0, 4100, 5000],
+        ] {
+            let mut got = t.query(&q);
+            got.sort();
+            let mut want: Vec<usize> = live
+                .iter()
+                .filter(|(b, _)| intersects(b, &q))
+                .map(|(_, v)| *v)
+                .collect();
+            want.sort();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]
