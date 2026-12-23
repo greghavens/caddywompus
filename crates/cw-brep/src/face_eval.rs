@@ -25,6 +25,7 @@ use cw_topology::{EdgeId, FaceId, Topology};
 use crate::body::BRepBody;
 use crate::conventions::KERNEL_POINT_TOL;
 use crate::extent::{FaceRegion, ParamLoop, finite_mid, unwrap_near};
+use crate::face_area;
 
 /// Eight-point Gauss–Legendre nodes on `[-1, 1]`.
 const GL8_NODES: [f64; 8] = [
@@ -496,18 +497,26 @@ impl<'a> FaceEvaluator<'a> {
         })
     }
 
-    /// The area of a torus face with loops, whichever way they wrap and whether or not
-    /// they bound a valid face: the boundary integral of θ·dF(φ) with the major angle θ
-    /// taken in [0, 2π) at every point, where F(φ) = r·(R·φ + r·sin φ) is the area
-    /// between minor angles 0 and φ per unit of major angle, plus a seam term for the
+    /// The area of a torus or sphere face with loops, whichever way they wrap and whether
+    /// or not they bound a valid face: the boundary integral of θ·dF(φ) with the angle θ
+    /// about the axis taken in [0, 2π) at every point, where F(φ) is the area between
+    /// φ = 0 and φ per unit of θ (r·(R·φ + r·sin φ) on a torus with φ the tube angle,
+    /// R²·sin φ on a sphere with φ the latitude), plus a seam term for the
     /// meridian at θ = 0 where θ jumps. A boundary edge lying on that meridian counts at
     /// θ = 2π when the face runs towards increasing φ along it and at θ = 0 otherwise.
     /// Each crossing of the seam is classed from the face side of the crossing co-edge
-    /// alone; every stretch of the seam over φ in (−π, π] that lies inside the face
+    /// alone; every stretch of the seam over φ in [`lower`, `upper`] inside the face
     /// adds 2π·(F(upper) − F(lower)). With no crossing, the seam is inside the face when
-    /// the outer-equator point at θ = 0 is, adding the whole torus 4π²Rr. Nothing is
+    /// the point at φ = 0 and θ = 0 is, adding the whole surface. Nothing is
     /// reduced or made positive here: loops that bound no face give whatever the sum is.
-    fn torus_area(&self, region: &FaceRegion<'_>, big: f64, r: f64) -> Result<f64, EvalError> {
+    fn seam_area(
+        &self,
+        region: &FaceRegion<'_>,
+        f: &dyn Fn(f64) -> f64,
+        df: &dyn Fn(f64) -> f64,
+        lower: f64,
+        upper: f64,
+    ) -> Result<f64, EvalError> {
         /// Samples per co-edge when tracing the loops across the seam.
         const SAMPLES: usize = 64;
         /// Angular distance from the seam within which a point lies on it.
@@ -515,8 +524,6 @@ impl<'a> FaceEvaluator<'a> {
         // The region's orientation is that of the (u, v) = (φ, θ) parameter plane; the
         // integral below runs in the (θ, φ) plane, whose orientation is the opposite.
         let orientation = -region.orientation;
-        let f = |phi: f64| r * (big * phi + r * phi.sin());
-        let df = |phi: f64| r * (big + r * phi.cos());
         let seam_distance = |theta: f64| {
             let w = theta.rem_euclid(TAU);
             w.min(TAU - w)
@@ -698,7 +705,7 @@ impl<'a> FaceEvaluator<'a> {
                 .evaluate(seam_point, 0)
                 .is_ok_and(|d| self.on_boundary(d.point));
             if !on_edge && self.strictly_inside(seam_point) {
-                total += TAU * (f(PI) - f(-PI));
+                total += TAU * (f(upper) - f(lower));
             }
             return Ok(total);
         }
@@ -706,7 +713,7 @@ impl<'a> FaceEvaluator<'a> {
         let stretch = |lo: f64, hi: f64| TAU * (f(hi) - f(lo));
         let (first, last) = (crossings[0], crossings[crossings.len() - 1]);
         if !first.1 {
-            total += stretch(-PI, first.0);
+            total += stretch(lower, first.0);
         }
         for w in crossings.windows(2) {
             if w[0].1 {
@@ -714,18 +721,26 @@ impl<'a> FaceEvaluator<'a> {
             }
         }
         if last.1 {
-            total += stretch(last.0, PI);
+            total += stretch(last.0, upper);
         }
         Ok(total)
     }
 
     /// The trimmed area of a face with loops.
     fn trimmed_area(&self, region: &FaceRegion<'_>) -> Result<f64, EvalError> {
+        if let Surface::Sphere(s) = self.surface {
+            let r = s.radius();
+            let f = |lat: f64| r * r * lat.sin();
+            let df = |lat: f64| r * r * lat.cos();
+            return self.seam_area(region, &f, &df, -FRAC_PI_2, FRAC_PI_2);
+        }
         if let Surface::Torus(t) = self.surface {
             let (big, r) = (t.major_radius(), t.minor_radius());
             // Tori this lopsided or large are areas of their spline form: the general path.
             if big / r <= 150.0 && big <= 1000.0 && r <= 1000.0 && big * r <= 1000.0 {
-                return self.torus_area(region, big, r);
+                let f = |phi: f64| r * (big * phi + r * phi.sin());
+                let df = |phi: f64| r * (big + r * phi.cos());
+                return self.seam_area(region, &f, &df, -PI, PI);
             }
         }
         let (pu, pv) = (self.surface.period_u(), self.surface.period_v());
@@ -1191,9 +1206,18 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     /// than a torus, an evaluation failure along the boundary, or a computed area at or
     /// below −1e-12 cm². Each is an internal failure (code 2) at the API.
     fn area(&self) -> Result<f64, EvalError> {
-        let raw = match &self.region {
-            None => self.whole_area()?,
-            Some(region) => self.trimmed_area(region)?,
+        let raw = match self.surface {
+            Surface::Plane(p) => face_area::plane_area(self.topo, self.slot, p, self.reversed)?,
+            Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::EllipticalCylinder(_)
+            | Surface::EllipticalCone(_) => {
+                face_area::cone_area(self.topo, self.slot, self.surface, self.reversed)?
+            }
+            _ => match &self.region {
+                None => self.whole_area()?,
+                Some(region) => self.trimmed_area(region)?,
+            },
         };
         if raw <= NEGATIVE_AREA_FLOOR {
             return Err(EvalError::NoSolution);
