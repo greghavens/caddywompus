@@ -9,6 +9,7 @@
 pub mod animation;
 pub mod app;
 pub mod bodies;
+mod body_cmds;
 pub mod browser;
 pub mod camera;
 pub mod canvas;
