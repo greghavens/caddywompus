@@ -22,9 +22,8 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
-    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, default_variables, from_ocs,
-    standard_table_style,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, STANDARD_MLEADER_STYLE,
+    VisualStyleDef, classes_of, default_scales, default_variables, from_ocs, standard_table_style,
 };
 use super::export2d::rgb_to_aci;
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
@@ -87,11 +86,43 @@ fn validate(db: &CadDatabase) -> Result<()> {
     for e in &db.entities {
         check_entity(db, e)?;
     }
+    check_layouts(db)?;
     // A block must not insert itself, directly or through other blocks.
     let mut state = vec![0u8; db.blocks.len()];
     for i in 0..db.blocks.len() {
         if block_cycle(db, i, &mut state) {
             return bad(format!("block `{}` inserts itself", db.blocks[i].name));
+        }
+    }
+    Ok(())
+}
+
+/// The layouts: unique names (not `Model`), a finite positive paper, an active layout
+/// that exists, and valid entities.
+fn check_layouts(db: &CadDatabase) -> Result<()> {
+    if db.layouts.is_empty() {
+        return Ok(());
+    }
+    check_names(
+        std::iter::once("Model").chain(db.layouts.iter().map(|l| l.name.as_str())),
+        "layout",
+    )?;
+    if db.active_layout >= db.layouts.len() {
+        return Err(TranslatorError::invalid(format!(
+            "DWG: the active layout is {} of {}",
+            db.active_layout,
+            db.layouts.len()
+        )));
+    }
+    for l in &db.layouts {
+        if !(l.paper.iter().all(|v| v.is_finite() && *v > 0.0)) {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: layout `{}` has no paper size",
+                l.name
+            )));
+        }
+        for e in &l.entities {
+            check_entity(db, e)?;
         }
     }
     Ok(())
@@ -144,6 +175,38 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
         )));
     }
     match &e.kind {
+        CadKind::Text {
+            position,
+            height,
+            rotation,
+            align,
+            halign,
+            ..
+        } => {
+            if !(0..=5).contains(halign) {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: a text has horizontal alignment {halign}"
+                )));
+            }
+            finite(&[&p3(*position)[..], &p3(*align)[..], &[*height, *rotation]].concat())
+        }
+        CadKind::Solid { corners } => {
+            finite(&corners.iter().flat_map(|c| p3(*c)).collect::<Vec<_>>())
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            if *definition >= db.images.len() {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: an image names definition {definition} of {}",
+                    db.images.len()
+                )));
+            }
+            finite(&[p3(*origin), v3(*u), v3(*v)].concat())
+        }
         CadKind::Line { start, end } => finite(&[p3(*start), p3(*end)].concat()),
         CadKind::Circle {
             center,
@@ -999,6 +1062,13 @@ mod ty {
     pub const DICTIONARYVAR: u16 = 508;
     pub const DETAILVIEWSTYLE: u16 = 509;
     pub const SECTIONVIEWSTYLE: u16 = 510;
+    /// The image classes, declared after the drawing classes when a drawing has images.
+    pub const IMAGE: u16 = 511;
+    pub const IMAGEDEF: u16 = 512;
+    pub const IMAGEDEF_REACTOR: u16 = 513;
+    pub const RASTERVARIABLES: u16 = 514;
+    pub const TEXT: u16 = 1;
+    pub const SOLID: u16 = 0x1f;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1027,6 +1097,7 @@ struct EntH {
 #[derive(Clone, Copy, Debug)]
 enum Space {
     Model,
+    Paper(u64),
     Block(u64),
 }
 
@@ -1092,8 +1163,18 @@ struct Plan<'a> {
     style_annotative: u64,
     appid_annotative: u64,
     vport: u64,
+    /// The image dictionary, the raster variables and the image definitions (0 and empty
+    /// when the drawing has no images).
+    image_dict: u64,
+    raster_vars: u64,
+    image_defs: Vec<u64>,
     ms: BlockH,
+    /// The paper-space block: the active layout's, or the empty `Layout1`.
     ps: BlockH,
+    /// The blocks of the layouts in [`CadDatabase::layouts`] order (the active one is
+    /// [`Plan::ps`]), and their entities.
+    layout_blocks: Vec<BlockH>,
+    layout_ents: Vec<Vec<EntH>>,
     blocks: Vec<BlockH>,
     model_ents: Vec<EntH>,
     block_ents: Vec<Vec<EntH>>,
@@ -1102,6 +1183,8 @@ struct Plan<'a> {
     /// The next free handle.
     seed: u64,
     extents: Bbox,
+    /// The extents of the active layout's entities.
+    paper_extents: Bbox,
 }
 
 impl<'a> Plan<'a> {
@@ -1166,6 +1249,14 @@ impl<'a> Plan<'a> {
         let style_annotative = take();
         let appid_annotative = take();
         let vport = take();
+        let has_images = db.has_images();
+        let image_dict = if has_images { take() } else { 0 };
+        let raster_vars = if has_images { take() } else { 0 };
+        let image_defs = if has_images {
+            db.images.iter().map(|_| take()).collect()
+        } else {
+            Vec::new()
+        };
         let block_h = |layout: bool, take: &mut dyn FnMut() -> u64| BlockH {
             record: take(),
             begin: take(),
@@ -1197,8 +1288,23 @@ impl<'a> Plan<'a> {
             .map(|b| ents(&b.entities, &mut take))
             .collect();
         let model_ents = ents(&db.entities, &mut take);
+        let layout_blocks: Vec<BlockH> = (0..db.layouts.len())
+            .map(|i| {
+                if i == db.active_layout {
+                    ps
+                } else {
+                    block_h(true, &mut take)
+                }
+            })
+            .collect();
+        let layout_ents: Vec<Vec<EntH>> = db
+            .layouts
+            .iter()
+            .map(|l| ents(&l.entities, &mut take))
+            .collect();
         let seed = take();
         let extents = model_extents(db);
+        let paper_extents = paper_extents(db);
         Self {
             db,
             ver,
@@ -1250,14 +1356,20 @@ impl<'a> Plan<'a> {
             style_annotative,
             appid_annotative,
             vport,
+            image_dict,
+            raster_vars,
+            image_defs,
             ms,
             ps,
+            layout_blocks,
+            layout_ents,
             blocks,
             model_ents,
             block_ents,
             inserts,
             seed,
             extents,
+            paper_extents,
         }
     }
 
@@ -1292,6 +1404,8 @@ fn alloc_entity(kind: &CadKind, take: &mut dyn FnMut() -> u64) -> EntH {
             let subs = (0..vertices.len() + faces.len()).map(|_| take()).collect();
             (subs, take())
         }
+        // The image's definition reactor.
+        CadKind::Image { .. } => (vec![take()], 0),
         _ => (Vec::new(), 0),
     };
     EntH { main, subs, seqend }
@@ -1354,6 +1468,17 @@ fn model_extents(db: &CadDatabase) -> Bbox {
     b
 }
 
+fn paper_extents(db: &CadDatabase) -> Bbox {
+    let mut cache: Vec<Option<Bbox>> = vec![None; db.blocks.len()];
+    let mut b = Bbox::EMPTY;
+    if let Some(l) = db.layouts.get(db.active_layout) {
+        for e in &l.entities {
+            b.add_box(&entity_extents(db, e, &mut cache));
+        }
+    }
+    b
+}
+
 fn block_extents(db: &CadDatabase, i: usize, cache: &mut [Option<Bbox>]) -> Bbox {
     if let Some(b) = cache[i] {
         return b;
@@ -1370,6 +1495,24 @@ fn block_extents(db: &CadDatabase, i: usize, cache: &mut [Option<Bbox>]) -> Bbox
 fn entity_extents(db: &CadDatabase, e: &CadEntity, cache: &mut [Option<Bbox>]) -> Bbox {
     let mut b = Bbox::EMPTY;
     match &e.kind {
+        CadKind::Text { position, .. } => b.add(p3(*position)),
+        CadKind::Solid { corners } => {
+            for c in corners {
+                b.add(p3(*c));
+            }
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            let [w, h] = db.images.get(*definition).map_or([0.0, 0.0], |d| d.size);
+            let (u, v) = (*u * w, *v * h);
+            for q in [*origin, *origin + u, *origin + v, *origin + u + v] {
+                b.add(p3(q));
+            }
+        }
         CadKind::Line { start, end } => {
             b.add(p3(*start));
             b.add(p3(*end));
@@ -1593,12 +1736,70 @@ fn lineweight_index(w: i16) -> u8 {
     }
 }
 
+/// The raster-image objects: the image dictionary (one entry per definition), the
+/// definitions with their reactors and the raster variables. Each placed image writes its
+/// own definition reactor.
+fn image_objects(p: &Plan, out: &mut Vec<Rec>) {
+    let names = p.db.image_names();
+    let entries: Vec<(&str, u64)> = names
+        .iter()
+        .map(String::as_str)
+        .zip(p.image_defs.iter().copied())
+        .collect();
+    out.push(dictionary(p, p.image_dict, p.nod, &entries, None));
+    // The reactors of each definition: those of the images that show it.
+    let mut reactors: Vec<Vec<u64>> = vec![vec![p.image_dict]; p.db.images.len()];
+    let placed =
+        p.db.entities
+            .iter()
+            .zip(&p.model_ents)
+            .chain(
+                p.db.blocks
+                    .iter()
+                    .zip(&p.block_ents)
+                    .flat_map(|(b, hs)| b.entities.iter().zip(hs)),
+            )
+            .chain(
+                p.db.layouts
+                    .iter()
+                    .zip(&p.layout_ents)
+                    .flat_map(|(l, hs)| l.entities.iter().zip(hs)),
+            );
+    for (e, h) in placed {
+        if let CadKind::Image { definition, .. } = e.kind {
+            reactors[definition].push(h.subs[0]);
+        }
+    }
+    for ((def, &h), r) in p.db.images.iter().zip(&p.image_defs).zip(&reactors) {
+        let mut s = object(p, ty::IMAGEDEF, h, p.image_dict, r);
+        s.d.bl(0); // class version
+        s.d.rd2(def.size[0], def.size[1]);
+        s.tv(&def.file_name);
+        s.d.bit(true); // loaded
+        s.d.rc(0); // no resolution unit
+        s.d.rd2(1.0, 1.0); // pixel size
+        out.push(rec(h, ty::IMAGEDEF, s));
+    }
+    let mut s = object(p, ty::RASTERVARIABLES, p.raster_vars, p.nod, &[p.nod]);
+    s.d.bl(0); // class version
+    s.d.bs(1); // image frame shown
+    s.d.bs(1); // high display quality
+    s.d.bs(0); // no units
+    out.push(rec(p.raster_vars, ty::RASTERVARIABLES, s));
+}
+
 fn emit_objects(p: &Plan) -> Vec<Rec> {
     let mut out = Vec::new();
     let db = p.db;
 
     // Symbol tables.
-    let user_blocks: Vec<u64> = p.blocks.iter().map(|b| b.record).collect();
+    let user_blocks: Vec<u64> = p
+        .layout_blocks
+        .iter()
+        .filter(|b| b.record != p.ps.record)
+        .chain(&p.blocks)
+        .map(|b| b.record)
+        .collect();
     let mut s = table(p, ty::BLOCK_CONTROL, p.block_control, &user_blocks);
     s.hd(3, p.ms.record);
     s.hd(3, p.ps.record);
@@ -1670,7 +1871,32 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     ltype(&mut out, p.ltype_bylayer, "ByLayer", "");
     ltype(&mut out, p.ltype_continuous, "Continuous", "Solid line");
     for (name, h) in &p.ltype_extra {
-        ltype(&mut out, *h, name, "");
+        match p.db.linetype_def(name) {
+            Some(def) => {
+                let mut s = record(p, ty::LTYPE, *h, p.ltype_control, name);
+                s.tv(&def.description);
+                s.d.bd(def.pattern.iter().map(|d| d.abs()).sum());
+                s.d.rc(b'A');
+                s.d.rc(u8::try_from(def.pattern.len()).unwrap_or(u8::MAX));
+                for d in def.pattern.iter().take(255) {
+                    s.d.bd(*d); // dash length
+                    s.d.bs(0); // complex shape code
+                    s.d.rd(0.0); // x offset
+                    s.d.rd(0.0); // y offset
+                    s.d.bd(1.0); // scale
+                    s.d.bd(0.0); // rotation
+                    s.d.bs(0); // shape flag
+                }
+                // No segment carries text, so the string area is empty (release 2007 and
+                // later keep strings in the string stream).
+                s.hd(5, 0);
+                for _ in def.pattern.iter().take(255) {
+                    s.hd(5, 0); // shape file
+                }
+                out.push(rec(*h, ty::LTYPE, s));
+            }
+            None => ltype(&mut out, *h, name, ""),
+        }
     }
 
     // Layers.
@@ -1719,7 +1945,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         s.d.bd(0.0);
         s.d.rc(0);
         s.d.bd(if metric { 2.5 } else { 0.2 });
-        s.tv("txt");
+        s.tv(&p.db.text_font);
         s.tv("");
         s.hd(5, 0);
         out.push(rec(h, ty::STYLE, s));
@@ -1759,8 +1985,15 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ("ACAD_VISUALSTYLE", p.visualstyle_dict),
         ("AcDbVariableDictionary", p.variable_dict),
     ];
+    if p.image_dict != 0 {
+        named.push(("ACAD_IMAGE_DICT", p.image_dict));
+        named.push(("ACAD_IMAGE_VARS", p.raster_vars));
+    }
     named.sort_by_key(|(n, _)| *n);
     out.push(dictionary(p, p.nod, 0, &named, None));
+    if p.image_dict != 0 {
+        image_objects(p, &mut out);
+    }
     for h in [p.color_dict, p.group_dict, p.plotsettings_dict] {
         out.push(dictionary(p, h, p.nod, &[], None));
     }
@@ -1812,7 +2045,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         p,
         p.layout_dict,
         p.nod,
-        &[("Layout1", p.ps.layout), ("Model", p.ms.layout)],
+        &layout_entries(p),
         None,
     ));
     out.push(dictionary(
@@ -1889,19 +2122,91 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         &[],
         2,
     ));
-    out.extend(block_records(
+    out.push(layout_object(
         p,
-        &p.ps,
-        "*Paper_Space",
-        Point3::ORIGIN,
-        &[],
-        &[],
-        1,
+        &LayoutSpec {
+            handle: p.ms.layout,
+            block: p.ms.record,
+            name: "Model",
+            tab: 0,
+            model: true,
+            paper: None,
+            extents: p.extents,
+        },
     ));
-    out.push(layout_object(p, true));
-    out.push(layout_object(p, false));
     for (e, h) in db.entities.iter().zip(&p.model_ents) {
         emit_entity(p, &mut out, e, h, Space::Model);
+    }
+    if db.layouts.is_empty() {
+        out.extend(block_records(
+            p,
+            &p.ps,
+            "*Paper_Space",
+            Point3::ORIGIN,
+            &[],
+            &[],
+            1,
+        ));
+        out.push(layout_object(
+            p,
+            &LayoutSpec {
+                handle: p.ps.layout,
+                block: p.ps.record,
+                name: "Layout1",
+                tab: 1,
+                model: false,
+                paper: None,
+                extents: Bbox::EMPTY,
+            },
+        ));
+    }
+    // The active layout holds the paper-space block; the others are numbered paper-space
+    // blocks in tab order.
+    let mut numbered = 0;
+    for (i, l) in db.layouts.iter().enumerate() {
+        let bh = p.layout_blocks[i];
+        let active = i == db.active_layout;
+        let block_name = if active {
+            "*Paper_Space".to_string()
+        } else {
+            numbered += 1;
+            format!("*Paper_Space{}", numbered - 1)
+        };
+        let ents = &p.layout_ents[i];
+        out.extend(block_records(
+            p,
+            &bh,
+            &block_name,
+            Point3::ORIGIN,
+            ents,
+            &[],
+            if active { 1 } else { 0 },
+        ));
+        let mut cache: Vec<Option<Bbox>> = vec![None; db.blocks.len()];
+        let mut extents = Bbox::EMPTY;
+        for e in &l.entities {
+            extents.add_box(&entity_extents(db, e, &mut cache));
+        }
+        out.push(layout_object(
+            p,
+            &LayoutSpec {
+                handle: bh.layout,
+                block: bh.record,
+                name: &l.name,
+                tab: i32::try_from(i + 1).unwrap_or(i32::MAX),
+                model: false,
+                paper: Some(l.paper),
+                extents,
+            },
+        ));
+        let space = if active {
+            Space::Paper(bh.record)
+        } else {
+            Space::Block(bh.record)
+        };
+        for (e, h) in l.entities.iter().zip(ents) {
+            emit_entity(p, &mut out, e, h, space);
+        }
     }
 
     // Block definitions.
@@ -1975,6 +2280,7 @@ fn block_records(
         layer0,
         CadColor::ByLayer,
         false,
+        EntStyle::BY_LAYER,
     );
     s.tv(name);
     out.push(rec(bh.begin, ty::BLOCK, s));
@@ -1987,13 +2293,46 @@ fn block_records(
         layer0,
         CadColor::ByLayer,
         false,
+        EntStyle::BY_LAYER,
     );
     out.push(rec(bh.end, ty::ENDBLK, s));
     out
 }
 
+/// An entity's linetype (its handle, `None` for ByLayer), linetype scale and line weight
+/// index.
+#[derive(Clone, Copy, Debug)]
+struct EntStyle {
+    ltype: Option<u64>,
+    ltscale: f64,
+    lweight: u8,
+}
+
+impl EntStyle {
+    /// Linetype and line weight ByLayer, scale 1.
+    const BY_LAYER: Self = Self {
+        ltype: None,
+        ltscale: 1.0,
+        lweight: 29,
+    };
+
+    fn of(p: &Plan, e: &CadEntity) -> Self {
+        Self {
+            ltype: e.linetype.as_deref().and_then(|n| {
+                if n.eq_ignore_ascii_case("ByLayer") {
+                    None
+                } else {
+                    Some(p.ltype(n))
+                }
+            }),
+            ltscale: e.linetype_scale,
+            lweight: e.line_weight.map_or(29, lineweight_index),
+        }
+    }
+}
+
 /// The common entity data and handles: entity mode (0 owned, 1 paper space, 2 model
-/// space), colour, linetype ByLayer, invisibility, line weight ByLayer, layer.
+/// space), colour, linetype, invisibility, line weight, layer.
 #[allow(clippy::too_many_arguments)]
 fn entity(
     p: &Plan,
@@ -2004,6 +2343,7 @@ fn entity(
     layer: u64,
     color: CadColor,
     invisible: bool,
+    style: EntStyle,
 ) -> Streams {
     let mut s = Streams::object(p.ver, type_code, handle);
     s.d.bit(false); // no graphics
@@ -2014,8 +2354,15 @@ fn entity(
         s.d.bit(false);
     }
     s.d.enc(color);
-    s.d.bd(1.0);
-    s.d.bb(0); // linetype ByLayer
+    s.d.bd(style.ltscale);
+    // Linetype: 0 ByLayer, 1 ByBlock, 2 Continuous, 3 by handle.
+    let lt_flags = match style.ltype {
+        None => 0,
+        Some(h) if h == p.ltype_byblock => 1,
+        Some(h) if h == p.ltype_continuous => 2,
+        Some(_) => 3,
+    };
+    s.d.bb(lt_flags);
     s.d.bb(0); // plot style ByLayer
     s.d.bb(0); // material ByLayer
     s.d.rc(0); // shadows
@@ -2025,24 +2372,126 @@ fn entity(
         s.d.bit(false);
     }
     s.d.bs(i16::from(invisible));
-    s.d.rc(29);
+    s.d.rc(style.lweight);
     if mode == 0 {
         s.hd(4, owner);
     }
     s.hd(5, layer);
+    if let (3, Some(lt)) = (lt_flags, style.ltype) {
+        s.hd(5, lt);
+    }
     s
 }
 
 fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Space) {
     let (mode, owner) = match space {
         Space::Model => (2, 0),
+        Space::Paper(r) => (1, r),
         Space::Block(r) => (0, r),
     };
     let layer = p.layers[e.layer];
-    let begin = |code: u16| entity(p, code, h.main, mode, owner, layer, e.color, e.invisible);
-    // A sub-entity of a polyline: owned by it, on its layer, in its colour.
-    let sub = |code: u16, handle: u64| entity(p, code, handle, 0, h.main, layer, e.color, false);
+    let style = EntStyle::of(p, e);
+    let begin = |code: u16| {
+        entity(
+            p,
+            code,
+            h.main,
+            mode,
+            owner,
+            layer,
+            e.color,
+            e.invisible,
+            style,
+        )
+    };
+    // A sub-entity of a polyline: owned by it, on its layer, in its colour and style.
+    let sub =
+        |code: u16, handle: u64| entity(p, code, handle, 0, h.main, layer, e.color, false, style);
     match &e.kind {
+        CadKind::Text {
+            position,
+            height,
+            rotation,
+            text,
+            halign,
+            align,
+        } => {
+            let mut s = begin(ty::TEXT);
+            // Data flags: a set bit leaves the value out (at its default).
+            let mut flags = 0x04 | 0x10 | 0x20 | 0x80; // oblique, width, generation, vertical
+            if position.z == 0.0 {
+                flags |= 0x01;
+            }
+            if *halign == 0 {
+                flags |= 0x02 | 0x40;
+            }
+            if *rotation == 0.0 {
+                flags |= 0x08;
+            }
+            s.d.rc(flags);
+            if flags & 0x01 == 0 {
+                s.d.rd(position.z);
+            }
+            s.d.rd2(position.x, position.y);
+            if flags & 0x02 == 0 {
+                s.d.dd(align.x, position.x);
+                s.d.dd(align.y, position.y);
+            }
+            s.d.be([0.0, 0.0, 1.0]);
+            s.d.bt(0.0);
+            if flags & 0x08 == 0 {
+                s.d.rd(*rotation);
+            }
+            s.d.rd(*height);
+            s.tv(text);
+            if flags & 0x40 == 0 {
+                s.d.bs(*halign);
+            }
+            s.hd(5, p.style);
+            out.push(rec(h.main, ty::TEXT, s));
+        }
+        CadKind::Solid { corners } => {
+            let mut s = begin(ty::SOLID);
+            s.d.bt(0.0);
+            s.d.bd(corners[0].z);
+            for c in corners {
+                s.d.rd2(c.x, c.y);
+            }
+            s.d.be([0.0, 0.0, 1.0]);
+            out.push(rec(h.main, ty::SOLID, s));
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            let size = p.db.images[*definition].size;
+            let mut s = begin(ty::IMAGE);
+            s.d.bl(0); // class version
+            s.d.bd3(p3(*origin));
+            s.d.bd3(v3(*u));
+            s.d.bd3(v3(*v));
+            s.d.rd2(size[0], size[1]);
+            s.d.bs(7); // shown, shown unaligned, clipped
+            s.d.bit(false); // clipping off
+            s.d.rc(50); // brightness
+            s.d.rc(50); // contrast
+            s.d.rc(0); // fade
+            if at_least(p.ver, CadVersion::R2010) {
+                s.d.bit(false); // clip mode: outside
+            }
+            s.d.bs(1); // rectangular boundary
+            s.d.rd2(-0.5, -0.5);
+            s.d.rd2(size[0] - 0.5, size[1] - 0.5);
+            s.hd(5, p.image_defs[*definition]);
+            s.hd(3, h.subs[0]);
+            out.push(rec(h.main, ty::IMAGE, s));
+            // The reactor that ties the image to its definition.
+            let mut r = object(p, ty::IMAGEDEF_REACTOR, h.subs[0], h.main, &[]);
+            r.d.bl(2);
+            out.push(rec(h.subs[0], ty::IMAGEDEF_REACTOR, r));
+        }
         CadKind::Line { start, end } => {
             let mut s = begin(ty::LINE);
             let flat = start.z == 0.0 && end.z == 0.0;
@@ -2942,14 +3391,80 @@ fn detail_view_style_object(p: &Plan) -> Rec {
     rec(h, ty::DETAILVIEWSTYLE, s)
 }
 
-fn layout_object(p: &Plan, model: bool) -> Rec {
-    let metric = p.metric();
-    let (h, block, name, tab) = if model {
-        (p.ms.layout, p.ms.record, "Model", 0)
+/// The layout dictionary's entries: `Model` and each layout (or the empty `Layout1`),
+/// sorted by name.
+fn layout_entries<'a>(p: &'a Plan) -> Vec<(&'a str, u64)> {
+    let mut out = vec![("Model", p.ms.layout)];
+    if p.db.layouts.is_empty() {
+        out.push(("Layout1", p.ps.layout));
     } else {
-        (p.ps.layout, p.ps.record, "Layout1", 1)
+        for (l, b) in p.db.layouts.iter().zip(&p.layout_blocks) {
+            out.push((l.name.as_str(), b.layout));
+        }
+    }
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
+}
+
+/// What distinguishes one layout object from another.
+struct LayoutSpec<'a> {
+    handle: u64,
+    block: u64,
+    name: &'a str,
+    tab: i32,
+    model: bool,
+    /// The paper (width, height) in drawing units, `None` for the default A3 or 12 x 9.
+    paper: Option<[f64; 2]>,
+    extents: Bbox,
+}
+
+/// The media name of a paper size in millimetres: the ISO A or ANSI size it matches, or
+/// the size itself.
+pub(crate) fn media_name(w_mm: f64, h_mm: f64) -> String {
+    let (short, long) = if w_mm <= h_mm {
+        (w_mm, h_mm)
+    } else {
+        (h_mm, w_mm)
     };
-    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    const ISO: [(&str, f64, f64); 5] = [
+        ("A4", 210.0, 297.0),
+        ("A3", 297.0, 420.0),
+        ("A2", 420.0, 594.0),
+        ("A1", 594.0, 841.0),
+        ("A0", 841.0, 1189.0),
+    ];
+    const ANSI: [(&str, f64, f64); 5] = [
+        ("A", 8.5, 11.0),
+        ("B", 11.0, 17.0),
+        ("C", 17.0, 22.0),
+        ("D", 22.0, 34.0),
+        ("E", 34.0, 44.0),
+    ];
+    for (n, s, l) in ISO {
+        if near(short, s) && near(long, l) {
+            return format!("ISO_{n}_({w_mm:.2}_x_{h_mm:.2}_MM)");
+        }
+    }
+    for (n, s, l) in ANSI {
+        if near(short, s * 25.4) && near(long, l * 25.4) {
+            return format!("ANSI_{n}_({:.2}_x_{:.2}_Inches)", w_mm / 25.4, h_mm / 25.4);
+        }
+    }
+    format!("User_({w_mm:.2}_x_{h_mm:.2}_MM)")
+}
+
+fn layout_object(p: &Plan, spec: &LayoutSpec) -> Rec {
+    let metric = p.metric();
+    let model = spec.model;
+    let (h, block, name, tab) = (spec.handle, spec.block, spec.name, spec.tab);
+    let default_limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let limits = spec.paper.unwrap_or(default_limits);
+    // The paper in millimetres: drawing units are millimetres in a metric drawing and
+    // inches otherwise.
+    let paper_mm = spec.paper.map_or([420.0, 297.0], |[w, h]| {
+        if metric { [w, h] } else { [w * 25.4, h * 25.4] }
+    });
     let mut s = object(p, ty::LAYOUT, h, p.layout_dict, &[p.layout_dict]);
     s.tv(""); // page setup name
     s.tv("none_device");
@@ -2957,9 +3472,9 @@ fn layout_object(p: &Plan, model: bool) -> Rec {
     for m in [7.5, 20.0, 7.5, 20.0] {
         s.d.bd(m);
     }
-    s.d.bd(420.0);
-    s.d.bd(297.0);
-    s.tv("ISO_A3_(420.00_x_297.00_MM)");
+    s.d.bd(paper_mm[0]);
+    s.d.bd(paper_mm[1]);
+    s.tv(&media_name(paper_mm[0], paper_mm[1]));
     s.d.bd2(0.0, 0.0); // origin
     s.d.bs(1); // millimetres
     s.d.bs(0); // rotation
@@ -2986,7 +3501,7 @@ fn layout_object(p: &Plan, model: bool) -> Rec {
     s.d.bd3([0.0, 1.0, 0.0]);
     s.d.bd(0.0); // elevation
     s.d.bs(0); // orthographic view type
-    let (emin, emax) = extents_values(if model { p.extents } else { Bbox::EMPTY });
+    let (emin, emax) = extents_values(spec.extents);
     s.d.bd3(emin);
     s.d.bd3(emax);
     s.d.bl(0); // viewports
@@ -3331,11 +3846,12 @@ fn object_map_section(map: &[(u64, u32)]) -> Vec<u8> {
 fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
     let mut st = Streams::new(p.ver);
     st.d.rl(0);
-    st.d.bs(ty::DICTIONARYWDFLT as i16 + DRAWING_CLASSES.len() as i16 - 1);
+    let classes = classes_of(p.db);
+    st.d.bs(ty::DICTIONARYWDFLT as i16 + classes.len() as i16 - 1);
     st.d.rc(0);
     st.d.rc(0);
     st.d.bit(true);
-    for (i, c) in DRAWING_CLASSES.iter().enumerate() {
+    for (i, c) in classes.iter().enumerate() {
         let code = ty::DICTIONARYWDFLT + i as u16;
         st.d.bs(code as i16);
         st.d.bs(c.proxy_flags);
@@ -3517,27 +4033,27 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.d.bl(24);
     st.d.bl(0);
     let bits = [
-        true,  // DIMASO
-        true,  // DIMSHO
-        false, // PLINEGEN
-        false, // ORTHOMODE
-        true,  // REGENMODE
-        true,  // FILLMODE
-        false, // QTEXTMODE
-        true,  // PSLTSCALE
-        false, // LIMCHECK
-        false, // (undocumented)
-        true,  // USRTIMER
-        false, // SKPOLY
-        false, // ANGDIR
-        false, // SPLFRAME
-        false, // MIRRTEXT
-        true,  // WORLDVIEW
-        true,  // TILEMODE
-        false, // PLIMCHECK
-        true,  // VISRETAIN
-        false, // DISPSILH
-        false, // PELLIPSE
+        true,                    // DIMASO
+        true,                    // DIMSHO
+        false,                   // PLINEGEN
+        false,                   // ORTHOMODE
+        true,                    // REGENMODE
+        true,                    // FILLMODE
+        false,                   // QTEXTMODE
+        true,                    // PSLTSCALE
+        false,                   // LIMCHECK
+        false,                   // (undocumented)
+        true,                    // USRTIMER
+        false,                   // SKPOLY
+        false,                   // ANGDIR
+        false,                   // SPLFRAME
+        false,                   // MIRRTEXT
+        true,                    // WORLDVIEW
+        p.db.layouts.is_empty(), // TILEMODE
+        false,                   // PLIMCHECK
+        true,                    // VISRETAIN
+        false,                   // DISPSILH
+        false,                   // PELLIPSE
     ];
     for b in bits {
         st.d.bit(b);
@@ -3570,7 +4086,7 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.d.bs(4); // ISOLINES
     st.d.bs(0); // CMLJUST
     st.d.bs(50); // TEXTQLTY
-    st.d.bd(1.0); // LTSCALE
+    st.d.bd(p.db.ltscale); // LTSCALE
     st.d.bd(if metric { 2.5 } else { 0.2 }); // TEXTSIZE
     st.d.bd(if metric { 1.0 } else { 0.05 }); // TRACEWID
     st.d.bd(if metric { 1.0 } else { 0.1 }); // SKETCHINC
@@ -3608,8 +4124,12 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.hd(5, p.dimstyle); // DIMSTYLE
     st.hd(5, p.mlinestyle); // CMLSTYLE
     st.d.bd(0.0); // PSVPSCALE
-    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
-    let ucs_block = |st: &mut Streams, ext: Bbox| {
+    let model_limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let paper_limits =
+        p.db.layouts
+            .get(p.db.active_layout)
+            .map_or(model_limits, |l| l.paper);
+    let ucs_block = |st: &mut Streams, ext: Bbox, limits: [f64; 2]| {
         let (emin, emax) = extents_values(ext);
         st.d.bd3([0.0; 3]); // INSBASE
         st.d.bd3(emin);
@@ -3628,8 +4148,8 @@ fn header_section(p: &Plan) -> Vec<u8> {
             st.d.bd3([0.0; 3]); // UCSORGTOP .. UCSORGBACK
         }
     };
-    ucs_block(&mut st, Bbox::EMPTY);
-    ucs_block(&mut st, p.extents);
+    ucs_block(&mut st, p.paper_extents, paper_limits);
+    ucs_block(&mut st, p.extents, model_limits);
     st.tv(""); // DIMPOST
     st.tv(""); // DIMAPOST
     st.d.bd(1.0); // DIMSCALE
@@ -4693,7 +5213,7 @@ mod r2007 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::cad::{CadLayer, LwVertex};
+    use crate::formats::cad::{CadLayer, DRAWING_CLASSES, LwVertex, drawing_sample};
 
     const ALL: [CadVersion; 4] = [
         CadVersion::R2007,
@@ -4922,6 +5442,87 @@ mod tests {
         db
     }
 
+    #[test]
+    fn dwg_drawing_sample_reads_back_for_every_release() {
+        let db = drawing_sample();
+        assert_eq!(db.image_names(), ["logo", "logo2"]);
+        for v in ALL {
+            let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+            let _ = check_file(&file, v, &index);
+            let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+            assert_eq!(count(ty::TEXT), 3);
+            assert_eq!(count(ty::SOLID), 2);
+            assert_eq!(count(ty::IMAGE), 3);
+            assert_eq!(count(ty::IMAGEDEF), 2);
+            assert_eq!(count(ty::IMAGEDEF_REACTOR), 3);
+            assert_eq!(count(ty::RASTERVARIABLES), 1);
+            assert_eq!(count(ty::LTYPE), 4);
+            assert_eq!(count(ty::DICTIONARY), 15, "the image dictionary is added");
+        }
+        // Without images there are no image classes or objects.
+        let mut plain = db.clone();
+        plain
+            .entities
+            .retain(|e| !matches!(e.kind, CadKind::Image { .. }));
+        assert_eq!(classes_of(&plain).len(), DRAWING_CLASSES.len());
+        let (_, index) = write_indexed(&plain, CadVersion::R2018, stamp()).unwrap();
+        assert!(index.iter().all(|o| o.1 < ty::IMAGE));
+    }
+
+    /// The drawing sample with its entities spread over three sheets, the second active.
+    fn layouts_sample() -> CadDatabase {
+        use crate::formats::cad::CadLayout;
+        let mut db = drawing_sample();
+        let mut ents = std::mem::take(&mut db.entities);
+        let third = ents.split_off(7); // the images
+        let second = ents.split_off(2);
+        db.layouts = vec![
+            CadLayout {
+                name: "Sheet1".into(),
+                paper: [420.0, 297.0],
+                entities: ents,
+            },
+            CadLayout {
+                name: "Details".into(),
+                paper: [297.0, 210.0],
+                entities: second,
+            },
+            CadLayout {
+                name: "Sheet3".into(),
+                paper: [841.0, 594.0],
+                entities: third,
+            },
+        ];
+        db.active_layout = 1;
+        db
+    }
+
+    #[test]
+    fn dwg_layouts_read_back_for_every_release() {
+        let db = layouts_sample();
+        for v in ALL {
+            let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+            let _ = check_file(&file, v, &index);
+            let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+            assert_eq!(count(ty::BLOCK_HEADER), 4, "model and three sheets");
+            assert_eq!(count(ty::LAYOUT), 4);
+            assert_eq!(count(ty::IMAGE), 3);
+            assert_eq!(count(ty::TEXT), 3);
+        }
+        let mut bad = db.clone();
+        bad.active_layout = 3;
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        let mut bad = db.clone();
+        bad.layouts[2].name = "model".into();
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        let mut bad = db;
+        bad.layouts[0].paper = [0.0, 1.0];
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        assert_eq!(media_name(420.0, 297.0), "ISO_A3_(420.00_x_297.00_MM)");
+        assert_eq!(media_name(279.4, 215.9), "ANSI_A_(11.00_x_8.50_Inches)");
+        assert_eq!(media_name(100.0, 50.0), "User_(100.00_x_50.00_MM)");
+    }
+
     /// Writes the sample for every release into the directory `CW_DWG_SAMPLE_DIR` names,
     /// for checking with other readers; does nothing when it is unset.
     #[test]
@@ -4933,6 +5534,10 @@ mod tests {
         let mut empty = CadDatabase::new();
         empty.measurement = 0;
         for v in ALL {
+            let bytes = write_indexed(&layouts_sample(), v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("layouts_{}.dwg", v.acadver())), bytes).unwrap();
+            let bytes = write_indexed(&drawing_sample(), v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("drawing_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&sample(), v, stamp()).unwrap().0;
             std::fs::write(dir.join(format!("sample_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&empty, v, stamp()).unwrap().0;
