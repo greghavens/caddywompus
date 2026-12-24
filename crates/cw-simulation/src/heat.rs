@@ -1,8 +1,8 @@
-//! Steady-state heat conduction on four-node tetrahedra.
+//! Heat conduction on four-node or ten-node tetrahedra.
 //!
 //! Each element conducts with an isotropic conductivity k: its conductance
-//! is `k·V·∇Nᵢ·∇Nⱼ`. Boundary triangles exchange heat by convection,
-//! `h·(T − T∞)`, with the consistent triangle matrix `h·A/12·(1 + δᵢⱼ)`, and
+//! is `∫ k ∇Nᵢ·∇Nⱼ dV`. Boundary faces (three or six nodes) exchange heat by convection,
+//! `h·(T − T∞)`, with the consistent face matrix `∫ h Nᵢ Nⱼ dA`, and
 //! by radiation, `ε·σ·(T⁴ − T∞⁴)`, linearised about the last iterate and
 //! repeated until the temperatures settle. Prescribed temperatures are
 //! eliminated, nodal heat enters the right-hand side, and the system is
@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::fem::{Csr, FemError, TetMesh, gradients, pcg};
+use crate::fem::{Csr, Element, FemError, TetMesh, element, face_points, lumped_weights, pcg};
 
 /// The Stefan–Boltzmann constant, kg/(s³·K⁴) (the same in SI and in the
 /// internal units, the length cancelling).
@@ -56,43 +56,46 @@ pub struct ThermalResult {
     pub iterations: usize,
 }
 
-fn triangle_area(p: [[f64; 3]; 3]) -> f64 {
-    let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
-    let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
-    let c = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() / 2.0
-}
-
-/// Adds a film `h` to `T∞` over triangle `tri`.
+/// Adds a film `h` to `T∞` over the face with nodes `face`: the consistent
+/// matrix `∫ h Nᵢ Nⱼ dA` and the load `∫ h T∞ Nᵢ dA`.
 fn add_film(
     rows: &mut [BTreeMap<usize, f64>],
     rhs: &mut [f64],
     nodes: &[[f64; 3]],
-    tri: [usize; 3],
+    face: &[usize],
     h: f64,
     t_inf: f64,
 ) {
-    let area = triangle_area(tri.map(|n| nodes[n]));
-    for (i, &a) in tri.iter().enumerate() {
-        for (j, &b) in tri.iter().enumerate() {
-            let w = if i == j { 2.0 } else { 1.0 };
-            *rows[a].entry(b).or_insert(0.0) += h * area / 12.0 * w;
+    for p in face_points(nodes, face) {
+        for (i, &a) in face.iter().enumerate() {
+            for (j, &b) in face.iter().enumerate() {
+                *rows[a].entry(b).or_insert(0.0) += h * p.w * p.n[i] * p.n[j];
+            }
+            rhs[a] += h * t_inf * p.w * p.n[i];
         }
-        rhs[a] += h * t_inf * area / 3.0;
     }
 }
 
+/// The area-average temperature of a face.
+fn face_mean(nodes: &[[f64; 3]], face: &[usize], t: &[f64]) -> f64 {
+    let mut area = 0.0;
+    let mut sum = 0.0;
+    for p in face_points(nodes, face) {
+        area += p.w;
+        sum += p.w * p.n.iter().zip(face).map(|(n, &i)| n * t[i]).sum::<f64>();
+    }
+    if area > 0.0 { sum / area } else { 0.0 }
+}
+
 /// The assembled conduction problem of a case: the conductance rows with
-/// the links and convection films, the heat-and-film right-hand side, and
-/// each element's shape-function gradients, conductivity and volume.
+/// the links and convection films, the heat-and-film right-hand side, each
+/// element prepared for integration with its conductivity, and the nodes of
+/// each radiation face.
 struct Assembly {
     rows: Vec<BTreeMap<usize, f64>>,
     rhs: Vec<f64>,
-    elements: Vec<([[f64; 3]; 4], f64, f64)>,
+    elements: Vec<(Element, f64)>,
+    radiation_faces: Vec<Vec<usize>>,
 }
 
 fn assemble(
@@ -106,23 +109,22 @@ fn assemble(
     let n = mesh.nodes.len();
     let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n];
     let mut elements = Vec::with_capacity(mesh.tets.len());
-    for (e, tet) in mesh.tets.iter().enumerate() {
+    for e in 0..mesh.tets.len() {
         let k = conductivity
             .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
             .copied()
             .filter(|k| *k > 0.0 && k.is_finite())
             .ok_or(FemError::BadMaterial(e))?;
-        let (g, vol) = gradients(tet.map(|i| mesh.nodes[i]));
-        if vol.is_nan() || vol <= 0.0 {
-            return Err(FemError::DegenerateElement(e));
-        }
-        for i in 0..4 {
-            for j in 0..4 {
-                let c = k * vol * (g[i][0] * g[j][0] + g[i][1] * g[j][1] + g[i][2] * g[j][2]);
-                *rows[tet[i]].entry(tet[j]).or_insert(0.0) += c;
+        let el = element(mesh, e)?;
+        for p in &el.points {
+            for (i, gi) in p.grad.iter().enumerate() {
+                for (j, gj) in p.grad.iter().enumerate() {
+                    let c = k * p.w * (gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]);
+                    *rows[el.nodes[i]].entry(el.nodes[j]).or_insert(0.0) += c;
+                }
             }
         }
-        elements.push((g, k, vol));
+        elements.push((el, k));
     }
     let mut rhs = vec![0.0; n];
     for &(node, q) in &case.heat {
@@ -140,13 +142,21 @@ fn assemble(
             }
         }
     }
+    let edges = mesh.edge_map();
     for &(tri, h, t_inf) in &case.convection {
-        add_film(&mut rows, &mut rhs, &mesh.nodes, tri, h, t_inf);
+        let face = TetMesh::face_nodes(tri, &edges);
+        add_film(&mut rows, &mut rhs, &mesh.nodes, &face, h, t_inf);
     }
+    let radiation_faces = case
+        .radiation
+        .iter()
+        .map(|&(tri, _, _)| TetMesh::face_nodes(tri, &edges))
+        .collect();
     Ok(Assembly {
         rows,
         rhs,
         elements,
+        radiation_faces,
     })
 }
 
@@ -156,6 +166,7 @@ fn assemble(
 /// the solution; the conjugate-gradient iterations are returned.
 fn solve_with_radiation(
     mesh: &TetMesh,
+    a: &Assembly,
     rows: &[BTreeMap<usize, f64>],
     rhs: &[f64],
     case: &ThermalCase,
@@ -171,11 +182,12 @@ fn solve_with_radiation(
     for _ in 0..passes {
         let mut rows = rows.to_vec();
         let mut rhs = rhs.to_vec();
-        for &(tri, eps, t_inf) in &case.radiation {
-            // ε σ (T⁴ − T∞⁴) = h_r (T − T∞), h_r = ε σ (T² + T∞²)(T + T∞).
-            let tm = tri.iter().map(|&i| t[i]).sum::<f64>() / 3.0;
+        for (&(_, eps, t_inf), face) in case.radiation.iter().zip(&a.radiation_faces) {
+            // ε σ (T⁴ − T∞⁴) = h_r (T − T∞), h_r = ε σ (T² + T∞²)(T + T∞),
+            // about the face's mean temperature.
+            let tm = face_mean(&mesh.nodes, face, t);
             let hr = eps * STEFAN_BOLTZMANN * (tm * tm + t_inf * t_inf) * (tm + t_inf);
-            add_film(&mut rows, &mut rhs, &mesh.nodes, tri, hr, t_inf);
+            add_film(&mut rows, &mut rhs, &mesh.nodes, face, hr, t_inf);
         }
         // Eliminate the prescribed temperatures.
         for (i, row) in rows.iter().enumerate() {
@@ -213,27 +225,26 @@ fn solve_with_radiation(
     Err(FemError::NoConvergence)
 }
 
-/// The element gradients and fluxes of temperatures `t`.
-fn element_fields(
-    mesh: &TetMesh,
-    elements: &[([[f64; 3]; 4], f64, f64)],
-    t: &[f64],
-) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
-    let mut gradient = Vec::with_capacity(mesh.tets.len());
-    let mut flux = Vec::with_capacity(mesh.tets.len());
-    for (tet, (g, k, _)) in mesh.tets.iter().zip(elements) {
+/// The element gradients and fluxes of temperatures `t`: each the volume
+/// average over the element's integration points.
+fn element_fields(elements: &[(Element, f64)], t: &[f64]) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let mut gradient = Vec::with_capacity(elements.len());
+    let mut flux = Vec::with_capacity(elements.len());
+    for (el, k) in elements {
         let mut gr = [0.0; 3];
-        for (i, &node) in tet.iter().enumerate() {
-            for a in 0..3 {
-                gr[a] += g[i][a] * t[node];
+        for p in &el.points {
+            for (g, &node) in p.grad.iter().zip(&el.nodes) {
+                for a in 0..3 {
+                    gr[a] += p.w * g[a] * t[node];
+                }
             }
         }
+        let gr = gr.map(|v| v / el.volume);
         gradient.push(gr);
         flux.push(gr.map(|c| -k * c));
     }
     (gradient, flux)
 }
-
 /// Solve one steady thermal case.
 ///
 /// # Errors
@@ -262,8 +273,8 @@ pub fn solve_thermal(
             .fold(0.0_f64, f64::max);
         mesh.nodes.len()
     ];
-    let iterations = solve_with_radiation(mesh, &a.rows, &a.rhs, case, &mut t)?;
-    let (gradient, flux) = element_fields(mesh, &a.elements, &t);
+    let iterations = solve_with_radiation(mesh, &a, &a.rows, &a.rhs, case, &mut t)?;
+    let (gradient, flux) = element_fields(&a.elements, &t);
     Ok(ThermalResult {
         temperature: t,
         gradient,
@@ -280,7 +291,7 @@ pub const MIN_TRANSIENT_STEPS: usize = 100;
 /// The temperatures start uniform at `initial` at time 0 and are carried
 /// to each of `times` (ascending, positive) by implicit Euler steps on the
 /// lumped heat capacity: each element's `ρ·c·V` (from `capacity`, by
-/// material) is shared equally by its four nodes, and a step of length
+/// material) is shared out by [`crate::fem::lumped_weights`], and a step of length
 /// `Δt` solves `(C/Δt + K)·Tₙ₊₁ = C/Δt·Tₙ + Q`, with the radiation
 /// linearised about the latest iterate as in the steady solve. Prescribed
 /// temperatures hold from the first step on. Each interval between output
@@ -304,15 +315,14 @@ pub fn solve_thermal_transient(
     let a = assemble(mesh, conductivity, case)?;
     let n = mesh.nodes.len();
     let mut lumped = vec![0.0; n];
-    for (e, tet) in mesh.tets.iter().enumerate() {
+    for (e, (el, _)) in a.elements.iter().enumerate() {
         let c = capacity
             .get(mesh.material[e])
             .copied()
             .filter(|c| *c > 0.0 && c.is_finite())
             .ok_or(FemError::BadMaterial(e))?;
-        let share = c * a.elements[e].2 / 4.0;
-        for &node in tet {
-            lumped[node] += share;
+        for (&node, w) in el.nodes.iter().zip(lumped_weights(el)) {
+            lumped[node] += c * w;
         }
     }
     let mut previous = 0.0_f64;
@@ -346,10 +356,10 @@ pub fn solve_thermal_transient(
                 .zip(&t)
                 .map(|((q, c), ti)| q + c / dt * ti)
                 .collect();
-            iterations += solve_with_radiation(mesh, &rows, &rhs, case, &mut t)?;
+            iterations += solve_with_radiation(mesh, &a, &rows, &rhs, case, &mut t)?;
         }
         now = time;
-        let (gradient, flux) = element_fields(mesh, &a.elements, &t);
+        let (gradient, flux) = element_fields(&a.elements, &t);
         out.push(ThermalResult {
             temperature: t.clone(),
             gradient,
@@ -364,6 +374,7 @@ pub fn solve_thermal_transient(
 mod tests {
     use super::*;
     use crate::fem::box_mesh;
+    use crate::tetmesh::triangle_area;
 
     /// The boundary triangles of `box_mesh` on the plane `axis = value`.
     fn face(mesh: &TetMesh, axis: usize, value: f64) -> Vec<[usize; 3]> {
@@ -614,5 +625,123 @@ mod tests {
             solve_thermal(&mesh, &[0.0], &case),
             Err(FemError::BadMaterial(0))
         );
+    }
+
+    /// The consistent nodal shares of a uniform flux `q` per area over the
+    /// faces of `mesh` on the plane `axis = value` (three- or six-node).
+    fn face_heat(mesh: &TetMesh, axis: usize, value: f64, q: f64) -> Vec<(usize, f64)> {
+        let edges = mesh.edge_map();
+        let mut out = Vec::new();
+        for tri in face(mesh, axis, value) {
+            let nodes = TetMesh::face_nodes(tri, &edges);
+            for p in face_points(&mesh.nodes, &nodes) {
+                for (&n, ni) in nodes.iter().zip(&p.n) {
+                    out.push((n, q * p.w * ni));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn quadratic_heat_in_convection_out_balances() {
+        let mesh = box_mesh([2.0, 1.0, 1.0], [2, 1, 1]).to_quadratic();
+        let mut case = ThermalCase::default();
+        let q_total = 100.0;
+        case.heat = face_heat(&mesh, 0, 0.0, q_total);
+        let h = 20.0;
+        for tri in face(&mesh, 0, 2.0) {
+            case.convection.push((tri, h, 300.0));
+        }
+        let k = 50.0;
+        let r = solve_thermal(&mesh, &[k], &case).unwrap();
+        let cold = 300.0 + q_total / h;
+        let warm = cold + q_total * 2.0 / k;
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            let exact = warm - (warm - cold) * p[0] / 2.0;
+            assert!(
+                (r.temperature[n] - exact).abs() < 1e-6,
+                "{n}: {}",
+                r.temperature[n]
+            );
+        }
+        for g in &r.gradient {
+            assert!((g[0] + (warm - cold) / 2.0).abs() < 1e-6);
+        }
+    }
+
+    /// A slab heated uniformly through its volume with both ends held: the
+    /// profile `T₀ + q·x·(L − x)/(2k)` is quadratic, which ten-node elements
+    /// reproduce exactly at every node.
+    #[test]
+    fn quadratic_elements_reproduce_a_heated_slab_exactly() {
+        let (l, k, q, t0) = (2.0, 10.0, 300.0, 280.0);
+        let mesh = box_mesh([l, 1.0, 1.0], [2, 1, 1]).to_quadratic();
+        let mut case = ThermalCase::default();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 || p[0] == l {
+                case.fixed.insert(n, t0);
+            }
+        }
+        for e in 0..mesh.tets.len() {
+            let el = crate::fem::element(&mesh, e).unwrap();
+            for (&n, w) in el.nodes.iter().zip(crate::fem::nodal_weights(&el)) {
+                case.heat.push((n, q * w));
+            }
+        }
+        let r = solve_thermal(&mesh, &[k], &case).unwrap();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            let exact = t0 + q * p[0] * (l - p[0]) / (2.0 * k);
+            assert!(
+                (r.temperature[n] - exact).abs() < 1e-8,
+                "{p:?}: {}",
+                r.temperature[n]
+            );
+        }
+    }
+
+    #[test]
+    fn quadratic_radiation_balance_is_reached() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]).to_quadratic();
+        let mut case = ThermalCase::default();
+        let q = 50.0;
+        case.heat = face_heat(&mesh, 0, 0.0, q);
+        let (eps, t_inf) = (0.8, 300.0);
+        for tri in face(&mesh, 0, 1.0) {
+            case.radiation.push((tri, eps, t_inf));
+        }
+        let r = solve_thermal(&mesh, &[50.0], &case).unwrap();
+        let exact = (q / (eps * STEFAN_BOLTZMANN) + t_inf.powi(4)).powf(0.25);
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 1.0 {
+                assert!(
+                    (r.temperature[n] - exact).abs() < 1e-6,
+                    "{}",
+                    r.temperature[n]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quadratic_lumped_cooling_follows_exponential_decay() {
+        let mesh = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]).to_quadratic();
+        let mut case = ThermalCase::default();
+        let (h, t_inf) = (2.0, 300.0);
+        for (axis, value) in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0)] {
+            for tri in face(&mesh, axis, value) {
+                case.convection.push((tri, h, t_inf));
+            }
+        }
+        let rho_c = 100.0;
+        let times = [2.0, 5.0, 10.0];
+        let r = solve_thermal_transient(&mesh, &[1.0e6], &[rho_c], &case, 400.0, &times).unwrap();
+        let tau = rho_c / (h * 6.0);
+        for (res, &time) in r.iter().zip(&times) {
+            let exact = t_inf + 100.0 * (-time / tau).exp();
+            for &v in &res.temperature {
+                assert!((v - exact).abs() < 0.5, "{time}: {v} {exact}");
+            }
+        }
     }
 }

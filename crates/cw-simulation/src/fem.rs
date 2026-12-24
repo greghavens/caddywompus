@@ -1,13 +1,18 @@
-//! Linear static finite-element analysis on four-node tetrahedra.
+//! Linear static finite-element analysis on four-node or ten-node
+//! tetrahedra.
 //!
-//! The model is small-strain, isotropic linear elasticity. Each tetrahedron
-//! has a constant strain; its stiffness is `V · Bᵀ D B`, with `B` the
-//! strain–displacement matrix from the shape-function gradients and `D` the
-//! isotropic elasticity matrix. The global stiffness is assembled into a
-//! compressed sparse row matrix, fixed degrees of freedom are eliminated by
-//! zeroing their rows and columns (unit diagonal), and the system is solved
-//! with the Jacobi-preconditioned conjugate gradient method. Units are
-//! whatever the caller uses consistently (SI in the solve pipeline).
+//! The model is small-strain, isotropic linear elasticity. An element's
+//! stiffness is `∫ Bᵀ D B dV`, with `B` the strain–displacement matrix from
+//! the shape-function gradients and `D` the isotropic elasticity matrix: a
+//! four-node tetrahedron has constant strain and one point integrates it
+//! exactly; a ten-node one (corners, then the six mid-edge nodes) has linear
+//! strain on a straight element and is integrated by the collapsed Gauss
+//! rule of [`crate::tet10`], which also covers curved ones. The global
+//! stiffness is assembled into a compressed sparse row matrix, fixed
+//! degrees of freedom are eliminated by zeroing their rows and columns
+//! (unit diagonal), and the system is solved with the Jacobi-preconditioned
+//! conjugate gradient method. Units are whatever the caller uses
+//! consistently (SI in the solve pipeline).
 
 // The small dense matrices read most clearly with explicit row and column
 // indices.
@@ -47,21 +52,26 @@ impl Elastic {
     }
 }
 
-/// A tetrahedral mesh: node coordinates and elements of four node indices
-/// with their material index.
+/// A tetrahedral mesh: node coordinates and elements with their material
+/// index. An element is the four-node tetrahedron of `tets` or, when the mesh
+/// is quadratic, the ten-node tetrahedron of its four corners and the six
+/// edge nodes of `mids` (in [`crate::tet10::EDGES`] order).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TetMesh {
     /// The node coordinates.
     pub nodes: Vec<[f64; 3]>,
-    /// The elements: four node indices each.
+    /// The elements' corner nodes: four node indices each.
     pub tets: Vec<[usize; 4]>,
     /// The material index of each element.
     pub material: Vec<usize>,
+    /// The edge nodes of each element, one per edge in
+    /// [`crate::tet10::EDGES`] order; empty for a linear mesh.
+    pub mids: Vec<[usize; 6]>,
 }
 
 impl TetMesh {
-    /// The signed volume of element `e` (positive for the standard node
-    /// order).
+    /// The signed volume of element `e`'s corner tetrahedron (positive for
+    /// the standard node order).
     #[must_use]
     pub fn volume(&self, e: usize) -> f64 {
         let [a, b, c, d] = self.tets[e].map(|i| self.nodes[i]);
@@ -70,8 +80,121 @@ impl TetMesh {
         let w = sub(d, a);
         dot(u, cross(v, w)) / 6.0
     }
-}
 
+    /// Whether the elements are ten-node tetrahedra.
+    #[must_use]
+    pub fn is_quadratic(&self) -> bool {
+        !self.mids.is_empty()
+    }
+
+    /// The nodes of element `e`: its four corners, then its six edge nodes
+    /// when the mesh is quadratic.
+    #[must_use]
+    pub fn element_nodes(&self, e: usize) -> Vec<usize> {
+        let mut out = self.tets[e].to_vec();
+        if let Some(m) = self.mids.get(e) {
+            out.extend_from_slice(m);
+        }
+        out
+    }
+
+    /// The edge node between corner nodes `a` and `b`, if the mesh is
+    /// quadratic and some element has that edge.
+    #[must_use]
+    pub fn edge_node(&self, a: usize, b: usize) -> Option<usize> {
+        for (e, tet) in self.tets.iter().enumerate() {
+            let (Some(i), Some(j)) = (
+                tet.iter().position(|&n| n == a),
+                tet.iter().position(|&n| n == b),
+            ) else {
+                continue;
+            };
+            let k = crate::tet10::edge_index(i, j)?;
+            return self.mids.get(e).map(|m| m[k]);
+        }
+        None
+    }
+
+    /// Every edge's node of a quadratic mesh, keyed by its corner pair
+    /// (smaller index first); empty for a linear mesh.
+    #[must_use]
+    pub fn edge_map(&self) -> BTreeMap<(usize, usize), usize> {
+        let mut out = BTreeMap::new();
+        for (tet, m) in self.tets.iter().zip(&self.mids) {
+            for (k, &(a, b)) in crate::tet10::EDGES.iter().enumerate() {
+                let (p, q) = (tet[a], tet[b]);
+                out.insert((p.min(q), p.max(q)), m[k]);
+            }
+        }
+        out
+    }
+
+    /// The nodes of the boundary face with corners `tri`: the corners, then,
+    /// when the mesh is quadratic, the edge nodes of its edges 1–2, 2–3 and
+    /// 3–1 looked up in `edges` ([`Self::edge_map`]). An edge the map lacks
+    /// leaves the face linear.
+    #[must_use]
+    pub fn face_nodes(tri: [usize; 3], edges: &BTreeMap<(usize, usize), usize>) -> Vec<usize> {
+        let mut out = tri.to_vec();
+        if edges.is_empty() {
+            return out;
+        }
+        let mids: Option<Vec<usize>> = [(0, 1), (1, 2), (2, 0)]
+            .iter()
+            .map(|&(i, j)| {
+                let (p, q) = (tri[i], tri[j]);
+                edges.get(&(p.min(q), p.max(q))).copied()
+            })
+            .collect();
+        if let Some(m) = mids {
+            out.extend(m);
+        }
+        out
+    }
+
+    /// The quadratic form of a linear mesh: one new node at the midpoint of
+    /// every edge, shared by the elements around it. A quadratic mesh is
+    /// returned unchanged.
+    #[must_use]
+    pub fn to_quadratic(&self) -> Self {
+        if self.is_quadratic() {
+            return self.clone();
+        }
+        let mut nodes = self.nodes.clone();
+        let mut edge_nodes: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut mids = Vec::with_capacity(self.tets.len());
+        for tet in &self.tets {
+            let mut m = [0; 6];
+            for (k, &(a, b)) in crate::tet10::EDGES.iter().enumerate() {
+                let (p, q) = (tet[a], tet[b]);
+                let key = (p.min(q), p.max(q));
+                m[k] = *edge_nodes.entry(key).or_insert_with(|| {
+                    let (x, y) = (self.nodes[p], self.nodes[q]);
+                    nodes.push([
+                        0.5 * (x[0] + y[0]),
+                        0.5 * (x[1] + y[1]),
+                        0.5 * (x[2] + y[2]),
+                    ]);
+                    nodes.len() - 1
+                });
+            }
+            mids.push(m);
+        }
+        Self {
+            nodes,
+            tets: self.tets.clone(),
+            material: self.material.clone(),
+            mids,
+        }
+    }
+
+    /// The corner nodes of the mesh (the nodes of a linear mesh): edge nodes
+    /// are not corners.
+    #[must_use]
+    pub fn corner_nodes(&self) -> std::collections::BTreeSet<usize> {
+        self.tets.iter().flatten().copied().collect()
+    }
+}
 /// The boundary conditions and loads of one static analysis.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StaticCase {
@@ -93,10 +216,13 @@ pub struct StaticCase {
     /// (beams and springs that are not tetrahedra, such as a bolt shank).
     /// A block whose matrix does not match its dof list is ignored.
     pub blocks: Vec<(Vec<usize>, Vec<Vec<f64>>)>,
-    /// An initial strain per element in Voigt order (engineering shears), such
-    /// as the thermal strain α·ΔT on the normal components; the stress is
-    /// D·(ε − ε₀). Elements past the end of the list have none.
-    pub initial_strain: Vec<[f64; 6]>,
+    /// The initial strain of each element in Voigt order (engineering
+    /// shears), such as the thermal strain α·ΔT on the normal components; the
+    /// stress is D·(ε − ε₀). An element's entry is a single strain that holds
+    /// throughout it, or one strain per element node, interpolated by the
+    /// shape functions; an entry of another length, and elements past the end
+    /// of the list, have none.
+    pub initial_strain: Vec<Vec<[f64; 6]>>,
     /// Extra translational masses at nodes (point masses carried by a
     /// coupling node). The natural-frequency analysis adds them to the
     /// lumped mass; the static solve ignores them (their weight is a load).
@@ -115,6 +241,12 @@ const MAX_MULTIPLIER_UPDATES: usize = 40;
 /// The constraint residual accepted, relative to the largest displacement.
 const CONSTRAINT_TOLERANCE: f64 = 1.0e-9;
 
+/// How far the true residual of a converged conjugate-gradient solve may
+/// exceed the iteration's tolerance. A solved system lands within a few
+/// hundred times the tolerance; one with no solution stays at the size of
+/// the load.
+const TRUE_RESIDUAL_FACTOR: f64 = 1.0e6;
+
 /// The results of one static analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticResult {
@@ -122,6 +254,10 @@ pub struct StaticResult {
     pub displacement: Vec<[f64; 3]>,
     /// Element stresses in Voigt order.
     pub stress: Vec<[f64; 6]>,
+    /// Each element's stress at its integration points (one point for a
+    /// four-node element), in the element rule's order; the prestress of a
+    /// buckling solve.
+    pub point_stress: Vec<Vec<[f64; 6]>>,
     /// Element von Mises stresses.
     pub von_mises: Vec<f64>,
     /// Nodal von Mises stresses: the volume-weighted average of the
@@ -211,41 +347,278 @@ pub(crate) fn gradients(p: [[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
     ([g0, g1, g2, g3], vol)
 }
 
-/// The 6×12 strain–displacement matrix of a tetrahedron.
-pub(crate) fn b_matrix(g: &[[f64; 3]; 4]) -> [[f64; 12]; 6] {
-    let mut b = [[0.0; 12]; 6];
-    for (a, gr) in g.iter().enumerate() {
-        let c = 3 * a;
-        b[0][c] = gr[0];
-        b[1][c + 1] = gr[1];
-        b[2][c + 2] = gr[2];
-        b[3][c] = gr[1];
-        b[3][c + 1] = gr[0];
-        b[4][c + 1] = gr[2];
-        b[4][c + 2] = gr[1];
-        b[5][c] = gr[2];
-        b[5][c + 2] = gr[0];
-    }
-    b
+/// One integration point of an element: the shape values, their global
+/// gradients and the point's weight (Jacobian determinant times rule
+/// weight, so the weights sum to the element volume).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ElemPoint {
+    /// The shape-function values, one per element node.
+    pub(crate) n: Vec<f64>,
+    /// The shape-function gradients, one per element node.
+    pub(crate) grad: Vec<[f64; 3]>,
+    /// The integration weight.
+    pub(crate) w: f64,
 }
 
-/// The 12×12 element stiffness `V · Bᵀ D B`.
-fn element_stiffness(b: &[[f64; 12]; 6], d: &[[f64; 6]; 6], vol: f64) -> [[f64; 12]; 12] {
-    let mut db = [[0.0; 12]; 6];
-    for i in 0..6 {
-        for j in 0..12 {
-            db[i][j] = (0..6).map(|k| d[i][k] * b[k][j]).sum();
+/// An element prepared for integration: its nodes, its integration points
+/// and its volume.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Element {
+    /// The element's nodes ([`TetMesh::element_nodes`]).
+    pub(crate) nodes: Vec<usize>,
+    /// The integration points.
+    pub(crate) points: Vec<ElemPoint>,
+    /// The element volume.
+    pub(crate) volume: f64,
+}
+
+/// The node coordinates of a ten-node element.
+fn coords10(mesh: &TetMesh, nodes: &[usize]) -> [[f64; 3]; 10] {
+    let mut x = [[0.0; 3]; 10];
+    for (i, &n) in nodes.iter().enumerate().take(10) {
+        x[i] = mesh.nodes[n];
+    }
+    x
+}
+
+/// The shape values and gradients of element `e` at natural point `xi`
+/// (a four-node element's are the same everywhere). `None` for an element
+/// that is inverted or degenerate there.
+pub(crate) fn element_point(mesh: &TetMesh, e: usize, xi: [f64; 3]) -> Option<ElemPoint> {
+    if mesh.is_quadratic() {
+        let nodes = mesh.element_nodes(e);
+        let p = crate::tet10::evaluate(&coords10(mesh, &nodes), xi)?;
+        Some(ElemPoint {
+            n: p.n.to_vec(),
+            grad: p.grad.to_vec(),
+            w: p.det,
+        })
+    } else {
+        let (g, vol) = gradients(mesh.tets[e].map(|i| mesh.nodes[i]));
+        if vol.is_nan() || vol <= 0.0 {
+            return None;
+        }
+        let l = crate::tet10::barycentric(xi);
+        Some(ElemPoint {
+            n: l.to_vec(),
+            grad: g.to_vec(),
+            w: 6.0 * vol,
+        })
+    }
+}
+
+/// Element `e` prepared for integration. A four-node element has constant
+/// gradients and one point at its centroid; a ten-node element uses the
+/// element rule of [`crate::tet10::element_rule`].
+///
+/// # Errors
+/// [`FemError::DegenerateElement`] when the element has no positive volume
+/// or its Jacobian is not positive at an integration point.
+pub(crate) fn element(mesh: &TetMesh, e: usize) -> Result<Element, FemError> {
+    let nodes = mesh.element_nodes(e);
+    if mesh.is_quadratic() {
+        let x = coords10(mesh, &nodes);
+        let mut points = Vec::with_capacity(crate::tet10::element_rule().len());
+        let mut volume = 0.0;
+        for &(xi, w) in crate::tet10::element_rule() {
+            let p = crate::tet10::evaluate(&x, xi).ok_or(FemError::DegenerateElement(e))?;
+            let w = p.det * w;
+            volume += w;
+            points.push(ElemPoint {
+                n: p.n.to_vec(),
+                grad: p.grad.to_vec(),
+                w,
+            });
+        }
+        Ok(Element {
+            nodes,
+            points,
+            volume,
+        })
+    } else {
+        let (g, vol) = gradients(mesh.tets[e].map(|i| mesh.nodes[i]));
+        if vol.is_nan() || vol <= 0.0 {
+            return Err(FemError::DegenerateElement(e));
+        }
+        Ok(Element {
+            nodes,
+            points: vec![ElemPoint {
+                n: vec![0.25; 4],
+                grad: g.to_vec(),
+                w: vol,
+            }],
+            volume: vol,
+        })
+    }
+}
+
+/// One integration point of a boundary face: the shape values of the face
+/// nodes, the area weight and the unit normal (by the right-hand rule on the
+/// corner order).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FacePoint {
+    /// The shape-function values, one per face node.
+    pub(crate) n: Vec<f64>,
+    /// The area weight; the weights sum to the face area.
+    pub(crate) w: f64,
+    /// The unit normal.
+    pub(crate) normal: [f64; 3],
+}
+
+/// The integration points of the face with nodes `face` (three corners, or
+/// three corners and the edge nodes of edges 1–2, 2–3, 3–1) over node
+/// coordinates `nodes`, by the face rule of [`crate::tet10::surface_rule`].
+/// A three-node face is flat with linear shape functions; a six-node face is
+/// the isoparametric quadratic triangle.
+pub(crate) fn face_points(nodes: &[[f64; 3]], face: &[usize]) -> Vec<FacePoint> {
+    let c = [nodes[face[0]], nodes[face[1]], nodes[face[2]]];
+    let mid = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+    let quadratic = face.len() >= 6;
+    let x: [[f64; 3]; 6] = if quadratic {
+        [
+            c[0],
+            c[1],
+            c[2],
+            nodes[face[3]],
+            nodes[face[4]],
+            nodes[face[5]],
+        ]
+    } else {
+        [
+            c[0],
+            c[1],
+            c[2],
+            mid(c[0], c[1]),
+            mid(c[1], c[2]),
+            mid(c[2], c[0]),
+        ]
+    };
+    crate::tet10::surface_rule()
+        .iter()
+        .map(|&(xi, w)| {
+            let l = crate::tet10::face_barycentric(xi);
+            let (jac, normal) = crate::tet10::face_metric(&x, xi);
+            let n = if quadratic {
+                crate::tet10::face_shape(l).to_vec()
+            } else {
+                l.to_vec()
+            };
+            FacePoint {
+                n,
+                w: w * jac,
+                normal,
+            }
+        })
+        .collect()
+}
+
+/// The 6×3 strain–displacement block of one node with gradient `g`.
+pub(crate) fn b_block(g: [f64; 3]) -> [[f64; 3]; 6] {
+    [
+        [g[0], 0.0, 0.0],
+        [0.0, g[1], 0.0],
+        [0.0, 0.0, g[2]],
+        [g[1], g[0], 0.0],
+        [0.0, g[2], g[1]],
+        [g[2], 0.0, g[0]],
+    ]
+}
+
+/// The strain at a point with node gradients `grad` for the element
+/// displacements `u` (one per node).
+pub(crate) fn strain_at(grad: &[[f64; 3]], u: &[[f64; 3]]) -> [f64; 6] {
+    let mut eps = [0.0; 6];
+    for (g, ui) in grad.iter().zip(u) {
+        let b = b_block(*g);
+        for r in 0..6 {
+            eps[r] += (0..3).map(|a| b[r][a] * ui[a]).sum::<f64>();
         }
     }
-    let mut k = [[0.0; 12]; 12];
-    for i in 0..12 {
-        for j in 0..12 {
-            k[i][j] = vol * (0..6).map(|m| b[m][i] * db[m][j]).sum::<f64>();
+    eps
+}
+
+/// `D · ε`.
+pub(crate) fn stress_of(d: &[[f64; 6]; 6], eps: &[f64; 6]) -> [f64; 6] {
+    let mut s = [0.0; 6];
+    for i in 0..6 {
+        s[i] = (0..6).map(|j| d[i][j] * eps[j]).sum();
+    }
+    s
+}
+
+/// The element stiffness `∫ Bᵀ D B dV` over the element's points.
+fn element_stiffness(el: &Element, d: &[[f64; 6]; 6]) -> Vec<Vec<f64>> {
+    let nn = el.nodes.len();
+    let mut k = vec![vec![0.0; 3 * nn]; 3 * nn];
+    for p in &el.points {
+        let blocks: Vec<[[f64; 3]; 6]> = p.grad.iter().map(|&g| b_block(g)).collect();
+        // D·B_j for every node j.
+        let db: Vec<[[f64; 3]; 6]> = blocks
+            .iter()
+            .map(|b| {
+                let mut out = [[0.0; 3]; 6];
+                for r in 0..6 {
+                    for c in 0..3 {
+                        out[r][c] = (0..6).map(|m| d[r][m] * b[m][c]).sum();
+                    }
+                }
+                out
+            })
+            .collect();
+        for i in 0..nn {
+            for j in 0..nn {
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let v: f64 = (0..6).map(|r| blocks[i][r][a] * db[j][r][b]).sum();
+                        k[3 * i + a][3 * j + b] += p.w * v;
+                    }
+                }
+            }
         }
     }
     k
 }
 
+/// The consistent nodal weights `∫ N_i dV` of an element (the share of a
+/// uniform body load each node receives). A four-node element gives a
+/// quarter of its volume to each corner; a ten-node element gives each
+/// corner −1/20 and each edge node 1/5 of its volume when straight.
+pub(crate) fn nodal_weights(el: &Element) -> Vec<f64> {
+    if el.nodes.len() == 4 {
+        return vec![el.volume / 4.0; 4];
+    }
+    let mut w = vec![0.0; el.nodes.len()];
+    for p in &el.points {
+        for (wi, ni) in w.iter_mut().zip(&p.n) {
+            *wi += p.w * ni;
+        }
+    }
+    w
+}
+
+/// The lumped (diagonal) mass factors of an element: per node, the share of
+/// the element volume. A four-node element gives each corner a quarter; a
+/// ten-node element uses the diagonal of its consistent matrix `∫ Nᵢ Nᵢ dV`
+/// scaled so the shares sum to the volume, which keeps every share
+/// positive.
+pub(crate) fn lumped_weights(el: &Element) -> Vec<f64> {
+    if el.nodes.len() == 4 {
+        return vec![el.volume / 4.0; 4];
+    }
+    let mut diag = vec![0.0; el.nodes.len()];
+    for p in &el.points {
+        for (di, ni) in diag.iter_mut().zip(&p.n) {
+            *di += p.w * ni * ni;
+        }
+    }
+    let total: f64 = diag.iter().sum();
+    if total > 0.0 {
+        for di in &mut diag {
+            *di *= el.volume / total;
+        }
+    }
+    diag
+}
 /// A symmetric sparse matrix in compressed sparse row form.
 #[derive(Debug, Clone)]
 pub(crate) struct Csr {
@@ -339,6 +712,21 @@ pub(crate) fn pcg(
         }
         let rnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
         if rnorm <= tol * bnorm {
+            // The updated residual drifts from the true one in finite
+            // precision, and on a singular system with a load outside its
+            // range it can fall to the tolerance while x runs off along
+            // the null space. A true residual far above the tolerance
+            // means the system has no solution: nothing holds some part.
+            a.mul(&x, &mut ap);
+            let true_r = ap
+                .iter()
+                .zip(b)
+                .map(|(ax, bi)| (bi - ax) * (bi - ax))
+                .sum::<f64>()
+                .sqrt();
+            if true_r > TRUE_RESIDUAL_FACTOR * tol.max(f64::EPSILON) * bnorm {
+                return Err(FemError::Unrestrained);
+            }
             return Ok((x, it));
         }
         for i in 0..n {
@@ -377,15 +765,12 @@ fn obviously_unrestrained(case: &StaticCase) -> bool {
     case.fixed.len() + case.constraints.len() < 6 || nodes.len() < 3
 }
 
-/// An element's strain–displacement and elasticity matrices.
-pub(crate) type ElementMatrices = ([[f64; 12]; 6], [[f64; 6]; 6]);
-
 /// The assembled element and block stiffness of a mesh.
 pub(crate) struct Assembly {
     /// The stiffness rows, one per dof.
     pub(crate) rows: Vec<BTreeMap<usize, f64>>,
-    /// Each element's strain–displacement and elasticity matrices.
-    pub(crate) elements: Vec<ElementMatrices>,
+    /// Each element prepared for integration, with its elasticity matrix.
+    pub(crate) elements: Vec<(Element, [[f64; 6]; 6])>,
     /// Each element's volume.
     pub(crate) volumes: Vec<f64>,
 }
@@ -404,29 +789,26 @@ pub(crate) fn assemble(
     let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); ndof];
     let mut elements = Vec::with_capacity(mesh.tets.len());
     let mut volumes = Vec::with_capacity(mesh.tets.len());
-    for (e, tet) in mesh.tets.iter().enumerate() {
+    for e in 0..mesh.tets.len() {
         let m = materials
             .get(*mesh.material.get(e).unwrap_or(&usize::MAX))
             .filter(|m| m.youngs_modulus > 0.0 && (0.0..0.5).contains(&m.poisson_ratio))
             .ok_or(FemError::BadMaterial(e))?;
-        let (g, vol) = gradients(tet.map(|i| mesh.nodes[i]));
-        if vol.is_nan() || vol <= 0.0 {
-            return Err(FemError::DegenerateElement(e));
-        }
-        let b = b_matrix(&g);
+        let el = element(mesh, e)?;
         let d = m.d_matrix();
-        let ke = element_stiffness(&b, &d, vol);
-        let dofs: Vec<usize> = tet
+        let ke = element_stiffness(&el, &d);
+        let dofs: Vec<usize> = el
+            .nodes
             .iter()
             .flat_map(|&n| [3 * n, 3 * n + 1, 3 * n + 2])
             .collect();
-        for i in 0..12 {
-            for j in 0..12 {
-                *rows[dofs[i]].entry(dofs[j]).or_insert(0.0) += ke[i][j];
+        for (i, &di) in dofs.iter().enumerate() {
+            for (j, &dj) in dofs.iter().enumerate() {
+                *rows[di].entry(dj).or_insert(0.0) += ke[i][j];
             }
         }
-        elements.push((b, d));
-        volumes.push(vol);
+        volumes.push(el.volume);
+        elements.push((el, d));
     }
     for (dofs, k) in blocks {
         if k.len() != dofs.len()
@@ -447,7 +829,6 @@ pub(crate) fn assemble(
         volumes,
     })
 }
-
 /// An assembled stiffness with its prescribed components and linear
 /// constraints applied, ready to be solved for any right-hand side.
 ///
@@ -600,7 +981,33 @@ impl ConstrainedSystem {
     }
 }
 
+/// The initial strain of element `e` at a point with shape values `n`
+/// ([`StaticCase::initial_strain`]).
+fn initial_strain_at(case: &StaticCase, e: usize, n: &[f64]) -> Option<[f64; 6]> {
+    let es = case.initial_strain.get(e)?;
+    if es.len() == 1 {
+        return Some(es[0]);
+    }
+    if es.len() != n.len() {
+        return None;
+    }
+    let mut out = [0.0; 6];
+    for (s, ni) in es.iter().zip(n) {
+        for i in 0..6 {
+            out[i] += ni * s[i];
+        }
+    }
+    Some(out)
+}
+
 /// Solve one linear static case.
+///
+/// The body acceleration loads each node with its consistent share
+/// `ρ ∫ Nᵢ dV` ([`nodal_weights`]); an initial strain loads it with
+/// `∫ Bᵀ D ε₀ dV`. Element stresses are the volume averages over the
+/// element's integration points; nodal von Mises stresses evaluate each
+/// element's stress at its own nodes and average them over the elements
+/// around the node, weighted by element volume.
 ///
 /// # Errors
 /// [`FemError`] for an empty or degenerate mesh, an unusable material, an
@@ -619,38 +1026,34 @@ pub fn solve_static(
     let ndof = 3 * mesh.nodes.len();
     let assembly = assemble(mesh, materials, &case.blocks)?;
     let rows = assembly.rows;
-    let bmats = assembly.elements;
+    let elements = assembly.elements;
     let vols = assembly.volumes;
     let mut f = vec![0.0; ndof];
-    // The initial-strain loads, kept apart for the reactions.
-    let mut f_initial = vec![0.0; ndof];
-    for (e, tet) in mesh.tets.iter().enumerate() {
+    // The body and initial-strain loads, kept apart for the reactions.
+    let mut f_body = vec![0.0; ndof];
+    for (e, (el, d)) in elements.iter().enumerate() {
         let m = &materials[mesh.material[e]];
-        let vol = vols[e];
         if let Some(acc) = case.acceleration {
-            // Lumped body force: a quarter of the element mass per node.
-            let w = m.density * vol / 4.0;
-            for &n in tet {
+            for (&n, w) in el.nodes.iter().zip(nodal_weights(el)) {
                 for a in 0..3 {
-                    f[3 * n + a] += w * acc[a];
+                    f_body[3 * n + a] += m.density * w * acc[a];
                 }
             }
         }
-        if let Some(eps0) = case.initial_strain.get(e) {
-            // The equivalent load of an initial strain: V Bᵀ D ε₀.
-            let (b, d) = &bmats[e];
-            let s0: Vec<f64> = (0..6)
-                .map(|i| (0..6).map(|j| d[i][j] * eps0[j]).sum())
-                .collect();
-            for (i, &node) in tet.iter().enumerate() {
-                for a in 0..3 {
-                    let col = 3 * i + a;
-                    let fi = vol * (0..6).map(|k| b[k][col] * s0[k]).sum::<f64>();
-                    f[3 * node + a] += fi;
-                    f_initial[3 * node + a] += fi;
+        for p in &el.points {
+            if let Some(eps0) = initial_strain_at(case, e, &p.n) {
+                let s0 = stress_of(d, &eps0);
+                for (&n, &g) in el.nodes.iter().zip(&p.grad) {
+                    let b = b_block(g);
+                    for a in 0..3 {
+                        f_body[3 * n + a] += p.w * (0..6).map(|k| b[k][a] * s0[k]).sum::<f64>();
+                    }
                 }
             }
         }
+    }
+    for (fi, bi) in f.iter_mut().zip(&f_body) {
+        *fi += bi;
     }
     for (n, force) in &case.forces {
         for a in 0..3 {
@@ -665,30 +1068,50 @@ pub fn solve_static(
     let displacement: Vec<[f64; 3]> = (0..mesh.nodes.len())
         .map(|n| [u[3 * n], u[3 * n + 1], u[3 * n + 2]])
         .collect();
-    // Element stresses.
-    let mut stress = Vec::with_capacity(mesh.tets.len());
-    for (e, tet) in mesh.tets.iter().enumerate() {
-        let (b, d) = &bmats[e];
-        let ue: Vec<f64> = tet.iter().flat_map(|&n| displacement[n]).collect();
-        let strain: Vec<f64> = (0..6)
-            .map(|i| {
-                (0..12).map(|j| b[i][j] * ue[j]).sum::<f64>()
-                    - case.initial_strain.get(e).map_or(0.0, |s| s[i])
-            })
-            .collect();
-        let mut s = [0.0; 6];
-        for i in 0..6 {
-            s[i] = (0..6).map(|j| d[i][j] * strain[j]).sum();
+    let stress_at = |e: usize, d: &[[f64; 6]; 6], p: &ElemPoint, nodes: &[usize]| {
+        let ue: Vec<[f64; 3]> = nodes.iter().map(|&n| displacement[n]).collect();
+        let mut eps = strain_at(&p.grad, &ue);
+        if let Some(e0) = initial_strain_at(case, e, &p.n) {
+            for i in 0..6 {
+                eps[i] -= e0[i];
+            }
         }
-        stress.push(s);
+        stress_of(d, &eps)
+    };
+    // Element stresses: the volume average over the integration points.
+    let mut stress = Vec::with_capacity(mesh.tets.len());
+    let mut point_stress = Vec::with_capacity(mesh.tets.len());
+    for (e, (el, d)) in elements.iter().enumerate() {
+        let mut s = [0.0; 6];
+        let mut at_points = Vec::with_capacity(el.points.len());
+        for p in &el.points {
+            let sp = stress_at(e, d, p, &el.nodes);
+            for i in 0..6 {
+                s[i] += p.w * sp[i];
+            }
+            at_points.push(sp);
+        }
+        stress.push(s.map(|v| v / el.volume));
+        point_stress.push(at_points);
     }
     let vm: Vec<f64> = stress.iter().map(von_mises).collect();
     let mut nodal = vec![0.0; mesh.nodes.len()];
     let mut weight = vec![0.0; mesh.nodes.len()];
-    for (e, tet) in mesh.tets.iter().enumerate() {
-        for &n in tet {
-            nodal[n] += vm[e] * vols[e];
-            weight[n] += vols[e];
+    for (e, (el, d)) in elements.iter().enumerate() {
+        if mesh.is_quadratic() {
+            for (k, &n) in el.nodes.iter().enumerate() {
+                let Some(p) = element_point(mesh, e, crate::tet10::NODE_COORDS[k]) else {
+                    continue;
+                };
+                let s = stress_at(e, d, &p, &el.nodes);
+                nodal[n] += von_mises(&s) * vols[e];
+                weight[n] += vols[e];
+            }
+        } else {
+            for &n in &el.nodes {
+                nodal[n] += vm[e] * vols[e];
+                weight[n] += vols[e];
+            }
         }
     }
     for (v, w) in nodal.iter_mut().zip(&weight) {
@@ -711,20 +1134,10 @@ pub fn solve_static(
     // Reactions: K u − f at the fixed components.
     let mut ku = vec![0.0; ndof];
     full.mul(&u, &mut ku);
-    let mut f_ext = f_initial;
+    let mut f_ext = f_body;
     for (n, force) in &case.forces {
         for a in 0..3 {
             f_ext[3 * n + a] += force[a];
-        }
-    }
-    if let Some(acc) = case.acceleration {
-        for (e, tet) in mesh.tets.iter().enumerate() {
-            let w = materials[mesh.material[e]].density * vols[e] / 4.0;
-            for &n in tet {
-                for a in 0..3 {
-                    f_ext[3 * n + a] += w * acc[a];
-                }
-            }
         }
     }
     let mut reactions: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
@@ -735,6 +1148,7 @@ pub fn solve_static(
     Ok(StaticResult {
         displacement,
         stress,
+        point_stress,
         von_mises: vm,
         nodal_von_mises: nodal,
         safety_factor,
@@ -915,16 +1329,22 @@ pub fn box_mesh(size: [f64; 3], div: [usize; 3]) -> TetMesh {
         material: vec![0; tets.len()],
         nodes,
         tets,
+        mids: Vec::new(),
     };
     orient(&mut mesh);
     mesh
 }
 
-/// Reorders every element of negative volume so all volumes are positive.
+/// Reorders every element of negative volume so all volumes are positive:
+/// corners 3 and 4 swap, and with them the edge nodes (edges 2–3 and 2–4,
+/// 3–1 and 1–4 trade places).
 pub fn orient(mesh: &mut TetMesh) {
     for e in 0..mesh.tets.len() {
         if mesh.volume(e) < 0.0 {
             mesh.tets[e].swap(2, 3);
+            if let Some(m) = mesh.mids.get_mut(e) {
+                *m = [m[0], m[4], m[3], m[2], m[1], m[5]];
+            }
         }
     }
 }
@@ -1308,7 +1728,7 @@ mod tests {
                     }
                 }
             }
-            case.initial_strain = vec![[eps, eps, eps, 0.0, 0.0, 0.0]; mesh.tets.len()];
+            case.initial_strain = vec![vec![[eps, eps, eps, 0.0, 0.0, 0.0]]; mesh.tets.len()];
             case
         };
         let free = solve_static(&mesh, &[STEEL], &symmetric(false)).unwrap();
@@ -1336,5 +1756,213 @@ mod tests {
         let tau = 10.0;
         assert!((von_mises(&[0.0, 0.0, 0.0, tau, 0.0, 0.0]) - 3f64.sqrt() * tau).abs() < 1e-12);
         assert_eq!(von_mises(&[5.0, 5.0, 5.0, 0.0, 0.0, 0.0]), 0.0);
+    }
+
+    /// The boundary corner triangles of `mesh` on the plane `axis = value`.
+    fn plane_faces(mesh: &TetMesh, axis: usize, value: f64) -> Vec<[usize; 3]> {
+        let mut out = Vec::new();
+        for tet in &mesh.tets {
+            for f in crate::tet10::FACES {
+                let tri = f.map(|k| tet[k]);
+                if tri
+                    .iter()
+                    .all(|&n| (mesh.nodes[n][axis] - value).abs() < 1e-12)
+                {
+                    out.push(tri);
+                }
+            }
+        }
+        out
+    }
+
+    /// The consistent nodal loads of a uniform traction `t` over the faces of
+    /// `mesh` on the plane `axis = value`.
+    fn traction(mesh: &TetMesh, axis: usize, value: f64, t: [f64; 3]) -> Vec<(usize, [f64; 3])> {
+        let edges = mesh.edge_map();
+        let mut loads: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+        for tri in plane_faces(mesh, axis, value) {
+            let face = TetMesh::face_nodes(tri, &edges);
+            for p in face_points(&mesh.nodes, &face) {
+                for (&n, ni) in face.iter().zip(&p.n) {
+                    let f = loads.entry(n).or_insert([0.0; 3]);
+                    for a in 0..3 {
+                        f[a] += p.w * ni * t[a];
+                    }
+                }
+            }
+        }
+        loads.into_iter().collect()
+    }
+
+    #[test]
+    fn quadratic_mesh_shares_edge_nodes_and_keeps_volume() {
+        let lin = box_mesh([1.0, 2.0, 3.0], [1, 1, 1]);
+        let q = lin.to_quadratic();
+        assert!(q.is_quadratic() && !lin.is_quadratic());
+        // A cube split into six tetrahedra around a diagonal has 19 edges.
+        assert_eq!(q.nodes.len(), 8 + 19);
+        assert_eq!(q.edge_map().len(), 19);
+        assert_eq!(q.corner_nodes().len(), 8);
+        let vol: f64 = (0..q.tets.len())
+            .map(|e| element(&q, e).unwrap().volume)
+            .sum();
+        assert!((vol - 6.0).abs() < 1e-12);
+        // Every edge node sits at its edge's midpoint.
+        for (e, m) in q.mids.iter().enumerate() {
+            for (k, &(a, b)) in crate::tet10::EDGES.iter().enumerate() {
+                let (pa, pb) = (q.nodes[q.tets[e][a]], q.nodes[q.tets[e][b]]);
+                let pm = q.nodes[m[k]];
+                for i in 0..3 {
+                    assert!((pm[i] - 0.5 * (pa[i] + pb[i])).abs() < 1e-15);
+                }
+            }
+        }
+        assert_eq!(q.edge_node(q.tets[0][0], q.tets[0][1]), Some(q.mids[0][0]));
+        assert_eq!(q.to_quadratic(), q);
+    }
+
+    #[test]
+    fn orienting_a_quadratic_element_keeps_its_edge_nodes() {
+        let mut q = box_mesh([1.0, 1.0, 1.0], [1, 1, 1]).to_quadratic();
+        let before: Vec<BTreeMap<(usize, usize), usize>> = (0..q.tets.len())
+            .map(|e| {
+                crate::tet10::EDGES
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &(a, b))| {
+                        let (p, r) = (q.tets[e][a], q.tets[e][b]);
+                        ((p.min(r), p.max(r)), q.mids[e][k])
+                    })
+                    .collect()
+            })
+            .collect();
+        // Invert every element, then orient them back.
+        for e in 0..q.tets.len() {
+            q.tets[e].swap(2, 3);
+            let m = q.mids[e];
+            q.mids[e] = [m[0], m[4], m[3], m[2], m[1], m[5]];
+        }
+        assert!((0..q.tets.len()).all(|e| q.volume(e) < 0.0));
+        orient(&mut q);
+        for e in 0..q.tets.len() {
+            assert!(q.volume(e) > 0.0);
+            for (k, &(a, b)) in crate::tet10::EDGES.iter().enumerate() {
+                let (p, r) = (q.tets[e][a], q.tets[e][b]);
+                assert_eq!(before[e][&(p.min(r), p.max(r))], q.mids[e][k]);
+            }
+            assert!(element(&q, e).is_ok());
+        }
+    }
+
+    #[test]
+    fn quadratic_uniaxial_tension_is_exact() {
+        let mesh = box_mesh([1.0, 0.1, 0.1], [4, 1, 1]).to_quadratic();
+        let force = 1.0e5;
+        let sigma = force / 0.01;
+        let mut case = StaticCase::default();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert((n, 0), 0.0);
+                if p[1] == 0.0 {
+                    case.fixed.insert((n, 1), 0.0);
+                }
+                if p[2] == 0.0 {
+                    case.fixed.insert((n, 2), 0.0);
+                }
+            }
+        }
+        case.forces = traction(&mesh, 0, 1.0, [sigma, 0.0, 0.0]);
+        // The consistent loads of a flat six-node face put nothing on the
+        // corners and a third of the face's share on each edge node.
+        let corners = mesh.corner_nodes();
+        for (n, f) in &case.forces {
+            if corners.contains(n) {
+                assert!(f[0].abs() < 1e-9 * force, "{f:?}");
+            }
+        }
+        let total: f64 = case.forces.iter().map(|(_, f)| f[0]).sum();
+        assert!((total - force).abs() < 1e-9 * force);
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        for (s, ps) in r.stress.iter().zip(&r.point_stress) {
+            assert!((s[0] - sigma).abs() < 1e-6 * sigma, "{s:?}");
+            assert_eq!(ps.len(), crate::tet10::element_rule().len());
+            for p in ps {
+                assert!((p[0] - sigma).abs() < 1e-6 * sigma);
+            }
+        }
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            let ux = r.displacement[n][0];
+            let exact = sigma / STEEL.youngs_modulus * p[0];
+            assert!((ux - exact).abs() < 1e-6 * sigma / STEEL.youngs_modulus);
+            assert!((r.nodal_von_mises[n] - sigma).abs() < 1e-6 * sigma);
+        }
+        let rx: f64 = r.reactions.iter().map(|(_, f)| f[0]).sum();
+        assert!((rx + force).abs() < 1e-6 * force);
+    }
+
+    /// The tip deflection of a cantilever under an end shear: quadratic
+    /// tetrahedra on a coarse mesh come within a few percent of the
+    /// Timoshenko beam, PL³/3EI + PL/(κGA) with κ = 5/6, while linear
+    /// tetrahedra on the same corners lock well short of it.
+    #[test]
+    fn quadratic_cantilever_matches_timoshenko_beam() {
+        let (l, a, p): (f64, f64, f64) = (1.0, 0.1, 1.0e3);
+        let e = STEEL.youngs_modulus;
+        let g = e / (2.0 * (1.0 + STEEL.poisson_ratio));
+        let i = a.powi(4) / 12.0;
+        let exact = p * l.powi(3) / (3.0 * e * i) + p * l / (5.0 / 6.0 * g * a * a);
+        let tip_deflection = |mesh: &TetMesh| {
+            let mut case = StaticCase::default();
+            for (n, q) in mesh.nodes.iter().enumerate() {
+                if q[0] == 0.0 {
+                    for ax in 0..3 {
+                        case.fixed.insert((n, ax), 0.0);
+                    }
+                }
+            }
+            case.forces = traction(mesh, 0, l, [0.0, 0.0, -p / (a * a)]);
+            let r = solve_static(mesh, &[STEEL], &case).unwrap();
+            let tip: Vec<usize> = (0..mesh.nodes.len())
+                .filter(|&n| (mesh.nodes[n][0] - l).abs() < 1e-12)
+                .collect();
+            tip.iter().map(|&n| -r.displacement[n][2]).sum::<f64>() / tip.len() as f64
+        };
+        let linear = box_mesh([l, a, a], [10, 2, 2]);
+        let quadratic = linear.to_quadratic();
+        let wq = tip_deflection(&quadratic);
+        let wl = tip_deflection(&linear);
+        assert!((wq - exact).abs() < 0.03 * exact, "{wq} vs {exact}");
+        assert!(wl < 0.8 * exact, "linear {wl} vs {exact}");
+    }
+
+    #[test]
+    fn quadratic_gravity_reaction_equals_weight() {
+        let mesh = box_mesh([0.2, 0.2, 0.2], [2, 2, 2]).to_quadratic();
+        let mut case = StaticCase::default();
+        for (n, q) in mesh.nodes.iter().enumerate() {
+            if q[2] == 0.0 {
+                for ax in 0..3 {
+                    case.fixed.insert((n, ax), 0.0);
+                }
+            }
+        }
+        case.acceleration = Some([0.0, 0.0, -9.81]);
+        let r = solve_static(&mesh, &[STEEL], &case).unwrap();
+        let weight = STEEL.density * 0.008 * 9.81;
+        let rz: f64 = r.reactions.iter().map(|(_, f)| f[2]).sum();
+        assert!((rz - weight).abs() < 1e-6 * weight, "{rz} vs {weight}");
+        // The consistent body-load shares of a straight element: −1/20 of
+        // the volume at each corner, 1/5 at each edge node.
+        let el = element(&mesh, 0).unwrap();
+        let w = nodal_weights(&el);
+        for k in 0..4 {
+            assert!((w[k] + el.volume / 20.0).abs() < 1e-15);
+        }
+        for k in 4..10 {
+            assert!((w[k] - el.volume / 5.0).abs() < 1e-15);
+        }
+        let lw = lumped_weights(&el);
+        assert!(lw.iter().all(|&v| v > 0.0));
+        assert!((lw.iter().sum::<f64>() - el.volume).abs() < 1e-15);
     }
 }

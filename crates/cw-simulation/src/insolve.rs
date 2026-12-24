@@ -78,9 +78,9 @@ use crate::contacts::Contact;
 use crate::document::Simulations;
 use crate::enums::{
     AngularGlobalDirectionModes, BoltPreloadTypes, ConnectorTypes, ConstraintTypes, ContactTypes,
-    ElementSizeDeterminationTypes, HealthStatuses, LoadTypes, LocalMeshSizeTypes,
-    PointMassPositionTypes, RigidConnectorTypes, SafetyFactorTypes, SolveDetailsMessageSeverities,
-    StudyTypes, VectorDefinitionTypes,
+    ElementOrderTypes, ElementSizeDeterminationTypes, HealthStatuses, LoadTypes,
+    LocalMeshSizeTypes, PointMassPositionTypes, RigidConnectorTypes, SafetyFactorTypes,
+    SolveDetailsMessageSeverities, StudyTypes, VectorDefinitionTypes,
 };
 use crate::fem::{self, BeamSection, Elastic, StaticCase, TetMesh};
 use crate::loadcase::LoadCase;
@@ -331,15 +331,20 @@ fn thermal_stress_case(
     messages: &mut Vec<SolveDetailsMessage>,
 ) -> Result<Vec<Field>, String> {
     let t = solve_heat(study, registry, model, lc)?;
-    let strain: Vec<[f64; 6]> = model
-        .mesh
-        .tets
-        .iter()
-        .enumerate()
-        .map(|(e, tet)| {
-            let mean = tet.iter().map(|&n| t.temperature[n]).sum::<f64>() / 4.0;
-            let eps = model.expansion[model.mesh.material[e]] * (mean - REFERENCE_TEMPERATURE);
-            [eps, eps, eps, 0.0, 0.0, 0.0]
+    // The thermal strain at each element node, interpolated through the
+    // element like the temperature.
+    let strain: Vec<Vec<[f64; 6]>> = (0..model.mesh.tets.len())
+        .map(|e| {
+            let alpha = model.expansion[model.mesh.material[e]];
+            model
+                .mesh
+                .element_nodes(e)
+                .iter()
+                .map(|&n| {
+                    let eps = alpha * (t.temperature[n] - REFERENCE_TEMPERATURE);
+                    [eps, eps, eps, 0.0, 0.0, 0.0]
+                })
+                .collect()
         })
         .collect();
     let b = structural_builder(study, registry, model, lc, true)?;
@@ -399,9 +404,14 @@ fn buckling_case(
 ) -> Result<Vec<Field>, String> {
     let b = structural_builder(study, registry, model, lc, true)?;
     let (r, mesh, case) = solve_structural(study, &b, lc, Vec::new(), messages)?;
-    let buckling =
-        eigen::solve_buckling(&mesh, &model.materials, &case, &r.stress, mode_count(study))
-            .map_err(|e| e.to_string())?;
+    let buckling = eigen::solve_buckling(
+        &mesh,
+        &model.materials,
+        &case,
+        &r.point_stress,
+        mode_count(study),
+    )
+    .map_err(|e| e.to_string())?;
     let name = lc.name();
     if buckling.load_factors.is_empty() {
         messages.push(warning(format!(
@@ -507,18 +517,23 @@ fn thermal_case(
         {
             continue;
         }
-        let primary = side_triangles(model, &contact.primary)?;
-        let secondary = side_triangles(model, &contact.secondary)?;
+        let primary = side_faces(model, &side_triangles(model, &contact.primary)?);
+        let secondary = side_faces(model, &side_triangles(model, &contact.secondary)?);
+        // Each secondary node's consistent share of the side's area.
         let mut area = BTreeMap::new();
-        for tri in &secondary {
-            let a = tetmesh::triangle_area(tri.map(|n| model.mesh.nodes[n]));
-            for &n in tri {
-                *area.entry(n).or_insert(0.0) += a / 3.0;
+        for face in &secondary {
+            for p in fem::face_points(&model.mesh.nodes, &face.nodes) {
+                for (&n, ni) in face.nodes.iter().zip(&p.n) {
+                    *area.entry(n).or_insert(0.0) += p.w * ni;
+                }
             }
         }
         let tol = contact.max_activation_distance.unwrap_or(tolerance);
         for (&s, &a) in &area {
-            let Some((tri, w)) = closest_point(&model.mesh.nodes, s, &primary, tol) else {
+            let Some(SidePoint {
+                weights: master, ..
+            }) = closest_point(&model.mesh.nodes, s, &primary, tol)
+            else {
                 continue;
             };
             // A contact without its own conductance takes a transient
@@ -532,8 +547,8 @@ fn thermal_case(
                 .or(general)
                 .map_or(perfect, |c| c * a);
             let mut row = vec![(s, 1.0)];
-            for (i, &m) in tri.iter().enumerate() {
-                row.push((m, -w[i]));
+            for &(m, w) in &master {
+                row.push((m, -w));
             }
             case.links.push((row, g));
         }
@@ -557,33 +572,85 @@ fn spread_heat(case: &mut heat::ThermalCase, targets: &[Target], q: f64, per_uni
     }
 }
 
-/// The closest point to node `s` on the triangles `tris` within `tol`: the
-/// triangle and the point's barycentric weights.
-fn closest_point(
-    nodes: &[[f64; 3]],
-    s: usize,
-    tris: &[[usize; 3]],
-    tol: f64,
-) -> Option<([usize; 3], [f64; 3])> {
+/// A contact side's boundary face: its corner triangle and its nodes
+/// (corners, then the edge nodes of a quadratic mesh).
+struct SideFace {
+    tri: [usize; 3],
+    nodes: Vec<usize>,
+}
+
+/// The faces of the model-mesh corner triangles `tris`.
+fn side_faces(model: &Model, tris: &[[usize; 3]]) -> Vec<SideFace> {
+    let edges = model.mesh.edge_map();
+    tris.iter()
+        .map(|&tri| SideFace {
+            tri,
+            nodes: TetMesh::face_nodes(tri, &edges),
+        })
+        .collect()
+}
+
+/// A point on a contact side's face, found by [`closest_point`].
+struct SidePoint {
+    /// The face's index in the side's faces.
+    face: usize,
+    /// The point's barycentric coordinates on the face's corner triangle.
+    bary: [f64; 3],
+    /// The face's nodes with their interpolation weights at the point (the
+    /// six-node face's shape functions on a quadratic mesh, else the
+    /// barycentric weights).
+    weights: Vec<(usize, f64)>,
+}
+
+/// The closest point to node `s` on the faces `faces` within `tol`, found on
+/// their corner triangles. A face that has `s` among its nodes is skipped.
+fn closest_point(nodes: &[[f64; 3]], s: usize, faces: &[SideFace], tol: f64) -> Option<SidePoint> {
     let p = nodes[s];
-    let mut best: Option<(f64, [usize; 3], [f64; 3])> = None;
-    for tri in tris {
-        if tri.contains(&s) {
+    let mut best: Option<(f64, usize, [f64; 3])> = None;
+    for (i, face) in faces.iter().enumerate() {
+        if face.nodes.contains(&s) {
             continue;
         }
-        let [a, b, c] = tri.map(|n| nodes[n]);
+        let [a, b, c] = face.tri.map(|n| nodes[n]);
         let q = tetmesh::closest_on_triangle(p, a, b, c);
         let d = dist2(p, q);
         if best.is_none_or(|(bd, _, _)| d < bd) {
-            best = Some((d, *tri, q));
+            best = Some((d, i, q));
         }
     }
-    let (d2, tri, q) = best?;
+    let (d2, i, q) = best?;
     if d2.sqrt() > tol {
         return None;
     }
-    let [a, b, c] = tri.map(|n| nodes[n]);
-    Some((tri, barycentric(q, a, b, c)))
+    let face = &faces[i];
+    let [a, b, c] = face.tri.map(|n| nodes[n]);
+    let l = barycentric(q, a, b, c);
+    let w: Vec<f64> = if face.nodes.len() == 6 {
+        crate::tet10::face_shape(l).to_vec()
+    } else {
+        l.to_vec()
+    };
+    Some(SidePoint {
+        face: i,
+        bary: l,
+        weights: face.nodes.iter().copied().zip(w).collect(),
+    })
+}
+
+/// The unit normal of face `face` at barycentric point `l`: the six-node
+/// face's surface normal there, or the corner triangle's.
+fn face_normal_at(nodes: &[[f64; 3]], face: &SideFace, l: [f64; 3]) -> Option<[f64; 3]> {
+    if face.nodes.len() == 6 {
+        let mut x = [[0.0; 3]; 6];
+        for (k, &n) in face.nodes.iter().enumerate() {
+            x[k] = nodes[n];
+        }
+        let (jac, normal) = crate::tet10::face_metric(&x, [l[1], l[2]]);
+        (jac > 0.0).then_some(normal)
+    } else {
+        let [a, b, c] = face.tri.map(|n| nodes[n]);
+        unit(cross(sub(b, a), sub(c, a)))
+    }
 }
 
 // -- the model ---------------------------------------------------------------------------
@@ -731,8 +798,16 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
             }
         }
         body_size = body_size.max(floor);
-        let body_mesh = tetmesh::mesh_body(&tess.surface, body_size)
+        let mut body_mesh = tetmesh::mesh_body(&tess.surface, body_size)
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;
+        // A parabolic study meshes with ten-node elements: an edge node on
+        // every edge, on the surface when the study creates curved elements.
+        if mesh_settings.element_order_type() == ElementOrderTypes::ParabolicElementOrderType {
+            body_mesh = body_mesh.to_quadratic(
+                &tess.surface,
+                mesh_settings.is_creating_curved_mesh_elements(),
+            );
+        }
         let offset = mesh.nodes.len();
         let index = materials.len();
         conductivity.push(material.thermal_conductivity());
@@ -748,6 +823,9 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         for tet in &body_mesh.mesh.tets {
             mesh.tets.push(tet.map(|n| n + offset));
             mesh.material.push(index);
+        }
+        for m in &body_mesh.mesh.mids {
+            mesh.mids.push(m.map(|n| n + offset));
         }
         parts.push(Part {
             body,
@@ -773,9 +851,10 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
 
 // -- targets -----------------------------------------------------------------------------
 
-/// One target node: its global index, its weight (area for a face node,
-/// 1 for an edge or vertex node, lumped volume for a body node) and its
-/// area-weighted outward normal (faces only).
+/// One target node: its global index, its weight (its consistent share of
+/// the area for a face node or of the length for an edge node, 1 for a
+/// vertex node, its lumped volume for a body node) and its consistent share
+/// of the area-weighted outward normal (faces only).
 #[derive(Debug, Clone, Copy)]
 struct Target {
     node: usize,
@@ -797,23 +876,27 @@ fn entity_targets(model: &Model, entity: &EntityRef) -> Result<Vec<Target>, Stri
                     entity.entity, entity.body
                 )
             })?;
+            // Each face node's consistent share of the area, ∫ Nᵢ dA, and of
+            // the normal, ∫ Nᵢ n dA, over the face's three- or six-node
+            // boundary faces.
+            let edges = part.mesh.mesh.edge_map();
             let mut acc: BTreeMap<usize, Target> = BTreeMap::new();
             for (tri, f) in &part.mesh.boundary {
                 if *f != tag {
                     continue;
                 }
-                let [a, b, c] = tri.map(|n| nodes[n]);
-                let cr = cross(sub(b, a), sub(c, a));
-                let area = dot(cr, cr).sqrt() / 2.0;
-                for &n in tri {
-                    let t = acc.entry(n).or_insert(Target {
-                        node: n + part.offset,
-                        weight: 0.0,
-                        normal: [0.0; 3],
-                    });
-                    t.weight += area / 3.0;
-                    for k in 0..3 {
-                        t.normal[k] += cr[k] / 6.0;
+                let face = TetMesh::face_nodes(*tri, &edges);
+                for p in fem::face_points(nodes, &face) {
+                    for (&n, ni) in face.iter().zip(&p.n) {
+                        let t = acc.entry(n).or_insert(Target {
+                            node: n + part.offset,
+                            weight: 0.0,
+                            normal: [0.0; 3],
+                        });
+                        t.weight += p.w * ni;
+                        for k in 0..3 {
+                            t.normal[k] += p.w * ni * p.normal[k];
+                        }
                     }
                 }
             }
@@ -832,13 +915,53 @@ fn entity_targets(model: &Model, entity: &EntityRef) -> Result<Vec<Target>, Stri
                     entity.entity, entity.body
                 )
             })?;
+            // The boundary nodes along the edge, each weighted by its
+            // consistent share of the length of the mesh edges that lie
+            // along it: half of a two-node edge to each end, or 1/6, 2/3 and
+            // 1/6 of a three-node edge. A node along the edge on no such mesh
+            // edge keeps a zero share.
             let tol = part.size / 3.0;
-            let out: Vec<Target> = boundary_nodes(part)
+            let on_line: BTreeSet<usize> = boundary_nodes(part)
                 .into_iter()
                 .filter(|&n| distance_to_polyline(nodes[n], line) <= tol)
-                .map(|n| Target {
+                .collect();
+            let edges = part.mesh.mesh.edge_map();
+            let mut shares: BTreeMap<usize, f64> = on_line.iter().map(|&n| (n, 0.0)).collect();
+            let mut seen = BTreeSet::new();
+            for (tri, _) in &part.mesh.boundary {
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let (a, c) = (tri[i].min(tri[j]), tri[i].max(tri[j]));
+                    if !on_line.contains(&a) || !on_line.contains(&c) || !seen.insert((a, c)) {
+                        continue;
+                    }
+                    let mid = edges.get(&(a, c)).copied();
+                    if mid.is_some_and(|m| !on_line.contains(&m)) {
+                        continue;
+                    }
+                    let length = match mid {
+                        Some(m) => {
+                            dist2(nodes[a], nodes[m]).sqrt() + dist2(nodes[m], nodes[c]).sqrt()
+                        }
+                        None => dist2(nodes[a], nodes[c]).sqrt(),
+                    };
+                    match mid {
+                        Some(m) => {
+                            *shares.entry(a).or_insert(0.0) += length / 6.0;
+                            *shares.entry(c).or_insert(0.0) += length / 6.0;
+                            *shares.entry(m).or_insert(0.0) += 2.0 * length / 3.0;
+                        }
+                        None => {
+                            *shares.entry(a).or_insert(0.0) += length / 2.0;
+                            *shares.entry(c).or_insert(0.0) += length / 2.0;
+                        }
+                    }
+                }
+            }
+            let out: Vec<Target> = shares
+                .into_iter()
+                .map(|(n, w)| Target {
                     node: n + part.offset,
-                    weight: 1.0,
+                    weight: w,
                     normal: [0.0; 3],
                 })
                 .collect();
@@ -870,9 +993,9 @@ fn entity_targets(model: &Model, entity: &EntityRef) -> Result<Vec<Target>, Stri
         EntityKind::Body => {
             let mut weight = vec![0.0; nodes.len()];
             for e in 0..part.mesh.mesh.tets.len() {
-                let v = part.mesh.mesh.volume(e).abs() / 4.0;
-                for &n in &part.mesh.mesh.tets[e] {
-                    weight[n] += v;
+                let el = fem::element(&part.mesh.mesh, e).map_err(|err| err.to_string())?;
+                for (&n, w) in el.nodes.iter().zip(fem::lumped_weights(&el)) {
+                    weight[n] += w;
                 }
             }
             Ok(weight
@@ -907,12 +1030,9 @@ fn targets_of(model: &Model, entities: &[EntityRef]) -> Result<Vec<Target>, Stri
     Ok(acc.into_values().collect())
 }
 
+/// The nodes of the part's boundary faces, edge nodes included.
 fn boundary_nodes(part: &Part) -> BTreeSet<usize> {
-    part.mesh
-        .boundary
-        .iter()
-        .flat_map(|(t, _)| t.iter().copied())
-        .collect()
+    part.mesh.boundary_nodes()
 }
 
 fn distance_to_polyline(p: [f64; 3], line: &[[f64; 3]]) -> f64 {
@@ -1506,13 +1626,33 @@ fn apply_angular(b: &mut Builder, load: &Load, registry: &EntityRegistry) -> Res
         };
         let rho = b.model.materials[part.material].density;
         let mesh = &part.mesh.mesh;
+        // The consistent loads ∫ −ρ Nᵢ a(x) dV of the rotating frame's
+        // acceleration a = ω × (ω × r) + α × r, which varies through the
+        // element. A four-node element takes it at its nodes with a quarter
+        // of its mass each.
         let mut f = vec![[0.0; 3]; mesh.nodes.len()];
+        let accel = |x: [f64; 3]| {
+            let r = sub(x, point);
+            add(cross(omega, cross(omega, r)), cross(alpha, r))
+        };
         for e in 0..mesh.tets.len() {
-            let m4 = rho * mesh.volume(e).abs() / 4.0;
-            for &n in &mesh.tets[e] {
-                let r = sub(mesh.nodes[n], point);
-                let a = add(cross(omega, cross(omega, r)), cross(alpha, r));
-                f[n] = add(f[n], scale(a, -m4));
+            let el = fem::element(mesh, e).map_err(|err| err.to_string())?;
+            if mesh.is_quadratic() {
+                for p in &el.points {
+                    let mut x = [0.0; 3];
+                    for (&n, ni) in el.nodes.iter().zip(&p.n) {
+                        x = add(x, scale(mesh.nodes[n], *ni));
+                    }
+                    let a = accel(x);
+                    for (&n, ni) in el.nodes.iter().zip(&p.n) {
+                        f[n] = add(f[n], scale(a, -rho * p.w * ni));
+                    }
+                }
+            } else {
+                let m4 = rho * el.volume / 4.0;
+                for &n in &el.nodes {
+                    f[n] = add(f[n], scale(accel(mesh.nodes[n]), -m4));
+                }
             }
         }
         let offset = part.offset;
@@ -1589,10 +1729,6 @@ fn side_triangles(model: &Model, side: &[EntityRef]) -> Result<Vec<[usize; 3]>, 
     Ok(out)
 }
 
-fn side_nodes(tris: &[[usize; 3]]) -> BTreeSet<usize> {
-    tris.iter().flatten().copied().collect()
-}
-
 fn apply_contact(b: &mut Builder, contact: &Contact, tolerance: f64) -> Result<(), String> {
     let (normal_only, unilateral) = match contact.kind {
         ContactTypes::BondedContactType | ContactTypes::OffsetBondedContactType => (false, false),
@@ -1601,15 +1737,23 @@ fn apply_contact(b: &mut Builder, contact: &Contact, tolerance: f64) -> Result<(
         ContactTypes::RoughContactType => (false, true),
         ContactTypes::FreeContactType | ContactTypes::UnknownContactType => return Ok(()),
     };
-    let primary = side_triangles(b.model, &contact.primary)?;
-    let secondary = side_triangles(b.model, &contact.secondary)?;
+    let primary = side_faces(b.model, &side_triangles(b.model, &contact.primary)?);
+    let secondary = side_faces(b.model, &side_triangles(b.model, &contact.secondary)?);
     let tol = contact.max_activation_distance.unwrap_or(tolerance);
-    for s in side_nodes(&secondary) {
-        let Some((tri, w)) = closest_point(&b.nodes, s, &primary, tol) else {
+    let secondary_nodes: BTreeSet<usize> = secondary
+        .iter()
+        .flat_map(|f| f.nodes.iter().copied())
+        .collect();
+    for s in secondary_nodes {
+        let Some(SidePoint {
+            face,
+            bary,
+            weights: master,
+        }) = closest_point(&b.nodes, s, &primary, tol)
+        else {
             continue;
         };
-        let [a, bb, c] = tri.map(|n| b.nodes[n]);
-        let Some(n) = unit(cross(sub(bb, a), sub(c, a))) else {
+        let Some(n) = face_normal_at(&b.nodes, &primary[face], bary) else {
             continue;
         };
         // The relative motion along `dir`: dir · (u_s − Σ w u_m).
@@ -1618,8 +1762,8 @@ fn apply_contact(b: &mut Builder, contact: &Contact, tolerance: f64) -> Result<(
             for k in 0..3 {
                 if dir[k] != 0.0 {
                     r.push((3 * s + k, dir[k]));
-                    for (i, &m) in tri.iter().enumerate() {
-                        r.push((3 * m + k, -w[i] * dir[k]));
+                    for &(m, w) in &master {
+                        r.push((3 * m + k, -w * dir[k]));
                     }
                 }
             }
@@ -1802,9 +1946,10 @@ impl Groups {
 /// The connected parts of the case that no support holds: each a node list.
 fn free_parts(mesh: &TetMesh, case: &StaticCase, supported: &BTreeSet<usize>) -> Vec<Vec<usize>> {
     let mut g = Groups((0..mesh.nodes.len()).collect());
-    for tet in &mesh.tets {
-        for k in 1..4 {
-            g.union(tet[0], tet[k]);
+    for e in 0..mesh.tets.len() {
+        let nodes = mesh.element_nodes(e);
+        for &n in &nodes[1..] {
+            g.union(nodes[0], n);
         }
     }
     let link = |g: &mut Groups, dofs: &mut dyn Iterator<Item = usize>| {
@@ -1825,7 +1970,9 @@ fn free_parts(mesh: &TetMesh, case: &StaticCase, supported: &BTreeSet<usize>) ->
         held.insert(g.find(n));
     }
     let mut parts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let in_mesh: BTreeSet<usize> = mesh.tets.iter().flatten().copied().collect();
+    let in_mesh: BTreeSet<usize> = (0..mesh.tets.len())
+        .flat_map(|e| mesh.element_nodes(e))
+        .collect();
     for &n in &in_mesh {
         let root = g.find(n);
         if !held.contains(&root) {
@@ -1933,6 +2080,7 @@ fn solve3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
 struct CaseResult {
     displacement: Vec<[f64; 3]>,
     stress: Vec<[f64; 6]>,
+    point_stress: Vec<Vec<[f64; 6]>>,
     von_mises: Vec<f64>,
     safety_factor: Vec<f64>,
     reactions: Vec<[f64; 3]>,
@@ -2008,7 +2156,7 @@ fn solve_structural(
     study: &Study,
     b: &Builder,
     lc: &LoadCase,
-    initial_strain: Vec<[f64; 6]>,
+    initial_strain: Vec<Vec<[f64; 6]>>,
     messages: &mut Vec<SolveDetailsMessage>,
 ) -> Result<(CaseResult, TetMesh, StaticCase), String> {
     let model = b.model;
@@ -2100,6 +2248,7 @@ fn solve_structural(
         CaseResult {
             displacement,
             stress: result.stress,
+            point_stress: result.point_stress,
             von_mises: result.nodal_von_mises[..n].to_vec(),
             safety_factor: result.safety_factor,
             reactions,
@@ -2223,21 +2372,32 @@ fn mesh_vtu(model: &Model) -> Vec<u8> {
         let _ = write!(s, "{sep}{:e} {:e} {:e}", p[0], p[1], p[2]);
     }
     s.push_str("</DataArray>\n      </Points>\n      <Cells>\n");
+    // Four-node cells are VTK tetrahedra (type 10); ten-node cells are VTK
+    // quadratic tetrahedra (type 24), whose node order (corners, then the
+    // edges 1–2, 2–3, 3–1, 1–4, 2–4, 3–4) is the mesh's.
+    let (per_cell, cell_type) = if model.mesh.is_quadratic() {
+        (10, "24")
+    } else {
+        (4, "10")
+    };
     s.push_str("        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">");
-    for (i, t) in model.mesh.tets.iter().enumerate() {
-        let sep = if i == 0 { "" } else { " " };
-        let _ = write!(s, "{sep}{} {} {} {}", t[0], t[1], t[2], t[3]);
+    for e in 0..model.mesh.tets.len() {
+        for (k, n) in model.mesh.element_nodes(e).iter().enumerate() {
+            let sep = if e == 0 && k == 0 { "" } else { " " };
+            let _ = write!(s, "{sep}{n}");
+        }
     }
     s.push_str(
         "</DataArray>\n        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">",
     );
     for i in 0..model.mesh.tets.len() {
         let sep = if i == 0 { "" } else { " " };
-        let _ = write!(s, "{sep}{}", 4 * (i + 1));
+        let _ = write!(s, "{sep}{}", per_cell * (i + 1));
     }
     s.push_str("</DataArray>\n        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">");
     for i in 0..model.mesh.tets.len() {
-        s.push_str(if i == 0 { "10" } else { " 10" });
+        let sep = if i == 0 { "" } else { " " };
+        let _ = write!(s, "{sep}{cell_type}");
     }
     s.push_str("</DataArray>\n      </Cells>\n    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n");
     s.into_bytes()
@@ -2497,6 +2657,39 @@ mod tests {
 
     fn model_of(sims: &Simulations, pos: usize) -> Model {
         build_model(sims.study_at(pos), sims.registry()).unwrap()
+    }
+
+    /// A parabolic study (the default) meshes with ten-node elements and a
+    /// linear one with four-node elements; both solve the bar in tension.
+    #[test]
+    fn element_order_selects_the_element() {
+        for (order, quadratic) in [
+            (ElementOrderTypes::ParabolicElementOrderType, true),
+            (ElementOrderTypes::LinearElementOrderType, false),
+        ] {
+            let mut sims = Simulations::new();
+            let (_, f) = add_box(&mut sims, [0.0; 3], [10.0, 1.0, 1.0]);
+            let pos = static_study(&mut sims);
+            set_absolute_size(&mut sims, pos, 0.5);
+            let mut s = sims.study_at(pos).settings();
+            s.mesh.set_element_order_type(order).unwrap();
+            sims.study_at_mut(pos).commit_settings(&s).unwrap();
+            frictionless(&mut sims, pos, vec![f[0], f[2], f[4]]);
+            pressure(&mut sims, pos, f[1], -1000.0);
+            run_ok(&mut sims, pos);
+            let model = model_of(&sims, pos);
+            assert_eq!(model.mesh.is_quadratic(), quadratic);
+            let case = sims.study_at(pos).load_cases().items()[0]
+                .name()
+                .to_string();
+            let u = vectors(&sims, pos, &format!("{case}: Displacement"));
+            let tip = mean_ux_at(&model, &u, 10.0);
+            let exact = 1000.0 * 10.0 / E;
+            assert!(
+                (tip - exact).abs() < 1e-3 * exact,
+                "{order:?}: {tip} {exact}"
+            );
+        }
     }
 
     /// A 10 × 1 × 1 cm bar with its x-min, y-min and z-min faces on
@@ -3032,13 +3225,19 @@ mod tests {
             pos,
             &format!("{}: Temperature", case_name(&sims, pos)),
         );
+        // The convected heat ∫ h (T − T∞) dA over the boundary faces, with T
+        // interpolated by each face's own shape functions.
         let tris = side_triangles(&model, &[EntityRef::body(body)]).unwrap();
-        let out: f64 = tris
+        let out: f64 = side_faces(&model, &tris)
             .iter()
-            .map(|tri| {
-                let a = tetmesh::triangle_area(tri.map(|n| model.mesh.nodes[n]));
-                let mean = tri.iter().map(|&n| t[n]).sum::<f64>() / 3.0;
-                h * a * (mean - ambient)
+            .flat_map(|face| {
+                fem::face_points(&model.mesh.nodes, &face.nodes)
+                    .into_iter()
+                    .map(|p| {
+                        let tp: f64 = face.nodes.iter().zip(&p.n).map(|(&n, ni)| ni * t[n]).sum();
+                        h * p.w * (tp - ambient)
+                    })
+                    .collect::<Vec<_>>()
             })
             .sum();
         assert!((out - q).abs() < 1e-6 * q, "{out} {q}");
