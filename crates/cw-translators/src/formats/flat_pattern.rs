@@ -94,17 +94,15 @@ impl FlatPatternCurves {
     /// extent lines body.
     ///
     /// # Errors
-    /// The pattern has no flat body, or as for [`FlatPatternCurves::extract`].
+    /// As for [`FlatPatternCurves::extract`].
     pub fn from_flat_pattern(
         pattern: &cw_sheetmetal::flatpattern::FlatPattern,
         text: &[(Matrix4, Vec<Curve3D>)],
     ) -> Result<Self> {
-        let body = pattern
-            .flat_body()
-            .ok_or_else(|| TranslatorError::invalid("the flat pattern has no flat body"))?;
-        let bends: Vec<&BRepBody> = pattern.bend_lines_body().into_iter().collect();
+        let bend_body = pattern.bend_lines_body();
+        let bends: Vec<&BRepBody> = bend_body.iter().collect();
         let extents: Vec<&BRepBody> = pattern.extent_lines_body().into_iter().collect();
-        Self::extract(body, &bends, &extents, text)
+        Self::extract(pattern.flat_body(), &bends, &extents, text)
     }
 }
 
