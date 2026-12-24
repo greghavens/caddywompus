@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use cw_solver::constraints::DistanceMode;
-use cw_solver::interface::{AngleKind, SketchVcsInterface, SolveOutcome};
+use cw_solver::interface::{SketchVcsInterface, SolveOutcome};
 
 use crate::constraints::GeometricConstraint;
 use crate::dimension_form::ConstraintGraph;
@@ -49,6 +49,16 @@ type Xy = (f64, f64);
 
 fn xy(p: Point3) -> Xy {
     (p.x, p.y)
+}
+
+/// The sense direction `b` turns from `a` now: −1 clockwise, else 1 (also when they are
+/// parallel), the sign a directed angle between them is given.
+fn turn_sign(a: Xy, b: Xy) -> f64 {
+    if a.0 * b.1 - a.1 * b.0 >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    }
 }
 
 /// What a sketch entity is in the solver.
@@ -145,9 +155,7 @@ impl SolverContext {
         let dir = if axis == 0 { (1.0, 0.0) } else { (0.0, 1.0) };
         let h = self.iface.create_rbody(at, 0.0);
         let a = self.axis(dir)?;
-        self.iface
-            .ang_vec_vec(h, dir, a, dir, AngleKind::Parallel, 0.0)
-            .ok()?;
+        self.iface.ang_vec_vec(h, dir, a, dir, 2, 0.0, 0).ok()?;
         self.iface.dist_pt_ln(pb, at, h, at, dir, 0.0).ok()?;
         self.helpers.insert((id, axis), h);
         Some(h)
@@ -253,14 +261,7 @@ impl SolverContext {
                         let h = self.iface.create_rbody((0.0, 0.0), 0.0);
                         self.iface.dist_pt_ln(b2, p2, h, p2, dir, 0.0).ok()?;
                         self.iface
-                            .ang_vec_vec(
-                                lb,
-                                ld,
-                                h,
-                                dir,
-                                AngleKind::Angle,
-                                -std::f64::consts::FRAC_PI_2,
-                            )
+                            .ang_vec_vec(lb, ld, h, dir, 3, -std::f64::consts::FRAC_PI_2, 0)
                             .ok()?;
                         (h, dir)
                     }
@@ -283,10 +284,13 @@ impl SolverContext {
                 let b1 = self.body(*line_one)?;
                 let b2 = self.body(*line_two)?;
                 let d1 = if *supplementary { (-d1.0, -d1.1) } else { d1 };
+                // A directed angle in the sense the lines turn now (counter-clockwise when
+                // they are parallel); a changed value keeps that sense.
+                let sign = turn_sign(d1, d2);
                 self.iface
-                    .ang_vec_vec(b1, d1, b2, d2, AngleKind::Angle, value)
+                    .ang_vec_vec(b1, d1, b2, d2, 3, value.abs() * sign, 0)
                     .ok()
-                    .map(|c| (c, 1.0))
+                    .map(|c| (c, sign))
             }
             _ => None,
         }
@@ -305,21 +309,24 @@ impl SolverContext {
                 let (_, d) = self.line_now(sketch, *line)?;
                 let b = self.body(*line)?;
                 let a = self.axis(dir)?;
-                self.iface
-                    .ang_vec_vec(b, d, a, dir, AngleKind::Parallel, 0.0)
-                    .ok()?;
+                self.iface.ang_vec_vec(b, d, a, dir, 2, 0.0, 0).ok()?;
             }
             GeometricConstraint::Parallel { first, second }
             | GeometricConstraint::Perpendicular { first, second } => {
                 let (_, d1) = self.line_now(sketch, *first)?;
                 let (_, d2) = self.line_now(sketch, *second)?;
-                let kind = if matches!(c, GeometricConstraint::Parallel { .. }) {
-                    AngleKind::Parallel
+                // Parallel: either sense at zero. Perpendicular: a directed angle of −π/2,
+                // the second line's direction taken against its sense when the lines now
+                // turn counter-clockwise (or are parallel), so the lines stay where they are.
+                let (ty, value, d2) = if matches!(c, GeometricConstraint::Parallel { .. }) {
+                    (2, 0.0, d2)
+                } else if turn_sign(d1, d2) > 0.0 {
+                    (3, -std::f64::consts::FRAC_PI_2, (-d2.0, -d2.1))
                 } else {
-                    AngleKind::Perpendicular
+                    (3, -std::f64::consts::FRAC_PI_2, d2)
                 };
                 let (b1, b2) = (self.body(*first)?, self.body(*second)?);
-                self.iface.ang_vec_vec(b1, d1, b2, d2, kind, 0.0).ok()?;
+                self.iface.ang_vec_vec(b1, d1, b2, d2, ty, value, 0).ok()?;
             }
             GeometricConstraint::Coincident { first, second } => match self.geometry.get(second)? {
                 Solver::Point { .. } => {}

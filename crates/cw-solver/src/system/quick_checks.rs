@@ -1728,22 +1728,27 @@ mod tests {
 
     /// Angle `v` from direction `d1` of `a` to `d2` of `b`.
     fn angle(s: &mut ConstraintSystem, a: usize, d1: Xy, b: usize, d2: Xy, v: f64) -> usize {
-        let c = Constraint2D::DirectionAngle {
-            geom: pair(a, b),
-            dir1: Local::dir(d1.0, d1.1),
-            dir2: Local::dir(d2.0, d2.1),
-            value: v,
-        };
+        let c = Constraint2D::angle(
+            pair(a, b),
+            Local::dir(d1.0, d1.1),
+            Local::dir(d2.0, d2.1),
+            3,
+            v,
+            0,
+        );
         add(s, c)
     }
 
     /// `a` parallel to `b`, both along x.
     fn parallel(s: &mut ConstraintSystem, a: usize, b: usize) -> usize {
-        let c = Constraint2D::Parallel {
-            geom: pair(a, b),
-            dir1: Local::dir(1.0, 0.0),
-            dir2: Local::dir(1.0, 0.0),
-        };
+        let c = Constraint2D::angle(
+            pair(a, b),
+            Local::dir(1.0, 0.0),
+            Local::dir(1.0, 0.0),
+            2,
+            0.0,
+            0,
+        );
         add(s, c)
     }
 
@@ -1921,7 +1926,7 @@ mod tests {
     #[test]
     fn a_right_angle_check_needs_a_quarter_turn() {
         let (mut s, new) = symmetry(true, true);
-        if let Some((_, Constraint2D::DirectionAngle { value, .. })) =
+        if let Some((_, Constraint2D::Angle { value, .. })) =
             s.constraints.iter_mut().find(|(h, _)| h.id == new)
         {
             *value = 1.0;

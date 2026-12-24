@@ -5,6 +5,7 @@
 //! solves, and the sketch-side and assembly-side wrappers (solve status triples,
 //! failure classes, null-system guards), over a Newton solver of the 2D body poses.
 
+pub mod angle;
 pub mod bridge;
 pub mod constraints;
 pub mod equations;

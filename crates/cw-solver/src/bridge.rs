@@ -785,15 +785,17 @@ mod tests {
             })
             .unwrap();
         s.system_mut()
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                3,
+                0.0,
+                0,
+            ))
             .unwrap();
         assert!(s.verify_fully_constrained());
         assert!(s.verify_fully_constrained_quick());

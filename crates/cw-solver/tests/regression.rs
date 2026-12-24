@@ -1,5 +1,5 @@
 //! Regression tests through the public surface: per-entry-point solve phase
-//! transitions, strict angle predicates, the wrapped `DirectionAngle` residual, the
+//! transitions, strict angle predicates, the wrapped unsigned angle residual, the
 //! body freedom locks, the wrapper error reporting, the journal and the least-motion
 //! entries.
 
@@ -26,15 +26,17 @@ fn dist(value: f64) -> Constraint2D {
 }
 
 fn direction_angle(value: f64) -> Constraint2D {
-    Constraint2D::DirectionAngle {
-        geom: BodyPair {
+    Constraint2D::angle(
+        BodyPair {
             body_a: Some(0),
             body_b: Some(1),
         },
-        dir1: Local::dir(1.0, 0.0),
-        dir2: Local::dir(1.0, 0.0),
+        Local::dir(1.0, 0.0),
+        Local::dir(1.0, 0.0),
+        0,
         value,
-    }
+        0,
+    )
 }
 
 /// Two free bodies at distance 5 plus one distance constraint: already satisfied.
@@ -178,7 +180,7 @@ fn transitions_reset_per_solve_call() {
     );
 }
 
-/// The `DirectionAngle` residual compares the unsigned angle between the directions
+/// The unsigned angle residual compares the unsigned angle between the directions
 /// with the magnitude of the target: a turn of +3π/4 meets a target of -3π/4, and the
 /// residual takes the short way across the branch cut.
 #[test]

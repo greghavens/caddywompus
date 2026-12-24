@@ -146,8 +146,8 @@ impl ConstraintSystem {
             _ => match &link.c {
                 C::PointPointLimit { .. }
                 | C::PointLineLimit { .. }
-                | C::SignedPointLineLimit { .. }
-                | C::AngleLimit { .. } => 1,
+                | C::SignedPointLineLimit { .. } => 1,
+                C::Angle { mode, .. } => mode.code(),
                 C::TangentLineCircle { mode, .. } => *mode,
                 _ => 0,
             },
@@ -308,9 +308,10 @@ impl ConstraintSystem {
     /// a multiple of π and it is of kind 0 or 3, 1 when its value is a multiple of π
     /// otherwise, 2 when it is not.
     pub(super) fn angle_precedence(&self, c: &Constraint2D) -> u8 {
-        let Some((kind, value)) = self.angle_kind_value(c) else {
+        let Some(s) = c.angle_spec() else {
             return 2;
         };
+        let (kind, value) = (s.ty.code(), s.value);
         if !multiple_of_pi(value, self.angular_tolerance()) {
             2
         } else if kind == 0 || kind == 3 {
@@ -717,21 +718,25 @@ mod tests {
         );
         let parallel = add(
             &mut s,
-            Constraint2D::DirectionAngle {
-                geom: pair(1, 2),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(1.0, 0.0),
-                value: 0.0,
-            },
+            Constraint2D::angle(
+                pair(1, 2),
+                Local::dir(1.0, 0.0),
+                Local::dir(1.0, 0.0),
+                3,
+                0.0,
+                0,
+            ),
         );
         let right = add(
             &mut s,
-            Constraint2D::DirectionAngle {
-                geom: pair(1, 3),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-                value: FRAC_PI_2,
-            },
+            Constraint2D::angle(
+                pair(1, 3),
+                Local::dir(1.0, 0.0),
+                Local::dir(0.0, 1.0),
+                3,
+                FRAC_PI_2,
+                0,
+            ),
         );
         let on_line = add(
             &mut s,
@@ -907,12 +912,14 @@ mod tests {
         on_line(&mut s, 2, (-1.0, 0.0), 4, (0.0, 0.0), (1.0, 0.0));
         add(
             &mut s,
-            Constraint2D::DirectionAngle {
-                geom: pair(3, 4),
-                dir1: Local::dir(0.0, 1.0),
-                dir2: Local::dir(1.0, 0.0),
-                value: -FRAC_PI_2,
-            },
+            Constraint2D::angle(
+                pair(3, 4),
+                Local::dir(0.0, 1.0),
+                Local::dir(1.0, 0.0),
+                3,
+                -FRAC_PI_2,
+                0,
+            ),
         );
         mirror(&mut s, 0.0);
         s.initialize();

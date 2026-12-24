@@ -43,12 +43,14 @@ fn coincident() -> Constraint2D {
 }
 
 fn angle_value(value: f64) -> Constraint2D {
-    Constraint2D::DirectionAngle {
-        geom: pair(0, 1),
-        dir1: Local::pt(1.0, 0.0),
-        dir2: Local::pt(1.0, 0.0),
+    Constraint2D::angle(
+        pair(0, 1),
+        Local::pt(1.0, 0.0),
+        Local::pt(1.0, 0.0),
+        0,
         value,
-    }
+        0,
+    )
 }
 
 fn angle() -> Constraint2D {
@@ -571,16 +573,22 @@ fn a_one_body_solve_that_cannot_place_its_body() {
 
 #[test]
 fn the_one_body_solve_applies_constraints_by_placement_priority() {
-    let parallel = Constraint2D::Parallel {
-        geom: pair(0, 1),
-        dir1: Local::dir(1.0, 0.0),
-        dir2: Local::dir(1.0, 0.0),
-    };
-    let perpendicular = Constraint2D::Perpendicular {
-        geom: pair(0, 1),
-        dir1: Local::dir(1.0, 0.0),
-        dir2: Local::dir(0.0, 1.0),
-    };
+    let parallel = Constraint2D::angle(
+        pair(0, 1),
+        Local::dir(1.0, 0.0),
+        Local::dir(1.0, 0.0),
+        2,
+        0.0,
+        0,
+    );
+    let perpendicular = Constraint2D::angle(
+        pair(0, 1),
+        Local::dir(1.0, 0.0),
+        Local::dir(0.0, 1.0),
+        2,
+        std::f64::consts::FRAC_PI_2,
+        0,
+    );
     assert_eq!(parallel.placement_priority(), 0);
     assert_eq!(angle_value(std::f64::consts::PI).placement_priority(), 0);
     assert_eq!(angle_value(0.5).placement_priority(), 2);

@@ -15,6 +15,7 @@
 //! ([`Constraint2D::equations`]) the numeric solver drives to zero, which stay smooth where
 //! a residual has a kink.
 
+use crate::angle::{AngleMode, AngleSpec, AngleType};
 use crate::geom::V2;
 use crate::real::Real;
 use crate::rigid::RigidBody;
@@ -290,14 +291,19 @@ pub enum Constraint2D {
         b2: Local,
         value: f64,
     },
-    /// Angle between two directions over `(body1, dir1, body2, dir2, value)`. The residual
-    /// is the unsigned angle between the unit directions minus the magnitude of the target
-    /// normalised into (-π, π]: the sense of the turn is not checked.
-    DirectionAngle {
+    /// The angle between vector `dir1` on body a and vector `dir2` on body b, of type `ty`
+    /// held in mode `mode` at `value` (see [`crate::angle`]): its residual row is the
+    /// class's error measure, its met test the class's own, its equation row the cosine
+    /// form [`crate::angle::row_vectors`] picks. `partner` is the value of the paired limit
+    /// of a directed band.
+    Angle {
         geom: BodyPair,
         dir1: Local,
         dir2: Local,
+        ty: AngleType,
         value: f64,
+        mode: AngleMode,
+        partner: Option<f64>,
     },
     /// Radius difference of two circles, a piece of [`Self::OffsetCircles`]: one row
     /// `r_a − r_b − value` (`r_b − r_a − value` when `swap`), met while its magnitude is
@@ -342,18 +348,6 @@ pub enum Constraint2D {
         geom: BodyPair,
         local1: Local,
         local2: Local,
-    },
-    /// Line-line perpendicularity — directions perpendicular.
-    Perpendicular {
-        geom: BodyPair,
-        dir1: Local,
-        dir2: Local,
-    },
-    /// Line-line parallelism — directions parallel.
-    Parallel {
-        geom: BodyPair,
-        dir1: Local,
-        dir2: Local,
     },
     /// Tangency of two circles, external (centres `r1 + r2` apart) or internal (`|r1 − r2|`
     /// apart). With fixed radii it is solved through the pieces of that centre distance;
@@ -455,24 +449,6 @@ pub enum Constraint2D {
         point: Local,
         line1: Local,
         line2: Local,
-    },
-    /// An oriented-angle limit between two vectors (a piece of the signed point-point
-    /// distance): the oriented angle θ from `v1` (on body a) to `v2` (on body b), wrapped
-    /// into [0, 2π), must stay out of the band between the wrapped `upper_bound` and the
-    /// wrapped `lower_bound`. Inside the band the error is the distance to the nearer band
-    /// edge (both limits of a pair report it), outside it zero. The row exists only while
-    /// the error is not zero: `w1·w2 − cos(target)` with the limit's own wrapped bound as
-    /// the target, or `cos(π/20)` as the target when the two vectors are not parallel
-    /// within the linear tolerance and turn the other way than the target's half-turn.
-    /// Met while the error is below the angular tolerance.
-    AngleLimit {
-        geom: BodyPair,
-        v1: Local,
-        v2: Local,
-        /// The upper limit of the pair (else the lower one).
-        upper: bool,
-        lower_bound: f64,
-        upper_bound: f64,
     },
     /// Symmetry: the midpoint of the two points lies on the line and the segment is
     /// perpendicular to it — two residual rows. `value` is the symmetry's own value (zero
@@ -943,14 +919,12 @@ impl Constraint2D {
             | Self::LineLineDistance { geom, .. }
             | Self::SignedLineLineDistance { geom, .. }
             | Self::SignedPointLineDistance { geom, .. }
-            | Self::DirectionAngle { geom, .. }
+            | Self::Angle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CircleDistance { geom, .. }
             | Self::SignedCircleDistance { geom, .. }
             | Self::OffsetCircles { geom, .. }
             | Self::CoincidentPoints { geom, .. }
-            | Self::Perpendicular { geom, .. }
-            | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
             | Self::TangentLineCircle { geom, .. }
             | Self::PointOnCircle { geom, .. }
@@ -960,7 +934,6 @@ impl Constraint2D {
             | Self::PointPointLimit { geom, .. }
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
-            | Self::AngleLimit { geom, .. }
             | Self::MirroredPoints { geom, .. }
             | Self::SymmetricCircles { geom, .. }
             | Self::SymmetricEllipses { geom, .. }
@@ -1027,17 +1000,11 @@ impl Constraint2D {
     }
 
     /// Whether the residual row at `row` of this constraint is an angular row (compared
-    /// against the angular tolerance rather than the linear one). Only `DirectionAngle`
-    /// carries angular rows.
+    /// against the angular tolerance rather than the linear one): an angle's row and a
+    /// line-line distance's second row.
     #[must_use]
     pub fn row_is_angular(&self, row: usize) -> bool {
-        matches!(
-            self,
-            Self::DirectionAngle { .. }
-                | Self::Parallel { .. }
-                | Self::Perpendicular { .. }
-                | Self::AngleLimit { .. }
-        ) && row == 0
+        matches!(self, Self::Angle { .. }) && row == 0
             || matches!(
                 self,
                 Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
@@ -1093,11 +1060,10 @@ impl Constraint2D {
     /// Whether the equation row at `row` is angular (see [`Self::row_is_angular`]).
     #[must_use]
     pub fn eq_row_is_angular(&self, row: usize) -> bool {
-        matches!(self, Self::DirectionAngle { .. }) && row == 0
-            || matches!(
-                self,
-                Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
-            ) && row == 1
+        matches!(
+            self,
+            Self::LineLineDistance { .. } | Self::SignedLineLineDistance { .. }
+        ) && row == 1
     }
 
     /// The target value of a value-carrying constraint.
@@ -1114,7 +1080,7 @@ impl Constraint2D {
             | Self::OffsetCircles { value, .. }
             | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
-            | Self::DirectionAngle { value, .. }
+            | Self::Angle { value, .. }
             | Self::MirroredPoints { value, .. }
             | Self::TangentLineCurve { value, .. } => Some(*value),
             _ => None,
@@ -1134,7 +1100,7 @@ impl Constraint2D {
             | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
             | Self::OffsetCircles { value, .. }
-            | Self::DirectionAngle { value, .. }
+            | Self::Angle { value, .. }
             | Self::MirroredPoints { value, .. }
             | Self::TangentLineCurve { value, .. } => Some(value),
             _ => None,
@@ -1228,32 +1194,32 @@ impl Constraint2D {
                 | Self::TangentLineCircle { .. }
                 | Self::TangentCircles { .. }
                 | Self::OffsetCircles { .. }
-                | Self::DirectionAngle { .. }
+                | Self::Angle { .. }
                 | Self::TangentLineCurve { .. }
         )
     }
 
     /// The order the one-body solve applies constraints in (lower first, ties in creation
-    /// order): angles at a multiple of π (and parallels) 0, other angles (and
-    /// perpendiculars, and mirrored points through their perpendicular piece) 2,
-    /// coincidences, point-point distances, point-line distances and tangencies 3, a point
-    /// on a line 6, equal radii 14.
+    /// order): angle equalities at a multiple of π 0, other angles (and mirrored points
+    /// through their perpendicular piece) 2, coincidences, point-point distances,
+    /// point-line distances and tangencies 3, a point on a line 6, equal radii 14.
     #[must_use]
     pub fn placement_priority(&self) -> u8 {
         match self {
-            Self::Parallel { .. } => 0,
-            Self::DirectionAngle { value, .. } => {
+            Self::Angle { value, mode, .. } => {
                 let pi = std::f64::consts::PI;
                 let k = (value / pi).round();
-                if (value - k * pi).abs() < 1e-12 { 0 } else { 2 }
+                if *mode == AngleMode::Equal && (value - k * pi).abs() < 1e-12 {
+                    0
+                } else {
+                    2
+                }
             }
-            Self::Perpendicular { .. }
-            | Self::MirroredPoints { .. }
+            Self::MirroredPoints { .. }
             | Self::SymmetricCircles { .. }
             | Self::SymmetricEllipses { .. }
             | Self::SymmetricDirections { .. }
-            | Self::SymmetricLines { .. }
-            | Self::AngleLimit { .. } => 2,
+            | Self::SymmetricLines { .. } => 2,
             Self::CoincidentPoints { .. }
             | Self::PointPointDistance { .. }
             | Self::PointLineDistance { .. }
@@ -1299,6 +1265,73 @@ impl Constraint2D {
         }
     }
 
+    /// An angle created the way the class stores it (see [`crate::angle::normalise`]):
+    /// type code `ty` (0 to 3), `value`, mode code `mode`; type 1 reverses `dir2`.
+    #[must_use]
+    pub fn angle(geom: BodyPair, dir1: Local, dir2: Local, ty: u8, value: f64, mode: u8) -> Self {
+        let (ty, mode, reverse) = crate::angle::normalise(ty, value, mode);
+        let dir2 = if reverse {
+            Local::dir(-dir2.x, -dir2.y)
+        } else {
+            dir2
+        };
+        Self::Angle {
+            geom,
+            dir1,
+            dir2,
+            ty,
+            value,
+            mode,
+            partner: None,
+        }
+    }
+
+    /// This angle paired with the limit of value `p` (any other constraint unchanged).
+    #[must_use]
+    pub fn with_partner(mut self, p: f64) -> Self {
+        if let Self::Angle { partner, .. } = &mut self {
+            *partner = Some(p);
+        }
+        self
+    }
+
+    /// What an angle holds, for its measures (`None` for any other constraint).
+    #[must_use]
+    pub fn angle_spec(&self) -> Option<AngleSpec> {
+        match self {
+            Self::Angle {
+                ty,
+                value,
+                mode,
+                partner,
+                ..
+            } => Some(AngleSpec {
+                ty: *ty,
+                mode: *mode,
+                value: *value,
+                partner: *partner,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The met test of an angle at the context's poses (`None` for any other
+    /// constraint, whose test reads its residual rows).
+    #[must_use]
+    pub fn angle_met<C: Ctx<f64>>(&self, ctx: &C) -> Option<bool> {
+        let Self::Angle {
+            geom, dir1, dir2, ..
+        } = self
+        else {
+            return None;
+        };
+        let (a, b) = (geom.body_a?, geom.body_b?);
+        let spec = self.angle_spec()?;
+        let w1 = ctx.pose(a).dir(*dir1);
+        let w2 = ctx.pose(b).dir(*dir2);
+        Some(crate::angle::met(&spec, w1, w2, ctx.lin(), ctx.ang()))
+    }
+
     /// Variant name of this constraint, used in transcript records (journal records
     /// carry the call identity). Exhaustive: adding a variant forces an update here.
     #[must_use]
@@ -1309,14 +1342,12 @@ impl Constraint2D {
             Self::LineLineDistance { .. } => "LineLineDistance",
             Self::SignedLineLineDistance { .. } => "SignedLineLineDistance",
             Self::SignedPointLineDistance { .. } => "SignedPointLineDistance",
-            Self::DirectionAngle { .. } => "DirectionAngle",
+            Self::Angle { .. } => "Angle",
             Self::EqualRadii { .. } => "EqualRadii",
             Self::CircleDistance { .. } => "CircleDistance",
             Self::SignedCircleDistance { .. } => "SignedCircleDistance",
             Self::OffsetCircles { .. } => "OffsetCircles",
             Self::CoincidentPoints { .. } => "CoincidentPoints",
-            Self::Perpendicular { .. } => "Perpendicular",
-            Self::Parallel { .. } => "Parallel",
             Self::TangentCircles { .. } => "TangentCircles",
             Self::TangentLineCircle { .. } => "TangentLineCircle",
             Self::PointOnCircle { .. } => "PointOnCircle",
@@ -1349,7 +1380,6 @@ impl Constraint2D {
             Self::TangentLineBSpline { .. } => "TangentLineBSpline",
             Self::PerpendicularLineCurve { .. } => "PerpendicularLineCurve",
             Self::TangentLineCurve { .. } => "TangentLineCurve",
-            Self::AngleLimit { .. } => "AngleLimit",
             Self::PointPointVarDistance { .. } => "PointPointVarDistance",
             Self::PointLineVarDistance { .. } => "PointLineVarDistance",
             Self::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
@@ -1461,14 +1491,12 @@ impl Constraint2D {
             | Self::LineLineDistance { geom, .. }
             | Self::SignedLineLineDistance { geom, .. }
             | Self::SignedPointLineDistance { geom, .. }
-            | Self::DirectionAngle { geom, .. }
+            | Self::Angle { geom, .. }
             | Self::EqualRadii { geom }
             | Self::CircleDistance { geom, .. }
             | Self::SignedCircleDistance { geom, .. }
             | Self::OffsetCircles { geom, .. }
             | Self::CoincidentPoints { geom, .. }
-            | Self::Perpendicular { geom, .. }
-            | Self::Parallel { geom, .. }
             | Self::TangentCircles { geom, .. }
             | Self::TangentLineCircle { geom, .. }
             | Self::PointOnCircle { geom, .. }
@@ -1478,7 +1506,6 @@ impl Constraint2D {
             | Self::PointPointLimit { geom, .. }
             | Self::PointLineLimit { geom, .. }
             | Self::PointOnLine { geom, .. }
-            | Self::AngleLimit { geom, .. }
             | Self::PointOnEllipse { geom, .. }
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
@@ -1624,7 +1651,6 @@ impl Constraint2D {
         let pt = |body: usize, l: Local| ctx.pose(body).point(l);
         let dir = |body: usize, l: Local| ctx.pose(body).dir(l);
         let pi = std::f64::consts::PI;
-        let two_pi = 2.0 * pi;
         let abs_if = |e: R| if equations { e } else { e.abs() };
         match self {
             Self::PointPointDistance {
@@ -1786,32 +1812,32 @@ impl Constraint2D {
                     if a.v() <= to_pi.v() { a } else { to_pi }
                 };
             }
-            Self::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value,
+            Self::Angle {
+                geom, dir1, dir2, ..
             } => {
-                let d1 = dir(geom.body_a.unwrap(), *dir1);
-                let d2 = dir(geom.body_b.unwrap(), *dir2);
-                // The target is normalised into (-π, π] and compared by magnitude with
-                // the unsigned angle between the directions: the sense of the turn
-                // does not matter.
-                let mut target = (value + pi).rem_euclid(two_pi) - pi;
-                if target == -pi {
-                    target = pi;
-                }
-                let target = target.abs();
-                let signed_angle = d1.cross(d2).atan2(d1.dot(d2));
-                out[0] = if equations {
-                    // Smooth form: the signed angle against the target on the side the
-                    // directions lie on, wrapped so a full turn is no error.
-                    let side = if signed_angle.v() < 0.0 { -1.0 } else { 1.0 };
-                    let e = signed_angle - side * target;
-                    let wrapped = (e.v() + pi).rem_euclid(two_pi) - pi;
-                    e + (wrapped - e.v())
+                let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
+                let d1 = dir(a, *dir1);
+                let d2 = dir(b, *dir2);
+                let spec = self.angle_spec().unwrap();
+                let w = [d1.val(), d2.val()];
+                out[0] = if !equations {
+                    R::c(crate::angle::error(&spec, w[0], w[1], ctx.lin(), ctx.ang()))
                 } else {
-                    signed_angle.abs() - target
+                    let l = [V2::new(dir1.x, dir1.y), V2::new(dir2.x, dir2.y)];
+                    match crate::angle::row_vectors(&spec, l, w, ctx.lin(), ctx.ang()) {
+                        None => R::c(0.0),
+                        Some(rv) => {
+                            let mut first = dir(a, Local::dir(rv.first.x, rv.first.y));
+                            let second = dir(b, Local::dir(rv.second.x, rv.second.y));
+                            // Parallel vectors give the row no slope: the first is
+                            // replaced by a fixed direction on its body.
+                            if crate::angle::is_parallel_to(first.val(), second.val(), ctx.ang()) {
+                                let s = crate::angle::parallel_stand_in();
+                                first = dir(a, Local::dir(s.x, s.y));
+                            }
+                            first.dot(second) - R::c(rv.target.cos())
+                        }
+                    }
                 };
             }
             Self::EqualRadii { geom } => {
@@ -1889,66 +1915,6 @@ impl Constraint2D {
                 } else {
                     out[0] = d.len();
                 }
-            }
-            Self::Perpendicular {
-                geom, dir1, dir2, ..
-            } => {
-                let d1 = dir(geom.body_a.unwrap(), *dir1);
-                let d2 = dir(geom.body_b.unwrap(), *dir2);
-                out[0] = if equations {
-                    d1.dot(d2)
-                } else {
-                    // The vector angle with π/2: the unsigned angle's distance from it.
-                    let a = d1.cross(d2).atan2(d1.dot(d2)).abs();
-                    (a - std::f64::consts::FRAC_PI_2).abs()
-                };
-            }
-            Self::Parallel {
-                geom, dir1, dir2, ..
-            } => {
-                let d1 = dir(geom.body_a.unwrap(), *dir1);
-                let d2 = dir(geom.body_b.unwrap(), *dir2);
-                out[0] = if equations {
-                    d1.cross(d2)
-                } else {
-                    // Undirected angle 0: the unsigned angle's distance from 0 or π.
-                    let a = d1.cross(d2).atan2(d1.dot(d2)).abs();
-                    let to_pi = (R::c(pi) - a).abs();
-                    if a.v() <= to_pi.v() { a } else { to_pi }
-                };
-            }
-            Self::AngleLimit {
-                geom,
-                v1,
-                v2,
-                upper,
-                lower_bound,
-                upper_bound,
-            } => {
-                let w1 = dir(geom.body_a.unwrap(), *v1);
-                let w2 = dir(geom.body_b.unwrap(), *v2);
-                let wrap = |t: f64| t.rem_euclid(two_pi);
-                let cross = w1.cross(w2);
-                let theta = wrap(cross.v().atan2(w1.dot(w2).v()));
-                let (u, l) = (wrap(*upper_bound), wrap(*lower_bound));
-                let e = if u < theta && theta < l {
-                    (theta - u).min(l - theta)
-                } else {
-                    0.0
-                };
-                out[0] = if !equations {
-                    R::c(e)
-                } else if e == 0.0 {
-                    R::c(0.0)
-                } else {
-                    let mut target = if *upper { u } else { l };
-                    if cross.v().abs() > ctx.lin()
-                        && ((target < pi && cross.v() < 0.0) || (target > pi && cross.v() > 0.0))
-                    {
-                        target = pi / 20.0;
-                    }
-                    w1.dot(w2) - target.cos()
-                };
             }
             Self::TangentCircles { geom, internal, .. } => {
                 let (a, b) = (geom.body_a.unwrap(), geom.body_b.unwrap());
@@ -2888,10 +2854,10 @@ mod tests {
     }
 
     #[test]
-    fn direction_angle_residual_signed() {
+    fn an_unsigned_angle_residual() {
         let mut bs = bodies();
         bs[1].angle = std::f64::consts::FRAC_PI_2;
-        let c = Constraint2D::DirectionAngle {
+        let c = Constraint2D::Angle {
             geom: BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
@@ -2899,6 +2865,9 @@ mod tests {
             dir1: Local::dir(1.0, 0.0),
             dir2: Local::dir(1.0, 0.0),
             value: std::f64::consts::FRAC_PI_2,
+            ty: AngleType::Unsigned,
+            mode: AngleMode::Equal,
+            partner: None,
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);
@@ -2906,7 +2875,7 @@ mod tests {
     }
 
     #[test]
-    fn direction_angle_residual_ignores_the_sense_of_the_turn() {
+    fn an_unsigned_angle_ignores_the_sense_of_the_turn() {
         // The residual compares the unsigned angle between the directions with the
         // magnitude of the normalised target, so a turn of +3π/4 meets a target of
         // -3π/4, and a target a full turn away (5π/4 ≡ -3π/4) too.
@@ -2914,7 +2883,7 @@ mod tests {
         let mut bs = bodies();
         bs[1].angle = 3.0 * quarter; // d2 at +3π/4
         for value in [-3.0 * quarter, 3.0 * quarter, 5.0 * quarter] {
-            let c = Constraint2D::DirectionAngle {
+            let c = Constraint2D::Angle {
                 geom: BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
@@ -2922,6 +2891,9 @@ mod tests {
                 dir1: Local::dir(1.0, 0.0),
                 dir2: Local::dir(1.0, 0.0),
                 value,
+                ty: AngleType::Unsigned,
+                mode: AngleMode::Equal,
+                partner: None,
             };
             let mut out = Vec::new();
             c.residuals(0, pose_fn(&bs, &radii()), &mut out);
@@ -2930,7 +2902,7 @@ mod tests {
             assert!(out[0].abs() < 1e-12, "target {value}: equation {}", out[0]);
         }
         // A 3π/4 turn against a π/4 target: the residual is the unsigned difference π/2.
-        let c = Constraint2D::DirectionAngle {
+        let c = Constraint2D::Angle {
             geom: BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
@@ -2938,6 +2910,9 @@ mod tests {
             dir1: Local::dir(1.0, 0.0),
             dir2: Local::dir(1.0, 0.0),
             value: -quarter,
+            ty: AngleType::Unsigned,
+            mode: AngleMode::Equal,
+            partner: None,
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);

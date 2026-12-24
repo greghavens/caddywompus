@@ -22,11 +22,9 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::LineLineDistance { .. } => "LineLineDistance",
         Constraint2D::SignedLineLineDistance { .. } => "SignedLineLineDistance",
         Constraint2D::SignedPointLineDistance { .. } => "SignedPointLineDistance",
-        Constraint2D::DirectionAngle { .. } => "DirectionAngle",
+        Constraint2D::Angle { .. } => "Angle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
         Constraint2D::CoincidentPoints { .. } => "CoincidentPoints",
-        Constraint2D::Perpendicular { .. } => "Perpendicular",
-        Constraint2D::Parallel { .. } => "Parallel",
         Constraint2D::TangentCircles { .. } => "TangentCircles",
         Constraint2D::TangentLineCircle { .. } => "TangentLineCircle",
         Constraint2D::PointOnCircle { .. } => "PointOnCircle",
@@ -40,7 +38,6 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
         Constraint2D::CircleDistance { .. } => "CircleDistance",
         Constraint2D::SignedCircleDistance { .. } => "SignedCircleDistance",
         Constraint2D::OffsetCircles { .. } => "OffsetCircles",
-        Constraint2D::AngleLimit { .. } => "AngleLimit",
         Constraint2D::PointPointVarDistance { .. } => "PointPointVarDistance",
         Constraint2D::PointLineVarDistance { .. } => "PointLineVarDistance",
         Constraint2D::SignedPointLineVarDistance { .. } => "SignedPointLineVarDistance",
@@ -76,17 +73,6 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
 /// label.
 fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     vec![
-        (
-            "AngleLimit",
-            Constraint2D::AngleLimit {
-                geom: geom(),
-                v1: Local::dir(1.0, 0.0),
-                v2: Local::dir(1.0, 0.0),
-                upper: true,
-                lower_bound: -3.0,
-                upper_bound: 3.0,
-            },
-        ),
         (
             "PointPointDistance",
             Constraint2D::PointPointDistance {
@@ -144,13 +130,15 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
-            "DirectionAngle",
-            Constraint2D::DirectionAngle {
-                geom: geom(),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(1.0, 0.0),
-                value: 0.0,
-            },
+            "Angle",
+            Constraint2D::angle(
+                geom(),
+                Local::dir(1.0, 0.0),
+                Local::dir(1.0, 0.0),
+                3,
+                0.0,
+                0,
+            ),
         ),
         ("EqualRadii", Constraint2D::EqualRadii { geom: geom() }),
         (
@@ -159,22 +147,6 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 geom: geom(),
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
-            },
-        ),
-        (
-            "Perpendicular",
-            Constraint2D::Perpendicular {
-                geom: geom(),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-            },
-        ),
-        (
-            "Parallel",
-            Constraint2D::Parallel {
-                geom: geom(),
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(2.0, 0.0),
             },
         ),
         (
@@ -753,10 +725,10 @@ fn every_variant_is_represented_once() {
             *n
         })
         .collect();
-    assert_eq!(names.len(), 52);
+    assert_eq!(names.len(), 49);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 52);
+    assert_eq!(names.len(), 49);
 }
 
 #[test]

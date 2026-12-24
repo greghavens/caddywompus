@@ -821,15 +821,17 @@ impl ConstraintSystem {
         match reference {
             None => self.bodies[body].lock_rotation(),
             Some(r) if r < self.bodies.len() && r != body => {
-                let lock = Constraint2D::DirectionAngle {
-                    geom: BodyPair {
+                let lock = Constraint2D::angle(
+                    BodyPair {
                         body_a: Some(r),
                         body_b: Some(body),
                     },
-                    dir1: Local::dir(1.0, 0.0),
-                    dir2: Local::dir(1.0, 0.0),
-                    value: 0.0,
-                };
+                    Local::dir(1.0, 0.0),
+                    Local::dir(1.0, 0.0),
+                    0,
+                    0.0,
+                    0,
+                );
                 self.add_hidden_lock(lock);
             }
             Some(_) => {}
@@ -3065,6 +3067,10 @@ impl ConstraintSystem {
     /// tolerance (angular rows against `angular_tolerance`, the rest against
     /// `linear_tolerance`). A residual of exactly the tolerance is unmet.
     fn constraint_met(&self, c: &Constraint2D) -> bool {
+        // An angle has its own met test; every other constraint reads its rows.
+        if let Some(met) = c.angle_met(&self.state().ctx()) {
+            return met;
+        }
         let rows = self.residual_rows_at_pose(c);
         self.rows_satisfied(c, &rows)
     }
@@ -3581,14 +3587,12 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::LineLineDistance { geom, .. }
         | Constraint2D::SignedLineLineDistance { geom, .. }
         | Constraint2D::SignedPointLineDistance { geom, .. }
-        | Constraint2D::DirectionAngle { geom, .. }
+        | Constraint2D::Angle { geom, .. }
         | Constraint2D::EqualRadii { geom }
         | Constraint2D::CircleDistance { geom, .. }
         | Constraint2D::SignedCircleDistance { geom, .. }
         | Constraint2D::OffsetCircles { geom, .. }
         | Constraint2D::CoincidentPoints { geom, .. }
-        | Constraint2D::Perpendicular { geom, .. }
-        | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
         | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnCircle { geom, .. }
@@ -3598,7 +3602,6 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointPointLimit { geom, .. }
         | Constraint2D::PointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
-        | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. }
         | Constraint2D::SymmetricCircles { geom, .. }
         | Constraint2D::SymmetricEllipses { geom, .. }
@@ -3759,9 +3762,17 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Number(*value));
         }
-        Constraint2D::DirectionAngle { geom, value, .. } => {
+        Constraint2D::Angle {
+            geom,
+            ty,
+            value,
+            mode,
+            ..
+        } => {
             push_geom(*geom);
+            args.push(JournalArg::Number(f64::from(ty.code())));
             args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Number(f64::from(mode.code())));
         }
         Constraint2D::EqualRadii { geom } => push_geom(*geom),
         Constraint2D::PointPointVarDistance { geom, var, .. }
@@ -3778,8 +3789,6 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(v as f64));
         }
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
-        Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
-        Constraint2D::Parallel { geom, .. } => push_geom(*geom),
         Constraint2D::TangentCircles {
             geom,
             internal,
@@ -3833,18 +3842,6 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Body(*line2_body));
             args.push(JournalArg::Number(*value));
             args.push(JournalArg::Flag(*at_most));
-        }
-        Constraint2D::AngleLimit {
-            geom,
-            upper,
-            lower_bound,
-            upper_bound,
-            ..
-        } => {
-            push_geom(*geom);
-            args.push(JournalArg::Flag(*upper));
-            args.push(JournalArg::Number(*lower_bound));
-            args.push(JournalArg::Number(*upper_bound));
         }
         Constraint2D::MirroredPoints {
             geom,
@@ -4792,6 +4789,9 @@ impl AttemptProblem for SystemProblem<'_> {
             && self.system.own_rows_met(ctx)
             && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
+                if let Some(met) = c.angle_met(&ctx) {
+                    return met;
+                }
                 c.residuals(0, ctx, &mut rows);
                 self.system.rows_satisfied(c, &rows)
             })
@@ -5508,15 +5508,17 @@ mod tests {
         g.set_grounded(true);
         s.add_body(g);
         s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::dir(1.0, 0.0),
-            dir2: Local::dir(1.0, 0.0),
-            value: std::f64::consts::FRAC_PI_2,
-        })
+            Local::dir(1.0, 0.0),
+            Local::dir(1.0, 0.0),
+            0,
+            std::f64::consts::FRAC_PI_2,
+            0,
+        ))
         .unwrap();
         s.solve().unwrap();
         let b = s.body(1).unwrap();
@@ -5546,15 +5548,17 @@ mod tests {
                 line2_body: 1,
                 value: 0.5,
             },
-            Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-                value: 1.0,
-            },
+                Local::dir(1.0, 0.0),
+                Local::dir(0.0, 1.0),
+                0,
+                1.0,
+                0,
+            ),
         ];
         let st = s.state();
         let us = [
@@ -6004,15 +6008,17 @@ mod tests {
         })
         .unwrap();
         assert!(!s.is_fully_constrained().unwrap());
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
-            value: 0.0,
-        })
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
+            0.0,
+            0,
+        ))
         .unwrap();
         assert!(s.is_fully_constrained().unwrap());
     }
@@ -6029,15 +6035,17 @@ mod tests {
         let value = std::f64::consts::PI - 0.3;
         let free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
         s.add_body(free);
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
             value,
-        })
+            0,
+        ))
         .unwrap();
         assert!(s.all_constraints_met());
         let before = s.body(1).unwrap().angle;
@@ -6207,15 +6215,17 @@ mod tests {
             .unwrap_err();
         assert!(matches!(out_of_range, SolverError::InvalidHandle));
         let missing_pair = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: None,
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap_err();
         assert!(matches!(missing_pair, SolverError::InvalidHandle));
         let out_of_range_field = s
@@ -6632,15 +6642,17 @@ mod tests {
             })
             .unwrap();
         let h_angle = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap();
         assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 3);
         assert!(s.is_fully_constrained().unwrap());

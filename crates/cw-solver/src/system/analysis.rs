@@ -222,9 +222,10 @@ impl ConstraintSystem {
                     }
                     let angular = matches!(
                         c,
-                        Constraint2D::DirectionAngle { .. }
-                            | Constraint2D::Perpendicular { .. }
-                            | Constraint2D::Parallel { .. }
+                        Constraint2D::Angle {
+                            mode: crate::angle::AngleMode::Equal,
+                            ..
+                        }
                     );
                     let ready = if angular {
                         others.iter().all(|&o| held[o] || rot[o] == 0)
@@ -281,15 +282,17 @@ impl ConstraintSystem {
                 for sign in [1.0, -1.0] {
                     drives.push((
                         anchor(0.0, 0.0, ba + sign * delta),
-                        Constraint2D::DirectionAngle {
-                            geom: BodyPair {
+                        Constraint2D::angle(
+                            BodyPair {
                                 body_a: None,
                                 body_b: Some(body),
                             },
-                            dir1: Local::dir(1.0, 0.0),
-                            dir2: Local::dir(1.0, 0.0),
-                            value: 0.0,
-                        },
+                            Local::dir(1.0, 0.0),
+                            Local::dir(1.0, 0.0),
+                            0,
+                            0.0,
+                            0,
+                        ),
                     ));
                 }
             }
@@ -360,16 +363,22 @@ fn with_helper(c: Constraint2D, helper: usize) -> Constraint2D {
         body_b: g.body_b.or(Some(helper)),
     };
     match c {
-        Constraint2D::DirectionAngle {
+        Constraint2D::Angle {
             geom,
             dir1,
             dir2,
+            ty,
             value,
-        } => Constraint2D::DirectionAngle {
+            mode,
+            partner,
+        } => Constraint2D::Angle {
             geom: fill(geom),
             dir1,
             dir2,
+            ty,
             value,
+            mode,
+            partner,
         },
         Constraint2D::PointOnLine {
             geom,
@@ -433,11 +442,9 @@ fn remove_freedoms(
     match c {
         // A limit removes nothing; equal point-line distances are only ever a piece of
         // a symmetry, which the analysis reads in their place.
-        Constraint2D::AngleLimit { .. } | Constraint2D::EqualPointLineDistances { .. } => {}
-        Constraint2D::DirectionAngle { .. }
-        | Constraint2D::SymmetricDirections { .. }
-        | Constraint2D::Perpendicular { .. }
-        | Constraint2D::Parallel { .. } => {
+        Constraint2D::Angle { mode, .. } if *mode != crate::angle::AngleMode::Equal => {}
+        Constraint2D::EqualPointLineDistances { .. } => {}
+        Constraint2D::Angle { .. } | Constraint2D::SymmetricDirections { .. } => {
             if *rot > 0 {
                 *rot = 0;
             }

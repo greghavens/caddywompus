@@ -128,10 +128,7 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         | C::SignedPointLineVarDistance { .. } => code::SIGNED_POINT_LINE,
         C::LineLineDistance { .. } => code::LINE_LINE,
         C::SignedLineLineDistance { .. } => code::SIGNED_LINE_LINE,
-        C::DirectionAngle { .. }
-        | C::Parallel { .. }
-        | C::Perpendicular { .. }
-        | C::AngleLimit { .. } => code::ANGLE,
+        C::Angle { .. } => code::ANGLE,
         C::CoincidentPoints { .. } => code::COINCIDENT,
         C::PointOnCircle { .. } => code::POINT_ON_CIRCLE,
         C::TangentLineCircle { .. } => code::TANGENT_LINE_CIRCLE,
@@ -230,33 +227,14 @@ impl ConstraintSystem {
             .unwrap_or(BodyKind::None)
     }
 
-    /// The reference kind and value of an angle between directions: kind 0 a directed
-    /// angle, 2 an angle of either sense (parallel at a multiple of π), 3 a directed
-    /// angle given as such.
-    pub(super) fn angle_kind_value(&self, c: &Constraint2D) -> Option<(u8, f64)> {
-        use Constraint2D as C;
-        match c {
-            C::DirectionAngle { value, .. } => Some((3, *value)),
-            C::Parallel { .. } => Some((2, 0.0)),
-            C::Perpendicular { .. } => Some((2, std::f64::consts::FRAC_PI_2)),
-            C::AngleLimit {
-                upper,
-                lower_bound,
-                upper_bound,
-                ..
-            } => Some((2, if *upper { *upper_bound } else { *lower_bound })),
-            _ => None,
-        }
-    }
-
     /// The mode of constraint `id`: 0 for an equality, non-zero for a bound.
     pub(super) fn constraint_mode(&self, id: usize, c: &Constraint2D) -> u8 {
         use Constraint2D as C;
         match c {
             C::PointPointLimit { .. }
             | C::PointLineLimit { .. }
-            | C::SignedPointLineLimit { .. }
-            | C::AngleLimit { .. } => 1,
+            | C::SignedPointLineLimit { .. } => 1,
+            C::Angle { mode, .. } => mode.code(),
             C::TangentLineCircle { mode, .. } => *mode,
             _ => match self.distance_mode(id) {
                 DistanceMode::Equal => 0,
@@ -369,10 +347,7 @@ impl ConstraintSystem {
             | C::SignedLineLineDistance { a1, a2, b1, b2, .. } => {
                 vec![line(a, a1, a2), line(b, b1, b2)]
             }
-            C::DirectionAngle { dir1, dir2, .. }
-            | C::Parallel { dir1, dir2, .. }
-            | C::Perpendicular { dir1, dir2, .. } => vec![vector(a, dir1), vector(b, dir2)],
-            C::AngleLimit { v1, v2, .. } => vec![vector(a, v1), vector(b, v2)],
+            C::Angle { dir1, dir2, .. } => vec![vector(a, dir1), vector(b, dir2)],
             C::CircleDistance { .. }
             | C::SignedCircleDistance { .. }
             | C::OffsetCircles { .. }

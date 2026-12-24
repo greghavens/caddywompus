@@ -463,8 +463,8 @@ impl ConstraintSystem {
                     };
                     let perpendicular = self.first_on(l, Some(m), |id3, c3| {
                         self.plain_of(id3, c3, k::ANGLE, true)
-                            && self.angle_kind_value(c3).is_some_and(|(_, a)| {
-                                (a.abs() - std::f64::consts::FRAC_PI_2).abs() < lin
+                            && c3.angle_spec().is_some_and(|s| {
+                                (s.value.abs() - std::f64::consts::FRAC_PI_2).abs() < lin
                             })
                     });
                     if perpendicular.is_some() {
@@ -1654,15 +1654,17 @@ impl ConstraintSystem {
                     ),
                     (
                         self.next_seq(),
-                        Constraint2D::DirectionAngle {
-                            geom: pair(lb, cb),
-                            dir1: Local::dir(local.x, local.y),
-                            dir2: Local::dir(c1.x, c1.y),
-                            value: match c {
+                        Constraint2D::angle(
+                            pair(lb, cb),
+                            Local::dir(local.x, local.y),
+                            Local::dir(c1.x, c1.y),
+                            0,
+                            match c {
                                 Constraint2D::TangentLineCurve { value, .. } => *value,
                                 _ => std::f64::consts::FRAC_PI_2,
                             },
-                        },
+                            0,
+                        ),
                     ),
                 ];
                 (Shape::Single, pieces)
@@ -1743,13 +1745,19 @@ impl ConstraintSystem {
                     self.set_stands_for(s2 - HELPER_BASE, &[a, b]);
                     let end = pa.plus(u.scale(v));
                     let w = lp(ab);
-                    let limit = |upper: bool| Constraint2D::AngleLimit {
-                        geom: pair(s1, s2),
-                        v1: w,
-                        v2: w,
-                        upper,
-                        lower_bound: 10.0 * ang - std::f64::consts::PI,
-                        upper_bound: std::f64::consts::PI - 10.0 * ang,
+                    // A directed band: at least 10·ang − π (the lower limit), at most
+                    // π − 10·ang (the upper), each paired with the other.
+                    let lower = 10.0 * ang - std::f64::consts::PI;
+                    let upper_value = std::f64::consts::PI - 10.0 * ang;
+                    let limit = |upper: bool| {
+                        let (value, partner) = if upper {
+                            (upper_value, lower)
+                        } else {
+                            (lower, upper_value)
+                        };
+                        let mode = if upper { 1 } else { 2 };
+                        Constraint2D::angle(pair(s1, s2), w, w, 3, value, mode)
+                            .with_partner(partner)
                     };
                     let pieces = vec![
                         (self.next_seq(), coincidence(a, *local1, s1, lp(pa))),
@@ -1979,11 +1987,14 @@ impl ConstraintSystem {
                     return (Shape::Direct, Vec::new());
                 };
                 let v = *value;
-                let parallel = Constraint2D::Parallel {
-                    geom: pair(ba, bb),
-                    dir1: Local::dir(a2.x - a1.x, a2.y - a1.y),
-                    dir2: Local::dir(b2.x - b1.x, b2.y - b1.y),
-                };
+                let parallel = Constraint2D::angle(
+                    pair(ba, bb),
+                    Local::dir(a2.x - a1.x, a2.y - a1.y),
+                    Local::dir(b2.x - b1.x, b2.y - b1.y),
+                    2,
+                    0.0,
+                    0,
+                );
                 // Created at zero: when other zero distances already put a point on both
                 // lines, only the parallel piece is built.
                 if self.zero_lines.contains(&id) && self.lines_already_joined(c) {
@@ -2028,11 +2039,14 @@ impl ConstraintSystem {
                     return (Shape::Direct, Vec::new());
                 };
                 let v = *value;
-                let parallel = Constraint2D::Parallel {
-                    geom: pair(ba, bb),
-                    dir1: Local::dir(a2.x - a1.x, a2.y - a1.y),
-                    dir2: Local::dir(b2.x - b1.x, b2.y - b1.y),
-                };
+                let parallel = Constraint2D::angle(
+                    pair(ba, bb),
+                    Local::dir(a2.x - a1.x, a2.y - a1.y),
+                    Local::dir(b2.x - b1.x, b2.y - b1.y),
+                    2,
+                    0.0,
+                    0,
+                );
                 let pa1 = self.world_point(ba, *a1);
                 let da = self.world_point(ba, *a2).minus(pa1);
                 let pb1 = self.world_point(bb, *b1);
@@ -2180,11 +2194,7 @@ impl ConstraintSystem {
                     ),
                     (
                         self.next_seq(),
-                        Constraint2D::Parallel {
-                            geom: pair(s1, s2),
-                            dir1: lp(u1),
-                            dir2: lp(u2),
-                        },
+                        Constraint2D::angle(pair(s1, s2), lp(u1), lp(u2), 2, 0.0, 0),
                     ),
                     (
                         self.next_seq(),
@@ -2480,12 +2490,14 @@ impl ConstraintSystem {
                 );
                 // The stick's copy of the line direction keeps a zero angle to it (the same
                 // sense).
-                let parallel = Constraint2D::DirectionAngle {
-                    geom: pair(lb, s),
-                    dir1: Local::dir(line2.x - line1.x, line2.y - line1.y),
-                    dir2: lp(d.unit()),
-                    value: 0.0,
-                };
+                let parallel = Constraint2D::angle(
+                    pair(lb, s),
+                    Local::dir(line2.x - line1.x, line2.y - line1.y),
+                    lp(d.unit()),
+                    0,
+                    0.0,
+                    0,
+                );
                 let origin = Local::pt(0.0, 0.0);
                 let mut pieces = if self.radii_fixed(c) {
                     vec![
@@ -2606,11 +2618,14 @@ impl ConstraintSystem {
             (self.next_seq(), coincidence(point_body, point, s, lp(p))),
             (
                 self.next_seq(),
-                Constraint2D::Parallel {
-                    geom: pair(s, lb),
-                    dir1: lp(d.unit()),
-                    dir2: Local::dir(line2.x - line1.x, line2.y - line1.y),
-                },
+                Constraint2D::angle(
+                    pair(s, lb),
+                    lp(d.unit()),
+                    Local::dir(line2.x - line1.x, line2.y - line1.y),
+                    2,
+                    0.0,
+                    0,
+                ),
             ),
             (
                 self.next_seq(),
@@ -2791,8 +2806,12 @@ impl ConstraintSystem {
                     *lb = *local2;
                 }
                 if let Some(s2) = s2_pose
-                    && let Some((_, Constraint2D::AngleLimit { v1, v2, .. })) =
-                        prep.pieces.get_mut(2)
+                    && let Some((
+                        _,
+                        Constraint2D::Angle {
+                            dir1: v1, dir2: v2, ..
+                        },
+                    )) = prep.pieces.get_mut(2)
                 {
                     // Only the lower limit's vectors follow the geometry.
                     *v1 = dir_to_local(stick, ab);
@@ -2819,7 +2838,7 @@ impl ConstraintSystem {
                 ) {
                     (
                         Some((_, Constraint2D::CoincidentPoints { local2, .. })),
-                        Some((_, Constraint2D::Parallel { dir1, .. })),
+                        Some((_, Constraint2D::Angle { dir1, .. })),
                         Some((_, Constraint2D::PointOnLine { point, .. })),
                     ) => (*local2, *point, *dir1),
                     _ => return,
@@ -2999,11 +3018,7 @@ impl ConstraintSystem {
             let line_dir = dir_to_local(self.pose_of(lb), n);
             pieces.push((
                 self.next_seq(),
-                Constraint2D::Parallel {
-                    geom: pair(s, lb),
-                    dir1: along,
-                    dir2: line_dir,
-                },
+                Constraint2D::angle(pair(s, lb), along, line_dir, 2, 0.0, 0),
             ));
             let second = mid.plus(dir.scale(v.min(0.0)));
             for ((body, local), on) in [((b1, l1), mid), ((b2, l2), second)] {
@@ -3196,9 +3211,8 @@ impl ConstraintSystem {
         for m in ms {
             let perpendicular = self.first_on(l, Some(m), |id, c| {
                 self.plain_of(id, c, super::body_kinds::code::ANGLE, true)
-                    && self
-                        .angle_kind_value(c)
-                        .is_some_and(|(_, a)| (a.abs() - std::f64::consts::FRAC_PI_2).abs() < lin)
+                    && c.angle_spec()
+                        .is_some_and(|s| (s.value.abs() - std::f64::consts::FRAC_PI_2).abs() < lin)
             });
             if perpendicular.is_none() {
                 continue;
@@ -3335,11 +3349,14 @@ impl ConstraintSystem {
         // Without such a distance nothing is made.
         let (_, c1) = first?;
         let (_, _, _, _, ld) = self.point_and_line(&c1)?;
-        let mut pieces = vec![Constraint2D::Perpendicular {
-            geom: pair(l, lb),
-            dir1: dir_to_local(self.pose_of(l), ld),
-            dir2: dir_to_local(self.pose_of(lb), axis.1),
-        }];
+        let mut pieces = vec![Constraint2D::angle(
+            pair(l, lb),
+            dir_to_local(self.pose_of(l), ld),
+            dir_to_local(self.pose_of(lb), axis.1),
+            2,
+            std::f64::consts::FRAC_PI_2,
+            0,
+        )];
         pieces.extend(self.equal_distance_pair([(b1, l1), (b2, l2)], lb, a, b, axis, 0.0));
         Some(pieces)
     }
@@ -3485,11 +3502,14 @@ impl ConstraintSystem {
             let body = lines[k].0;
             pieces.push((
                 self.next_seq(),
-                Constraint2D::Parallel {
-                    geom: pair(body, s[k]),
-                    dir1: dir_to_local(self.pose_of(body), n),
-                    dir2: Local::dir(d.x, d.y),
-                },
+                Constraint2D::angle(
+                    pair(body, s[k]),
+                    dir_to_local(self.pose_of(body), n),
+                    Local::dir(d.x, d.y),
+                    2,
+                    0.0,
+                    0,
+                ),
             ));
         }
         let (_, first) =
@@ -3547,12 +3567,14 @@ impl ConstraintSystem {
         for k in 0..2 {
             angles.push((
                 self.next_seq(),
-                Constraint2D::DirectionAngle {
-                    geom: pair(bodies[k], s[k]),
-                    dir1: dirs[k],
-                    dir2: Local::dir(v[k].x, v[k].y),
-                    value: 0.0,
-                },
+                Constraint2D::angle(
+                    pair(bodies[k], s[k]),
+                    dirs[k],
+                    Local::dir(v[k].x, v[k].y),
+                    0,
+                    0.0,
+                    0,
+                ),
             ));
         }
         let (_, sym) = self.mirrored_points(
@@ -3726,11 +3748,14 @@ impl ConstraintSystem {
         vec![
             (
                 self.next_seq(),
-                Constraint2D::Parallel {
-                    geom: pair(b, lb),
-                    dir1: dir_to_local(self.pose_of(b), u),
-                    dir2: dir_to_local(self.pose_of(lb), n),
-                },
+                Constraint2D::angle(
+                    pair(b, lb),
+                    dir_to_local(self.pose_of(b), u),
+                    dir_to_local(self.pose_of(lb), n),
+                    2,
+                    0.0,
+                    0,
+                ),
             ),
             (
                 self.next_seq(),
@@ -4120,7 +4145,7 @@ mod tests {
         s.prepare();
         assert_eq!(
             kinds(&s, h.id),
-            ["Parallel", "CoincidentPoints", "Parallel", "PointOnLine"]
+            ["Angle", "CoincidentPoints", "Angle", "PointOnLine"]
         );
         assert!(matches!(
             s.prepared[&h.id].shape,
@@ -4137,7 +4162,7 @@ mod tests {
         let mut s = system();
         let h = s.add_constraint(lines(0.0)).unwrap();
         s.prepare();
-        assert_eq!(kinds(&s, h.id), ["Parallel", "PointOnLine"]);
+        assert_eq!(kinds(&s, h.id), ["Angle", "PointOnLine"]);
     }
 
     #[test]
@@ -4162,7 +4187,7 @@ mod tests {
         s.bodies[1] = RigidBody::new(1, 0.0, 0.0, 0.0);
         let h = s.add_constraint(lines(0.0)).unwrap();
         s.prepare();
-        assert_eq!(kinds(&s, h.id), ["Parallel"]);
+        assert_eq!(kinds(&s, h.id), ["Angle"]);
     }
 
     #[test]

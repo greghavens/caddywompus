@@ -37,6 +37,7 @@
 use super::body_kinds::{self, BodyKind, code};
 use super::{ConstraintStatus, ConstraintSystem, JournalArg, SolverError, sorted_unique};
 use crate::constraints::Constraint2D;
+use crate::constraints::Ctx as _;
 
 /// The fewest bodies a side must have for the rank to decide whether a met constraint is
 /// redundant when one of its bodies is neither a point body nor a line body.
@@ -287,53 +288,63 @@ impl ConstraintSystem {
         new: usize,
         excluded: &[usize],
     ) -> Result<Option<ConstraintStatus>, SolverError> {
-        let Some(Constraint2D::DirectionAngle {
-            geom,
-            dir1,
-            dir2,
-            value,
-        }) = self.constraint(new).cloned()
+        let Some(
+            c @ Constraint2D::Angle {
+                geom, dir1, dir2, ..
+            },
+        ) = self.constraint(new).cloned()
         else {
             return Ok(None);
         };
-        let angular_tol = self.tol.angular_tolerance();
-        let current = {
-            let probe = Constraint2D::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value: 0.0,
-            };
-            // With a zero target the residual is the unsigned angle itself.
-            self.residual_rows_at_pose(&probe)[0]
+        let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+            return Ok(None);
         };
-        let pi = std::f64::consts::PI;
-        let mut target = (value + pi).rem_euclid(2.0 * pi) - pi;
-        if target == -pi {
-            target = pi;
-        }
-        let target = target.abs();
-        let change = target - current;
-        if change.abs() < MAX_ANGLE_STEP + angular_tol {
+        let Some(spec) = c.angle_spec() else {
+            return Ok(None);
+        };
+        let angular_tol = self.tol.angular_tolerance();
+        let lin = self.tol.linear_tolerance();
+        let (w1, w2) = {
+            let st = self.state();
+            let ctx = st.ctx();
+            (ctx.pose(a).dir(dir1), ctx.pose(b).dir(dir2))
+        };
+        // Stepping starts when the error is at least the step plus the tolerance.
+        let error = crate::angle::error(&spec, w1, w2, lin, angular_tol);
+        if angular_tol > error.abs() - MAX_ANGLE_STEP {
             return Ok(None);
         }
+        let value = spec.value;
+        let current = crate::angle::measure(spec.ty, w1, w2, lin);
+        // The walk heads for the value wrapped into (−π, π], or the value itself when that
+        // is nearer the current angle.
+        let wrapped = crate::angle::wrap_pi(value);
+        let target = if (wrapped - current).abs() > (value - current).abs() {
+            value
+        } else {
+            wrapped
+        };
+        let change = target - current;
+        let sign = if target < current { -1.0 } else { 1.0 };
         let steps = ((change.abs() / MAX_ANGLE_STEP).floor() as usize + 1).min(MAX_ANGLE_STEPS);
+        let mut status = ConstraintStatus::Solved;
         for i in 1..=steps {
-            let mut step_target = current + change * i as f64 / steps as f64;
-            if step_target.abs() < angular_tol {
+            let mut step_target = i as f64 * (change.abs() * sign / steps as f64) + current;
+            if i != steps && step_target.abs() < angular_tol {
                 step_target += ANGLE_NUDGE;
             }
-            self.write_value(new, if i == steps { value } else { step_target });
-            let status = match self.free_cluster_path(&[new], excluded)? {
+            self.write_value(new, step_target);
+            status = match self.free_cluster_path(&[new], excluded)? {
                 Some(s) => s,
                 None => self.main_path(&[new], excluded, false, 0.0, true)?.status,
             };
             if !status.is_success() {
-                self.write_value(new, value);
-                return Ok(Some(status));
+                break;
             }
         }
-        Ok(Some(ConstraintStatus::Solved))
+        // The value itself goes back at the end of the walk.
+        self.write_value(new, value);
+        Ok(Some(status))
     }
 
     /// Writes a constraint's target value without journaling it.

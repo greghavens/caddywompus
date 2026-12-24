@@ -20,17 +20,6 @@ use crate::system::{ConstraintStatus, ConstraintSystem, SolverError};
 /// A point or direction in sketch coordinates.
 pub type Xy = (f64, f64);
 
-/// The kind of a vector-vector angle constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AngleKind {
-    /// The vectors are perpendicular.
-    Perpendicular = 1,
-    /// The vectors are parallel.
-    Parallel = 2,
-    /// The vectors make the given angle.
-    Angle = 3,
-}
-
 /// The outcome of moving a new or changed constraint in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveOutcome {
@@ -229,35 +218,28 @@ impl SketchVcsInterface {
         self.add(c)
     }
 
-    /// An angle constraint between vector `v1` of `body1` and vector `v2` of `body2`:
-    /// perpendicular, parallel, or the angle `angle` (radians; its sign gives the sense,
-    /// which the angle row does not check). Returns the constraint handle.
+    /// An angle constraint between vector `v1` of `body1` and vector `v2` of `body2` of type
+    /// `ty` (0 the unsigned angle, 1 the same with `v2` reversed, 2 either sense, 3 the
+    /// directed angle), value `angle` (radians) and mode `mode` (0 equal, 1 at most, 2 at
+    /// least); see [`crate::angle`]. Returns the constraint handle.
     ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for an unknown body.
+    #[allow(clippy::too_many_arguments)]
     pub fn ang_vec_vec(
         &mut self,
         body1: usize,
         v1: Xy,
         body2: usize,
         v2: Xy,
-        kind: AngleKind,
+        ty: u8,
         angle: f64,
+        mode: u8,
     ) -> Result<usize, SolverError> {
         let geom = Self::pair(body1, body2);
         let dir1 = self.local_dir(body1, v1)?;
         let dir2 = self.local_dir(body2, v2)?;
-        let c = match kind {
-            AngleKind::Perpendicular => Constraint2D::Perpendicular { geom, dir1, dir2 },
-            AngleKind::Parallel => Constraint2D::Parallel { geom, dir1, dir2 },
-            AngleKind::Angle => Constraint2D::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value: angle,
-            },
-        };
-        self.add(c)
+        self.add(Constraint2D::angle(geom, dir1, dir2, ty, angle, mode))
     }
 
     /// Point `p` of `point_body` held on the circle of `circle` (centred on that body's
@@ -432,7 +414,7 @@ mod tests {
         let line = s.create_rbody((0.0, 0.0), 0.2);
         let dir = (0.2f64.cos(), 0.2f64.sin());
         let h = s
-            .ang_vec_vec(line, dir, axis, (1.0, 0.0), AngleKind::Parallel, 0.0)
+            .ang_vec_vec(line, dir, axis, (1.0, 0.0), 2, 0.0, 0)
             .expect("parallel");
         assert_eq!(s.solve_new(h).expect("solve"), SolveOutcome::Solved);
         let (_, _, a) = s.body_pose(line).expect("pose");
