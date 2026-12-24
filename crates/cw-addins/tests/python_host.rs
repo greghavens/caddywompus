@@ -255,4 +255,73 @@ def stop(context):
             .any(|line| line.contains("ValueError: broken") && line.contains("Traceback")),
         "{lines:?}"
     );
+
+    // The text commands run scripts directly, and a script can run text commands itself.
+    let processor = cw_textcmd::TextCommandProcessor::new();
+    cw_addins::textcmd::register(&processor, &manager, std::time::Duration::from_millis(1));
+    let scratch = dir.path().join("scratch");
+    python::commands::register(
+        &processor,
+        python::commands::RunScriptFolders {
+            scripts: vec![dir.path().join("scripts")],
+            ..Default::default()
+        },
+        scratch,
+    );
+    let scripts = dir.path().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        scripts.join("direct.py"),
+        "import json\nprint('body', __name__.startswith('__main__'))\n\
+         def run(context):\n    print('run', json.dumps(context, sort_keys=True))\n",
+    )
+    .unwrap();
+    std::fs::write(scripts.join("args.json"), r#"{"a": 1}"#).unwrap();
+    std::fs::write(scripts.join("broken.py"), "raise KeyError('k')\n").unwrap();
+    let run = |line: &str| processor.execute(line, cw_textcmd::Origin::External);
+    let result = run("Python.RunScript direct.py");
+    assert!(result.is_ok(), "{}", result.text);
+    assert_eq!(
+        result.text,
+        "body True\nrun {\"IsApplicationStartup\": false}\n"
+    );
+    let json = scripts.join("args.json");
+    let result = run(&format!(
+        "Python.RunScript direct.py \"{}\"",
+        json.display()
+    ));
+    assert!(result.text.contains("\"a\": 1"), "{}", result.text);
+    let result = run("Python.RunScript broken.py");
+    assert!(!result.is_ok());
+    assert!(result.text.contains("KeyError"), "{}", result.text);
+    assert!(run("Python.RunScript broken.py /ignoreError").is_ok());
+    assert!(!run("Python.RunScript").is_ok());
+    assert!(!run("Python.RunScript nowhere.py").is_ok());
+    // Palette-only commands are refused from outside the palette.
+    assert!(!run("Python.Stats").is_ok());
+    let palette = |line: &str| processor.execute(line, cw_textcmd::Origin::Palette);
+    assert!(palette("Python.Background /On").text.contains("enabled"));
+    assert!(palette("Python.Stats").text.contains("created 0"));
+    // A script calls a text command through the application object.
+    std::fs::write(
+        scripts.join("nested.py"),
+        "import cw.core\ndef run(context):\n    \
+         print(cw.core.Application.get().executeTextCommand('APIDebug.RecordType 9'))\n",
+    )
+    .unwrap();
+    let mut session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    let weak = Rc::downgrade(&processor);
+    session.text_commands = Some(Rc::new(move |line: &str| {
+        let processor = weak.upgrade().unwrap();
+        let result = processor.execute(line, cw_textcmd::Origin::External);
+        if result.is_ok() {
+            Ok(result.text)
+        } else {
+            Err(cw_addins::error::AddinError::bad_call(result.text))
+        }
+    }));
+    install_session(session);
+    let result = run("Python.RunScript nested.py");
+    assert!(result.is_ok(), "{}", result.text);
+    assert_eq!(cw_addins::textcmd::recorded_type(), Some(9));
 }

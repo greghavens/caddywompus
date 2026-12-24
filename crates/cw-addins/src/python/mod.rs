@@ -28,6 +28,7 @@
 //! Stopping a program removes its module, and every module imported relative to it, from
 //! `sys.modules`.
 
+pub mod commands;
 pub mod native;
 
 use std::ffi::{CString, c_int};
@@ -42,6 +43,7 @@ use pyo3::types::{PyDict, PyList, PyModule};
 
 use crate::hosts::{
     ContextArgument, ModuleLoader, ProgramFailure, ProgramModule, ProgramRuntime, ProgramSpec,
+    sandbox_module_name,
 };
 
 /// The interpreter version the host embeds.
@@ -330,6 +332,158 @@ pub fn running_version() -> (u8, u8, u8) {
     })
 }
 
+/// Creates the sandbox module `name` for the file `entry` and enters it in `sys.modules`:
+/// its `__builtins__` is the `builtins` module, `__file__` the entry path, `__name__` the
+/// module name and `__path__` the entry's folder.
+fn sandbox_module<'py>(
+    py: Python<'py>,
+    name: &str,
+    entry: &Path,
+) -> PyResult<Bound<'py, PyModule>> {
+    let module = PyModule::new(py, name)?;
+    let folder = entry.parent().map(path_text).unwrap_or_default();
+    module.setattr("__builtins__", py.import("builtins")?)?;
+    module.setattr("__file__", path_text(entry))?;
+    module.setattr("__name__", name)?;
+    module.setattr("__path__", PyList::new(py, [folder])?)?;
+    py.import("sys")?
+        .getattr("modules")?
+        .set_item(name, &module)?;
+    Ok(module)
+}
+
+/// Compiles the file `entry` and executes it in `module`'s namespace.
+fn execute_file(py: Python<'_>, module: &Bound<'_, PyModule>, entry: &Path) -> PyResult<()> {
+    let source = std::fs::read(entry)
+        .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))?;
+    let builtins = py.import("builtins")?;
+    let code = builtins.call_method1(
+        "compile",
+        (
+            pyo3::types::PyBytes::new(py, &source),
+            path_text(entry),
+            "exec",
+        ),
+    )?;
+    builtins.call_method1("exec", (code, module.dict()))?;
+    Ok(())
+}
+
+/// Takes what was written to `sys.stdout` and `sys.stderr` since the last take, in that
+/// order, and empties both.
+#[must_use]
+pub fn take_output(py: Python<'_>) -> String {
+    let Ok(sys) = py.import("sys") else {
+        return String::new();
+    };
+    let mut output = String::new();
+    for stream in ["stdout", "stderr"] {
+        let Ok(buffer) = sys.getattr(stream) else {
+            continue;
+        };
+        if let Ok(text) = buffer
+            .call_method0("getvalue")
+            .and_then(|v| v.extract::<String>())
+        {
+            output.push_str(&text);
+            let _ = buffer.call_method0("resetContent");
+        }
+    }
+    output
+}
+
+/// What one direct run (a text command's) produced: the program's output and its error
+/// report, if it failed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DirectRun {
+    /// What the program wrote to standard output and standard error.
+    pub output: String,
+    /// The formatted error, when the program failed.
+    pub error: Option<String>,
+    /// Seconds spent executing the module body.
+    pub execute_seconds: f64,
+    /// Seconds spent in `run`.
+    pub run_seconds: f64,
+}
+
+fn direct(body: impl FnOnce(Python<'_>, &mut DirectRun) -> PyResult<()>) -> DirectRun {
+    let mut result = DirectRun::default();
+    if !is_started() {
+        result.error = Some("the Python interpreter is not running".to_owned());
+        return result;
+    }
+    let runtime = Rc::new(ProgramRuntime::new(true));
+    native::with_runtime(runtime, || {
+        outside_member_calls(|| {
+            Python::attach(|py| {
+                if let Err(error) = body(py, &mut result) {
+                    result.error = Some(native::format_exception(py, &error));
+                }
+                result.output.push_str(&take_output(py));
+            });
+        });
+    });
+    result
+}
+
+/// Executes the file `entry` in its own sandbox module (no `run` call), as `Python.Run`
+/// does with a file.
+#[must_use]
+pub fn execute_script_file(entry: &Path) -> DirectRun {
+    direct(|py, result| {
+        let module = sandbox_module(py, &sandbox_module_name(&path_text(entry)), entry)?;
+        let started = std::time::Instant::now();
+        let outcome = execute_file(py, &module, entry);
+        result.execute_seconds = started.elapsed().as_secs_f64();
+        outcome
+    })
+}
+
+/// Executes source text in the interpreter's `__main__` module, as `Python.Run` does with
+/// a script string.
+#[must_use]
+pub fn execute_source(source: &str) -> DirectRun {
+    direct(|py, result| {
+        let main = py.import("__main__")?;
+        let builtins = py.import("builtins")?;
+        let started = std::time::Instant::now();
+        let code = builtins.call_method1("compile", (source, "<string>", "exec"))?;
+        builtins.call_method1("exec", (code, main.dict()))?;
+        result.execute_seconds = started.elapsed().as_secs_f64();
+        Ok(())
+    })
+}
+
+/// Executes the file `entry` in its own sandbox module and calls its `run` with `context`
+/// (a JSON object; `IsApplicationStartup` is added as false when absent), as
+/// `Python.RunScript` does. A file without `run` only executes.
+#[must_use]
+pub fn run_script_file(
+    entry: &Path,
+    context: &serde_json::Map<String, serde_json::Value>,
+) -> DirectRun {
+    direct(|py, result| {
+        let module = sandbox_module(py, &sandbox_module_name(&path_text(entry)), entry)?;
+        let started = std::time::Instant::now();
+        let executed = execute_file(py, &module, entry);
+        result.execute_seconds = started.elapsed().as_secs_f64();
+        executed?;
+        let Some(run) = module.dict().get_item("run")? else {
+            return Ok(());
+        };
+        let mut context = context.clone();
+        context
+            .entry("IsApplicationStartup")
+            .or_insert(serde_json::Value::Bool(false));
+        let text = serde_json::Value::Object(context).to_string();
+        let argument = py.import("json")?.call_method1("loads", (text,))?;
+        let started = std::time::Instant::now();
+        let ran = run.call1((argument,)).map(|_| ());
+        result.run_seconds = started.elapsed().as_secs_f64();
+        ran
+    })
+}
+
 /// Loads Python programs into the embedded interpreter.
 #[derive(Debug, Default)]
 pub struct PythonLoader;
@@ -362,25 +516,9 @@ impl PythonProgram {
         if let Some(module) = &self.module {
             return Ok(module.bind(py).clone());
         }
-        let module = PyModule::new(py, &self.name)?;
-        let entry = path_text(&self.entry);
-        let folder = self.entry.parent().map(path_text).unwrap_or_default();
-        module.setattr("__builtins__", py.import("builtins")?)?;
-        module.setattr("__file__", &entry)?;
-        module.setattr("__name__", &self.name)?;
-        module.setattr("__path__", PyList::new(py, [folder])?)?;
-        py.import("sys")?
-            .getattr("modules")?
-            .set_item(&self.name, &module)?;
+        let module = sandbox_module(py, &self.name, &self.entry)?;
         self.module = Some(module.clone().unbind());
-        let source = std::fs::read(&self.entry)
-            .map_err(|error| pyo3::exceptions::PyOSError::new_err(error.to_string()))?;
-        let builtins = py.import("builtins")?;
-        let code = builtins.call_method1(
-            "compile",
-            (pyo3::types::PyBytes::new(py, &source), &entry, "exec"),
-        )?;
-        builtins.call_method1("exec", (code, module.dict()))?;
+        execute_file(py, &module, &self.entry)?;
         Ok(module)
     }
 
