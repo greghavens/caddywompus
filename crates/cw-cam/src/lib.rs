@@ -43,6 +43,7 @@
 pub mod additive;
 pub mod adflow;
 pub mod adflow_toolpath;
+pub mod cld;
 pub mod document;
 pub mod enums;
 pub mod error;
