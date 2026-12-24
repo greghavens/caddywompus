@@ -1,6 +1,7 @@
 //! MaterialX: the document model with its reader and writer, the shipped data libraries and
 //! node library, and the conversion of appearances into MaterialX documents.
 
+pub mod convert;
 pub mod document;
 mod files;
 pub mod library;
