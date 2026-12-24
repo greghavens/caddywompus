@@ -4,6 +4,7 @@ pub mod acis;
 pub mod cad;
 pub mod construct;
 pub mod drawing;
+pub mod drawing_cad;
 pub mod dwg;
 pub mod dxf;
 pub mod exchange;

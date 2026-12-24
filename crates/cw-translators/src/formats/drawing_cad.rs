@@ -1,0 +1,724 @@
+//! A drawing's sheets as a [`CadDatabase`], for the DWG export of drawings.
+//!
+//! Two flavours, as the export options name them: the full drawing ([`drawing_database`]),
+//! each sheet a paper-space layout named after it, of its paper size, in sheet order and
+//! opening on the active sheet; and the simplified drawing ([`sheet_database`]), the
+//! active sheet alone in model space, as the layout export makes it.
+//!
+//! A sheet's content is the one the drawing's own DXF export writes: 1:1 paper
+//! coordinates, in millimetres for ISO drawings and inches for ASME drawings, one layer per
+//! display-list layer (styled by the first stroke drawn on it, or with the layer's fixed
+//! default), each entity with the stroke's linetype, true colour, nearest standard line
+//! weight and dash scale. Lines, arcs, circles and ellipses keep their exact form; splines
+//! and polylines become lightweight polylines; filled marks become solids (a fan of
+//! triangles beyond four corners); texts become single-line texts in the `Standard` style
+//! (a TrueType face); raster images become image entities that reference their file by
+//! name, and the export copies each file next to the drawing.
+
+use cw_drawing::dxf::{
+    DxfUnits, default_layer_style, image_files, layer_name, nearest_line_weight,
+};
+use cw_drawing::enums::LineTypes;
+use cw_drawing::geometry2d::ViewGeometry;
+use cw_drawing::render::{Primitive, SheetPicture, Stroke, TextAnchor, dash_pattern_mm};
+use cw_drawing::settings::Color;
+use cw_math::{Point2, Point3, Vector3};
+
+use std::path::Path;
+
+use cw_drawing::drawing::Drawing;
+use cw_drawing::enums::DWGFormats;
+use cw_drawing::error::{DrawingError, DrawingResult};
+use cw_drawing::export::{DwgExportOptions, DwgWriter};
+
+use super::cad::{
+    CadColor, CadDatabase, CadEntity, CadImageDef, CadKind, CadLayer, CadLayout, CadLinetype,
+    CadVersion, LwVertex,
+};
+use super::dwg::write_dwg;
+
+/// The font file of the drawing's text style.
+pub const DRAWING_TEXT_FONT: &str = "arial.ttf";
+
+/// Splines are written as polylines through this many samples per span, as the drawing's
+/// DXF export does.
+const SPLINE_SAMPLES: usize = 64;
+
+fn rgb(c: Color) -> CadColor {
+    CadColor::Rgb([c.r, c.g, c.b])
+}
+
+/// Paper millimetres to file units.
+struct Scale(f64);
+
+impl Scale {
+    fn p(&self, p: Point2) -> Point3 {
+        Point3::new(p.x * self.0, p.y * self.0, 0.0)
+    }
+
+    fn l(&self, v: f64) -> f64 {
+        v * self.0
+    }
+}
+
+/// The CAD database of one sheet's display list in the given units, with the drawing's
+/// linetype scale: the sheet in model space.
+#[must_use]
+pub fn sheet_database(pic: &SheetPicture, units: DxfUnits, line_type_scale: f64) -> CadDatabase {
+    let (mut db, mut sheets) =
+        tables_and_entities(std::slice::from_ref(pic), units, line_type_scale);
+    db.entities = sheets.pop().unwrap_or_default();
+    db
+}
+
+/// The CAD database of a whole drawing: each sheet a paper-space layout named after it, of
+/// its paper size, in sheet order, the active sheet the active layout; model space is
+/// empty.
+#[must_use]
+pub fn drawing_database(
+    pics: &[SheetPicture],
+    active: usize,
+    units: DxfUnits,
+    line_type_scale: f64,
+) -> CadDatabase {
+    let k = 1.0 / units.mm_per_unit();
+    let (mut db, sheets) = tables_and_entities(pics, units, line_type_scale);
+    db.layouts = pics
+        .iter()
+        .zip(sheets)
+        .map(|(pic, entities)| CadLayout {
+            name: pic.name.clone(),
+            paper: [pic.width * k, pic.height * k],
+            entities,
+        })
+        .collect();
+    db.active_layout = active.min(pics.len().saturating_sub(1));
+    db
+}
+
+/// The header values, linetypes, layers and image definitions the sheets need, and the
+/// entities of each sheet.
+fn tables_and_entities(
+    pics: &[SheetPicture],
+    units: DxfUnits,
+    line_type_scale: f64,
+) -> (CadDatabase, Vec<Vec<CadEntity>>) {
+    let k = Scale(1.0 / units.mm_per_unit());
+    let inches = units == DxfUnits::Inches;
+    let mut db = CadDatabase::new();
+    db.insunits = if inches { 1 } else { 4 };
+    db.measurement = i16::from(!inches);
+    db.ltscale = line_type_scale;
+    db.text_font = DRAWING_TEXT_FONT.into();
+
+    // Linetypes: those the strokes use, then those the layer defaults name.
+    let add_linetype = |db: &mut CadDatabase, t: LineTypes| {
+        if t == LineTypes::Continuous || db.linetype_def(t.engine_name()).is_some() {
+            return;
+        }
+        db.linetypes.push(CadLinetype {
+            name: t.engine_name().into(),
+            description: t.engine_name().into(),
+            pattern: dash_pattern_mm(t).iter().map(|d| k.l(*d)).collect(),
+        });
+    };
+    for p in pics.iter().flat_map(SheetPicture::primitives) {
+        if let Primitive::Shape { stroke, .. } = p {
+            add_linetype(&mut db, stroke.line_type);
+        }
+    }
+    for l in pics.iter().flat_map(|p| &p.layers) {
+        if let Some(t) = LineTypes::from_engine_name(default_layer_style(&layer_name(&l.name)).0) {
+            add_linetype(&mut db, t);
+        }
+    }
+
+    // Layers: a layer a setting styles takes the first stroke drawn on it (on any sheet,
+    // in sheet order); the others keep their fixed defaults (a linetype without a pattern
+    // is drawn continuous).
+    for l in pics.iter().flat_map(|p| &p.layers) {
+        let name = layer_name(&l.name);
+        if db.find_layer(&name).is_some() {
+            continue;
+        }
+        let mut layer = CadLayer::new(name.clone());
+        let stroke = pics
+            .iter()
+            .flat_map(|p| &p.layers)
+            .filter(|other| layer_name(&other.name) == name)
+            .flat_map(|other| &other.primitives)
+            .find_map(|p| match p {
+                Primitive::Shape { stroke, .. } => Some(stroke),
+                _ => None,
+            });
+        match stroke {
+            Some(s) => {
+                layer.true_color = Some([s.color.r, s.color.g, s.color.b]);
+                layer.linetype = s.line_type.engine_name().into();
+                layer.line_weight = weight(s.width);
+            }
+            None => {
+                let (line_type, w) = default_layer_style(&name);
+                layer.linetype = if db.linetype_def(line_type).is_some() {
+                    line_type.into()
+                } else {
+                    "Continuous".into()
+                };
+                layer.line_weight = i16::try_from(w).unwrap_or(-3);
+            }
+        }
+        db.layers.push(layer);
+    }
+
+    // Image definitions: each distinct file once, when its size can be read.
+    let mut def_names: Vec<String> = Vec::new();
+    for pic in pics {
+        for (name, data) in image_files(pic) {
+            if def_names.contains(&name) {
+                continue;
+            }
+            if let Some((w, h)) = cw_drawing::image::image_pixel_size(&data) {
+                db.images.push(CadImageDef {
+                    file_name: name.clone(),
+                    size: [f64::from(w), f64::from(h)],
+                });
+                def_names.push(name);
+            }
+        }
+    }
+
+    let sheets = pics
+        .iter()
+        .map(|pic| {
+            let mut out = Vec::new();
+            for l in &pic.layers {
+                let layer = db.find_layer(&layer_name(&l.name)).unwrap_or(0);
+                for p in &l.primitives {
+                    entities(&mut out, layer, p, &k, &def_names, &db.images);
+                }
+            }
+            out
+        })
+        .collect();
+    (db, sheets)
+}
+
+fn weight(width_mm: f64) -> i16 {
+    i16::try_from(nearest_line_weight(width_mm)).unwrap_or(0)
+}
+
+fn styled(layer: usize, s: &Stroke, kind: CadKind) -> CadEntity {
+    let mut e = CadEntity::new(layer, kind);
+    e.color = rgb(s.color);
+    e.linetype = Some(s.line_type.engine_name().into());
+    e.line_weight = Some(weight(s.width));
+    e.linetype_scale = s.dash_scale;
+    e
+}
+
+fn polyline(k: &Scale, pts: &[Point2], closed: bool) -> CadKind {
+    CadKind::LwPolyline {
+        vertices: pts
+            .iter()
+            .map(|p| LwVertex {
+                x: k.l(p.x),
+                y: k.l(p.y),
+                bulge: 0.0,
+            })
+            .collect(),
+        elevation: 0.0,
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        closed,
+    }
+}
+
+fn entities(
+    out: &mut Vec<CadEntity>,
+    layer: usize,
+    p: &Primitive,
+    k: &Scale,
+    def_names: &[String],
+    defs: &[CadImageDef],
+) {
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    match p {
+        Primitive::Shape { geometry, stroke } => {
+            let kind = match geometry {
+                ViewGeometry::Line { start, end } => CadKind::Line {
+                    start: k.p(*start),
+                    end: k.p(*end),
+                },
+                ViewGeometry::Circle { center, radius } => CadKind::Circle {
+                    center: k.p(*center),
+                    radius: k.l(*radius),
+                    normal: z,
+                },
+                ViewGeometry::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                } => CadKind::Arc {
+                    center: k.p(*center),
+                    radius: k.l(*radius),
+                    start_angle: *start_angle,
+                    end_angle: *end_angle,
+                    normal: z,
+                },
+                ViewGeometry::Ellipse {
+                    center,
+                    major,
+                    ratio,
+                    start,
+                    end,
+                } => CadKind::Ellipse {
+                    center: k.p(*center),
+                    major_axis: Vector3::new(k.l(major.x), k.l(major.y), 0.0),
+                    normal: z,
+                    ratio: *ratio,
+                    start: *start,
+                    end: *end,
+                },
+                ViewGeometry::Spline { .. } => {
+                    polyline(k, &geometry.samples(SPLINE_SAMPLES), false)
+                }
+                ViewGeometry::Polyline { points } => polyline(k, points, false),
+            };
+            out.push(styled(layer, stroke, kind));
+        }
+        Primitive::Fill { points, color } => {
+            if points.len() < 3 {
+                return;
+            }
+            // Solid corners run in a Z order: the third and fourth swap places.
+            let mut solid = |a: Point2, b: Point2, c: Point2, d: Point2| {
+                let mut e = CadEntity::new(
+                    layer,
+                    CadKind::Solid {
+                        corners: [k.p(a), k.p(b), k.p(d), k.p(c)],
+                    },
+                );
+                e.color = rgb(*color);
+                out.push(e);
+            };
+            if points.len() == 4 {
+                solid(points[0], points[1], points[2], points[3]);
+            } else {
+                for i in 1..points.len() - 1 {
+                    solid(points[0], points[i], points[i + 1], points[i + 1]);
+                }
+            }
+        }
+        Primitive::Text {
+            position,
+            height,
+            angle,
+            text,
+            color,
+            anchor,
+            ..
+        } => {
+            let halign = match anchor {
+                TextAnchor::Left => 0,
+                TextAnchor::Center => 1,
+                TextAnchor::Right => 2,
+            };
+            let mut e = CadEntity::new(
+                layer,
+                CadKind::Text {
+                    position: k.p(*position),
+                    height: k.l(*height),
+                    rotation: *angle,
+                    text: text.replace(['\n', '\r'], " "),
+                    halign,
+                    align: k.p(*position),
+                },
+            );
+            e.color = rgb(*color);
+            out.push(e);
+        }
+        Primitive::Image {
+            origin, u, v, name, ..
+        } => {
+            let Some(definition) = def_names.iter().position(|n| n == name) else {
+                return;
+            };
+            let [pw, ph] = defs[definition].size;
+            out.push(CadEntity::new(
+                layer,
+                CadKind::Image {
+                    definition,
+                    origin: k.p(*origin),
+                    u: Vector3::new(k.l(u.x / pw), k.l(u.y / pw), 0.0),
+                    v: Vector3::new(k.l(v.x / ph), k.l(v.y / ph), 0.0),
+                },
+            ));
+        }
+    }
+}
+
+/// The release of drawing DWG files.
+pub const DRAWING_DWG_VERSION: CadVersion = CadVersion::R2018;
+
+/// The drawing DWG export: the translators' DWG writer behind the drawing crate's export
+/// manager.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawingDwgWriter;
+
+fn drawing_failed(what: impl std::fmt::Display) -> DrawingError {
+    DrawingError::bad_call(format!("the export failed: {what}"))
+}
+
+/// Writes bytes to a file whole or not at all: into a sibling temporary file first, then
+/// renamed over the target.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map_or_else(Default::default, |n| n.to_os_string());
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(&name);
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+impl DwgWriter for DrawingDwgWriter {
+    fn write_dwg(&self, drawing: &Drawing, options: &DwgExportOptions) -> DrawingResult<()> {
+        let line_type_scale = drawing
+            .document_settings()
+            .line_width_settings
+            .line_type_scale();
+        let units = drawing.export_units();
+        let (db, pictures) = match options.format() {
+            DWGFormats::Simplified => {
+                // The active sheet, as the layout export makes it: in model space.
+                let pic = drawing.render_sheet(drawing.active_sheet())?;
+                (sheet_database(&pic, units, line_type_scale), vec![pic])
+            }
+            DWGFormats::AutoCad => {
+                // The whole drawing: every sheet a layout, opening on the active one.
+                let ids = drawing.sheet_ids();
+                let pics = ids
+                    .iter()
+                    .map(|&s| drawing.render_sheet(s))
+                    .collect::<DrawingResult<Vec<_>>>()?;
+                let active = ids
+                    .iter()
+                    .position(|&s| s == drawing.active_sheet())
+                    .unwrap_or(0);
+                (
+                    drawing_database(&pics, active, units, line_type_scale),
+                    pics,
+                )
+            }
+        };
+        let bytes = write_dwg(&db, DRAWING_DWG_VERSION).map_err(drawing_failed)?;
+        write_whole(options.filename(), &bytes).map_err(drawing_failed)?;
+        // Image files go next to the drawing, replacing files of the same name; a source
+        // that cannot be written is skipped, as the DXF export does.
+        let folder = options
+            .filename()
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        for pic in &pictures {
+            for (name, data) in image_files(pic) {
+                let _ = std::fs::write(folder.join(name), data.as_slice());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::raster;
+    use cw_drawing::drawing::SheetInput;
+    use cw_drawing::enums::{DrawingStandardTypes, DrawingUnitTypes};
+    use cw_drawing::render::Layer;
+    use cw_math::Vector2;
+
+    fn color(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b, a: 255 }
+    }
+
+    fn picture() -> SheetPicture {
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        let hidden = Stroke {
+            width: 0.35,
+            color: color(10, 20, 30),
+            line_type: LineTypes::Hidden2,
+            dash_scale: 2.0,
+        };
+        let p = Point2::new;
+        let shape = |geometry| Primitive::Shape {
+            geometry,
+            stroke: hidden.clone(),
+        };
+        SheetPicture {
+            name: "Sheet1".into(),
+            width: 420.0,
+            height: 297.0,
+            layers: vec![
+                Layer {
+                    name: "Hidden".into(),
+                    primitives: vec![
+                        shape(ViewGeometry::Line {
+                            start: p(0.0, 0.0),
+                            end: p(25.4, 0.0),
+                        }),
+                        shape(ViewGeometry::Arc {
+                            center: p(10.0, 10.0),
+                            radius: 5.0,
+                            start_angle: 0.0,
+                            end_angle: 1.0,
+                        }),
+                        shape(ViewGeometry::Ellipse {
+                            center: p(0.0, 0.0),
+                            major: Vector2::new(20.0, 0.0),
+                            ratio: 0.5,
+                            start: 0.0,
+                            end: std::f64::consts::TAU,
+                        }),
+                        shape(ViewGeometry::Polyline {
+                            points: vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)],
+                        }),
+                    ],
+                },
+                Layer {
+                    name: "Notes/Text".into(),
+                    primitives: vec![
+                        Primitive::Text {
+                            position: p(50.0, 60.0),
+                            height: 3.5,
+                            angle: 0.0,
+                            text: "TWO\nLINES".into(),
+                            font: "Arial".into(),
+                            color: color(0, 0, 0),
+                            anchor: TextAnchor::Center,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                        },
+                        Primitive::Fill {
+                            points: vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)],
+                            color: color(1, 2, 3),
+                        },
+                        Primitive::Fill {
+                            points: vec![
+                                p(0.0, 0.0),
+                                p(2.0, 0.0),
+                                p(3.0, 1.0),
+                                p(2.0, 2.0),
+                                p(0.0, 2.0),
+                            ],
+                            color: color(1, 2, 3),
+                        },
+                        Primitive::Image {
+                            data: std::sync::Arc::new(png),
+                            origin: p(100.0, 100.0),
+                            u: Vector2::new(40.0, 0.0),
+                            v: Vector2::new(0.0, 20.0),
+                            name: "logo.png".into(),
+                        },
+                    ],
+                },
+                Layer {
+                    name: "Smart Centers".into(),
+                    primitives: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn sheet_content_becomes_cad_entities() {
+        let db = sheet_database(&picture(), DxfUnits::Millimeters, 0.5);
+        assert_eq!(db.insunits, 4);
+        assert_eq!(db.measurement, 1);
+        assert_eq!(db.ltscale, 0.5);
+        assert_eq!(db.text_font, DRAWING_TEXT_FONT);
+        let names: Vec<&str> = db.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["0", "Hidden", "Notes_Text", "Smart Centers"]);
+        let hidden = &db.layers[1];
+        assert_eq!(hidden.true_color, Some([10, 20, 30]));
+        assert_eq!(hidden.linetype, "HIDDEN2");
+        assert_eq!(hidden.line_weight, 35);
+        // A layer without strokes keeps its default style, with its pattern defined.
+        assert_eq!(db.layers[3].linetype, "CENTER2");
+        assert_eq!(db.layers[3].line_weight, 25);
+        let lts: Vec<&str> = db.linetypes.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(lts, ["HIDDEN2", "CENTER2"]);
+        assert_eq!(db.linetypes[0].pattern, dash_pattern_mm(LineTypes::Hidden2));
+        assert_eq!(db.images.len(), 1);
+        assert_eq!(db.images[0].size, [4.0, 2.0]);
+        let kinds: Vec<&str> = db
+            .entities
+            .iter()
+            .map(|e| match e.kind {
+                CadKind::Line { .. } => "line",
+                CadKind::Arc { .. } => "arc",
+                CadKind::Ellipse { .. } => "ellipse",
+                CadKind::LwPolyline { .. } => "lwpolyline",
+                CadKind::Text { .. } => "text",
+                CadKind::Solid { .. } => "solid",
+                CadKind::Image { .. } => "image",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "line",
+                "arc",
+                "ellipse",
+                "lwpolyline",
+                "text",
+                "solid",
+                "solid",
+                "solid",
+                "solid",
+                "image"
+            ]
+        );
+        let line = &db.entities[0];
+        assert_eq!(line.linetype.as_deref(), Some("HIDDEN2"));
+        assert_eq!(line.line_weight, Some(35));
+        assert_eq!(line.linetype_scale, 2.0);
+        assert_eq!(line.color, CadColor::Rgb([10, 20, 30]));
+        let CadKind::Text {
+            text,
+            halign,
+            align,
+            ..
+        } = &db.entities[4].kind
+        else {
+            panic!()
+        };
+        assert_eq!((text.as_str(), *halign), ("TWO LINES", 1));
+        assert_eq!(*align, Point3::new(50.0, 60.0, 0.0));
+        // The triangle repeats its third corner; the fan of a pentagon has three.
+        let CadKind::Solid { corners } = &db.entities[5].kind else {
+            panic!()
+        };
+        assert_eq!(corners[2], corners[3]);
+        let CadKind::Image { u, v, .. } = &db.entities[9].kind else {
+            panic!()
+        };
+        assert_eq!((u.x, v.y), (10.0, 10.0), "one pixel's step");
+    }
+
+    #[test]
+    fn asme_sheets_are_in_inches() {
+        let db = sheet_database(&picture(), DxfUnits::Inches, 1.0);
+        assert_eq!((db.insunits, db.measurement), (1, 0));
+        let CadKind::Line { end, .. } = &db.entities[0].kind else {
+            panic!()
+        };
+        assert!((end.x - 1.0).abs() < 1e-12);
+        assert!(
+            (db.linetypes[0].pattern[0] - dash_pattern_mm(LineTypes::Hidden2)[0] / 25.4).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn whole_drawings_become_layouts() {
+        let mut second = picture();
+        second.name = "Details".into();
+        second.width = 297.0;
+        second.height = 210.0;
+        // A layer only the second sheet strokes takes that stroke's style.
+        second.layers[2].primitives.push(Primitive::Shape {
+            geometry: ViewGeometry::Line {
+                start: Point2::new(0.0, 0.0),
+                end: Point2::new(1.0, 0.0),
+            },
+            stroke: Stroke {
+                width: 0.7,
+                color: color(200, 0, 0),
+                line_type: LineTypes::Center2,
+                dash_scale: 1.0,
+            },
+        });
+        let mut first = picture();
+        first.layers[2].primitives.clear();
+        let db = drawing_database(&[first, second], 1, DxfUnits::Inches, 1.0);
+        assert!(db.entities.is_empty());
+        let names: Vec<&str> = db.layouts.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Sheet1", "Details"]);
+        assert_eq!(db.active_layout, 1);
+        assert!((db.layouts[1].paper[0] - 297.0 / 25.4).abs() < 1e-12);
+        assert_eq!(db.layouts[0].entities.len(), 10);
+        assert_eq!(db.layouts[1].entities.len(), 11);
+        assert_eq!(
+            db.images.len(),
+            1,
+            "one definition for the file both sheets show"
+        );
+        let centers = &db.layers[db.find_layer("Smart Centers").unwrap()];
+        assert_eq!(centers.true_color, Some([200, 0, 0]));
+        assert_eq!(centers.line_weight, 70);
+        assert!(write_dwg(&db, DRAWING_DWG_VERSION).is_ok());
+    }
+
+    #[test]
+    fn drawings_export_as_dwg_through_the_export_manager() {
+        let dir = std::env::temp_dir().join(format!("cw-drawing-dwg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let first = d.active_sheet();
+        let mut input = d.create_text_input();
+        input.text_value.append_text("GENERAL NOTE");
+        input.placement_point = Some(cw_drawing::view::DrawingPoint::create(Point2::new(
+            30.0, 250.0,
+        )));
+        d.add_text(first, &input).unwrap();
+        d.add_sheet(&SheetInput {
+            name: "Details".into(),
+        })
+        .unwrap();
+        let path = dir.join("out.dwg");
+        let mut o = d.create_dwg_export_options(path.to_str()).unwrap();
+        // The default flavour: the whole drawing.
+        assert_eq!(o.format(), DWGFormats::AutoCad);
+        let run = |o: &DwgExportOptions| {
+            d.execute_export_with(
+                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o.clone())),
+                Some(&DrawingDwgWriter),
+            )
+            .unwrap()
+        };
+        assert!(run(&o));
+        let whole = std::fs::read(&path).unwrap();
+        assert!(whole.starts_with(b"AC1032"));
+        if let Some(out) = std::env::var_os("CW_DWG_SAMPLE_DIR") {
+            std::fs::write(std::path::Path::new(&out).join("drawing_whole.dwg"), &whole).unwrap();
+        }
+        o.set_format(0).unwrap();
+        assert!(run(&o));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_ne!(bytes, whole);
+        assert!(bytes.starts_with(b"AC1032"));
+        if let Some(out) = std::env::var_os("CW_DWG_SAMPLE_DIR") {
+            std::fs::write(
+                std::path::Path::new(&out).join("drawing_export.dwg"),
+                &bytes,
+            )
+            .unwrap();
+            let db = sheet_database(&picture(), DxfUnits::Millimeters, 0.5);
+            let sheet = write_dwg(&db, DRAWING_DWG_VERSION).unwrap();
+            std::fs::write(std::path::Path::new(&out).join("drawing_sheet.dwg"), sheet).unwrap();
+        }
+        // Nothing but the file is left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
