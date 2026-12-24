@@ -571,13 +571,13 @@ pub fn group_signature_of(front: &HoleGroupSignature) -> HoleSignature {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::group_signature::NoDesign;
     use super::super::recognition::{Hole, RadialChange, Segment, SegmentKind};
     use super::*;
 
     /// A through bore of the given radius at `x`, pointing along `normal`.
-    fn bore(radius: f64, x: f64, normal: [f64; 3], id: u32) -> GroupHole {
+    pub(crate) fn bore(radius: f64, x: f64, normal: [f64; 3], id: u32) -> GroupHole {
         let s = Segment {
             kind: SegmentKind::Cylinder,
             faces: vec![1],
@@ -609,7 +609,7 @@ mod tests {
         }
     }
 
-    fn group(holes: Vec<GroupHole>, name: &str) -> HoleGroup {
+    pub(crate) fn group(holes: Vec<GroupHole>, name: &str) -> HoleGroup {
         let mut it = holes.into_iter();
         let mut g = HoleGroup::new(it.next().unwrap(), name);
         g.holes.extend(it);
