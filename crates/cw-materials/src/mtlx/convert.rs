@@ -38,7 +38,9 @@ pub struct ConverterOptions {
     pub texture_unit: i32,
     /// The distance unit index of baked placement values (2 = millimeter).
     pub bake_unit: i32,
-    /// Reserved (0).
+    /// The output mode: 1 selects the node-library shader nodes built by
+    /// [`MaterialXConverter::translate`]; every other value (the default 0) selects the
+    /// `standard_surface` output, which this converter does not build yet.
     pub reserved: i32,
 }
 
