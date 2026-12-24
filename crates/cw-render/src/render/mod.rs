@@ -11,6 +11,7 @@ pub mod light_color;
 pub mod lights;
 pub mod rendering;
 pub mod scene;
+pub mod trace;
 
 pub use in_canvas::{InCanvasRendering, RenderEvent, RenderEventArgs, rapid_render_settings};
 pub use lights::{LightId, LightRecord, Lights, MAX_LIGHTS, NamedLight};
