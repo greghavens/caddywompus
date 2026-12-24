@@ -20,7 +20,7 @@
 //!   From row 2 the result is `R[k][k]` once `|R[k][k] − R[k][k−1]|` is below the tolerance
 //!   (at least `1e-11`); a span that has not settled by row 19 is an error.
 
-use super::cvec::RESABS;
+use super::cvec::{RESABS, RESMCH};
 use super::spline_curve::Bs3;
 
 /// The narrowest span the length measures.
@@ -218,6 +218,160 @@ pub(crate) fn param_length(c: &Bs3, a: f64, b: f64) -> Option<f64> {
     Some(if swapped { -len } else { len })
 }
 
+/// The speed `|C′(t)|` of a non-rational curve, evaluated on span `i`.
+fn span_speed(c: &Bs3, i: usize, t: f64) -> f64 {
+    let d = c.evaluate_in_span(i, t, 1)[1];
+    (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// The length of span `i` of a non-rational curve between `a` and `b`, integrated with
+/// tolerance `tol` on that span's own polynomial. `None` when the integration does not settle.
+fn span_part_length(c: &Bs3, i: usize, a: f64, b: f64, tol: f64) -> Option<f64> {
+    romberg(|t| span_speed(c, i, t), a, b, tol)
+}
+
+/// The non-empty spans of a non-rational curve with their lengths, each measured with
+/// tolerance `tol` shared out over the span slots: a degree-1 span is the distance between
+/// its control points, a higher-degree span is measured in power form, as
+/// [`param_length`] measures it. Returns the spans (knot index of their start, length) and their sum.
+fn span_lengths(c: &Bs3, tol: f64) -> Option<(Vec<(usize, f64)>, f64)> {
+    let p = c.degree;
+    let n = c.points.len();
+    let slots = n - p;
+    let span_tol = tol / slots as f64;
+    let mut out = Vec::new();
+    let mut total = 0.0;
+    for k in 0..slots {
+        let i = k + p;
+        let (t0, t1) = (c.knots[i], c.knots[i + 1]);
+        if t0 == t1 || (t1 - t0).abs() < SPAN_WIDTH {
+            continue;
+        }
+        let len = if p == 1 {
+            let (a, b) = (c.points[k], c.points[k + 1]);
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        } else {
+            let a = span_power(c, k);
+            romberg(|t| power_speed(&a, t0, t1, t), t0, t1, span_tol)?
+        };
+        out.push((i, len));
+        total += len;
+    }
+    Some((out, total))
+}
+
+/// The parameter at length `l` into span `i` (of length `span_len`), as the kernel finds
+/// it: the span's start below the tolerance, its end within the tolerance of the whole
+/// span, by proportion for degree 1, and otherwise by false position — each trial
+/// parameter measured from the nearer end, the bracket narrowed to the side the length
+/// falls on, until the length is met within `tol` or the bracket or step falls below
+/// `1e-10`.
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+fn span_length_param(c: &Bs3, i: usize, mut l: f64, mut span_len: f64, tol: f64) -> Option<f64> {
+    let (mut a, mut b) = (c.knots[i], c.knots[i + 1]);
+    if !(tol <= l) {
+        return Some(a);
+    }
+    if span_len - l < tol {
+        return Some(b);
+    }
+    if c.degree == 1 {
+        let f = l / span_len;
+        return Some(f * b + (1.0 - f) * a);
+    }
+    loop {
+        let t = ((b - a) * l) / span_len + a;
+        let m = if span_len * 0.5 <= l {
+            span_len - span_part_length(c, i, t, b, tol)?
+        } else {
+            span_part_length(c, i, a, t, tol)?
+        };
+        let diff = l - m;
+        if diff.abs() < tol {
+            return Some(t);
+        }
+        let step;
+        let next_len;
+        if diff <= 0.0 {
+            step = t - (((t - a) * l) / m + a);
+            b = t;
+            next_len = m;
+        } else {
+            let rest = span_len - m;
+            if (((b - t) * diff) / rest).abs() < 1e-10 {
+                return Some(t);
+            }
+            step = t - a;
+            a = t;
+            l = diff;
+            next_len = rest;
+        }
+        if step.abs() < 1e-10 || next_len < 1e-10 {
+            return Some(t);
+        }
+        span_len = next_len;
+    }
+}
+
+/// The parameter `len` along a non-periodic, non-rational spline from `start` (backwards
+/// for a negative length), as the kernel finds it.
+///
+/// - A length below the machine resolution leaves `start`.
+/// - The length is counted from the start of the range: `d = len + length(t₀, start)`.
+/// - Each non-empty span is measured with `resabs` shared out over the span slots, with
+///   the speed from the curve's own evaluator on that span. When `d` is negative or beyond
+///   the whole length `L`, `q = ⌊d/L⌋` whole lengths are taken off it and `q` whole
+///   parameter ranges added to the answer.
+/// - `d` within `resabs` of 0 or of `L` gives the start or end of the range; otherwise
+///   the spans are walked to the one `d` falls in, and the parameter found there
+///   ([`span_length_param`]).
+/// - A parameter that lands behind `start` for the length's direction is `start`.
+///
+/// `None` for the curves not handled here and where the kernel reports an error.
+pub(crate) fn length_param(c: &Bs3, start: f64, len: f64) -> Option<f64> {
+    if c.periodic || c.weights.is_some() {
+        return None;
+    }
+    if len.abs() < RESMCH {
+        return Some(start);
+    }
+    let p = c.degree;
+    let n = c.points.len();
+    if n <= p {
+        return None;
+    }
+    let (t0, t1) = (c.knots[p], c.knots[n]);
+    let mut d = len + param_length(c, t0, start)?;
+    let (spans, total) = span_lengths(c, RESABS)?;
+    let mut shift = 0.0;
+    if total < d || d < 0.0 {
+        let q = (d / total).floor();
+        shift = q * (t1 - t0);
+        d -= q * total;
+    }
+    let tol = RESABS;
+    let found = if d < tol {
+        t0
+    } else if total - tol < d {
+        t1
+    } else {
+        let mut acc = 0.0;
+        let mut at = 0;
+        while at + 1 < spans.len() && acc + spans[at].1 < d {
+            acc += spans[at].1;
+            at += 1;
+        }
+        let (i, span_len) = spans[at];
+        span_length_param(c, i, d - acc, span_len, tol)?
+    };
+    let mut t = found + shift;
+    if (0.0 < len && t < start) || (len < 0.0 && start < t) {
+        t = start;
+    }
+    Some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +525,122 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Recorded length-to-parameter answers for the same curves: (start, length, parameter
+    /// bits).
+    const RECORDED_PARAMS: &[&[(f64, f64, u64)]] = &[
+        &[
+            (0.0, 1.0, 0x3fb085243fdda53b),
+            (0.0, 5.0, 0x3fdbf453966c384f),
+            (0.3, 2.5, 0x3fe4481def60349e),
+            (0.6, -3.0, 0x3fcd3a1f5ad97636),
+            (1.0, -4.0, 0x3fe57e15993cade8),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe0000000000000),
+            (0.0, 1000.0, 0x40577df5f7f209d1),
+            (1.0, -1000.0, 0xc0573dd6638b3a32),
+            (0.2, -0.7619, 0x3fc1bb59cf1a4b83),
+            (0.9, 0.9564, 0x3feed6bdad168f7b),
+        ],
+        &[
+            (0.0, 1.0, 0x3fae464f6680e338),
+            (0.0, 5.0, 0x3fd605d1d73d3a05),
+            (0.3, 2.5, 0x3fe102794d0cde67),
+            (0.6, -3.0, 0x3fd3c7adf58605c9),
+            (1.0, -4.0, 0x3fe044af7d44527c),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe0000010dbc645),
+            (0.0, 1000.0, 0x405741ee5a15c527),
+            (1.0, -1000.0, 0xc0570407a653253d),
+            (0.2, 6.7874, 0x3fecc59700c08ad5),
+            (0.9, -0.5496, 0x3fea83762dfdac76),
+        ],
+        &[
+            (0.0, 1.0, 0x3f87e751f52b36bf),
+            (0.0, 5.0, 0x3fb2fab10253ae98),
+            (0.3, 2.5, 0x3fe10a967520fa4b),
+            (0.6, -3.0, 0x3fdad24663072d93),
+            (1.0, -4.0, 0x3fe82ecab8a62500),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe0000000000000),
+            (0.0, 1000.0, 0x4047e7d95bf62f1a),
+            (1.0, -1000.0, 0xc0477acbd473abea),
+            (0.2, 0.1255, 0x3fca38c9c9c0f682),
+            (0.9, 1.3982, 0x3ff00985607b77af),
+        ],
+        &[
+            (0.0, 1.0, 0x3f8e9faf136192a7),
+            (0.0, 5.0, 0x3fb6942936823ad7),
+            (0.3, 2.5, 0x3fdaf4bb01469847),
+            (0.6, -3.0, 0x3fdb5cae8b869a6f),
+            (1.0, -4.0, 0x3fed063530bb37ca),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe000001b59a62d),
+            (0.0, 1000.0, 0x4042d4c3de17f67f),
+            (1.0, -1000.0, 0xc0426847dcc88368),
+            (0.2, -5.0454, 0x3fb0966c5075a902),
+            (0.9, 0.1905, 0x3fecfccaa13e8721),
+        ],
+        &[
+            (0.0, 1.0, 0x3f93a668f4ce84a8),
+            (0.0, 5.0, 0x3fd0523b5746886a),
+            (0.3, 2.5, 0x3fe1ee5e4944df0a),
+            (0.6, -3.0, 0x3fd29293f22ee4c9),
+            (1.0, -4.0, 0x3fed9646e1ecb04b),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe00000020c28a9),
+            (0.0, 1000.0, 0x404ae26def3492d5),
+            (1.0, -1000.0, 0xc04a3f2ebc74ea15),
+            (0.2, 2.0781, 0x3fda89f609bdaaed),
+            (0.9, 4.6876, 0x3ff0097f28f88626),
+        ],
+        &[
+            (0.0, 1.0, 0x3fa7b41993ea82df),
+            (0.0, 5.0, 0x3fd54c92522e7c36),
+            (1.2, 2.5, 0x40069a408cc7a9ef),
+            (2.4, -3.0, 0x3fe9ef075cb5d740),
+            (4.0, -4.0, 0x400e1219035ab30f),
+            (2.0, 0.0, 0x4000000000000000),
+            (2.0, 1e-07, 0x400000039f0d7a8d),
+            (0.0, 1000.0, 0x40670504d3bccfc6),
+            (4.0, -1000.0, 0xc066854a31533948),
+            (0.8, -6.494, 0x3fb3942b46a4d433),
+            (3.6, -3.1456, 0x4007adcaf4451e4b),
+        ],
+        &[
+            (0.0, 1.0, 0x3f76a99155c810dd),
+            (0.0, 5.0, 0x3fb3128754aecfdf),
+            (0.3, 2.5, 0x3fe0fccb3176e282),
+            (0.6, -3.0, 0x3fd8e00d01ca1b21),
+            (1.0, -4.0, 0x3fed845d042a9574),
+            (0.5, 0.0, 0x3fe0000000000000),
+            (0.5, 1e-07, 0x3fe00000900eefd3),
+            (0.0, 1000.0, 0x40440144e9b2b710),
+            (1.0, -1000.0, 0xc043825ed08e3b42),
+            (0.2, -6.5493, 0x3f8da55712fbb4d2),
+            (0.9, 4.9543, 0x3ff00cca46359e38),
+        ],
+    ];
+
+    #[test]
+    fn length_params_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for ((degree, points, knots, _), queries) in RECORDED.iter().zip(RECORDED_PARAMS) {
+            let c = Bs3 {
+                degree: *degree,
+                knots: knots.to_vec(),
+                points: points.to_vec(),
+                weights: None,
+                periodic: false,
+            };
+            for &(start, len, bits) in *queries {
+                let got = length_param(&c, start, len);
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, start, len, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
     }
 }

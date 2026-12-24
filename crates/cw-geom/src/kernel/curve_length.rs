@@ -286,12 +286,23 @@ impl KernelCurve {
 
     /// The parameter `len` along the curve from `start` (backwards for a negative length),
     /// and the length actually covered: a length that runs past a bounded end stops at it.
-    /// `None` for the curves whose length is not worked out here.
+    /// `None` where the kernel reports an error, and for a periodic or rational spline.
     pub fn length_param(&self, start: f64, len: f64) -> Option<(f64, f64)> {
         let (major, ratio) = match self {
             Self::Straight { scale, .. } => (*scale, 1.0),
             Self::Ellipse { major, ratio, .. } => (len_sq(v(major)).sqrt(), *ratio),
-            Self::Spline { .. } | Self::Evaluated { .. } => return None,
+            Self::Spline { .. } | Self::Evaluated { .. } => {
+                let pre = self.length_pre(start, len)?;
+                if let Some(s) = pre.settled {
+                    return Some(s);
+                }
+                // Along the curve's spline; a curve without one stays at parameter 0.
+                let result = match self.span_spline() {
+                    Some(bs) => super::spline_length::length_param(&bs, pre.start, len)?,
+                    None => 0.0,
+                };
+                return Some(self.length_post(pre.start, len, result, pre.to_end));
+            }
         };
         let pre = self.length_pre(start, len)?;
         if let Some(s) = pre.settled {

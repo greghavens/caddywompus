@@ -617,6 +617,15 @@ impl Bs3 {
             t
         };
         let i = kernel_span(kn, p, n, t, side);
+        self.evaluate_in_span(i, t, order)
+    }
+
+    /// The point and derivatives up to `order` at `t` on the span `[knots[i], knots[i + 1]]`,
+    /// whichever span `t` lies in: steps 2 to 5 of the module's evaluation, with the span
+    /// given rather than chosen.
+    pub(crate) fn evaluate_in_span(&self, i: usize, t: f64, order: usize) -> Vec<[f64; 3]> {
+        let p = self.degree;
+        let kn = &self.knots[..];
         let rational = self.weights.is_some();
         let (t0, t1) = (kn[i], kn[i + 1]);
         let backwards = t1 - t < t - t0;
