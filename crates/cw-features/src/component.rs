@@ -4373,7 +4373,8 @@ impl Component {
     /// live parameters, dimensions match the role's unit, no self reference,
     /// no cycle) and every parameter that depends on it is re-evaluated.
     /// Editing needs no roll-back. On failure the previous expression is
-    /// restored and nothing changes. A rectangular pattern re-reads its counts.
+    /// restored and nothing changes. A rectangular pattern re-reads its counts;
+    /// a thicken, surface offset or offset faces feature recomputes.
     ///
     /// # Errors
     /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
@@ -4393,8 +4394,16 @@ impl Component {
             .flatten()
             .find(|f| f.parameters().contains(&id))
             .map(|f| (f.id(), f.class()));
-        if let Some((owner, FeatureClass::RectangularPattern)) = owner {
-            crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
+        match owner {
+            Some((owner, FeatureClass::RectangularPattern)) => {
+                crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
+            }
+            Some((owner, FeatureClass::Thicken)) => crate::thicken::recompute_thicken(self, owner),
+            Some((owner, FeatureClass::Offset)) => crate::offset::recompute_offset(self, owner),
+            Some((owner, FeatureClass::OffsetFaces)) => {
+                crate::direct_edit::recompute_offset_faces(self, owner);
+            }
+            _ => {}
         }
         Ok(())
     }

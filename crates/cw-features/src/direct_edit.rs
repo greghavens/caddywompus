@@ -631,10 +631,21 @@ fn plan_offset_faces(
 }
 
 /// Recomputes an offset faces feature after an edit.
-fn recompute_offset_faces(comp: &mut Component, feature: FeatureId) {
-    let Some(state) = comp.offset_faces_state(feature).cloned() else {
+pub(crate) fn recompute_offset_faces(comp: &mut Component, feature: FeatureId) {
+    let Some(mut state) = comp.offset_faces_state(feature).cloned() else {
         return;
     };
+    // The distance parameter holds the current distance.
+    if let Some(d) = state
+        .param_ids
+        .first()
+        .and_then(|id| comp.params().value(*id, comp.document_units()).ok())
+    {
+        state.distance = d;
+        if let Some(s) = comp.offset_faces_state_mut(feature) {
+            s.distance = d;
+        }
+    }
     let name = comp
         .feature(feature)
         .map(|f| f.name().to_owned())

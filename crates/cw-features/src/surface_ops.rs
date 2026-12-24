@@ -166,6 +166,10 @@ struct EdgeUse {
     mid: Point3,
     /// Whether the curve runs from `start` to `end`.
     along: bool,
+    /// Whether the edge closes on itself (one vertex at both ends).
+    closed: bool,
+    /// The way the use runs at `mid`.
+    dir: Vector3,
 }
 
 /// One face to sew: its surface, sense and loops.
@@ -192,9 +196,28 @@ fn sew_faces(body: &BRepBody) -> Result<Vec<SewFace>, FeatureError> {
                 let curve = edge.curve.clone().ok_or_else(bad)?;
                 let range = edge.parameter_range().ok_or_else(bad)?;
                 let at = |t: f64| curve.evaluate(t, 0).map(|d| d.point).map_err(|_| bad());
-                let (a, b) = (at(range.start)?, at(range.end)?);
-                let mid = at(0.5 * (range.start + range.end))?;
                 let along = coedge.forward != edge.reversed;
+                let closed = edge.start == edge.end;
+                // A closed edge is met at its vertex; its middle is half a
+                // turn on from there, whatever the curve's parameter start.
+                let (a, b, tm) = if closed {
+                    let v = topo.vertex(edge.start).ok_or_else(bad)?.point;
+                    let span = range.end - range.start;
+                    let t0 = curve.parameter_at_point(v).map_err(|_| bad())?;
+                    let mut tm = t0 + 0.5 * span;
+                    if tm > range.end {
+                        tm -= span;
+                    }
+                    (v, v, tm)
+                } else {
+                    (
+                        at(range.start)?,
+                        at(range.end)?,
+                        0.5 * (range.start + range.end),
+                    )
+                };
+                let mid = at(tm)?;
+                let d1 = curve.evaluate(tm, 1).map_err(|_| bad())?.d1;
                 let (start, end) = if along { (a, b) } else { (b, a) };
                 uses.push(EdgeUse {
                     curve,
@@ -202,6 +225,8 @@ fn sew_faces(body: &BRepBody) -> Result<Vec<SewFace>, FeatureError> {
                     end,
                     mid,
                     along,
+                    closed,
+                    dir: if along { d1 } else { -d1 },
                 });
             }
             loops.push(uses);
@@ -241,6 +266,8 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
         mid: Point3,
         /// The curve, running from vertex `a` to vertex `b`.
         curve: Curve3D,
+        /// The way the curve runs at `mid`.
+        dir: Vector3,
         /// How many face uses the edge has.
         uses: usize,
     }
@@ -257,9 +284,26 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                         && (e.mid - u.mid).length() <= tol
                 });
                 let (k, sense) = match found {
+                    // A closed edge's ends coincide: its sense is read from
+                    // the way it runs.
+                    Some(k) if u.closed => {
+                        edges[k].uses += 1;
+                        (k, u.dir.dot(edges[k].dir) > 0.0)
+                    }
                     Some(k) => {
                         edges[k].uses += 1;
                         (k, edges[k].a == va && edges[k].b == vb)
+                    }
+                    None if u.closed => {
+                        edges.push(KeyEdge {
+                            a: va,
+                            b: vb,
+                            mid: u.mid,
+                            curve: u.curve.clone(),
+                            dir: if u.along { u.dir } else { -u.dir },
+                            uses: 1,
+                        });
+                        (edges.len() - 1, u.along)
                     }
                     None => {
                         let curve = if u.along {
@@ -272,6 +316,7 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                             b: vb,
                             mid: u.mid,
                             curve,
+                            dir: u.dir,
                             uses: 1,
                         });
                         (edges.len() - 1, true)

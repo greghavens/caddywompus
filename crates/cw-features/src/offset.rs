@@ -519,8 +519,26 @@ fn create_offset(
         return Err(FeatureError::InvalidArgument("operation"));
     }
 
+    // The offset runs as part of the creation: a failure leaves no feature
+    // behind.
+    let d = crate::path_pattern::evaluate_distance(comp, &distance)?;
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let new_component =
+        input.operation == FeatureOperations::NewComponentFeatureOperation.api_value();
+    let planned = plan_offset(
+        &inputs,
+        &input.entities,
+        d,
+        input.is_chain_selection,
+        input.offset_type,
+        new_component,
+        &comp.next_feature_name(FeatureClass::Offset),
+    )?;
+
     if !comp.is_parametric_component() {
-        return Ok(comp.add_feature_without_timeline(FeatureClass::Offset, &[]));
+        let id = comp.add_feature_without_timeline(FeatureClass::Offset, &[]);
+        crate::body_ops::apply_planned(comp, id, planned)?;
+        return Ok(id);
     }
     let id = comp.add_feature_with_roles(FeatureClass::Offset, &[]);
     let param = comp.allocate_value_param(OFFSET_ROLE, &distance);
@@ -531,7 +549,100 @@ fn create_offset(
     state.operation = FeatureOperations::NewBodyFeatureOperation.api_value();
     state.set_param_ids(vec![param]);
     comp.set_offset_state(id, state);
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// The surface offset compute: every connected group of the faces (grown
+/// by tangent chaining when on) is copied as a sheet and moved `distance`
+/// along its normal, with sharp corners. The result lists the bodies the
+/// faces came from, then the offset sheets; for a new component it lists
+/// the offset sheets alone. `None` when no face resolves.
+///
+/// # Errors
+/// Code 3 for an offset the faces cannot take (one that collapses a face);
+/// code 2 for faces the compute cannot follow or a rounded offset.
+pub(crate) fn plan_offset(
+    inputs: &crate::body_ops::InputSnapshot,
+    entities: &[FaceId],
+    distance: f64,
+    is_chain_selection: bool,
+    offset_type: OffsetTypes,
+    new_component: bool,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let groups = crate::thicken::chained_faces_by_owner(inputs, entities, is_chain_selection);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    if offset_type == OffsetTypes::RoundedOffsetType {
+        return Err(FeatureError::InternalValidation(
+            "a rounded offset is not computed",
+        ));
+    }
+    let mut outcome = crate::body_ops::BodyOutcome {
+        new_component,
+        ..crate::body_ops::BodyOutcome::default()
+    };
+    let mut made = Vec::new();
+    for (owner, list) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        for group in crate::body_ops::connected_face_groups(body, &list) {
+            let sheet = crate::body_ops::keep_faces(body, &group, true);
+            let moved = crate::offset_ops::offset_sheet(&sheet, distance)
+                .map_err(|e| crate::direct_edit::tweak_failure(e, name))?;
+            made.push((None, moved));
+        }
+        if !new_component {
+            outcome.bodies.push((Some(owner), body.clone()));
+        }
+    }
+    outcome.bodies.extend(made);
+    Ok(Some(outcome))
+}
+
+/// The distance an offset feature's parameter holds, in cm.
+fn current_distance(comp: &Component, feature: FeatureId) -> Option<f64> {
+    let state = comp.offset_state(feature)?;
+    state
+        .param_ids
+        .first()
+        .and_then(|id| comp.params().value(*id, comp.document_units()).ok())
+        .or_else(|| match state.distance.as_ref()? {
+            ValueInput::Real(v) => Some(*v),
+            ValueInput::Expression(_) => None,
+        })
+}
+
+/// Recomputes a surface offset feature after an edit, from the inputs it
+/// read.
+pub(crate) fn recompute_offset(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.offset_state(feature).cloned() else {
+        return;
+    };
+    let Some(distance) = current_distance(comp, feature) else {
+        return;
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    // A new-component request stores NewBody; the placement it made says so.
+    let new_component = comp.new_component_result(feature).is_some();
+    crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+        plan_offset(
+            inputs,
+            &state.entities,
+            distance,
+            state.is_chain_selection,
+            state.offset_type,
+            new_component,
+            &name,
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +761,7 @@ impl<'a> OffsetFeature<'a> {
         if let Some(s) = comp.offset_state_mut(feature) {
             s.set_input_entities(entities, is_chain_selection);
         }
+        recompute_offset(comp, feature);
         Ok(true)
     }
 
@@ -672,6 +784,7 @@ impl<'a> OffsetFeature<'a> {
         if let Some(s) = comp.offset_state_mut(feature) {
             s.set_entities(entities);
         }
+        recompute_offset(comp, feature);
         Ok(())
     }
 
@@ -709,6 +822,7 @@ impl<'a> OffsetFeature<'a> {
         if let Some(s) = comp.offset_state_mut(feature) {
             s.set_offset_type(offset_type);
         }
+        recompute_offset(comp, feature);
         Ok(true)
     }
 }

@@ -81,6 +81,7 @@ pub mod loft;
 pub mod mirror;
 pub mod r#move;
 pub mod offset;
+pub(crate) mod offset_ops;
 pub mod parameter;
 pub mod patch;
 pub(crate) mod path_eval;

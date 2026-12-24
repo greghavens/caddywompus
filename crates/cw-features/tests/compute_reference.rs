@@ -1781,3 +1781,312 @@ mod moves {
         assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.5]]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Thicken and surface offset
+// ---------------------------------------------------------------------------
+
+mod thicken_and_offset {
+    use super::*;
+    use cw_features::body_ops::{extent, face_outer_polyline, keep_faces};
+    use cw_features::extrude::{FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::{FeatureErrorCode, FeatureId};
+    use cw_features::{
+        OffsetFeatures, PatchBoundaryCurve, PatchFeatures, ThickenFeatures, ValueInput, add_offset,
+        add_patch, add_thicken,
+    };
+    use cw_topology::FaceId;
+
+    /// A square patch `[-h, h]²` at z = 0 with its normal up; returns its
+    /// body id.
+    fn add_square_patch(comp: &mut Component, h: f64) -> BodyId {
+        let before: Vec<BodyId> = comp
+            .resolved_body_geometries()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(-h, -h, 0.0),
+                    Point3::new(h, -h, 0.0),
+                    Point3::new(h, h, 0.0),
+                    Point3::new(-h, h, 0.0),
+                ],
+                closed: true,
+            },
+        });
+        let input = PatchFeatures::new(comp)
+            .create_input(
+                PatchBoundaryCurve::Profile(profile),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+        add_patch(comp, &input).unwrap();
+        comp.resolved_body_geometries()
+            .iter()
+            .map(|(id, _)| *id)
+            .find(|id| !before.contains(id))
+            .unwrap()
+    }
+
+    fn only_face(comp: &Component, body: BodyId) -> FaceId {
+        comp.body_geometry(body).unwrap().faces()[0]
+    }
+
+    fn thicken(
+        comp: &mut Component,
+        faces: Vec<FaceId>,
+        t: f64,
+        symmetric: bool,
+        op: FeatureOperations,
+    ) -> Result<FeatureId, cw_features::FeatureError> {
+        let input = ThickenFeatures::create_input(faces, ValueInput::Real(t), symmetric, op, true);
+        add_thicken(comp, &input)
+    }
+
+    fn rounded_extent(b: &BRepBody) -> [[f64; 3]; 2] {
+        let (lo, hi) = extent(b);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]].map(|p| p.map(|c| (c * 1e9).round() / 1e9))
+    }
+
+    /// Thickens the 4 × 4 patch: the new solid first in the result, the
+    /// sheet after it, and the solid's extent.
+    fn patch_slab(t: f64, symmetric: bool) -> [[f64; 3]; 2] {
+        let mut comp = Component::new();
+        let sheet = add_square_patch(&mut comp, 2.0);
+        let face = only_face(&comp, sheet);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            t,
+            symmetric,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let result = comp.result_bodies(id).to_vec();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[1], sheet);
+        check(
+            &measure(comp.body_geometry(sheet).unwrap()).unwrap(),
+            false,
+            0.0,
+            16.0,
+            [1, 4, 4],
+        );
+        let solid = comp.body_geometry(result[0]).unwrap();
+        let m = measure(solid).unwrap();
+        let h = if symmetric { 4.0 * t.abs() } else { t.abs() };
+        check(&m, true, 16.0 * h, 32.0 + 16.0 * h, [6, 12, 8]);
+        rounded_extent(solid)
+    }
+
+    #[test]
+    fn a_patch_thickens_along_its_normal() {
+        assert_eq!(patch_slab(0.5, false), [[-2.0, -2.0, 0.0], [2.0, 2.0, 0.5]]);
+        assert_eq!(
+            patch_slab(-0.5, false),
+            [[-2.0, -2.0, -0.5], [2.0, 2.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn a_symmetric_thicken_goes_twice_the_thickness_each_way() {
+        assert_eq!(patch_slab(0.5, true), [[-2.0, -2.0, -1.0], [2.0, 2.0, 1.0]]);
+    }
+
+    #[test]
+    fn a_zero_thickness_fails() {
+        let mut comp = Component::new();
+        let sheet = add_square_patch(&mut comp, 2.0);
+        let face = only_face(&comp, sheet);
+        let err = thicken(
+            &mut comp,
+            vec![face],
+            0.0,
+            false,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "invalid input thickness");
+    }
+
+    #[test]
+    fn a_face_of_a_solid_cannot_be_thickened() {
+        let mut comp = Component::new();
+        let body = std_box();
+        let top = body
+            .faces()
+            .into_iter()
+            .find(|f| face_outer_polyline(&body, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0)))
+            .unwrap();
+        comp.register_body_geometry(BodyId::new(0), body);
+        for op in [
+            FeatureOperations::NewBodyFeatureOperation,
+            FeatureOperations::JoinFeatureOperation,
+        ] {
+            let err = thicken(&mut comp, vec![top], 0.5, false, op).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), "input face cannot be from solid body");
+        }
+    }
+
+    #[test]
+    fn a_cylindrical_sheet_thickens_outward() {
+        let mut comp = Component::new();
+        let solid = cylinder(0.0, 0.0, 1.0, 0.0, 2.0);
+        let side = solid
+            .faces()
+            .into_iter()
+            .find(|f| {
+                matches!(
+                    solid.face(*f).unwrap().surface,
+                    cw_geom::Surface::Cylinder(_)
+                )
+            })
+            .unwrap();
+        let sheet = keep_faces(&solid, &[side], true);
+        check(
+            &measure(&sheet).unwrap(),
+            false,
+            0.0,
+            4.0 * std::f64::consts::PI,
+            [1, 2, 2],
+        );
+        let face = sheet.faces()[0];
+        comp.register_body_geometry(BodyId::new(0), sheet);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            0.25,
+            false,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let result = comp.result_bodies(id).to_vec();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[1], BodyId::new(0));
+        let tube = comp.body_geometry(result[0]).unwrap();
+        check(
+            &measure(tube).unwrap(),
+            true,
+            3.534291735288668,
+            31.808625617596658,
+            [4, 4, 4],
+        );
+        assert_eq!(
+            rounded_extent(tube),
+            [[-1.25, -1.25, 0.0], [1.25, 1.25, 2.0]]
+        );
+    }
+
+    /// A 2 × 2 sheet at z = 0 with its normal up, whose face handle no box
+    /// face shares (face handles are per body; a bare handle names a face
+    /// only when one body holds it): the floor of a pocket, kept as a sheet
+    /// and moved down.
+    fn unique_square_sheet() -> BRepBody {
+        use cw_brep::BooleanType;
+        use cw_features::body_ops::{boolean, transformed};
+        let pocketed = boolean(
+            &std_box(),
+            &block([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0]),
+            BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let floor = pocketed
+            .faces()
+            .into_iter()
+            .find(|f| {
+                face_outer_polyline(&pocketed, *f).is_some_and(|p| {
+                    p.iter()
+                        .all(|q| q.z == 1.0 && q.x.abs() <= 1.0 && q.y.abs() <= 1.0)
+                })
+            })
+            .unwrap();
+        assert!(floor.index() >= 6);
+        let sheet = keep_faces(&pocketed, &[floor], true);
+        transformed(
+            &sheet,
+            cw_math::Matrix4::from_translation(Vector3::new(0.0, 0.0, -1.0)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_thickened_patch_joins_the_box_it_touches() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let sheet_body = unique_square_sheet();
+        let face = sheet_body.faces()[0];
+        let sheet = BodyId::new(1);
+        comp.register_body_geometry(sheet, sheet_body);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            -0.5,
+            false,
+            FeatureOperations::JoinFeatureOperation,
+        )
+        .unwrap();
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0), sheet]);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 34.0, 68.0, [11, 24, 16]);
+        assert_eq!(
+            rounded_extent(comp.body_geometry(BodyId::new(0)).unwrap()),
+            [[-2.0, -2.0, -0.5], [2.0, 2.0, 2.0]]
+        );
+        check(&b[1].1, false, 0.0, 4.0, [1, 4, 4]);
+    }
+
+    /// Offsets faces of the box chosen by `pick`; returns the offset sheet.
+    fn offset_box(pick: impl Fn(&[Point3]) -> bool, d: f64) -> (Component, FeatureId) {
+        let mut comp = Component::new();
+        let body = std_box();
+        let faces: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(&body, *f).is_some_and(|p| pick(&p)))
+            .collect();
+        comp.register_body_geometry(BodyId::new(0), body);
+        let input = OffsetFeatures::create_input(
+            faces,
+            ValueInput::Real(d),
+            FeatureOperations::NewBodyFeatureOperation,
+            false,
+        );
+        let id = add_offset(&mut comp, &input).unwrap();
+        (comp, id)
+    }
+
+    #[test]
+    fn the_top_offsets_to_a_square_sheet() {
+        for (d, z) in [(1.0, 3.0), (-1.0, 1.0)] {
+            let (comp, id) = offset_box(|p| p.iter().all(|q| q.z == 2.0), d);
+            assert_eq!(comp.result_bodies(id), &[BodyId::new(0), BodyId::new(1)]);
+            let b = bodies(&comp);
+            check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+            check(&b[1].1, false, 0.0, 16.0, [1, 4, 4]);
+            assert_eq!(
+                rounded_extent(comp.body_geometry(BodyId::new(1)).unwrap()),
+                [[-2.0, -2.0, z], [2.0, 2.0, z]]
+            );
+        }
+    }
+
+    #[test]
+    fn every_face_offsets_to_a_closed_sheet() {
+        let (comp, id) = offset_box(|_| true, 0.5);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0), BodyId::new(1)]);
+        let b = bodies(&comp);
+        check(&b[1].1, false, 0.0, 110.0, [6, 12, 8]);
+        assert_eq!(
+            rounded_extent(comp.body_geometry(BodyId::new(1)).unwrap()),
+            [[-2.5, -2.5, -0.5], [2.5, 2.5, 2.5]]
+        );
+    }
+}

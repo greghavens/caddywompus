@@ -9393,33 +9393,23 @@ fn mirror_move_path_pattern_have_no_compute() {
     }
 }
 
-/// CF-217: the rectangular-pattern per-instance spacing is wired
-/// (`instance_spacing`: extent type = distance/(count − 1), spacing type =
-/// distance, 0 when count < 2), but the element positions are a compute gap —
-/// the direction vectors must be resolved from the direction-entity handles
-/// and the instance positions need resolved geometry.
+/// CF-217: the rectangular-pattern element positions compute, checked against
+/// the reference: three unit cubes 2 cm apart along x (spacing type), the
+/// extent type dividing the distance by count − 1, the copies listed before
+/// the source body.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rectangular_pattern_positions_have_no_compute() {
+fn rectangular_pattern_positions_compute() {
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_features::body_ops::extent;
+    use cw_features::sweep::ConstructionAxisId;
     use cw_features::{
         PatternDistanceType, RectangularDirectionEntity, RectangularPatternEntity,
         RectangularPatternFeatures, add_rectangular_pattern,
     };
-    use cw_topology::{BodyId, EdgeId};
+    use cw_geom::InfiniteLine3D;
+    use cw_topology::BodyId;
 
-    let mut comp = Component::new();
-    let input = RectangularPatternFeatures::create_input(
-        vec![RectangularPatternEntity::BRepBody(BodyId::new(0))],
-        RectangularDirectionEntity::BRepEdge(EdgeId::new(1)),
-        ValueInput::Real(3.0),
-        ValueInput::Real(2.0),
-        PatternDistanceType::SpacingPatternDistanceType,
-    )
-    .unwrap();
-    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
-
-    // The spacing formula itself is settled and wired (the observable
-    // preserved at this layer): extent type divides by count − 1.
+    // The spacing formula: extent type divides by count − 1.
     assert_eq!(
         cw_features::RectangularPatternState::instance_spacing(
             2.0,
@@ -9429,36 +9419,142 @@ fn rectangular_pattern_positions_have_no_compute() {
         1.0
     );
 
-    comp.roll_to(id).unwrap();
-    assert!(
-        comp.computed(id).is_none(),
-        "the compute layer models no rectangular-pattern positions"
-    );
+    for (kind, distance) in [
+        (PatternDistanceType::SpacingPatternDistanceType, 2.0),
+        (PatternDistanceType::ExtentPatternDistanceType, 4.0),
+    ] {
+        let mut comp = Component::new();
+        let cube = OrientedBoundingBox3D::create(
+            Point3::new(0.5, 0.5, 0.5),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            1.0,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        comp.register_body_geometry(
+            BodyId::new(0),
+            TemporaryBRepManager::get().create_box(&cube).unwrap(),
+        );
+        let axis = ConstructionAxisId::new(1);
+        comp.register_axis_geometry(
+            axis,
+            InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let mut input = RectangularPatternFeatures::create_input(
+            vec![RectangularPatternEntity::BRepBody(BodyId::new(0))],
+            RectangularDirectionEntity::ConstructionAxis(axis),
+            ValueInput::Real(3.0),
+            ValueInput::Real(distance),
+            kind,
+        )
+        .unwrap();
+        input.set_direction_two(
+            Some(RectangularDirectionEntity::ConstructionAxis(axis)),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+        );
+        let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+        assert!(comp.computed(id).is_some());
+        assert_eq!(
+            comp.result_bodies(id),
+            &[BodyId::new(1), BodyId::new(2), BodyId::new(0)]
+        );
+        let mut corners: Vec<f64> = comp
+            .resolved_body_geometries()
+            .into_iter()
+            .map(|(_, b)| extent(b).0.x)
+            .collect();
+        corners.sort_by(f64::total_cmp);
+        assert_eq!(corners, vec![0.0, 2.0, 4.0]);
+    }
 }
 
-/// CF-218: the five surface-utility families (stitch, thicken, offset, patch,
-/// surface delete face) have no compute seam — the kernel entry points
-/// (stitch, thicken, offset, n-sided patch,
-/// delete faces without healing) resolve geometry the handle-only state cannot
-/// supply (the CF-76 precedent).
+/// CF-218: the five surface-utility families (stitch, thicken, offset,
+/// patch, surface delete face) compute, checked against the reference
+/// results on the 4 × 4 × 2 box: deleting the top leaves a 48 cm² open box
+/// (5/12/8); offsetting the top by 1 gives a 4 × 4 sheet at z = 3 listed
+/// after the box; the 4 × 4 square patch is a 16 cm² sheet (1/4/4) and
+/// thickening it by 0.5 gives an 8 cm³ slab (6/12/8) listed before the
+/// sheet; stitching the six unstitched faces gives the 32 cm³ box back.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn surface_utilities_have_no_compute() {
+fn surface_utilities_compute() {
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_features::body_ops::{extent, face_outer_polyline, measure};
     use cw_features::extrude::FeatureOperations;
     use cw_features::{
         OffsetFeatures, PatchBoundaryCurve, PatchFeatures, StitchFeatures, ThickenFeatures,
-        add_offset, add_patch, add_stitch, add_surface_delete_face, add_thicken,
+        UnstitchEntity, add_offset, add_patch, add_stitch, add_surface_delete_face, add_thicken,
+        add_unstitch,
     };
-    use cw_topology::{BodyId, EdgeId, FaceId};
+    use cw_topology::{BodyId, FaceId};
 
-    let mut comp = Component::new();
-    let face = FaceId::new(1);
-    let stitch = StitchFeatures::create_input(
-        vec![BodyId::new(0)],
-        ValueInput::Real(0.01),
+    let box_component = || {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            4.0,
+            4.0,
+            2.0,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let top: FaceId = body
+            .faces()
+            .into_iter()
+            .find(|f| face_outer_polyline(&body, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0)))
+            .unwrap();
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body);
+        (comp, top)
+    };
+    let counts = |m: &cw_features::body_ops::BodyMeasure| [m.faces, m.edges, m.vertices];
+
+    // Surface delete face.
+    let (mut comp, top) = box_component();
+    let id = add_surface_delete_face(&mut comp, vec![top])
+        .unwrap()
+        .unwrap();
+    assert!(comp.computed(id).is_some());
+    let m = measure(comp.body_geometry(BodyId::new(0)).unwrap()).unwrap();
+    assert!(!m.is_solid && (m.area - 48.0).abs() < 1e-9);
+    assert_eq!(counts(&m), [5, 12, 8]);
+
+    // Offset.
+    let (mut comp, top) = box_component();
+    let offset = OffsetFeatures::create_input(
+        vec![top],
+        ValueInput::Real(1.0),
         FeatureOperations::NewBodyFeatureOperation,
+        false,
     );
-    let stitch_id = add_stitch(&mut comp, &stitch).unwrap().unwrap();
+    let id = add_offset(&mut comp, &offset).unwrap();
+    assert_eq!(comp.result_bodies(id), &[BodyId::new(0), BodyId::new(1)]);
+    let sheet = comp.body_geometry(BodyId::new(1)).unwrap();
+    let m = measure(sheet).unwrap();
+    assert!(!m.is_solid && (m.area - 16.0).abs() < 1e-9);
+    assert_eq!(counts(&m), [1, 4, 4]);
+    let (lo, hi) = extent(sheet);
+    assert!((lo.z - 3.0).abs() < 1e-9 && (hi.z - 3.0).abs() < 1e-9);
+
+    // Patch, then thicken.
+    let mut comp = Component::new();
+    let profile = comp.add_profile(square_geometry(2.0));
+    let patch = PatchFeatures::new(&comp)
+        .create_input(
+            PatchBoundaryCurve::Profile(profile),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+    let patch_id = add_patch(&mut comp, &patch).unwrap();
+    assert!(comp.computed(patch_id).is_some());
+    let sheet = comp.resolved_body_geometries()[0].0;
+    let m = measure(comp.body_geometry(sheet).unwrap()).unwrap();
+    assert!(!m.is_solid && (m.area - 16.0).abs() < 1e-9);
+    assert_eq!(counts(&m), [1, 4, 4]);
+    let face = comp.body_geometry(sheet).unwrap().faces()[0];
     let thicken = ThickenFeatures::create_input(
         vec![face],
         ValueInput::Real(0.5),
@@ -9467,31 +9563,34 @@ fn surface_utilities_have_no_compute() {
         false,
     );
     let thicken_id = add_thicken(&mut comp, &thicken).unwrap();
-    let offset = OffsetFeatures::create_input(
-        vec![face],
-        ValueInput::Real(0.5),
-        FeatureOperations::NewBodyFeatureOperation,
-        false,
-    );
-    let offset_id = add_offset(&mut comp, &offset).unwrap();
-    let patch = PatchFeatures::new(&comp)
-        .create_input(
-            PatchBoundaryCurve::BRepEdge(EdgeId::new(1)),
-            FeatureOperations::NewBodyFeatureOperation,
-        )
-        .unwrap();
-    let patch_id = add_patch(&mut comp, &patch).unwrap();
-    let delete_id = add_surface_delete_face(&mut comp, vec![face])
-        .unwrap()
-        .unwrap();
+    let result = comp.result_bodies(thicken_id).to_vec();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[1], sheet);
+    let m = measure(comp.body_geometry(result[0]).unwrap()).unwrap();
+    assert!(m.is_solid && (m.volume - 8.0).abs() < 1e-9 && (m.area - 40.0).abs() < 1e-9);
+    assert_eq!(counts(&m), [6, 12, 8]);
 
-    for id in [stitch_id, thicken_id, offset_id, patch_id, delete_id] {
-        comp.roll_to(id).unwrap();
-        assert!(
-            comp.computed(id).is_none(),
-            "the compute layer models no surface utility"
-        );
-    }
+    // Stitch the unstitched box.
+    let (mut comp, _) = box_component();
+    add_unstitch(&mut comp, vec![UnstitchEntity::Body(BodyId::new(0))], false).unwrap();
+    let sheets: Vec<BodyId> = comp
+        .resolved_body_geometries()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(sheets.len(), 6);
+    let stitch = StitchFeatures::create_input(
+        sheets,
+        ValueInput::Real(0.01),
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    let stitch_id = add_stitch(&mut comp, &stitch).unwrap().unwrap();
+    assert!(comp.computed(stitch_id).is_some());
+    let all = comp.resolved_body_geometries();
+    assert_eq!(all.len(), 1);
+    let m = measure(all[0].1).unwrap();
+    assert!(m.is_solid && (m.volume - 32.0).abs() < 1e-9 && (m.area - 64.0).abs() < 1e-9);
+    assert_eq!(counts(&m), [6, 12, 8]);
 }
 
 /// CF-219: delete face computes on registered bodies, checked against the

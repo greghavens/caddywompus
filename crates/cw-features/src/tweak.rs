@@ -30,7 +30,7 @@ pub(crate) enum TweakError {
 const EDGE_TOL: f64 = 1e-7;
 
 /// The faces that use an edge (topology slots), in co-edge order.
-fn edge_faces(topo: &Topology, edge: EdgeId) -> Vec<FaceId> {
+pub(crate) fn edge_faces(topo: &Topology, edge: EdgeId) -> Vec<FaceId> {
     let mut out = Vec::new();
     for c in topo.edge_coedges(edge) {
         let Some(coedge) = topo.coedge(*c) else {
@@ -167,6 +167,23 @@ pub(crate) fn tweak_faces(
     body: &BRepBody,
     changes: &[(FaceId, Surface)],
 ) -> Result<BRepBody, TweakError> {
+    tweak_with_sides(body, changes, &[])
+}
+
+/// [`tweak_faces`] on a body with free edges (an open sheet): each free
+/// edge of a tweaked face, listed by topology slot in `sides`, is rebuilt
+/// where the face's new surface meets the edge's side surface, and its
+/// vertices also lie on that side surface. A free edge without a side
+/// surface cannot be rebuilt.
+///
+/// # Errors
+/// As [`TweakError`].
+pub(crate) fn tweak_with_sides(
+    body: &BRepBody,
+    changes: &[(FaceId, Surface)],
+    sides: &[(EdgeId, Surface)],
+) -> Result<BRepBody, TweakError> {
+    let side_of = |e: EdgeId| sides.iter().find(|(s, _)| *s == e).map(|(_, s)| s);
     let topo = body.topology();
     let mut parts = topo.parts().clone();
     let mut changed: Vec<FaceId> = Vec::new();
@@ -214,14 +231,19 @@ pub(crate) fn tweak_faces(
     for v in &vertices {
         let old = topo.vertex(*v).ok_or(TweakError::Unsupported)?.point;
         let mut faces: Vec<FaceId> = Vec::new();
+        let mut side_surfaces: Vec<&Surface> = Vec::new();
         for e in topo.vertex_edges(*v) {
             for f in edge_faces(topo, e) {
                 if !faces.contains(&f) {
                     faces.push(f);
                 }
             }
+            if let Some(s) = side_of(e) {
+                side_surfaces.push(s);
+            }
         }
-        let surfaces: Vec<&Surface> = faces.iter().map(|f| surface_of(*f)).collect();
+        let mut surfaces: Vec<&Surface> = faces.iter().map(|f| surface_of(*f)).collect();
+        surfaces.extend(side_surfaces);
         let p = meeting_point(&surfaces, old).ok_or(TweakError::TopologyChange)?;
         moved.push((*v, p));
     }
@@ -264,10 +286,12 @@ pub(crate) fn tweak_faces(
             }
         }
         let curve = if faces.iter().any(|f| changed.contains(f)) {
-            let [f1, f2] = faces[..] else {
-                return Err(TweakError::Unsupported);
+            let (s1, s2) = match (&faces[..], side_of(*e)) {
+                ([f1, f2], _) => (surface_of(*f1), surface_of(*f2)),
+                ([f1], Some(side)) => (surface_of(*f1), side),
+                _ => return Err(TweakError::Unsupported),
             };
-            meeting_curve(surface_of(f1), surface_of(f2), a, b).ok_or(TweakError::Unsupported)?
+            meeting_curve(s1, s2, a, b).ok_or(TweakError::Unsupported)?
         } else {
             edge.curve.clone().ok_or(TweakError::Unsupported)?
         };
@@ -289,6 +313,19 @@ pub(crate) fn tweak_faces(
             .map(|d| d.d1)
             .ok_or(TweakError::Unsupported)?;
         let old_dir = if edge.reversed { -old_t } else { old_t };
+        // A closed circle starts at its vertex and runs the old way.
+        if let (true, Curve3D::Circle(c)) = (closed, &curve) {
+            let n = c.normal();
+            let axis = if n.cross(a - c.center()).dot(old_dir) < 0.0 {
+                -n
+            } else {
+                n
+            };
+            let full = crate::brep_build::arc_curve_full(c.center(), axis, a)
+                .map_err(|_| TweakError::Unsupported)?;
+            rebuilt.push((*e, full, false, None));
+            continue;
+        }
         let ta = curve
             .parameter_at_point(a)
             .map_err(|_| TweakError::Unsupported)?;
