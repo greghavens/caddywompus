@@ -791,7 +791,12 @@ impl Bs3 {
             q.push(pt);
             qw.push(wv);
         }
+        // Point `i` of the curve becomes point `i + blend`; when nothing is blended at a knot
+        // of multiplicity `p`, the first of these is the last point already kept.
         for i in k - s..np {
+            if i + blend < q.len() {
+                continue;
+            }
             q.push(self.points[i]);
             qw.push(wt(i));
         }
@@ -1566,5 +1571,36 @@ mod tests {
         assert!(!bent.start_point_removable([0.0, 0.0, 0.0]));
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
+    }
+}
+
+#[cfg(test)]
+mod split_at_full_knot {
+    use super::Bs3;
+
+    /// Cutting at a knot that already has multiplicity equal to the degree keeps each
+    /// piece's control points in step with its knots.
+    #[test]
+    fn pieces_stay_consistent() {
+        let c = Bs3 {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 1.0],
+            points: vec![
+                [2.944, 1.99, -2.559],
+                [0.744, 0.252, 3.751],
+                [2.294, -2.121, 4.802],
+                [-3.819, -0.819, 2.571],
+                [-3.48, -0.11, -4.608],
+                [1.682, 2.646, 0.73],
+            ],
+            weights: None,
+            periodic: false,
+        };
+        let (lo, hi) = c.clone().split(0.2, 1e-10);
+        let (lo, hi) = (lo.unwrap(), hi.unwrap());
+        assert_eq!(lo.knots.len(), lo.points.len() + 3);
+        assert_eq!(hi.knots.len(), hi.points.len() + 3);
+        assert_eq!(lo.points, c.points[..3].to_vec());
+        assert_eq!(hi.points, c.points[2..].to_vec());
     }
 }

@@ -48,6 +48,8 @@ pub mod polygon;
 pub(crate) mod span;
 #[allow(dead_code)]
 pub mod spline_curve;
+#[doc = "The length of a spline curve between two parameters."]
+pub(crate) mod spline_length;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
 #[allow(dead_code)]

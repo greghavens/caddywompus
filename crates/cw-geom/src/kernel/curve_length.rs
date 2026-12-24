@@ -267,14 +267,20 @@ impl KernelCurve {
     }
 
     /// The length along the curve from parameter `a` to `b` (negative when `b < a`). `None`
-    /// for the curves whose length is not worked out here.
+    /// where the kernel reports an error, and for a periodic or rational spline, whose
+    /// length is not worked out here yet.
     pub fn length(&self, a: f64, b: f64) -> Option<f64> {
         match self {
             Self::Straight { scale, .. } => Some((b - a) * scale),
             Self::Ellipse { major, ratio, .. } => {
                 ellipse_length(len_sq(v(major)).sqrt(), *ratio, a, b, None)
             }
-            Self::Spline { .. } | Self::Evaluated { .. } => None,
+            // A spline curve is measured along its spline (its own for an exact spline, its
+            // approximation otherwise); a curve without one has length 0.
+            Self::Spline { .. } | Self::Evaluated { .. } => match self.span_spline() {
+                Some(bs) => super::spline_length::param_length(&bs, a, b),
+                None => Some(0.0),
+            },
         }
     }
 
