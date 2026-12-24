@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 cw-zip = { path = "../cw-zip" }
 roxmltree = "0.21.2"
+rusqlite = { version = "0.44.0", features = ["bundled", "functions", "hooks", "limits"] }
 
 [lints]
 workspace = true

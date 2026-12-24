@@ -24,6 +24,8 @@
 //! - [`stackup`]: design-rule parameters, the layer stack and outline chaining;
 //! - [`library`]: symbols, packages with pads and SMDs, device sets, devices and
 //!   technologies;
+//! - [`libindex`]: the library index database, guarded read-only queries over
+//!   its published views, library search and lookups by reference;
 //! - [`attributes`]: meta attributes of libraries, documents and parts, and placed
 //!   attributes.
 
@@ -45,6 +47,7 @@ pub mod frame;
 pub mod ids;
 pub mod layers;
 pub mod legacy;
+pub mod libindex;
 pub mod library;
 pub mod mask;
 pub mod module;
