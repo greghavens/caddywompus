@@ -1712,6 +1712,66 @@ mod perp_recorded {
         ),
     ];
 
+    /// Recorded feet of perpendiculars searched without a guess: (point, parameter bits).
+    const UNGUESSED: &[&[([f64; 3], u64)]] = &[
+        &[
+            ([5.098, 5.383, 4.709], 0x3fb0f28f73afef5b),
+            ([1.104, -0.915, 0.361], 0x3fb2dd165629cac0),
+            ([-3.696, -0.665, -3.348], 0x3fe2b57beda427fa),
+            ([-5.703, -4.971, 2.52], 0x3f8d67a0ce44e123),
+            ([0.152, 2.811, -1.692], 0x3fda29738dfb1b05),
+            ([3.397, 1.069, 1.895], 0x3fa2f785497a0da4),
+        ],
+        &[
+            ([5.649, -1.646, 3.117], 0x3ff0000000000000),
+            ([0.865, 1.926, -2.227], 0x3fb6e23e5b26ef03),
+            ([-0.311, 2.615, 1.087], 0x3fd502e1ce1a5a30),
+            ([1.709, -3.816, -3.858], 0x3fb1f0449bf5aa12),
+            ([3.79, -3.653, -4.628], 0x0000000000000000),
+            ([-5.533, -2.693, 0.874], 0x3fde267cc1d6a302),
+        ],
+        &[
+            ([-2.03, -1.564, -2.538], 0x3fb75c0f46029f0d),
+            ([3.331, 0.588, -2.899], 0x3fef47241fd7a7a1),
+            ([3.406, 2.486, 3.943], 0x3fd9a03c866ca4fc),
+            ([0.546, 5.025, 1.112], 0x0000000000000000),
+            ([-3.993, 5.7, -5.329], 0x0000000000000000),
+            ([-5.72, 3.715, 2.246], 0x0000000000000000),
+        ],
+        &[
+            ([3.66, 5.386, 0.463], 0x3ff0000000000000),
+            ([2.988, -1.846, 5.693], 0x3fc7b6f3a9dddb22),
+            ([-3.68, -5.089, -0.409], 0x3fe25b7145481b3a),
+            ([5.203, 5.405, -3.409], 0x0000000000000000),
+            ([0.348, -3.964, 0.524], 0x3fd6c4367a1ed5ce),
+            ([-2.963, -0.939, 4.81], 0x3fd8ce7af4c89de4),
+        ],
+        &[
+            ([-1.887, 4.708, 3.765], 0x3fe502bd51bed1e2),
+            ([2.253, -1.049, 2.316], 0x3f9734954b25286b),
+            ([1.674, -3.139, -2.457], 0x3fa607682507cb38),
+            ([3.26, 0.685, 0.599], 0x3fb32db30399486e),
+            ([-4.699, 1.575, -2.01], 0x3febb52420299fe7),
+            ([4.024, -3.02, 5.418], 0x0000000000000000),
+        ],
+        &[
+            ([0.744, 0.502, -3.179], 0x3fd04b199bb30f4c),
+            ([-0.351, -0.605, 2.621], 0x400b24a2ba147c6a),
+            ([-1.474, 3.427, -4.298], 0x400e1e8f8028b3b6),
+            ([-3.557, 2.174, -3.922], 0x400ec9b53cd579eb),
+            ([-0.929, -5.018, 2.395], 0x3fc8b1e815d43a4d),
+            ([2.268, 0.47, 0.67], 0x4001a7cf7804396e),
+        ],
+        &[
+            ([-2.426, 4.785, -4.963], 0x3fe80b29722faf02),
+            ([4.362, -0.026, 3.323], 0x3fde94f8504b3e2e),
+            ([1.261, -2.5, -2.164], 0x3fea2aab85b36011),
+            ([-2.374, 5.516, -1.905], 0x0000000000000000),
+            ([-0.965, 3.798, -0.267], 0x3fe549878c6db6f1),
+            ([-2.934, -2.663, -4.931], 0x3fef5d8805522940),
+        ],
+    ];
+
     /// Recorded feet of perpendiculars searched from a guess: (point, guess, parameter bits).
     #[allow(clippy::type_complexity)]
     const GUESSED: &[&[([f64; 3], f64, u64)]] = &[
@@ -2056,6 +2116,27 @@ mod perp_recorded {
                 let got = perp_param(&c, pos, guess);
                 if got.map(f64::to_bits) != Some(bits) {
                     wrong.push((degree, pos, guess, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn unguessed_feet_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for ((degree, points, knots), queries) in CURVES.iter().zip(UNGUESSED) {
+            let pts: Vec<Point3> = points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect();
+            let c = NurbsCurve::create_non_rational(&pts, *degree, knots, false).unwrap();
+            let bs = Bs3::from_nurbs(&c);
+            for &(pos, bits) in *queries {
+                let got = super::super::spline_foot::start_param(&bs, pos)
+                    .and_then(|t| perp_param(&c, pos, t));
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, pos, got, f64::from_bits(bits)));
                 }
             }
         }

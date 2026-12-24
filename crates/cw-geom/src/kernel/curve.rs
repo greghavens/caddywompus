@@ -56,6 +56,9 @@ pub enum KernelCurve {
         curve: NurbsCurve<Point3>,
         /// The part of the parameter line the curve is limited to.
         subset: Interval,
+        /// Whether the spline's stored form is closed (the kernel's form 1: a non-periodic
+        /// spline whose ends meet), as recorded when it was made or read.
+        closed: bool,
     },
     /// A curve evaluated outside this crate, such as a curve defined by a law.
     Evaluated {
@@ -185,7 +188,7 @@ impl KernelCurve {
                     Interval::new(-std::f64::consts::PI, std::f64::consts::PI)
                 }
             }
-            Self::Spline { curve, subset } => {
+            Self::Spline { curve, subset, .. } => {
                 if subset.bounds != Bounds::Neither {
                     *subset
                 } else {
@@ -743,7 +746,9 @@ impl KernelCurve {
                 pos,
             )),
             Self::Evaluated { .. } => None,
-            Self::Spline { curve: c, subset } => {
+            Self::Spline {
+                curve: c, subset, ..
+            } => {
                 let mut t = super::spline_curve::perp_param(c, pos, guess?)?;
                 if subset.bounds != Bounds::Neither && c.is_closed() && !c.is_periodic() {
                     let k = c.knots();
@@ -967,6 +972,7 @@ mod tests {
         let d = KernelCurve::Spline {
             curve: c,
             subset: Interval::unbounded(),
+            closed: false,
         }
         .evaluate(0.3, 1, 0)
         .unwrap();
@@ -987,6 +993,7 @@ mod tests {
         let s = KernelCurve::Spline {
             curve: c,
             subset: Interval::unbounded(),
+            closed: false,
         };
         let e = s.evaluate(0.6, 1, 0).unwrap();
         let want = normalise(e.derivs[0]);

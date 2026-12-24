@@ -79,7 +79,14 @@ fn romberg(f: impl Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> Option<f64> {
 
 /// The power-form coefficients `a₀ … aₚ` of the span that starts at control point `k` of a
 /// non-rational curve, over `[t₀, t₁] = [knots[k+p], knots[k+p+1]]`.
-fn span_power(c: &Bs3, k: usize) -> Vec<V> {
+pub(super) fn span_power(c: &Bs3, k: usize) -> Vec<V> {
+    bezier_power(span_bezier(c, k))
+}
+
+/// The Bézier control points of the span that starts at control point `k` of a non-rational
+/// curve, cut out by inserting its end knot from the top and then its start knot from the
+/// bottom.
+pub(super) fn span_bezier(c: &Bs3, k: usize) -> Vec<V> {
     let p = c.degree;
     let u = |node: isize| c.knots[(node + p as isize) as usize];
     let (t0, t1) = (u(k as isize), u(k as isize + 1));
@@ -125,7 +132,13 @@ fn span_power(c: &Bs3, k: usize) -> Vec<V> {
         }
         outer += 1;
     }
-    // Power form: differences from the top down, then the binomials.
+    q
+}
+
+/// The power form `a₀ … aₚ` of the Bézier control points `q` (over `s ∈ [0, 1]`): differences
+/// taken from the top down, then the binomials.
+pub(super) fn bezier_power(mut q: Vec<V>) -> Vec<V> {
+    let p = q.len() - 1;
     for r in 1..=p {
         for j in (r..=p).rev() {
             let (a, b) = (q[j], q[j - 1]);
