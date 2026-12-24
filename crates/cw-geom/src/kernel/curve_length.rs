@@ -15,7 +15,7 @@
 //! - **Both:** a length that runs past a bounded end of a non-periodic curve stops there; the
 //!   length actually covered is reported with the parameter.
 
-use super::curve::KernelCurve;
+use super::curve::{KernelCurve, SplineForm};
 use super::cvec::{RESABS, RESNOR, len_sq};
 use super::interval::{Bounds, Interval};
 use super::periodic::{MapSetting, map_near_target};
@@ -372,14 +372,18 @@ impl KernelCurve {
                 })
             }
             // An exact spline: the spline's own search, from the guess or else from the
-            // start it chooses itself. A foot outside the curve's subset moves to the end
-            // below it or else to the end above; without a guess on a closed spline, a foot
-            // at the spline's start point moves instead to the subset end nearer its own end
-            // of the spline's range.
+            // start it chooses itself. On a periodic spline (form 2) on a subset, the foot
+            // moves by whole periods to just above the subset's lower end and just below its
+            // upper end (each widened by `1e-11`); still outside the subset (within
+            // `resabs`), it goes to the upper end when at or below the subset's middle less
+            // half a period, else to the lower end. Otherwise a foot outside the curve's
+            // subset moves to the end below it or else to the end above; without a guess on
+            // a closed spline (form 1), a foot at the spline's start point moves instead to
+            // the subset end nearer its own end of the spline's range.
             Self::Spline {
                 curve,
                 subset,
-                closed,
+                form,
             } => {
                 if curve.is_periodic() {
                     return None;
@@ -391,7 +395,34 @@ impl KernelCurve {
                         pos,
                     )?,
                 };
-                let mut t = super::spline_curve::perp_param(curve, pos, start)?;
+                let periodic = *form == SplineForm::Periodic;
+                let mut t = super::spline_curve::perp_param(curve, pos, start, periodic)?;
+                if periodic && subset.bounds != Bounds::Neither {
+                    let k = curve.knots();
+                    let p = curve.degree();
+                    let period = Interval::new(k[p], k[k.len() - p - 1]).length();
+                    let mut e = t;
+                    if bounded_below(subset) {
+                        super::periodic::up_to(subset.lo - 1e-11, &mut e, period)?;
+                    }
+                    if bounded_above(subset) {
+                        super::periodic::down_to(subset.hi + 1e-11, &mut e, period)?;
+                    }
+                    t = if subset.contains(e, RESABS) {
+                        e
+                    } else if e <= subset.mid_pt() - period * 0.5 {
+                        subset.hi
+                    } else {
+                        subset.lo
+                    };
+                    let d = self.evaluate(t, 1, 0)?;
+                    return Some(CurvePerp {
+                        param: t,
+                        foot: d.point,
+                        tangent: super::cvec::normalise(d.derivs[0]),
+                        curvature: self.eval_curvature(t),
+                    });
+                }
                 let outside = (bounded_below(subset) && subset.lo > t)
                     || (bounded_above(subset) && t > subset.hi);
                 if outside {
@@ -399,7 +430,7 @@ impl KernelCurve {
                     let p = curve.degree();
                     let (lo, hi) = (k[p], k[k.len() - p - 1]);
                     let at_seam = guess.is_none()
-                        && *closed
+                        && *form == SplineForm::Closed
                         && at_point(
                             super::spline_curve::evaluate(curve, t, 0)?[0],
                             super::spline_curve::evaluate(curve, lo, 0)?[0],
@@ -534,12 +565,12 @@ mod tests {
         let whole = KernelCurve::Spline {
             curve: curve.clone(),
             subset: Interval::new(0.0, 1.0),
-            closed: false,
+            form: SplineForm::Open,
         };
         let cut = KernelCurve::Spline {
             curve,
             subset: Interval::new(0.25, 0.75),
-            closed: false,
+            form: SplineForm::Open,
         };
         // Near the start: the foot on the whole curve is below 0.25.
         let pos = [0.1, -0.2, 0.0];
@@ -568,12 +599,12 @@ mod tests {
         let open = KernelCurve::Spline {
             curve: curve.clone(),
             subset,
-            closed: false,
+            form: SplineForm::Open,
         };
         let closed = KernelCurve::Spline {
             curve,
             subset,
-            closed: true,
+            form: SplineForm::Closed,
         };
         let pos = [0.0, 0.0, 0.0];
         // The foot is the start point, at parameter 0, below the subset.

@@ -56,9 +56,8 @@ pub enum KernelCurve {
         curve: NurbsCurve<Point3>,
         /// The part of the parameter line the curve is limited to.
         subset: Interval,
-        /// Whether the spline's stored form is closed (the kernel's form 1: a non-periodic
-        /// spline whose ends meet), as recorded when it was made or read.
-        closed: bool,
+        /// The spline's stored form, as recorded when it was made or read.
+        form: SplineForm,
     },
     /// A curve evaluated outside this crate, such as a curve defined by a law.
     Evaluated {
@@ -67,6 +66,18 @@ pub enum KernelCurve {
         /// The part of the parameter line the curve is limited to.
         subset: Interval,
     },
+}
+
+/// The kernel's stored form of a spline curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplineForm {
+    /// Form 0: open.
+    Open,
+    /// Form 1: closed, its ends meeting.
+    Closed,
+    /// Form 2: periodic, its ends meeting with the same derivative. A clamped spline can
+    /// have this form: it changes how its parameter is treated, not how it is stored.
+    Periodic,
 }
 
 /// A curve the kernel's root finder works on but does not evaluate itself: the evaluation
@@ -150,7 +161,11 @@ impl KernelCurve {
     /// evaluated curve's approximation, and `None` for other curves.
     pub(crate) fn span_spline(&self) -> Option<super::spline_curve::Bs3> {
         match self {
-            Self::Spline { curve, .. } => Some(super::spline_curve::Bs3::from_nurbs(curve)),
+            Self::Spline { curve, form, .. } => {
+                let mut b = super::spline_curve::Bs3::from_nurbs(curve);
+                b.periodic = *form == SplineForm::Periodic;
+                Some(b)
+            }
             Self::Evaluated { curve, .. } => curve.approximation(),
             _ => None,
         }
@@ -747,9 +762,12 @@ impl KernelCurve {
             )),
             Self::Evaluated { .. } => None,
             Self::Spline {
-                curve: c, subset, ..
+                curve: c,
+                subset,
+                form,
             } => {
-                let mut t = super::spline_curve::perp_param(c, pos, guess?)?;
+                let periodic = *form == SplineForm::Periodic;
+                let mut t = super::spline_curve::perp_param(c, pos, guess?, periodic)?;
                 if subset.bounds != Bounds::Neither && c.is_closed() && !c.is_periodic() {
                     let k = c.knots();
                     let p = c.degree();
@@ -972,7 +990,7 @@ mod tests {
         let d = KernelCurve::Spline {
             curve: c,
             subset: Interval::unbounded(),
-            closed: false,
+            form: SplineForm::Open,
         }
         .evaluate(0.3, 1, 0)
         .unwrap();
@@ -993,7 +1011,7 @@ mod tests {
         let s = KernelCurve::Spline {
             curve: c,
             subset: Interval::unbounded(),
-            closed: false,
+            form: SplineForm::Open,
         };
         let e = s.evaluate(0.6, 1, 0).unwrap();
         let want = normalise(e.derivs[0]);

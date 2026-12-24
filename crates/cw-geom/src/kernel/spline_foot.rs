@@ -27,7 +27,9 @@
 
 use super::cvec::RESABS;
 use super::spline_curve::Bs3;
-use super::spline_length::{bezier_power, span_bezier};
+use super::spline_length::{
+    V4, bezier_power, bezier_power_rational, rational_power_eval, span_bezier, span_bezier_rational,
+};
 
 type V = [f64; 3];
 
@@ -37,10 +39,10 @@ const SPAN_WIDTH: f64 = 1e-10;
 const ROOT_TOL: f64 = 1e-11;
 
 /// The kernel's starting parameter for the foot of the perpendicular from `pos` to the
-/// non-rational, non-periodic curve `c` when no guess is given. `None` for a rational or
-/// periodic curve (not worked out here yet).
+/// non-periodic curve `c` when no guess is given. `None` for a periodic curve (not worked
+/// out here yet).
 pub(crate) fn start_param(c: &Bs3, pos: V) -> Option<f64> {
-    if c.weights.is_some() || c.periodic {
+    if c.periodic {
         return None;
     }
     let p = c.degree;
@@ -197,11 +199,21 @@ fn span_search(c: &Bs3, pos: V) -> Option<f64> {
         if (k1 - k0).abs() < SPAN_WIDTH {
             continue;
         }
-        let q = span_bezier(c, k);
-        if !(best <= -1.0 || box_dist(&bbox(&q), pos) <= best) {
-            continue;
-        }
-        if let Some(s) = piece_search(&bezier_power(q), pos, &mut best) {
+        let hit = if c.weights.is_some() {
+            let q = span_bezier_rational(c, k);
+            let cart: Vec<V> = q.iter().map(|v| [v[0], v[1], v[2]]).collect();
+            if !(best <= -1.0 || box_dist(&bbox(&cart), pos) <= best) {
+                continue;
+            }
+            piece_search_rational(&bezier_power_rational(q), pos, &mut best)
+        } else {
+            let q = span_bezier(c, k);
+            if !(best <= -1.0 || box_dist(&bbox(&q), pos) <= best) {
+                continue;
+            }
+            piece_search(&bezier_power(q), pos, &mut best)
+        };
+        if let Some(s) = hit {
             found = Some((k1 - k0) * s + k0);
         }
     }
@@ -233,6 +245,112 @@ fn piece_search(a: &[V], pos: V, best: &mut f64) -> Option<f64> {
         }
     }
     out
+}
+
+/// [`piece_search`] for a rational piece in homogeneous power form: the candidates' points
+/// from the rational evaluation, the feet from [`feet_rational`].
+fn piece_search_rational(a: &[V4], pos: V, best: &mut f64) -> Option<f64> {
+    let first = *best < -1.0;
+    let mut cands = vec![0.0];
+    if let Some(r) = feet_rational(a, pos) {
+        cands.extend(r);
+        cands.push(1.0);
+    }
+    let mut out = None;
+    let mut take = first;
+    for s in cands {
+        let e = rational_power_eval(a, 0.0, 1.0, s).0;
+        let d = 0.0
+            + (e[0] - pos[0]) * (e[0] - pos[0])
+            + (e[1] - pos[1]) * (e[1] - pos[1])
+            + (e[2] - pos[2]) * (e[2] - pos[2]);
+        if take || *best > d {
+            *best = d;
+            take = false;
+            out = Some(s);
+        }
+    }
+    out
+}
+
+/// `Σ aᵢ·bⱼ` into coefficient `i + j`, the dot product over the three coordinates.
+fn dot_poly(a: &[V4], b: &[V4]) -> Vec<f64> {
+    let mut out = vec![0.0; a.len() + b.len() - 1];
+    for (i, u) in a.iter().enumerate() {
+        for (j, w) in b.iter().enumerate() {
+            let dot = 0.0 + u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+            out[i + j] += dot;
+        }
+    }
+    out
+}
+
+/// The product of two polynomials, `bⱼ·aᵢ` added into coefficient `i + j`, `a` outermost.
+fn mul_poly(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a.len() + b.len() - 1];
+    for (i, x) in a.iter().enumerate() {
+        for (j, y) in b.iter().enumerate() {
+            out[i + j] += y * x;
+        }
+    }
+    out
+}
+
+/// `a − b` coefficient by coefficient; a coefficient only one of them has is kept (negated
+/// for `b`).
+fn sub_poly(a: &[f64], b: &[f64]) -> Vec<f64> {
+    (0..a.len().max(b.len()))
+        .map(|k| match (a.get(k), b.get(k)) {
+            (Some(x), Some(y)) => x - y,
+            (Some(x), None) => *x,
+            (None, Some(y)) => -y,
+            (None, None) => unreachable!(),
+        })
+        .collect()
+}
+
+/// The roots on `[0, 1]` of the foot condition for a rational piece `N/w` in homogeneous
+/// power form, as the kernel builds it: `N ← N − w·pos` (each coefficient as
+/// `(−wₖ)·pos + Nₖ`), then `[(N − w·pos)·N′]·w − [(N − w·pos)·N]·w′` with the derivative
+/// `N′, w′` of the piece. `None` when the root finder reports the polynomial as zero.
+fn feet_rational(a: &[V4], pos: V) -> Option<Vec<f64>> {
+    let p = a.len() - 1;
+    if p < 1 {
+        return None;
+    }
+    let shifted: Vec<V4> = a
+        .iter()
+        .map(|v| {
+            let m = -v[3];
+            [
+                m * pos[0] + v[0],
+                m * pos[1] + v[1],
+                m * pos[2] + v[2],
+                v[3],
+            ]
+        })
+        .collect();
+    let der: Vec<V4> = (1..=p)
+        .map(|j| {
+            if j == 1 {
+                a[1]
+            } else {
+                let f = j as f64;
+                [f * a[j][0], f * a[j][1], f * a[j][2], f * a[j][3]]
+            }
+        })
+        .collect();
+    let w: Vec<f64> = a.iter().map(|v| v[3]).collect();
+    let dw: Vec<f64> = der.iter().map(|v| v[3]).collect();
+    let first = mul_poly(&dot_poly(&shifted, &der), &w);
+    let second = mul_poly(&dot_poly(&shifted, a), &dw);
+    let poly = sub_poly(&first, &second);
+    let mut out = Vec::new();
+    let deg = poly.len() as i64 - 1;
+    if real_roots(&poly, deg, 0.0, true, 1.0, true, &mut out) < 0 {
+        return None;
+    }
+    Some(out)
 }
 
 /// The power form evaluated at `s`, coordinate by coordinate from the top coefficient.

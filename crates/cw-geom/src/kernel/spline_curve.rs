@@ -52,6 +52,25 @@ pub fn evaluate_sided(
     Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
+/// [`evaluate`] for a spline of the kernel's form 2 (`periodic`) as well: its parameter is
+/// taken into the range by whole periods first, as [`Bs3::evaluate_sided`] does it.
+fn eval_form(
+    c: &NurbsCurve<Point3>,
+    t: f64,
+    order: usize,
+    periodic: bool,
+) -> Option<Vec<[f64; 3]>> {
+    if !periodic {
+        return evaluate(c, t, order);
+    }
+    if c.is_periodic() {
+        return None;
+    }
+    let mut b = Bs3::from_nurbs(c);
+    b.periodic = true;
+    Some(b.evaluate_sided(t, order, 0))
+}
+
 /// The parameter at which the kernel evaluates a periodic spline over `[a, b]` asked for at
 /// `t` from `side`: first taken by whole periods into the range moved `1e-10` up (looking
 /// from below) or down (looking from above), only when outside it and open at its upper end;
@@ -108,8 +127,14 @@ pub(crate) enum PerpNewton {
 /// previous one by more than half of it is replaced by minus half the previous step; else
 /// if `|g|` grew, the previous step is undone and half of it taken, measured from the parameter before it.
 /// A parameter past the end of the range is clamped to it, and the search ends at the base
-/// of the step when that is already the end.
-pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> Option<PerpNewton> {
+/// of the step when that is already the end, unless the curve is periodic: stored that way,
+/// or `periodic` (the kernel's form 2 on a clamped spline).
+pub(crate) fn perp_newton(
+    c: &NurbsCurve<Point3>,
+    pos: [f64; 3],
+    guess: f64,
+    periodic: bool,
+) -> Option<PerpNewton> {
     let k = c.knots();
     let p = c.degree();
     let (lo, hi) = (k[p], k[k.len() - p - 1]);
@@ -118,7 +143,7 @@ pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> 
     let mut prev: f64 = 0.0;
     let mut t = guess;
     for i in 0..20 {
-        let e = evaluate(c, t, 2)?;
+        let e = eval_form(c, t, 2, periodic)?;
         let (p0, d1, mut d2) = (e[0], e[1], e[2]);
         let (dx, dy, dz) = (pos[0] - p0[0], pos[1] - p0[1], pos[2] - p0[2]);
         let u = normalise(d1);
@@ -151,7 +176,7 @@ pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> 
             } else {
                 (t, step + t)
             };
-        if !c.is_periodic() {
+        if !(c.is_periodic() || periodic) {
             if lo > next {
                 if base == lo {
                     return Some(PerpNewton::Done(base));
@@ -176,9 +201,14 @@ pub(crate) fn perp_newton(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> 
 /// the kernel's minimiser looks for the least `|C(x) − pos|²` over the range, from its middle
 /// with a step of a tenth of its length; its answer is taken when the distance along the
 /// tangent there is under `resabs/1000`, else the Newton search's last parameter. `None` when
-/// the curve cannot be evaluated.
-pub(crate) fn perp_param(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> Option<f64> {
-    let t = match perp_newton(c, pos, guess)? {
+/// the curve cannot be evaluated. `periodic` as for [`perp_newton`].
+pub(crate) fn perp_param(
+    c: &NurbsCurve<Point3>,
+    pos: [f64; 3],
+    guess: f64,
+    periodic: bool,
+) -> Option<f64> {
+    let t = match perp_newton(c, pos, guess, periodic)? {
         PerpNewton::Done(t) => return Some(t),
         PerpNewton::Exhausted(t) => t,
     };
@@ -186,7 +216,7 @@ pub(crate) fn perp_param(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> O
     let p = c.degree();
     let (lo, hi) = (k[p], k[k.len() - p - 1]);
     let dist = |x: &[f64]| {
-        evaluate(c, x[0], 0).map_or(f64::NAN, |e| {
+        eval_form(c, x[0], 0, periodic).map_or(f64::NAN, |e| {
             let d = [e[0][0] - pos[0], e[0][1] - pos[1], e[0][2] - pos[2]];
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         })
@@ -203,7 +233,7 @@ pub(crate) fn perp_param(c: &NurbsCurve<Point3>, pos: [f64; 3], guess: f64) -> O
         super::nmin::NminLimits::default(),
     );
     let tf = found.x[0];
-    let e = evaluate(c, tf, 1)?;
+    let e = eval_form(c, tf, 1, periodic)?;
     let u = normalise(e[1]);
     let g = (pos[1] - e[0][1]) * u[1] + (pos[0] - e[0][0]) * u[0] + (pos[2] - e[0][2]) * u[2];
     Some(if RESABS * 1e-3 > g.abs() { tf } else { t })
@@ -379,9 +409,9 @@ pub struct Bs3 {
     pub points: Vec<[f64; 3]>,
     /// The weights, for a rational curve.
     pub weights: Option<Vec<f64>>,
-    /// Whether the curve is periodic (the kernel's form 2): an unclamped spline over
-    /// `[knots[degree], knots[points.len()]]` whose last control points repeat its first.
-    /// Only evaluation handles a periodic curve so far.
+    /// Whether the curve has the kernel's form 2 (periodic) over
+    /// `[knots[degree], knots[points.len()]]`, whatever its knots: evaluation takes the
+    /// parameter into that range by whole periods, and lengths count whole periods.
     pub periodic: bool,
 }
 
@@ -1378,14 +1408,17 @@ mod tests {
         let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
         let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
         let p = evaluate(&c, 0.37, 0).unwrap()[0];
-        let PerpNewton::Done(t) = perp_newton(&c, p, 0.3).unwrap() else {
+        let PerpNewton::Done(t) = perp_newton(&c, p, 0.3, false).unwrap() else {
             panic!("the search did not settle");
         };
         assert!((t - 0.37).abs() < 1e-8);
         // A point past the start clamps to the start and stops there.
         let before = [-1.0, -0.5, 0.0];
-        assert_eq!(perp_newton(&c, before, 0.0), Some(PerpNewton::Done(0.0)));
-        assert_eq!(perp_param(&c, p, 0.3), Some(t));
+        assert_eq!(
+            perp_newton(&c, before, 0.0, false),
+            Some(PerpNewton::Done(0.0))
+        );
+        assert_eq!(perp_param(&c, p, 0.3, false), Some(t));
     }
 
     #[test]
@@ -2103,6 +2136,157 @@ mod perp_recorded {
         ],
     ];
 
+    /// Rational curves: (degree, points, weights, knots). The second, a full circle, is the
+    /// one the kernel gives form 2 (periodic) when it makes the curve.
+    #[allow(clippy::type_complexity)]
+    const RATIONAL_CURVES: &[(usize, &[[f64; 3]], &[f64], &[f64])] = &[
+        (
+            2,
+            &[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            &[1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            2,
+            &[
+                [2.0, 0.0, 1.0],
+                [2.0, 2.0, 1.0],
+                [0.0, 2.0, 1.0],
+                [-2.0, 2.0, 1.0],
+                [-2.0, 0.0, 1.0],
+                [-2.0, -2.0, 1.0],
+                [0.0, -2.0, 1.0],
+                [2.0, -2.0, 1.0],
+                [2.0, 0.0, 1.0],
+            ],
+            &[
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+            ],
+            &[
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        ),
+        (
+            3,
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.5],
+                [2.5, 1.5, -0.5],
+                [3.5, -1.0, 1.0],
+                [5.0, 0.5, 0.0],
+                [6.0, 2.0, -1.0],
+            ],
+            &[1.0, 2.0, 0.5, 1.5, 0.8, 1.0],
+            &[0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            4,
+            &[
+                [-1.0, 0.0, 2.0],
+                [0.0, 3.0, 1.0],
+                [2.0, 3.0, 0.0],
+                [4.0, 1.0, -1.0],
+                [5.0, -2.0, 0.0],
+                [7.0, 0.0, 1.0],
+            ],
+            &[1.0, 0.6, 1.7, 0.9, 2.2, 1.0],
+            &[2.0, 2.0, 2.0, 2.0, 2.0, 3.5, 5.0, 5.0, 5.0, 5.0, 5.0],
+        ),
+    ];
+
+    /// Recorded feet on the rational curves: (point, guess, parameter bits).
+    #[allow(clippy::type_complexity)]
+    const RATIONAL_FEET: &[&[([f64; 3], Option<f64>, u64)]] = &[
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3fe2bec33301885d),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3fe2bec333018867),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3fe2bec333018868),
+            ([3.0, -1.0, 0.5], None, 0x0000000000000000),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x0000000000000000),
+            ([3.0, -1.0, 0.5], Some(0.0), 0x0000000000000000),
+            ([-0.5, 2.5, -1.0], None, 0x3ff0000000000000),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0x3ff0000000000000),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0x0000000000000000),
+            ([1.0, 1.0, 0.0], None, 0x3fe0000000000000),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fe0000000000000),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3fdfffffffffffff),
+            ([6.0, 3.0, 2.0], None, 0x3fd376989ed2544a),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fd376989ed2de53),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fd376989ed25442),
+            ([2.2, 0.1, -0.3], None, 0x3fa04b640f94000c),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fa04b640f94002e),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3fa04b640f94002e),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3fc2bec333018858),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3fe4afb0ccc06219),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3fc2bec333018865),
+            ([3.0, -1.0, 0.5], None, 0x3fee4798b7f98a0d),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x3fdc8f316ff3142d),
+            ([3.0, -1.0, 0.5], Some(0.0), 0xbfab867480675e92),
+            ([-0.5, 2.5, -1.0], None, 0x3fd226fbcb9c904d),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0xbfcbb20868c6e02c),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0xbfe6ec821a31b80b),
+            ([1.0, 1.0, 0.0], None, 0x3fc0000000000002),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fe3ffffffffffff),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3fbffffffffffffd),
+            ([6.0, 3.0, 2.0], None, 0x3fb376989ed2544b),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fe26ed313da4a88),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fb376989ed25442),
+            ([2.2, 0.1, -0.3], None, 0x3f804b640f94000b),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fe0412d903e5001),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3f804b640f94002a),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3f8c0db5de1a06e9),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3f8c0db5dd8999a9),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3f8c0db5de19f3d3),
+            ([3.0, -1.0, 0.5], None, 0x3fe2401bd868c06e),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x3fe2401bd868c060),
+            ([3.0, -1.0, 0.5], Some(0.0), 0x3f8f363ef398a087),
+            ([-0.5, 2.5, -1.0], None, 0x3fb33feed1c58d50),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0x3fb33feed1c58a81),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0x3fb33feed1c58a81),
+            ([1.0, 1.0, 0.0], None, 0x3faa174f7bcb159b),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fc9df66043db05a),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3faa174f7bc79460),
+            ([6.0, 3.0, 2.0], None, 0x3feebb564ea4f793),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fddb1192ab27a1f),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fddb1192ab27a1c),
+            ([2.2, 0.1, -0.3], None, 0x3fd9c383175e6c77),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fd9c383175e7c76),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3fa15eaafc6fb4f1),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x40023102a55383ac),
+            ([0.3, 0.4, 0.2], Some(3.5), 0x40023102a55383d6),
+            ([0.3, 0.4, 0.2], Some(2.0), 0x40023102a55383d6),
+            ([3.0, -1.0, 0.5], None, 0x4010194d605edd6a),
+            ([3.0, -1.0, 0.5], Some(3.5), 0x4010194d605ed9cd),
+            ([3.0, -1.0, 0.5], Some(2.0), 0x4000000000000000),
+            ([-0.5, 2.5, -1.0], None, 0x40041998260d8f82),
+            ([-0.5, 2.5, -1.0], Some(3.5), 0x40041998260d8f80),
+            ([-0.5, 2.5, -1.0], Some(2.0), 0x40041998260d27e4),
+            ([1.0, 1.0, 0.0], None, 0x4003ddd2b785592f),
+            ([1.0, 1.0, 0.0], Some(3.5), 0x4003ddd2b7855493),
+            ([1.0, 1.0, 0.0], Some(2.0), 0x4003ddd2b784f860),
+            ([6.0, 3.0, 2.0], None, 0x4014000000000000),
+            ([6.0, 3.0, 2.0], Some(3.5), 0x400cb2c5aefba941),
+            ([6.0, 3.0, 2.0], Some(2.0), 0x4000000000000000),
+            ([2.2, 0.1, -0.3], None, 0x400d5b93cc954852),
+            ([2.2, 0.1, -0.3], Some(3.5), 0x400d5b93cc95486e),
+            ([2.2, 0.1, -0.3], Some(2.0), 0x4000000000000000),
+        ],
+    ];
+
     #[test]
     fn guessed_feet_match_the_recorded_values_bit_for_bit() {
         let mut wrong = Vec::new();
@@ -2113,7 +2297,7 @@ mod perp_recorded {
                 .collect();
             let c = NurbsCurve::create_non_rational(&pts, *degree, knots, false).unwrap();
             for &(pos, guess, bits) in *queries {
-                let got = perp_param(&c, pos, guess);
+                let got = perp_param(&c, pos, guess, false);
                 if got.map(f64::to_bits) != Some(bits) {
                     wrong.push((degree, pos, guess, got, f64::from_bits(bits)));
                 }
@@ -2134,9 +2318,36 @@ mod perp_recorded {
             let bs = Bs3::from_nurbs(&c);
             for &(pos, bits) in *queries {
                 let got = super::super::spline_foot::start_param(&bs, pos)
-                    .and_then(|t| perp_param(&c, pos, t));
+                    .and_then(|t| perp_param(&c, pos, t, false));
                 if got.map(f64::to_bits) != Some(bits) {
                     wrong.push((degree, pos, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn rational_feet_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for (i, ((degree, points, weights, knots), queries)) in
+            RATIONAL_CURVES.iter().zip(RATIONAL_FEET).enumerate()
+        {
+            let periodic = i == 1;
+            let pts: Vec<Point3> = points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect();
+            let c = NurbsCurve::create_rational(&pts, *degree, knots, weights, false).unwrap();
+            let bs = Bs3::from_nurbs(&c);
+            for &(pos, guess, bits) in *queries {
+                let got = match guess {
+                    Some(g) => perp_param(&c, pos, g, periodic),
+                    None => super::super::spline_foot::start_param(&bs, pos)
+                        .and_then(|t| perp_param(&c, pos, t, periodic)),
+                };
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, pos, guess, got, f64::from_bits(bits)));
                 }
             }
         }

@@ -45,8 +45,9 @@ fn safe_divide(a: f64, b: f64) -> Option<f64> {
     q.is_finite().then_some(q)
 }
 
-/// Moves `*p` up by whole periods until it is at least `lo`.
-fn up_to(lo: f64, p: &mut f64, per: f64) -> Option<f64> {
+/// Moves `*p` up by whole periods until it is at least `lo` (the kernel's
+/// `map_above_target`).
+pub(crate) fn up_to(lo: f64, p: &mut f64, per: f64) -> Option<f64> {
     if lo <= *p {
         return Some(0.0);
     }
@@ -70,8 +71,9 @@ fn up_past(lo: f64, p: &mut f64, per: f64) -> Option<f64> {
     Some(n)
 }
 
-/// Moves `*p` down by whole periods until it is at most `hi`.
-fn down_to(hi: f64, p: &mut f64, per: f64) -> Option<f64> {
+/// Moves `*p` down by whole periods until it is at most `hi` (the kernel's
+/// `map_below_target`).
+pub(crate) fn down_to(hi: f64, p: &mut f64, per: f64) -> Option<f64> {
     if *p <= hi {
         return Some(0.0);
     }

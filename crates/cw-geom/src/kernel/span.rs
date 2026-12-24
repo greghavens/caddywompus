@@ -612,7 +612,7 @@ mod tests {
         KernelCurve::Spline {
             curve: cw_nurbs::NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap(),
             subset: Interval::unbounded(),
-            closed: false,
+            form: crate::kernel::curve::SplineForm::Open,
         }
     }
 

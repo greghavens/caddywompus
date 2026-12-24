@@ -21,6 +21,8 @@
 //!   (at least `1e-11`); a span that has not settled by row 19 is an error.
 
 use super::cvec::{RESABS, RESMCH};
+use super::interval::Interval;
+use super::periodic::{MapSetting, map_into_range};
 use super::spline_curve::Bs3;
 
 /// The narrowest span the length measures.
@@ -152,6 +154,132 @@ pub(super) fn bezier_power(mut q: Vec<V>) -> Vec<V> {
     q
 }
 
+/// A homogeneous point `(w·x, w·y, w·z, w)` or a Cartesian point with its weight.
+pub(super) type V4 = [f64; 4];
+
+/// The Bézier control points of the span that starts at control point `k` of a rational
+/// curve, as Cartesian points with their weights: the span's points are made homogeneous
+/// (`w·P`), cut out as [`span_bezier`] cuts them in all four coordinates, and divided by
+/// their weights again (`P·(1/w)`, a zero weight left as it is).
+pub(super) fn span_bezier_rational(c: &Bs3, k: usize) -> Vec<V4> {
+    let p = c.degree;
+    let w = c.weights.as_ref().expect("a rational curve");
+    let u = |node: isize| c.knots[(node + p as isize) as usize];
+    let (t0, t1) = (u(k as isize), u(k as isize + 1));
+    let mut q: Vec<V4> = (k..=k + p)
+        .map(|j| {
+            let (pt, wt) = (c.points[j], w[j]);
+            [wt * pt[0], wt * pt[1], wt * pt[2], wt]
+        })
+        .collect();
+    let blend = |alpha: f64, near: V4, own: V4| -> V4 {
+        let beta = 1.0 - alpha;
+        [
+            beta * near[0] + alpha * own[0],
+            beta * near[1] + alpha * own[1],
+            beta * near[2] + alpha * own[2],
+            beta * near[3] + alpha * own[3],
+        ]
+    };
+    let mut outer = (k + p) as isize;
+    while u(outer) != t1 {
+        let (mut hi, mut lo, mut dst) = (outer, k as isize, p);
+        loop {
+            let alpha = (t1 - u(lo)) / (u(hi) - u(lo));
+            q[dst] = blend(alpha, q[dst - 1], q[dst]);
+            hi -= 1;
+            lo -= 1;
+            dst -= 1;
+            if u(hi) == t1 {
+                break;
+            }
+        }
+        outer -= 1;
+    }
+    let mut outer = k as isize - (p as isize - 1);
+    while u(outer) != t0 {
+        let (mut node, mut dst) = (outer, 0usize);
+        loop {
+            let alpha = (t1 - t0) / (t1 - u(node));
+            q[dst] = blend(alpha, q[dst + 1], q[dst]);
+            node += 1;
+            dst += 1;
+            if u(node) == t0 {
+                break;
+            }
+        }
+        outer += 1;
+    }
+    for v in &mut q {
+        if v[3] != 0.0 {
+            let inv = 1.0 / v[3];
+            v[0] *= inv;
+            v[1] *= inv;
+            v[2] *= inv;
+        }
+    }
+    q
+}
+
+/// The homogeneous power form of rational Bézier control points (Cartesian with weights):
+/// the points are made homogeneous again (`P·w`), then differenced and scaled as
+/// [`bezier_power`] does, in all four coordinates.
+pub(super) fn bezier_power_rational(mut q: Vec<V4>) -> Vec<V4> {
+    for v in &mut q {
+        let w = v[3];
+        v[0] *= w;
+        v[1] *= w;
+        v[2] *= w;
+    }
+    let p = q.len() - 1;
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let (a, b) = (q[j], q[j - 1]);
+            q[j] = [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+        }
+        if r >= 2 {
+            let s = binomial(p, r - 1);
+            for v in &mut q[r - 1] {
+                *v *= s;
+            }
+        }
+    }
+    q
+}
+
+/// The point and first derivative of a rational span in homogeneous power form over
+/// `[t₀, t₁]` at `t`: the homogeneous rows by synthetic division at `s = (t − t₀)·(1/(t₁ − t₀))`,
+/// the point `R₀·(1/w)`, the derivative `(R₁ − C·R₁w)·(1/w)` scaled by `1/(t₁ − t₀)`.
+pub(super) fn rational_power_eval(a: &[V4], t0: f64, t1: f64, t: f64) -> ([f64; 3], [f64; 3]) {
+    let p = a.len() - 1;
+    let scale = 1.0 / (t1 - t0);
+    let s = (t - t0) * scale;
+    let mut r = a.to_vec();
+    for j in (0..p).rev() {
+        for i in 0..4 {
+            r[j][i] = r[j + 1][i] * s + a[j][i];
+        }
+    }
+    for j in (2..=p).rev() {
+        for i in 0..4 {
+            r[j - 1][i] += r[j][i] * s;
+        }
+    }
+    let inv = 1.0 / r[0][3];
+    let c = [inv * r[0][0], inv * r[0][1], inv * r[0][2]];
+    let mut d = [0.0; 3];
+    for i in 0..3 {
+        d[i] = (r[1][i] - c[i] * r[1][3]) * inv * scale;
+    }
+    (c, d)
+}
+
+/// The speed of a rational power-form span at `t`.
+fn rational_speed(a: &[V4], t0: f64, t1: f64, t: f64) -> f64 {
+    let d = rational_power_eval(a, t0, t1, t).1;
+    (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 /// The speed of a power-form span at `t`.
 fn power_speed(a: &[V], t0: f64, t1: f64, t: f64) -> f64 {
     let p = a.len() - 1;
@@ -184,8 +312,7 @@ fn power_speed(a: &[V], t0: f64, t1: f64, t: f64) -> f64 {
 }
 
 /// The length of a whole curve, its spans measured with tolerance `tol` shared out over
-/// its span slots. `None` for a rational span (not yet measured here) or a span the
-/// integration does not settle.
+/// its span slots. `None` for a span the integration does not settle.
 fn whole_length(c: &Bs3, tol: f64) -> Option<f64> {
     let p = c.degree;
     let n = c.points.len();
@@ -205,7 +332,8 @@ fn whole_length(c: &Bs3, tol: f64) -> Option<f64> {
             let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         } else if c.weights.is_some() {
-            return None;
+            let a = bezier_power_rational(span_bezier_rational(c, k));
+            romberg(|t| rational_speed(&a, t0, t1, t), t0, t1, span_tol)?
         } else {
             let a = span_power(c, k);
             romberg(|t| power_speed(&a, t0, t1, t), t0, t1, span_tol)?
@@ -215,35 +343,64 @@ fn whole_length(c: &Bs3, tol: f64) -> Option<f64> {
     Some(total)
 }
 
-/// The length along a non-periodic spline from parameter `a` to `b` (negative when
-/// `b < a`). `None` where the kernel reports an error, or for the parts not measured here.
+/// The length along a spline from parameter `a` to `b` (negative when `b < a`), as the
+/// kernel measures it. On a periodic spline each end is first taken into the range by whole
+/// periods (only when outside), counting `nₐ` and `n_b` periods. The spline is cut at the two
+/// ends (in order) into the parts below, between and above them; the parts below and above
+/// are dropped when `nₐ = n_b`, the part between when the ends lie one period apart the other
+/// way (`nₐ = n_b − 1`, or `+ 1` when `b < a`). The length is then
+/// `(L_between + L_below + L_above)·(nₐ − n_b) ± L_between`. `None` where the kernel reports
+/// an error.
 pub(crate) fn param_length(c: &Bs3, a: f64, b: f64) -> Option<f64> {
+    let (mut a, mut b) = (a, b);
+    let (mut na, mut nb) = (0.0, 0.0);
     if c.periodic {
-        return None;
+        let p = c.degree;
+        let (lo, hi) = (c.knots[p], c.knots[c.points.len()]);
+        let per = Interval::new(lo, hi).length();
+        na = map_into_range(lo, hi, &mut a, per, MapSetting::Outside)?;
+        nb = map_into_range(lo, hi, &mut b, per, MapSetting::Outside)?;
     }
-    let (lo, hi, swapped) = if b < a { (b, a, true) } else { (a, b, false) };
-    let (_, rest) = c.clone().kernel_split(lo);
-    let middle = rest.and_then(|r| r.kernel_split(hi).0);
-    let len = match middle {
-        Some(m) => whole_length(&m, RESABS)?,
-        None => 0.0,
+    let swapped = b < a;
+    if swapped {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let (mut below, rest) = c.clone().kernel_split(a);
+    let (mut between, mut above) = match rest {
+        Some(r) => r.kernel_split(b),
+        None => (None, None),
     };
-    Some(if swapped { -len } else { len })
+    if na == nb {
+        below = None;
+        above = None;
+    }
+    if (!swapped && na == nb - 1.0) || (swapped && na == nb + 1.0) {
+        between = None;
+    }
+    let measure = |piece: &Option<Bs3>| match piece {
+        Some(m) => whole_length(m, RESABS),
+        None => Some(0.0),
+    };
+    let l_below = measure(&below)?;
+    let l_between = measure(&between)?;
+    let l_above = measure(&above)?;
+    let signed = if swapped { -l_between } else { l_between };
+    Some((l_between + l_below + l_above) * (na - nb) + signed)
 }
 
-/// The speed `|C′(t)|` of a non-rational curve, evaluated on span `i`.
+/// The speed `|C′(t)|` of a curve, evaluated on span `i` (weights applied for a rational one).
 fn span_speed(c: &Bs3, i: usize, t: f64) -> f64 {
     let d = c.evaluate_in_span(i, t, 1)[1];
     (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// The length of span `i` of a non-rational curve between `a` and `b`, integrated with
+/// The length of span `i` of a curve between `a` and `b`, integrated with
 /// tolerance `tol` on that span's own polynomial. `None` when the integration does not settle.
 fn span_part_length(c: &Bs3, i: usize, a: f64, b: f64, tol: f64) -> Option<f64> {
     romberg(|t| span_speed(c, i, t), a, b, tol)
 }
 
-/// The non-empty spans of a non-rational curve with their lengths, each measured with
+/// The non-empty spans of a curve with their lengths, each measured with
 /// tolerance `tol` shared out over the span slots: a degree-1 span is the distance between
 /// its control points, a higher-degree span is measured in power form, as
 /// [`param_length`] measures it. Returns the spans (knot index of their start, length) and their sum.
@@ -264,6 +421,9 @@ fn span_lengths(c: &Bs3, tol: f64) -> Option<(Vec<(usize, f64)>, f64)> {
             let (a, b) = (c.points[k], c.points[k + 1]);
             let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             (0.0 + d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        } else if c.weights.is_some() {
+            let a = bezier_power_rational(span_bezier_rational(c, k));
+            romberg(|t| rational_speed(&a, t0, t1, t), t0, t1, span_tol)?
         } else {
             let a = span_power(c, k);
             romberg(|t| power_speed(&a, t0, t1, t), t0, t1, span_tol)?
@@ -327,7 +487,7 @@ fn span_length_param(c: &Bs3, i: usize, mut l: f64, mut span_len: f64, tol: f64)
     }
 }
 
-/// The parameter `len` along a non-periodic, non-rational spline from `start` (backwards
+/// The parameter `len` along a spline from `start` (backwards
 /// for a negative length), as the kernel finds it.
 ///
 /// - A length below the machine resolution leaves `start`.
@@ -343,9 +503,6 @@ fn span_length_param(c: &Bs3, i: usize, mut l: f64, mut span_len: f64, tol: f64)
 ///
 /// `None` for the curves not handled here and where the kernel reports an error.
 pub(crate) fn length_param(c: &Bs3, start: f64, len: f64) -> Option<f64> {
-    if c.periodic || c.weights.is_some() {
-        return None;
-    }
     if len.abs() < RESMCH {
         return Some(start);
     }
@@ -534,6 +691,241 @@ mod tests {
                 let got = param_length(&c, a, b);
                 if got.map(f64::to_bits) != Some(bits) {
                     wrong.push((degree, a, b, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Recorded lengths of rational curves from the kernel: (degree, points, weights, knots,
+    /// [(from, to, length bits)]). The second, a full circle, is one the kernel makes with
+    /// form 2 (periodic).
+    #[allow(clippy::type_complexity)]
+    const RECORDED_RATIONAL: &[(usize, &[[f64; 3]], &[f64], &[f64], &[(f64, f64, u64)])] = &[
+        (
+            2,
+            &[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            &[1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[
+                (0.0, 1.0, 0x3ff921fb51cb8505),
+                (0.1, 0.9, 0x3ff47a9b7684f154),
+                (0.25, 0.5, 0x3fda23dde3e381d9),
+                (0.9, 0.2, 0xbff208d102c697cb),
+                (0.5, 0.5, 0x0000000000000000),
+                (0.0, 0.37, 0x3fe24445e8ee0843),
+            ],
+        ),
+        (
+            2,
+            &[
+                [2.0, 0.0, 1.0],
+                [2.0, 2.0, 1.0],
+                [0.0, 2.0, 1.0],
+                [-2.0, 2.0, 1.0],
+                [-2.0, 0.0, 1.0],
+                [-2.0, -2.0, 1.0],
+                [0.0, -2.0, 1.0],
+                [2.0, -2.0, 1.0],
+                [2.0, 0.0, 1.0],
+            ],
+            &[
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+            ],
+            &[
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+            &[
+                (0.0, 1.0, 0x402921fb51cb8505),
+                (0.1, 0.9, 0x40242c0977d8efce),
+                (0.25, 0.5, 0x400921fb51cb8505),
+                (0.9, 0.2, 0xc0218fe22528a8bd),
+                (0.5, 0.5, 0x0000000000000000),
+                (0.0, 0.37, 0x401295a0b47fe3c8),
+            ],
+        ),
+        (
+            3,
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.5],
+                [2.5, 1.5, -0.5],
+                [3.5, -1.0, 1.0],
+                [5.0, 0.5, 0.0],
+                [6.0, 2.0, -1.0],
+            ],
+            &[1.0, 2.0, 0.5, 1.5, 0.8, 1.0],
+            &[0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0],
+            &[
+                (0.0, 1.0, 0x40233e5f797d2756),
+                (0.1, 0.9, 0x4017c07b86558c02),
+                (0.25, 0.5, 0x40039a344e6aa0e3),
+                (0.9, 0.2, 0xc015e99077ad7486),
+                (0.5, 0.5, 0x0000000000000000),
+                (0.0, 0.37, 0x400de948d2c911fd),
+            ],
+        ),
+        (
+            4,
+            &[
+                [-1.0, 0.0, 2.0],
+                [0.0, 3.0, 1.0],
+                [2.0, 3.0, 0.0],
+                [4.0, 1.0, -1.0],
+                [5.0, -2.0, 0.0],
+                [7.0, 0.0, 1.0],
+            ],
+            &[1.0, 0.6, 1.7, 0.9, 2.2, 1.0],
+            &[2.0, 2.0, 2.0, 2.0, 2.0, 3.5, 5.0, 5.0, 5.0, 5.0, 5.0],
+            &[
+                (2.0, 5.0, 0x40288d35d6219022),
+                (2.3, 4.7, 0x402043f44ba47c7e),
+                (2.75, 3.5, 0x4000fd35ad26bcce),
+                (4.7, 2.6, 0xc01a2a5a7ddbe2ba),
+                (3.5, 3.5, 0x0000000000000000),
+                (2.0, 3.11, 0x4013e25de3e26a0d),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn rational_lengths_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for (i, (degree, points, weights, knots, ranges)) in RECORDED_RATIONAL.iter().enumerate() {
+            let c = Bs3 {
+                degree: *degree,
+                knots: knots.to_vec(),
+                points: points.to_vec(),
+                weights: Some(weights.to_vec()),
+                periodic: i == 1,
+            };
+            for &(a, b, bits) in *ranges {
+                let got = param_length(&c, a, b);
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, a, b, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The kernel's answers on the full circle (form 2) for parameters outside its range and
+    /// lengths past a whole turn: (from, to, length bits) and (start, length, parameter bits).
+    const WRAPPED_LENGTHS: &[(f64, f64, u64)] = &[
+        (0.9, 1.3, 0x4013e9acae0f1ef6),
+        (-0.2, 0.3, 0x401921fb70cb62e2),
+        (0.3, 2.7, 0x403e391b93659144),
+        (1.5, 0.2, 0xc0304dec6543d265),
+        (-1.25, -0.5, 0x4022d97c7d58a3c4),
+        (0.0, 1.0, 0x402921fb51cb8505),
+        (1.0, 0.0, 0xc02921fb51cb8505),
+        (0.25, 1.25, 0x402921fb51cb8505),
+        (1.25, 0.25, 0xc02921fb51cb8505),
+        (-0.75, 2.25, 0x4042d97c7d58a3c4),
+        (2.25, -0.75, 0xc042d97c7d58a3c4),
+        (0.5, 1.4, 0x4026a70264d23a69),
+        (1.4, 0.5, 0xc026a70264d23a69),
+        (0.6, 0.6, 0x0000000000000000),
+        (3.1, 3.1, 0x0000000000000000),
+        (-0.0, 2.0, 0x403921fb51cb8505),
+    ];
+    const WRAPPED_PARAMS: &[(f64, f64, u64)] = &[
+        (0.9, 3.0, 0x3ff23a74944cacff),
+        (0.5, -4.0, 0x3fc6f3fefec30452),
+        (0.0, 20.0, 0x3ff97d9f65e36e78),
+        (1.3, 1.0, 0x3ff607eb774ee219),
+        (-0.4, 2.0, 0xbfcee54a25c56b58),
+        (0.7, -12.6, 0xbfd35f3eb62bcef6),
+        (0.25, std::f64::consts::TAU, 0x3fe8000000000000),
+        (0.0, -0.1, 0xbf81eb861acad280),
+    ];
+
+    #[test]
+    fn periodic_lengths_count_whole_periods_as_the_kernel_does() {
+        let (degree, points, weights, knots, _) = RECORDED_RATIONAL[1];
+        let c = Bs3 {
+            degree,
+            knots: knots.to_vec(),
+            points: points.to_vec(),
+            weights: Some(weights.to_vec()),
+            periodic: true,
+        };
+        let mut wrong = Vec::new();
+        for &(a, b, bits) in WRAPPED_LENGTHS {
+            let got = param_length(&c, a, b);
+            if got.map(f64::to_bits) != Some(bits) {
+                wrong.push(("length", a, b, got, f64::from_bits(bits)));
+            }
+        }
+        for &(start, len, bits) in WRAPPED_PARAMS {
+            let got = length_param(&c, start, len);
+            if got.map(f64::to_bits) != Some(bits) {
+                wrong.push(("param", start, len, got, f64::from_bits(bits)));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Recorded length-to-parameter answers for the rational curves: (start, length,
+    /// parameter bits).
+    const RECORDED_RATIONAL_PARAMS: &[&[(f64, f64, u64)]] = &[
+        &[
+            (0.0, 0.5, 0x3fd4e67d799c79f9),
+            (0.0, 2.0, 0x3ff48600809e7dd6),
+            (0.3, 1.0, 0x3fed7b60ffef1d47),
+            (0.6, -0.7, 0x3fc5ade70d509f23),
+            (0.2, 50.0, 0x404002f1548fb855),
+        ],
+        &[
+            (0.0, 0.5, 0x3fa59ee362276b37),
+            (0.0, 2.0, 0x3fc4292660506c04),
+            (0.3, 1.0, 0x3fd81faddbabfb2a),
+            (0.6, -0.7, 0x3fe1748f3e106361),
+            (0.2, 50.0, 0x4010b758893e8457),
+        ],
+        &[
+            (0.0, 0.5, 0x3f8a8701f51bafb2),
+            (0.0, 2.0, 0x3fc01fcf7fb920f9),
+            (0.3, 1.0, 0x3fd90ccc8f202998),
+            (0.6, -0.7, 0x3fde82acd46a0072),
+            (0.2, 50.0, 0x4015a4662f498ddb),
+        ],
+        &[
+            (2.0, 0.5, 0x4000ae8a2eab89bd),
+            (2.0, 2.0, 0x400273725c5ef444),
+            (2.9, 1.0, 0x400a4169b15020cf),
+            (3.8, -0.7, 0x400d0ab883a79b1f),
+            (2.6, 50.0, 0x402dcc362826f6c3),
+        ],
+    ];
+
+    #[test]
+    fn rational_length_params_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for (i, ((degree, points, weights, knots, _), params)) in RECORDED_RATIONAL
+            .iter()
+            .zip(RECORDED_RATIONAL_PARAMS)
+            .enumerate()
+        {
+            let c = Bs3 {
+                degree: *degree,
+                knots: knots.to_vec(),
+                points: points.to_vec(),
+                weights: Some(weights.to_vec()),
+                periodic: i == 1,
+            };
+            for &(start, len, bits) in *params {
+                let got = length_param(&c, start, len);
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, start, len, got, f64::from_bits(bits)));
                 }
             }
         }
