@@ -637,6 +637,7 @@ mod tests {
                 line1_body: 3,
                 line2: Local::pt(0.0, 1.0),
                 line2_body: 3,
+                value: 0.0,
             },
         );
         s.initialize();
@@ -772,5 +773,209 @@ mod tests {
         assert_eq!(prec(&s, on_line), 6);
         assert_eq!(prec(&s, signed), 6);
         assert_eq!(prec(&s, tangency), 0);
+    }
+
+    /// Body `k`'s edges as (other body, `H` for a helper; the type code and precedence of
+    /// each constraint on the edge).
+    fn edges_of(s: &ConstraintSystem, k: usize) -> Vec<(String, Vec<(u16, u8)>)> {
+        s.edge_report(k)
+            .into_iter()
+            .map(|(o, es)| {
+                let name = if o >= s.body_count() {
+                    "H".to_string()
+                } else {
+                    o.to_string()
+                };
+                (
+                    name,
+                    es.iter()
+                        .map(|e| (e.code.unwrap_or(0), e.precedence))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn e(o: &str, cs: &[(u16, u8)]) -> (String, Vec<(u16, u8)>) {
+        (o.to_string(), cs.to_vec())
+    }
+
+    /// Points (1, y1) on body 1 and (−1, 0) on body 2 mirrored about the y axis carried by
+    /// body 3.
+    fn mirror(s: &mut ConstraintSystem, y1: f64) -> usize {
+        add(
+            s,
+            Constraint2D::MirroredPoints {
+                geom: pair(1, 2),
+                local1: Local::pt(1.0, y1),
+                local2: Local::pt(-1.0, 0.0),
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 3,
+                line2: Local::pt(0.0, 1.0),
+                line2_body: 3,
+                value: 0.0,
+            },
+        )
+    }
+
+    /// A zero point-line distance from point `p` of body `pb` to the line through `o`
+    /// along `d` on body `lb`.
+    fn on_line(
+        s: &mut ConstraintSystem,
+        pb: usize,
+        p: (f64, f64),
+        lb: usize,
+        o: (f64, f64),
+        d: (f64, f64),
+    ) -> usize {
+        add(
+            s,
+            Constraint2D::PointLineDistance {
+                geom: pair(pb, lb),
+                point: Local::pt(p.0, p.1),
+                point_body: pb,
+                line1: Local::pt(o.0, o.1),
+                line1_body: lb,
+                line2: Local::pt(o.0 + d.0, o.1 + d.1),
+                line2_body: lb,
+                value: 0.0,
+            },
+        )
+    }
+
+    #[test]
+    fn a_point_symmetry_builds_a_helper_and_a_pair_of_equal_distances() {
+        let mut s = bodies(5);
+        mirror(&mut s, 0.0);
+        s.initialize();
+        assert_eq!(
+            edges_of(&s, 1),
+            vec![
+                e("2", &[(0x53, 1)]),
+                e("H", &[(0x49, 5)]),
+                e("3", &[(0x4f, 13)])
+            ]
+        );
+        assert_eq!(
+            edges_of(&s, 3),
+            vec![
+                e("H", &[(0x48, 1)]),
+                e("1", &[(0x4f, 13)]),
+                e("2", &[(0x4f, 13)])
+            ]
+        );
+    }
+
+    #[test]
+    fn the_value_of_a_point_symmetry_chooses_its_pieces() {
+        // Above the tolerance: the pair of equal distances alone.
+        let mut s = bodies(5);
+        let m = mirror(&mut s, 0.5);
+        s.set_value(m, 0.5).unwrap();
+        s.initialize();
+        assert_eq!(
+            edges_of(&s, 1),
+            vec![e("2", &[(0x53, 13)]), e("3", &[(0x4f, 13)])]
+        );
+        // Below the negative tolerance: the helper alone.
+        let mut s = bodies(5);
+        let m = mirror(&mut s, 0.5);
+        s.set_value(m, -0.5).unwrap();
+        s.initialize();
+        assert_eq!(
+            edges_of(&s, 1),
+            vec![e("2", &[(0x53, 1)]), e("H", &[(0x49, 5)])]
+        );
+        assert_eq!(edges_of(&s, 3), vec![e("H", &[(0x48, 1)])]);
+    }
+
+    #[test]
+    fn a_point_symmetry_on_a_shared_line_holds_that_line_perpendicular() {
+        let mut s = bodies(7);
+        on_line(&mut s, 1, (1.0, 0.0), 4, (0.0, 0.0), (1.0, 0.0));
+        on_line(&mut s, 2, (-1.0, 0.0), 4, (0.0, 0.0), (1.0, 0.0));
+        mirror(&mut s, 0.0);
+        s.initialize();
+        assert_eq!(edges_of(&s, 3)[0], e("4", &[(0x48, 2)]));
+        assert_eq!(
+            edges_of(&s, 1)[1..],
+            [e("2", &[(0x53, 2)]), e("3", &[(0x4f, 13)])]
+        );
+        // An angle between the two line bodies leaves the helper build.
+        let mut s = bodies(7);
+        on_line(&mut s, 1, (1.0, 0.0), 4, (0.0, 0.0), (1.0, 0.0));
+        on_line(&mut s, 2, (-1.0, 0.0), 4, (0.0, 0.0), (1.0, 0.0));
+        add(
+            &mut s,
+            Constraint2D::DirectionAngle {
+                geom: pair(3, 4),
+                dir1: Local::dir(0.0, 1.0),
+                dir2: Local::dir(1.0, 0.0),
+                value: -FRAC_PI_2,
+            },
+        );
+        mirror(&mut s, 0.0);
+        s.initialize();
+        assert!(edges_of(&s, 1).iter().any(|(o, _)| o == "H"));
+    }
+
+    #[test]
+    fn points_held_apart_are_fixed_on_the_line_body() {
+        let mut s = bodies(7);
+        let apart = add(
+            &mut s,
+            Constraint2D::PointPointDistance {
+                geom: pair(1, 2),
+                local1: Local::pt(1.0, 0.5),
+                local2: Local::pt(-1.0, 0.5),
+                value: 2.0,
+                signed: false,
+                dir: Local::dir(-1.0, 0.0),
+            },
+        );
+        on_line(&mut s, 1, (1.0, 0.5), 3, (0.0, 0.5), (1.0, 0.0));
+        on_line(&mut s, 2, (-1.0, 0.5), 3, (0.0, 0.5), (1.0, 0.0));
+        let m = add(
+            &mut s,
+            Constraint2D::MirroredPoints {
+                geom: pair(1, 2),
+                local1: Local::pt(1.0, 0.5),
+                local2: Local::pt(-1.0, 0.5),
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 3,
+                line2: Local::pt(0.0, 1.0),
+                line2_body: 3,
+                value: 0.0,
+            },
+        );
+        s.initialize();
+        let fixed = |s: &ConstraintSystem, x: f64| {
+            let links = s.links();
+            let pieces: Vec<_> = links
+                .all
+                .iter()
+                .filter(|l| l.owner == Some(m) && l.piece)
+                .map(|l| l.c.clone())
+                .collect();
+            assert_eq!(
+                pieces,
+                vec![
+                    Constraint2D::CoincidentPoints {
+                        geom: pair(1, 3),
+                        local1: Local::pt(1.0, 0.5),
+                        local2: Local::pt(x, 0.5),
+                    },
+                    Constraint2D::CoincidentPoints {
+                        geom: pair(2, 3),
+                        local1: Local::pt(-1.0, 0.5),
+                        local2: Local::pt(-x, 0.5),
+                    },
+                ]
+            );
+        };
+        fixed(&s, 1.0);
+        // A new distance builds the symmetry again at once.
+        s.set_value(apart, 3.0).unwrap();
+        fixed(&s, 1.5);
     }
 }

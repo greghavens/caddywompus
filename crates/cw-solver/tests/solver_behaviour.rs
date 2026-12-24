@@ -1670,6 +1670,7 @@ fn mirrored(a: usize, b: usize) -> Constraint2D {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     }
 }
 
@@ -1699,6 +1700,7 @@ fn a_point_on_the_line_body_pins_the_other_to_its_image() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1720,6 +1722,7 @@ fn mirrored_points_on_one_body_turn_and_move_that_body() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1744,6 +1747,7 @@ fn mirrored_points_on_the_line_body_are_never_met() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     assert!(s.solve().is_err());

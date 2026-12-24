@@ -204,6 +204,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
                 line1_body: 2,
                 line2: Local::pt(1.0, 0.0),
                 line2_body: 2,
+                value: 0.0,
             },
         ),
         (
@@ -707,6 +708,7 @@ fn equal_point_line(absolute: bool) -> Constraint2D {
         line2b: Local::pt(-1.0, 0.0),
         line2_body: 0,
         absolute,
+        passive: false,
     }
 }
 

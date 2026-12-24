@@ -528,6 +528,11 @@ pub struct ConstraintSystem {
     /// Kinds were given to the bodies (by [`Self::initialize`] or lazily); a later lazy
     /// pass does nothing.
     kinds_given: bool,
+    /// The points on a line the build in progress marks (by attach order); the
+    /// preparation pass moves them to the build's record.
+    building_flagged: Vec<u64>,
+    /// The symmetries of two points last built *held apart* (see the compound build).
+    held_apart: std::collections::HashSet<usize>,
 }
 
 impl Default for ConstraintSystem {
@@ -606,6 +611,8 @@ impl ConstraintSystem {
             precedences: HashMap::new(),
             piece_precs: HashMap::new(),
             kinds_given: false,
+            building_flagged: Vec::new(),
+            held_apart: std::collections::HashSet::new(),
         }
     }
 
@@ -1552,6 +1559,7 @@ impl ConstraintSystem {
             *v = value;
         }
         h.value_changed = true;
+        self.after_value_change(id);
         self.journal_call(
             "set_value",
             vec![JournalArg::Handle(id), JournalArg::Number(value)],

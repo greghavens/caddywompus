@@ -1884,6 +1884,7 @@ mod tests {
             line1_body: 4,
             line2: Local::pt(0.0, 1.0),
             line2_body: 4,
+            value: 0.0,
         };
         add(&mut s, mirror);
         on_line(&mut s, 2, (1.0, 0.0), 5, (0.0, 0.0), (1.0, 0.0));
@@ -2080,6 +2081,7 @@ mod tests {
                 line1_body: 3,
                 line2: Local::pt(0.0, 1.0),
                 line2_body: 3,
+                value: 0.0,
             };
             add(&mut s, mirror);
             if held {

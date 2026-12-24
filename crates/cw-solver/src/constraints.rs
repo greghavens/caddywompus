@@ -475,7 +475,10 @@ pub enum Constraint2D {
         upper_bound: f64,
     },
     /// Symmetry: the midpoint of the two points lies on the line and the segment is
-    /// perpendicular to it — two residual rows.
+    /// perpendicular to it — two residual rows. `value` is the symmetry's own value (zero
+    /// when made; [`crate::system::ConstraintSystem::set_value`] changes it): the second
+    /// point's distance from the line exceeds the first's by it (see the system's
+    /// builder); the two residual rows read the value-zero form.
     MirroredPoints {
         geom: BodyPair,
         local1: Local,
@@ -484,6 +487,7 @@ pub enum Constraint2D {
         line1_body: usize,
         line2: Local,
         line2_body: usize,
+        value: f64,
     },
     /// Symmetry of two circles (centres at their bodies' origins) about line
     /// `line1 → line2` on `line_body`: built as the symmetry of the centres; the radii are
@@ -908,7 +912,10 @@ pub enum Constraint2D {
     },
     /// Two point-line distances equal: one row `f(s1) − f(s2)`, with `s_i` the signed
     /// distance of point `i` from its line (positive on the left of `a → b`) and `f` the
-    /// absolute value when `absolute` (else the identity). A piece of the symmetries.
+    /// absolute value when `absolute` (else the identity). A piece of the symmetries,
+    /// made in pairs: each of the pair carries its own point and line first and its
+    /// partner's second; both read the row for their met test, but only the first
+    /// (`passive` off) gives the solve its equation.
     EqualPointLineDistances {
         geom: BodyPair,
         point1: Local,
@@ -922,6 +929,7 @@ pub enum Constraint2D {
         line2b: Local,
         line2_body: usize,
         absolute: bool,
+        passive: bool,
     },
 }
 
@@ -1063,7 +1071,7 @@ impl Constraint2D {
             | Self::TangentCurves { .. }
             | Self::TangentEllipseCurve { .. } => 5,
             Self::TangentCircleCurve { .. } => 2,
-            Self::EqualEllipses { .. } => 0,
+            Self::EqualEllipses { .. } | Self::EqualPointLineDistances { passive: true, .. } => 0,
             Self::TangentCircleEllipse { anchor, .. } => {
                 if anchor.is_some() {
                     4
@@ -1107,6 +1115,7 @@ impl Constraint2D {
             | Self::TangentLineCircle { gap: value, .. }
             | Self::TangentCircles { gap: value, .. }
             | Self::DirectionAngle { value, .. }
+            | Self::MirroredPoints { value, .. }
             | Self::TangentLineCurve { value, .. } => Some(*value),
             _ => None,
         }
@@ -1126,6 +1135,7 @@ impl Constraint2D {
             | Self::TangentCircles { gap: value, .. }
             | Self::OffsetCircles { value, .. }
             | Self::DirectionAngle { value, .. }
+            | Self::MirroredPoints { value, .. }
             | Self::TangentLineCurve { value, .. } => Some(value),
             _ => None,
         }
@@ -1695,7 +1705,10 @@ impl Constraint2D {
                     pt(*line2_body, *line2a),
                     pt(*line2_body, *line2b),
                 );
-                out[0] = abs_if(s1 - s2);
+                // The passive partner of a pair gives the solve no equation.
+                if n > 0 {
+                    out[0] = abs_if(s1 - s2);
+                }
             }
             Self::SignedLineLineDistance {
                 geom,
@@ -2726,6 +2739,7 @@ impl Constraint2D {
                 line1_body,
                 line2,
                 line2_body,
+                ..
             } => {
                 let p1 = pt(geom.body_a.unwrap(), *local1);
                 let p2 = pt(geom.body_b.unwrap(), *local2);
@@ -3031,6 +3045,7 @@ mod tests {
             line1_body: 2,
             line2: Local::pt(1.0, 0.0),
             line2_body: 2,
+            value: 0.0,
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &[0.0; 3]), &mut out);
@@ -3060,6 +3075,7 @@ mod tests {
             line1_body: 2,
             line2: Local::pt(1.0, 0.0),
             line2_body: 2,
+            value: 0.0,
         };
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &[0.0; 3]), &mut out);
@@ -3184,6 +3200,7 @@ mod tests {
             line1_body: 0,
             line2: Local::pt(1.0, 0.0),
             line2_body: 1,
+            value: 0.0,
         };
         assert_eq!(
             m.try_residuals(usize::MAX - 1, pose_fn_checked(&bs, &radii()), &mut out)
