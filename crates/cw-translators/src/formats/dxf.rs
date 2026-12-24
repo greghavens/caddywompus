@@ -40,6 +40,8 @@ pub fn real(v: f64) -> String {
 /// Text output with the pair layout and the handle counter.
 struct Out {
     s: String,
+    /// Entities being written are in paper space.
+    paper: bool,
 }
 
 impl Out {
@@ -143,6 +145,18 @@ struct Handles {
 /// The raster-image objects of a drawing with images: the image dictionary, the raster
 /// variables, one definition per [`CadDatabase::images`] entry, and each placed image as
 /// (definition index, entity handle, reactor handle).
+/// The handles of a layout (in [`CadDatabase::layouts`] order): its block record, BLOCK
+/// and ENDBLK, its layout object, and the name of its block (`*Paper_Space` for the active
+/// layout, `*Paper_Space0`, `*Paper_Space1`... for the others in tab order).
+struct LayoutH {
+    record: u64,
+    begin: u64,
+    end: u64,
+    layout: u64,
+    block: String,
+    active: bool,
+}
+
 struct ImageHandles {
     dict: u64,
     vars: u64,
@@ -231,6 +245,31 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         .iter()
         .map(|_| (h.take(), h.take(), h.take()))
         .collect();
+    let mut numbered = 0;
+    let layouts: Vec<LayoutH> = (0..db.layouts.len())
+        .map(|i| {
+            if i == db.active_layout {
+                LayoutH {
+                    record: f.paper_record,
+                    begin: f.paper_block,
+                    end: f.paper_endblk,
+                    layout: f.paper_layout,
+                    block: "*Paper_Space".into(),
+                    active: true,
+                }
+            } else {
+                numbered += 1;
+                LayoutH {
+                    record: h.take(),
+                    begin: h.take(),
+                    end: h.take(),
+                    layout: h.take(),
+                    block: format!("*Paper_Space{}", numbered - 1),
+                    active: false,
+                }
+            }
+        })
+        .collect();
     let images = db.has_images().then(|| ImageHandles {
         dict: h.take(),
         vars: h.take(),
@@ -255,6 +294,16 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         .iter()
         .map(|e| take_entity(&mut ent, e))
         .collect();
+    let layout_entities: Vec<Vec<u64>> = db
+        .layouts
+        .iter()
+        .map(|l| {
+            l.entities
+                .iter()
+                .map(|e| take_entity(&mut ent, e))
+                .collect()
+        })
+        .collect();
     let seed = ent.next;
     let images = images.map(|mut im| {
         let all = db
@@ -262,7 +311,13 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
             .iter()
             .zip(&block_entities)
             .flat_map(|(b, hs)| b.entities.iter().zip(hs))
-            .chain(db.entities.iter().zip(&model_entities));
+            .chain(db.entities.iter().zip(&model_entities))
+            .chain(
+                db.layouts
+                    .iter()
+                    .zip(&layout_entities)
+                    .flat_map(|(l, hs)| l.entities.iter().zip(hs)),
+            );
         for (e, &eh) in all {
             if let CadKind::Image { definition, .. } = e.kind {
                 im.placed.push((definition, eh, eh + 1));
@@ -272,10 +327,21 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
     });
     let defs: &[u64] = images.as_ref().map_or(&[], |im| &im.defs);
 
-    let mut o = Out { s: String::new() };
+    let mut o = Out {
+        s: String::new(),
+        paper: false,
+    };
     header(&mut o, db, version, seed, f.materials[1]);
     classes(&mut o, db);
-    tables(&mut o, db, &f, &extra_lt, &layer_handles, &block_handles);
+    tables(
+        &mut o,
+        db,
+        &f,
+        &extra_lt,
+        &layer_handles,
+        &block_handles,
+        &layouts,
+    );
     o.pair(0, "SECTION");
     o.pair(2, "BLOCKS");
     block_frame(
@@ -294,6 +360,36 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         "*Paper_Space",
         false,
     );
+    // The layouts other than the active one: their entities are in their blocks.
+    for ((l, lh), hs) in db.layouts.iter().zip(&layouts).zip(&layout_entities) {
+        if lh.active {
+            continue;
+        }
+        o.pair(0, "BLOCK");
+        o.handle(5, lh.begin);
+        o.handle(330, lh.record);
+        o.pair(100, "AcDbEntity");
+        o.pair(67, 1);
+        o.pair(8, "0");
+        o.pair(100, "AcDbBlockBegin");
+        o.pair(2, &lh.block);
+        o.pair(70, 0);
+        o.point(10, Point3::new(0.0, 0.0, 0.0));
+        o.pair(3, &lh.block);
+        o.pair(1, "");
+        o.paper = true;
+        for (e, &eh) in l.entities.iter().zip(hs) {
+            entity(&mut o, db, e, eh, lh.record, defs);
+        }
+        o.paper = false;
+        o.pair(0, "ENDBLK");
+        o.handle(5, lh.end);
+        o.handle(330, lh.record);
+        o.pair(100, "AcDbEntity");
+        o.pair(67, 1);
+        o.pair(8, "0");
+        o.pair(100, "AcDbBlockEnd");
+    }
     for (i, b) in db.blocks.iter().enumerate() {
         let (rec, begin, end) = block_handles[i];
         o.pair(0, "BLOCK");
@@ -323,8 +419,20 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
     for (e, &eh) in db.entities.iter().zip(&model_entities) {
         entity(&mut o, db, e, eh, f.model_record, defs);
     }
+    // The active layout's entities are in paper space.
+    if let Some((l, hs)) = db
+        .layouts
+        .get(db.active_layout)
+        .zip(layout_entities.get(db.active_layout))
+    {
+        o.paper = true;
+        for (e, &eh) in l.entities.iter().zip(hs) {
+            entity(&mut o, db, e, eh, f.paper_record, defs);
+        }
+        o.paper = false;
+    }
     o.pair(0, "ENDSEC");
-    objects(&mut o, &f, db, version, images.as_ref());
+    objects(&mut o, &f, db, version, images.as_ref(), &layouts);
     o.pair(0, "EOF");
     o.s
 }
@@ -372,6 +480,17 @@ fn header(o: &mut Out, db: &CadDatabase, version: CadVersion, seed: u64, materia
     o.pair(9, "$LIMMAX");
     o.real(10, 420.0);
     o.real(20, 297.0);
+    // A drawing with sheets opens on its active sheet.
+    if let Some(l) = db.layouts.get(db.active_layout) {
+        o.pair(9, "$TILEMODE");
+        o.pair(70, 0);
+        o.pair(9, "$PLIMMIN");
+        o.real(10, 0.0);
+        o.real(20, 0.0);
+        o.pair(9, "$PLIMMAX");
+        o.real(10, l.paper[0]);
+        o.real(20, l.paper[1]);
+    }
     o.pair(9, "$LUNITS");
     o.pair(70, 2);
     o.pair(9, "$LUPREC");
@@ -520,6 +639,7 @@ fn tables(
     extra_lt: &[(String, u64)],
     layer_handles: &[u64],
     block_handles: &[(u64, u64, u64)],
+    layouts: &[LayoutH],
 ) {
     o.pair(0, "SECTION");
     o.pair(2, "TABLES");
@@ -634,7 +754,7 @@ fn tables(
         o.real(50, 0.0);
         o.pair(71, 0);
         o.real(42, text_height);
-        o.pair(3, "txt");
+        o.pair(3, &db.text_font);
         o.pair(4, "");
         if h == f.style_annotative {
             annotative_xdata(o);
@@ -677,7 +797,13 @@ fn tables(
     }
     o.pair(0, "ENDTAB");
 
-    table_start(o, "BLOCK_RECORD", f.block_records, 2 + db.blocks.len());
+    let extra_paper: Vec<&LayoutH> = layouts.iter().filter(|l| !l.active).collect();
+    table_start(
+        o,
+        "BLOCK_RECORD",
+        f.block_records,
+        2 + extra_paper.len() + db.blocks.len(),
+    );
     let rec = |o: &mut Out, h: u64, name: &str, layout: u64| {
         record_start(
             o,
@@ -696,6 +822,9 @@ fn tables(
     };
     rec(o, f.model_record, "*Model_Space", f.model_layout);
     rec(o, f.paper_record, "*Paper_Space", f.paper_layout);
+    for l in &extra_paper {
+        rec(o, l.record, &l.block, l.layout);
+    }
     for (b, &(rh, _, _)) in db.blocks.iter().zip(block_handles) {
         rec(o, rh, &b.name, 0);
     }
@@ -734,6 +863,9 @@ fn entity_head(o: &mut Out, db: &CadDatabase, kind: &str, h: u64, owner: u64, e:
     o.handle(5, h);
     o.handle(330, owner);
     o.pair(100, "AcDbEntity");
+    if o.paper {
+        o.pair(67, 1);
+    }
     let layer = db.layers.get(e.layer).map_or("0", |l| l.name.as_str());
     o.pair(8, layer);
     if let Some(lt) = &e.linetype {
@@ -1020,17 +1152,52 @@ fn dictionary(o: &mut Out, h: u64, owner: u64, entries: &[(&str, u64)]) {
     }
 }
 
-fn layout(o: &mut Out, h: u64, owner: u64, name: &str, order: i32, record: u64, paper: bool) {
+/// The paper of a paper-space layout: its limits in drawing units and, for a sheet, its
+/// size in millimetres.
+struct LayoutPaper {
+    limits: [f64; 2],
+    paper_mm: Option<[f64; 2]>,
+}
+
+impl LayoutPaper {
+    /// The empty `Layout1` of a drawing without sheets.
+    const DEFAULT: Self = Self {
+        limits: [420.0, 297.0],
+        paper_mm: None,
+    };
+}
+
+/// A layout object; `paper` is `None` for the model layout.
+fn layout(
+    o: &mut Out,
+    h: u64,
+    owner: u64,
+    name: &str,
+    order: i32,
+    record: u64,
+    paper: Option<LayoutPaper>,
+) {
+    let limits = paper.as_ref().map_or([420.0, 297.0], |p| p.limits);
+    let sheet = paper.as_ref().and_then(|p| p.paper_mm);
+    let paper = paper.is_some();
     o.pair(0, "LAYOUT");
     o.handle(5, h);
     o.handle(330, owner);
     o.pair(100, "AcDbPlotSettings");
     o.pair(1, "");
     o.pair(2, "none_device");
-    o.pair(4, "");
+    o.pair(
+        4,
+        sheet.map_or(String::new(), |[w, h]| super::dwg::media_name(w, h)),
+    );
     o.pair(6, "");
     for code in [40, 41, 42, 43, 44, 45, 46, 47, 48, 49] {
-        o.real(code, 0.0);
+        let v = match (code, sheet) {
+            (44, Some([w, _])) => w,
+            (45, Some([_, h])) => h,
+            _ => 0.0,
+        };
+        o.real(code, v);
     }
     o.real(140, 0.0);
     o.real(141, 0.0);
@@ -1054,8 +1221,8 @@ fn layout(o: &mut Out, h: u64, owner: u64, name: &str, order: i32, record: u64, 
     o.pair(71, order);
     o.real(10, 0.0);
     o.real(20, 0.0);
-    o.real(11, 420.0);
-    o.real(21, 297.0);
+    o.real(11, limits[0]);
+    o.real(21, limits[1]);
     o.point(12, Point3::new(0.0, 0.0, 0.0));
     o.point(14, Point3::new(0.0, 0.0, 0.0));
     o.point(15, Point3::new(0.0, 0.0, 0.0));
@@ -1074,7 +1241,7 @@ fn classes(o: &mut Out, db: &CadDatabase) {
     let placed = db.image_entities().count();
     for c in &classes_of(db) {
         let count = match c.dxf {
-            "LAYOUT" => 2,
+            "LAYOUT" => 1 + db.layouts.len().max(1),
             "MATERIAL" => DEFAULT_MATERIALS.len(),
             "VISUALSTYLE" => DEFAULT_VISUAL_STYLES.len(),
             "SCALE" => default_scales(db.measurement != 0).len(),
@@ -1339,6 +1506,7 @@ fn objects(
     db: &CadDatabase,
     version: CadVersion,
     images: Option<&ImageHandles>,
+    layouts: &[LayoutH],
 ) {
     o.pair(0, "SECTION");
     o.pair(2, "OBJECTS");
@@ -1370,12 +1538,15 @@ fn objects(
     for h in [f.color_dict, f.group_dict, f.plotsettings_dict] {
         dictionary(o, h, f.root_dict, &[]);
     }
-    dictionary(
-        o,
-        f.layout_dict,
-        f.root_dict,
-        &[("Model", f.model_layout), ("Layout1", f.paper_layout)],
-    );
+    let mut layout_entries: Vec<(&str, u64)> = vec![("Model", f.model_layout)];
+    if db.layouts.is_empty() {
+        layout_entries.push(("Layout1", f.paper_layout));
+    } else {
+        for (l, lh) in db.layouts.iter().zip(layouts) {
+            layout_entries.push((l.name.as_str(), lh.layout));
+        }
+    }
+    dictionary(o, f.layout_dict, f.root_dict, &layout_entries);
     let materials: Vec<(&str, u64)> = DEFAULT_MATERIALS
         .iter()
         .copied()
@@ -1443,17 +1614,35 @@ fn objects(
         "Model",
         0,
         f.model_record,
-        false,
+        None,
     );
-    layout(
-        o,
-        f.paper_layout,
-        f.layout_dict,
-        "Layout1",
-        1,
-        f.paper_record,
-        true,
-    );
+    if db.layouts.is_empty() {
+        layout(
+            o,
+            f.paper_layout,
+            f.layout_dict,
+            "Layout1",
+            1,
+            f.paper_record,
+            Some(LayoutPaper::DEFAULT),
+        );
+    }
+    let metric = db.measurement != 0;
+    for (i, (l, lh)) in db.layouts.iter().zip(layouts).enumerate() {
+        let mm = if metric { 1.0 } else { 25.4 };
+        layout(
+            o,
+            lh.layout,
+            f.layout_dict,
+            &l.name,
+            i32::try_from(i + 1).unwrap_or(i32::MAX),
+            lh.record,
+            Some(LayoutPaper {
+                limits: l.paper,
+                paper_mm: Some([l.paper[0] * mm, l.paper[1] * mm]),
+            }),
+        );
+    }
 
     // Multiline style "Standard": two ByLayer lines half a unit either side.
     owned_start(
@@ -2604,6 +2793,45 @@ pub(crate) mod tests {
         assert_eq!(line.linetype.as_deref(), Some("HIDDEN2"));
         assert_eq!(line.line_weight, Some(35));
         assert_eq!(line.linetype_scale, 0.5);
+    }
+
+    #[test]
+    fn layouts_are_written_as_paper_space_blocks() {
+        use crate::formats::cad::CadLayout;
+        let mut db = drawing_sample();
+        let mut ents = std::mem::take(&mut db.entities);
+        let images = ents.split_off(7);
+        db.layouts = vec![
+            CadLayout {
+                name: "Sheet1".into(),
+                paper: [420.0, 297.0],
+                entities: ents,
+            },
+            CadLayout {
+                name: "Sheet2".into(),
+                paper: [297.0, 210.0],
+                entities: images,
+            },
+        ];
+        let text = write_dxf(&db, CadVersion::R2018);
+        handles_resolve(&text);
+        for needle in [
+            "$TILEMODE\n 70\n0\n",
+            "  2\n*Paper_Space0\n",
+            "  1\nSheet1\n",
+            "  1\nSheet2\n",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        assert!(!text.contains("Layout1"));
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let paper = pairs
+            .windows(2)
+            .filter(|w| w[0].code == 67 && w[1].code == 8)
+            .count();
+        // Seven entities on the active sheet, three images on the other, and the two
+        // paper-space block frames.
+        assert_eq!(paper, 7 + 3 + 2 + 2);
     }
 
     fn handles_resolve(text: &str) {

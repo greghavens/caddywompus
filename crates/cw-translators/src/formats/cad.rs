@@ -287,6 +287,18 @@ pub struct CadImageDef {
     pub size: [f64; 2],
 }
 
+/// A paper-space layout: a sheet with its name, its paper size (in drawing units) and the
+/// entities drawn on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadLayout {
+    /// The name (the layout's tab).
+    pub name: String,
+    /// The paper's width and height.
+    pub paper: [f64; 2],
+    /// The entities on the sheet.
+    pub entities: Vec<CadEntity>,
+}
+
 /// An entity on a layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CadEntity {
@@ -355,8 +367,16 @@ pub struct CadDatabase {
     pub linetypes: Vec<CadLinetype>,
     /// `$LTSCALE`.
     pub ltscale: f64,
+    /// The font file of the text styles (a shape font name or a TrueType file).
+    pub text_font: String,
     /// The model-space entities.
     pub entities: Vec<CadEntity>,
+    /// The paper-space layouts in tab order. None: the drawing has the one empty layout
+    /// `Layout1` and opens in model space; otherwise it opens on the active layout.
+    pub layouts: Vec<CadLayout>,
+    /// The index of the active layout in [`CadDatabase::layouts`] (the one held by the
+    /// paper-space block).
+    pub active_layout: usize,
 }
 
 impl Default for CadDatabase {
@@ -380,7 +400,10 @@ impl CadDatabase {
             images: Vec::new(),
             linetypes: Vec::new(),
             ltscale: 1.0,
+            text_font: "txt".into(),
             entities: Vec::new(),
+            layouts: Vec::new(),
+            active_layout: 0,
         }
     }
 
@@ -412,12 +435,7 @@ impl CadDatabase {
             .iter()
             .map(|l| &l.linetype)
             .chain(self.linetypes.iter().map(|l| &l.name))
-            .chain(
-                self.entities
-                    .iter()
-                    .chain(self.blocks.iter().flat_map(|b| &b.entities))
-                    .filter_map(|e| e.linetype.as_ref()),
-            );
+            .chain(self.all_entities().filter_map(|e| e.linetype.as_ref()));
         for n in names {
             let builtin = ["ByBlock", "ByLayer", "Continuous"]
                 .iter()
@@ -429,20 +447,24 @@ impl CadDatabase {
         out
     }
 
-    /// Whether any entity (in model space or a block) is a raster image.
-    #[must_use]
-    pub fn has_images(&self) -> bool {
+    /// Every entity: model space, then each block, then each layout, in order.
+    pub fn all_entities(&self) -> impl Iterator<Item = &CadEntity> {
         self.entities
             .iter()
             .chain(self.blocks.iter().flat_map(|b| &b.entities))
+            .chain(self.layouts.iter().flat_map(|l| &l.entities))
+    }
+
+    /// Whether any entity is a raster image.
+    #[must_use]
+    pub fn has_images(&self) -> bool {
+        self.all_entities()
             .any(|e| matches!(e.kind, CadKind::Image { .. }))
     }
 
-    /// The image entities, model space first and then each block in order.
+    /// The image entities, in [`CadDatabase::all_entities`] order.
     pub fn image_entities(&self) -> impl Iterator<Item = &CadEntity> {
-        self.entities
-            .iter()
-            .chain(self.blocks.iter().flat_map(|b| &b.entities))
+        self.all_entities()
             .filter(|e| matches!(e.kind, CadKind::Image { .. }))
     }
 

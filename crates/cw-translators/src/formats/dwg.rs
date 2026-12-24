@@ -86,11 +86,43 @@ fn validate(db: &CadDatabase) -> Result<()> {
     for e in &db.entities {
         check_entity(db, e)?;
     }
+    check_layouts(db)?;
     // A block must not insert itself, directly or through other blocks.
     let mut state = vec![0u8; db.blocks.len()];
     for i in 0..db.blocks.len() {
         if block_cycle(db, i, &mut state) {
             return bad(format!("block `{}` inserts itself", db.blocks[i].name));
+        }
+    }
+    Ok(())
+}
+
+/// The layouts: unique names (not `Model`), a finite positive paper, an active layout
+/// that exists, and valid entities.
+fn check_layouts(db: &CadDatabase) -> Result<()> {
+    if db.layouts.is_empty() {
+        return Ok(());
+    }
+    check_names(
+        std::iter::once("Model").chain(db.layouts.iter().map(|l| l.name.as_str())),
+        "layout",
+    )?;
+    if db.active_layout >= db.layouts.len() {
+        return Err(TranslatorError::invalid(format!(
+            "DWG: the active layout is {} of {}",
+            db.active_layout,
+            db.layouts.len()
+        )));
+    }
+    for l in &db.layouts {
+        if !(l.paper.iter().all(|v| v.is_finite() && *v > 0.0)) {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: layout `{}` has no paper size",
+                l.name
+            )));
+        }
+        for e in &l.entities {
+            check_entity(db, e)?;
         }
     }
     Ok(())
@@ -1065,6 +1097,7 @@ struct EntH {
 #[derive(Clone, Copy, Debug)]
 enum Space {
     Model,
+    Paper(u64),
     Block(u64),
 }
 
@@ -1136,7 +1169,12 @@ struct Plan<'a> {
     raster_vars: u64,
     image_defs: Vec<u64>,
     ms: BlockH,
+    /// The paper-space block: the active layout's, or the empty `Layout1`.
     ps: BlockH,
+    /// The blocks of the layouts in [`CadDatabase::layouts`] order (the active one is
+    /// [`Plan::ps`]), and their entities.
+    layout_blocks: Vec<BlockH>,
+    layout_ents: Vec<Vec<EntH>>,
     blocks: Vec<BlockH>,
     model_ents: Vec<EntH>,
     block_ents: Vec<Vec<EntH>>,
@@ -1145,6 +1183,8 @@ struct Plan<'a> {
     /// The next free handle.
     seed: u64,
     extents: Bbox,
+    /// The extents of the active layout's entities.
+    paper_extents: Bbox,
 }
 
 impl<'a> Plan<'a> {
@@ -1248,8 +1288,23 @@ impl<'a> Plan<'a> {
             .map(|b| ents(&b.entities, &mut take))
             .collect();
         let model_ents = ents(&db.entities, &mut take);
+        let layout_blocks: Vec<BlockH> = (0..db.layouts.len())
+            .map(|i| {
+                if i == db.active_layout {
+                    ps
+                } else {
+                    block_h(true, &mut take)
+                }
+            })
+            .collect();
+        let layout_ents: Vec<Vec<EntH>> = db
+            .layouts
+            .iter()
+            .map(|l| ents(&l.entities, &mut take))
+            .collect();
         let seed = take();
         let extents = model_extents(db);
+        let paper_extents = paper_extents(db);
         Self {
             db,
             ver,
@@ -1306,12 +1361,15 @@ impl<'a> Plan<'a> {
             image_defs,
             ms,
             ps,
+            layout_blocks,
+            layout_ents,
             blocks,
             model_ents,
             block_ents,
             inserts,
             seed,
             extents,
+            paper_extents,
         }
     }
 
@@ -1406,6 +1464,17 @@ fn model_extents(db: &CadDatabase) -> Bbox {
     let mut b = Bbox::EMPTY;
     for e in &db.entities {
         b.add_box(&entity_extents(db, e, &mut cache));
+    }
+    b
+}
+
+fn paper_extents(db: &CadDatabase) -> Bbox {
+    let mut cache: Vec<Option<Bbox>> = vec![None; db.blocks.len()];
+    let mut b = Bbox::EMPTY;
+    if let Some(l) = db.layouts.get(db.active_layout) {
+        for e in &l.entities {
+            b.add_box(&entity_extents(db, e, &mut cache));
+        }
     }
     b
 }
@@ -1680,12 +1749,22 @@ fn image_objects(p: &Plan, out: &mut Vec<Rec>) {
     out.push(dictionary(p, p.image_dict, p.nod, &entries, None));
     // The reactors of each definition: those of the images that show it.
     let mut reactors: Vec<Vec<u64>> = vec![vec![p.image_dict]; p.db.images.len()];
-    let placed = p.db.entities.iter().zip(&p.model_ents).chain(
-        p.db.blocks
+    let placed =
+        p.db.entities
             .iter()
-            .zip(&p.block_ents)
-            .flat_map(|(b, hs)| b.entities.iter().zip(hs)),
-    );
+            .zip(&p.model_ents)
+            .chain(
+                p.db.blocks
+                    .iter()
+                    .zip(&p.block_ents)
+                    .flat_map(|(b, hs)| b.entities.iter().zip(hs)),
+            )
+            .chain(
+                p.db.layouts
+                    .iter()
+                    .zip(&p.layout_ents)
+                    .flat_map(|(l, hs)| l.entities.iter().zip(hs)),
+            );
     for (e, h) in placed {
         if let CadKind::Image { definition, .. } = e.kind {
             reactors[definition].push(h.subs[0]);
@@ -1714,7 +1793,13 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     let db = p.db;
 
     // Symbol tables.
-    let user_blocks: Vec<u64> = p.blocks.iter().map(|b| b.record).collect();
+    let user_blocks: Vec<u64> = p
+        .layout_blocks
+        .iter()
+        .filter(|b| b.record != p.ps.record)
+        .chain(&p.blocks)
+        .map(|b| b.record)
+        .collect();
     let mut s = table(p, ty::BLOCK_CONTROL, p.block_control, &user_blocks);
     s.hd(3, p.ms.record);
     s.hd(3, p.ps.record);
@@ -1860,7 +1945,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         s.d.bd(0.0);
         s.d.rc(0);
         s.d.bd(if metric { 2.5 } else { 0.2 });
-        s.tv("txt");
+        s.tv(&p.db.text_font);
         s.tv("");
         s.hd(5, 0);
         out.push(rec(h, ty::STYLE, s));
@@ -1960,7 +2045,7 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         p,
         p.layout_dict,
         p.nod,
-        &[("Layout1", p.ps.layout), ("Model", p.ms.layout)],
+        &layout_entries(p),
         None,
     ));
     out.push(dictionary(
@@ -2037,19 +2122,91 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         &[],
         2,
     ));
-    out.extend(block_records(
+    out.push(layout_object(
         p,
-        &p.ps,
-        "*Paper_Space",
-        Point3::ORIGIN,
-        &[],
-        &[],
-        1,
+        &LayoutSpec {
+            handle: p.ms.layout,
+            block: p.ms.record,
+            name: "Model",
+            tab: 0,
+            model: true,
+            paper: None,
+            extents: p.extents,
+        },
     ));
-    out.push(layout_object(p, true));
-    out.push(layout_object(p, false));
     for (e, h) in db.entities.iter().zip(&p.model_ents) {
         emit_entity(p, &mut out, e, h, Space::Model);
+    }
+    if db.layouts.is_empty() {
+        out.extend(block_records(
+            p,
+            &p.ps,
+            "*Paper_Space",
+            Point3::ORIGIN,
+            &[],
+            &[],
+            1,
+        ));
+        out.push(layout_object(
+            p,
+            &LayoutSpec {
+                handle: p.ps.layout,
+                block: p.ps.record,
+                name: "Layout1",
+                tab: 1,
+                model: false,
+                paper: None,
+                extents: Bbox::EMPTY,
+            },
+        ));
+    }
+    // The active layout holds the paper-space block; the others are numbered paper-space
+    // blocks in tab order.
+    let mut numbered = 0;
+    for (i, l) in db.layouts.iter().enumerate() {
+        let bh = p.layout_blocks[i];
+        let active = i == db.active_layout;
+        let block_name = if active {
+            "*Paper_Space".to_string()
+        } else {
+            numbered += 1;
+            format!("*Paper_Space{}", numbered - 1)
+        };
+        let ents = &p.layout_ents[i];
+        out.extend(block_records(
+            p,
+            &bh,
+            &block_name,
+            Point3::ORIGIN,
+            ents,
+            &[],
+            if active { 1 } else { 0 },
+        ));
+        let mut cache: Vec<Option<Bbox>> = vec![None; db.blocks.len()];
+        let mut extents = Bbox::EMPTY;
+        for e in &l.entities {
+            extents.add_box(&entity_extents(db, e, &mut cache));
+        }
+        out.push(layout_object(
+            p,
+            &LayoutSpec {
+                handle: bh.layout,
+                block: bh.record,
+                name: &l.name,
+                tab: i32::try_from(i + 1).unwrap_or(i32::MAX),
+                model: false,
+                paper: Some(l.paper),
+                extents,
+            },
+        ));
+        let space = if active {
+            Space::Paper(bh.record)
+        } else {
+            Space::Block(bh.record)
+        };
+        for (e, h) in l.entities.iter().zip(ents) {
+            emit_entity(p, &mut out, e, h, space);
+        }
     }
 
     // Block definitions.
@@ -2229,6 +2386,7 @@ fn entity(
 fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Space) {
     let (mode, owner) = match space {
         Space::Model => (2, 0),
+        Space::Paper(r) => (1, r),
         Space::Block(r) => (0, r),
     };
     let layer = p.layers[e.layer];
@@ -3233,14 +3391,80 @@ fn detail_view_style_object(p: &Plan) -> Rec {
     rec(h, ty::DETAILVIEWSTYLE, s)
 }
 
-fn layout_object(p: &Plan, model: bool) -> Rec {
-    let metric = p.metric();
-    let (h, block, name, tab) = if model {
-        (p.ms.layout, p.ms.record, "Model", 0)
+/// The layout dictionary's entries: `Model` and each layout (or the empty `Layout1`),
+/// sorted by name.
+fn layout_entries<'a>(p: &'a Plan) -> Vec<(&'a str, u64)> {
+    let mut out = vec![("Model", p.ms.layout)];
+    if p.db.layouts.is_empty() {
+        out.push(("Layout1", p.ps.layout));
     } else {
-        (p.ps.layout, p.ps.record, "Layout1", 1)
+        for (l, b) in p.db.layouts.iter().zip(&p.layout_blocks) {
+            out.push((l.name.as_str(), b.layout));
+        }
+    }
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
+}
+
+/// What distinguishes one layout object from another.
+struct LayoutSpec<'a> {
+    handle: u64,
+    block: u64,
+    name: &'a str,
+    tab: i32,
+    model: bool,
+    /// The paper (width, height) in drawing units, `None` for the default A3 or 12 x 9.
+    paper: Option<[f64; 2]>,
+    extents: Bbox,
+}
+
+/// The media name of a paper size in millimetres: the ISO A or ANSI size it matches, or
+/// the size itself.
+pub(crate) fn media_name(w_mm: f64, h_mm: f64) -> String {
+    let (short, long) = if w_mm <= h_mm {
+        (w_mm, h_mm)
+    } else {
+        (h_mm, w_mm)
     };
-    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    const ISO: [(&str, f64, f64); 5] = [
+        ("A4", 210.0, 297.0),
+        ("A3", 297.0, 420.0),
+        ("A2", 420.0, 594.0),
+        ("A1", 594.0, 841.0),
+        ("A0", 841.0, 1189.0),
+    ];
+    const ANSI: [(&str, f64, f64); 5] = [
+        ("A", 8.5, 11.0),
+        ("B", 11.0, 17.0),
+        ("C", 17.0, 22.0),
+        ("D", 22.0, 34.0),
+        ("E", 34.0, 44.0),
+    ];
+    for (n, s, l) in ISO {
+        if near(short, s) && near(long, l) {
+            return format!("ISO_{n}_({w_mm:.2}_x_{h_mm:.2}_MM)");
+        }
+    }
+    for (n, s, l) in ANSI {
+        if near(short, s * 25.4) && near(long, l * 25.4) {
+            return format!("ANSI_{n}_({:.2}_x_{:.2}_Inches)", w_mm / 25.4, h_mm / 25.4);
+        }
+    }
+    format!("User_({w_mm:.2}_x_{h_mm:.2}_MM)")
+}
+
+fn layout_object(p: &Plan, spec: &LayoutSpec) -> Rec {
+    let metric = p.metric();
+    let model = spec.model;
+    let (h, block, name, tab) = (spec.handle, spec.block, spec.name, spec.tab);
+    let default_limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let limits = spec.paper.unwrap_or(default_limits);
+    // The paper in millimetres: drawing units are millimetres in a metric drawing and
+    // inches otherwise.
+    let paper_mm = spec.paper.map_or([420.0, 297.0], |[w, h]| {
+        if metric { [w, h] } else { [w * 25.4, h * 25.4] }
+    });
     let mut s = object(p, ty::LAYOUT, h, p.layout_dict, &[p.layout_dict]);
     s.tv(""); // page setup name
     s.tv("none_device");
@@ -3248,9 +3472,9 @@ fn layout_object(p: &Plan, model: bool) -> Rec {
     for m in [7.5, 20.0, 7.5, 20.0] {
         s.d.bd(m);
     }
-    s.d.bd(420.0);
-    s.d.bd(297.0);
-    s.tv("ISO_A3_(420.00_x_297.00_MM)");
+    s.d.bd(paper_mm[0]);
+    s.d.bd(paper_mm[1]);
+    s.tv(&media_name(paper_mm[0], paper_mm[1]));
     s.d.bd2(0.0, 0.0); // origin
     s.d.bs(1); // millimetres
     s.d.bs(0); // rotation
@@ -3277,7 +3501,7 @@ fn layout_object(p: &Plan, model: bool) -> Rec {
     s.d.bd3([0.0, 1.0, 0.0]);
     s.d.bd(0.0); // elevation
     s.d.bs(0); // orthographic view type
-    let (emin, emax) = extents_values(if model { p.extents } else { Bbox::EMPTY });
+    let (emin, emax) = extents_values(spec.extents);
     s.d.bd3(emin);
     s.d.bd3(emax);
     s.d.bl(0); // viewports
@@ -3809,27 +4033,27 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.d.bl(24);
     st.d.bl(0);
     let bits = [
-        true,  // DIMASO
-        true,  // DIMSHO
-        false, // PLINEGEN
-        false, // ORTHOMODE
-        true,  // REGENMODE
-        true,  // FILLMODE
-        false, // QTEXTMODE
-        true,  // PSLTSCALE
-        false, // LIMCHECK
-        false, // (undocumented)
-        true,  // USRTIMER
-        false, // SKPOLY
-        false, // ANGDIR
-        false, // SPLFRAME
-        false, // MIRRTEXT
-        true,  // WORLDVIEW
-        true,  // TILEMODE
-        false, // PLIMCHECK
-        true,  // VISRETAIN
-        false, // DISPSILH
-        false, // PELLIPSE
+        true,                    // DIMASO
+        true,                    // DIMSHO
+        false,                   // PLINEGEN
+        false,                   // ORTHOMODE
+        true,                    // REGENMODE
+        true,                    // FILLMODE
+        false,                   // QTEXTMODE
+        true,                    // PSLTSCALE
+        false,                   // LIMCHECK
+        false,                   // (undocumented)
+        true,                    // USRTIMER
+        false,                   // SKPOLY
+        false,                   // ANGDIR
+        false,                   // SPLFRAME
+        false,                   // MIRRTEXT
+        true,                    // WORLDVIEW
+        p.db.layouts.is_empty(), // TILEMODE
+        false,                   // PLIMCHECK
+        true,                    // VISRETAIN
+        false,                   // DISPSILH
+        false,                   // PELLIPSE
     ];
     for b in bits {
         st.d.bit(b);
@@ -3900,8 +4124,12 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.hd(5, p.dimstyle); // DIMSTYLE
     st.hd(5, p.mlinestyle); // CMLSTYLE
     st.d.bd(0.0); // PSVPSCALE
-    let limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
-    let ucs_block = |st: &mut Streams, ext: Bbox| {
+    let model_limits = if metric { [420.0, 297.0] } else { [12.0, 9.0] };
+    let paper_limits =
+        p.db.layouts
+            .get(p.db.active_layout)
+            .map_or(model_limits, |l| l.paper);
+    let ucs_block = |st: &mut Streams, ext: Bbox, limits: [f64; 2]| {
         let (emin, emax) = extents_values(ext);
         st.d.bd3([0.0; 3]); // INSBASE
         st.d.bd3(emin);
@@ -3920,8 +4148,8 @@ fn header_section(p: &Plan) -> Vec<u8> {
             st.d.bd3([0.0; 3]); // UCSORGTOP .. UCSORGBACK
         }
     };
-    ucs_block(&mut st, Bbox::EMPTY);
-    ucs_block(&mut st, p.extents);
+    ucs_block(&mut st, p.paper_extents, paper_limits);
+    ucs_block(&mut st, p.extents, model_limits);
     st.tv(""); // DIMPOST
     st.tv(""); // DIMAPOST
     st.d.bd(1.0); // DIMSCALE
@@ -5241,6 +5469,60 @@ mod tests {
         assert!(index.iter().all(|o| o.1 < ty::IMAGE));
     }
 
+    /// The drawing sample with its entities spread over three sheets, the second active.
+    fn layouts_sample() -> CadDatabase {
+        use crate::formats::cad::CadLayout;
+        let mut db = drawing_sample();
+        let mut ents = std::mem::take(&mut db.entities);
+        let third = ents.split_off(7); // the images
+        let second = ents.split_off(2);
+        db.layouts = vec![
+            CadLayout {
+                name: "Sheet1".into(),
+                paper: [420.0, 297.0],
+                entities: ents,
+            },
+            CadLayout {
+                name: "Details".into(),
+                paper: [297.0, 210.0],
+                entities: second,
+            },
+            CadLayout {
+                name: "Sheet3".into(),
+                paper: [841.0, 594.0],
+                entities: third,
+            },
+        ];
+        db.active_layout = 1;
+        db
+    }
+
+    #[test]
+    fn dwg_layouts_read_back_for_every_release() {
+        let db = layouts_sample();
+        for v in ALL {
+            let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+            let _ = check_file(&file, v, &index);
+            let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+            assert_eq!(count(ty::BLOCK_HEADER), 4, "model and three sheets");
+            assert_eq!(count(ty::LAYOUT), 4);
+            assert_eq!(count(ty::IMAGE), 3);
+            assert_eq!(count(ty::TEXT), 3);
+        }
+        let mut bad = db.clone();
+        bad.active_layout = 3;
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        let mut bad = db.clone();
+        bad.layouts[2].name = "model".into();
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        let mut bad = db;
+        bad.layouts[0].paper = [0.0, 1.0];
+        assert!(write_dwg(&bad, CadVersion::R2018).is_err());
+        assert_eq!(media_name(420.0, 297.0), "ISO_A3_(420.00_x_297.00_MM)");
+        assert_eq!(media_name(279.4, 215.9), "ANSI_A_(11.00_x_8.50_Inches)");
+        assert_eq!(media_name(100.0, 50.0), "User_(100.00_x_50.00_MM)");
+    }
+
     /// Writes the sample for every release into the directory `CW_DWG_SAMPLE_DIR` names,
     /// for checking with other readers; does nothing when it is unset.
     #[test]
@@ -5252,6 +5534,8 @@ mod tests {
         let mut empty = CadDatabase::new();
         empty.measurement = 0;
         for v in ALL {
+            let bytes = write_indexed(&layouts_sample(), v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("layouts_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&drawing_sample(), v, stamp()).unwrap().0;
             std::fs::write(dir.join(format!("drawing_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&sample(), v, stamp()).unwrap().0;
