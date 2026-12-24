@@ -15,8 +15,8 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES, LwVertex,
-    STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, default_scales,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, LwVertex,
+    STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, classes_of, default_scales,
     default_variables, standard_table_style,
 };
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
@@ -140,6 +140,16 @@ struct Handles {
     next: u64,
 }
 
+/// The raster-image objects of a drawing with images: the image dictionary, the raster
+/// variables, one definition per [`CadDatabase::images`] entry, and each placed image as
+/// (definition index, entity handle, reactor handle).
+struct ImageHandles {
+    dict: u64,
+    vars: u64,
+    defs: Vec<u64>,
+    placed: Vec<(usize, u64, u64)>,
+}
+
 impl Handles {
     fn take(&mut self) -> u64 {
         let h = self.next;
@@ -221,6 +231,12 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         .iter()
         .map(|_| (h.take(), h.take(), h.take()))
         .collect();
+    let images = db.has_images().then(|| ImageHandles {
+        dict: h.take(),
+        vars: h.take(),
+        defs: db.images.iter().map(|_| h.take()).collect(),
+        placed: Vec::new(),
+    });
     // Entities are numbered as they are written; reserve the range now so the handle
     // seed is known for the header.
     let mut ent = Handles { next: h.next };
@@ -240,10 +256,25 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         .map(|e| take_entity(&mut ent, e))
         .collect();
     let seed = ent.next;
+    let images = images.map(|mut im| {
+        let all = db
+            .blocks
+            .iter()
+            .zip(&block_entities)
+            .flat_map(|(b, hs)| b.entities.iter().zip(hs))
+            .chain(db.entities.iter().zip(&model_entities));
+        for (e, &eh) in all {
+            if let CadKind::Image { definition, .. } = e.kind {
+                im.placed.push((definition, eh, eh + 1));
+            }
+        }
+        im
+    });
+    let defs: &[u64] = images.as_ref().map_or(&[], |im| &im.defs);
 
     let mut o = Out { s: String::new() };
     header(&mut o, db, version, seed, f.materials[1]);
-    classes(&mut o, db.measurement != 0);
+    classes(&mut o, db);
     tables(&mut o, db, &f, &extra_lt, &layer_handles, &block_handles);
     o.pair(0, "SECTION");
     o.pair(2, "BLOCKS");
@@ -277,7 +308,7 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
         o.pair(3, &b.name);
         o.pair(1, "");
         for (e, &eh) in b.entities.iter().zip(&block_entities[i]) {
-            entity(&mut o, db, e, eh, rec);
+            entity(&mut o, db, e, eh, rec, defs);
         }
         o.pair(0, "ENDBLK");
         o.handle(5, end);
@@ -290,10 +321,10 @@ pub fn write_dxf(db: &CadDatabase, version: CadVersion) -> String {
     o.pair(0, "SECTION");
     o.pair(2, "ENTITIES");
     for (e, &eh) in db.entities.iter().zip(&model_entities) {
-        entity(&mut o, db, e, eh, f.model_record);
+        entity(&mut o, db, e, eh, f.model_record, defs);
     }
     o.pair(0, "ENDSEC");
-    objects(&mut o, &f, db, version);
+    objects(&mut o, &f, db, version, images.as_ref());
     o.pair(0, "EOF");
     o.s
 }
@@ -305,6 +336,8 @@ fn take_entity(h: &mut Handles, e: &CadEntity) -> u64 {
     let extra = match &e.kind {
         CadKind::Polyline3d { points, .. } => points.len() + 1,
         CadKind::PolyfaceMesh { vertices, faces } => vertices.len() + faces.len() + 1,
+        // The image's definition reactor.
+        CadKind::Image { .. } => 1,
         _ => 0,
     };
     h.next += extra as u64;
@@ -347,6 +380,10 @@ fn header(o: &mut Out, db: &CadDatabase, version: CadVersion, seed: u64, materia
     o.pair(8, "0");
     o.pair(9, "$CELTYPE");
     o.pair(6, "ByLayer");
+    if db.ltscale != 1.0 {
+        o.pair(9, "$LTSCALE");
+        o.real(40, db.ltscale);
+    }
     o.pair(9, "$TEXTSTYLE");
     o.pair(7, "Standard");
     o.pair(9, "$DIMSTYLE");
@@ -422,6 +459,18 @@ fn extents(db: &CadDatabase) -> (Point3, Point3) {
                 position, normal, ..
             } => {
                 pts.push(super::cad::from_ocs(*position, *normal));
+            }
+            CadKind::Text { position, .. } => pts.push(*position),
+            CadKind::Solid { corners } => pts.extend(corners.iter().copied()),
+            CadKind::Image {
+                definition,
+                origin,
+                u,
+                v,
+            } => {
+                let [w, h] = db.images.get(*definition).map_or([0.0, 0.0], |d| d.size);
+                let (u, v) = (*u * w, *v * h);
+                pts.extend([*origin, *origin + u, *origin + v, *origin + u + v]);
             }
         }
     }
@@ -530,7 +579,22 @@ fn tables(
     lt(o, f.lt_bylayer, "ByLayer", "");
     lt(o, f.lt_continuous, "Continuous", "Solid line");
     for (name, h) in extra_lt {
-        lt(o, *h, name, "");
+        match db.linetype_def(name) {
+            Some(def) => {
+                record_start(o, "LTYPE", *h, f.linetypes, "AcDbLinetypeTableRecord");
+                o.pair(2, name);
+                o.pair(70, 0);
+                o.pair(3, &def.description);
+                o.pair(72, 65);
+                o.pair(73, def.pattern.len());
+                o.real(40, def.pattern.iter().map(|d| d.abs()).sum());
+                for d in &def.pattern {
+                    o.real(49, *d);
+                    o.pair(74, 0);
+                }
+            }
+            None => lt(o, *h, name, ""),
+        }
     }
     o.pair(0, "ENDTAB");
 
@@ -672,6 +736,9 @@ fn entity_head(o: &mut Out, db: &CadDatabase, kind: &str, h: u64, owner: u64, e:
     o.pair(100, "AcDbEntity");
     let layer = db.layers.get(e.layer).map_or("0", |l| l.name.as_str());
     o.pair(8, layer);
+    if let Some(lt) = &e.linetype {
+        o.pair(6, lt);
+    }
     match e.color {
         CadColor::ByLayer => {}
         CadColor::ByBlock => o.pair(62, 0),
@@ -683,13 +750,80 @@ fn entity_head(o: &mut Out, db: &CadDatabase, kind: &str, h: u64, owner: u64, e:
             );
         }
     }
+    if let Some(w) = e.line_weight {
+        o.pair(370, w);
+    }
+    if e.linetype_scale != 1.0 {
+        o.real(48, e.linetype_scale);
+    }
     if e.invisible {
         o.pair(60, 1);
     }
 }
 
-fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64) {
+/// Writes one entity with handle `h` (and the handles after it its parts take); `defs`
+/// are the handles of the image definitions.
+fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs: &[u64]) {
     match &e.kind {
+        CadKind::Text {
+            position,
+            height,
+            rotation,
+            text,
+            halign,
+            align,
+        } => {
+            entity_head(o, db, "TEXT", h, owner, e);
+            o.pair(100, "AcDbText");
+            o.point(10, *position);
+            o.real(40, *height);
+            o.pair(1, text);
+            if *rotation != 0.0 {
+                o.real(50, rotation.to_degrees());
+            }
+            o.pair(7, "Standard");
+            if *halign != 0 {
+                o.pair(72, halign);
+                o.point(11, *align);
+            }
+            o.pair(100, "AcDbText");
+        }
+        CadKind::Solid { corners } => {
+            entity_head(o, db, "SOLID", h, owner, e);
+            o.pair(100, "AcDbTrace");
+            for (k, c) in corners.iter().enumerate() {
+                o.point(10 + k as i32, *c);
+            }
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            let size = db.images.get(*definition).map_or([1.0, 1.0], |d| d.size);
+            entity_head(o, db, "IMAGE", h, owner, e);
+            o.pair(100, "AcDbRasterImage");
+            o.pair(90, 0);
+            o.point(10, *origin);
+            o.vector(11, *u);
+            o.vector(12, *v);
+            o.real(13, size[0]);
+            o.real(23, size[1]);
+            o.handle(340, defs.get(*definition).copied().unwrap_or(0));
+            o.pair(70, 7);
+            o.pair(280, 0);
+            o.pair(281, 50);
+            o.pair(282, 50);
+            o.pair(283, 0);
+            o.handle(360, h + 1);
+            o.pair(71, 1);
+            o.pair(91, 2);
+            o.real(14, -0.5);
+            o.real(24, -0.5);
+            o.real(14, size[0] - 0.5);
+            o.real(24, size[1] - 0.5);
+        }
         CadKind::Line { start, end } => {
             entity_head(o, db, "LINE", h, owner, e);
             o.pair(100, "AcDbLine");
@@ -934,16 +1068,19 @@ fn layout(o: &mut Out, h: u64, owner: u64, name: &str, order: i32, record: u64, 
 }
 
 /// The classes section: every class the objects use, with its instance count.
-fn classes(o: &mut Out, metric: bool) {
+fn classes(o: &mut Out, db: &CadDatabase) {
     o.pair(0, "SECTION");
     o.pair(2, "CLASSES");
-    for c in &DRAWING_CLASSES {
+    let placed = db.image_entities().count();
+    for c in &classes_of(db) {
         let count = match c.dxf {
             "LAYOUT" => 2,
             "MATERIAL" => DEFAULT_MATERIALS.len(),
             "VISUALSTYLE" => DEFAULT_VISUAL_STYLES.len(),
-            "SCALE" => default_scales(metric).len(),
+            "SCALE" => default_scales(db.measurement != 0).len(),
             "DICTIONARYVAR" => DEFAULT_VARIABLE_COUNT,
+            "IMAGE" | "IMAGEDEF_REACTOR" => placed,
+            "IMAGEDEF" => db.images.len(),
             _ => 1,
         };
         o.pair(0, "CLASS");
@@ -1196,7 +1333,13 @@ fn mleader_style(o: &mut Out, f: &Fixed, version: CadVersion) {
     }
 }
 
-fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
+fn objects(
+    o: &mut Out,
+    f: &Fixed,
+    db: &CadDatabase,
+    version: CadVersion,
+    images: Option<&ImageHandles>,
+) {
     o.pair(0, "SECTION");
     o.pair(2, "OBJECTS");
     let mut named = vec![
@@ -1215,8 +1358,15 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
         ("ACAD_VISUALSTYLE", f.visualstyle_dict),
         ("AcDbVariableDictionary", f.variable_dict),
     ];
+    if let Some(im) = images {
+        named.push(("ACAD_IMAGE_DICT", im.dict));
+        named.push(("ACAD_IMAGE_VARS", im.vars));
+    }
     named.sort_by_key(|(n, _)| *n);
     dictionary(o, f.root_dict, 0, &named);
+    if let Some(im) = images {
+        image_objects(o, f, db, im);
+    }
     for h in [f.color_dict, f.group_dict, f.plotsettings_dict] {
         dictionary(o, h, f.root_dict, &[]);
     }
@@ -1370,6 +1520,54 @@ fn objects(o: &mut Out, f: &Fixed, db: &CadDatabase, version: CadVersion) {
     );
     section_view_style_object(o, f, metric, version);
     o.pair(0, "ENDSEC");
+}
+
+/// The raster-image objects: the image dictionary (one entry per definition), the
+/// definitions with their reactors, one reactor per placed image and the raster variables.
+fn image_objects(o: &mut Out, f: &Fixed, db: &CadDatabase, im: &ImageHandles) {
+    let names = db.image_names();
+    let entries: Vec<(&str, u64)> = names
+        .iter()
+        .map(String::as_str)
+        .zip(im.defs.iter().copied())
+        .collect();
+    dictionary(o, im.dict, f.root_dict, &entries);
+    for (i, (def, &h)) in db.images.iter().zip(&im.defs).enumerate() {
+        o.pair(0, "IMAGEDEF");
+        o.handle(5, h);
+        o.pair(102, "{ACAD_REACTORS");
+        o.handle(330, im.dict);
+        for &(_, _, reactor) in im.placed.iter().filter(|p| p.0 == i) {
+            o.handle(330, reactor);
+        }
+        o.pair(102, "}");
+        o.handle(330, im.dict);
+        o.pair(100, "AcDbRasterImageDef");
+        o.pair(90, 0);
+        o.pair(1, &def.file_name);
+        o.real(10, def.size[0]);
+        o.real(20, def.size[1]);
+        o.real(11, 1.0);
+        o.real(21, 1.0);
+        o.pair(280, 1);
+        o.pair(281, 0);
+    }
+    for &(_, entity, reactor) in &im.placed {
+        o.pair(0, "IMAGEDEF_REACTOR");
+        o.handle(5, reactor);
+        o.handle(330, entity);
+        o.pair(100, "AcDbRasterImageDefReactor");
+        o.pair(90, 2);
+        o.handle(330, entity);
+    }
+    o.pair(0, "RASTERVARIABLES");
+    o.handle(5, im.vars);
+    o.handle(330, f.root_dict);
+    o.pair(100, "AcDbRasterVariables");
+    o.pair(90, 0);
+    o.pair(70, 1);
+    o.pair(71, 1);
+    o.pair(72, 0);
 }
 
 /// The fields every view style starts with, after its shared subclass marker: its class
@@ -1934,6 +2132,13 @@ fn read_objects(
             layer,
             color,
             invisible: int(g, 60).unwrap_or(0) == 1,
+            linetype: text(g, 6)
+                .filter(|n| !n.eq_ignore_ascii_case("ByLayer"))
+                .map(str::to_string),
+            line_weight: int(g, 370)
+                .filter(|w| *w != -1)
+                .and_then(|w| i16::try_from(w).ok()),
+            linetype_scale: num(g, 48).unwrap_or(1.0),
             kind: kind_value,
         });
     }
@@ -2114,7 +2319,7 @@ pub(crate) fn coords(g: &[DxfPair], code: i32) -> Vec<Point3> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::formats::cad::{CadLayer, LwVertex};
+    use crate::formats::cad::{CadLayer, DRAWING_CLASSES, LwVertex, drawing_sample};
 
     /// A database with every entity kind, a block and its reference, an off layer, a
     /// frozen layer, a true-colour entity and an extra linetype.
@@ -2361,7 +2566,47 @@ pub(crate) mod tests {
 
     #[test]
     fn handles_are_unique_and_owners_resolve() {
-        let text = write_dxf(&sample(), CadVersion::R2018);
+        for db in [sample(), drawing_sample()] {
+            handles_resolve(&write_dxf(&db, CadVersion::R2018));
+        }
+    }
+
+    #[test]
+    fn texts_solids_and_images_are_written() {
+        let text = write_dxf(&drawing_sample(), CadVersion::R2018);
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let count = |kind: &str| {
+            pairs
+                .iter()
+                .filter(|p| p.code == 0 && p.value == kind)
+                .count()
+        };
+        assert_eq!(count("TEXT"), 3);
+        assert_eq!(count("SOLID"), 2);
+        assert_eq!(count("IMAGE"), 3);
+        assert_eq!(count("IMAGEDEF"), 2);
+        assert_eq!(count("IMAGEDEF_REACTOR"), 3);
+        assert_eq!(count("RASTERVARIABLES"), 1);
+        for needle in [
+            "ACAD_IMAGE_DICT",
+            "ACAD_IMAGE_VARS",
+            "logo2",
+            "photos/logo.jpg",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        // The patterned linetype and the entity's own style.
+        assert!(text.contains("HIDDEN2\n 70\n0\n  3\nHidden (.5x) __ __ __\n 72\n65\n 73\n2\n"));
+        assert!(text.contains("370\n35\n 48\n0.5\n"));
+        assert!(text.contains("$LTSCALE\n 40\n2.0\n"));
+        let (back, _) = read_dxf(text.as_bytes()).unwrap();
+        let line = &back.entities[0];
+        assert_eq!(line.linetype.as_deref(), Some("HIDDEN2"));
+        assert_eq!(line.line_weight, Some(35));
+        assert_eq!(line.linetype_scale, 0.5);
+    }
+
+    fn handles_resolve(text: &str) {
         let pairs = parse_pairs(text.as_bytes()).unwrap();
         let seed = pairs
             .windows(2)

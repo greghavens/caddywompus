@@ -22,9 +22,8 @@ use cw_math::{Point3, Vector3};
 
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
-    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, DRAWING_CLASSES,
-    STANDARD_MLEADER_STYLE, VisualStyleDef, default_scales, default_variables, from_ocs,
-    standard_table_style,
+    DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, STANDARD_MLEADER_STYLE,
+    VisualStyleDef, classes_of, default_scales, default_variables, from_ocs, standard_table_style,
 };
 use super::export2d::rgb_to_aci;
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
@@ -144,6 +143,38 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
         )));
     }
     match &e.kind {
+        CadKind::Text {
+            position,
+            height,
+            rotation,
+            align,
+            halign,
+            ..
+        } => {
+            if !(0..=5).contains(halign) {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: a text has horizontal alignment {halign}"
+                )));
+            }
+            finite(&[&p3(*position)[..], &p3(*align)[..], &[*height, *rotation]].concat())
+        }
+        CadKind::Solid { corners } => {
+            finite(&corners.iter().flat_map(|c| p3(*c)).collect::<Vec<_>>())
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            if *definition >= db.images.len() {
+                return Err(TranslatorError::invalid(format!(
+                    "DWG: an image names definition {definition} of {}",
+                    db.images.len()
+                )));
+            }
+            finite(&[p3(*origin), v3(*u), v3(*v)].concat())
+        }
         CadKind::Line { start, end } => finite(&[p3(*start), p3(*end)].concat()),
         CadKind::Circle {
             center,
@@ -999,6 +1030,13 @@ mod ty {
     pub const DICTIONARYVAR: u16 = 508;
     pub const DETAILVIEWSTYLE: u16 = 509;
     pub const SECTIONVIEWSTYLE: u16 = 510;
+    /// The image classes, declared after the drawing classes when a drawing has images.
+    pub const IMAGE: u16 = 511;
+    pub const IMAGEDEF: u16 = 512;
+    pub const IMAGEDEF_REACTOR: u16 = 513;
+    pub const RASTERVARIABLES: u16 = 514;
+    pub const TEXT: u16 = 1;
+    pub const SOLID: u16 = 0x1f;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1092,6 +1130,11 @@ struct Plan<'a> {
     style_annotative: u64,
     appid_annotative: u64,
     vport: u64,
+    /// The image dictionary, the raster variables and the image definitions (0 and empty
+    /// when the drawing has no images).
+    image_dict: u64,
+    raster_vars: u64,
+    image_defs: Vec<u64>,
     ms: BlockH,
     ps: BlockH,
     blocks: Vec<BlockH>,
@@ -1166,6 +1209,14 @@ impl<'a> Plan<'a> {
         let style_annotative = take();
         let appid_annotative = take();
         let vport = take();
+        let has_images = db.has_images();
+        let image_dict = if has_images { take() } else { 0 };
+        let raster_vars = if has_images { take() } else { 0 };
+        let image_defs = if has_images {
+            db.images.iter().map(|_| take()).collect()
+        } else {
+            Vec::new()
+        };
         let block_h = |layout: bool, take: &mut dyn FnMut() -> u64| BlockH {
             record: take(),
             begin: take(),
@@ -1250,6 +1301,9 @@ impl<'a> Plan<'a> {
             style_annotative,
             appid_annotative,
             vport,
+            image_dict,
+            raster_vars,
+            image_defs,
             ms,
             ps,
             blocks,
@@ -1292,6 +1346,8 @@ fn alloc_entity(kind: &CadKind, take: &mut dyn FnMut() -> u64) -> EntH {
             let subs = (0..vertices.len() + faces.len()).map(|_| take()).collect();
             (subs, take())
         }
+        // The image's definition reactor.
+        CadKind::Image { .. } => (vec![take()], 0),
         _ => (Vec::new(), 0),
     };
     EntH { main, subs, seqend }
@@ -1370,6 +1426,24 @@ fn block_extents(db: &CadDatabase, i: usize, cache: &mut [Option<Bbox>]) -> Bbox
 fn entity_extents(db: &CadDatabase, e: &CadEntity, cache: &mut [Option<Bbox>]) -> Bbox {
     let mut b = Bbox::EMPTY;
     match &e.kind {
+        CadKind::Text { position, .. } => b.add(p3(*position)),
+        CadKind::Solid { corners } => {
+            for c in corners {
+                b.add(p3(*c));
+            }
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            let [w, h] = db.images.get(*definition).map_or([0.0, 0.0], |d| d.size);
+            let (u, v) = (*u * w, *v * h);
+            for q in [*origin, *origin + u, *origin + v, *origin + u + v] {
+                b.add(p3(q));
+            }
+        }
         CadKind::Line { start, end } => {
             b.add(p3(*start));
             b.add(p3(*end));
@@ -1593,6 +1667,48 @@ fn lineweight_index(w: i16) -> u8 {
     }
 }
 
+/// The raster-image objects: the image dictionary (one entry per definition), the
+/// definitions with their reactors and the raster variables. Each placed image writes its
+/// own definition reactor.
+fn image_objects(p: &Plan, out: &mut Vec<Rec>) {
+    let names = p.db.image_names();
+    let entries: Vec<(&str, u64)> = names
+        .iter()
+        .map(String::as_str)
+        .zip(p.image_defs.iter().copied())
+        .collect();
+    out.push(dictionary(p, p.image_dict, p.nod, &entries, None));
+    // The reactors of each definition: those of the images that show it.
+    let mut reactors: Vec<Vec<u64>> = vec![vec![p.image_dict]; p.db.images.len()];
+    let placed = p.db.entities.iter().zip(&p.model_ents).chain(
+        p.db.blocks
+            .iter()
+            .zip(&p.block_ents)
+            .flat_map(|(b, hs)| b.entities.iter().zip(hs)),
+    );
+    for (e, h) in placed {
+        if let CadKind::Image { definition, .. } = e.kind {
+            reactors[definition].push(h.subs[0]);
+        }
+    }
+    for ((def, &h), r) in p.db.images.iter().zip(&p.image_defs).zip(&reactors) {
+        let mut s = object(p, ty::IMAGEDEF, h, p.image_dict, r);
+        s.d.bl(0); // class version
+        s.d.rd2(def.size[0], def.size[1]);
+        s.tv(&def.file_name);
+        s.d.bit(true); // loaded
+        s.d.rc(0); // no resolution unit
+        s.d.rd2(1.0, 1.0); // pixel size
+        out.push(rec(h, ty::IMAGEDEF, s));
+    }
+    let mut s = object(p, ty::RASTERVARIABLES, p.raster_vars, p.nod, &[p.nod]);
+    s.d.bl(0); // class version
+    s.d.bs(1); // image frame shown
+    s.d.bs(1); // high display quality
+    s.d.bs(0); // no units
+    out.push(rec(p.raster_vars, ty::RASTERVARIABLES, s));
+}
+
 fn emit_objects(p: &Plan) -> Vec<Rec> {
     let mut out = Vec::new();
     let db = p.db;
@@ -1670,7 +1786,32 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
     ltype(&mut out, p.ltype_bylayer, "ByLayer", "");
     ltype(&mut out, p.ltype_continuous, "Continuous", "Solid line");
     for (name, h) in &p.ltype_extra {
-        ltype(&mut out, *h, name, "");
+        match p.db.linetype_def(name) {
+            Some(def) => {
+                let mut s = record(p, ty::LTYPE, *h, p.ltype_control, name);
+                s.tv(&def.description);
+                s.d.bd(def.pattern.iter().map(|d| d.abs()).sum());
+                s.d.rc(b'A');
+                s.d.rc(u8::try_from(def.pattern.len()).unwrap_or(u8::MAX));
+                for d in def.pattern.iter().take(255) {
+                    s.d.bd(*d); // dash length
+                    s.d.bs(0); // complex shape code
+                    s.d.rd(0.0); // x offset
+                    s.d.rd(0.0); // y offset
+                    s.d.bd(1.0); // scale
+                    s.d.bd(0.0); // rotation
+                    s.d.bs(0); // shape flag
+                }
+                // No segment carries text, so the string area is empty (release 2007 and
+                // later keep strings in the string stream).
+                s.hd(5, 0);
+                for _ in def.pattern.iter().take(255) {
+                    s.hd(5, 0); // shape file
+                }
+                out.push(rec(*h, ty::LTYPE, s));
+            }
+            None => ltype(&mut out, *h, name, ""),
+        }
     }
 
     // Layers.
@@ -1759,8 +1900,15 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ("ACAD_VISUALSTYLE", p.visualstyle_dict),
         ("AcDbVariableDictionary", p.variable_dict),
     ];
+    if p.image_dict != 0 {
+        named.push(("ACAD_IMAGE_DICT", p.image_dict));
+        named.push(("ACAD_IMAGE_VARS", p.raster_vars));
+    }
     named.sort_by_key(|(n, _)| *n);
     out.push(dictionary(p, p.nod, 0, &named, None));
+    if p.image_dict != 0 {
+        image_objects(p, &mut out);
+    }
     for h in [p.color_dict, p.group_dict, p.plotsettings_dict] {
         out.push(dictionary(p, h, p.nod, &[], None));
     }
@@ -1975,6 +2123,7 @@ fn block_records(
         layer0,
         CadColor::ByLayer,
         false,
+        EntStyle::BY_LAYER,
     );
     s.tv(name);
     out.push(rec(bh.begin, ty::BLOCK, s));
@@ -1987,13 +2136,46 @@ fn block_records(
         layer0,
         CadColor::ByLayer,
         false,
+        EntStyle::BY_LAYER,
     );
     out.push(rec(bh.end, ty::ENDBLK, s));
     out
 }
 
+/// An entity's linetype (its handle, `None` for ByLayer), linetype scale and line weight
+/// index.
+#[derive(Clone, Copy, Debug)]
+struct EntStyle {
+    ltype: Option<u64>,
+    ltscale: f64,
+    lweight: u8,
+}
+
+impl EntStyle {
+    /// Linetype and line weight ByLayer, scale 1.
+    const BY_LAYER: Self = Self {
+        ltype: None,
+        ltscale: 1.0,
+        lweight: 29,
+    };
+
+    fn of(p: &Plan, e: &CadEntity) -> Self {
+        Self {
+            ltype: e.linetype.as_deref().and_then(|n| {
+                if n.eq_ignore_ascii_case("ByLayer") {
+                    None
+                } else {
+                    Some(p.ltype(n))
+                }
+            }),
+            ltscale: e.linetype_scale,
+            lweight: e.line_weight.map_or(29, lineweight_index),
+        }
+    }
+}
+
 /// The common entity data and handles: entity mode (0 owned, 1 paper space, 2 model
-/// space), colour, linetype ByLayer, invisibility, line weight ByLayer, layer.
+/// space), colour, linetype, invisibility, line weight, layer.
 #[allow(clippy::too_many_arguments)]
 fn entity(
     p: &Plan,
@@ -2004,6 +2186,7 @@ fn entity(
     layer: u64,
     color: CadColor,
     invisible: bool,
+    style: EntStyle,
 ) -> Streams {
     let mut s = Streams::object(p.ver, type_code, handle);
     s.d.bit(false); // no graphics
@@ -2014,8 +2197,15 @@ fn entity(
         s.d.bit(false);
     }
     s.d.enc(color);
-    s.d.bd(1.0);
-    s.d.bb(0); // linetype ByLayer
+    s.d.bd(style.ltscale);
+    // Linetype: 0 ByLayer, 1 ByBlock, 2 Continuous, 3 by handle.
+    let lt_flags = match style.ltype {
+        None => 0,
+        Some(h) if h == p.ltype_byblock => 1,
+        Some(h) if h == p.ltype_continuous => 2,
+        Some(_) => 3,
+    };
+    s.d.bb(lt_flags);
     s.d.bb(0); // plot style ByLayer
     s.d.bb(0); // material ByLayer
     s.d.rc(0); // shadows
@@ -2025,11 +2215,14 @@ fn entity(
         s.d.bit(false);
     }
     s.d.bs(i16::from(invisible));
-    s.d.rc(29);
+    s.d.rc(style.lweight);
     if mode == 0 {
         s.hd(4, owner);
     }
     s.hd(5, layer);
+    if let (3, Some(lt)) = (lt_flags, style.ltype) {
+        s.hd(5, lt);
+    }
     s
 }
 
@@ -2039,10 +2232,108 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
         Space::Block(r) => (0, r),
     };
     let layer = p.layers[e.layer];
-    let begin = |code: u16| entity(p, code, h.main, mode, owner, layer, e.color, e.invisible);
-    // A sub-entity of a polyline: owned by it, on its layer, in its colour.
-    let sub = |code: u16, handle: u64| entity(p, code, handle, 0, h.main, layer, e.color, false);
+    let style = EntStyle::of(p, e);
+    let begin = |code: u16| {
+        entity(
+            p,
+            code,
+            h.main,
+            mode,
+            owner,
+            layer,
+            e.color,
+            e.invisible,
+            style,
+        )
+    };
+    // A sub-entity of a polyline: owned by it, on its layer, in its colour and style.
+    let sub =
+        |code: u16, handle: u64| entity(p, code, handle, 0, h.main, layer, e.color, false, style);
     match &e.kind {
+        CadKind::Text {
+            position,
+            height,
+            rotation,
+            text,
+            halign,
+            align,
+        } => {
+            let mut s = begin(ty::TEXT);
+            // Data flags: a set bit leaves the value out (at its default).
+            let mut flags = 0x04 | 0x10 | 0x20 | 0x80; // oblique, width, generation, vertical
+            if position.z == 0.0 {
+                flags |= 0x01;
+            }
+            if *halign == 0 {
+                flags |= 0x02 | 0x40;
+            }
+            if *rotation == 0.0 {
+                flags |= 0x08;
+            }
+            s.d.rc(flags);
+            if flags & 0x01 == 0 {
+                s.d.rd(position.z);
+            }
+            s.d.rd2(position.x, position.y);
+            if flags & 0x02 == 0 {
+                s.d.dd(align.x, position.x);
+                s.d.dd(align.y, position.y);
+            }
+            s.d.be([0.0, 0.0, 1.0]);
+            s.d.bt(0.0);
+            if flags & 0x08 == 0 {
+                s.d.rd(*rotation);
+            }
+            s.d.rd(*height);
+            s.tv(text);
+            if flags & 0x40 == 0 {
+                s.d.bs(*halign);
+            }
+            s.hd(5, p.style);
+            out.push(rec(h.main, ty::TEXT, s));
+        }
+        CadKind::Solid { corners } => {
+            let mut s = begin(ty::SOLID);
+            s.d.bt(0.0);
+            s.d.bd(corners[0].z);
+            for c in corners {
+                s.d.rd2(c.x, c.y);
+            }
+            s.d.be([0.0, 0.0, 1.0]);
+            out.push(rec(h.main, ty::SOLID, s));
+        }
+        CadKind::Image {
+            definition,
+            origin,
+            u,
+            v,
+        } => {
+            let size = p.db.images[*definition].size;
+            let mut s = begin(ty::IMAGE);
+            s.d.bl(0); // class version
+            s.d.bd3(p3(*origin));
+            s.d.bd3(v3(*u));
+            s.d.bd3(v3(*v));
+            s.d.rd2(size[0], size[1]);
+            s.d.bs(7); // shown, shown unaligned, clipped
+            s.d.bit(false); // clipping off
+            s.d.rc(50); // brightness
+            s.d.rc(50); // contrast
+            s.d.rc(0); // fade
+            if at_least(p.ver, CadVersion::R2010) {
+                s.d.bit(false); // clip mode: outside
+            }
+            s.d.bs(1); // rectangular boundary
+            s.d.rd2(-0.5, -0.5);
+            s.d.rd2(size[0] - 0.5, size[1] - 0.5);
+            s.hd(5, p.image_defs[*definition]);
+            s.hd(3, h.subs[0]);
+            out.push(rec(h.main, ty::IMAGE, s));
+            // The reactor that ties the image to its definition.
+            let mut r = object(p, ty::IMAGEDEF_REACTOR, h.subs[0], h.main, &[]);
+            r.d.bl(2);
+            out.push(rec(h.subs[0], ty::IMAGEDEF_REACTOR, r));
+        }
         CadKind::Line { start, end } => {
             let mut s = begin(ty::LINE);
             let flat = start.z == 0.0 && end.z == 0.0;
@@ -3331,11 +3622,12 @@ fn object_map_section(map: &[(u64, u32)]) -> Vec<u8> {
 fn classes_section(p: &Plan, objects: &[Rec]) -> Vec<u8> {
     let mut st = Streams::new(p.ver);
     st.d.rl(0);
-    st.d.bs(ty::DICTIONARYWDFLT as i16 + DRAWING_CLASSES.len() as i16 - 1);
+    let classes = classes_of(p.db);
+    st.d.bs(ty::DICTIONARYWDFLT as i16 + classes.len() as i16 - 1);
     st.d.rc(0);
     st.d.rc(0);
     st.d.bit(true);
-    for (i, c) in DRAWING_CLASSES.iter().enumerate() {
+    for (i, c) in classes.iter().enumerate() {
         let code = ty::DICTIONARYWDFLT + i as u16;
         st.d.bs(code as i16);
         st.d.bs(c.proxy_flags);
@@ -3570,7 +3862,7 @@ fn header_section(p: &Plan) -> Vec<u8> {
     st.d.bs(4); // ISOLINES
     st.d.bs(0); // CMLJUST
     st.d.bs(50); // TEXTQLTY
-    st.d.bd(1.0); // LTSCALE
+    st.d.bd(p.db.ltscale); // LTSCALE
     st.d.bd(if metric { 2.5 } else { 0.2 }); // TEXTSIZE
     st.d.bd(if metric { 1.0 } else { 0.05 }); // TRACEWID
     st.d.bd(if metric { 1.0 } else { 0.1 }); // SKETCHINC
@@ -4693,7 +4985,7 @@ mod r2007 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::cad::{CadLayer, LwVertex};
+    use crate::formats::cad::{CadLayer, DRAWING_CLASSES, LwVertex, drawing_sample};
 
     const ALL: [CadVersion; 4] = [
         CadVersion::R2007,
@@ -4922,6 +5214,33 @@ mod tests {
         db
     }
 
+    #[test]
+    fn dwg_drawing_sample_reads_back_for_every_release() {
+        let db = drawing_sample();
+        assert_eq!(db.image_names(), ["logo", "logo2"]);
+        for v in ALL {
+            let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+            let _ = check_file(&file, v, &index);
+            let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+            assert_eq!(count(ty::TEXT), 3);
+            assert_eq!(count(ty::SOLID), 2);
+            assert_eq!(count(ty::IMAGE), 3);
+            assert_eq!(count(ty::IMAGEDEF), 2);
+            assert_eq!(count(ty::IMAGEDEF_REACTOR), 3);
+            assert_eq!(count(ty::RASTERVARIABLES), 1);
+            assert_eq!(count(ty::LTYPE), 4);
+            assert_eq!(count(ty::DICTIONARY), 15, "the image dictionary is added");
+        }
+        // Without images there are no image classes or objects.
+        let mut plain = db.clone();
+        plain
+            .entities
+            .retain(|e| !matches!(e.kind, CadKind::Image { .. }));
+        assert_eq!(classes_of(&plain).len(), DRAWING_CLASSES.len());
+        let (_, index) = write_indexed(&plain, CadVersion::R2018, stamp()).unwrap();
+        assert!(index.iter().all(|o| o.1 < ty::IMAGE));
+    }
+
     /// Writes the sample for every release into the directory `CW_DWG_SAMPLE_DIR` names,
     /// for checking with other readers; does nothing when it is unset.
     #[test]
@@ -4933,6 +5252,8 @@ mod tests {
         let mut empty = CadDatabase::new();
         empty.measurement = 0;
         for v in ALL {
+            let bytes = write_indexed(&drawing_sample(), v, stamp()).unwrap().0;
+            std::fs::write(dir.join(format!("drawing_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&sample(), v, stamp()).unwrap().0;
             std::fs::write(dir.join(format!("sample_{}.dwg", v.acadver())), bytes).unwrap();
             let bytes = write_indexed(&empty, v, stamp()).unwrap().0;

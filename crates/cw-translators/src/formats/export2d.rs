@@ -1556,6 +1556,9 @@ impl Document {
                 layer,
                 color,
                 invisible: false,
+                linetype: None,
+                line_weight: None,
+                linetype_scale: 1.0,
                 kind,
             });
         }
