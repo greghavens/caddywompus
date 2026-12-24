@@ -111,6 +111,7 @@ pub mod thread;
 pub mod thread_add;
 pub(crate) mod topology_query;
 pub mod trim;
+pub(crate) mod tweak;
 pub mod unstitch;
 pub mod untrim;
 pub mod volumetric;

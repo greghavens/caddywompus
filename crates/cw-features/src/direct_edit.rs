@@ -378,6 +378,8 @@ impl Default for OffsetFacesFeatureInput {
 pub struct OffsetFacesState {
     input_faces: Vec<FaceId>,
     param_ids: Vec<ParamId>,
+    /// The evaluated distance (cm) the faces move.
+    distance: f64,
 }
 
 impl OffsetFacesState {
@@ -498,7 +500,20 @@ fn create_offset_faces(
     let Some(distance) = input.distance.clone() else {
         return Err(FeatureError::NullArgument("distance"));
     };
+    // The faces move as part of the request.
+    let d = match &distance {
+        ValueInput::Real(v) => *v,
+        ValueInput::Expression(text) => {
+            comp.params().evaluate(text, "cm", comp.document_units())?
+        }
+    };
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let name = comp.next_feature_name(FeatureClass::OffsetFaces);
+    let planned = plan_offset_faces(&inputs, &input.faces, d, &name)?;
     if !comp.is_parametric_component() {
+        if let Some(outcome) = planned {
+            crate::body_ops::apply_bodies(comp, outcome);
+        }
         return Ok(None);
     }
     let id = comp.add_feature_with_roles(FeatureClass::OffsetFaces, &[OFFSET_FACES_DISTANCE_ROLE]);
@@ -514,9 +529,119 @@ fn create_offset_faces(
         OffsetFacesState {
             input_faces: input.faces.clone(),
             param_ids,
+            distance: d,
         },
     );
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(Some(id))
+}
+
+/// The key and text of a face edit that turns the body inside out.
+const NO_LUMP_KEY: &str = "ASM_RBI_NO_LUMP_LEFT";
+const NO_LUMP_TEXT: &str = "  The operation does not cause a meaningful shape change.\n    Try adjusting the values or changing the input geometry.";
+
+/// The failure of a face edit named `name` that the tweak refuses: code 3
+/// for a change of shape the faces cannot make, code 2 for faces the kernel
+/// cannot move.
+pub(crate) fn tweak_failure(err: crate::tweak::TweakError, name: &str) -> FeatureError {
+    match err {
+        crate::tweak::TweakError::TopologyChange => FeatureError::RequestFailedRuntime(format!(
+            "{name} / Compute Failed // {NO_LUMP_KEY} - {NO_LUMP_TEXT}"
+        )),
+        crate::tweak::TweakError::Unsupported => {
+            FeatureError::InternalValidation("the faces cannot be moved")
+        }
+    }
+}
+
+/// The faces of `faces` grouped by the one captured body holding each, in
+/// first-appearance order (a face no body or several bodies hold is left
+/// out).
+pub(crate) fn faces_by_body(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+) -> Vec<(BodyId, Vec<FaceId>)> {
+    let mut groups: Vec<(BodyId, Vec<FaceId>)> = Vec::new();
+    for face in faces {
+        let mut owners = inputs
+            .bodies()
+            .iter()
+            .filter(|(_, b)| b.face(*face).is_some());
+        let Some((owner, _)) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() {
+            continue;
+        }
+        match groups.iter_mut().find(|(o, _)| o == owner) {
+            Some((_, list)) => {
+                if !list.contains(face) {
+                    list.push(*face);
+                }
+            }
+            None => groups.push((*owner, vec![*face])),
+        }
+    }
+    groups
+}
+
+/// The offset faces compute: every face moves `distance` along its outward
+/// normal and its neighbours follow. `None` when no face resolves (the
+/// handle-only model).
+///
+/// # Errors
+/// As [`tweak_failure`]; code 2 for a face whose surface has no exact
+/// offset.
+fn plan_offset_faces(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+    distance: f64,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let groups = faces_by_body(inputs, faces);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let mut outcome = crate::body_ops::BodyOutcome::default();
+    for (owner, list) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        let mut changes = Vec::new();
+        for f in list {
+            let face = body
+                .face(f)
+                .ok_or(FeatureError::InternalValidation("the face cannot be read"))?;
+            let along = if body.is_param_reversed(f) {
+                -distance
+            } else {
+                distance
+            };
+            let moved = crate::tweak::offset_surface(&face.surface, along).ok_or(
+                FeatureError::InternalValidation("the face's surface has no exact offset"),
+            )?;
+            changes.push((f, moved));
+        }
+        let tweaked =
+            crate::tweak::tweak_faces(body, &changes).map_err(|e| tweak_failure(e, name))?;
+        outcome.bodies.push((Some(owner), tweaked));
+    }
+    Ok(Some(outcome))
+}
+
+/// Recomputes an offset faces feature after an edit.
+fn recompute_offset_faces(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.offset_faces_state(feature).cloned() else {
+        return;
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+        plan_offset_faces(inputs, &state.input_faces, state.distance, &name)
+    });
 }
 
 /// The `OffsetFacesFeature` readback surface.
@@ -584,6 +709,7 @@ impl<'a> OffsetFacesFeature<'a> {
         if let Some(s) = comp.offset_faces_state_mut(feature) {
             s.input_faces = faces;
         }
+        recompute_offset_faces(comp, feature);
         Ok(())
     }
 }
@@ -879,6 +1005,17 @@ fn create_replace_face(
             "a direct design keeps no replace-face feature",
         ));
     }
+    // The faces are replaced as part of the request.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let name = comp.next_feature_name(FeatureClass::ReplaceFace);
+    let planned = plan_replace_face(
+        comp,
+        &inputs,
+        &input.source_faces,
+        input.target_faces,
+        input.is_tangent_chain,
+        &name,
+    )?;
     let id = comp.add_feature_with_roles(FeatureClass::ReplaceFace, &[]);
     comp.set_replace_face_state(
         id,
@@ -888,7 +1025,187 @@ fn create_replace_face(
             is_tangent_chain: input.is_tangent_chain,
         },
     );
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// The surfaces a replace-face target offers: a construction plane's plane,
+/// a surface body's face surfaces, a face's surface.
+fn target_surfaces(
+    comp: &Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    target: ReplaceFaceTarget,
+) -> Vec<cw_geom::Surface> {
+    match target {
+        ReplaceFaceTarget::ConstructionPlane(p) => comp
+            .plane_geometry(p)
+            .map(|plane| vec![cw_geom::Surface::Plane(*plane)])
+            .unwrap_or_default(),
+        ReplaceFaceTarget::SurfaceBody(b) => inputs
+            .body(b)
+            .or_else(|| comp.body_geometry(b))
+            .map(|body| {
+                body.faces()
+                    .into_iter()
+                    .filter_map(|f| body.face(f).map(|x| x.surface.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ReplaceFaceTarget::Face(f) => inputs
+            .bodies()
+            .iter()
+            .find_map(|(_, body)| body.face(f).map(|x| vec![x.surface.clone()]))
+            .unwrap_or_default(),
+    }
+}
+
+/// The faces smoothly joined to `faces` across their edges, `faces` first:
+/// a neighbour joins when the two faces' normals agree at the middle of the
+/// edge they share.
+pub(crate) fn tangent_chain(body: &cw_brep::BRepBody, faces: &[FaceId]) -> Vec<FaceId> {
+    use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+    let mut out: Vec<FaceId> = faces.to_vec();
+    let topo = body.topology();
+    let mut k = 0;
+    while k < out.len() {
+        let face = out[k];
+        k += 1;
+        let Some(slot) = body.face_slot(face) else {
+            continue;
+        };
+        for l in topo.face_loops(slot) {
+            for c in topo.loop_coedges(*l) {
+                let Some(edge_id) = topo.coedge(*c).map(|x| x.edge) else {
+                    continue;
+                };
+                let Some(edge) = topo.edge(edge_id) else {
+                    continue;
+                };
+                let (Some(curve), Some(range)) = (edge.curve.as_ref(), edge.parameter_range())
+                else {
+                    continue;
+                };
+                let Ok(mid) = curve.evaluate(0.5 * (range.start + range.end), 0) else {
+                    continue;
+                };
+                for other in topo.edge_coedges(edge_id) {
+                    let Some(cw_topology::CoEdgeOwner::Loop(ol)) =
+                        topo.coedge(*other).map(|x| x.owner)
+                    else {
+                        continue;
+                    };
+                    let Some(other_slot) = topo.loop_(ol).map(|x| x.face) else {
+                        continue;
+                    };
+                    let Some(other_face) = body
+                        .faces()
+                        .into_iter()
+                        .find(|h| body.face_slot(*h) == Some(other_slot))
+                    else {
+                        continue;
+                    };
+                    if out.contains(&other_face) {
+                        continue;
+                    }
+                    let normal = |h: FaceId| {
+                        let e = body.face_evaluator(h)?;
+                        e.normal_at_point(mid.point).ok()
+                    };
+                    if let (Some(a), Some(b)) = (normal(face), normal(other_face))
+                        && a.normalized().dot(b.normalized()) >= (1e-6f64).cos()
+                    {
+                        out.push(other_face);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The replace face compute: every source face (with its smoothly joined
+/// neighbours when chained) takes the target surface nearest it, and its
+/// neighbours follow. `None` when no face or target resolves (the
+/// handle-only model).
+///
+/// # Errors
+/// As [`tweak_failure`].
+fn plan_replace_face(
+    comp: &Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    sources: &[FaceId],
+    target: Option<ReplaceFaceTarget>,
+    chain: bool,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    use cw_math::eval::SurfaceEvaluator;
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    let surfaces = target_surfaces(comp, inputs, target);
+    if surfaces.is_empty() {
+        return Ok(None);
+    }
+    let groups = faces_by_body(inputs, sources);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let mut outcome = crate::body_ops::BodyOutcome::default();
+    for (owner, list) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        let list = if chain {
+            tangent_chain(body, &list)
+        } else {
+            list
+        };
+        let mut changes = Vec::new();
+        for f in list {
+            let outline = crate::body_ops::face_outer_polyline(body, f)
+                .ok_or(FeatureError::InternalValidation("the face cannot be read"))?;
+            let (_, probe) = crate::body_ops::newell(&outline);
+            let nearest = surfaces
+                .iter()
+                .filter_map(|s| {
+                    let uv = s.parameter_at_point(probe).ok()?;
+                    let q = s.evaluate(uv, 0).ok()?.point;
+                    Some(((q - probe).length(), s))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, s)| s.clone())
+                .ok_or(FeatureError::InternalValidation(
+                    "the target surface cannot be read",
+                ))?;
+            changes.push((f, nearest));
+        }
+        let tweaked =
+            crate::tweak::tweak_faces(body, &changes).map_err(|e| tweak_failure(e, name))?;
+        outcome.bodies.push((Some(owner), tweaked));
+    }
+    Ok(Some(outcome))
+}
+
+/// Recomputes a replace face after an edit.
+fn recompute_replace_face(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.replace_face_state(feature).cloned() else {
+        return;
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    crate::body_ops::recompute_with(comp, feature, |c, inputs| {
+        plan_replace_face(
+            c,
+            inputs,
+            &state.source_faces,
+            state.target_faces,
+            state.is_tangent_chain,
+            &name,
+        )
+    });
 }
 
 /// The `ReplaceFaceFeature` readback surface; it has no source-faces getter.
@@ -954,6 +1271,7 @@ impl<'a> ReplaceFaceFeature<'a> {
             s.source_faces = source_faces;
             s.is_tangent_chain = is_tangent_chain;
         }
+        recompute_replace_face(comp, feature);
         Ok(true)
     }
 
@@ -975,6 +1293,7 @@ impl<'a> ReplaceFaceFeature<'a> {
         if let Some(s) = comp.replace_face_state_mut(feature) {
             s.target_faces = Some(target);
         }
+        recompute_replace_face(comp, feature);
         Ok(())
     }
 }

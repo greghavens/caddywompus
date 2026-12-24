@@ -547,7 +547,8 @@ fn create_mirror(
     if comp.is_parametric_component() {
         let mut state = MirrorState::new(input);
         state.inputs = crate::body_ops::InputSnapshot::capture_all(comp);
-        planned = plan_mirror(comp, &state)?;
+        let name = comp.next_feature_name(FeatureClass::Mirror);
+        planned = plan_mirror(comp, &state, &name)?;
         planned_state = Some(state);
     }
 
@@ -638,10 +639,12 @@ fn resolve_mirror_plane(
 /// comes back with the outcome.
 ///
 /// # Errors
-/// Code 2 when the kernel cannot mirror or combine the geometry.
+/// Code 2 when the kernel cannot mirror or combine the geometry; code 3
+/// (named `name`) when the faces of a face input enclose nothing to paste.
 fn plan_mirror(
     comp: &Component,
     state: &MirrorState,
+    name: &str,
 ) -> Result<Option<(crate::body_ops::BodyOutcome, bool)>, FeatureError> {
     use crate::copy_ops::{Placement, Work, faces_tool, feature_tool};
     let inputs = &state.inputs;
@@ -712,7 +715,8 @@ fn plan_mirror(
             continue;
         };
         any = true;
-        let tool = faces_tool(body, owner, &faces)?;
+        let tool =
+            faces_tool(body, owner, &faces)?.ok_or_else(|| crate::copy_ops::no_paste(name))?;
         let copy = placement.apply(&tool.body)?;
         work.apply(&copy, tool.operation, &tool.targets)?;
     }
@@ -761,7 +765,11 @@ fn run_mirror(comp: &mut Component, id: FeatureId) -> Result<(), FeatureError> {
     let Some(state) = comp.mirror_state(id).cloned() else {
         return Ok(());
     };
-    if let Some((outcome, warn)) = plan_mirror(comp, &state)? {
+    let name = comp
+        .feature(id)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    if let Some((outcome, warn)) = plan_mirror(comp, &state, &name)? {
         apply_mirror(comp, id, outcome, warn)?;
     }
     Ok(())

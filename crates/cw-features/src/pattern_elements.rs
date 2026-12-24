@@ -184,6 +184,28 @@ pub(crate) struct GridElements {
     pub(crate) suppressed: Vec<u64>,
     /// The per-step translations along direction one and direction two.
     pub(crate) steps: Option<([f64; 3], [f64; 3])>,
+    /// Whether each direction is symmetric: its cells run from
+    /// −⌊(q − 1)/2⌋ steps to ⌈(q − 1)/2⌉ steps about the source instead of
+    /// from 0 to q − 1.
+    pub(crate) symmetric: (bool, bool),
+}
+
+/// The step position of cell `i` along a direction of `count` cells.
+fn grid_position(i: u64, count: u64, symmetric: bool) -> i64 {
+    let i = i64::try_from(i).unwrap_or(i64::MAX);
+    if symmetric {
+        let below = i64::try_from(count.saturating_sub(1) / 2).unwrap_or(i64::MAX);
+        i - below
+    } else {
+        i
+    }
+}
+
+/// The name order of a step position: 0, then +1, −1, +2, −2, ….
+fn name_order(position: i64) -> u128 {
+    let p = i128::from(position);
+    let m = if p > 0 { 2 * p - 1 } else { -2 * p };
+    u128::try_from(m).unwrap_or(0)
 }
 
 impl GridElements {
@@ -228,15 +250,32 @@ impl GridElements {
     }
 
     fn element(&self, (i, j): (u64, u64)) -> PatternElement {
-        let (q1, _) = self.current();
+        let (q1, q2) = self.current();
         let id = i.saturating_add(j.saturating_mul(q1));
-        let n = u128::from(i) + u128::from(j);
-        let suffix = n * (n + 1) / 2 + u128::from(i) + 2;
+        let (p1, p2) = (
+            grid_position(i, q1, self.symmetric.0),
+            grid_position(j, q2, self.symmetric.1),
+        );
+        // The names follow the cells (Cantor-paired); a symmetric direction
+        // numbers its positions about the source 0, +1, −1, +2, −2, ….
+        let order = |cell: u64, position: i64, symmetric: bool| {
+            if symmetric {
+                name_order(position)
+            } else {
+                u128::from(cell)
+            }
+        };
+        let (m1, m2) = (
+            order(i, p1, self.symmetric.0),
+            order(j, p2, self.symmetric.1),
+        );
+        let n = m1 + m2;
+        let suffix = n * (n + 1) / 2 + m1 + 2;
         let mut element = PatternElement::new(id, self.parent, format!("Occurrence{suffix}"));
-        element.is_identity_transform = i == 0 && j == 0;
+        element.is_identity_transform = p1 == 0 && p2 == 0;
         element.is_suppressed = self.suppressed.contains(&id);
         if let Some((s1, s2)) = self.steps {
-            let (fi, fj) = (i as f64, j as f64);
+            let (fi, fj) = (p1 as f64, p2 as f64);
             let t = [
                 fi * s1[0] + fj * s2[0],
                 fi * s1[1] + fj * s2[1],

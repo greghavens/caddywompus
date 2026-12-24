@@ -747,25 +747,35 @@ impl RectangularPatternState {
 
     /// The element grid of the pattern, its elements parented to `parent`.
     pub(crate) fn grid(&self, parent: FeatureId) -> GridElements {
-        let step = |v: Option<Vector3D>, distance: f64, count: i64| {
-            let s = Self::instance_spacing(distance, count, self.pattern_distance_type);
+        let step = |v: Option<Vector3D>, distance: f64, count: i64, symmetric: bool| {
+            let s = if symmetric {
+                Self::symmetric_instance_spacing(distance, count, self.pattern_distance_type)
+            } else {
+                Self::instance_spacing(distance, count, self.pattern_distance_type)
+            };
             v.map(|v| [v.x * s, v.y * s, v.z * s])
         };
         let steps = step(
             self.direction_one_vector,
             self.distance_one,
             self.quantity_one,
+            self.is_symmetric_in_direction_one,
         )
         .zip(step(
             self.direction_two_vector,
             self.distance_two,
             self.quantity_two,
+            self.is_symmetric_in_direction_two,
         ));
         GridElements {
             parent,
             history: self.grid_history.clone(),
             suppressed: self.suppressed_element_ids.clone(),
             steps,
+            symmetric: (
+                self.is_symmetric_in_direction_one,
+                self.is_symmetric_in_direction_two,
+            ),
         }
     }
 
@@ -787,6 +797,28 @@ impl RectangularPatternState {
     /// Sets the role parameters (the `add` path after the allocation).
     pub(crate) fn set_param_ids(&mut self, param_ids: Vec<crate::parameter::ParamId>) {
         self.param_ids = param_ids;
+    }
+
+    /// The per-instance spacing of a symmetric direction: with the extent
+    /// distance type the distance spans the longer side, so the value is
+    /// `distance / ⌊count / 2⌋`; with the spacing type it is the distance
+    /// itself; it is 0 whenever the count is below 2.
+    #[must_use]
+    pub fn symmetric_instance_spacing(
+        distance: f64,
+        count: i64,
+        distance_type: PatternDistanceType,
+    ) -> f64 {
+        if count < 2 {
+            0.0
+        } else if matches!(
+            distance_type,
+            PatternDistanceType::ExtentPatternDistanceType
+        ) {
+            distance / (count / 2) as f64
+        } else {
+            distance
+        }
     }
 
     /// The per-instance spacing (§4.5): with the extent distance type the value
@@ -1321,7 +1353,8 @@ fn create_rectangular_pattern(
         );
         state.set_direction_vectors(directions.0, directions.1);
         state.inputs = crate::body_ops::InputSnapshot::capture_all(comp);
-        planned = plan_rectangular(comp, &state)?;
+        let name = comp.next_feature_name(FeatureClass::RectangularPattern);
+        planned = plan_rectangular(comp, &state, &name)?;
     }
 
     // The request executes: the role parameters are allocated in the
@@ -1409,6 +1442,7 @@ fn copy_inputs(entities: &[RectangularPatternEntity]) -> Vec<crate::copy_ops::Co
 fn plan_rectangular(
     comp: &Component,
     state: &RectangularPatternState,
+    name: &str,
 ) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
     let parent = FeatureId(comp.id(), u64::MAX);
     let Some(placements) = state.placements(parent) else {
@@ -1419,6 +1453,7 @@ fn plan_rectangular(
         &state.inputs,
         &copy_inputs(&state.input_entities),
         &placements,
+        name,
     )
 }
 
@@ -1433,7 +1468,11 @@ pub(crate) fn recompute_rectangular(comp: &mut Component, id: FeatureId) {
         return;
     }
     state.inputs.restore(comp, id);
-    match plan_rectangular(comp, &state) {
+    let name = comp
+        .feature(id)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    match plan_rectangular(comp, &state, &name) {
         Ok(Some(outcome)) => {
             let _ = crate::body_ops::apply_outcome(
                 comp,

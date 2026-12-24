@@ -61,7 +61,8 @@ pub(crate) fn heal_delete(body: &BRepBody, faces: &[FaceId]) -> Result<BRepBody,
 /// The tool and Boolean that heal one connected set of deleted faces.
 fn group_step(body: &BRepBody, group: &[FaceId]) -> Result<(BRepBody, BooleanType), HealError> {
     if openings_capped_by_neighbours(body, group)
-        && let Ok(tool) = crate::copy_ops::faces_tool(body, cw_topology::BodyId::new(0), group)
+        && let Ok(Some(tool)) =
+            crate::copy_ops::faces_tool(body, cw_topology::BodyId::new(0), group)
     {
         // The enclosed region is void (a pocket, a hole) or material (a
         // boss): the heal fills or removes it.

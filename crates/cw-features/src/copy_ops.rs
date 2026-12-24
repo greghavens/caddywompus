@@ -102,10 +102,27 @@ pub(crate) fn feature_tool(comp: &Component, feature: FeatureId) -> Option<Tool>
     })
 }
 
+/// The key of a copy compute whose face inputs bound nothing to paste.
+pub(crate) const NO_PASTE_KEY: &str = "ASM_PATTERN_FEATURES_NO_PASTE_INT_EDGES";
+
+/// The text of a copy compute whose face inputs bound nothing to paste.
+pub(crate) const NO_PASTE_TEXT: &str = "  No pattern instances could be intersected with the original body.\n    Try adjusting the pattern settings, or changing the selections.";
+
+/// The failure of a copy compute named `name` whose face inputs bound
+/// nothing to paste (code 3).
+pub(crate) fn no_paste(name: &str) -> FeatureError {
+    FeatureError::RequestFailedRuntime(format!(
+        "{name} / Compute Failed // {NO_PASTE_KEY} - {NO_PASTE_TEXT}"
+    ))
+}
+
 /// The tool the faces `faces` of `body` (handles) bound, closed over its
 /// openings by planar caps, and the operation that replays them: a cut when
 /// the faces' material lies outside the enclosed region (a pocket), a join
-/// when it lies inside (a boss). The tool applies to `owner`.
+/// when it lies inside (a boss). The tool applies to `owner`. `None` when
+/// the closed faces enclose no volume (a face whose caps lie on itself, such
+/// as one face of a box or the floor of a pocket alone): there is nothing to
+/// paste.
 ///
 /// # Errors
 /// Code 2 when an opening is not planar or the closed faces do not bound a
@@ -114,10 +131,21 @@ pub(crate) fn faces_tool(
     body: &BRepBody,
     owner: BodyId,
     faces: &[FaceId],
-) -> Result<Tool, FeatureError> {
+) -> Result<Option<Tool>, FeatureError> {
     use cw_math::eval::SurfaceEvaluator;
     let unusable = || FeatureError::InternalValidation("the faces do not bound a solid");
     let as_built = closed_faces(body, faces, false)?;
+    // The enclosed volume, read from whichever sense of the closed faces
+    // runs outward.
+    let (lo, hi) = extent(body);
+    let size = (hi - lo).length().max(1.0);
+    let volume = match crate::body_ops::measure(&as_built) {
+        Ok(m) => m.volume,
+        Err(_) => crate::body_ops::measure(&closed_faces(body, faces, true)?)?.volume,
+    };
+    if volume.abs() <= 1e-9 * size * size * size {
+        return Ok(None);
+    }
     // A point just behind the first face, in its body's material: inside
     // the enclosed region when the region is material (a boss), outside
     // when it is void (a pocket).
@@ -134,17 +162,17 @@ pub(crate) fn faces_tool(
     let probe = p - n * (1e-4 * (hi - lo).length().max(1.0));
     let material = point_inside(&as_built, probe);
     if material {
-        Ok(Tool {
+        Ok(Some(Tool {
             body: as_built,
             operation: FeatureOperations::JoinFeatureOperation,
             targets: vec![owner],
-        })
+        }))
     } else {
-        Ok(Tool {
+        Ok(Some(Tool {
             body: closed_faces(body, faces, true)?,
             operation: FeatureOperations::CutFeatureOperation,
             targets: vec![owner],
-        })
+        }))
     }
 }
 
@@ -593,12 +621,14 @@ pub(crate) enum CopyInput {
 ///
 /// # Errors
 /// Code 2 when the kernel cannot place or apply the geometry, or the faces
-/// of a face input do not bound a solid.
+/// of a face input do not bound a solid; code 3 (named `name`) when the
+/// faces of a face input enclose nothing to paste.
 pub(crate) fn plan_copies(
     comp: &Component,
     inputs: &InputSnapshot,
     entities: &[CopyInput],
     placements: &[Placement],
+    name: &str,
 ) -> Result<Option<BodyOutcome>, FeatureError> {
     let mut sources: Vec<(BodyId, BRepBody)> = Vec::new();
     let mut tools: Vec<Tool> = Vec::new();
@@ -637,7 +667,7 @@ pub(crate) fn plan_copies(
     }
     for (owner, faces) in &face_groups {
         if let Some(body) = inputs.body(*owner) {
-            tools.push(faces_tool(body, *owner, faces)?);
+            tools.push(faces_tool(body, *owner, faces)?.ok_or_else(|| no_paste(name))?);
         }
     }
     if sources.is_empty() && tools.is_empty() {

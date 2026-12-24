@@ -5033,7 +5033,7 @@ fn rectangular_pattern_directions_resolve_from_registered_edges() {
         PatternDistanceType, RectangularDirectionEntity, RectangularPatternEntity,
         RectangularPatternFeatureInput, RectangularPatternFeatures, add_rectangular_pattern,
     };
-    use cw_topology::{BodyId, FaceId};
+    use cw_topology::BodyId;
 
     let close = |v: cw_features::Vector3D, x: f64, y: f64, z: f64| {
         (v.x - x).abs() < 1e-9 && (v.y - y).abs() < 1e-9 && (v.z - z).abs() < 1e-9
@@ -5049,7 +5049,7 @@ fn rectangular_pattern_directions_resolve_from_registered_edges() {
     let y_edge = box_edges_along(&comp, body, Vector3::new(0.0, 1.0, 0.0), false)[0];
 
     let mut input = RectangularPatternFeatures::create_input(
-        vec![RectangularPatternEntity::BRepFace(FaceId::new(0))],
+        vec![RectangularPatternEntity::BRepBody(body)],
         RectangularDirectionEntity::BRepEdge(x_edge),
         ValueInput::Real(3.0),
         ValueInput::Real(2.0),
@@ -5061,12 +5061,9 @@ fn rectangular_pattern_directions_resolve_from_registered_edges() {
     let two = input.direction_two(&comp).unwrap().unwrap();
     assert!((two.x * two.x + two.y * two.y + two.z * two.z - 1.0).abs() < 1e-9);
     assert!(two.x.abs() < 1e-9, "perpendicular to direction one");
-    let id = add_rectangular_pattern(&mut comp, &input).unwrap();
-    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
-    assert_eq!(feature.id(), id);
-    assert_eq!(feature.direction_one(), Some(one));
-    assert_eq!(feature.direction_two(), Some(two));
-
+    // The edge directions are read before the pattern adds its copies (the
+    // copies carry the same edge handles, so the edges stop naming one body).
+    let pattern_input = input.clone();
     input.set_direction_two_entity(Some(RectangularDirectionEntity::BRepEdge(y_edge)));
     assert!(close(
         input.direction_two(&comp).unwrap().unwrap(),
@@ -5081,6 +5078,11 @@ fn rectangular_pattern_directions_resolve_from_registered_edges() {
         1.0,
         0.0
     ));
+    let id = add_rectangular_pattern(&mut comp, &pattern_input).unwrap();
+    let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.id(), id);
+    assert_eq!(feature.direction_one(), Some(one));
+    assert_eq!(feature.direction_two(), Some(two));
 
     let unset = RectangularPatternFeatureInput::new();
     let err = unset.direction_one(&comp).unwrap_err();
@@ -9209,10 +9211,12 @@ fn replace_face_entity_checks() {
         .unwrap_err(),
         FeatureErrorCode::InternalValidationError
     );
+    // The checks pass and the replace computes: the bottom of the box takes
+    // the sheet's plane, which it already lies on.
     assert!(
         add(
             &mut comp,
-            vec![face(2), face(3)],
+            vec![face(1)],
             ReplaceFaceTarget::SurfaceBody(sheet)
         )
         .is_ok()
@@ -9553,9 +9557,10 @@ fn delete_face_computes() {
     comp.register_body_geometry(BodyId::new(0), plain);
     let err = add_delete_face(&mut comp, top).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    assert!(err.message().starts_with(
-        "DeleteFace1 / Compute Failed // DELETE_FACES_FAILED_TO_FILL_GAP - "
-    ));
+    assert!(
+        err.message()
+            .starts_with("DeleteFace1 / Compute Failed // DELETE_FACES_FAILED_TO_FILL_GAP - ")
+    );
     assert_eq!(comp.iter_creation_order().count(), 0);
 }
 
