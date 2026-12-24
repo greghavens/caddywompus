@@ -773,21 +773,31 @@ fn create_draft(
     };
 
     // Each request angle must lie within [-π/2, π/2] (code 2).
-    for angle in [&along, &against].into_iter().flatten() {
-        let value = match angle {
-            ValueInput::Real(v) => *v,
-            ValueInput::Expression(text) => {
-                let context =
-                    cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
-                comp.params().evaluate(text, "rad", &context)?
-            }
-        };
+    let along_value = request_angle_value(comp, along.as_ref())?;
+    let against_value = request_angle_value(comp, against.as_ref())?;
+    for value in [along_value, against_value] {
         if !(-std::f64::consts::FRAC_PI_2..=std::f64::consts::FRAC_PI_2).contains(&value) {
             return Err(FeatureError::InternalValidation(
                 "the draft angle lies within a quarter turn either way",
             ));
         }
     }
+
+    // The faces are drafted as part of the request: a draft the faces
+    // cannot take fails it and leaves nothing behind.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let name = comp.next_feature_name(FeatureClass::Draft);
+    let run = crate::draft_compute::DraftRun {
+        faces: input.input_faces.clone(),
+        plane: input.plane,
+        chain: input.is_tangent_chain,
+        flipped: input.is_direction_flipped,
+        sides: request_sides,
+        along: along_value,
+        against: against_value,
+        mode: input.fixed_plane_angle_mode,
+    };
+    let planned = crate::draft_compute::plan_draft(comp, &inputs, &run, &name)?;
 
     // The request executes: the §24.6 role parameters are allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
@@ -809,14 +819,116 @@ fn create_draft(
                 ));
             }
         };
+        // `Angle1` holds the along angle, `Angle2` the against angle.
+        for (pid, value) in param_ids.iter().zip([along_value, against_value]) {
+            comp.write_value(*pid, &ValueInput::Real(value));
+        }
         let mut state = DraftState::new(input);
         state.request_sides = request_sides;
         state.apply_request(along, against);
         state.set_param_ids(param_ids);
         comp.set_draft_state(id, state);
+        comp.set_feature_inputs(id, inputs);
+        crate::body_ops::apply_planned(comp, id, planned)?;
+    } else if let Some(outcome) = planned {
+        crate::body_ops::apply_bodies(comp, outcome);
     }
 
     Ok(id)
+}
+
+/// The value of a request angle in radians: an unset angle is 0.
+fn request_angle_value(comp: &Component, angle: Option<&ValueInput>) -> Result<f64, FeatureError> {
+    Ok(match angle {
+        None => 0.0,
+        Some(ValueInput::Real(v)) => *v,
+        Some(ValueInput::Expression(text)) => {
+            let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+            comp.params().evaluate(text, "rad", &context)?
+        }
+    })
+}
+
+/// The request direction type and the two request angles of a stored
+/// draft (the §11.2 rules `add` applies).
+fn settle_request(
+    state: &DraftState,
+) -> (DraftRequestSides, Option<ValueInput>, Option<ValueInput>) {
+    let sides = if state.two_angles {
+        DraftRequestSides::TwoSides
+    } else if state.is_symmetric {
+        DraftRequestSides::Symmetric
+    } else {
+        DraftRequestSides::OneSide
+    };
+    if state.draft_type == DraftFeatureTypes::PartingLineDraftFeatureType
+        && state.parting_line_type == PartingLineTypes::MovingPartingLineType
+    {
+        let along = state.moving_parting_line_angle.clone();
+        return (sides, along.clone(), along);
+    }
+    let along = state.angle_one.clone();
+    let against = if state.is_symmetric {
+        along.clone()
+    } else {
+        state.angle_two.clone()
+    };
+    (sides, along, against)
+}
+
+/// Settles a stored draft's request again after an angle or type edit:
+/// the request angles and the `Angle1`/`Angle2` parameters follow.
+fn resettle(comp: &mut Component, feature: FeatureId) -> Result<(), FeatureError> {
+    let Some(state) = comp.draft_state(feature).cloned() else {
+        return Ok(());
+    };
+    let (sides, along, against) = settle_request(&state);
+    let along_value = request_angle_value(comp, along.as_ref())?;
+    let against_value = request_angle_value(comp, against.as_ref())?;
+    for (pid, value) in state.param_ids.iter().zip([along_value, against_value]) {
+        comp.write_value(*pid, &ValueInput::Real(value));
+    }
+    if let Some(s) = comp.draft_state_mut(feature) {
+        s.request_sides = sides;
+        s.apply_request(along, against);
+    }
+    Ok(())
+}
+
+/// Recomputes a draft feature after an edit: the angles are read from the
+/// `Angle1`/`Angle2` parameters.
+pub(crate) fn recompute_draft(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.draft_state(feature).cloned() else {
+        return;
+    };
+    let value = |k: usize| {
+        state
+            .param_ids
+            .get(k)
+            .and_then(|id| {
+                let context =
+                    cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+                comp.params().value(*id, &context).ok()
+            })
+            .unwrap_or(0.0)
+    };
+    let run = crate::draft_compute::DraftRun {
+        faces: state.input_faces.clone(),
+        plane: state.plane,
+        chain: state.is_tangent_chain,
+        flipped: state.is_direction_flipped,
+        sides: state.request_sides,
+        along: value(0),
+        against: value(1),
+        mode: state.fixed_plane_angle_mode,
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    crate::body_ops::recompute_with(comp, feature, |comp, inputs| {
+        crate::draft_compute::plan_draft(comp, inputs, &run, &name)
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -994,6 +1106,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.input_faces = faces;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(())
     }
 
@@ -1008,6 +1122,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.plane = Some(plane);
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(())
     }
 
@@ -1022,6 +1138,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.is_tangent_chain = is_tangent_chain;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(())
     }
 
@@ -1036,6 +1154,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.is_direction_flipped = is_direction_flipped;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(())
     }
 
@@ -1065,6 +1185,8 @@ impl<'a> DraftFeature<'a> {
             }
             s.two_angles = false;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(true)
     }
 
@@ -1094,6 +1216,8 @@ impl<'a> DraftFeature<'a> {
             s.angle_two = Some(angle_two);
             s.two_angles = true;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(true)
     }
 
@@ -1123,6 +1247,8 @@ impl<'a> DraftFeature<'a> {
             s.parting_line_curves = parting_line_curves;
             s.parting_line_is_chained = is_chained;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(true)
     }
 
@@ -1150,6 +1276,8 @@ impl<'a> DraftFeature<'a> {
             s.parting_line_is_chained = is_chained;
             s.moving_parting_line_fixed_edges = fixed_edges;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(true)
     }
 
@@ -1165,6 +1293,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.draft_type = DraftFeatureTypes::FixedPlaneDraftFeatureType;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(true)
     }
 
@@ -1181,6 +1311,8 @@ impl<'a> DraftFeature<'a> {
         if let Some(s) = comp.draft_state_mut(feature) {
             s.fixed_plane_angle_mode = mode;
         }
+        resettle(comp, feature)?;
+        recompute_draft(comp, feature);
         Ok(())
     }
 }

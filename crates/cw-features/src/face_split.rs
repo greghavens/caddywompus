@@ -146,6 +146,13 @@ fn split_edge_at(parts: &mut TopologyParts, e: EdgeId, t: f64, p: Point3) -> Ver
         coedge: None,
         convexity: old.convexity,
     });
+    // The old end now meets the new edge, not the shortened one.
+    for stored in &mut parts.vertices[old.end.index() as usize].edges {
+        if *stored == e {
+            *stored = e2;
+        }
+    }
+    parts.vertices[v.index() as usize].edges.push(e);
     let users: Vec<CoEdgeId> = (0..parts.coedges.len())
         .map(|i| CoEdgeId::new(i as u32))
         .filter(|c| parts.coedges[c.index() as usize].edge == e)
@@ -735,6 +742,31 @@ mod tests {
         assert!(kept.iter().all(|q| q.x <= 1e-12));
         let front = crate::body_ops::face_outer_polyline(&out, made[0]).unwrap();
         assert!(front.iter().all(|q| q.x >= -1e-12));
+    }
+
+    #[test]
+    fn every_vertex_still_reaches_its_edges_after_a_split() {
+        // A side face split across its middle: the split side edges'
+        // far ends meet the new edges.
+        let body = std_box();
+        let side = face_at(&body, |p| p.iter().all(|q| q.x == 2.0));
+        let cut = Cut {
+            surface: Surface::Plane(
+                Plane::create(Point3::new(0.0, 0.0, 1.0), Vector3::new(0.0, 0.0, 1.0)).unwrap(),
+            ),
+            bound: None,
+        };
+        let (out, _) = split_face(&body, side, &cut).unwrap().unwrap();
+        let topo = out.topology();
+        for (i, vertex) in topo.parts().vertices.iter().enumerate() {
+            let v = VertexId::new(i as u32);
+            let edges = topo.vertex_edges(v);
+            assert_eq!(edges.len(), 3, "the edges at {:?}", vertex.point);
+            for e in edges {
+                let edge = topo.edge(e).unwrap();
+                assert!(edge.start == v || edge.end == v);
+            }
+        }
     }
 
     #[test]

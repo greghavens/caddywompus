@@ -2146,3 +2146,292 @@ mod thicken_and_offset {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Draft
+// ---------------------------------------------------------------------------
+
+mod draft {
+    use super::*;
+    use cw_features::body_ops::face_outer_polyline;
+    use cw_features::extent::PlaneId;
+    use cw_features::{DraftFeatures, DraftPlane, ValueInput, add_draft};
+    use cw_topology::FaceId;
+
+    fn face_where(body: &BRepBody, on: impl Fn(&Point3) -> bool) -> FaceId {
+        let found: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(&on)))
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+
+    fn extent_of(comp: &Component) -> [[f64; 3]; 2] {
+        let (lo, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
+    }
+
+    #[track_caller]
+    fn check_extent(comp: &Component, want: [[f64; 3]; 2]) {
+        let got = extent_of(comp);
+        for k in 0..2 {
+            for i in 0..3 {
+                assert!(
+                    (got[k][i] - want[k][i]).abs() < 1e-9,
+                    "extent {got:?}, want {want:?}"
+                );
+            }
+        }
+    }
+
+    #[track_caller]
+    fn check_com(comp: &Component, want: [f64; 3]) {
+        let body = comp.resolved_body_geometries()[0].1;
+        let c = body.mass_properties(1e-12).unwrap().centroid;
+        for (got, want) in [c.x, c.y, c.z].into_iter().zip(want) {
+            assert!(
+                (got - want).abs() < 1e-9,
+                "centre of mass {c:?}, want {want}"
+            );
+        }
+    }
+
+    enum Pull {
+        Bottom,
+        Top,
+        AtHeight(f64),
+    }
+
+    enum Angles {
+        None,
+        One(bool, &'static str),
+        Two(&'static str, &'static str),
+    }
+
+    fn run(sides: &[[f64; 3]], pull: Pull, angles: Angles, flip: bool) -> Component {
+        let mut comp = Component::new();
+        let body = std_box();
+        let faces: Vec<FaceId> = sides
+            .iter()
+            .map(|n| {
+                face_where(&body, |q| {
+                    (q.x * n[0] + q.y * n[1] + q.z * n[2] - 2.0).abs() < 1e-12
+                })
+            })
+            .collect();
+        let plane = match pull {
+            Pull::Bottom => DraftPlane::BRepFace(face_where(&body, |q| q.z == 0.0)),
+            Pull::Top => DraftPlane::BRepFace(face_where(&body, |q| q.z == 2.0)),
+            Pull::AtHeight(z) => {
+                comp.register_plane_geometry(
+                    PlaneId::new(3),
+                    cw_geom::Plane::create(Point3::new(0.0, 0.0, z), Vector3::new(0.0, 0.0, 1.0))
+                        .unwrap(),
+                );
+                DraftPlane::ConstructionPlane(PlaneId::new(3))
+            }
+        };
+        comp.register_body_geometry(BodyId::new(0), body);
+        let mut input = DraftFeatures::create_input(faces, plane, false);
+        match angles {
+            Angles::None => {}
+            Angles::One(sym, a) => {
+                input
+                    .set_single_angle(sym, Some(ValueInput::Expression(a.into())))
+                    .unwrap();
+            }
+            Angles::Two(a, b) => {
+                input
+                    .set_two_angles(
+                        Some(ValueInput::Expression(a.into())),
+                        Some(ValueInput::Expression(b.into())),
+                    )
+                    .unwrap();
+            }
+        }
+        input.set_is_direction_flipped(flip);
+        add_draft(&mut comp, &input).unwrap();
+        comp
+    }
+
+    const SIDES: [[f64; 3]; 4] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    const PLUS_X: [[f64; 3]; 1] = [[1.0, 0.0, 0.0]];
+
+    #[test]
+    fn the_sides_lean_out_from_the_bottom() {
+        let comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            34.88128273944879,
+            68.44950599026517,
+            [6, 12, 8],
+        );
+        let w = 2.174977327051848;
+        check_extent(&comp, [[-w, -w, 0.0], [w, w, 2.0]]);
+        check_com(&comp, [0.0, 0.0, 1.0279242931382]);
+    }
+
+    #[test]
+    fn a_flipped_draft_leans_the_sides_in() {
+        let comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), true);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            29.282008273789664,
+            60.03990013236675,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [0.0, 0.0, 0.9695243014314576]);
+    }
+
+    #[test]
+    fn a_face_drafts_from_the_top() {
+        let comp = run(&PLUS_X, Pull::Top, Angles::One(false, "10 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            33.41061584566772,
+            66.23933666358754,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.35265396141693, 2.0, 2.0]]);
+        check_com(&comp, [0.08940426182117726, 0.0, 0.9859264706744334]);
+    }
+
+    #[test]
+    fn a_face_drafts_from_a_construction_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(0.0),
+            Angles::One(false, "10 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            30.58938415433228,
+            62.00748912658438,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.08680828363855617, 0.0, 0.984628481583123]);
+    }
+
+    #[test]
+    fn a_symmetric_draft_splits_the_face_at_the_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::One(true, "10 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.294692077166136,
+            62.36014308800131,
+            [7, 15, 10],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.043750579282176946, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn two_angles_split_the_face_at_the_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::Two("10 deg", "5 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.472368711531217,
+            62.757907576544426,
+            [7, 15, 10],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.03270908118776286, 0.0, 0.9962363465342435]);
+    }
+
+    #[test]
+    fn a_negative_angle_leans_the_other_way() {
+        let comp = run(&PLUS_X, Pull::Bottom, Angles::One(false, "-5 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.300090691792608,
+            62.980694738035695,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.0434182723777703, 0.0, 0.9925462483469106]);
+    }
+
+    #[test]
+    fn no_angle_leaves_the_body() {
+        let comp = run(&PLUS_X, Pull::Bottom, Angles::None, false);
+        let b = bodies(&comp);
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+    }
+
+    #[test]
+    fn flipping_the_feature_recomputes_it() {
+        use cw_features::DraftFeature;
+        let mut comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), false);
+        let id = DraftFeatures::new(&comp).item(0).unwrap().id();
+        comp.roll_to(id).unwrap();
+        DraftFeature::set_is_direction_flipped(&mut comp, id, true).unwrap();
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            29.282008273789664,
+            60.03990013236675,
+            [6, 12, 8],
+        );
+        check_com(&comp, [0.0, 0.0, 0.9695243014314576]);
+    }
+
+    #[test]
+    fn an_angle_parameter_edit_recomputes_the_draft() {
+        let mut comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::One(true, "10 deg"),
+            false,
+        );
+        let id = DraftFeatures::new(&comp).item(0).unwrap().id();
+        let angle_two = comp.feature(id).unwrap().parameters()[1];
+        let units = *comp.document_units();
+        comp.set_parameter_expression(angle_two, "5 deg", &units)
+            .unwrap();
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.472368711531217,
+            62.757907576544426,
+            [7, 15, 10],
+        );
+        check_com(&comp, [-0.03270908118776286, 0.0, 0.9962363465342435]);
+    }
+}

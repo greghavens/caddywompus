@@ -398,7 +398,7 @@ pub(crate) fn tweak_with_sides(
 
 /// A point inside face `face` (handle): the middle of its parameter range
 /// when that lies on the face, else its first vertex.
-fn face_probe(body: &BRepBody, face: FaceId) -> Option<Point3> {
+pub(crate) fn face_probe(body: &BRepBody, face: FaceId) -> Option<Point3> {
     let outline = crate::body_ops::face_outer_polyline(body, face)?;
     let (_, mean) = crate::body_ops::newell(&outline);
     let slot = body.face_slot(face)?;

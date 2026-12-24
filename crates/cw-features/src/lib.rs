@@ -62,6 +62,7 @@ pub mod delete_face;
 pub mod derive;
 pub mod direct_edit;
 pub mod draft;
+mod draft_compute;
 pub mod emboss;
 pub mod error;
 pub mod extend;
