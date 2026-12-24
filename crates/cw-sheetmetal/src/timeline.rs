@@ -181,10 +181,12 @@ pub(crate) enum NameClass {
     Refold,
     FlatPattern,
     CosmeticBend,
+    Fillet,
+    Chamfer,
 }
 
 impl NameClass {
-    const COUNT: usize = 9;
+    const COUNT: usize = 11;
 }
 
 impl Default for TimelineState {

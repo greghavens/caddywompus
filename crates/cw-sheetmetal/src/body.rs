@@ -369,7 +369,7 @@ impl Zone {
         [s, s.add(l), s.add(l).add(w), s.add(w)]
     }
     /// The zone's boundary, counter-clockwise: start line, side, end line, side.
-    fn boundary(&self) -> Vec<Seg> {
+    pub(crate) fn boundary(&self) -> Vec<Seg> {
         let c = self.corners();
         let lp = polygon(&c);
         if loop_area(&lp) < 0.0 {
@@ -807,6 +807,12 @@ impl SheetBody {
     #[must_use]
     pub fn thickness(&self) -> f64 {
         self.thickness
+    }
+
+    /// Whether the body is given by its faces (a lofted flange) rather than by a flat
+    /// region.
+    pub(crate) fn is_explicit(&self) -> bool {
+        self.explicit.is_some()
     }
 
     pub(crate) fn invalidate(&mut self) {

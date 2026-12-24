@@ -19,6 +19,8 @@
 //! - [`join`]: join by bend (§11);
 //! - [`fold`]: the fold feature (§12) with the input validation of §12.6;
 //! - [`unfold`]: unfold and refold (§13);
+//! - [`fillet_chamfer`]: the sheet-metal fillet and chamfer of thickness edges (§15);
+//! - [`plastic`]: plastic rules and their built-in library (§17);
 //! - [`flatpattern`]: the flat pattern (§16): bend allowance `BA = θ(R + K·T)` and the
 //!   flat layout of a sheet;
 //! - [`body`]: the sheet bodies the features build, kept in unfolded form;
@@ -39,6 +41,7 @@ pub mod corner;
 pub mod cosmetic_bend;
 pub mod enums;
 pub mod error;
+pub mod fillet_chamfer;
 pub mod flanges;
 pub mod flatpattern;
 pub mod fold;
@@ -48,6 +51,7 @@ pub mod join;
 pub mod lofted;
 pub mod overrides;
 pub mod parameters;
+pub mod plastic;
 pub mod rip;
 pub mod rules;
 #[cfg(test)]

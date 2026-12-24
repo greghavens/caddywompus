@@ -139,6 +139,14 @@ pub mod failure {
     pub const FILLET_TOO_NEAR_BEND: &str = "fillet_too_near_bend";
     /// Sheet-metal chamfer: too close to a bend (§15).
     pub const CHAMFER_TOO_NEAR_BEND: &str = "chamfer_too_near_bend";
+    /// Sheet-metal chamfer: a junction failed (§15).
+    pub const CHAMFER_JUNCTION_NOT_BUILT: &str = "chamfer_junction_not_built";
+    /// Sheet-metal fillet: an edge set's radius is not a positive length (§15).
+    pub const FILLET_RADIUS_NOT_POSITIVE: &str = "fillet_radius_not_positive";
+    /// Sheet-metal chamfer: an edge set's distance is not a positive length (§15).
+    pub const CHAMFER_DISTANCE_NOT_POSITIVE: &str = "chamfer_distance_not_positive";
+    /// Sheet-metal fillet or chamfer: an edge is no longer on the body (§15).
+    pub const EDGE_TREATMENT_EDGE_LOST: &str = "edge_treatment_edge_lost";
     /// Lofted flange (§7.1): the outline could not be built from the two profiles.
     pub const LOFT_OUTLINE_NOT_BUILT: &str = "loft_outline_not_built";
     /// Lofted flange (§7.1): the compute received other than two profiles.
@@ -288,6 +296,9 @@ pub enum SheetMetalError {
     /// The rule library's profile file could not be read or written: the message says why,
     /// code [`FeatureErrorCode::OperationFailed`].
     Storage(String),
+    /// The operation is not available; the text says which, code
+    /// [`FeatureErrorCode::OperationFailed`].
+    OperationFailed(&'static str),
 }
 
 impl SheetMetalError {
@@ -303,7 +314,7 @@ impl SheetMetalError {
             | Self::Compute(_)
             | Self::ComputeAll(_) => FeatureErrorCode::BadApiCallError,
             Self::Deleted => FeatureErrorCode::UnderlyingObjectDeletedError,
-            Self::Storage(_) => FeatureErrorCode::OperationFailed,
+            Self::Storage(_) | Self::OperationFailed(_) => FeatureErrorCode::OperationFailed,
         }
     }
 
@@ -328,6 +339,7 @@ impl SheetMetalError {
             Self::Compute(reason) => (*reason).to_owned(),
             Self::ComputeAll(reasons) => reasons.join("; "),
             Self::Storage(reason) => format!("the rule library could not be stored: {reason}"),
+            Self::OperationFailed(reason) => (*reason).to_owned(),
         }
     }
 }
