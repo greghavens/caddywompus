@@ -346,6 +346,33 @@ impl NurbsSurface {
         Self::build(degree, count, points, weights, knots)
     }
 
+    /// A net read from a file the kernel wrote, held as the kernel holds it: like
+    /// [`from_kernel_net`](Self::from_kernel_net), after checking only that the definition is
+    /// well formed (degrees 1 to [`MAX_SURFACE_DEGREE`], `count + degree + 1` finite,
+    /// non-decreasing knots per direction, `count_u · count_v` points, and for a rational net
+    /// one finite weight of at least [`MIN_SURFACE_WEIGHT`] per point). `None` otherwise.
+    #[must_use]
+    pub fn from_kernel_file_net(
+        degree: [usize; 2],
+        count: [usize; 2],
+        points: Vec<Point3>,
+        weights: Option<Vec<f64>>,
+        knots: [&[f64]; 2],
+    ) -> Option<Self> {
+        let dir_ok = |k: usize| {
+            (1..=MAX_SURFACE_DEGREE).contains(&degree[k])
+                && knots[k].len() == count[k] + degree[k] + 1
+                && knots[k].iter().all(|x| x.is_finite())
+                && knots[k].windows(2).all(|w| w[0] <= w[1])
+        };
+        let n = count[0].checked_mul(count[1])?;
+        let weights_ok = weights.as_ref().is_none_or(|w| {
+            w.len() == n && w.iter().all(|x| x.is_finite() && *x >= MIN_SURFACE_WEIGHT)
+        });
+        (dir_ok(0) && dir_ok(1) && points.len() == n && weights_ok)
+            .then(|| Self::build(degree, count, points, weights, knots))
+    }
+
     /// The empty surface (see [`NurbsSurface`]).
     fn empty_surface() -> Self {
         let mut s = Self {

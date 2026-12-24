@@ -652,25 +652,20 @@ impl Build<'_, '_> {
                 pts.push(self.place.point([p.x, p.y, p.z]));
             }
         }
-        let w = n.weights().map(<[f64]>::to_vec).unwrap_or_default();
-        NurbsSurface::create(
-            n.degree_u(),
-            n.degree_v(),
-            cu,
-            cv,
-            &pts,
-            n.knots_u(),
-            n.knots_v(),
-            &w,
-            n.properties_u(),
-            n.properties_v(),
+        let w = n.weights().map(<[f64]>::to_vec);
+        NurbsSurface::from_kernel_file_net(
+            [n.degree_u(), n.degree_v()],
+            [cu, cv],
+            pts,
+            w,
+            [n.evaluation_knots_u(), n.evaluation_knots_v()],
         )
         .map(|p| {
             p.with_singularity(n.singularity())
                 .with_rational_directions(n.rational_directions())
                 .with_kernel_forms(n.kernel_forms())
         })
-        .map_err(|e| bad(format!("B-spline surface: {e}")))
+        .ok_or_else(|| bad("B-spline surface: malformed definition".to_string()))
     }
 }
 
@@ -772,30 +767,17 @@ fn bs3_curve(b: &layout::Bs3Curve) -> Result<NurbsCurve3> {
 
 /// A surface data block as a NURBS surface.
 fn bs3_surface(b: &layout::Bs3Surface) -> Result<NurbsSurface> {
+    // The net is held as the kernel holds it, which can repeat an end knot more often than
+    // an API-built surface may.
     let pts: Vec<Point3> = b.points.iter().copied().map(point_of).collect();
-    let props = if b.weights.is_empty() {
-        NurbsSurfaceProperties::NONE
-    } else {
-        NurbsSurfaceProperties::RATIONAL
-    };
-    NurbsSurface::create(
-        b.degree[0],
-        b.degree[1],
-        b.count[0],
-        b.count[1],
-        &pts,
-        &b.knots[0],
-        &b.knots[1],
-        &b.weights,
-        props,
-        props,
-    )
-    .map(|n| {
-        n.with_singularity(b.singularity.map(|v| v as u8))
-            .with_rational_directions(b.rational)
-            .with_kernel_forms(b.closure.map(|c| u8::try_from(c).unwrap_or(u8::MAX)))
-    })
-    .map_err(|e| bad(format!("B-spline surface: {e}")))
+    let weights = (!b.weights.is_empty()).then(|| b.weights.clone());
+    NurbsSurface::from_kernel_file_net(b.degree, b.count, pts, weights, [&b.knots[0], &b.knots[1]])
+        .map(|n| {
+            n.with_singularity(b.singularity.map(|v| v as u8))
+                .with_rational_directions(b.rational)
+                .with_kernel_forms(b.closure.map(|c| u8::try_from(c).unwrap_or(u8::MAX)))
+        })
+        .ok_or_else(|| bad("B-spline surface: malformed definition".to_string()))
 }
 
 #[cfg(test)]
@@ -824,6 +806,33 @@ mod tests {
     }
 
     /// A surface data block's rational directions are kept on the surface.
+    #[test]
+    fn surface_with_the_kernels_extra_end_knot_is_read() {
+        // A clamp in the kernel can leave the range start four times at degree 2, which an
+        // API-built surface may not have; the file's net is still held.
+        let b = layout::Bs3Surface {
+            degree: [2, 1],
+            closure: [0, 0],
+            singularity: [0, 0],
+            knots: [
+                vec![0.5, 0.5, 0.5, 0.5, 0.6, 0.6, 0.6],
+                vec![0.0, 0.0, 1.0, 1.0],
+            ],
+            count: [4, 2],
+            points: (0..8)
+                .map(|i| [f64::from(i / 2), f64::from(i % 2), 0.0])
+                .collect(),
+            weights: vec![],
+            rational: [false, false],
+        };
+        let n = bs3_surface(&b).unwrap();
+        assert!(!n.is_empty());
+        assert_eq!(n.evaluation_knots_u(), &b.knots[0][..]);
+        let mut bad = b.clone();
+        bad.knots[0].pop();
+        assert!(bs3_surface(&bad).is_err());
+    }
+
     #[test]
     fn surface_keeps_its_rational_directions() {
         let b = layout::Bs3Surface {
