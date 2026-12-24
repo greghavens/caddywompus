@@ -72,71 +72,7 @@ impl BinOp {
     }
 }
 
-/// How a number literal was written, kept so that rebuilt text keeps the typed style.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NumberForm {
-    /// Decimal digits with an optional exponent (`1.5e3` has exponent 3).
-    Decimal {
-        /// The typed exponent, if the literal used one.
-        exponent: Option<i32>,
-    },
-    /// A whole number and a fraction (`1 1/2`), or a lone fraction (`1/2`, under fractional
-    /// length display).
-    Fraction {
-        /// The whole part, if written.
-        whole: Option<u64>,
-        /// Numerator.
-        numerator: u64,
-        /// Denominator (a power of two from 2 to 128).
-        denominator: u64,
-    },
-    /// Feet and inches (`1' 2 1/2"`), or a lone fraction of an inch closed by `"` (`1/2"`).
-    FeetInches {
-        /// Whole feet, if written.
-        feet: Option<u64>,
-        /// Whole inches, if written.
-        inches: Option<u64>,
-        /// Numerator of the inch fraction (0 when there is none).
-        numerator: u64,
-        /// Denominator of the inch fraction.
-        denominator: u64,
-    },
-    /// Whole inches closed by `"` (`5"`).
-    Inches,
-    /// Degrees, minutes and optionally seconds (`30° 15' 10.5"`).
-    DegreesMinutesSeconds {
-        /// Degrees.
-        degrees: u64,
-        /// Minutes.
-        minutes: u64,
-        /// Seconds, if written (their typed decimals are the literal's precision minus 2).
-        seconds: Option<f64>,
-    },
-}
-
-impl Default for NumberForm {
-    fn default() -> Self {
-        NumberForm::Decimal { exponent: None }
-    }
-}
-
-/// Display hints of a number literal, kept so that re-formatting keeps the typed style.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct NumericDetails {
-    /// Digits typed after the decimal mark (for a fraction, the decimals of one over its
-    /// denominator).
-    pub precision: u16,
-    /// The written form.
-    pub form: NumberForm,
-}
-
-impl NumericDetails {
-    /// Whether the literal used an exponent (`1.5e3`).
-    #[must_use]
-    pub const fn is_scientific(&self) -> bool {
-        matches!(self.form, NumberForm::Decimal { exponent: Some(_) })
-    }
-}
+pub use cw_units::lex::{NumberForm, NumericDetails};
 
 /// The kind of a node.
 #[derive(Debug, Clone, PartialEq)]

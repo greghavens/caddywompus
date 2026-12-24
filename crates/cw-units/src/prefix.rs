@@ -105,6 +105,15 @@ impl Prefix {
         }
     }
 
+    /// The prefix written as `s`, in its long or short form (case-sensitive): `k`, `kilo`,
+    /// `da`, `micro`.
+    #[must_use]
+    pub fn from_text(s: &str) -> Option<Prefix> {
+        Prefix::ALL
+            .into_iter()
+            .find(|p| p.long() == s || p.short() == s)
+    }
+
     /// The multiplier.
     #[must_use]
     pub const fn value(self) -> f64 {

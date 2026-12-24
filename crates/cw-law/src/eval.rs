@@ -12,6 +12,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::cyclide::{self, Cyc};
+use crate::data::{DataKind, LawData};
 use crate::law::{Kind, Law};
 use crate::problem::{LawError, Problems, Result, Session, truncate};
 use crate::registry::Class;
@@ -136,6 +137,10 @@ pub(crate) fn eval_p(
             class: Class::Draft,
             subs,
         } => crate::draft::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::Surfvec,
+            subs,
+        } => surfvec(p, law, subs.as_deref(), x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::MultipleData {
             class: class @ (Class::Rotate | Class::Transform),
@@ -161,9 +166,170 @@ pub(crate) fn eval_p(
                 (Some(t), false) => t.position(v).to_vec(),
             })
         }
-        Kind::UnaryData { .. } | Kind::MultipleData { .. } => {
-            Err(LawError::Unported("evaluating a law over geometry"))
+        Kind::UnaryData { class, data } => unary_data(*class, data.as_ref(), x, side),
+        Kind::MultipleData { class, data } => multiple_data(p, *class, data, x, side),
+    }
+}
+
+const NO_DATA: LawError = LawError::Crash("a missing data item is used");
+
+/// The side a data law passes on to its item: the caller's, or none (0).
+fn side_of(side: Option<i32>) -> i32 {
+    side.unwrap_or(0)
+}
+
+/// The laws over one data item.
+fn unary_data(
+    class: Class,
+    data: Option<&LawData>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::geometry as g;
+    let item = data.ok_or(NO_DATA)?;
+    match class {
+        Class::Curve | Class::MinrotRail if item.kind() != DataKind::Wire => {
+            Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
         }
+        Class::Curvature => Ok(vec![g::path_curvature(item, input(x, 0)?)?]),
+        Class::DistanceI | Class::IntersectI if item.kind() != DataKind::Wire => {
+            let (a, b) = (input(x, 0)?, input(x, 1)?);
+            let p = g::curve_eval(item, a, 0, side_of(side))?;
+            let q = g::curve_eval(item, b, 0, side_of(side))?;
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            if class == Class::DistanceI {
+                Ok(vec![(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt()])
+            } else {
+                let dt = a - b;
+                // The negated comparison keeps the kernel's outcome for NaN.
+                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                let close = !(crate::interval::RESABS <= dt.abs());
+                if close {
+                    Ok(vec![10_000_000_000.0])
+                } else {
+                    Ok(vec![(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / (dt * dt)])
+                }
+            }
+        }
+        Class::Surface if item.kind() == DataKind::Surface => {
+            Ok(g::surface_eval(item, [input(x, 0)?, input(x, 1)?])?
+                .point
+                .to_vec())
+        }
+        Class::GaussianCurvature
+        | Class::MeanCurvature
+        | Class::MaxCurvature
+        | Class::MinCurvature
+            if item.kind() == DataKind::Surface =>
+        {
+            use g::SurfaceCurvature as S;
+            let which = match class {
+                Class::GaussianCurvature => S::Gaussian,
+                Class::MeanCurvature => S::Mean,
+                Class::MaxCurvature => S::Max,
+                _ => S::Min,
+            };
+            Ok(vec![g::surface_curvature(
+                item,
+                [input(x, 0)?, input(x, 1)?],
+                which,
+            )?])
+        }
+        Class::Bs3Surface if item.kind() == DataKind::Surface => {
+            Ok(g::surface_spline_position(item, [input(x, 0)?, input(x, 1)?])?.to_vec())
+        }
+        _ => Err(LawError::Unported(
+            "evaluating a law over this kind of item",
+        )),
+    }
+}
+
+/// The laws over a data item and laws (the order of a derivative, a parameter law).
+fn multiple_data(
+    p: &mut dyn Problems,
+    class: Class,
+    data: &[LawData],
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::geometry as g;
+    let item = data.first().ok_or(NO_DATA)?;
+    let held = |i: usize| -> Result<&Law> { data.get(i).and_then(LawData::held_law).ok_or(NO_LAW) };
+    match class {
+        Class::Dcurve if item.kind() != DataKind::Wire => {
+            let which = truncate(eval1(p, held(1)?, 1.0)?);
+            Ok(g::curve_eval(item, input(x, 0)?, which, side_of(side))?.to_vec())
+        }
+        Class::Dsurface if item.kind() == DataKind::Surface => {
+            let du = truncate(eval1(p, held(1)?, 0.0)?);
+            let dv = truncate(eval1(p, held(2)?, 0.0)?);
+            let d = g::surface_eval(item, [input(x, 0)?, input(x, 1)?])?;
+            let v = match (du, dv) {
+                (0, 0) => d.point,
+                (0, 1) => d.derivs[0][1],
+                (0, 2) => d.derivs[1][2],
+                (1, 0) => d.derivs[0][0],
+                (1, 1) => d.derivs[1][1],
+                (2, 0) => d.derivs[1][0],
+                _ => return Err(hard(0x17701)),
+            };
+            Ok(v.to_vec())
+        }
+        // The mapped law: the law of item 0 at `(e − s)·x + s` for the range `s..e` of item 1.
+        Class::Map => {
+            let (s, e) = data.get(1).ok_or(NO_DATA)?.range();
+            let t = (e - s) * input(x, 0)? + s;
+            eval_p(p, held(0)?, &[t], side)
+        }
+        // The parameter on a curve item at the length given by law 2 from the parameter law 1
+        // gives.
+        Class::LengthParam if item.kind().type_id() == 3 => {
+            let start = first(p, held(1)?, x, side)?;
+            let len = first(p, held(2)?, x, side)?;
+            Ok(vec![g::curve_length_param(item, start, len)?])
+        }
+        // The parameter of the foot on a curve item of the point law 1 gives, near the
+        // parameter law 2 gives when there is one.
+        Class::Curveperp if item.kind().type_id() == 3 => {
+            let pos = point_of(&eval_p(p, held(1)?, x, side)?)?;
+            let guess = if data.len() == 3 {
+                Some(first(p, held(2)?, x, side)?)
+            } else {
+                None
+            };
+            Ok(vec![g::curve_point_perp(item, pos, guess)?])
+        }
+        // The parameters of the foot on a surface item of the point law 1 gives, near the
+        // parameters law 2 gives when there is one.
+        Class::Surfperp if item.kind() == DataKind::Surface => {
+            let pos = point_of(&eval_p(p, held(1)?, x, side)?)?;
+            let guess = if data.len() == 3 {
+                match eval_p(p, held(2)?, x, side)?.as_slice() {
+                    [u, v, ..] => Some([*u, *v]),
+                    _ => {
+                        return Err(LawError::Crash(
+                            "a law with fewer than two outputs gives parameters",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            Ok(g::surface_point_perp(item, pos, guess)?.to_vec())
+        }
+        _ => Err(LawError::Unported(
+            "evaluating a law over this kind of item",
+        )),
+    }
+}
+
+/// The first three outputs of a law, as a point.
+fn point_of(v: &[f64]) -> Result<[f64; 3]> {
+    match v {
+        [a, b, c, ..] => Ok([*a, *b, *c]),
+        _ => Err(LawError::Crash(
+            "a law with fewer than three outputs gives a point",
+        )),
     }
 }
 
@@ -721,6 +887,112 @@ fn three(v: Vec<f64>) -> Result<[f64; 3]> {
     match v.as_slice() {
         [a, b, c, ..] => Ok([*a, *b, *c]),
         _ => Err(LawError::Crash("a law gives fewer values than are read")),
+    }
+}
+
+/// SURFVEC over a surface law `S(u, v)`, a vector law `V` and a parameter law `uv`: the
+/// direction `(s, t)` in the surface's parameters at `uv(x)` whose image `s·Su + t·Sv` is
+/// `V(x)` projected onto the tangent plane, made unit length, then `uv(x)` itself. Where one
+/// parameter derivative is shorter than `resabs` the direction is that parameter's, pointing
+/// into the domain from the nearer end of the law's first term domain, and the other parameter
+/// is the one at which `S` reaches furthest along `V`, a step inside that end.
+fn surfvec(
+    p: &mut dyn Problems,
+    law: &Law,
+    subs: Option<&[Option<Law>]>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::build;
+    use crate::frame::{len, unit};
+    use crate::interval::{Interval, RESABS};
+    let s = nth(subs, 0)?;
+    let su = s.derivative(p, 0)?;
+    let sv = s.derivative(p, 1)?;
+    let uv = eval_p(p, nth(subs, 2)?, x, side)?;
+    let (u, v) = match uv.as_slice() {
+        [u, v, ..] => (*u, *v),
+        _ => {
+            return Err(LawError::Crash(
+                "a law with fewer than two outputs gives parameters",
+            ));
+        }
+    };
+    let da = m_v(p, &su, &uv, side)?;
+    let db = m_v(p, &sv, &uv, side)?;
+    let la = len(da);
+    let lb = len(db);
+    let w = m_v(p, nth(subs, 1)?, x, side)?;
+    if !(RESABS > la) && !(RESABS > lb) {
+        let a = unit(da);
+        let b = unit(db);
+        let n = [
+            a[1] * b[2] - b[1] * a[2],
+            a[2] * b[0] - b[2] * a[0],
+            b[1] * a[0] - a[1] * b[0],
+        ];
+        let c = [
+            n[1] * w[2] - n[2] * w[1],
+            n[2] * w[0] - w[2] * n[0],
+            w[1] * n[0] - n[1] * w[0],
+        ];
+        let t = [
+            n[2] * c[1] - n[1] * c[2],
+            n[0] * c[2] - n[2] * c[0],
+            n[1] * c[0] - n[0] * c[1],
+        ];
+        // The two coordinates the normal leans least towards.
+        let (i, j) = if n[2].abs() > n[1].abs() && n[2].abs() > n[0].abs() {
+            (0, 1)
+        } else if n[1].abs() > n[0].abs() {
+            (0, 2)
+        } else {
+            (1, 2)
+        };
+        let det = b[j] * a[i] - a[j] * b[i];
+        let ds = (t[i] * b[j] - t[j] * b[i]) / det;
+        let dt = (t[j] * a[i] - t[i] * a[j]) / det;
+        let l = (dt * dt + ds * ds).sqrt();
+        return Ok(vec![ds / l, dt / l, u, v]);
+    }
+    let mut domain = Interval::EMPTY;
+    crate::domain::term_domain(p, law, 0, &mut domain)?;
+    let (lo, hi) = (domain.low, domain.high);
+    // How far `S` reaches along `V` with one parameter held at `held`, as a law of the other.
+    let reach = |p: &mut dyn Problems, held: f64, first: bool| -> Result<f64> {
+        let held = build::konst(held);
+        let free = build::x(0);
+        let at = if first {
+            build::multi(Class::Vector, vec![held, free])
+        } else {
+            build::multi(Class::Vector, vec![free, held])
+        };
+        let along = build::multi(
+            Class::Vector,
+            vec![build::konst(w[0]), build::konst(w[1]), build::konst(w[2])],
+        );
+        let f = build::multi(
+            Class::Dot,
+            vec![along, build::bin(Class::Composite, s.clone(), at)],
+        );
+        crate::nroot::nmax(p, &f, lo, hi)
+    };
+    if RESABS > lb {
+        let (held, dir) = if (hi - u).abs() > (lo - u).abs() {
+            (lo + RESABS, 1.0)
+        } else {
+            (hi - RESABS, -1.0)
+        };
+        let best = reach(p, held, true)?;
+        Ok(vec![dir, 0.0, u, best])
+    } else {
+        let (held, dir) = if (hi - v).abs() > (lo - v).abs() {
+            (lo + RESABS, 1.0)
+        } else {
+            (hi - RESABS, -1.0)
+        };
+        let best = reach(p, held, false)?;
+        Ok(vec![0.0, dir, best, v])
     }
 }
 

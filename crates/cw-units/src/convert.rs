@@ -11,7 +11,7 @@ pub const INTERNAL_UNITS: &str = "internalUnits";
 pub const DEFAULT_DISTANCE: &str = "DefaultDistance";
 
 /// A resolved unit argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitSpec {
     /// Internal units of whatever dimension the other side has.
     Internal,
@@ -28,7 +28,7 @@ pub fn resolve_units(s: &str, ctx: Option<&UnitContext>) -> Result<UnitSpec, Uni
     match s {
         INTERNAL_UNITS => Ok(UnitSpec::Internal),
         DEFAULT_DISTANCE => ctx
-            .map(|c| UnitSpec::Units(c.length))
+            .map(|c| UnitSpec::Units(c.length.clone()))
             .ok_or(UnitError::NoContext),
         _ => parse_unit(s).map(UnitSpec::Units),
     }

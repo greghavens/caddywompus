@@ -18,10 +18,14 @@ pub(crate) mod cubic;
 pub mod curve;
 #[allow(dead_code)]
 pub mod curve_function;
+/// Lengths along curves, parameters at a length and feet of perpendiculars.
+pub mod curve_length;
 #[allow(dead_code)]
 pub mod cvec;
 #[allow(dead_code)]
 pub(crate) mod discontinuity;
+/// The foot of the perpendicular on an ellipse.
+pub(crate) mod ellipse_perp;
 #[allow(dead_code)]
 pub mod function;
 #[allow(dead_code)]
@@ -47,6 +51,6 @@ pub mod spline_curve;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
 #[allow(dead_code)]
-pub(crate) mod surface;
+pub mod surface;
 #[allow(dead_code)]
 pub(crate) mod svec;

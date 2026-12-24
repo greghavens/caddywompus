@@ -27,7 +27,7 @@ fn user_parameter_creation() {
     // Empty units: a unitless parameter. A string is passed on as typed, unchecked, and
     // read as a unitless value.
     let c = d
-        .add_user_parameter("c", &ValueInput::Real(3.0), "", "")
+        .add_user_parameter("cu", &ValueInput::Real(3.0), "", "")
         .unwrap();
     assert_eq!(d.parameter_unit(c).unwrap(), "");
     close(d.parameter_value(c).unwrap(), 3.0);
@@ -55,13 +55,20 @@ fn user_parameter_creation() {
     assert_eq!(d.parameter_text_value(t).unwrap(), "hello");
     assert_eq!(d.parameter_value(t).unwrap_err().code().value(), 3);
     // Boolean-like words are unitless numbers.
-    let f = d.add_user_parameter("f", &expr("true"), "", "").unwrap();
+    let f = d
+        .add_user_parameter("flag1", &expr("true"), "", "")
+        .unwrap();
     close(d.parameter_value(f).unwrap(), 1.0);
     // Failures: boolean input, bad name and duplicate are bad calls (3); with a unit given,
     // a bad expression and a unit mismatch fail its standardization (6).
     for (name, v, unit, code) in [
         ("x", ValueInput::Boolean(true), "mm", 3),
         ("1x", expr("1"), "mm", 3),
+        // A unit name is not a parameter name, in any case: the reference refuses `c`, `f`
+        // (read as `F`) and `IN`.
+        ("c", expr("1"), "mm", 3),
+        ("f", expr("1"), "mm", 3),
+        ("IN", expr("1"), "mm", 3),
         ("a", expr("1"), "mm", 3),
         ("y", expr("1 +"), "mm", 6),
         ("z", expr("1 kg"), "mm", 6),

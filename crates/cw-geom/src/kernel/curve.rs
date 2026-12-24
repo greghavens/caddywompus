@@ -321,6 +321,32 @@ impl KernelCurve {
         }
     }
 
+    /// The point at `t` by the kernel's position evaluator (the one a law over a curve reads):
+    /// a straight's and an ellipse's [`Self::eval`]; a spline's point within its knot range
+    /// from [`Self::evaluate`], and outside it the end point carried along the end's first
+    /// derivative, `P(e) + P′(e)·(t − e)`. `None` where the kernel reports an error.
+    pub fn eval_position(&self, t: f64) -> Option<[f64; 3]> {
+        match self {
+            Self::Straight { .. } | Self::Ellipse { .. } => self.eval(t).map(|(p, _)| p),
+            Self::Spline { curve, .. } => {
+                let r = curve.parameter_range();
+                if r.start <= t && t <= r.end {
+                    return self.evaluate(t, 0, 0).map(|d| d.point);
+                }
+                let end = if r.start <= t { r.end } else { r.start };
+                let d = self.evaluate(end, 1, 0)?;
+                let dt = t - end;
+                let d1 = d.derivs[0];
+                Some([
+                    d.point[0] + d1[0] * dt,
+                    d.point[1] + d1[1] * dt,
+                    d.point[2] + d1[2] * dt,
+                ])
+            }
+            Self::Evaluated { curve, .. } => curve.evaluate(t, 0, 0).map(|d| d.point),
+        }
+    }
+
     /// The cone holding every tangent direction over the curve's range, narrowed to
     /// `within` when given. `None` where the kernel reports an error.
     ///
@@ -617,7 +643,7 @@ impl KernelCurve {
     ///   a component of `k` outside `±X/D`, or `|k/X|² > 1/D²` (`D = 1/√(3·10²⁰)`) gives
     ///   `(10¹⁰, 10¹⁰, 10¹⁰)`; otherwise `k/X`. A spline that cannot give two derivatives
     ///   gives zero. A curve evaluated outside the crate is taken as a spline.
-    pub(crate) fn eval_curvature(&self, t: f64) -> [f64; 3] {
+    pub fn eval_curvature(&self, t: f64) -> [f64; 3] {
         match self {
             Self::Straight { .. } => [0.0; 3],
             Self::Ellipse {
@@ -709,36 +735,13 @@ impl KernelCurve {
                 major,
                 ratio,
                 ..
-            } => {
-                let d = [pos[0] - centre.x, pos[1] - centre.y, pos[2] - centre.z];
-                let l = normalise(v(*major));
-                let n = v(*normal);
-                let m = [
-                    n[1] * l[2] - n[2] * l[1],
-                    n[2] * l[0] - n[0] * l[2],
-                    n[0] * l[1] - n[1] * l[0],
-                ];
-                let a = d[1] * l[1] + d[0] * l[0] + d[2] * l[2];
-                let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
-                let major_sq = len_sq(v(*major)) * 0.01;
-                let tol = if RESABS * RESABS <= major_sq {
-                    RESABS * RESABS
-                } else {
-                    major_sq
-                };
-                let r2 = b * b + a * a;
-                if tol <= r2 {
-                    let b = b / ratio;
-                    let a = ratio * a;
-                    Some(normalise([
-                        a * m[0] - b * l[0],
-                        a * m[1] - b * l[1],
-                        a * m[2] - b * l[2],
-                    ]))
-                } else {
-                    Some([0.0; 3])
-                }
-            }
+            } => Some(ellipse_point_direction(
+                [centre.x, centre.y, centre.z],
+                v(*normal),
+                v(*major),
+                *ratio,
+                pos,
+            )),
             Self::Evaluated { .. } => None,
             Self::Spline { curve: c, subset } => {
                 let mut t = super::spline_curve::perp_param(c, pos, guess?)?;
@@ -763,6 +766,98 @@ impl KernelCurve {
             }
         }
     }
+}
+
+/// The smallest squared distance from an ellipse's axis at which the kernel gives its
+/// direction and curvature at a point: `min(resabs², |M|²/100)`.
+fn ellipse_point_tol(major: [f64; 3]) -> f64 {
+    let major_sq = len_sq(major) * 0.01;
+    if RESABS * RESABS <= major_sq {
+        RESABS * RESABS
+    } else {
+        major_sq
+    }
+}
+
+/// The unit direction of the ellipse (centre `centre`, unit normal `normal`, major vector
+/// `major`, radius ratio `ratio`) at `pos`, a point on it: with the unit major axis `l`,
+/// `m = N × l`, `a = (P − C)·l` and `b = (P − C)·m`, zero when `a² + b²` is under
+/// [`ellipse_point_tol`], else the unit `(r·a)·m − (b/r)·l`.
+pub(crate) fn ellipse_point_direction(
+    centre: [f64; 3],
+    normal: [f64; 3],
+    major: [f64; 3],
+    ratio: f64,
+    pos: [f64; 3],
+) -> [f64; 3] {
+    let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+    let l = normalise(major);
+    let n = normal;
+    let m = [
+        n[1] * l[2] - n[2] * l[1],
+        n[2] * l[0] - n[0] * l[2],
+        n[0] * l[1] - n[1] * l[0],
+    ];
+    let a = d[1] * l[1] + d[0] * l[0] + d[2] * l[2];
+    let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let tol = ellipse_point_tol(major);
+    let r2 = b * b + a * a;
+    if tol <= r2 {
+        let b = b / ratio;
+        let a = ratio * a;
+        normalise([
+            a * m[0] - b * l[0],
+            a * m[1] - b * l[1],
+            a * m[2] - b * l[2],
+        ])
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// The curvature vector of the ellipse (as in [`ellipse_point_direction`]) at `pos`, a point
+/// on it. With `L = |M|`, `l = M/L`, `m = N × l`, `a = (P − C)·l`, `b = (P − C)·m`: zero when
+/// `a² + b²` is under [`ellipse_point_tol`]; otherwise, with `a′ = a/L`, `b′ = b/(L·r)`,
+/// `A = a′·L·r`, `B = b′·L`, the curvature `k = −L·(L·r)·(b′² + a′²) / (B² + A²)²` and the
+/// vector `(k·A)·l + (k·B)·m`.
+pub(crate) fn ellipse_point_curvature(
+    centre: [f64; 3],
+    normal: [f64; 3],
+    major: [f64; 3],
+    ratio: f64,
+    pos: [f64; 3],
+) -> [f64; 3] {
+    let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+    let big = len_sq(major).sqrt();
+    let minor = big * ratio;
+    let l = [major[0] / big, major[1] / big, major[2] / big];
+    let n = normal;
+    let m = [
+        n[1] * l[2] - n[2] * l[1],
+        n[2] * l[0] - n[0] * l[2],
+        n[0] * l[1] - n[1] * l[0],
+    ];
+    let a = l[1] * d[1] + l[0] * d[0] + l[2] * d[2];
+    let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let tol = ellipse_point_tol(major);
+    let r2 = b * b + a * a;
+    if tol > r2 {
+        return [0.0; 3];
+    }
+    let a = a / big;
+    let b = b / minor;
+    let q = b * b + a * a;
+    let bb = b * big;
+    let aa = a * minor;
+    let den = bb * bb + aa * aa;
+    let k = (-big * minor) * q / (den * den);
+    let ka = k * aa;
+    let kb = k * bb;
+    [
+        ka * l[0] + kb * m[0],
+        ka * l[1] + kb * m[1],
+        ka * l[2] + kb * m[2],
+    ]
 }
 
 #[cfg(test)]

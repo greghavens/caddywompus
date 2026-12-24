@@ -59,7 +59,7 @@ fn unit_side(factors: &[UnitFactor], numerator: bool) -> Vec<(UnitFactor, i32)> 
         side.partition(|f| is_derived(f.unit));
     let mut out: Vec<(UnitFactor, i32)> = Vec::new();
     for f in derived.into_iter().chain(base) {
-        let p = i32::from(f.power).abs();
+        let p = f.power.abs();
         match out.last_mut() {
             Some((g, q)) if g.unit == f.unit && g.prefix == f.prefix => *q += p,
             _ => out.push((*f, p)),
@@ -271,10 +271,10 @@ fn write_literal_number(
                 let _ = write!(out, "{inches}");
             }
             if frac > 0 {
+                // The blank before the fraction stays when there are no whole inches:
+                // `0'- 3/4"`.
                 let (n, d) = reduce(frac, den);
-                if inches > 0 {
-                    out.push(' ');
-                }
+                out.push(' ');
                 let _ = write!(out, "{n}/{d}");
             }
             out.push('"');
@@ -348,7 +348,13 @@ impl Expression {
         settings: &DisplaySettings,
     ) {
         let ann = &self.ann[id as usize];
-        if let Some(u) = ann.adopt.or(pushed) {
+        // A boolean literal read in the expected unit is still written as itself; one given a
+        // unit by the operator around it is wrapped like any other node.
+        if pushed.is_none() && matches!(self.ast.node(id).kind, NodeKind::Bool(_)) {
+            self.write_plain(out, id, settings);
+            return;
+        }
+        if let Some(u) = ann.adopt.clone().or(pushed) {
             self.write_with_unit(out, id, u, settings);
         } else {
             self.write_plain(out, id, settings);
@@ -394,9 +400,31 @@ impl Expression {
                 lhs,
                 rhs,
             } => {
-                self.write_node(out, *lhs, Some(u), settings);
+                self.write_node(out, *lhs, Some(u.clone()), settings);
                 let _ = write!(out, " {} ", op.symbol());
                 self.write_node(out, *rhs, Some(u), settings);
+            }
+            NodeKind::Binary {
+                op:
+                    op @ (BinOp::Gt
+                    | BinOp::Lt
+                    | BinOp::Ge
+                    | BinOp::Le
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::And
+                    | BinOp::Or),
+                lhs,
+                rhs,
+            } => {
+                // The unit reaches the unitless operands of a comparison or a logical operator
+                // too, and the result is then read in it.
+                out.push_str("( ");
+                self.write_operand(out, *lhs, u.clone(), settings);
+                let _ = write!(out, " {} ", op.symbol());
+                self.write_operand(out, *rhs, u.clone(), settings);
+                out.push_str(" ) * 1 ");
+                write_unit(out, &u, settings);
             }
             _ => {
                 out.push_str("( ");
@@ -405,6 +433,19 @@ impl Expression {
                 write_unit(out, &u, settings);
             }
         }
+    }
+
+    /// Writes an operand of a comparison or logical operator read in `u`: with `u` when it is
+    /// unitless, as itself otherwise.
+    fn write_operand(
+        &self,
+        out: &mut String,
+        id: NodeId,
+        u: ComplexUnit,
+        settings: &DisplaySettings,
+    ) {
+        let pushed = dimless(&self.ann[id as usize].ty.unit()).then_some(u);
+        self.write_node(out, id, pushed, settings);
     }
 
     fn write_plain(&self, out: &mut String, id: NodeId, settings: &DisplaySettings) {

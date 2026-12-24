@@ -203,6 +203,48 @@ pub fn map_into_range(lo: f64, hi: f64, p: &mut f64, per: f64, setting: MapSetti
     Some(moved)
 }
 
+/// Moves `*p` by whole periods into `[lo, hi]`; returns whether it ends inside. A move up by
+/// one period that lands further above `hi` than the start lay below `lo` (or a move down by
+/// one that lands further below `lo`) is undone; a longer such move is taken back by one
+/// period.
+pub(crate) fn map_into_interval(lo: f64, hi: f64, p: &mut f64, per: f64) -> Option<bool> {
+    let orig = *p;
+    if lo <= orig && orig <= hi {
+        return Some(true);
+    }
+    let mut moved = 0.0;
+    let mut keep = false;
+    if lo <= orig {
+        if hi < orig {
+            moved = down_to(hi, p, per)? + 0.0;
+            keep = moved != 0.0;
+        }
+    } else {
+        moved = up_to(lo, p, per)? + 0.0;
+        keep = moved != 0.0;
+    }
+    if !keep {
+        *p = orig;
+    }
+    if 0.0 < moved {
+        let v = *p;
+        if v - hi <= (lo - v) + per {
+            return Some(v <= hi);
+        }
+        *p = if moved != 1.0 { v - per } else { orig };
+        return Some(false);
+    }
+    if 0.0 <= moved {
+        return Some(true);
+    }
+    let v = *p;
+    if lo - v <= (v + per) - hi {
+        return Some(lo <= v);
+    }
+    *p = if moved != -1.0 { v + per } else { orig };
+    Some(false)
+}
+
 /// Moves `*p` by whole periods into the period centred on `target`.
 pub fn map_near_target(target: f64, p: &mut f64, per: f64, setting: MapSetting) -> Option<f64> {
     map_into_range(target - per * 0.5, per * 0.5 + target, p, per, setting)

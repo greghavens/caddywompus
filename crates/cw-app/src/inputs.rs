@@ -1264,7 +1264,7 @@ impl CommandInputs {
     /// Code 3 for an input without an expression.
     pub fn set_expression(&mut self, id: InputId, text: &str) -> AppResult<bool> {
         api(|| {
-            let ctx = self.context;
+            let ctx = self.context.clone();
             match &mut self.get_mut(id)?.kind {
                 InputKind::Value {
                     unit_type,

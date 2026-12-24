@@ -1,34 +1,53 @@
-//! Behaviors chosen without confirmation against Fusion. Each test states what the port does
-//! today and what to compare in a differential run; see `UNCERTAIN.md`.
+//! Unit-system rules confirmed against recorded reference results (`formatUnits`,
+//! `evaluateExpression` and `isValidExpression` over every unit spelling with and without
+//! prefixes).
 
-use cw_units::simple::names;
-use cw_units::{Dimensions, SimpleUnit, convert, format_units, parse_unit};
+use cw_units::{Dimensions, SimpleUnit, UnitError, convert, format_units, parse_unit};
 
-#[test]
-#[ignore = "needs differential confirmation"]
-fn unconfirmed_unit_spellings() {
-    // Reference: corroborated only by recorded evidence; its scope of
-    // application is not established. The spellings below are this port's choice. evaluateExpression
-    // ("1 <spelling>", "internalUnits") for each spelling must succeed with the listed unit;
-    // also try the unit-name strings reported by the units manager.
-    assert_eq!(names::CIRCULAR_MIL, ("circularmil", "cmil"));
-    assert_eq!(names::NAUTICAL_MILE, ("nauticalmile", "nmi"));
-    assert_eq!(names::FAHRENHEIT_NAME, "fahrenheit");
-    assert_eq!(names::HORSEPOWER_NAME, "horsepower");
-    assert_eq!(names::STERADIAN_NAME, "steradian");
-    assert_eq!(names::OUNCE_MASS, "ouncemass");
-    assert_eq!(names::TON_FORCE, "tonforce");
-    assert!(parse_unit("nmi").is_ok());
-    // The degree sign is accepted as an alternative spelling of the degree.
-    assert_eq!(parse_unit("°").unwrap().to_string(), "deg");
+fn fmt(s: &str) -> Result<String, UnitError> {
+    let mut out = String::new();
+    format_units(s, &mut out).map(|()| out)
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+fn unit_spellings() {
+    // Recorded: each spelling formats to the abbreviation shown.
+    for (spelling, canonical) in [
+        ("circular_mil", "circular_mil"),
+        ("nauticalMile", "nauticalMile"),
+        ("farenheit", "F"),
+        ("horsepower", "hp"),
+        ("steradian", "sr"),
+        ("ouncemass", "ouncemass"),
+        ("tonforce", "tonforce"),
+        ("Atmospheres", "atm"),
+        ("FluidOunce", "fl_oz"),
+        ("ouncevolume", "fl_oz"),
+        ("°", "deg"),
+        ("\"", "in"),
+        ("$", "dol"),
+    ] {
+        assert_eq!(fmt(spelling).as_deref(), Ok(canonical), "{spelling}");
+    }
+    // Recorded failures: these are not spellings of any unit.
+    for s in [
+        "cmil",
+        "nmi",
+        "circularmil",
+        "fahrenheit",
+        "inches",
+        "%",
+        "1/s",
+    ] {
+        assert!(fmt(s).is_err(), "{s}");
+    }
+    // Empty text is a bad argument (code 3), not a unit string.
+    assert_eq!(fmt(""), Err(UnitError::InvalidArgument));
+}
+
+#[test]
 fn magnitude_prefix_support_set() {
-    // The true/false prefix-support split is confirmed. The expectation is SI-style units only (not inch/foot/degree), which is the
-    // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
-    // parses must equal the units marked as accepting prefixes here.
+    // Recorded: `k<abbreviation>` formats for exactly these units.
     let with: Vec<_> = SimpleUnit::ALL
         .iter()
         .filter(|u| u.def().supports_magnitude)
@@ -37,38 +56,69 @@ fn magnitude_prefix_support_set() {
     assert_eq!(
         with,
         [
-            "A", "cd", "coulomb", "farad", "g", "H", "Hz", "J", "K", "l", "lm", "lx", "m", "mole",
-            "N", "ohm", "Pa", "rad", "s", "S", "sr", "T", "V", "W", "Wb"
+            "A", "bar", "CCS", "CFM", "CIS", "CMH", "cd", "coulomb", "EV", "farad", "GPM", "g",
+            "H", "Hz", "J", "K", "LPH", "l", "lm", "lx", "m", "mps", "mho", "mole", "N", "oersted",
+            "ohm", "Pa", "poise", "rpm", "s", "S", "sr", "T", "V", "W", "Wb", "mH2O"
         ]
     );
+    for u in SimpleUnit::ALL {
+        let short = format!("k{}", u.abbreviation());
+        let long = format!("kilo{}", u.abbreviation());
+        let ok = u.def().supports_magnitude;
+        assert_eq!(fmt(&short).is_ok(), ok, "{short}");
+        assert_eq!(fmt(&long).is_ok(), ok, "{long}");
+    }
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn case_plural_and_juxtaposition_rules() {
-    // The reference
-    // parses "INCH" and "FT" (units without magnitudes) but not "MM"; it parses "kilom" (long prefix + symbol), where this port rejects it:
-    // the assertion below records that known divergence. MM, inches and "N m" failures are confirmed.
-    assert!(parse_unit("MM").is_err());
-    assert!(parse_unit("inches").is_err());
-    assert!(parse_unit("N m").is_err());
-    assert!(parse_unit("kilom").is_err());
+fn case_prefix_and_juxtaposition_rules() {
+    // Recorded: a long prefix goes with an abbreviation and a short one with a name; micro
+    // has no short form; the case-insensitive fallback takes units without prefixes only.
+    assert_eq!(fmt("kilom").as_deref(), Ok("km"));
+    assert_eq!(fmt("kmeter").as_deref(), Ok("km"));
+    assert_eq!(fmt("microm").as_deref(), Ok("microm"));
+    assert!(fmt("um").is_err());
+    assert!(fmt("µm").is_err());
+    assert_eq!(fmt("INCH").as_deref(), Ok("in"));
+    assert_eq!(fmt("Grad").as_deref(), Ok("grad"));
+    assert_eq!(fmt("hR").as_deref(), Ok("hr"));
+    assert_eq!(fmt("nauticalmile").as_deref(), Ok("nauticalMile"));
+    assert!(fmt("MM").is_err());
+    assert!(fmt("kdeg").is_err());
+    assert!(fmt("krad").is_err());
+    // Juxtaposed units multiply.
+    assert_eq!(fmt("N m").as_deref(), Ok("N m"));
+    assert_eq!(fmt("N*m").as_deref(), Ok("N m"));
+    // Parsing stops at the first token the grammar cannot take.
+    assert_eq!(fmt("km/h").as_deref(), Ok("km"));
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+fn a_prefixed_unit_once_read_joins_the_lookup() {
+    // Recorded: after `fT` (femtotesla) has been read, `FT` matches it and the foot
+    // case-insensitively and resolves to nothing.
+    assert_eq!(fmt("fT").as_deref(), Ok("fT"));
+    assert!(fmt("FT").is_err());
+    // Its long-prefixed name is now a spelling of its own.
+    assert_eq!(fmt("femtotesla").as_deref(), Ok("fT"));
+    // A prefix in front of a prefixed unit gives nothing.
+    assert!(fmt("kfT").is_err());
+}
+
+#[test]
 fn canonical_spacing_matches_format_units() {
-    // The " / " spacing and the |power| exponent rule are confirmed by recorded
-    // formatUnits outputs (see parse_convert.rs::canonical_spacing_recorded_format_units_outputs);
-    // those outputs contain no multiplication, so the " * " spacing is unrecorded, and so are
-    // the paren form for a multi-factor denominator and the empty-numerator form.
-    // formatUnits("kg/(m*s)") and formatUnits("1/s") under Fusion.
-    let mut s = String::new();
-    format_units("kg/(m*s)", &mut s).unwrap();
-    assert_eq!(s, "kg / (m * s)");
-    s.clear();
-    format_units("1/s", &mut s).unwrap();
-    assert_eq!(s, "1 / s");
+    // Recorded: units joined by blanks, derived units before base units, repeats collapsed to
+    // a power, a denominator of several units in parentheses.
+    for (input, canonical) in [
+        ("kg/(m*s)", "kg / (m s)"),
+        ("kg/m/s", "kg / (m s)"),
+        ("kg*m", "kg m"),
+        ("kg/m^3", "kg / m^3"),
+        ("m*N", "N m"),
+        ("m*m*kg", "m^2 kg"),
+    ] {
+        assert_eq!(fmt(input).as_deref(), Ok(canonical), "{input}");
+    }
 }
 
 #[test]
@@ -81,23 +131,17 @@ fn temperature_offset_in_compound_units() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn independent_dimensions() {
-    // Confirmed: angle, solid angle, currency, percentage and pieces are separate unit types, so
-    // % and rad are not compatible with a plain number. Unconfirmed: the exposure value's
-    // quantity assignment (the reference shows conversion 1.0 / offset 0 for it). Check whether percent, pieces, currency and angle
-    // are compatible with a plain number (evaluateExpression("50 %", "") and ("1 rad", "")) and
-    // where EV sits. Here they are independent.
-    let pct = parse_unit("%").unwrap().dimensions();
-    assert_eq!(pct.0[Dimensions::PERCENTAGE], 1);
-    assert!(convert(1.0, "%", "", None).is_err());
+    // Recorded: percent, angle and exposure value are not plain numbers (`50 %`, `1 rad` and
+    // `1 EV` are not valid where a length or a plain number is expected), and `EV` formats as
+    // a unit of its own.
+    let pct = parse_unit("%");
+    assert!(pct.is_err());
     assert!(convert(1.0, "rad", "", None).is_err());
-    // The exposure value is grouped with luminous intensity.
-    assert!(
-        parse_unit("EV")
-            .unwrap()
-            .is_dimensionally_equivalent(&parse_unit("cd").unwrap())
-    );
+    assert!(convert(1.0, "EV", "", None).is_err());
+    assert_eq!(fmt("EV").as_deref(), Ok("EV"));
+    let ev = parse_unit("EV").unwrap().dimensions();
+    assert_ne!(ev, Dimensions::default());
 }
 
 #[test]

@@ -95,7 +95,7 @@ proptest! {
     #[test]
     fn standardized_text_round_trips(src in expr()) {
         let mmu = Expected::Unit(common::u("mm"));
-        if let Some(e) = compile(&src, mmu) {
+        if let Some(e) = compile(&src, mmu.clone()) {
             let text = e.standardized();
             let again = compile(&text, mmu).expect("canonical text compiles");
             // Units keep their factors as written (`( a / b ) * 1 mm` is mm mm / cm when a and

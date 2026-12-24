@@ -538,6 +538,14 @@ impl Sketch {
         SketchTexts::new(&self.entities)
     }
 
+    /// Whether the sketch is a 3D sketch: some point, curve or text of it fails its `is2D`
+    /// test (§9.5, U-29). A sketch is not 3D by kind; it becomes 3D as soon as one of its
+    /// entities leaves the sketch X-Y plane, and 2D again when none does.
+    #[must_use]
+    pub fn is_3d(&self) -> bool {
+        self.entities.iter().any(|e| !e.is2d())
+    }
+
     /// The geometric constraints the sketch's operations created.
     #[must_use]
     pub fn constraints(&self) -> &[GeometricConstraint] {

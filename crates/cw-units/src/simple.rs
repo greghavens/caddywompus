@@ -5,6 +5,12 @@
 //! angle rad, temperature K, current A, amount mol, luminous intensity cd; derived quantities
 //! follow (force kg·cm/s², pressure kg/(cm·s²), energy kg·cm²/s², power kg·cm²/s³, volume cm³,
 //! speed cm/s, and so on).
+//!
+//! Every unit has four spellings the parser looks up (name, abbreviation, display symbol and
+//! alternative name; the last two are often empty), whether it accepts magnitude prefixes, and
+//! whether it is a base unit (a unit of one of the base quantities: length, mass, time, angle,
+//! temperature, current, amount, luminous intensity, currency, percentage, pieces). Canonical
+//! unit text writes derived units before base units.
 
 use crate::dims::Quantity;
 
@@ -13,9 +19,11 @@ use crate::dims::Quantity;
 pub struct SimpleUnitDef {
     /// Spelled-out name (for example `inch`).
     pub name: &'static str,
-    /// Symbol, also the abbreviation (for example `in`).
-    pub symbol: &'static str,
-    /// Alternative spelling the parser accepts (for example `"` for the inch).
+    /// Abbreviation, as used in canonical unit text (for example `in`).
+    pub abbreviation: &'static str,
+    /// Display symbol, also a spelling the parser accepts (for example `"` for the inch).
+    pub symbol: Option<&'static str>,
+    /// Alternative name the parser accepts (for example `ccs` for `CCS`).
     pub alternative: Option<&'static str>,
     /// Quantity measured.
     pub quantity: Quantity,
@@ -25,10 +33,12 @@ pub struct SimpleUnitDef {
     pub offset: f64,
     /// Whether magnitude prefixes (`k`, `m`, `M`, ...) may be attached.
     pub supports_magnitude: bool,
+    /// Whether the unit measures a base quantity.
+    pub base: bool,
 }
 
 macro_rules! simple_units {
-    ($( $(#[$m:meta])* $variant:ident = ($name:expr, $sym:expr, $alt:expr, $q:ident, $conv:expr, $off:expr, $mag:expr) ),* $(,)?) => {
+    ($( $(#[$m:meta])* $variant:ident = ($name:expr, $abbr:expr, $sym:expr, $alt:expr, $q:ident, $conv:expr, $off:expr, $mag:expr, $base:expr) ),* $(,)?) => {
         /// The simple units.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[repr(u8)]
@@ -40,12 +50,14 @@ macro_rules! simple_units {
         pub static SIMPLE_UNITS: [SimpleUnitDef; SimpleUnit::COUNT] = [
             $( SimpleUnitDef {
                 name: $name,
+                abbreviation: $abbr,
                 symbol: $sym,
                 alternative: $alt,
                 quantity: Quantity::$q,
                 conversion: $conv,
                 offset: $off,
                 supports_magnitude: $mag,
+                base: $base,
             }, )*
         ];
 
@@ -56,212 +68,194 @@ macro_rules! simple_units {
     };
 }
 
+#[rustfmt::skip]
 simple_units! {
     /// Acre.
-    Acre = ("acre", "acre", None, Area, 40468564.224, 0.0, false),
+    Acre = ("acre", "acre", None, None, Area, 40468564.224, 0.0, false, false),
     /// Ampere.
-    Amp = ("ampere", "A", None, Current, 1.0, 0.0, true),
+    Amp = ("ampere", "A", None, None, Current, 1.0, 0.0, true, true),
     /// Standard atmosphere.
-    Atm = ("atm", "atm", None, Pressure, 1013.25, 0.0, false),
+    Atm = ("Atmospheres", "atm", None, Some("atm"), Pressure, 1013.25, 0.0, false, false),
     /// British thermal unit.
-    Btu = ("Btu", "Btu", None, Energy, 10550558.5262, 0.0, false),
+    Btu = ("BritishThermalUnit", "Btu", None, Some("Btu"), Energy, 10550558.5262, 0.0, false, false),
     /// Bar.
-    Bar = ("bar", "bar", None, Pressure, 1000.0, 0.0, false),
+    Bar = ("bar", "bar", None, None, Pressure, 1000.0, 0.0, true, false),
     /// Cubic centimetre per second.
-    Ccs = ("ccs", "CCS", None, FlowRate, 1.0, 0.0, false),
+    Ccs = ("CubicCentimetersPerSecond", "CCS", None, Some("ccs"), FlowRate, 1.0, 0.0, true, false),
     /// Cubic foot per minute.
-    Cfm = ("cfm", "CFM", None, FlowRate, 471.9474432, 0.0, false),
+    Cfm = ("CubicFeetPerMinute", "CFM", None, Some("cfm"), FlowRate, 471.9474432, 0.0, true, false),
     /// Cubic inch per second.
-    Cis = ("cis", "CIS", None, FlowRate, 16.387064, 0.0, false),
+    Cis = ("CubicInchesPerSecond", "CIS", None, Some("cis"), FlowRate, 16.387064, 0.0, true, false),
     /// Cubic metre per hour.
-    Cmh = ("cmh", "CMH", None, FlowRate, 277.77777777777777, 0.0, false),
+    Cmh = ("CubicMetersPerHour", "CMH", None, Some("cmh"), FlowRate, 277.77777777777777, 0.0, true, false),
     /// Calorie.
-    Calorie = ("calorie", "calorie", None, Energy, 41840.0, 0.0, false),
+    Calorie = ("calorie", "calorie", None, None, Energy, 41840.0, 0.0, false, false),
     /// Candela.
-    Candela = ("candela", "cd", None, Luminosity, 1.0, 0.0, true),
+    Candela = ("candela", "cd", None, None, Luminosity, 1.0, 0.0, true, true),
     /// Degree Celsius.
-    Celsius = ("celsius", "C", None, Temperature, 1.0, 273.15, false),
+    Celsius = ("celsius", "C", None, None, Temperature, 1.0, 273.15, false, true),
     /// Circular mil.
-    CircularMil = (names::CIRCULAR_MIL.0, names::CIRCULAR_MIL.1, None, Area, 5.067074791e-06, 0.0, false),
+    CircularMil = ("circular_mil", "circular_mil", None, None, Area, 5.067074791e-06, 0.0, false, false),
     /// Coulomb.
-    Coulomb = ("coulomb", "coulomb", None, Charge, 1.0, 0.0, true),
+    Coulomb = ("coulomb", "coulomb", None, None, Charge, 1.0, 0.0, true, false),
     /// US cup.
-    Cup = ("cup", "cup", None, Volume, 236.5882365, 0.0, false),
+    Cup = ("cup", "cup", None, None, Volume, 236.5882365, 0.0, false, false),
     /// Degree of angle.
-    Degree = ("degree", "deg", None, Angle, 0.017453292519943295, 0.0, false),
+    Degree = ("degree", "deg", Some("°"), None, Angle, 0.017453292519943295, 0.0, false, true),
     /// Dollar.
-    Dollar = ("dollar", "dol", Some("$"), Currency, 1.0, 0.0, false),
+    Dollar = ("dollar", "dol", Some("$"), None, Currency, 1.0, 0.0, false, true),
     /// Dyne.
-    Dyne = ("dyne", "dyne", None, Force, 0.001, 0.0, false),
+    Dyne = ("dyne", "dyne", None, None, Force, 0.001, 0.0, false, false),
     /// Erg.
-    Erg = ("erg", "erg", None, Energy, 0.001, 0.0, false),
+    Erg = ("erg", "erg", None, None, Energy, 0.001, 0.0, false, false),
     /// Exposure value.
-    ExposureValue = ("EV", "EV", None, Luminosity, 1.0, 0.0, false),
+    ExposureValue = ("ExposureValue", "EV", None, None, Luminosity, 1.0, 0.0, true, true),
     /// Farad.
-    Farad = ("farad", "farad", None, Capacitance, 0.0001, 0.0, true),
+    Farad = ("farad", "farad", None, None, Capacitance, 0.0001, 0.0, true, false),
     /// Degree Fahrenheit.
-    Fahrenheit = (names::FAHRENHEIT_NAME, "F", None, Temperature, 0.5555555555555556, 255.3722222222222, false),
+    Fahrenheit = ("farenheit", "F", None, None, Temperature, 0.5555555555555556, 255.3722222222222, false, true),
     /// Foot per second.
-    FeetPerSecond = ("fps", "fps", None, Speed, 30.48, 0.0, false),
+    FeetPerSecond = ("FeetPerSecond", "fps", None, None, Speed, 30.48, 0.0, false, false),
     /// Foot.
-    Foot = ("foot", "ft", None, Length, 30.48, 0.0, false),
+    Foot = ("foot", "ft", None, None, Length, 30.48, 0.0, false, true),
     /// Foot of water.
-    FtH2O = ("ftH2O", "ftH2O", None, Pressure, 29.8906692, 0.0, false),
+    FtH2O = ("FeetOfWater", "ftH2O", None, Some("ftH2O"), Pressure, 29.8906692, 0.0, false, false),
     /// Foot per minute.
-    FtPerMin = ("ftpm", "ftpm", None, Speed, 0.508, 0.0, false),
+    FtPerMin = ("FeetPerMinute", "ftpm", None, None, Speed, 0.508, 0.0, false, false),
     /// US gallon per minute.
-    Gpm = ("gpm", "GPM", None, FlowRate, 63.090196399999996, 0.0, false),
+    Gpm = ("GallonsPerMinute", "GPM", None, Some("gpm"), FlowRate, 63.090196399999996, 0.0, true, false),
     /// US gallon.
-    Gallon = ("gallon", "gal", None, Volume, 3785.411784, 0.0, false),
+    Gallon = ("gallon", "gal", None, None, Volume, 3785.411784, 0.0, false, false),
     /// Gamma (nanotesla).
-    Gamma = ("gamma", "gamma", None, MagneticField, 1e-09, 0.0, false),
+    Gamma = ("gamma", "gamma", None, None, MagneticField, 1e-09, 0.0, false, false),
     /// Gauss.
-    Gauss = ("gauss", "gauss", None, MagneticField, 0.0001, 0.0, false),
+    Gauss = ("gauss", "gauss", None, None, MagneticField, 0.0001, 0.0, false, false),
     /// Grad.
-    Grad = ("grad", "grad", None, Angle, 0.015707963267948967, 0.0, false),
+    Grad = ("grad", "grad", None, None, Angle, 0.015707963267948967, 0.0, false, true),
     /// Gram.
-    Gram = ("gram", "g", None, Mass, 0.001, 0.0, true),
+    Gram = ("gram", "g", None, None, Mass, 0.001, 0.0, true, true),
     /// Henry.
-    Henry = ("henry", "H", None, Inductance, 10000.0, 0.0, true),
+    Henry = ("henry", "H", None, None, Inductance, 10000.0, 0.0, true, false),
     /// Hertz.
-    Hertz = ("hertz", "Hz", None, Frequency, 1.0, 0.0, true),
+    Hertz = ("hertz", "Hz", None, None, Frequency, 1.0, 0.0, true, false),
     /// Horsepower.
-    HorsePower = (names::HORSEPOWER_NAME, "hp", None, Power, 7456998.71582, 0.0, false),
+    HorsePower = ("horsepower", "hp", None, None, Power, 7456998.71582, 0.0, false, false),
     /// Hour.
-    Hour = ("hour", "hr", None, Time, 3600.0, 0.0, false),
+    Hour = ("hour", "hr", None, None, Time, 3600.0, 0.0, false, true),
     /// Inch of water.
-    InH2O = ("inH2O", "inH2O", None, Pressure, 2.4908891, 0.0, false),
+    InH2O = ("InchesOfWater", "inH2O", None, Some("inH2O"), Pressure, 2.4908891, 0.0, false, false),
     /// Inch of mercury.
-    InHg = ("inHg", "inHg", None, Pressure, 33.86388, 0.0, false),
+    InHg = ("InchesOfMercury", "inHg", None, Some("inHg"), Pressure, 33.86388, 0.0, false, false),
     /// Inch per minute.
-    InPerMin = ("inpm", "inpm", None, Speed, 0.042333333333333334, 0.0, false),
+    InPerMin = ("InchesPerMinute", "inpm", None, None, Speed, 0.042333333333333334, 0.0, false, false),
     /// Inch.
-    Inch = ("inch", "in", Some("\""), Length, 2.54, 0.0, false),
+    Inch = ("inch", "in", Some("\""), None, Length, 2.54, 0.0, false, true),
     /// Joule.
-    Joule = ("joule", "J", None, Energy, 10000.0, 0.0, true),
+    Joule = ("joule", "J", None, None, Energy, 10000.0, 0.0, true, false),
     /// Kilopound per square inch.
-    Ksi = ("ksi", "ksi", None, Pressure, 68947.57293178, 0.0, false),
+    Ksi = ("KilopoundsPerSquareInch", "ksi", None, Some("ksi"), Pressure, 68947.57293178, 0.0, false, false),
     /// Kelvin.
-    Kelvin = ("kelvin", "K", None, Temperature, 1.0, 0.0, true),
+    Kelvin = ("kelvin", "K", None, None, Temperature, 1.0, 0.0, true, true),
     /// Knot.
-    Knot = ("Knots", "knots", None, Speed, 51.44444444444444, 0.0, false),
+    Knot = ("Knots", "knots", None, None, Speed, 51.44444444444444, 0.0, false, false),
     /// Litre per hour.
-    Lph = ("lph", "LPH", None, FlowRate, 0.2777777777777778, 0.0, false),
+    Lph = ("LitersPerHour", "LPH", None, Some("lph"), FlowRate, 0.2777777777777778, 0.0, true, false),
     /// Pound-force.
-    LbForce = ("lbforce", "lbforce", None, Force, 444.82216152605, 0.0, false),
+    LbForce = ("lbforce", "lbforce", None, None, Force, 444.82216152605, 0.0, false, false),
     /// Litre.
-    Liter = ("liter", "l", None, Volume, 1000.0, 0.0, true),
+    Liter = ("liter", "l", None, None, Volume, 1000.0, 0.0, true, false),
     /// Lumen.
-    Lumen = ("lumen", "lm", None, LuminousFlux, 1.0, 0.0, true),
+    Lumen = ("lumen", "lm", None, None, LuminousFlux, 1.0, 0.0, true, false),
     /// Lux.
-    Lux = ("lux", "lx", None, Illuminance, 0.0001, 0.0, true),
+    Lux = ("lux", "lx", None, None, Illuminance, 0.0001, 0.0, true, false),
     /// Millimetre per minute.
-    MmPerMin = ("mmpm", "mmpm", None, Speed, 0.0016666666666666668, 0.0, false),
+    MmPerMin = ("MillimetersPerMinute", "mmpm", None, None, Speed, 0.0016666666666666668, 0.0, false, false),
     /// Metre per minute.
-    MPerMin = ("mpm", "mpm", None, Speed, 1.6666666666666667, 0.0, false),
+    MPerMin = ("MetersPerMinute", "mpm", None, None, Speed, 1.6666666666666667, 0.0, false, false),
     /// Maxwell.
-    Maxwell = ("maxwell", "maxwell", None, MagneticFlux, 0.0001, 0.0, false),
+    Maxwell = ("maxwell", "maxwell", None, None, MagneticFlux, 0.0001, 0.0, false, false),
     /// Metre.
-    Meter = ("meter", "m", None, Length, 100.0, 0.0, true),
+    Meter = ("meter", "m", None, None, Length, 100.0, 0.0, true, true),
     /// Metre per second.
-    MetersPerSecond = ("mps", "mps", None, Speed, 100.0, 0.0, false),
+    MetersPerSecond = ("MetersPerSecond", "mps", None, None, Speed, 100.0, 0.0, true, false),
     /// Mho.
-    Mho = ("mho", "mho", None, Conductance, 0.0001, 0.0, false),
+    Mho = ("mho", "mho", None, None, Conductance, 0.0001, 0.0, true, false),
     /// Micron.
-    Micron = ("micron", "micron", None, Length, 0.0001, 0.0, false),
+    Micron = ("micron", "micron", Some("µ"), None, Length, 0.0001, 0.0, false, true),
     /// Mil (thousandth of an inch).
-    Mil = ("mil", "mil", None, Length, 0.00254, 0.0, false),
+    Mil = ("mil", "mil", None, None, Length, 0.00254, 0.0, false, true),
     /// Mile.
-    Mile = ("mile", "mi", None, Length, 160934.4, 0.0, false),
+    Mile = ("mile", "mi", None, None, Length, 160934.4, 0.0, false, true),
     /// Mile per hour.
-    MilesPerHour = ("mph", "mph", None, Speed, 44.704, 0.0, false),
+    MilesPerHour = ("MilesPerHour", "mph", None, None, Speed, 44.704, 0.0, false, false),
     /// Minute.
-    Minute = ("minute", "min", None, Time, 60.0, 0.0, false),
+    Minute = ("minute", "min", None, None, Time, 60.0, 0.0, false, true),
     /// Mole.
-    Mole = ("Mole", "mole", None, Substance, 1.0, 0.0, true),
+    Mole = ("Mole", "mole", None, None, Substance, 1.0, 0.0, true, true),
     /// Nautical mile.
-    NauticalMile = (names::NAUTICAL_MILE.0, names::NAUTICAL_MILE.1, None, Length, 185200.0, 0.0, false),
+    NauticalMile = ("nauticalMile", "nauticalMile", None, None, Length, 185200.0, 0.0, false, true),
     /// Newton.
-    Newton = ("newton", "N", None, Force, 100.0, 0.0, true),
+    Newton = ("newton", "N", None, None, Force, 100.0, 0.0, true, false),
     /// Oersted.
-    Oersted = ("oersted", "oersted", None, MagnetizingField, 0.79577472, 0.0, false),
+    Oersted = ("oersted", "oersted", None, None, MagnetizingField, 0.79577472, 0.0, true, false),
     /// Ohm.
-    Ohm = ("ohm", "ohm", None, Resistance, 10000.0, 0.0, true),
+    Ohm = ("ohm", "ohm", None, None, Resistance, 10000.0, 0.0, true, false),
     /// Ounce-force.
-    OunceForce = ("ounceforce", "ounceforce", None, Force, 27.801385095, 0.0, false),
+    OunceForce = ("ounceforce", "ounceforce", None, None, Force, 27.801385095, 0.0, false, false),
     /// Ounce (mass).
-    OunceMass = (names::OUNCE_MASS, names::OUNCE_MASS, None, Mass, 0.028349523125, 0.0, false),
+    OunceMass = ("ouncemass", "ouncemass", None, None, Mass, 0.028349523125, 0.0, false, true),
     /// US fluid ounce.
-    OunceVolume = ("fl_oz", "fl_oz", None, Volume, 29.5735295625, 0.0, false),
+    OunceVolume = ("FluidOunce", "fl_oz", None, Some("ouncevolume"), Volume, 29.5735295625, 0.0, false, false),
     /// Pound per square foot.
-    Psf = ("psf", "psf", None, Pressure, 0.47880259, 0.0, false),
+    Psf = ("PoundsPerSquareFoot", "psf", None, Some("psf"), Pressure, 0.47880259, 0.0, false, false),
     /// Pound per square inch.
-    Psi = ("psi", "psi", None, Pressure, 68.94757293178, 0.0, false),
+    Psi = ("PoundsPerSquareInch", "psi", None, Some("psi"), Pressure, 68.94757293178, 0.0, false, false),
     /// Pascal.
-    Pascal = ("pascal", "Pa", None, Pressure, 0.01, 0.0, true),
+    Pascal = ("pascal", "Pa", None, None, Pressure, 0.01, 0.0, true, false),
     /// Percent.
-    Percentage = ("percent", "%", None, Percentage, 0.01, 0.0, false),
+    Percentage = ("percent", "%", None, None, Percentage, 0.01, 0.0, false, true),
     /// Pieces.
-    Pieces = ("pieces", "pcs", None, Pieces, 1.0, 0.0, false),
+    Pieces = ("pieces", "pcs", None, None, Pieces, 1.0, 0.0, false, true),
     /// US pint.
-    Pint = ("pint", "pt", None, Volume, 473.176473, 0.0, false),
+    Pint = ("pint", "pt", None, None, Volume, 473.176473, 0.0, false, false),
     /// Poise.
-    Poise = ("poise", "poise", None, Viscosity, 0.001, 0.0, false),
+    Poise = ("poise", "poise", None, None, Viscosity, 0.001, 0.0, true, false),
     /// Pound (mass).
-    PoundMass = ("lbmass", "lbmass", None, Mass, 0.45359237, 0.0, false),
+    PoundMass = ("lbmass", "lbmass", None, None, Mass, 0.45359237, 0.0, false, true),
     /// US quart.
-    Quart = ("quart", "qt", None, Volume, 946.352946, 0.0, false),
+    Quart = ("quart", "qt", None, None, Volume, 946.352946, 0.0, false, false),
     /// Radian.
-    Radian = ("radian", "rad", None, Angle, 1.0, 0.0, true),
+    Radian = ("radian", "rad", None, None, Angle, 1.0, 0.0, false, true),
     /// Degree Rankine.
-    Rankine = ("rankine", "R", None, Temperature, 0.5555555555555556, 0.0, false),
+    Rankine = ("rankine", "R", None, None, Temperature, 0.5555555555555556, 0.0, false, true),
     /// Revolution per minute.
-    Rpm = ("rpm", "rpm", None, AngularVelocity, 0.10471975511965977, 0.0, false),
+    Rpm = ("RevolutionsPerMinute", "rpm", None, Some("rpm"), AngularVelocity, 0.10471975511965977, 0.0, true, false),
     /// Second.
-    Second = ("second", "s", None, Time, 1.0, 0.0, true),
+    Second = ("second", "s", None, None, Time, 1.0, 0.0, true, true),
     /// Siemens.
-    Siemens = ("siemens", "S", None, Conductance, 0.0001, 0.0, true),
+    Siemens = ("siemens", "S", None, None, Conductance, 0.0001, 0.0, true, false),
     /// Slug.
-    Slug = ("slug", "slug", None, Mass, 14.5939029372, 0.0, false),
+    Slug = ("slug", "slug", None, None, Mass, 14.5939029372, 0.0, false, true),
     /// Steradian.
-    Steradian = (names::STERADIAN_NAME, "sr", None, SolidAngle, 1.0, 0.0, true),
+    Steradian = ("steradian", "sr", None, None, SolidAngle, 1.0, 0.0, true, false),
     /// Tesla.
-    Tesla = ("tesla", "T", None, MagneticField, 1.0, 0.0, true),
+    Tesla = ("tesla", "T", None, None, MagneticField, 1.0, 0.0, true, false),
     /// Ton-force (short ton).
-    TonForce = (names::TON_FORCE, names::TON_FORCE, None, Force, 889644.3230521, 0.0, false),
+    TonForce = ("tonforce", "tonforce", None, None, Force, 889644.3230521, 0.0, false, false),
     /// Ton (short ton, mass).
-    TonMass = ("tonmass", "tonmass", None, Mass, 907.18474, 0.0, false),
+    TonMass = ("tonmass", "tonmass", None, None, Mass, 907.18474, 0.0, false, true),
     /// Volt.
-    Volt = ("volt", "V", None, ElectromotiveForce, 10000.0, 0.0, true),
+    Volt = ("volt", "V", None, None, ElectromotiveForce, 10000.0, 0.0, true, false),
     /// Watt.
-    Watt = ("watt", "W", None, Power, 10000.0, 0.0, true),
+    Watt = ("watt", "W", None, None, Power, 10000.0, 0.0, true, false),
     /// Weber.
-    Weber = ("weber", "Wb", None, MagneticFlux, 10000.0, 0.0, true),
+    Weber = ("weber", "Wb", None, None, MagneticFlux, 10000.0, 0.0, true, false),
     /// Yard.
-    Yard = ("yard", "yd", None, Length, 91.44, 0.0, false),
+    Yard = ("yard", "yd", None, None, Length, 91.44, 0.0, false, true),
     /// Metre of water.
-    MH2O = ("mH2O", "mH2O", None, Pressure, 98.0665, 0.0, false),
+    MH2O = ("MetersOfWater", "mH2O", None, Some("mH2O"), Pressure, 98.0665, 0.0, true, false),
     /// Millimetre of mercury.
-    MmHg = ("mmHg", "mmHg", None, Pressure, 1.33322387415, 0.0, false),
-}
-
-/// Spellings that are not confirmed against the reference (see `UNCERTAIN.md`). Each is the
-/// most plausible choice and is isolated here.
-pub mod names {
-    /// Name and symbol of the circular mil.
-    pub const CIRCULAR_MIL: (&str, &str) = ("circularmil", "cmil");
-    /// Name and symbol of the nautical mile.
-    pub const NAUTICAL_MILE: (&str, &str) = ("nauticalmile", "nmi");
-    /// Name of the degree Fahrenheit (its symbol is `F`).
-    pub const FAHRENHEIT_NAME: &str = "fahrenheit";
-    /// Name of the horsepower (its symbol is `hp`).
-    pub const HORSEPOWER_NAME: &str = "horsepower";
-    /// Name of the steradian (its symbol is `sr`).
-    pub const STERADIAN_NAME: &str = "steradian";
-    /// Name and symbol of the ounce (mass).
-    pub const OUNCE_MASS: &str = "ouncemass";
-    /// Name and symbol of the ton-force (the ounce-force is confirmed as `ounceforce`).
-    pub const TON_FORCE: &str = "tonforce";
+    MmHg = ("MillimetersOfMercury", "mmHg", None, Some("mmHg"), Pressure, 1.33322387415, 0.0, false, false),
 }
 
 impl SimpleUnit {
@@ -300,7 +294,7 @@ impl SimpleUnit {
     #[inline]
     #[must_use]
     pub fn abbreviation(self) -> &'static str {
-        self.def().symbol
+        self.def().abbreviation
     }
 
     /// The spelled-out name.

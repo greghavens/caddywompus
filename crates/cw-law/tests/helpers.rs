@@ -199,3 +199,36 @@ fn multi_cur_differentiates_segment_by_segment() {
         &[0.0, 1.0, 0.0]
     ));
 }
+
+#[test]
+fn surfvec_projects_a_vector_onto_the_parameters() {
+    let v = at("SURFVEC(VEC(X,Y,0),VEC(1,2,3),VEC(X,0))", &[0.25]);
+    let l = 5f64.sqrt();
+    assert!(close(&v, &[1.0 / l, 2.0 / l, 0.25, 0.0]), "{v:?}");
+    let v = at("SURFVEC(VEC(X,X+Y,Y),VEC(0,1,1),VEC(X,X))", &[0.5]);
+    assert!(close(&v, &[0.0, 1.0, 0.5, 0.5]), "{v:?}");
+}
+
+#[test]
+fn surfvec_steps_off_a_degenerate_parameter() {
+    // Where one parameter's derivative vanishes the direction is the other parameter's,
+    // pointing in from the nearer end of the domain (here the unbounded one, read as [1, 0]),
+    // and the vanishing parameter is where the surface, a step inside that end, reaches
+    // furthest along the vector.
+    let v = at("SURFVEC(VEC(X*Y,Y,0),VEC(1,2,3),VEC(X,0))", &[0.5]);
+    assert_eq!(v, vec![0.0, -1.0, 0.0, 0.0]);
+    let v = at(
+        "SURFVEC(VEC(X*Y,Y,Y*(X-0.3)*(X-0.3)),VEC(0,0,1),VEC(X,0))",
+        &[0.5],
+    );
+    assert_eq!(&v[..2], &[0.0, -1.0]);
+    assert!((v[2] - 0.3).abs() < 1e-7 && v[3] == 0.0, "{v:?}");
+    let v = at("SURFVEC(VEC(X,X*Y,0),VEC(1,2,3),VEC(0,X))", &[0.5]);
+    assert_eq!(v, vec![-1.0, 0.0, 0.0, 0.0]);
+    let v = at(
+        "SURFVEC(VEC(X,X*Y,X*(Y-0.7)*(Y-0.7)),VEC(0,0,1),VEC(0,X))",
+        &[0.5],
+    );
+    assert_eq!(&v[..3], &[-1.0, 0.0, 0.0]);
+    assert!((v[3] - 0.7).abs() < 1e-7, "{v:?}");
+}
