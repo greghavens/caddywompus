@@ -30,6 +30,7 @@ mod inspect;
 pub mod labels;
 pub mod material_dialogs;
 pub mod materials;
+pub mod mcp_prefs;
 pub mod menu_commands;
 pub mod modeling;
 mod params_dialog;

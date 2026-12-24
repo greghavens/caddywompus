@@ -377,6 +377,8 @@ pub struct Shell {
     pub services: Option<crate::services::Services>,
     /// The Text Commands palette, once the services run.
     pub(crate) text_palette: Option<crate::text_palette::TextPalette>,
+    /// The MCP options while the Preferences dialog is open.
+    pub(crate) mcp_prefs: Option<crate::mcp_prefs::McpPrefs>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -486,6 +488,7 @@ impl Shell {
             body_dialog: None,
             services: None,
             text_palette: None,
+            mcp_prefs: None,
         }
     }
 
