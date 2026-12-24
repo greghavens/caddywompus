@@ -796,9 +796,15 @@ impl TextCommandProcessor {
         let wanted = text.to_lowercase();
         let mut out = format!("Commands contain {trimmed}\r\n");
         let mut count = 0;
-        for command in self.state.borrow().commands.values().cloned().collect::<Vec<_>>() {
-            if !command.is_available()
-                || !command.spec.full_name().to_lowercase().contains(&wanted)
+        for command in self
+            .state
+            .borrow()
+            .commands
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if !command.is_available() || !command.spec.full_name().to_lowercase().contains(&wanted)
             {
                 continue;
             }
@@ -823,7 +829,14 @@ impl TextCommandProcessor {
         let mut out = format!("Commands starting with {text}\r\n");
         let mut visible = 0;
         let mut hidden = 0;
-        for command in self.state.borrow().commands.values().cloned().collect::<Vec<_>>() {
+        for command in self
+            .state
+            .borrow()
+            .commands
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
             if !command.is_available()
                 || !command.spec.full_name().to_lowercase().starts_with(&wanted)
             {
@@ -1006,7 +1019,10 @@ impl TextCommandProcessor {
                 result.text
             );
         }
-        (redirect_output(result, parameters.tokens.output_file()), full_name)
+        (
+            redirect_output(result, parameters.tokens.output_file()),
+            full_name,
+        )
     }
 }
 
@@ -1186,10 +1202,17 @@ mod tests {
             "No searched string specified"
         );
         // `LS` is not the search command.
-        assert!(p.execute("LS stop", Origin::Palette).text.starts_with("There is no command LS."));
+        assert!(
+            p.execute("LS stop", Origin::Palette)
+                .text
+                .starts_with("There is no command LS.")
+        );
         let help = p.execute("?", Origin::Palette);
         assert_eq!(help.code, ResultCode::Failure);
-        assert!(help.text.contains("Commonly used Subject Areas are...\r\nScripts    \r\n"));
+        assert!(
+            help.text
+                .contains("Commonly used Subject Areas are...\r\nScripts    \r\n")
+        );
         assert!(!help.text.contains("Secret"));
         assert_eq!(
             p.execute("Scripts.Run -Scripts.Stop", Origin::Palette).text,
@@ -1210,7 +1233,9 @@ mod tests {
         let p = processor();
         let events = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&events);
-        p.observe_results(Rc::new(move |e: &CommandEvent| seen.borrow_mut().push(e.clone())));
+        p.observe_results(Rc::new(move |e: &CommandEvent| {
+            seen.borrow_mut().push(e.clone())
+        }));
         let weak = Rc::downgrade(&p);
         p.register(
             CommandSpec::new("Scripts", "Outer", ""),
@@ -1283,7 +1308,10 @@ mod tests {
         let bad = format!("Scripts.Run a > {}", bad_path.display());
         let failed = p.execute(&bad, Origin::Palette);
         assert_eq!(failed.code, ResultCode::Failure);
-        assert_eq!(failed.text, format!("Failed to open {}", bad_path.display()));
+        assert_eq!(
+            failed.text,
+            format!("Failed to open {}", bad_path.display())
+        );
     }
 
     #[test]

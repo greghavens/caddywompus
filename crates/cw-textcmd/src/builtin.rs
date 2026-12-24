@@ -18,7 +18,11 @@ const LIST_NAME_COLUMN: usize = 48;
 
 /// Adds the `TextCommands` area and its commands to `processor`.
 pub fn register(processor: &Rc<TextCommandProcessor>) {
-    processor.register_area("TextCommands", false, "Commands for controlling text commands");
+    processor.register_area(
+        "TextCommands",
+        false,
+        "Commands for controlling text commands",
+    );
     let weak = Rc::downgrade(processor);
     add(
         processor,
@@ -320,10 +324,28 @@ mod tests {
             p.execute("TextCommands.Hide nope", Origin::Palette).text,
             "No matching subject area was found; use ? to get a list of non hidden subject areas"
         );
-        assert!(p.execute("TextCommands.Hide SCRIPTS", Origin::Palette).is_ok());
-        assert!(p.areas().iter().find(|a| a.name == "Scripts").unwrap().hidden);
-        assert!(p.execute("TextCommands.Show scripts", Origin::Palette).is_ok());
-        assert!(!p.areas().iter().find(|a| a.name == "Scripts").unwrap().hidden);
+        assert!(
+            p.execute("TextCommands.Hide SCRIPTS", Origin::Palette)
+                .is_ok()
+        );
+        assert!(
+            p.areas()
+                .iter()
+                .find(|a| a.name == "Scripts")
+                .unwrap()
+                .hidden
+        );
+        assert!(
+            p.execute("TextCommands.Show scripts", Origin::Palette)
+                .is_ok()
+        );
+        assert!(
+            !p.areas()
+                .iter()
+                .find(|a| a.name == "Scripts")
+                .unwrap()
+                .hidden
+        );
         assert_eq!(
             p.execute("TextCommands.Show", Origin::Palette).code,
             ResultCode::Failure
@@ -345,14 +367,21 @@ mod tests {
             "Timing is currently off"
         );
         assert_eq!(
-            p.execute("TextCommands.Timing /On /Off", Origin::Palette).text,
+            p.execute("TextCommands.Timing /On /Off", Origin::Palette)
+                .text,
             "We cant switch timing on and off!"
         );
         // The switching command is itself timed once timing is on.
         let on = p.execute("TextCommands.Timing /On", Origin::Palette).text;
-        assert!(on.starts_with("<< ") && on.ends_with(" seconds >>  Timing is now on"), "{on}");
+        assert!(
+            on.starts_with("<< ") && on.ends_with(" seconds >>  Timing is now on"),
+            "{on}"
+        );
         let timed = p.execute("Scripts.Stop", Origin::Palette).text;
-        assert!(timed.starts_with("<< ") && timed.ends_with(" seconds >>  done"), "{timed}");
+        assert!(
+            timed.starts_with("<< ") && timed.ends_with(" seconds >>  done"),
+            "{timed}"
+        );
         let off = p.execute("TextCommands.Timing /Off", Origin::Palette).text;
         assert_eq!(off, "Timing is now off");
     }
@@ -365,7 +394,11 @@ mod tests {
             "Need to specify a filename!"
         );
         p.set_transcript_replayer(Some(Rc::new(|file: &str| {
-            if file == "good" { Ok(()) } else { Err(format!("cannot read {file}")) }
+            if file == "good" {
+                Ok(())
+            } else {
+                Err(format!("cannot read {file}"))
+            }
         })));
         assert!(p.execute("TextCommands.Run good", Origin::External).is_ok());
         assert_eq!(
@@ -391,16 +424,26 @@ mod tests {
         assert!(split.contains("Scripts.StopAll") && !split.contains("Scripts.Stop "));
         let by_area_only = p.execute("TextCommands.List scr.", Origin::Palette).text;
         assert_eq!(by_area_only, all);
-        let regex = p.execute("TextCommands.List /regex stop.*all", Origin::Palette).text;
+        let regex = p
+            .execute("TextCommands.List /regex stop.*all", Origin::Palette)
+            .text;
         assert!(regex.contains("Scripts.StopAll") && !regex.contains("Scripts.Stop "));
         assert_eq!(
             p.execute("TextCommands.List /regex", Origin::Palette).text,
             "Expected regular expression missing"
         );
         // Hidden areas need both the flag and the option.
-        assert!(!p.execute("TextCommands.List /Hidden", Origin::Palette).text.contains("Secret"));
+        assert!(
+            !p.execute("TextCommands.List /Hidden", Origin::Palette)
+                .text
+                .contains("Secret")
+        );
         p.set_show_all_commands(true);
-        assert!(p.execute("TextCommands.List /Hidden", Origin::Palette).text.contains("Secret\r\n"));
+        assert!(
+            p.execute("TextCommands.List /Hidden", Origin::Palette)
+                .text
+                .contains("Secret\r\n")
+        );
         assert_eq!(p.execute("TextCommands.List zzz", Origin::Palette).text, "");
     }
 
