@@ -790,6 +790,9 @@ fn bs3_curve(n: &NurbsCurve3, f: &mut Vec<F>) {
 
 /// A 3D B-spline surface's data, the points with u varying fastest.
 fn bs3_surface(n: &NurbsSurface, f: &mut Vec<F>) {
+    // The file holds the surface as the kernel does: clamped.
+    let held = cw_geom::kernel::kernel_spline_surface(n);
+    let n: &NurbsSurface = &held;
     let (cu, cv) = (n.control_point_count_u(), n.control_point_count_v());
     let w = n.weights();
     f.push(lit(Field::Word(if w.is_some() { "nurbs" } else { "nubs" })));
@@ -800,26 +803,13 @@ fn bs3_surface(n: &NurbsSurface, f: &mut Vec<F>) {
             n.rational_directions(),
         ))));
     }
-    let closed_u = (0..cv).all(|j| {
-        n.control_point(0, j)
-            .distance_to(n.control_point(cu - 1, j))
-            <= 1e-10
-    });
-    let closed_v = (0..cu).all(|i| {
-        n.control_point(i, 0)
-            .distance_to(n.control_point(i, cv - 1))
-            <= 1e-10
-    });
-    f.push(lit(if closed_u {
-        Field::Enum(1, "closed")
-    } else {
-        Field::Enum(0, "open")
-    }));
-    f.push(lit(if closed_v {
-        Field::Enum(1, "closed")
-    } else {
-        Field::Enum(0, "open")
-    }));
+    for form in n.kernel_forms() {
+        let (v, w) = layout::CLOSURE
+            .iter()
+            .find(|(_, v)| *v == i64::from(form))
+            .map_or((0, "open"), |(w, v)| (*v, *w));
+        f.push(lit(Field::Enum(v, w)));
+    }
     for s in n.singularity() {
         let (v, w) = layout::SINGULARITY
             .iter()
@@ -890,6 +880,42 @@ mod tests {
             .collect();
         assert_eq!(words[5], &Field::Enum(3, "both"));
         assert_eq!(words[6], &Field::Enum(0, "none"));
+    }
+
+    /// A surface given unclamped knots is written as the kernel holds it: clamped, with the
+    /// control points recomputed and the shape unchanged.
+    #[test]
+    fn unclamped_surface_is_written_clamped() {
+        let pts: Vec<Point3> = (0..7)
+            .flat_map(|i| {
+                (0..2).map(move |j| Point3::new(i as f64, j as f64, (i * i) as f64 * 0.1))
+            })
+            .collect();
+        let ku: Vec<f64> = (0..11).map(|i| (i as f64 - 3.0) / 4.0).collect();
+        let kv = [0.0, 0.0, 1.0, 1.0];
+        let o = NurbsSurfaceProperties::OPEN;
+        let n = NurbsSurface::create(3, 1, 7, 2, &pts, &ku, &kv, &[], o, o).unwrap();
+        let held = cw_geom::kernel::kernel_spline_surface(&n);
+        assert_eq!(held.knots_u()[..4], [0.0; 4]);
+        let mut f = Vec::new();
+        bs3_surface(&n, &mut f);
+        let reals: Vec<f64> = f
+            .iter()
+            .filter_map(|x| match x {
+                F::Lit(Field::Real(r)) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        // The first written knot is the range start, and the first point the corner of the
+        // clamped net (the surface's value there), not the given first control point.
+        assert_eq!(reals[0], 0.0);
+        let corner = held.control_point(0, 0);
+        assert!(
+            reals
+                .windows(3)
+                .any(|w| w == [corner.x, corner.y, corner.z])
+        );
+        assert_ne!(corner, pts[0]);
     }
 
     /// A rational surface names its rational directions after the degrees: `u`, `v` or `both`.

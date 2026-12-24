@@ -668,6 +668,7 @@ impl Build<'_, '_> {
         .map(|p| {
             p.with_singularity(n.singularity())
                 .with_rational_directions(n.rational_directions())
+                .with_kernel_forms(n.kernel_forms())
         })
         .map_err(|e| bad(format!("B-spline surface: {e}")))
     }
@@ -792,6 +793,7 @@ fn bs3_surface(b: &layout::Bs3Surface) -> Result<NurbsSurface> {
     .map(|n| {
         n.with_singularity(b.singularity.map(|v| v as u8))
             .with_rational_directions(b.rational)
+            .with_kernel_forms(b.closure.map(|c| u8::try_from(c).unwrap_or(u8::MAX)))
     })
     .map_err(|e| bad(format!("B-spline surface: {e}")))
 }

@@ -74,11 +74,12 @@ fn cross(a: V, b: V) -> V {
     ]
 }
 
-/// The kernel's starting `(u, v)` for the foot of the perpendicular from `pos` to the
-/// non-periodic surface `s` when no guess is given. `None` for a periodic surface (not worked
-/// out here yet) and when no patch was searched.
+/// The kernel's starting `(u, v)` for the foot of the perpendicular from `pos` to the surface
+/// `s` when no guess is given, `None` when no patch was searched. The search reads only the
+/// knots and control points: a closed or periodic surface is searched over its stored spans
+/// like an open one.
 pub(crate) fn start_param(s: &NurbsSurface, pos: V) -> Option<[f64; 2]> {
-    if s.is_empty() || s.is_periodic_u() || s.is_periodic_v() {
+    if s.is_empty() {
         return None;
     }
     if s.is_rational() {
@@ -938,12 +939,12 @@ fn ranges(s: &NurbsSurface) -> [Range1; 2] {
         Range1 {
             lo: ur.start,
             hi: ur.end,
-            bounded: !s.is_periodic_u(),
+            bounded: s.kernel_forms()[0] != 2,
         },
         Range1 {
             lo: vr.start,
             hi: vr.end,
-            bounded: !s.is_periodic_v(),
+            bounded: s.kernel_forms()[1] != 2,
         },
     ]
 }
@@ -1304,7 +1305,7 @@ pub(crate) fn perp(
         return Some(attempts(start_param(s, pos)?));
     };
     let mut uv = g;
-    let periodic = [s.is_periodic_u(), s.is_periodic_v()];
+    let periodic = s.kernel_forms().map(|f| f == 2);
     let ranges = [s.u_range(), s.v_range()];
     for k in 0..2 {
         if periodic[k] {
@@ -1386,12 +1387,9 @@ pub(crate) fn spline_point_perp(
     perp(s, singular, closed_dirs(s), pos, guess)
 }
 
-/// Whether each direction of `s` is closed but not periodic.
+/// Whether the kernel holds each direction of `s` closed but not periodic.
 fn closed_dirs(s: &NurbsSurface) -> [bool; 2] {
-    [
-        s.is_closed_u() && !s.is_periodic_u(),
-        s.is_closed_v() && !s.is_periodic_v(),
-    ]
+    s.kernel_forms().map(|f| f == 1)
 }
 
 /// The kernel's parameters of `pos` on an exact spline surface: those of the foot [`perp`]
@@ -2388,6 +2386,178 @@ mod tests {
         NurbsSurface::create(du, dv, nu, nv, &cps, &ku, &kv, &w, pr, pr)
             .unwrap()
             .with_rational_directions([rat != 3, rat != 2])
+    }
+
+    /// Reads a surface as the kernel's builder takes it: `surf du dv R nu nv fu fv`, the points
+    /// (v fastest), one weight per point when `R` is not 0, then each direction's knot count and
+    /// knots, all as bit patterns. `R` is 1 for rational in both directions, 2 for u only, 3 for
+    /// v only; `fu fv` are the kernel forms. The net is taken as given, unclamped knots included.
+    fn recorded_net(t: &[&str]) -> NurbsSurface {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let n = |i: usize| t[i].parse::<usize>().unwrap();
+        let (du, dv, rat, nu, nv) = (n(1), n(2), n(3), n(4), n(5));
+        let forms = [n(6) as u8, n(7) as u8];
+        let mut k = 8;
+        let cps: Vec<Point3> = (0..nu * nv)
+            .map(|i| Point3::new(hx(t[k + 3 * i]), hx(t[k + 3 * i + 1]), hx(t[k + 3 * i + 2])))
+            .collect();
+        k += 3 * nu * nv;
+        let w: Option<Vec<f64>> = (rat > 0).then(|| {
+            let w = t[k..k + nu * nv].iter().map(|x| hx(x)).collect();
+            k += nu * nv;
+            w
+        });
+        let nk = n(k);
+        let ku: Vec<f64> = t[k + 1..k + 1 + nk].iter().map(|x| hx(x)).collect();
+        k += 1 + nk;
+        let nk = n(k);
+        let kv: Vec<f64> = t[k + 1..k + 1 + nk].iter().map(|x| hx(x)).collect();
+        NurbsSurface::from_kernel_net([du, dv], [nu, nv], cps, w, [&ku, &kv])
+            .with_rational_directions([rat == 1 || rat == 2, rat == 1 || rat == 3])
+            .with_kernel_forms(forms)
+    }
+
+    /// The bit patterns after the first `skip` words of a recorded line.
+    fn recorded_bits(line: &str, skip: usize) -> Vec<u64> {
+        line.split_whitespace()
+            .skip(skip)
+            .map(|x| u64::from_str_radix(x, 16).unwrap())
+            .collect()
+    }
+
+    /// The kernel's clamp of nets given unclamped knots: degrees 1 to 4, uniform, non-uniform
+    /// and partly clamped knots, knots repeated at a range end and inside, rational in both,
+    /// one or neither direction. The knots, control points and weights the kernel holds after
+    /// building each net match bit for bit.
+    #[test]
+    fn unclamped_nets_are_clamped_as_the_kernel_builds_them() {
+        let lines: Vec<&str> = include_str!("testdata/surface_clamp.txt").lines().collect();
+        let mut bad = Vec::new();
+        for (c, rec) in lines.chunks(5).enumerate() {
+            let t: Vec<&str> = rec[0].split_whitespace().collect();
+            let net = recorded_net(&t);
+            let held = crate::kernel::kernel_spline_surface(&net);
+            let ku: Vec<u64> = held
+                .evaluation_knots_u()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect();
+            let kv: Vec<u64> = held
+                .evaluation_knots_v()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect();
+            let (cu, cv) = (held.control_point_count_u(), held.control_point_count_v());
+            let pts: Vec<u64> = (0..cu)
+                .flat_map(|a| (0..cv).map(move |b| (a, b)))
+                .flat_map(|(a, b)| {
+                    let p = held.control_point(a, b);
+                    [p.x, p.y, p.z]
+                })
+                .map(f64::to_bits)
+                .collect();
+            let w: Vec<u64> = held
+                .weights()
+                .map(|w| w.iter().map(|x| x.to_bits()).collect())
+                .unwrap_or_default();
+            if ku != recorded_bits(rec[1], 2)
+                || kv != recorded_bits(rec[2], 2)
+                || pts != recorded_bits(rec[3], 3)
+                || w != recorded_bits(rec[4], 3)
+            {
+                bad.push(c);
+            }
+        }
+        assert!(bad.is_empty(), "nets clamped unlike the kernel: {bad:?}");
+    }
+
+    /// On unclamped nets, the kernel's surface evaluation (no side given) and its start points
+    /// for the foot search match bit for bit once the net is clamped as the kernel holds it.
+    #[test]
+    fn unclamped_nets_evaluate_and_start_as_the_kernel() {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let mut s = None;
+        let mut bad = Vec::new();
+        for (k, line) in include_str!("testdata/surface_unclamped.txt")
+            .lines()
+            .enumerate()
+        {
+            let (q, want) = line.split_once(" = ").unwrap_or((line, ""));
+            let t: Vec<&str> = q.split_whitespace().collect();
+            match t[0] {
+                "surf" => {
+                    s = Some(crate::kernel::kernel_spline_surface(&recorded_net(&t)).into_owned())
+                }
+                "seval" => {
+                    let e = super::super::spline_surface::evaluate_from(
+                        s.as_ref().unwrap(),
+                        hx(t[1]),
+                        hx(t[2]),
+                        2,
+                        true,
+                    )
+                    .unwrap();
+                    let got: Vec<u64> = [e.point, e.du, e.dv, e.duu, e.duv, e.dvv]
+                        .iter()
+                        .flatten()
+                        .map(|x| x.to_bits())
+                        .collect();
+                    if got != recorded_bits(want, 0) {
+                        bad.push(k);
+                    }
+                }
+                "sstart" => {
+                    let got = start_param(s.as_ref().unwrap(), [hx(t[1]), hx(t[2]), hx(t[3])])
+                        .map(|g| g.map(f64::to_bits).to_vec());
+                    if got != Some(recorded_bits(want, 0)) {
+                        bad.push(k);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(bad.is_empty(), "lines unlike the kernel: {bad:?}");
+    }
+
+    /// The kernel's feet on nets held open, closed and periodic in each direction (the same
+    /// nets, only the form differing), with and without guesses, guesses outside the range
+    /// included: a periodic direction leaves the foot in the guess's period and evaluates its
+    /// parameter wrapped into the range. Every foot's parameters, point and normal match bit
+    /// for bit.
+    #[test]
+    fn feet_on_closed_and_periodic_nets_match_the_kernel() {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let mut s = None;
+        let mut bad = Vec::new();
+        for (k, line) in include_str!("testdata/surface_perp_forms.txt")
+            .lines()
+            .enumerate()
+        {
+            let (q, want) = line.split_once(" = ").unwrap_or((line, ""));
+            let t: Vec<&str> = q.split_whitespace().collect();
+            match t[0] {
+                "surf" => s = Some(recorded_net(&t)),
+                "sperp" => {
+                    let sf = s.as_ref().unwrap();
+                    let pos = [hx(t[1]), hx(t[2]), hx(t[3])];
+                    let guess = (t[4] == "g").then(|| [hx(t[5]), hx(t[6])]);
+                    let got: Vec<u64> = perp(sf, [0, 0], closed_dirs(sf), pos, guess)
+                        .map(|f| {
+                            f.uv.iter()
+                                .chain(&f.foot)
+                                .chain(&f.normal)
+                                .map(|x| x.to_bits())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if got != recorded_bits(want, 0) {
+                        bad.push(k);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(bad.is_empty(), "feet unlike the kernel: {bad:?}");
     }
 
     /// The kernel's start points and feet on the five test nets made rational (weights varying

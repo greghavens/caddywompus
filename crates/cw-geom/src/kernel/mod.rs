@@ -55,6 +55,16 @@ pub(crate) mod spline_length;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
 pub(crate) mod spline_surface_foot;
+
+/// The spline surface the kernel holds for `s`: clamped as the kernel builds every spline
+/// surface (a direction given unclamped knots gets knots inserted at its range ends), or `s`
+/// itself when already clamped.
+#[must_use]
+pub fn kernel_spline_surface(
+    s: &cw_nurbs::NurbsSurface,
+) -> std::borrow::Cow<'_, cw_nurbs::NurbsSurface> {
+    spline_surface::kernel_clamped(s).map_or(std::borrow::Cow::Borrowed(s), std::borrow::Cow::Owned)
+}
 #[allow(dead_code)]
 pub mod surface;
 #[allow(dead_code)]

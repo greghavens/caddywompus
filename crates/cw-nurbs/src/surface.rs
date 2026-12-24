@@ -153,6 +153,8 @@ pub struct NurbsSurface {
     /// Which directions the kernel counts as rational, u then v: both for a rational surface
     /// unless a file says otherwise, neither for a non-rational one.
     pub(crate) rational_dirs: [bool; 2],
+    /// The kernel's form of each direction, u then v: 0 open, 1 closed, 2 periodic.
+    pub(crate) forms: [u8; 2],
 }
 
 /// The full definition of a surface, as API `getData` returns it.
@@ -328,6 +330,22 @@ impl NurbsSurface {
         ))
     }
 
+    /// A surface from a net the surface kernel itself produced, such as a clamped copy of
+    /// another surface: full knot vectors (`count + degree + 1` each), points U-major and, for
+    /// a rational net, one weight per point. Unlike [`create`](Self::create) it does not
+    /// check the definition, since the kernel can produce nets `create` refuses (an end knot
+    /// repeated once more where an interior knot meets the range end).
+    #[must_use]
+    pub fn from_kernel_net(
+        degree: [usize; 2],
+        count: [usize; 2],
+        points: Vec<Point3>,
+        weights: Option<Vec<f64>>,
+        knots: [&[f64]; 2],
+    ) -> Self {
+        Self::build(degree, count, points, weights, knots)
+    }
+
     /// The empty surface (see [`NurbsSurface`]).
     fn empty_surface() -> Self {
         let mut s = Self {
@@ -353,6 +371,7 @@ impl NurbsSurface {
             points,
             rational: weights.is_some(),
             rational_dirs: [weights.is_some(); 2],
+            forms: [0, 0],
             weights,
             empty: false,
             normal_flip: false,
@@ -364,6 +383,7 @@ impl NurbsSurface {
         s.v.closed = s.ends_coincide(Direction::V);
         s.u.periodic = s.detect_periodic(Direction::U);
         s.v.periodic = s.detect_periodic(Direction::V);
+        s.forms = [&s.u, &s.v].map(|a| u8::from(a.periodic) + u8::from(a.closed));
         s
     }
 
@@ -814,6 +834,28 @@ impl NurbsSurface {
     pub fn with_rational_directions(mut self, d: [bool; 2]) -> Self {
         if self.rational && (d[0] || d[1]) {
             self.rational_dirs = d;
+        }
+        self
+    }
+
+    /// The kernel's form of each direction, u then v: 0 open, 1 closed, 2 periodic. A file
+    /// records it with the surface; the kernel takes periodicity from it, not from the
+    /// geometry. Unless set with [`with_kernel_forms`](Self::with_kernel_forms) it follows
+    /// [`is_periodic_u`](Self::is_periodic_u) and [`is_closed_u`](Self::is_closed_u) (and the
+    /// same in v); edits do not keep it.
+    #[must_use]
+    pub fn kernel_forms(&self) -> [u8; 2] {
+        self.forms
+    }
+
+    /// This surface with the kernel forms `f` (see [`kernel_forms`](Self::kernel_forms)); a
+    /// value other than 0, 1 or 2 leaves that direction as it is.
+    #[must_use]
+    pub fn with_kernel_forms(mut self, f: [u8; 2]) -> Self {
+        for k in 0..2 {
+            if f[k] <= 2 {
+                self.forms[k] = f[k];
+            }
         }
         self
     }

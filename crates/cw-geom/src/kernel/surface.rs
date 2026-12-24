@@ -24,6 +24,7 @@
 //! the pure u derivative to the pure v derivative.
 
 use cw_nurbs::NurbsSurface;
+use std::borrow::Cow;
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI, TAU};
 
@@ -164,10 +165,11 @@ pub enum KernelSurface<'a> {
         /// Whether v runs the other way.
         reverse_v: bool,
     },
-    /// A spline surface.
+    /// A spline surface, held clamped as the kernel builds it (see
+    /// [`kernel_clamped`](super::spline_surface::kernel_clamped)).
     Spline {
         /// The spline.
-        surface: &'a NurbsSurface,
+        surface: Cow<'a, NurbsSurface>,
     },
 }
 
@@ -263,7 +265,9 @@ impl<'a> KernelSurface<'a> {
                     reverse_v: f.handedness() < 0.0,
                 }
             }
-            Surface::Nurbs(s) => Self::Spline { surface: s },
+            Surface::Nurbs(s) => Self::Spline {
+                surface: super::kernel_spline_surface(s),
+            },
         }
     }
 
@@ -339,7 +343,7 @@ impl<'a> KernelSurface<'a> {
                 minor_radius,
                 ..
             } => RESABS + minor_radius.abs() <= *major_radius,
-            Self::Spline { surface } => surface.is_periodic_u(),
+            Self::Spline { surface } => surface.kernel_forms()[0] == 2,
             _ => false,
         }
     }
@@ -348,7 +352,7 @@ impl<'a> KernelSurface<'a> {
     pub fn periodic_v(&self) -> bool {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
-            Self::Spline { surface } => surface.is_periodic_v(),
+            Self::Spline { surface } => surface.kernel_forms()[1] == 2,
             Self::Plane { .. } => false,
         }
     }
@@ -363,7 +367,10 @@ impl<'a> KernelSurface<'a> {
                     0.0
                 }
             }
-            Self::Spline { surface } => surface.period_u().unwrap_or(0.0),
+            Self::Spline { surface } if surface.kernel_forms()[0] == 2 => {
+                let r = surface.u_range();
+                r.end - r.start
+            }
             _ => 0.0,
         }
     }
@@ -372,8 +379,11 @@ impl<'a> KernelSurface<'a> {
     pub fn param_period_v(&self) -> f64 {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => TAU,
-            Self::Spline { surface } => surface.period_v().unwrap_or(0.0),
-            Self::Plane { .. } => 0.0,
+            Self::Spline { surface } if surface.kernel_forms()[1] == 2 => {
+                let r = surface.v_range();
+                r.end - r.start
+            }
+            Self::Spline { .. } | Self::Plane { .. } => 0.0,
         }
     }
 
@@ -385,7 +395,7 @@ impl<'a> KernelSurface<'a> {
                 minor_radius,
                 ..
             } => Self::torus_closed_u_unsubsetted(*major_radius, *minor_radius),
-            Self::Spline { surface } => surface.is_closed_u(),
+            Self::Spline { surface } => surface.kernel_forms()[0] != 0,
             _ => false,
         }
     }
@@ -394,7 +404,7 @@ impl<'a> KernelSurface<'a> {
     pub fn closed_v(&self) -> bool {
         match self {
             Self::Cone { .. } | Self::Sphere { .. } | Self::Torus { .. } => true,
-            Self::Spline { surface } => surface.is_closed_v(),
+            Self::Spline { surface } => surface.kernel_forms()[1] != 0,
             Self::Plane { .. } => false,
         }
     }
@@ -2653,7 +2663,9 @@ mod tests {
     #[test]
     fn principal_curvatures_of_a_spline() {
         let s = paraboloid();
-        let k = KernelSurface::Spline { surface: &s };
+        let k = KernelSurface::Spline {
+            surface: Cow::Borrowed(&s),
+        };
         // The vertex is an umbilic point with curvature 2.
         let p = k.eval_prin_curv([0.5, 0.5]).unwrap();
         assert!((p.cur1.abs() - 2.0).abs() < 1e-12 && p.cur1 == p.cur2);
