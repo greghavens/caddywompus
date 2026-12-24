@@ -358,7 +358,33 @@ impl KernelCurve {
                     curvature: [0.0; 3],
                 })
             }
-            _ => None,
+            // An exact spline: the spline's own search from the guess, a foot outside the
+            // curve's subset moved to the end below it or else to the end above. The search
+            // without a guess is not worked out here yet.
+            Self::Spline { curve, subset } => {
+                let guess = guess?;
+                if curve.is_periodic() {
+                    return None;
+                }
+                let mut t = super::spline_curve::perp_param(curve, pos, guess)?;
+                let inside = (!bounded_below(subset) || subset.lo <= t)
+                    && (!bounded_above(subset) || t <= subset.hi);
+                if !inside {
+                    t = if bounded_below(subset) && t < subset.lo {
+                        subset.lo
+                    } else {
+                        subset.hi
+                    };
+                }
+                let d = self.evaluate(t, 1, 0)?;
+                Some(CurvePerp {
+                    param: t,
+                    foot: d.point,
+                    tangent: super::cvec::normalise(d.derivs[0]),
+                    curvature: self.eval_curvature(t),
+                })
+            }
+            Self::Evaluated { .. } => None,
         }
     }
 }
@@ -452,5 +478,36 @@ mod tests {
         let c = ellipse(0.5, Interval::new(0.0, 1.0));
         let to_end = c.length(0.25, 1.0).unwrap();
         assert_eq!(c.length_param(0.25, 50.0), Some((1.0, to_end)));
+    }
+
+    #[test]
+    fn a_spline_foot_outside_the_subset_moves_to_an_end() {
+        use cw_nurbs::NurbsCurve;
+        let pts = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 1.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+        ];
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let curve = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let whole = KernelCurve::Spline {
+            curve: curve.clone(),
+            subset: Interval::new(0.0, 1.0),
+        };
+        let cut = KernelCurve::Spline {
+            curve,
+            subset: Interval::new(0.25, 0.75),
+        };
+        // Near the start: the foot on the whole curve is below 0.25.
+        let pos = [0.1, -0.2, 0.0];
+        let t = whole.point_perp(pos, Some(0.5)).unwrap().param;
+        assert!(t < 0.25);
+        assert_eq!(cut.point_perp(pos, Some(0.5)).unwrap().param, 0.25);
+        // Near the end: above 0.75, so the end above.
+        let pos = [2.9, -0.2, 0.0];
+        assert_eq!(cut.point_perp(pos, Some(0.5)).unwrap().param, 0.75);
+        // No guess: not worked out yet.
+        assert!(cut.point_perp(pos, None).is_none());
     }
 }
