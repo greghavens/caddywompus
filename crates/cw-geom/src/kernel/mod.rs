@@ -24,6 +24,8 @@ pub mod curve_length;
 pub mod cvec;
 #[allow(dead_code)]
 pub(crate) mod discontinuity;
+/// The foot of the perpendicular on an ellipse.
+pub(crate) mod ellipse_perp;
 #[allow(dead_code)]
 pub mod function;
 #[allow(dead_code)]

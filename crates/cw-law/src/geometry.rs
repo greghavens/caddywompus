@@ -80,8 +80,11 @@ pub(crate) fn curve_length_param(item: &LawData, start: f64, len: f64) -> Result
 
 /// The parameter of the foot of the perpendicular from `pos` to a curve item's curve (near
 /// the parameter `guess` when given).
-pub(crate) fn curve_point_perp(item: &LawData, pos: [f64; 3], _guess: Option<f64>) -> Result<f64> {
-    Ok(curve_of(item)?.point_perp(pos).ok_or(CURVE_UNPORTED)?.param)
+pub(crate) fn curve_point_perp(item: &LawData, pos: [f64; 3], guess: Option<f64>) -> Result<f64> {
+    Ok(curve_of(item)?
+        .point_perp(pos, guess)
+        .ok_or(CURVE_UNPORTED)?
+        .param)
 }
 
 /// The kernel's interval of a law interval.

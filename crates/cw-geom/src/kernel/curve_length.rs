@@ -71,13 +71,7 @@ fn part(half: f64, full: f64, f: f64) -> f64 {
 
 /// The length of an ellipse of major radius `major` and radius ratio `ratio` from `a` to `b`,
 /// with twice the quarter-turn integral in `full` when it is asked for.
-fn ellipse_length(
-    major: f64,
-    ratio: f64,
-    a: f64,
-    b: f64,
-    full: Option<&mut f64>,
-) -> Option<f64> {
+fn ellipse_length(major: f64, ratio: f64, a: f64, b: f64, full: Option<&mut f64>) -> Option<f64> {
     if ratio == 1.0 {
         return Some(major * (b - a));
     }
@@ -324,10 +318,12 @@ impl KernelCurve {
         }
     }
 
-    /// The foot of the perpendicular from `pos` to the curve: its parameter, point and unit
-    /// tangent. `None` for the curves whose feet are not worked out here.
-    pub fn point_perp(&self, pos: [f64; 3]) -> Option<CurvePerp> {
+    /// The foot of the perpendicular from `pos` to the curve, near the parameter `guess` when
+    /// given: its parameter, point, unit tangent and curvature. `None` for the curves whose
+    /// feet are not worked out here, or where the kernel reports an error.
+    pub fn point_perp(&self, pos: [f64; 3], guess: Option<f64>) -> Option<CurvePerp> {
         match self {
+            Self::Ellipse { .. } => super::ellipse_perp::point_perp(self, pos, guess),
             Self::Straight {
                 direction, subset, ..
             } => {
@@ -342,6 +338,7 @@ impl KernelCurve {
                     param: c,
                     foot: self.eval_position(c)?,
                     tangent: [direction.x, direction.y, direction.z],
+                    curvature: [0.0; 3],
                 })
             }
             _ => None,
@@ -358,6 +355,8 @@ pub struct CurvePerp {
     pub foot: [f64; 3],
     /// The unit tangent there.
     pub tangent: [f64; 3],
+    /// The curvature vector there.
+    pub curvature: [f64; 3],
 }
 
 #[cfg(test)]
@@ -392,13 +391,13 @@ mod tests {
         // Zero length, or a start off the curve: the start, no length.
         assert_eq!(c.length_param(1.0, 0.0), Some((1.0, 0.0)));
         assert_eq!(c.length_param(9.0, 1.0), Some((9.0, 0.0)));
-        let f = c.point_perp([7.0, 4.0, 3.0]).unwrap();
+        let f = c.point_perp([7.0, 4.0, 3.0], None).unwrap();
         assert_eq!(f.param, 2.0);
         assert_eq!(f.foot, [1.0, 4.0, 0.0]);
         assert_eq!(f.tangent, [0.0, 1.0, 0.0]);
         // Held to the subset.
-        assert_eq!(c.point_perp([0.0, -9.0, 0.0]).unwrap().param, 0.0);
-        assert_eq!(c.point_perp([0.0, 99.0, 0.0]).unwrap().param, 5.0);
+        assert_eq!(c.point_perp([0.0, -9.0, 0.0], None).unwrap().param, 0.0);
+        assert_eq!(c.point_perp([0.0, 99.0, 0.0], None).unwrap().param, 5.0);
     }
 
     #[test]

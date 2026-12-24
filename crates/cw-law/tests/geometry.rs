@@ -222,3 +222,24 @@ fn a_mapped_law_reads_its_input_across_an_item_range() {
         .expect("gives a law");
     assert_eq!(evaluate(&law, &[0.5], None).unwrap(), vec![6.25]);
 }
+
+#[test]
+fn feet_on_ellipse_items() {
+    // The circle of radius 2 about the origin, over [0, 6].
+    let perp = law_over("CURVEPERP(EDGE1, VEC(3 * cos(X), 3 * sin(X), 1))", circle());
+    let t = evaluate(&perp, &[1.25], None).unwrap();
+    assert!((t[0] - 1.25).abs() < 1e-15, "{t:?}");
+    let c = KernelCurve::Ellipse {
+        centre: Point3::new(0.0, 0.0, 0.0),
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        major: Vector3::new(2.0, 0.0, 0.0),
+        ratio: 0.5,
+        subset: KInterval::unbounded(),
+    };
+    let item = LawData::with_curve(DataKind::Curve, c, -3.0, 3.0);
+    // P(t) = (2 cos t, sin t) has the normal (cos t, 2 sin t); half of it out from P(t) is a
+    // point whose foot is P(t).
+    let perp = law_over("CURVEPERP(EDGE1, VEC(2.5 * cos(X), 2 * sin(X), 0))", item);
+    let t = evaluate(&perp, &[0.6], None).unwrap();
+    assert!((t[0] - 0.6).abs() < 1e-9, "{t:?}");
+}
