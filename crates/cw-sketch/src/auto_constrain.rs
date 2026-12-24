@@ -9,8 +9,8 @@
 //! # The validator and what the crate models
 //!
 //! [`AutoConstrainInput::validate`] runs the input checks in order, each failing code 3:
-//! the parent sketch (always present with a typed reference), not a 3D sketch (the crate
-//! has no 3D sketches), not empty (no points and fewer than two curves), not already fully
+//! the parent sketch (always present with a typed reference), not a 3D sketch (one of whose
+//! entities is off the sketch plane, [`Sketch::is_3d`]), not empty (no points and fewer than two curves), not already fully
 //! constrained (every point and curve fully constrained or fixed, see [`crate::dof`]; a
 //! sketch whose status cannot be worked out passes), no more than [`DEFAULT_ENTITIES_ALLOWED`] points and
 //! curves, a datum point that is still a point of the parent sketch, and the four strategy
@@ -290,8 +290,9 @@ impl<'a> AutoConstrainInput<'a> {
     }
 
     /// The input validator (§17.3): every failure returns null and records code 3. In
-    /// order, after the parent and 3D checks (settled by the types):
+    /// order, after the parent check (settled by the types):
     ///
+    /// - **3D sketch**: some entity of the sketch is off its plane ([`Sketch::is_3d`]);
     /// - **empty sketch**: no points and fewer than two curves;
     /// - **entity limit**: C + P > L (L = [`DEFAULT_ENTITIES_ALLOWED`], 250 default);
     /// - **invalid datum point**: the datum value no longer resolves to a SketchPoint of
@@ -315,6 +316,9 @@ impl<'a> AutoConstrainInput<'a> {
             .iter()
             .filter(|entity| matches!(entity, SketchEntity::Curve(_)))
             .count();
+        if self.parent.is_3d() {
+            return Err(SketchError::AutoConstrainInput("sketch_3d"));
+        }
         if points == 0 && curves < 2 {
             return Err(SketchError::AutoConstrainInput("empty_sketch"));
         }

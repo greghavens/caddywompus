@@ -619,15 +619,69 @@ impl Sketch {
             .collect())
     }
 
+    /// Whether the sketch, solved with a new constraint on `extra` (the geometry of a
+    /// dimension being added; empty otherwise), is solved by the 3D solver rather than the
+    /// 2D one. The solve is 3D when some geometry in it is off the sketch plane (fails its
+    /// `is2D` test). Fixed geometry is left out of that test unless constraints reach it:
+    /// the geometry the solve's constraints and driving dimensions name, and everything
+    /// joined to it through further constraints or through a curve's own end and centre
+    /// points, counts; a fixed curve or point that nothing reaches does not.
+    pub(crate) fn solves_in_3d(&self, except: Option<DimensionId>, extra: &[EntityId]) -> bool {
+        let mut groups: Vec<Vec<EntityId>> = self
+            .constraints
+            .iter()
+            .map(GeometricConstraint::entities)
+            .collect();
+        groups.extend(
+            self.dimensions
+                .iter()
+                .filter(|d| d.is_driving && Some(d.id) != except)
+                .map(|d| crate::dimensions::geometries(&d.kind)),
+        );
+        if !extra.is_empty() {
+            groups.push(extra.to_vec());
+        }
+        let mut reached: std::collections::BTreeSet<EntityId> =
+            groups.iter().flatten().copied().collect();
+        // A curve and its own points are joined.
+        for e in &self.entities {
+            if let SketchEntity::Curve(c) = e {
+                let mut g = vec![c.id()];
+                g.extend_from_slice(c.point_refs());
+                groups.push(g);
+            }
+        }
+        loop {
+            let before = reached.len();
+            for g in &groups {
+                if g.iter().any(|id| reached.contains(id)) {
+                    reached.extend(g.iter().copied());
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        self.entities
+            .iter()
+            .filter(|e| !e.is_fixed() || reached.contains(&e.id()))
+            .any(|e| !e.is2d())
+    }
+
     /// The sketch in a solver system, without the driving dimension `except` and with
     /// dimension `value.0` read at `value.1`; `None` when it holds something the context
     /// cannot express, an error when the sketch fails to solve before the system is
-    /// built.
+    /// built. A sketch the 3D solver solves ([`Self::solves_in_3d`], with a new
+    /// dimension on `extra`) has no context: the context is the 2D solver's.
     pub(crate) fn solver_context(
         &self,
         except: Option<DimensionId>,
         value: Option<(DimensionId, f64)>,
+        extra: &[EntityId],
     ) -> Option<Result<SolverContext, SketchError>> {
+        if self.solves_in_3d(except, extra) {
+            return None;
+        }
         let constant = match self.constant_circles(except, value) {
             Ok(c) => c,
             Err(e) => return Some(Err(e)),
@@ -803,7 +857,8 @@ impl Sketch {
         kind: &DimensionKind,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = match self.solver_context(except, None)? {
+        let extra = crate::dimensions::geometries(kind);
+        let mut ctx = match self.solver_context(except, None, &extra)? {
             Ok(ctx) => ctx,
             Err(e) => return Some(Err(e)),
         };
@@ -853,7 +908,7 @@ impl Sketch {
         id: DimensionId,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = match self.solver_context(None, Some((id, value)))? {
+        let mut ctx = match self.solver_context(None, Some((id, value)), &[])? {
             Ok(ctx) => ctx,
             Err(e) => return Some(Err(e)),
         };

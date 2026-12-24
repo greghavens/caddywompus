@@ -26,9 +26,9 @@
 //!
 //! The sketch's solver context does not cover every kind of geometry, constraint and
 //! dimension (arcs, ellipses, splines, text, patterns and offsets, and the constraints and
-//! dimensions the solver context declines). For a sketch holding one of them, unless every
-//! point and curve counts as fixed, the status cannot be worked out and the queries return
-//! `None`.
+//! dimensions the solver context declines), nor a sketch the 3D solver solves. For such a
+//! sketch, unless every point and curve counts as fixed, the status cannot be worked out and
+//! the queries return `None`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,7 +146,7 @@ impl Sketch {
         if !self.patterns.is_empty() || !self.offsets.is_empty() {
             return None;
         }
-        let mut ctx = match self.solver_context(None, None)? {
+        let mut ctx = match self.solver_context(None, None, &[])? {
             Ok(ctx) => ctx,
             // A sketch whose radii cannot be decided cannot be analysed either.
             Err(_) => return Some(Records::default()),

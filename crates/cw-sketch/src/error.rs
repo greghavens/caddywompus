@@ -440,6 +440,7 @@ impl SketchError {
                 }
                 "resultOption" => "the result option value is out of range",
                 // The input validator.
+                "sketch_3d" => "auto-constrain cannot run on a 3D sketch",
                 "empty_sketch" => "auto-constrain cannot run on an empty sketch",
                 "fully_constrained" => "auto-constrain cannot run on a fully constrained sketch",
                 "entity_limit" => "the sketch has too many entities for auto-constrain",
