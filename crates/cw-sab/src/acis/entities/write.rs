@@ -818,8 +818,13 @@ fn bs3_surface(n: &NurbsSurface, f: &mut Vec<F>) {
     } else {
         Field::Enum(0, "open")
     }));
-    f.push(lit(Field::Enum(0, "none")));
-    f.push(lit(Field::Enum(0, "none")));
+    for s in n.singularity() {
+        let (v, w) = layout::SINGULARITY
+            .iter()
+            .find(|(_, v)| *v == i64::from(s))
+            .map_or((0, "none"), |(w, v)| (*v, *w));
+        f.push(lit(Field::Enum(v, w)));
+    }
     f.push(lit(Field::Int(
         layout::stored_knots(n.knots_u()).len() as i64
     )));
@@ -840,5 +845,48 @@ fn bs3_surface(n: &NurbsSurface, f: &mut Vec<F>) {
             }
             f.push(lit(Field::Newline));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_nurbs::NurbsSurfaceProperties;
+
+    /// A surface's recorded singularity is written as its words, after the closures.
+    #[test]
+    fn surface_writes_its_recorded_singularity() {
+        let pts = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ];
+        let k = [0.0, 0.0, 1.0, 1.0];
+        let n = NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &k,
+            &[],
+            NurbsSurfaceProperties::NONE,
+            NurbsSurfaceProperties::NONE,
+        )
+        .unwrap()
+        .with_singularity([3, 0]);
+        let mut f = Vec::new();
+        bs3_surface(&n, &mut f);
+        let words: Vec<&Field> = f
+            .iter()
+            .filter_map(|x| match x {
+                F::Lit(w) => Some(w),
+                F::Ref(_) => None,
+            })
+            .collect();
+        assert_eq!(words[5], &Field::Enum(3, "both"));
+        assert_eq!(words[6], &Field::Enum(0, "none"));
     }
 }

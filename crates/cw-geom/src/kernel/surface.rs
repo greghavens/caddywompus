@@ -494,13 +494,34 @@ impl<'a> KernelSurface<'a> {
                 };
                 d.abs() < ANGLE_END_TOLERANCE
             }
+            Self::Spline { surface } => {
+                let r = surface.u_range();
+                super::spline_surface_foot::edge_singular(
+                    surface.singularity()[0],
+                    r.start,
+                    r.end,
+                    t,
+                )
+            }
             _ => false,
         }
     }
 
-    /// Whether the surface degenerates along the whole `v = t` line.
-    pub(crate) fn singular_v(&self, _t: f64) -> bool {
-        false
+    /// Whether the surface degenerates along the whole `v = t` line: only a spline whose
+    /// recorded singularity marks that end.
+    pub(crate) fn singular_v(&self, t: f64) -> bool {
+        match self {
+            Self::Spline { surface } => {
+                let r = surface.v_range();
+                super::spline_surface_foot::edge_singular(
+                    surface.singularity()[1],
+                    r.start,
+                    r.end,
+                    t,
+                )
+            }
+            _ => false,
+        }
     }
 
     /// The parameters of `pos` (a point on or near the surface), near `guess` when given.
@@ -662,7 +683,7 @@ impl<'a> KernelSurface<'a> {
             // Where the start search has no answer the kernel raises an error; the origin
             // stands in for it.
             Self::Spline { surface } => {
-                super::spline_surface_foot::spline_param(surface, [0, 0], pos, guess)
+                super::spline_surface_foot::spline_param(surface, surface.singularity(), pos, guess)
                     .unwrap_or([0.0, 0.0])
             }
         }
@@ -790,8 +811,8 @@ impl<'a> KernelSurface<'a> {
 
     /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
     /// choosing among several feet the one near `guess` when given. A spline's foot is the
-    /// kernel's iteration on the spline itself (its recorded edge singularities are not
-    /// carried here, so none are assumed); `None` where its start search has no answer.
+    /// kernel's iteration on the spline itself, with its recorded edge singularities; `None`
+    /// where its start search has no answer.
     pub fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
         match self {
             Self::Plane {
@@ -905,7 +926,12 @@ impl<'a> KernelSurface<'a> {
                 Some((foot, self.point_normal(foot)))
             }
             Self::Spline { surface } => {
-                let f = super::spline_surface_foot::spline_point_perp(surface, [0, 0], pos, guess)?;
+                let f = super::spline_surface_foot::spline_point_perp(
+                    surface,
+                    surface.singularity(),
+                    pos,
+                    guess,
+                )?;
                 Some((f.foot, f.normal))
             }
         }

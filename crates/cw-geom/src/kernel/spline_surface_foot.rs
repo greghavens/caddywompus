@@ -33,7 +33,9 @@ use cw_nurbs::NurbsSurface;
 use super::curve_function::{minsd, vlen};
 use super::cvec::{RESABS, RESNOR, normalise};
 use super::spline_foot::{bbox, box_dist, heap_order, horner_v, piece_search};
-use super::spline_surface::{binomial, differences, evaluate, insert_left, insert_right};
+use super::spline_surface::{
+    binomial, differences, evaluate, evaluate_from, insert_left, insert_right,
+};
 use super::surface::surf_deriv_to_curv;
 
 type V = [f64; 3];
@@ -686,7 +688,7 @@ pub(crate) fn iterate(s: &NurbsSurface, pos: V, start: [f64; 2], flag: bool) -> 
     let mut curv = (([0.0; 3], 0.0), ([0.0; 3], 0.0));
     let mut iter = 0;
     loop {
-        let Some(d) = evaluate(s, u, v, 2) else {
+        let Some(d) = evaluate_from(s, u, v, 2, true) else {
             return IterFoot {
                 foot: [0.0; 3],
                 normal: [0.0; 3],
@@ -880,6 +882,18 @@ pub(crate) fn iterate(s: &NurbsSurface, pos: V, start: [f64; 2], flag: bool) -> 
     }
 }
 
+/// Whether the parameter `t` of the range `[lo, hi]` lies on a collapsed end: within `1e-11`
+/// of the low end when bit 0 of `singular` is set, else of the high end when bit 1 is.
+pub(crate) fn edge_singular(singular: u8, lo: f64, hi: f64, t: f64) -> bool {
+    if (t - lo).abs() < 1e-11 {
+        singular & 1 != 0
+    } else if (t - hi).abs() < 1e-11 {
+        singular & 2 != 0
+    } else {
+        false
+    }
+}
+
 /// The kernel's foot of the perpendicular from `pos` to the spline surface `s`: its point,
 /// unit normal and parameters. `singular` holds the surface's recorded singularities (bit 0 at
 /// the low end, bit 1 at the high end) in u and v, `closed` whether each direction is closed
@@ -920,15 +934,7 @@ pub(crate) fn perp(
             continue;
         }
         let (lo, hi) = (ranges[k].start, ranges[k].end);
-        let singular_at = |t: f64| {
-            if (t - lo).abs() < 1e-11 {
-                singular[k] & 1 != 0
-            } else if (t - hi).abs() < 1e-11 {
-                singular[k] & 2 != 0
-            } else {
-                false
-            }
-        };
+        let singular_at = |t: f64| edge_singular(singular[k], lo, hi, t);
         if lo > uv[k] {
             uv[k] = if singular_at(lo) { lo + RESABS } else { lo };
         } else if uv[k] > hi {
@@ -1905,6 +1911,79 @@ mod tests {
                 [hx(w[7]).to_bits(), hx(w[8]).to_bits()],
                 "{line}"
             );
+        }
+    }
+
+    /// Surfaces with collapsed ends (low u; high v; both u ends), their recorded singularity
+    /// set, and the kernel's feet from 8 points without a guess and from 7 guesses, several
+    /// outside the range next to a collapsed end: every parameter, foot and normal matches bit
+    /// for bit, as do the kernel's answers to which parameters lie on a collapsed end.
+    #[test]
+    fn feet_by_collapsed_ends_match_the_kernel() {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let mut surfs = Vec::new();
+        let mut bad = Vec::new();
+        for (k, line) in include_str!("testdata/surface_perp_singular.txt")
+            .lines()
+            .enumerate()
+        {
+            if let Some(rest) = line.strip_prefix("surf ") {
+                let parts: Vec<&str> = rest.split(" | ").collect();
+                let head: Vec<usize> = parts[0]
+                    .split_whitespace()
+                    .take(6)
+                    .map(|t| t.parse().unwrap())
+                    .collect();
+                let first: Vec<f64> = parts[0].split_whitespace().skip(6).map(hx).collect();
+                let kv: Vec<f64> = parts[1].split_whitespace().map(hx).collect();
+                let c: Vec<f64> = parts[2].split_whitespace().map(hx).collect();
+                let cps: Vec<Point3> = c.chunks(3).map(|p| Point3::new(p[0], p[1], p[2])).collect();
+                let s = NurbsSurface::create(
+                    head[0],
+                    head[1],
+                    head[2],
+                    head[3],
+                    &cps,
+                    &first,
+                    &kv,
+                    &[],
+                    NurbsSurfaceProperties::OPEN,
+                    NurbsSurfaceProperties::OPEN,
+                )
+                .unwrap()
+                .with_singularity([head[4] as u8, head[5] as u8]);
+                surfs.push(s);
+                continue;
+            }
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let s = &surfs[w[0].parse::<usize>().unwrap()];
+            let pos = [hx(w[1]), hx(w[2]), hx(w[3])];
+            let guess = (w[4] == "g").then(|| [hx(w[5]), hx(w[6])]);
+            let want: Vec<u64> = w[7..].iter().map(|t| hx(t).to_bits()).collect();
+            let got: Vec<u64> = perp(s, s.singularity(), [false, false], pos, guess)
+                .map(|f| {
+                    f.uv.iter()
+                        .chain(&f.foot)
+                        .chain(&f.normal)
+                        .map(|x| x.to_bits())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if got != want {
+                bad.push(k);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+        let s = &surfs[2];
+        for (t, want) in [
+            (0.0, true),
+            (1.0, true),
+            (1e-12, true),
+            (0.5, false),
+            (1.0 - 1e-12, true),
+            (2e-11, false),
+        ] {
+            assert_eq!(edge_singular(s.singularity()[0], 0.0, 1.0, t), want, "{t}");
         }
     }
 

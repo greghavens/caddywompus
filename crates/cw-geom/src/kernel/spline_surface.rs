@@ -50,6 +50,12 @@ pub(super) fn side_towards_middle(t: f64, lo: f64, hi: f64) -> i8 {
     if t < mid { 1 } else { -1 }
 }
 
+/// The side a surface evaluation given no side looks from: `+1` (from above) within `1e-10`
+/// of the range start, `−1` (from below) everywhere else.
+pub(super) fn side_from_start(t: f64, lo: f64) -> i8 {
+    if lo + 1e-10 > t { 1 } else { -1 }
+}
+
 /// The span index `i` (`T[i] ≤ t < T[i+1]`, `p ≤ i < n`) the kernel evaluates in.
 pub(super) fn kernel_span(knots: &[f64], p: usize, n: usize, t: f64, side: i8) -> usize {
     // The search: the last span starting at or below `t`, clamped to the valid spans; a
@@ -167,12 +173,26 @@ fn taylor<const D: usize>(w: &mut [[f64; D]], p: usize, s: f64, passes: usize) {
 }
 
 /// Evaluates a non-rational surface at `(u, v)` in the kernel's arithmetic, with derivatives up
-/// to `order` (at most 2). `None` for an empty surface.
+/// to `order` (at most 2), from the side the product's surface evaluator takes at a knot (facing
+/// the middle of the range). `None` for an empty surface.
 pub(crate) fn evaluate(
     s: &NurbsSurface,
     u: f64,
     v: f64,
     order: usize,
+) -> Option<KernelSurfaceDerivs> {
+    evaluate_from(s, u, v, order, false)
+}
+
+/// [`evaluate`] as the spline routines' own evaluation given no side takes it: from above
+/// within `1e-10` of the range start, from below everywhere else (`from_start`), or facing the
+/// middle.
+pub(crate) fn evaluate_from(
+    s: &NurbsSurface,
+    u: f64,
+    v: f64,
+    order: usize,
+    from_start: bool,
 ) -> Option<KernelSurfaceDerivs> {
     if s.is_empty() {
         return None;
@@ -185,8 +205,16 @@ pub(crate) fn evaluate(
     let kv = s.evaluation_knots_v();
     let ur = s.u_range();
     let vr = s.v_range();
-    let iu = kernel_span(ku, pu, nu, u, side_towards_middle(u, ur.start, ur.end));
-    let iv = kernel_span(kv, pv, nv, v, side_towards_middle(v, vr.start, vr.end));
+    let (su, sv) = if from_start {
+        (side_from_start(u, ur.start), side_from_start(v, vr.start))
+    } else {
+        (
+            side_towards_middle(u, ur.start, ur.end),
+            side_towards_middle(v, vr.start, vr.end),
+        )
+    };
+    let iu = kernel_span(ku, pu, nu, u, su);
+    let iv = kernel_span(kv, pv, nv, v, sv);
     // The window, indexed [a][b] with a along u, b along v.
     let mut q: Vec<Vec<[f64; 4]>> = (0..=pu)
         .map(|a| {

@@ -147,6 +147,9 @@ pub struct NurbsSurface {
     pub(crate) normal_flip: bool,
     /// The homogeneous control points used by evaluation.
     pub(crate) hw: Vec<Homogeneous>,
+    /// The recorded singularity in u and v: bit 0 when the low end collapses to a point, bit 1
+    /// when the high end does.
+    pub(crate) singular: [u8; 2],
 }
 
 /// The full definition of a surface, as API `getData` returns it.
@@ -350,6 +353,7 @@ impl NurbsSurface {
             empty: false,
             normal_flip: false,
             hw: Vec::new(),
+            singular: [0, 0],
         };
         s.hw = s.homogeneous_points();
         s.u.closed = s.ends_coincide(Direction::U);
@@ -770,6 +774,22 @@ impl NurbsSurface {
             ];
             c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= limit
         })
+    }
+
+    /// The recorded singularity in u and v, as a file stores it: bit 0 when the low end
+    /// collapses to a point, bit 1 when the high end does. Zero unless set with
+    /// [`with_singularity`](Self::with_singularity); edits do not keep it.
+    #[must_use]
+    pub fn singularity(&self) -> [u8; 2] {
+        self.singular
+    }
+
+    /// This surface with the recorded singularity `s` (see
+    /// [`singularity`](Self::singularity)); bits other than the two ends are dropped.
+    #[must_use]
+    pub fn with_singularity(mut self, s: [u8; 2]) -> Self {
+        self.singular = s.map(|b| b & 3);
+        self
     }
 
     /// Singular parameters in `dir`: none (no singularities are reported for NURBS
