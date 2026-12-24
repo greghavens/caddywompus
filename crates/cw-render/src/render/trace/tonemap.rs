@@ -156,6 +156,20 @@ pub fn sigmoid_inverse(y: f32) -> f32 {
     ((B / (A - y) - 1.0) / C).max(0.0).powf(1.0 / D)
 }
 
+/// The radiance a scene writer stores for an 8-bit display colour (the ground's solid
+/// colour): the colour-preserving reverse tone mapping at exposure `ev`, whatever tone mapper
+/// the render uses. A luminance below 1e-4 gives black.
+#[must_use]
+pub fn display_to_scene_radiance(rgb: [u8; 3], ev: f32) -> V3 {
+    let c = V3::new(f32::from(rgb[0]), f32::from(rgb[1]), f32::from(rgb[2]))
+        .map(|v| (v / 255.0).clamp(0.0, 1.0).powf(2.2));
+    let lum = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+    if lum < 1.0e-4 {
+        return V3::ZERO;
+    }
+    c * (sigmoid_inverse(lum.min(1.0)) / (lum * ev.exp2()))
+}
+
 impl ToneMap {
     /// The exposure factor.
     #[must_use]
@@ -244,6 +258,16 @@ mod tests {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let byte = (back.x * 255.0 + 0.5) as u8;
         assert_eq!(byte, 178);
+    }
+
+    #[test]
+    fn scene_radiance_of_a_display_grey() {
+        // Grey 178 at exposures −8.974 and −9.0.
+        let a = display_to_scene_radiance([178; 3], -8.974);
+        let b = display_to_scene_radiance([178; 3], -9.0);
+        assert!((a.x / 160.926_45 - 1.0).abs() < 1.0e-5, "{a:?}");
+        assert!((b.y / 163.852_94 - 1.0).abs() < 1.0e-5, "{b:?}");
+        assert_eq!(display_to_scene_radiance([0; 3], 0.0), V3::ZERO);
     }
 
     #[test]
