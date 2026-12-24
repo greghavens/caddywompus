@@ -6,8 +6,9 @@
 //! top row. Lookups are bilinear and wrap around horizontally.
 //!
 //! The library environments are stored as `.cwenv` files: the eight bytes `CWENV1\0\0`, the
-//! width and height as little-endian `u32`, then a zstd stream of half-precision RGB triples
-//! (little-endian), rows from the top.
+//! width and height as little-endian `u32`, then a zstd stream of the half-precision texels,
+//! rows from the top, laid out for compression: the red, green and blue planes one after the
+//! other, and of those `3·w·h` half floats first every high byte, then every low byte.
 
 use std::f32::consts::PI;
 use std::path::Path;
@@ -139,20 +140,14 @@ impl LatLong {
         let w = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
         let h = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
         let raw = zstd::decode_all(&bytes[16..]).map_err(EnvError::Io)?;
-        if w == 0 || h == 0 || raw.len() != w * h * 6 {
+        let n = w * h;
+        if w == 0 || h == 0 || raw.len() != n * 6 {
             return Err(EnvError::Format("environment map size mismatch".into()));
         }
-        let texels = raw
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .map(|c| {
-                V3::new(
-                    f16_to_f32(u16::from_le_bytes([c[0], c[1]])),
-                    f16_to_f32(u16::from_le_bytes([c[2], c[3]])),
-                    f16_to_f32(u16::from_le_bytes([c[4], c[5]])),
-                )
-            })
+        let (high, low) = raw.split_at(n * 3);
+        let half = |i: usize| f16_to_f32(u16::from_le_bytes([low[i], high[i]]));
+        let texels = (0..n)
+            .map(|i| V3::new(half(i), half(n + i), half(2 * n + i)))
             .collect();
         Ok(Self {
             width: w,
@@ -166,10 +161,14 @@ impl LatLong {
     /// # Errors
     /// Compression failure.
     pub fn to_cwenv(&self, level: i32) -> Result<Vec<u8>, EnvError> {
-        let mut raw = Vec::with_capacity(self.texels.len() * 6);
-        for t in &self.texels {
-            for c in [t.x, t.y, t.z] {
-                raw.extend_from_slice(&f32_to_f16(c).to_le_bytes());
+        let n = self.texels.len();
+        let mut raw = vec![0u8; n * 6];
+        let (high, low) = raw.split_at_mut(n * 3);
+        for (i, t) in self.texels.iter().enumerate() {
+            for (k, c) in [t.x, t.y, t.z].into_iter().enumerate() {
+                let [lo, hi] = f32_to_f16(c).to_le_bytes();
+                high[k * n + i] = hi;
+                low[k * n + i] = lo;
             }
         }
         let mut out = b"CWENV1\0\0".to_vec();
