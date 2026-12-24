@@ -1212,6 +1212,81 @@ mod tests {
     }
 
     #[test]
+    fn a_face_region_follows_the_part_of_a_circle_its_edge_uses() {
+        use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+        // A half disc: the upper half of a unit circle (an edge over half of
+        // a full circle's range) closed by its diameter.
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let circle = Circle3D::create_by_center(Point3::ORIGIN, z, 1.0).unwrap();
+        let p0 = circle.evaluate(0.0, 0).unwrap().point;
+        let p1 = circle.evaluate(std::f64::consts::PI, 0).unwrap().point;
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).unwrap();
+        let shell = topo.add_shell(lump, false).unwrap();
+        let (v0, v1) = (topo.add_vertex(p0), topo.add_vertex(p1));
+        let arc = topo.add_edge(Curve3D::Circle(circle), v0, v1).unwrap();
+        topo.parts_mut().edges[arc.index() as usize].range =
+            Some(cw_math::Interval::new(0.0, std::f64::consts::PI));
+        let line = topo
+            .add_edge(Curve3D::Line(Line3D::create(p1, p0).unwrap()), v1, v0)
+            .unwrap();
+        let face = topo
+            .add_face(
+                Surface::Plane(Plane::create(Point3::ORIGIN, z).unwrap()),
+                shell,
+            )
+            .unwrap();
+        let lp = topo.add_loop(face).unwrap();
+        topo.add_coedge(arc, lp, true).unwrap();
+        topo.add_coedge(line, lp, true).unwrap();
+        topo.parts_mut().faces[face.index() as usize].sides = cw_topology::FaceSides::Sheet;
+        topo.rebuild_index();
+        let body = BRepBody::from_built_topology(topo);
+        let eval = body.face_evaluator(body.faces()[0]).unwrap();
+        let mid = circle
+            .evaluate(0.5 * std::f64::consts::PI, 0)
+            .unwrap()
+            .point;
+        let on = |p: Point3| eval.is_parameter_on_face(eval.parameter_at_point(p).unwrap());
+        assert!(on(Point3::ORIGIN + (mid - Point3::ORIGIN) * 0.5));
+        assert!(!on(Point3::ORIGIN - (mid - Point3::ORIGIN) * 0.5));
+        assert!((eval.area().unwrap() - 0.5 * std::f64::consts::PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_edited_topology_keeps_the_face_handles_and_numbers_new_faces_on() {
+        let mut body = TemporaryBRepManager::get()
+            .create_box(&obb_box(2.0, 4.0, 6.0))
+            .expect("box builds");
+        body.remove_faces(&[FaceId::new(1)]);
+        let handles = body.faces();
+        assert_eq!(handles.len(), 5);
+        assert!(!handles.contains(&FaceId::new(1)));
+        // The same topology with one face appended (a copy of the first).
+        let mut topo = body.topology().clone();
+        let first = topo.parts().faces[0].clone();
+        let shell = first.shell;
+        let slot = FaceId::new(topo.parts().faces.len() as u32);
+        topo.parts_mut().faces.push(cw_topology::Face {
+            loops: Vec::new(),
+            ..first
+        });
+        topo.parts_mut().shells[shell.index() as usize]
+            .faces
+            .push(slot);
+        topo.rebuild_index();
+        let edited = body.with_edited_topology(topo);
+        let mut want = handles.clone();
+        want.push(FaceId::new(6));
+        assert_eq!(edited.faces(), want);
+        assert_eq!(edited.face_slot(FaceId::new(6)), Some(slot));
+        for h in handles {
+            assert_eq!(edited.face_slot(h), body.face_slot(h));
+        }
+    }
+
+    #[test]
     fn create_box_faces_follow_the_recorded_order() {
         let obb = obb_box(2.0, 4.0, 6.0);
         let body = TemporaryBRepManager::get()

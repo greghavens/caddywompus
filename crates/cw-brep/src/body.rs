@@ -95,6 +95,28 @@ impl BRepBody {
         body
     }
 
+    /// The body over `topo`, an edit of this body's topology that kept every
+    /// face in its slot and appended any new face: the existing faces keep
+    /// their handles, each new face takes the next unused handle, and the
+    /// reversed and double-sided marks are read from the topology as
+    /// [`BRepBody::from_built_topology`] does.
+    #[must_use]
+    pub fn with_edited_topology(&self, topo: Topology) -> Self {
+        let kept = self.topo.parts().faces.len();
+        let mut body = Self::from_built_topology(topo);
+        if let Some(slots) = &self.face_slots {
+            let mut slots = slots.clone();
+            for slot in kept..body.topo.parts().faces.len() {
+                slots.push(Some(FaceId::new(slot as u32)));
+            }
+            body.face_slots = Some(slots);
+        }
+        body.is_transient = self.is_transient;
+        body.is_temporary = self.is_temporary;
+        body.assembly_transform = self.assembly_transform;
+        body
+    }
+
     /// Replaces the whole topology (an operation that rebuilds the body): the face
     /// handles start over from the new topology's slots and the double-sided marks are
     /// dropped.

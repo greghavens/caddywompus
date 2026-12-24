@@ -343,10 +343,15 @@ impl<'a> FaceRegion<'a> {
                     }
                     continue;
                 };
-                let range = curve.parameter_range();
+                // The part of the curve the edge uses, run the way the co-edge
+                // goes: along the curve when its sense and the edge's agree.
+                let Some(range) = edge.parameter_range() else {
+                    continue;
+                };
+                let along = coedge.forward != edge.reversed;
                 for k in 0..LOOP_SAMPLES {
                     let f = k as f64 / LOOP_SAMPLES as f64;
-                    let f = if coedge.forward { f } else { 1.0 - f };
+                    let f = if along { f } else { 1.0 - f };
                     let t = range.start + (range.end - range.start) * f;
                     if let Ok(der) = curve.evaluate(t, 0) {
                         pts3.push(der.point);
