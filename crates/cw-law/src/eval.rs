@@ -137,6 +137,10 @@ pub(crate) fn eval_p(
             class: Class::Draft,
             subs,
         } => crate::draft::evaluate(p, law, subs.as_deref().ok_or(NO_LAW)?, x, side),
+        Kind::Multiple {
+            class: Class::Surfvec,
+            subs,
+        } => surfvec(p, law, subs.as_deref(), x, side),
         Kind::Multiple { class, subs } => multiple(p, *class, subs.as_deref(), x, side),
         Kind::MultipleData {
             class: class @ (Class::Rotate | Class::Transform),
@@ -883,6 +887,112 @@ fn three(v: Vec<f64>) -> Result<[f64; 3]> {
     match v.as_slice() {
         [a, b, c, ..] => Ok([*a, *b, *c]),
         _ => Err(LawError::Crash("a law gives fewer values than are read")),
+    }
+}
+
+/// SURFVEC over a surface law `S(u, v)`, a vector law `V` and a parameter law `uv`: the
+/// direction `(s, t)` in the surface's parameters at `uv(x)` whose image `s·Su + t·Sv` is
+/// `V(x)` projected onto the tangent plane, made unit length, then `uv(x)` itself. Where one
+/// parameter derivative is shorter than `resabs` the direction is that parameter's, pointing
+/// into the domain from the nearer end of the law's first term domain, and the other parameter
+/// is the one at which `S` reaches furthest along `V`, a step inside that end.
+fn surfvec(
+    p: &mut dyn Problems,
+    law: &Law,
+    subs: Option<&[Option<Law>]>,
+    x: &[f64],
+    side: Option<i32>,
+) -> Result<Vec<f64>> {
+    use crate::build;
+    use crate::frame::{len, unit};
+    use crate::interval::{Interval, RESABS};
+    let s = nth(subs, 0)?;
+    let su = s.derivative(p, 0)?;
+    let sv = s.derivative(p, 1)?;
+    let uv = eval_p(p, nth(subs, 2)?, x, side)?;
+    let (u, v) = match uv.as_slice() {
+        [u, v, ..] => (*u, *v),
+        _ => {
+            return Err(LawError::Crash(
+                "a law with fewer than two outputs gives parameters",
+            ));
+        }
+    };
+    let da = m_v(p, &su, &uv, side)?;
+    let db = m_v(p, &sv, &uv, side)?;
+    let la = len(da);
+    let lb = len(db);
+    let w = m_v(p, nth(subs, 1)?, x, side)?;
+    if !(RESABS > la) && !(RESABS > lb) {
+        let a = unit(da);
+        let b = unit(db);
+        let n = [
+            a[1] * b[2] - b[1] * a[2],
+            a[2] * b[0] - b[2] * a[0],
+            b[1] * a[0] - a[1] * b[0],
+        ];
+        let c = [
+            n[1] * w[2] - n[2] * w[1],
+            n[2] * w[0] - w[2] * n[0],
+            w[1] * n[0] - n[1] * w[0],
+        ];
+        let t = [
+            n[2] * c[1] - n[1] * c[2],
+            n[0] * c[2] - n[2] * c[0],
+            n[1] * c[0] - n[0] * c[1],
+        ];
+        // The two coordinates the normal leans least towards.
+        let (i, j) = if n[2].abs() > n[1].abs() && n[2].abs() > n[0].abs() {
+            (0, 1)
+        } else if n[1].abs() > n[0].abs() {
+            (0, 2)
+        } else {
+            (1, 2)
+        };
+        let det = b[j] * a[i] - a[j] * b[i];
+        let ds = (t[i] * b[j] - t[j] * b[i]) / det;
+        let dt = (t[j] * a[i] - t[i] * a[j]) / det;
+        let l = (dt * dt + ds * ds).sqrt();
+        return Ok(vec![ds / l, dt / l, u, v]);
+    }
+    let mut domain = Interval::EMPTY;
+    crate::domain::term_domain(p, law, 0, &mut domain)?;
+    let (lo, hi) = (domain.low, domain.high);
+    // How far `S` reaches along `V` with one parameter held at `held`, as a law of the other.
+    let reach = |p: &mut dyn Problems, held: f64, first: bool| -> Result<f64> {
+        let held = build::konst(held);
+        let free = build::x(0);
+        let at = if first {
+            build::multi(Class::Vector, vec![held, free])
+        } else {
+            build::multi(Class::Vector, vec![free, held])
+        };
+        let along = build::multi(
+            Class::Vector,
+            vec![build::konst(w[0]), build::konst(w[1]), build::konst(w[2])],
+        );
+        let f = build::multi(
+            Class::Dot,
+            vec![along, build::bin(Class::Composite, s.clone(), at)],
+        );
+        crate::nroot::nmax(p, &f, lo, hi)
+    };
+    if RESABS > lb {
+        let (held, dir) = if (hi - u).abs() > (lo - u).abs() {
+            (lo + RESABS, 1.0)
+        } else {
+            (hi - RESABS, -1.0)
+        };
+        let best = reach(p, held, true)?;
+        Ok(vec![dir, 0.0, u, best])
+    } else {
+        let (held, dir) = if (hi - v).abs() > (lo - v).abs() {
+            (lo + RESABS, 1.0)
+        } else {
+            (hi - RESABS, -1.0)
+        };
+        let best = reach(p, held, false)?;
+        Ok(vec![0.0, dir, best, v])
     }
 }
 
