@@ -266,6 +266,21 @@ impl Parameters {
     pub fn flag_parameters(&self, name: &str) -> Vec<&str> {
         self.tokens.flag_parameters(name)
     }
+
+    /// The parameters and flags in order of appearance, each flag written `/name`, for
+    /// commands that read their switches as words.
+    #[must_use]
+    pub fn words(&self) -> Vec<String> {
+        self.tokens
+            .tokens
+            .iter()
+            .filter_map(|token| match token.kind {
+                TokenKind::Parameter => Some(token.text.clone()),
+                TokenKind::Flag => Some(format!("/{}", token.text)),
+                TokenKind::Command | TokenKind::OutputFile => None,
+            })
+            .collect()
+    }
 }
 
 /// Runs a command.

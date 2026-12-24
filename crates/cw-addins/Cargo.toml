@@ -11,6 +11,7 @@ links = "cw_python"
 [dependencies]
 cw-design = { path = "../cw-design" }
 cw-features = { path = "../cw-features" }
+cw-textcmd = { path = "../cw-textcmd" }
 fancy-regex = "0.22.0"
 icu_collator = "2.4.1"
 icu_locale_core = "2.4.0"

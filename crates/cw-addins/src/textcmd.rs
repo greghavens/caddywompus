@@ -1,15 +1,13 @@
-//! The text commands of the `Scripts` and `APIDebug` subject areas.
+//! The text commands of the `Scripts`, `APIDebug` and `APIData` subject areas.
 //!
-//! **Lookup** ignores case. The full text is first matched exactly against every
-//! `<Area>.<Command>` name. Otherwise it is split at its first `.`: the subject area is
-//! matched exactly, else by a unique prefix among the visible areas (two candidates: no
-//! match); within that area the command is matched by a unique prefix (two candidates: no
-//! match). So `scripts.waituntilr` finds `Scripts.WaitUntilRunning` and `Scripts.Wait`
-//! finds nothing.
+//! [`register`] adds them to the application's text-command processor, which does the
+//! lookup and the tokenizing. The commands work on the shared script manager and never hold
+//! it while a program's own code runs, so a program can run text commands itself.
 //!
-//! **Arguments** are separated by white space; a double-quoted argument may contain spaces.
-//! A program path is used as given when absolute and otherwise resolved against the
-//! configured test-data folder; it names the entry file.
+//! **Arguments** are the command's parameters in order (positional and flag parameters
+//! alike). A path wrapped in one pair of double quotes loses them. A program path is used as
+//! given when absolute and otherwise resolved against the configured test-data folder; it
+//! names the entry file.
 //!
 //! **Results** are the exact words `OK`, `SCRIPT ERROR`, `Stopped`, `Failed`,
 //! `All stopped`, `Running` and `Done`; failures (a missing argument, an unknown program, a
@@ -18,8 +16,8 @@
 //! **`APIDebug.loadScript <path> [/run]`** succeeds with an empty output. It fails, in
 //! this order, without a path, with an empty path, when the path does not exist, when no
 //! `.manifest` sits beside the entry file, when the manifest is not JSON or has no `type`
-//! key, when registration fails (reported only when exactly one positional argument was
-//! given; otherwise the command goes on) and, with `/run`, when the program already runs.
+//! key, when registration fails (reported only when exactly one parameter was given;
+//! otherwise the command goes on) and, with `/run`, when the program already runs.
 //! The kind is add-in only for a `type` of exactly `addin`. `/run` queues an asynchronous
 //! run with the API run context, so the command returns before the program starts.
 //!
@@ -46,13 +44,15 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use cw_textcmd::{CommandSpec, Parameters, TextCommandProcessor};
 use serde_json::Value;
 
 use crate::context::RunStopContext;
 use crate::enums::ScriptKind;
-use crate::manager::ScriptManager;
+use crate::manager::{ScriptManager, SharedManager};
 use crate::manifest::manifest_path_for;
 use crate::paths::EntryPath;
 
@@ -86,24 +86,80 @@ pub enum TextCommand {
 }
 
 impl TextCommand {
-    /// Every command with its subject area and name.
-    pub const ALL: [(Self, &'static str, &'static str); 12] = [
-        (Self::Run, "Scripts", "Run"),
-        (Self::Stop, "Scripts", "Stop"),
-        (Self::StopAll, "Scripts", "StopAll"),
-        (Self::WaitUntilRunning, "Scripts", "WaitUntilRunning"),
-        (Self::WaitUntilStopped, "Scripts", "WaitUntilStopped"),
-        (Self::EventHandlers, "APIDebug", "EventHandlers"),
+    /// Every command with its subject area, name and help text.
+    pub const ALL: [(Self, &'static str, &'static str, &'static str); 12] = [
+        (
+            Self::Run,
+            "Scripts",
+            "Run",
+            "<path> runs the program whose entry file is <path>.",
+        ),
+        (
+            Self::Stop,
+            "Scripts",
+            "Stop",
+            "<path> stops the program whose entry file is <path>.",
+        ),
+        (
+            Self::StopAll,
+            "Scripts",
+            "StopAll",
+            "Stops every running program.",
+        ),
+        (
+            Self::WaitUntilRunning,
+            "Scripts",
+            "WaitUntilRunning",
+            "<path> [seconds] waits until the program runs (10 seconds by default).",
+        ),
+        (
+            Self::WaitUntilStopped,
+            "Scripts",
+            "WaitUntilStopped",
+            "<path> [seconds] waits until the program has stopped (10 seconds by default).",
+        ),
+        (
+            Self::EventHandlers,
+            "APIDebug",
+            "EventHandlers",
+            "Lists the connected event handlers with the programs that own them.",
+        ),
         (
             Self::ReleaseEventHandlers,
             "APIDebug",
             "ReleaseEventHandlers",
+            "<owner> disconnects every event handler the program <owner> connected.",
         ),
-        (Self::LoadScript, "APIDebug", "loadScript"),
-        (Self::StopScript, "APIDebug", "stopScript"),
-        (Self::Objects, "APIDebug", "Objects"),
-        (Self::RecordType, "APIDebug", "RecordType"),
-        (Self::Dump, "APIData", "Dump"),
+        (
+            Self::LoadScript,
+            "APIDebug",
+            "loadScript",
+            "<path> [/run] adds the program at <path>; /run also runs it.",
+        ),
+        (
+            Self::StopScript,
+            "APIDebug",
+            "stopScript",
+            "<path> [/unload] stops the program at <path>; /unload also removes it.",
+        ),
+        (
+            Self::Objects,
+            "APIDebug",
+            "Objects",
+            "Lists the alive API objects.",
+        ),
+        (
+            Self::RecordType,
+            "APIDebug",
+            "RecordType",
+            "<type> records a type number.",
+        ),
+        (
+            Self::Dump,
+            "APIData",
+            "Dump",
+            "Writes the API data into the application data file.",
+        ),
     ];
 
     /// The full command name, `<Area>.<Command>`.
@@ -111,114 +167,69 @@ impl TextCommand {
     pub fn full_name(self) -> String {
         Self::ALL
             .iter()
-            .find(|(command, _, _)| *command == self)
-            .map(|(_, area, name)| format!("{area}.{name}"))
+            .find(|(command, ..)| *command == self)
+            .map(|(_, area, name, _)| format!("{area}.{name}"))
             .unwrap_or_default()
     }
-}
-
-/// A command table entry for lookup: subject area, command name, and whether the area is
-/// hidden from prefix matching.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandName<'a> {
-    /// The subject area.
-    pub area: &'a str,
-    /// The command name.
-    pub name: &'a str,
-    /// Whether the area is hidden (it still matches by its exact name).
-    pub hidden_area: bool,
-}
-
-/// Looks a command up by the rules in the module documentation; returns its index in
-/// `table`.
-#[must_use]
-pub fn lookup(text: &str, table: &[CommandName<'_>]) -> Option<usize> {
-    let wanted = text.to_lowercase();
-    if let Some(index) = table
-        .iter()
-        .position(|entry| format!("{}.{}", entry.area, entry.name).to_lowercase() == wanted)
-    {
-        return Some(index);
-    }
-    let (area_part, command_part) = wanted.split_once('.')?;
-    let mut areas: Vec<&str> = Vec::new();
-    for entry in table {
-        if !areas.contains(&entry.area) {
-            areas.push(entry.area);
-        }
-    }
-    let area = match areas.iter().find(|area| area.to_lowercase() == area_part) {
-        Some(area) => *area,
-        None => {
-            let visible = |area: &&str| {
-                table
-                    .iter()
-                    .any(|entry| entry.area == *area && !entry.hidden_area)
-            };
-            let mut hits = areas
-                .iter()
-                .filter(|area| visible(area) && area.to_lowercase().starts_with(area_part));
-            let first = hits.next()?;
-            if hits.next().is_some() {
-                return None;
-            }
-            *first
-        }
-    };
-    let mut hits = table.iter().enumerate().filter(|(_, entry)| {
-        entry.area == area && entry.name.to_lowercase().starts_with(command_part)
-    });
-    let (index, _) = hits.next()?;
-    if hits.next().is_some() {
-        return None;
-    }
-    Some(index)
-}
-
-/// Splits command arguments at white space, keeping double-quoted runs together.
-#[must_use]
-pub fn split_arguments(text: &str) -> Vec<String> {
-    let mut arguments = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut started = false;
-    for character in text.chars() {
-        match character {
-            '"' => {
-                quoted = !quoted;
-                started = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if started {
-                    arguments.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            c => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        arguments.push(current);
-    }
-    arguments
 }
 
 /// The result of a text command: its output, or an error message.
 pub type CommandResult = Result<String, String>;
 
-/// Runs text commands against a manager.
-#[derive(Debug)]
-pub struct TextCommands<'a> {
-    manager: &'a mut ScriptManager,
+/// Removes one pair of double quotes around `text`.
+#[must_use]
+pub fn unquote(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(text)
+}
+
+/// Adds the subject areas and commands of this crate to `processor`; `poll_interval` is
+/// how often the wait commands look at the program.
+pub fn register(
+    processor: &TextCommandProcessor,
+    manager: &SharedManager,
+    poll_interval: Duration,
+) {
+    processor.register_area("Scripts", false, "Running and stopping programs");
+    processor.register_area(
+        "APIDebug",
+        false,
+        "Diagnostics of the programming interface",
+    );
+    processor.register_area("APIData", false, "Data of the programming interface");
+    for (command, area, name, help) in TextCommand::ALL {
+        let commands = TextCommands {
+            manager: Rc::clone(manager),
+            poll_interval,
+        };
+        processor.register(
+            CommandSpec::new(area, name, help),
+            Rc::new(move |parameters: &Parameters| {
+                let arguments: Vec<String> = parameters
+                    .all()
+                    .into_iter()
+                    .map(|p| unquote(p).to_owned())
+                    .collect();
+                commands
+                    .run(command, &arguments, |flag| parameters.has_flag(flag))
+                    .into()
+            }),
+        );
+    }
+}
+
+/// Runs text commands against a shared manager.
+#[derive(Debug, Clone)]
+pub struct TextCommands {
+    manager: SharedManager,
     poll_interval: Duration,
 }
 
-impl<'a> TextCommands<'a> {
+impl TextCommands {
     /// Commands over `manager`, polling every 100 ms while waiting.
-    pub fn new(manager: &'a mut ScriptManager) -> Self {
+    #[must_use]
+    pub fn new(manager: SharedManager) -> Self {
         Self {
             manager,
             poll_interval: Duration::from_millis(100),
@@ -237,7 +248,7 @@ impl<'a> TextCommands<'a> {
         if path.is_absolute() {
             EntryPath::new(path)
         } else {
-            EntryPath::new(self.manager.paths().test_data.join(path))
+            EntryPath::new(self.manager.borrow().paths().test_data.join(path))
         }
     }
 
@@ -246,37 +257,26 @@ impl<'a> TextCommands<'a> {
             .first()
             .ok_or_else(|| "a program path is needed".to_owned())?;
         let entry = self.resolve(argument);
-        if self.manager.record(&entry).is_none() {
+        if self.manager.borrow().record(&entry).is_none() {
             return Err(format!("no program is known at {entry}"));
         }
         Ok(entry)
     }
 
-    /// Runs one command line: the command name, then its arguments. An unknown command is
-    /// an error.
-    pub fn execute(&mut self, line: &str) -> CommandResult {
-        let line = line.trim();
-        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        let table: Vec<CommandName<'_>> = TextCommand::ALL
-            .iter()
-            .map(|(_, area, name)| CommandName {
-                area,
-                name,
-                hidden_area: false,
-            })
-            .collect();
-        let index = lookup(name, &table).ok_or_else(|| format!("{name} is not a command"))?;
-        let command = TextCommand::ALL[index].0;
-        self.run(command, &split_arguments(rest))
-    }
-
-    /// Runs one command with its arguments.
-    pub fn run(&mut self, command: TextCommand, arguments: &[String]) -> CommandResult {
+    /// Runs one command with its arguments (the parameters, unquoted) and its flags.
+    pub fn run(
+        &self,
+        command: TextCommand,
+        arguments: &[String],
+        has_flag: impl Fn(&str) -> bool,
+    ) -> CommandResult {
         match command {
             TextCommand::Run => {
                 let entry = self.known_program(arguments)?;
-                self.manager.set_context(RunStopContext::api_run());
-                Ok(if self.manager.run_script(&entry) {
+                self.manager
+                    .borrow_mut()
+                    .set_context(RunStopContext::api_run());
+                Ok(if ScriptManager::run_shared(&self.manager, &entry) {
                     "OK".to_owned()
                 } else {
                     crate::hosts::SCRIPT_ERROR.to_owned()
@@ -287,15 +287,17 @@ impl<'a> TextCommands<'a> {
                     .first()
                     .ok_or_else(|| "a program path is needed".to_owned())?;
                 let entry = self.resolve(argument);
-                self.manager.set_context(RunStopContext::api_stop());
-                Ok(if self.manager.stop_script(&entry) {
+                self.manager
+                    .borrow_mut()
+                    .set_context(RunStopContext::api_stop());
+                Ok(if ScriptManager::stop_shared(&self.manager, &entry) {
                     "Stopped".to_owned()
                 } else {
                     "Failed".to_owned()
                 })
             }
             TextCommand::StopAll => {
-                if self.manager.fire_closing_down() {
+                if ScriptManager::fire_closing_down_shared(&self.manager) {
                     Ok("All stopped".to_owned())
                 } else {
                     Err("at least one program reported a failed stop".to_owned())
@@ -315,16 +317,16 @@ impl<'a> TextCommands<'a> {
                 };
                 self.wait(&entry, want_running, seconds)
             }
-            TextCommand::EventHandlers => Ok(event_handler_report(self.manager)),
+            TextCommand::EventHandlers => Ok(event_handler_report(&self.manager.borrow())),
             TextCommand::ReleaseEventHandlers => {
                 let owner = arguments
                     .first()
                     .ok_or_else(|| "a program entry path is needed".to_owned())?;
-                self.manager.hub().release_all_handlers(owner);
+                self.manager.borrow().hub().release_all_handlers(owner);
                 Ok("Done".to_owned())
             }
-            TextCommand::LoadScript => self.load_script(arguments),
-            TextCommand::StopScript => self.stop_script(arguments),
+            TextCommand::LoadScript => self.load_script(arguments, has_flag("run")),
+            TextCommand::StopScript => self.stop_script(arguments, has_flag("unload")),
             TextCommand::Objects => {
                 // The product walks the alive API objects and writes each one's class
                 // type into its output. The host tracks no API object instances, so the
@@ -352,25 +354,10 @@ impl<'a> TextCommands<'a> {
         }
     }
 
-    /// The positional arguments (those that are not a `/` switch) and whether `switch`
-    /// was given (compared ignoring case).
-    fn positional_and_switch<'s>(arguments: &'s [String], switch: &str) -> (Vec<&'s str>, bool) {
-        let mut positional = Vec::new();
-        let mut on = false;
-        for argument in arguments {
-            if argument.eq_ignore_ascii_case(switch) {
-                on = true;
-            } else {
-                positional.push(argument.as_str());
-            }
-        }
-        (positional, on)
-    }
-
     /// The first three checks of `loadScript` and `stopScript`: the path is given, not
     /// empty, and exists on disk once resolved.
-    fn existing_path(&self, positional: &[&str]) -> Result<EntryPath, String> {
-        let argument = positional
+    fn existing_path(&self, arguments: &[String]) -> Result<EntryPath, String> {
+        let argument = arguments
             .first()
             .ok_or_else(|| "a program path is needed".to_owned())?;
         if argument.is_empty() {
@@ -383,9 +370,8 @@ impl<'a> TextCommands<'a> {
         Ok(entry)
     }
 
-    fn load_script(&mut self, arguments: &[String]) -> CommandResult {
-        let (positional, run) = Self::positional_and_switch(arguments, "/run");
-        let entry = self.existing_path(&positional)?;
+    fn load_script(&self, arguments: &[String], run: bool) -> CommandResult {
+        let entry = self.existing_path(arguments)?;
         let manifest = manifest_path_for(entry.path());
         if !manifest.is_file() {
             return Err(format!("no manifest exists at {}", manifest.display()));
@@ -400,37 +386,39 @@ impl<'a> TextCommands<'a> {
         } else {
             ScriptKind::Script
         };
-        if self.manager.load_script(entry.path(), kind).is_err() && positional.len() == 1 {
+        let mut manager = self.manager.borrow_mut();
+        if manager.load_script(entry.path(), kind).is_err() && arguments.len() == 1 {
             return Err(format!("{entry} could not be added"));
         }
         if run {
-            if self.manager.is_running(&entry) {
+            if manager.is_running(&entry) {
                 return Err(format!("{entry} could not be run"));
             }
-            self.manager.set_context(RunStopContext::api_run());
-            self.manager.queue_run(entry);
+            manager.set_context(RunStopContext::api_run());
+            manager.queue_run(entry);
         }
         Ok(String::new())
     }
 
-    fn stop_script(&mut self, arguments: &[String]) -> CommandResult {
-        let (positional, unload) = Self::positional_and_switch(arguments, "/unload");
-        let entry = self.existing_path(&positional)?;
-        self.manager.set_context(RunStopContext::api_stop());
-        if !self.manager.stop_script(&entry) {
+    fn stop_script(&self, arguments: &[String], unload: bool) -> CommandResult {
+        let entry = self.existing_path(arguments)?;
+        self.manager
+            .borrow_mut()
+            .set_context(RunStopContext::api_stop());
+        if !ScriptManager::stop_shared(&self.manager, &entry) {
             return Err(format!("{entry} could not be stopped"));
         }
-        if unload && self.manager.unload_script(&entry).is_err() {
+        if unload && self.manager.borrow_mut().unload_script(&entry).is_err() {
             return Err(format!("{entry} could not be unloaded"));
         }
         Ok(String::new())
     }
 
-    fn wait(&mut self, entry: &EntryPath, want_running: bool, seconds: u64) -> CommandResult {
+    fn wait(&self, entry: &EntryPath, want_running: bool, seconds: u64) -> CommandResult {
         // A timeout too large for the clock waits without a deadline instead of overflowing.
         let deadline = Instant::now().checked_add(Duration::from_secs(seconds));
         loop {
-            if self.manager.is_running(entry) == want_running {
+            if self.manager.borrow().is_running(entry) == want_running {
                 return Ok(if want_running { "Running" } else { "Stopped" }.to_owned());
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -440,7 +428,7 @@ impl<'a> TextCommands<'a> {
                     format!("the program was still running after {seconds} seconds")
                 });
             }
-            self.manager.process_idle();
+            ScriptManager::process_idle_shared(&self.manager);
             std::thread::sleep(self.poll_interval);
         }
     }
@@ -498,68 +486,67 @@ mod tests {
     use crate::enums::LocationType;
     use crate::manager::tests::{Fixture, Script};
 
-    fn table() -> Vec<CommandName<'static>> {
-        vec![
-            CommandName {
-                area: "Scripts",
-                name: "Run",
-                hidden_area: false,
-            },
-            CommandName {
-                area: "Scripts",
-                name: "Stop",
-                hidden_area: false,
-            },
-            CommandName {
-                area: "Scripts",
-                name: "StopAll",
-                hidden_area: false,
-            },
-            CommandName {
-                area: "Python",
-                name: "RunScript",
-                hidden_area: false,
-            },
-            CommandName {
-                area: "Sketch",
-                name: "Show",
-                hidden_area: false,
-            },
-            CommandName {
-                area: "Secret",
-                name: "Do",
-                hidden_area: true,
-            },
-        ]
+    use cw_textcmd::Origin;
+    use std::cell::RefCell;
+
+    /// The commands registered in a processor over a fixture's manager.
+    struct Harness {
+        processor: Rc<TextCommandProcessor>,
+        manager: SharedManager,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn execute(&self, line: &str) -> CommandResult {
+            let result = self.processor.execute(line, Origin::External);
+            if result.is_ok() {
+                Ok(result.text)
+            } else {
+                Err(result.text)
+            }
+        }
+    }
+
+    fn share_polling(fixture: Fixture, poll_interval: Duration) -> Harness {
+        let Fixture { dir, manager, .. } = fixture;
+        let manager = Rc::new(RefCell::new(manager));
+        let processor = TextCommandProcessor::new();
+        register(&processor, &manager, poll_interval);
+        Harness {
+            processor,
+            manager,
+            _dir: dir,
+        }
+    }
+
+    fn share(fixture: Fixture) -> Harness {
+        share_polling(fixture, Duration::from_millis(100))
     }
 
     #[test]
-    fn lookup_rules() {
-        let table = table();
-        assert_eq!(lookup("scripts.stop", &table), Some(1));
-        assert_eq!(lookup("SCRIPTS.STOPALL", &table), Some(2));
-        // `Stop` is a prefix of `StopAll`, so only the exact full name finds it.
-        assert_eq!(lookup("Scripts.Sto", &table), None);
-        assert_eq!(lookup("Python.Run", &table), Some(3));
-        assert_eq!(lookup("py.r", &table), Some(3));
-        assert_eq!(lookup("Scr.Run", &table), Some(0));
-        // Two areas start with `S`.
-        assert_eq!(lookup("S.Run", &table), None);
-        // A hidden area matches only by its exact name.
-        assert_eq!(lookup("Sec.Do", &table), None);
-        assert_eq!(lookup("secret.d", &table), Some(5));
-        assert_eq!(lookup("Scripts", &table), None);
-        assert_eq!(lookup("Scripts.Nope", &table), None);
-    }
-
-    #[test]
-    fn arguments_split_and_quote() {
+    fn commands_are_registered_in_their_areas() {
+        let commands = share(Fixture::new());
+        for (command, area, name, _) in TextCommand::ALL {
+            let found = commands
+                .processor
+                .find(&format!("{area}.{name}"), false)
+                .unwrap();
+            assert_eq!(found.spec.full_name(), command.full_name());
+            assert!(found.spec.exported);
+        }
         assert_eq!(
-            split_arguments(r#"  "/a b/c.py"  5 x"#),
-            ["/a b/c.py", "5", "x"]
+            commands
+                .processor
+                .find("scripts.waituntilr", true)
+                .unwrap()
+                .spec
+                .name,
+            "WaitUntilRunning"
         );
-        assert_eq!(split_arguments(r#""""#), [""]);
-        assert!(split_arguments("   ").is_empty());
+        assert!(commands.processor.find("Scripts.Wait", true).is_none());
+        assert_eq!(unquote("\"a b\""), "a b");
+        assert_eq!(unquote("\"\""), "");
+        assert_eq!(unquote("\"a"), "\"a");
     }
 
     #[test]
@@ -574,20 +561,22 @@ mod tests {
                 ..Script::default()
             },
         );
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let commands = share(fixture);
         assert_eq!(
             commands.execute(&format!("Scripts.Run \"{addin}\"")),
             Ok("OK".to_owned())
         );
         assert_eq!(
-            commands.execute(&format!("scripts.run {broken}")),
+            commands.execute(&format!("scripts.run \"{broken}\"")),
             Ok("SCRIPT ERROR".to_owned())
         );
         assert!(commands.execute("Scripts.Run").is_err());
-        let unknown = commands.execute("Scripts.Run /nowhere/X/X.py").unwrap_err();
+        let unknown = commands
+            .execute("Scripts.Run \"/nowhere/X/X.py\"")
+            .unwrap_err();
         assert!(unknown.contains("/nowhere/X/X.py"));
         assert_eq!(
-            commands.execute(&format!("Scripts.Stop {addin}")),
+            commands.execute(&format!("Scripts.Stop \"{addin}\"")),
             Ok("Stopped".to_owned())
         );
         assert_eq!(
@@ -605,9 +594,9 @@ mod tests {
         fixture.use_refusing_hosts(&["Stubborn", "Other"]);
         fixture.manager.run_script(&stubborn);
         fixture.manager.run_script(&other);
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let commands = share(fixture);
         assert_eq!(
-            commands.execute(&format!("Scripts.Stop {stubborn}")),
+            commands.execute(&format!("Scripts.Stop \"{stubborn}\"")),
             Ok("Failed".to_owned())
         );
         assert!(commands.execute("Scripts.StopAll").is_err());
@@ -624,13 +613,13 @@ mod tests {
             Script::default(),
         );
         fixture.scan(&root, crate::enums::LocationType::USER);
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let commands = share(fixture);
         assert_eq!(
             commands.execute("Scripts.Run Rel/Rel.py"),
             Ok("OK".to_owned())
         );
-        assert_eq!(test_data_root(commands.manager), root);
-        assert!(commands.manager.is_running(&entry));
+        assert_eq!(test_data_root(&commands.manager.borrow()), root);
+        assert!(commands.manager.borrow().is_running(&entry));
     }
 
     #[test]
@@ -638,28 +627,28 @@ mod tests {
         let mut fixture = Fixture::new();
         let addin = fixture.add_program("Panel", "addin", Script::default());
         fixture.manager.queue_run(addin.clone());
-        let mut commands =
-            TextCommands::new(&mut fixture.manager).with_poll_interval(Duration::from_millis(1));
+        let commands = share_polling(fixture, Duration::from_millis(1));
         assert_eq!(
-            commands.execute(&format!("Scripts.WaitUntilRunning {addin} 5")),
+            commands.execute(&format!("Scripts.WaitUntilRunning \"{addin}\" 5")),
             Ok("Running".to_owned())
         );
         let timeout = commands
-            .execute(&format!("Scripts.WaitUntilStopped {addin} 0"))
+            .execute(&format!("Scripts.WaitUntilStopped \"{addin}\" 0"))
             .unwrap_err();
         assert!(timeout.contains('0'));
         commands
             .manager
+            .borrow()
             .runtime(&addin)
             .unwrap()
             .request_terminate();
         assert_eq!(
-            commands.execute(&format!("Scripts.WaitUntilStopped {addin}")),
+            commands.execute(&format!("Scripts.WaitUntilStopped \"{addin}\"")),
             Ok("Stopped".to_owned())
         );
         assert!(
             commands
-                .execute(&format!("Scripts.WaitUntilRunning {addin} x"))
+                .execute(&format!("Scripts.WaitUntilRunning \"{addin}\" x"))
                 .is_err()
         );
     }
@@ -672,7 +661,7 @@ mod tests {
         impl EventHandler<CustomEventArgs> for Noop {
             fn notify(&self, _args: &CustomEventArgs) {}
         }
-        let mut fixture = Fixture::new();
+        let fixture = Fixture::new();
         let event = fixture.manager.custom_events().register("tick").unwrap();
         let handler: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Noop);
         let anonymous: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Noop);
@@ -689,7 +678,7 @@ mod tests {
             .hub()
             .active_scripts()
             .with("/p/B/B.py", "run", || other.add(&handler));
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let commands = share(fixture);
         let listing = commands.execute("APIDebug.EventHandlers").unwrap();
         assert_eq!(
             listing,
@@ -697,17 +686,17 @@ mod tests {
         );
         // The argument does not filter.
         assert_eq!(
-            commands.execute("APIDebug.EventHandlers /p/B/B.py"),
+            commands.execute("APIDebug.EventHandlers \"/p/B/B.py\""),
             Ok(listing)
         );
         drop(unused);
         drop(anonymous);
         commands
-            .execute("APIDebug.ReleaseEventHandlers /p/B/B.py")
+            .execute("APIDebug.ReleaseEventHandlers \"/p/B/B.py\"")
             .unwrap();
         assert!(commands.execute("APIDebug.ReleaseEventHandlers").is_err());
         assert_eq!(
-            commands.execute("APIDebug.ReleaseEventHandlers /p/A/A.py"),
+            commands.execute("APIDebug.ReleaseEventHandlers \"/p/A/A.py\""),
             Ok("Done".to_owned())
         );
         assert_eq!(
@@ -717,13 +706,13 @@ mod tests {
         assert_eq!(TextCommand::StopAll.full_name(), "Scripts.StopAll");
     }
 
-    fn store(fixture: &Fixture) -> Option<String> {
-        std::fs::read_to_string(crate::store::store_path(fixture.manager.paths())).ok()
+    fn store(commands: &Harness) -> Option<String> {
+        std::fs::read_to_string(crate::store::store_path(commands.manager.borrow().paths())).ok()
     }
 
     #[test]
     fn load_script_registers_linked_and_queues_the_run() {
-        let mut fixture = Fixture::new();
+        let fixture = Fixture::new();
         let elsewhere = fixture.dir.path().join("elsewhere");
         let entry = fixture.write_program(
             &elsewhere,
@@ -731,47 +720,47 @@ mod tests {
             r#"{"product": "Fusion", "type": "addin"}"#,
             Script::default(),
         );
-        let before = store(&fixture);
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let commands = share(fixture);
+        let before = store(&commands);
         assert_eq!(
             commands.execute(&format!("APIDebug.loadScript \"{entry}\" /run")),
             Ok(String::new())
         );
         // Queued, not yet running; running again is refused once it runs.
-        assert!(!commands.manager.is_running(&entry));
-        commands.manager.process_idle();
-        assert!(commands.manager.is_running(&entry));
+        assert!(!commands.manager.borrow().is_running(&entry));
+        ScriptManager::process_idle_shared(&commands.manager);
+        assert!(commands.manager.borrow().is_running(&entry));
         assert_eq!(
-            commands.execute(&format!("apidebug.loadscript {entry} /RUN")),
+            commands.execute(&format!("apidebug.loadscript \"{entry}\" /RUN")),
             Err(format!("{entry} could not be run"))
         );
         // Registering the same path again without /run succeeds.
         assert_eq!(
-            commands.execute(&format!("APIDebug.loadScript {entry}")),
+            commands.execute(&format!("APIDebug.loadScript \"{entry}\"")),
             Ok(String::new())
         );
-        let record = commands.manager.record(&entry).unwrap();
+        let record = commands.manager.borrow().record(&entry).unwrap().clone();
         assert_eq!(record.location, LocationType::LINKED);
         assert_eq!(record.kind(), ScriptKind::AddIn);
         assert!(entry.folder().join(".vscode/launch.json").is_file());
         // Stop, then unload; a second unload fails while the stop still succeeds.
         assert_eq!(
-            commands.execute(&format!("APIDebug.stopScript {entry} /unload")),
+            commands.execute(&format!("APIDebug.stopScript \"{entry}\" /unload")),
             Ok(String::new())
         );
-        assert!(!commands.manager.is_running(&entry));
-        assert!(commands.manager.record(&entry).is_none());
+        assert!(!commands.manager.borrow().is_running(&entry));
+        assert!(commands.manager.borrow().record(&entry).is_none());
         assert_eq!(
-            commands.execute(&format!("APIDebug.stopScript {entry} /unload")),
+            commands.execute(&format!("APIDebug.stopScript \"{entry}\" /unload")),
             Err(format!("{entry} could not be unloaded"))
         );
         assert_eq!(
-            commands.execute(&format!("APIDebug.stopScript {entry}")),
+            commands.execute(&format!("APIDebug.stopScript \"{entry}\"")),
             Ok(String::new())
         );
-        assert!(commands.manager.unloaded().contains(&entry));
+        assert!(commands.manager.borrow().unloaded().contains(&entry));
         // Neither command rewrites the per-user list.
-        assert_eq!(store(&fixture), before);
+        assert_eq!(store(&commands), before);
     }
 
     #[test]
@@ -795,44 +784,44 @@ mod tests {
         std::fs::write(&bare, "# no manifest").unwrap();
         let sample = fixture.add_program("Sample", "addin", Script::default());
         let missing = elsewhere.join("Gone").join("Gone.py");
-        let mut commands = TextCommands::new(&mut fixture.manager);
-        let load = |commands: &mut TextCommands<'_>, rest: &str| {
+        let commands = share(fixture);
+        let load = |commands: &Harness, rest: &str| {
             commands.execute(&format!("APIDebug.loadScript {rest}"))
         };
         assert_eq!(
-            load(&mut commands, ""),
+            load(&commands, ""),
             Err("a program path is needed".to_owned())
         );
         assert_eq!(
-            load(&mut commands, "\"\""),
+            load(&commands, "\"\""),
             Err("the program path is not valid".to_owned())
         );
         assert!(
-            load(&mut commands, &missing.to_string_lossy())
+            load(&commands, &format!("\"{}\"", missing.display()))
                 .unwrap_err()
                 .ends_with("does not exist")
         );
         assert!(
-            load(&mut commands, &bare.to_string_lossy())
+            load(&commands, &format!("\"{}\"", bare.display()))
                 .unwrap_err()
                 .starts_with("no manifest exists")
         );
         assert!(
-            load(&mut commands, untyped.as_str())
+            load(&commands, &format!("\"{untyped}\""))
                 .unwrap_err()
                 .ends_with("names no type")
         );
         // `Script` is a script to the command but an add-in to the manifest's own kind.
         assert_eq!(
-            load(&mut commands, wrong_case.as_str()),
+            load(&commands, &format!("\"{wrong_case}\"")),
             Err(format!("{wrong_case} could not be added"))
         );
         // With a second positional argument the failure is not reported.
         assert_eq!(
-            load(&mut commands, &format!("{wrong_case} extra")),
+            load(&commands, &format!("\"{wrong_case}\" extra")),
             Ok(String::new())
         );
-        assert!(commands.manager.record(&wrong_case).is_none());
+        assert!(commands.manager.borrow().record(&wrong_case).is_none());
         // A known program of another kind fails; one of the same kind becomes linked.
         std::fs::write(
             sample.folder().join("Sample.manifest"),
@@ -840,7 +829,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load(&mut commands, sample.as_str()),
+            load(&commands, &format!("\"{sample}\"")),
             Err(format!("{sample} could not be added"))
         );
         std::fs::write(
@@ -849,12 +838,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            commands.manager.record(&sample).unwrap().location,
+            commands.manager.borrow().record(&sample).unwrap().location,
             LocationType::USER
         );
-        assert_eq!(load(&mut commands, sample.as_str()), Ok(String::new()));
+        assert_eq!(load(&commands, &format!("\"{sample}\"")), Ok(String::new()));
         assert_eq!(
-            commands.manager.record(&sample).unwrap().location,
+            commands.manager.borrow().record(&sample).unwrap().location,
             LocationType::LINKED
         );
         // stopScript makes the same first checks.
@@ -864,7 +853,7 @@ mod tests {
         );
         assert!(
             commands
-                .execute(&format!("APIDebug.stopScript {}", missing.display()))
+                .execute(&format!("APIDebug.stopScript \"{}\"", missing.display()))
                 .unwrap_err()
                 .ends_with("does not exist")
         );
@@ -872,8 +861,8 @@ mod tests {
 
     #[test]
     fn objects_record_type_and_dump() {
-        let mut fixture = Fixture::new();
-        let mut commands = TextCommands::new(&mut fixture.manager);
+        let fixture = Fixture::new();
+        let commands = share(fixture);
         // Objects takes no argument and dumps nothing: no API object instance is tracked.
         assert_eq!(commands.execute("APIDebug.Objects"), Ok(String::new()));
         assert_eq!(
@@ -915,19 +904,18 @@ mod tests {
 
     #[test]
     fn the_two_api_debug_areas_stay_separate_for_prefixes() {
-        let table: Vec<CommandName<'_>> = TextCommand::ALL
-            .iter()
-            .map(|(_, area, name)| CommandName {
-                area,
-                name,
-                hidden_area: false,
-            })
-            .collect();
+        let commands = share(Fixture::new());
+        let found = |name: &str| {
+            commands
+                .processor
+                .find(name, true)
+                .map(|info| info.spec.full_name())
+        };
         // Two areas start with `apid`, so only an exact area name or a longer prefix
         // finds a command; within APIDebug `o` is unique but `r` is not.
-        assert_eq!(lookup("apid.dump", &table), None);
-        assert_eq!(lookup("apidata.dump", &table), Some(11));
-        assert_eq!(lookup("apidebug.o", &table), Some(9));
-        assert_eq!(lookup("apidebug.r", &table), None);
+        assert_eq!(found("apid.dump"), None);
+        assert_eq!(found("apidata.dump").as_deref(), Some("APIData.Dump"));
+        assert_eq!(found("apidebug.o").as_deref(), Some("APIDebug.Objects"));
+        assert_eq!(found("apidebug.r"), None);
     }
 }

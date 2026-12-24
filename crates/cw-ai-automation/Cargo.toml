@@ -22,6 +22,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 # order follow the request, so the map must keep insertion order.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 regex = "1.13.2"
+cw-textcmd = { path = "../cw-textcmd" }
 
 [lints]
 workspace = true

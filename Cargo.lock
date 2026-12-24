@@ -2004,6 +2004,7 @@ version = "0.1.0"
 dependencies = [
  "cw-design",
  "cw-features",
+ "cw-textcmd",
  "fancy-regex",
  "icu_collator",
  "icu_locale_core",
@@ -2028,6 +2029,7 @@ dependencies = [
  "cw-features",
  "cw-geom",
  "cw-math",
+ "cw-textcmd",
  "cw-topology",
  "cw-units",
  "regex",
