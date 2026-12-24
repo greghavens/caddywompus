@@ -34,6 +34,9 @@ fi
 
 mkdir -p "$work"
 
+# On failure, show the end of the newest build log: the build steps write only to logs.
+trap 'rc=$?; if [ $rc -ne 0 ]; then log=$(ls -t "$work"/*.log 2>/dev/null | head -1); [ -n "$log" ] && { echo "--- $log" >&2; tail -40 "$log" >&2; }; fi' EXIT
+
 # Downloads $1 to $work/$2 unless a copy with SHA-256 $3 is already there, then checks it.
 fetch() {
   local url=$1 file="$work/$2" sum=$3
@@ -80,15 +83,21 @@ done
   cd "$work/tcl$TCLTK_VERSION/unix"
   CPPFLAGS="$cppflags" LDFLAGS="$ldflags" ./configure --prefix="$prefix" \
     > "$work/tcl-configure.log" 2>&1
-  make -j"$(nproc)" > "$work/tcl-make.log" 2>&1
-  make install > "$work/tcl-install.log" 2>&1
+  # The build runs the tclsh it has just made, whose run path points at the prefix that
+  # does not exist yet: the build folder holds its library meanwhile.
+  LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" make -j"$(nproc)" \
+    > "$work/tcl-make.log" 2>&1
+  LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" make install \
+    > "$work/tcl-install.log" 2>&1
 )
 (
   cd "$work/tk$TCLTK_VERSION/unix"
   CPPFLAGS="$cppflags" LDFLAGS="$ldflags" ./configure --prefix="$prefix" --with-tcl="$prefix/lib" \
     --disable-xft > "$work/tk-configure.log" 2>&1
-  make -j"$(nproc)" > "$work/tk-make.log" 2>&1
-  make install > "$work/tk-install.log" 2>&1
+  LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" make -j"$(nproc)" \
+    > "$work/tk-make.log" 2>&1
+  LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" make install \
+    > "$work/tk-install.log" 2>&1
 )
 
 (
