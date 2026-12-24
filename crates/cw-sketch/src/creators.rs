@@ -13,7 +13,7 @@
 use cw_geom::{Arc3D, Ellipse3D, EllipticalArc3D};
 use cw_math::{Point3, Tolerance, Vector3};
 
-use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
+use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine, plane_is_sketch_plane};
 use crate::error::SketchError;
 use crate::lists::SketchLineList;
 use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
@@ -154,6 +154,23 @@ fn push(
 
 /// The unit vector perpendicular to `dir` inside the sketch plane (sketch-space convention:
 /// `normal × dir`).
+/// A vector's length summed in the reference's order, `(y² + x²) + z²`.
+fn ref_length(v: Vector3) -> f64 {
+    ((v.y * v.y + v.x * v.x) + v.z * v.z).sqrt()
+}
+
+/// `v` scaled to unit length as the reference does it: multiplied by `1 / |v|` (with
+/// [`ref_length`]) when longer than `1e-12`, otherwise unchanged.
+fn ref_unit(v: Vector3) -> Vector3 {
+    let len = ref_length(v);
+    if len > 1e-12 {
+        let s = 1.0 / len;
+        Vector3::new(v.x * s, v.y * s, v.z * s)
+    } else {
+        v
+    }
+}
+
 fn in_plane_perp(dir: Vector3, normal: Vector3) -> Vector3 {
     normal.cross(dir).normalized()
 }
@@ -1042,8 +1059,12 @@ impl Sketch {
     /// `majorAxisPoint` or `point` at the centre, `point` on the major-axis line, and `point`
     /// whose coordinate along the major axis is not strictly inside it (|x| ≥ a − 1e-10).
     /// The minor radius is b = |y| / √(1 − x²/a²) with (x, y) the coordinates of `point`
-    /// along and across the major axis. A minor radius larger than the major keeps the
-    /// caller's labels (§22.4): the sketch reports the supplied major axis and radius.
+    /// along and across the major axis. The ellipse lies in the plane of the three points,
+    /// which need not be the sketch plane; its axes are rounded as the reference rounds them
+    /// (scaled to unit length twice, or once for an ellipse on the sketch plane), and the
+    /// axis lines run between the centre ∓ each axis vector. A minor radius larger than the
+    /// major keeps the caller's labels (§22.4): the sketch reports the supplied major axis
+    /// and radius.
     pub fn add_ellipse(
         &mut self,
         center_point: PointArg,
@@ -1070,38 +1091,77 @@ impl Sketch {
         {
             return Err(SketchError::InvalidArgument(""));
         }
-        let major_dir = major_axis_point - centre;
-        let a = major_dir.length();
+        // The construction follows the reference's arithmetic step by step, with its order
+        // of summation and its C runtime's `cos`/`sin`/`acos`.
+        let u = major_axis_point - centre;
+        let v = point - centre;
+        let a = ref_length(u);
         if !is_finite(a) || a <= GEOMETRY_TOL {
             return Err(SketchError::InvalidArgument(""));
         }
-        let axis = major_dir.normalized();
-        let across = in_plane_perp(axis, Vector3::Z);
-        let x = (point - centre).dot(axis);
-        let y = (point - centre).dot(across);
+        // The angle at the centre between the major axis and `point`, and `point`'s
+        // coordinates along (`x`) and across (`y`) the major axis.
+        let q = ((u.y * v.y + u.x * v.x) + u.z * v.z) / (ref_length(u) * ref_length(v));
+        let angle = if q > 1.0 {
+            0.0
+        } else if q < -1.0 {
+            std::f64::consts::PI
+        } else {
+            cw_math::libm::acos(q)
+        };
+        let x = cw_math::libm::cos(angle) * ref_length(v);
+        let y = (cw_math::libm::sin(angle) * ref_length(v)).abs();
         // `point` on the major-axis line through the centre.
-        if y.abs() <= GEOMETRY_TOL {
+        if y <= GEOMETRY_TOL {
             return Err(SketchError::InvalidArgument(""));
         }
         // `point` not strictly inside the major radius along the axis.
         if x.abs() >= a - 1e-10 {
             return Err(SketchError::InvalidArgument(""));
         }
-        let b = y.abs() / (1.0 - (x * x) / (a * a)).sqrt();
+        let b = y / (1.0 - (x * x) / (a * a)).sqrt();
         if !is_finite(b) || b <= 0.0 {
             return Err(SketchError::InvalidArgument(""));
         }
+        // The minor direction is perpendicular to the major axis in the plane of the three
+        // points; each axis vector is scaled to unit length twice and then to its radius.
+        let across = ref_unit(v.cross(u).cross(u));
+        let minor_vector = Vector3::new(b * across.x, across.y * b, across.z * b);
+        let major_vector = ref_unit(ref_unit(u)) * a;
+        let minor_vector = ref_unit(ref_unit(minor_vector)) * b;
+        let major_radius = ref_length(major_vector);
+        let minor_radius = ref_length(minor_vector);
+        // The ellipse is stored once more with its axes scaled to unit length twice; one that
+        // lies on the sketch plane is kept as plane geometry, whose axes are scaled once.
+        let axis3 = ref_unit(ref_unit(major_vector));
+        let minor3 = ref_unit(ref_unit(minor_vector));
+        let (axis, minor_axis, normal) = if plane_is_sketch_plane(centre, axis3.cross(minor3)) {
+            // Plane geometry: the axes have no z part and the normal is the plane's.
+            let axis = ref_unit(major_vector);
+            let minor = ref_unit(minor_vector);
+            (
+                Vector3::new(axis.x, axis.y, 0.0),
+                Vector3::new(minor.x, minor.y, 0.0),
+                Vector3::new(0.0, 0.0, axis.x * minor.y - axis.y * minor.x),
+            )
+        } else {
+            (axis3, minor3, axis3.cross(minor3))
+        };
         // The kernel stores major ≥ minor; a larger minor radius is stored with the axes
         // exchanged and the sketch keeps the caller's labels.
-        let swapped = b > a;
-        let (stored_axis, stored_major, stored_minor) = if swapped {
-            (across, b, a)
+        let swapped = minor_radius > major_radius;
+        let ellipse = if swapped {
+            Ellipse3D::from_frame(
+                centre,
+                normal,
+                minor_axis,
+                -axis,
+                minor_radius,
+                major_radius,
+            )
         } else {
-            (axis, a, b)
+            Ellipse3D::from_frame(centre, normal, axis, minor_axis, major_radius, minor_radius)
         };
-        let ellipse =
-            Ellipse3D::create_proper(centre, Vector3::Z, stored_axis, stored_major, stored_minor)
-                .map_err(|_| SketchError::InvalidArgument(""))?;
         // A new centre point (a SketchPoint centre gives only its position), the ellipse,
         // then each axis — its two end points on the ellipse and the construction line —
         // and one point-on-curve coincident per axis end.
@@ -1114,9 +1174,9 @@ impl Sketch {
         );
         let mut ends = Vec::with_capacity(4);
         let mut lines = Vec::with_capacity(2);
-        for (dir, radius) in [(axis, a), (across, b)] {
-            let from = centre - dir * radius;
-            let to = centre + dir * radius;
+        for vector in [major_vector, minor_vector] {
+            let from = centre - vector;
+            let to = centre + vector;
             let p0 = self.add_raw_point(from);
             let p1 = self.add_raw_point(to);
             let line = push(
@@ -3035,7 +3095,8 @@ mod tests {
                 other => (other.id(), None),
             })
             .collect();
-        // Centre, ellipse, major ends and line, minor ends and line.
+        // Centre, ellipse, major ends and line, minor ends and line. The minor axis runs
+        // from the side of the perimeter point to the other, as recorded.
         let points: Vec<Point3> = made.iter().filter_map(|(_, p)| *p).collect();
         assert_eq!(
             points,
@@ -3043,8 +3104,8 @@ mod tests {
                 p3(0.0, 0.0),
                 p3(-3.0, 0.0),
                 p3(3.0, 0.0),
-                p3(0.0, -2.0),
-                p3(0.0, 2.0)
+                p3(0.0, 2.0),
+                p3(0.0, -2.0)
             ]
         );
         assert_eq!(made[1].0, id);
@@ -3058,7 +3119,7 @@ mod tests {
         assert_eq!(made[7].0, minor);
         for (line, from, to) in [
             (major, p3(-3.0, 0.0), p3(3.0, 0.0)),
-            (minor, p3(0.0, -2.0), p3(0.0, 2.0)),
+            (minor, p3(0.0, 2.0), p3(0.0, -2.0)),
         ] {
             let l = line_of(&s, line);
             assert!(near(l.start(), from) && near(l.end(), to));
@@ -3136,6 +3197,175 @@ mod tests {
         assert_ne!(refs[0], c);
         assert_eq!(&refs[1..], &[start, end]);
     }
+    /// The ellipse by centre, major-axis point and perimeter point against the reference's
+    /// recorded results, on and off the sketch plane, bit for bit: the major axis, radii and
+    /// normal the sketch reports, and both axis lines.
+    #[test]
+    fn ellipse_creator_matches_the_recorded_results() {
+        let cases = [
+            (
+                "flat +y",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, 1.0, 0.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3ff0000000000000),
+                b3(0x0000000000000000, 0x0000000000000000, 0xbff0000000000000),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                ],
+            ),
+            (
+                "flat -y",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, -1.0, 0.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3ff0000000000000),
+                b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                ],
+            ),
+            (
+                "flat 1,-1",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(1.0, -1.0, 0.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3ff279a74590331e),
+                b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0xbff279a74590331e, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x3ff279a74590331e, 0x0000000000000000),
+                ],
+            ),
+            (
+                "flat diag",
+                [p(0.0, 0.0, 0.0), p(2.0, 2.0, 0.0), p(-1.0, 1.0, 0.0)],
+                b3(0x3fe6a09e667f3bcc, 0x3fe6a09e667f3bcc, 0x0000000000000000),
+                (0x4006a09e667f3bce, 0x3ff6a09e667f3bce),
+                b3(0x0000000000000000, 0x0000000000000000, 0xbfeffffffffffffe),
+                [
+                    b3(0xc000000000000001, 0xc000000000000001, 0x0000000000000000),
+                    b3(0x4000000000000001, 0x4000000000000001, 0x0000000000000000),
+                    b3(0xbff0000000000001, 0x3ff0000000000001, 0x0000000000000000),
+                    b3(0x3ff0000000000001, 0xbff0000000000001, 0x0000000000000000),
+                ],
+            ),
+            (
+                "tilt",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, 0.0, 1.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3ff0000000000000),
+                b3(0x8000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0xbff0000000000000),
+                ],
+            ),
+            (
+                "tilt -z",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, 0.0, -1.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3ff0000000000000),
+                b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0xbff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                ],
+            ),
+            (
+                "tilt gen",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(1.0, 0.5, 0.5)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x4000000000000000, 0x3fea20bd700c2c3c),
+                b3(0x0000000000000000, 0x3fe6a09e667f3bcd, 0xbfe6a09e667f3bcd),
+                [
+                    b3(0xc000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x3fe279a74590331b, 0x3fe279a74590331b),
+                    b3(0x0000000000000000, 0xbfe279a74590331b, 0xbfe279a74590331b),
+                ],
+            ),
+            (
+                "major up",
+                [p(0.0, 0.0, 0.0), p(0.0, 0.0, 2.0), p(1.0, 0.0, 0.0)],
+                b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                (0x4000000000000000, 0x3ff0000000000000),
+                b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                [
+                    b3(0x0000000000000000, 0x0000000000000000, 0xc000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x4000000000000000),
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0xbff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                ],
+            ),
+            (
+                "major slant",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 2.0), p(0.0, 1.0, 0.0)],
+                b3(0x3fe6a09e667f3bcd, 0x0000000000000000, 0x3fe6a09e667f3bcd),
+                (0x4006a09e667f3bce, 0x3ff0000000000000),
+                b3(0x3fe6a09e667f3bcd, 0x0000000000000000, 0xbfe6a09e667f3bcd),
+                [
+                    b3(0xc000000000000001, 0x0000000000000000, 0xc000000000000001),
+                    b3(0x4000000000000001, 0x0000000000000000, 0x4000000000000001),
+                    b3(0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                ],
+            ),
+            (
+                "minor>major tilt",
+                [p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(0.0, 0.0, 3.0)],
+                b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                (0x3ff0000000000000, 0x4008000000000000),
+                b3(0x8000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                [
+                    b3(0xbff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x4008000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0xc008000000000000),
+                ],
+            ),
+        ];
+        for (name, [c, m, q], axis, (major, minor), normal, lines) in cases {
+            let mut s = sketch();
+            let id = s.add_ellipse(PointArg::Raw(c), m, q).expect(name);
+            let Some(SketchEntity::Curve(curve)) = s.entity_by_id(id) else {
+                panic!("{name}: not a curve");
+            };
+            let curve = curve.clone();
+            assert_eq!(
+                vbits(curve.ellipse_major_axis().expect(name)),
+                axis,
+                "{name} axis"
+            );
+            let (r1, r2) = curve.ellipse_radii().expect(name);
+            assert_eq!((r1.to_bits(), r2.to_bits()), (major, minor), "{name} radii");
+            let CurveGeometry::Ellipse(e) = curve.geometry() else {
+                panic!("{name}: not an ellipse");
+            };
+            assert_eq!(vbits(e.normal()), normal, "{name} normal");
+            let mut ends = Vec::new();
+            for line in &curve.helper_lines {
+                let Some(SketchEntity::Curve(l)) = s.entity_by_id(*line) else {
+                    panic!("{name}: no axis line");
+                };
+                let CurveGeometry::Line(l) = l.geometry() else {
+                    panic!("{name}: axis line is not a line");
+                };
+                ends.extend([pbits(l.start()), pbits(l.end())]);
+            }
+            assert_eq!(ends, lines, "{name} axis lines");
+        }
+    }
+
     /// Bit patterns of a recorded point or vector.
     fn b3(x: u64, y: u64, z: u64) -> [u64; 3] {
         [x, y, z]

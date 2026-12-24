@@ -71,6 +71,22 @@ pub fn acos(x: f64) -> f64 {
     2.0 * (df + w)
 }
 
+/// Cosine with fdlibm's rounding (the musl port in the `libm` crate), which reproduces the
+/// reference platform's C runtime bit for bit.
+#[inline]
+#[must_use]
+pub fn cos(x: f64) -> f64 {
+    ::libm::cos(x)
+}
+
+/// Sine with fdlibm's rounding (the musl port in the `libm` crate), which reproduces the
+/// reference platform's C runtime bit for bit.
+#[inline]
+#[must_use]
+pub fn sin(x: f64) -> f64 {
+    ::libm::sin(x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::acos;
@@ -87,6 +103,31 @@ mod tests {
                 (acos(x) - x.acos()).abs() <= 2.0 * f64::EPSILON * 4.0,
                 "{x}"
             );
+        }
+    }
+
+    /// `cos` and `sin` against the reference platform's C runtime, recorded on angles in
+    /// `[0, π]` (input, cos, sin as bit patterns).
+    #[test]
+    fn cos_and_sin_match_the_recorded_runtime() {
+        let cases: [(u64, u64, u64); 12] = [
+            (0x3ff04711759da7d2, 0x3fe0d1e4825c5a1b, 0x3feb3915e3bf3e63),
+            (0x3fe99bd4de9a5fad, 0x3fe649d202d2e5a8, 0x3fe6f622b655ae97),
+            (0x3ff81d1cf2e4a454, 0x3fb04b13deedbb6b, 0x3fefef6428908fd6),
+            (0x400305727477fe2e, 0xbfe71b9d56f87e85, 0x3fe622f43a505ffa),
+            (0x3ff72769d628b4d3, 0x3fbf94729168b438, 0x3fefc16e37004f33),
+            (0x400210142007dc58, 0xbfe44be16cdb9960, 0x3fe8bd6103ef1472),
+            (0x3fd7a755ca9d2156, 0x3fedd6d830bedae7, 0x3fd71e6b15d83881),
+            (0x3fed790d855b50b2, 0x3fe35c2ecfbbaaff, 0x3fe97aa96454cca8),
+            (0x4002127d9df864b2, 0xbfe4535613e35b64, 0x3fe8b74148584f37),
+            (0x400540e549cfd42f, 0xbfec4f9e663a4465, 0x3fddd4fc430d1f63),
+            (0x400711cf54d13e03, 0xbfeef1144f0a0ab3, 0x3fd052b117f81bb6),
+            (0x3fe796e7a85b3dbc, 0x3fe7b1230af1dab0, 0x3fe582a1630dd23e),
+        ];
+        for (x, c, s) in cases {
+            let x = f64::from_bits(x);
+            assert_eq!(super::cos(x).to_bits(), c, "cos {x}");
+            assert_eq!(super::sin(x).to_bits(), s, "sin {x}");
         }
     }
 }

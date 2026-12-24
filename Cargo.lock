@@ -2237,6 +2237,7 @@ name = "cw-math"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "libm",
  "proptest",
 ]
 
