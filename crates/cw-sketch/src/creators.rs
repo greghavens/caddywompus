@@ -10,7 +10,7 @@
 //! Curve inputs are `Option<EntityId>`: `None` is the null-curve input of the chamfer, blend and
 //! fillet families (error code 3), because the entity id itself is never nullable.
 
-use cw_geom::{Ellipse3D, EllipticalArc3D};
+use cw_geom::{Arc3D, Ellipse3D, EllipticalArc3D};
 use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchLine};
@@ -21,6 +21,32 @@ use crate::sketch::{ForeignStyle, PointArg, Sketch, SketchPointHandle};
 /// The degenerate-input tolerances, chosen to match the reference behaviour (all lengths in
 /// centimetres, the API unit).
 const GEOMETRY_TOL: f64 = Tolerance::GLOBAL.equal_point;
+
+/// The centre of the circle through `p`, `q` and `r`, with `a = q − p` and `b = r − q`:
+/// `p + a·s + b·t` for `s = (2(a·b)² + (a·b)(b·b) − (b·b)(a·a)) / D` and
+/// `t = −((a·b)(a·a) + (b·b)(a·a)) / D`, where `D = 2((a·b)² − (b·b)(a·a))`. `None` when
+/// `|D| < 1e-18` (collinear or coincident points, or NaN input). Also returns `a` and `b`.
+fn three_point_centre(p: Point3, q: Point3, r: Point3) -> Option<(Point3, Vector3, Vector3)> {
+    let a = q - p;
+    let b = r - q;
+    let aa = a.x * a.x + a.y * a.y + a.z * a.z;
+    let bb = b.x * b.x + b.y * b.y + b.z * b.z;
+    let ab = b.x * a.x + b.y * a.y + b.z * a.z;
+    let ba = bb * aa;
+    let mut d = ab * ab - ba;
+    d += d;
+    if d.is_nan() || d.abs() < 1e-18 {
+        return None;
+    }
+    let s = ((ab + ab) * ab + ab * bb - ba) / d;
+    let t = -(ab * aa + ba) / d;
+    let first = Point3::new(p.x + a.x * s, p.y + a.y * s, p.z + a.z * s);
+    Some((
+        Point3::new(first.x + b.x * t, first.y + b.y * t, first.z + b.z * t),
+        a,
+        b,
+    ))
+}
 const ANGLE_TOL: f64 = 1e-5;
 
 /// A chamfer input line: its id and its current geometry.
@@ -783,67 +809,113 @@ impl Sketch {
     // §8.4 circles
     // ------------------------------------------------------------------
 
-    /// §8.4.1 `SketchThreePointCircle::add(Point3D pointOne, Point3D pointTwo, Point3D
-    /// pointThree)`: the circle through the three raw points. All three must be on the sketch
-    /// plane (z == 0) and non-collinear; the reference rejects non-coplanar input with code 3.
+    /// §8.4.1 `SketchCircles.addByThreePoints(pointOne, pointTwo, pointThree)`: the circle
+    /// through three raw points, which may lie off the sketch plane. The centre is
+    /// [`three_point_centre`] of `pointOne`, `pointThree`, `pointTwo` (the points taken in
+    /// that order); the normal is `(p3 − p1) × (p2 − p3)` normalised, so the points run
+    /// clockwise about it, except that a normal along −Z with the centre on the sketch plane
+    /// becomes +Z. The radius is the distance from `pointOne` to the centre. Collinear or
+    /// coincident points have no centre and fail with
+    /// `InternalValidation("circle")` (code 2). The circle gets a new centre point.
     pub fn add_three_point_circle(
         &mut self,
         point_one: Point3,
         point_two: Point3,
         point_three: Point3,
     ) -> Result<EntityId, SketchError> {
-        for p in [point_one, point_two, point_three] {
-            if !is_finite(p.x) || !is_finite(p.y) || !is_finite(p.z) || p.z.abs() > GEOMETRY_TOL {
-                return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
-            }
-        }
-        let d1 = point_two - point_one;
-        let d2 = point_three - point_one;
-        let cross = d1.cross(d2);
-        if !is_finite(cross.x)
-            || !is_finite(cross.y)
-            || !is_finite(cross.z)
-            || cross.length() <= GEOMETRY_TOL * GEOMETRY_TOL
+        let Some((centre, a, b)) = three_point_centre(point_one, point_three, point_two) else {
+            return Err(SketchError::InternalValidation("circle"));
+        };
+        let mut normal = a.cross(b).normalized();
+        if (normal + Vector3::Z).length() <= Tolerance::GLOBAL.equal_vector
+            && centre.z.abs() <= GEOMETRY_TOL
         {
-            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
+            normal = Vector3::Z;
         }
-        // The circumcentre: solve the perpendicular-bisector system in the plane.
-        // Bisector i is the locus (X - mi)·di = 0; the 2×2 system's determinant is
-        // d1.x*d2.y - d1.y*d2.x (= cross.z), kept away from zero by the guard above.
-        let m1 = Point3::new(
-            (point_one.x + point_two.x) * 0.5,
-            (point_one.y + point_two.y) * 0.5,
-            0.0,
-        );
-        let m2 = Point3::new(
-            (point_one.x + point_three.x) * 0.5,
-            (point_one.y + point_three.y) * 0.5,
-            0.0,
-        );
-        let rhs1 = m1.x * d1.x + m1.y * d1.y;
-        let rhs2 = m2.x * d2.x + m2.y * d2.y;
-        let det = d1.x * d2.y - d1.y * d2.x;
-        if det.abs() < 1e-15 {
-            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
-        }
-        let centre = Point3::new(
-            (rhs1 * d2.y - rhs2 * d1.y) / det,
-            (d1.x * rhs2 - d2.x * rhs1) / det,
-            0.0,
-        );
-        let radius = point_one.distance_to(centre);
-        if !is_finite(radius) || radius <= GEOMETRY_TOL {
-            return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
-        }
-        let circle = cw_geom::Circle3D::create_proper(centre, Vector3::Z, radius)
-            .map_err(|_| SketchError::InvalidGeometry("center_point_not_on_plane"))?;
-        let id = push(
+        let radius = (point_one - centre).length();
+        let circle = cw_geom::Circle3D::create_by_center(centre, normal, radius)
+            .map_err(|_| SketchError::InternalValidation("circle"))?;
+        let centre_id = self.add_raw_point(centre);
+        Ok(push(
             self,
             CurveKind::Circle,
             CurveGeometry::Circle(circle),
-            Vec::new(),
-        );
-        Ok(id)
+            vec![centre_id],
+        ))
+    }
+
+    /// §8.4 `SketchCircles.addByTwoPoints(pointOne, pointTwo)`: the circle whose diameter
+    /// runs between two raw points. The centre is `p1 + (p2 − p1)·0.5`, the radius half the
+    /// distance between the points and the normal the sketch normal (+Z), whatever the
+    /// points' heights, so a pair off the sketch plane gives a circle parallel to it that
+    /// need not pass through them. Coincident points give a circle of radius 0. The circle
+    /// gets a new centre point.
+    pub fn add_two_point_circle(
+        &mut self,
+        point_one: Point3,
+        point_two: Point3,
+    ) -> Result<EntityId, SketchError> {
+        let distance = point_one.distance_to(point_two);
+        let centre = point_one + (point_two - point_one) * 0.5;
+        let circle = cw_geom::Circle3D::create_by_center(centre, Vector3::Z, distance * 0.5)
+            .map_err(|_| SketchError::InternalValidation("circle"))?;
+        let centre_id = self.add_raw_point(centre);
+        Ok(push(
+            self,
+            CurveKind::Circle,
+            CurveGeometry::Circle(circle),
+            vec![centre_id],
+        ))
+    }
+
+    /// §8.3 `SketchArcs.addByThreePoints(startPoint, point, endPoint)`: the arc from
+    /// `startPoint` through `point` to `endPoint`, in any plane. Input with no circle
+    /// through it, or one of radius 1e6 or more, fails with `InvalidArgument("")` (code 3).
+    ///
+    /// The arc is the three-point arc of the given points when `(point − start) × (end −
+    /// point)`, normalised, equals the sketch normal (+Z); otherwise the three-point arc
+    /// from `endPoint` through `point` to `startPoint`. Either way its normal follows the
+    /// points' turn, so an arc off the sketch plane keeps the normal of its own plane. The
+    /// SketchPoints are created in order: the given start (a SketchPoint start is shared),
+    /// the given end, then the centre at [`three_point_centre`] of the points.
+    pub fn add_three_point_arc(
+        &mut self,
+        start_point: PointArg,
+        point: Point3,
+        end_point: PointArg,
+    ) -> Result<EntityId, SketchError> {
+        let (start, start_shared) = self.resolve_owned(
+            "startPoint",
+            "start_point_unresolved",
+            start_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (end, end_shared) = self.resolve_owned(
+            "endPoint",
+            "end_point_unresolved",
+            end_point,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let Some((centre, a, b)) = three_point_centre(start, point, end) else {
+            return Err(SketchError::InvalidArgument(""));
+        };
+        let reach = centre.distance_to(start);
+        if reach.is_nan() || reach >= 1_000_000.0 {
+            return Err(SketchError::InvalidArgument(""));
+        }
+        let forward = a.cross(b).normalized().is_equal_to(Vector3::Z);
+        let (first, last) = if forward { (start, end) } else { (end, start) };
+        let arc = Arc3D::create_by_three_points(first, point, last)
+            .map_err(|_| SketchError::InvalidArgument(""))?;
+        let start_id = self.point_for(start_shared, start);
+        let end_id = self.point_for(end_shared, end);
+        let centre_id = self.add_raw_point(centre);
+        let refs = if forward {
+            vec![centre_id, start_id, end_id]
+        } else {
+            vec![centre_id, end_id, start_id]
+        };
+        Ok(push(self, CurveKind::Arc, CurveGeometry::Arc(arc), refs))
     }
 
     /// §8.4 `SketchCircles.addByTwoTangents(tangentOne, tangentTwo, radius, hintPoint)`: the
@@ -3063,5 +3135,339 @@ mod tests {
         let refs = refs_of(&s, id);
         assert_ne!(refs[0], c);
         assert_eq!(&refs[1..], &[start, end]);
+    }
+    /// Bit patterns of a recorded point or vector.
+    fn b3(x: u64, y: u64, z: u64) -> [u64; 3] {
+        [x, y, z]
+    }
+
+    fn p(x: f64, y: f64, z: f64) -> Point3 {
+        Point3::new(x, y, z)
+    }
+
+    fn pbits(q: Point3) -> [u64; 3] {
+        [q.x.to_bits(), q.y.to_bits(), q.z.to_bits()]
+    }
+
+    fn vbits(v: Vector3) -> [u64; 3] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    /// The three-point circle, two-point circle and three-point arc against the reference's
+    /// recorded results for points on and off the sketch plane, bit for bit.
+    #[test]
+    fn three_point_and_two_point_creators_match_the_recorded_results() {
+        let circle3 = [
+            (
+                "par",
+                [p(0.0, 0.0, 1.0), p(2.0, 0.0, 1.0), p(1.0, 1.0, 1.0)],
+                Some((
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0xbff0000000000000),
+                    0x3ff0000000000000,
+                )),
+            ),
+            (
+                "tilt",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(1.0, 0.0, 1.0)],
+                Some((
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x8000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                    0x3ff0000000000000,
+                )),
+            ),
+            (
+                "tilt-rev",
+                [p(1.0, 0.0, 1.0), p(2.0, 0.0, 0.0), p(0.0, 0.0, 0.0)],
+                Some((
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0xbff0000000000000, 0x8000000000000000),
+                    0x3ff0000000000000,
+                )),
+            ),
+            (
+                "gen",
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 1.0), p(2.0, 0.0, 0.0)],
+                Some((
+                    b3(0x3ff0000000000000, 0x3fd0000000000000, 0x3fd0000000000000),
+                    b3(0x0000000000000000, 0xbfe6a09e667f3bcd, 0x3fe6a09e667f3bcd),
+                    0x3ff0f876ccdf6cd9,
+                )),
+            ),
+            (
+                "flat-cw",
+                [p(0.0, 0.0, 0.0), p(0.0, 1.0, 0.0), p(1.0, 0.0, 0.0)],
+                Some((
+                    b3(0x3fe0000000000000, 0x3fe0000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x8000000000000000, 0x3ff0000000000000),
+                    0x3fe6a09e667f3bcd,
+                )),
+            ),
+            (
+                "flat-ccw",
+                [p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(0.0, 1.0, 0.0)],
+                Some((
+                    b3(0x3fe0000000000000, 0x3fe0000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3fe6a09e667f3bcd,
+                )),
+            ),
+            (
+                "collinear",
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 1.0), p(2.0, 2.0, 2.0)],
+                None,
+            ),
+        ];
+        let circle2 = [
+            (
+                "par",
+                [p(0.0, 0.0, 1.0), p(2.0, 0.0, 1.0)],
+                (
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3ff0000000000000,
+                ),
+            ),
+            (
+                "slant",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 2.0)],
+                (
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3ff6a09e667f3bcd,
+                ),
+            ),
+            (
+                "vert",
+                [p(0.0, 0.0, 0.0), p(0.0, 0.0, 2.0)],
+                (
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3ff0000000000000,
+                ),
+            ),
+            (
+                "slant-y",
+                [p(0.0, 0.0, 0.0), p(0.0, 2.0, 2.0)],
+                (
+                    b3(0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3ff6a09e667f3bcd,
+                ),
+            ),
+            (
+                "same",
+                [p(1.0, 1.0, 1.0), p(1.0, 1.0, 1.0)],
+                (
+                    b3(0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x0000000000000000,
+                ),
+            ),
+            (
+                "flat",
+                [p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0)],
+                (
+                    b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                    b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    0x3ff0000000000000,
+                ),
+            ),
+        ];
+        let arc3 = [
+            (
+                "gen",
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 1.0), p(2.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x3fd0000000000000, 0x3fd0000000000000),
+                        b3(0x0000000000000000, 0xbfe6a09e667f3bcd, 0x3fe6a09e667f3bcd),
+                        b3(0x3fee2b7dddfefa67, 0xbfce2b7dddfefa67, 0xbfce2b7dddfefa67),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0f876ccdf6cd9, 0x0000000000000000, 0x400e91f42805715c],
+                )),
+            ),
+            (
+                "gen-rev",
+                [p(2.0, 0.0, 0.0), p(1.0, 1.0, 1.0), p(0.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x3fd0000000000000, 0x3fd0000000000000),
+                        b3(0x0000000000000000, 0x3fe6a09e667f3bcd, 0xbfe6a09e667f3bcd),
+                        b3(0xbfee2b7dddfefa67, 0xbfce2b7dddfefa67, 0xbfce2b7dddfefa67),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0f876ccdf6cd9, 0x0000000000000000, 0x400e91f42805715c],
+                )),
+            ),
+            (
+                "tilt",
+                [p(0.0, 0.0, 0.0), p(1.0, 0.0, 1.0), p(2.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0xbff0000000000000, 0x0000000000000000),
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0000000000000, 0x0000000000000000, 0x400921fb54442d18],
+                )),
+            ),
+            (
+                "tilt-rev",
+                [p(2.0, 0.0, 0.0), p(1.0, 0.0, 1.0), p(0.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000),
+                        b3(0xbff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0000000000000, 0x0000000000000000, 0x400921fb54442d18],
+                )),
+            ),
+            (
+                "par",
+                [p(0.0, 0.0, 1.0), p(1.0, 1.0, 1.0), p(2.0, 0.0, 1.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                    ],
+                    [0x3ff0000000000000, 0x0000000000000000, 0x400921fb54442d18],
+                )),
+            ),
+            (
+                "flat-cw",
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(2.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0000000000000, 0x0000000000000000, 0x400921fb54442d18],
+                )),
+            ),
+            (
+                "flat-ccw",
+                [p(2.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(0.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+                        b3(0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ff0000000000000, 0x0000000000000000, 0x400921fb54442d18],
+                )),
+            ),
+            (
+                "collinear",
+                [p(0.0, 0.0, 0.0), p(1.0, 1.0, 1.0), p(2.0, 2.0, 2.0)],
+                None,
+            ),
+            (
+                "big",
+                [p(0.0, 0.0, 0.0), p(1.0, -3.0, 1.0), p(2.0, 0.0, 0.0)],
+                Some((
+                    [
+                        b3(0x3ff0000000000000, 0xbff599999999999a, 0x3fdccccccccccccd),
+                        b3(0x0000000000000000, 0xbfd43d136248490f, 0xbfee5b9d136c6d97),
+                        b3(0x3fe266119f2a70f6, 0x3fe8d697ca12e54d, 0xbfd08f0fdc0c98de),
+                        b3(0x4000000000000000, 0x0000000000000000, 0x0000000000000000),
+                        b3(0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
+                    ],
+                    [0x3ffbd3faa7236475, 0x0000000000000000, 0x40143b783b02c1fd],
+                )),
+            ),
+        ];
+
+        for (name, [a, b, c], expected) in circle3 {
+            let mut s = Sketch::new("C3", Matrix4::IDENTITY);
+            let got = s.add_three_point_circle(a, b, c);
+            let Some((centre, normal, radius)) = expected else {
+                let err = got.expect_err(name);
+                assert_eq!(err, SketchError::InternalValidation("circle"), "{name}");
+                continue;
+            };
+            let id = got.expect(name);
+            let Some(SketchEntity::Curve(curve)) = s.entity_by_id(id) else {
+                panic!("{name}: no curve");
+            };
+            let CurveGeometry::Circle(circle) = &curve.curve else {
+                panic!("{name}: not a circle");
+            };
+            assert_eq!(pbits(circle.center()), centre, "circle3 {name} centre");
+            assert_eq!(vbits(circle.normal()), normal, "circle3 {name} normal");
+            assert_eq!(circle.radius().to_bits(), radius, "circle3 {name} radius");
+        }
+        for (name, [a, b], (centre, normal, radius)) in circle2 {
+            let mut s = Sketch::new("C2", Matrix4::IDENTITY);
+            let id = s.add_two_point_circle(a, b).expect(name);
+            let Some(SketchEntity::Curve(curve)) = s.entity_by_id(id) else {
+                panic!("{name}: no curve");
+            };
+            let CurveGeometry::Circle(circle) = &curve.curve else {
+                panic!("{name}: not a circle");
+            };
+            assert_eq!(pbits(circle.center()), centre, "circle2 {name} centre");
+            assert_eq!(vbits(circle.normal()), normal, "circle2 {name} normal");
+            assert_eq!(circle.radius().to_bits(), radius, "circle2 {name} radius");
+        }
+        for (name, [a, b, c], expected) in arc3 {
+            let mut s = Sketch::new("A3", Matrix4::IDENTITY);
+            let got = s.add_three_point_arc(PointArg::Raw(a), b, PointArg::Raw(c));
+            let Some(([centre, normal, reference, start, end], [radius, start_angle, end_angle])) =
+                expected
+            else {
+                let err = got.expect_err(name);
+                assert_eq!(err, SketchError::InvalidArgument(""), "{name}");
+                continue;
+            };
+            let id = got.expect(name);
+            let Some(SketchEntity::Curve(curve)) = s.entity_by_id(id) else {
+                panic!("{name}: no curve");
+            };
+            let CurveGeometry::Arc(arc) = &curve.curve else {
+                panic!("{name}: not an arc");
+            };
+            assert_eq!(pbits(arc.center()), centre, "arc3 {name} centre");
+            assert_eq!(vbits(arc.normal()), normal, "arc3 {name} normal");
+            assert_eq!(
+                vbits(arc.reference_vector()),
+                reference,
+                "arc3 {name} reference"
+            );
+            // The start and end are the arc's sketch points, as recorded.
+            let point_at = |k: usize| match s.entity_by_id(curve.point_refs[k]) {
+                Some(SketchEntity::Point(point)) => point.point,
+                _ => panic!("{name}: point {k} missing"),
+            };
+            assert_eq!(pbits(point_at(1)), start, "arc3 {name} start");
+            assert_eq!(pbits(point_at(2)), end, "arc3 {name} end");
+            assert_eq!(arc.radius().to_bits(), radius, "arc3 {name} radius");
+            assert_eq!(
+                arc.start_angle().to_bits(),
+                start_angle,
+                "arc3 {name} start angle"
+            );
+            assert_eq!(
+                arc.end_angle().to_bits(),
+                end_angle,
+                "arc3 {name} end angle"
+            );
+        }
     }
 }
