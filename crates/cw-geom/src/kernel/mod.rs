@@ -54,6 +54,7 @@ pub(crate) mod spline_foot;
 pub(crate) mod spline_length;
 #[allow(dead_code)]
 pub(crate) mod spline_surface;
+pub(crate) mod spline_surface_foot;
 #[allow(dead_code)]
 pub mod surface;
 #[allow(dead_code)]

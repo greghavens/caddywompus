@@ -98,7 +98,7 @@ fn factorial(n: usize) -> i64 {
 
 /// Inserts `t1` at the right end of a window of `p + 1` points. Each insertion `r` walks
 /// back from the last window point; its knots walk back from `T[i+p−r]` and `T[i]`.
-fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
+pub(super) fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
     let t1 = knots[i + 1];
     let mut r = 0;
     while knots[i + p - r] != t1 {
@@ -118,7 +118,7 @@ fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: 
 }
 
 /// Inserts `t0` at the left end of a window of `p + 1` points.
-fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
+pub(super) fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
     let t0 = knots[i];
     let t1 = knots[i + 1];
     let num = t1 - t0;
@@ -144,7 +144,7 @@ fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: u
 }
 
 /// Backward differences in place, `r` passes.
-fn differences<const D: usize>(w: &mut [[f64; D]], p: usize) {
+pub(super) fn differences<const D: usize>(w: &mut [[f64; D]], p: usize) {
     for r in 0..p {
         for j in (r + 1..=p).rev() {
             for c in 0..D {

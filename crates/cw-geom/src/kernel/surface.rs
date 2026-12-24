@@ -784,8 +784,9 @@ impl<'a> KernelSurface<'a> {
     }
 
     /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
-    /// choosing among several feet the one near `guess` when given. `None` for the surfaces
-    /// whose feet are found through the point cache instead.
+    /// choosing among several feet the one near `guess` when given. A spline's foot is the
+    /// kernel's iteration on the spline itself (its recorded edge singularities are not
+    /// carried here, so none are assumed); `None` where its start search has no answer.
     pub fn point_perp(&self, pos: V, guess: Option<[f64; 2]>) -> Option<(V, V)> {
         match self {
             Self::Plane {
@@ -898,7 +899,10 @@ impl<'a> KernelSurface<'a> {
                 };
                 Some((foot, self.point_normal(foot)))
             }
-            Self::Spline { .. } => None,
+            Self::Spline { surface } => {
+                let f = super::spline_surface_foot::spline_point_perp(surface, [0, 0], pos, guess)?;
+                Some((f.foot, f.normal))
+            }
         }
     }
 

@@ -91,7 +91,7 @@ fn near(pos: V, q: V) -> bool {
 }
 
 /// The box of `pts`: (least, greatest) in each coordinate.
-fn bbox(pts: &[V]) -> (V, V) {
+pub(super) fn bbox(pts: &[V]) -> (V, V) {
     let mut lo = pts[0];
     let mut hi = pts[0];
     for q in &pts[1..] {
@@ -108,7 +108,7 @@ fn bbox(pts: &[V]) -> (V, V) {
 }
 
 /// The squared distance from `pos` to the box `(lo, hi)`.
-fn box_dist(b: &(V, V), pos: V) -> f64 {
+pub(super) fn box_dist(b: &(V, V), pos: V) -> f64 {
     let mut sum = 0.0;
     for i in 0..3 {
         let d = if b.0[i] <= pos[i] {
@@ -146,7 +146,7 @@ fn sift_down(n: usize, mut i: usize, key: &[f64], idx: &mut [usize]) {
 }
 
 /// The indices of `key` in ascending order, as the kernel's heap sort leaves them.
-fn heap_order(key: &[f64]) -> Vec<usize> {
+pub(super) fn heap_order(key: &[f64]) -> Vec<usize> {
     let mut n = key.len();
     let mut idx: Vec<usize> = (0..n).collect();
     if n < 2 {
@@ -222,7 +222,7 @@ fn span_search(c: &Bs3, pos: V) -> Option<f64> {
 
 /// The search over one piece in power form: updates `best` and returns the local parameter
 /// of a candidate nearer than it was.
-fn piece_search(a: &[V], pos: V, best: &mut f64) -> Option<f64> {
+pub(super) fn piece_search(a: &[V], pos: V, best: &mut f64) -> Option<f64> {
     let first = *best < -1.0;
     let mut cands = vec![0.0];
     let roots = feet(a, pos);
@@ -354,7 +354,7 @@ fn feet_rational(a: &[V4], pos: V) -> Option<Vec<f64>> {
 }
 
 /// The power form evaluated at `s`, coordinate by coordinate from the top coefficient.
-fn horner_v(a: &[V], s: f64) -> V {
+pub(super) fn horner_v(a: &[V], s: f64) -> V {
     let p = a.len() - 1;
     let mut v = a[p];
     for k in (0..p).rev() {

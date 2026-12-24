@@ -1,0 +1,1934 @@
+//! The starting parameters for the foot of a perpendicular on a spline surface when no guess
+//! is given, as the kernel chooses them.
+//!
+//! - **Patch order.** Every span pair (u spans outer, v spans inner, distinct knot values only)
+//!   is boxed by its `(p_u + 1) × (p_v + 1)` stored control points, and the pairs are taken in
+//!   order of the squared distance from the point to their box (the heap sort the curve search
+//!   uses). The search stops at the first pair whose box is farther than the best squared
+//!   distance found so far.
+//! - **One patch.** The pair is cut out as a Bézier patch (the insertions of
+//!   [`super::spline_surface`]'s step 2) and searched when the box of the patch's own control
+//!   points is no farther than the best so far. A searched patch counts as found even when it
+//!   is not nearer; a nearer one (strictly) sets the result, mapped back as
+//!   `(t₁ − t₀)·s + t₀` in each direction.
+//! - **Grid.** In power form over `[0, 1]²`, `2p_u + 1` u-isocurves at `i/(2p_u)` and then
+//!   `2p_v + 1` v-isocurves give feet by the curve piece search; the nearest (strictly) is the
+//!   start.
+//! - **Newton.** From the start, mapped onto the patch's own parameters, at most 11 rounds on
+//!   the patch: `N = S_u × S_v` (failing when `|N·N| < 1e-11`), the point projected onto the
+//!   tangent plane, `out = pos − ((pos − P)·N / N·N)·N`, and the step solving
+//!   `[S_u·S_u  S_u·S_v; S_u·S_v  S_v·S_v]·δ = [(out − P)·S_u; (out − P)·S_v]` by Cramer's rule
+//!   (failing when `|det|·1e10` is no greater than a numerator), clamped to the patch. It
+//!   converges when `|out − P|² ≤ 1e-12` and the distance is no longer below a quarter of the
+//!   last converged one; its distance is `|pos − out|²`.
+//! - **Fallback.** When the Newton fails, alternating isocurve feet (u-isocurve then v-isocurve)
+//!   for at most 10 rounds, until the point moves less than `(1e-6·0.25)·1e-6` squared; its
+//!   distance is to the last point.
+
+// The negated comparisons keep the kernel's outcome when a value is NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use cw_nurbs::NurbsSurface;
+
+use super::curve_function::{minsd, vlen};
+use super::cvec::{RESABS, RESNOR, normalise};
+use super::spline_foot::{bbox, box_dist, heap_order, horner_v, piece_search};
+use super::spline_surface::{binomial, differences, evaluate, insert_left, insert_right};
+use super::surface::surf_deriv_to_curv;
+
+type V = [f64; 3];
+
+/// The tolerance the start search hands the patch Newton (negative: keep going while the
+/// distance still falls).
+const NEWTON_TOL: f64 = -1e-6;
+
+fn dot(a: V, b: V) -> f64 {
+    0.0 + a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn dist_sq(a: V, b: V) -> f64 {
+    let mut s = 0.0;
+    for i in 0..3 {
+        let d = b[i] - a[i];
+        s += d * d;
+    }
+    s
+}
+
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - b[1] * a[2],
+        b[0] * a[2] - a[0] * b[2],
+        b[1] * a[0] - a[1] * b[0],
+    ]
+}
+
+/// The kernel's starting `(u, v)` for the foot of the perpendicular from `pos` to the
+/// non-rational, non-periodic surface `s` when no guess is given. `None` for the surfaces not
+/// worked out here yet (rational or periodic) and when no patch was searched.
+pub(crate) fn start_param(s: &NurbsSurface, pos: V) -> Option<[f64; 2]> {
+    if s.is_empty() || s.is_rational() || s.is_periodic_u() || s.is_periodic_v() {
+        return None;
+    }
+    let (pu, pv) = (s.degree_u(), s.degree_v());
+    let (nu, nv) = (s.control_point_count_u(), s.control_point_count_v());
+    let ku = s.evaluation_knots_u();
+    let kv = s.evaluation_knots_v();
+    let hom = s.homogeneous_points();
+    let spans_u: Vec<usize> = (pu..nu).filter(|&i| ku[i] != ku[i + 1]).collect();
+    let spans_v: Vec<usize> = (pv..nv).filter(|&i| kv[i] != kv[i + 1]).collect();
+    let window = |iu: usize, iv: usize| -> Vec<Vec<V>> {
+        (0..=pu)
+            .map(|a| {
+                (0..=pv)
+                    .map(|b| {
+                        let h = hom[(iu - pu + a) * nv + iv - pv + b];
+                        [h[0], h[1], h[2]]
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let mut pairs = Vec::new();
+    let mut key = Vec::new();
+    for &iu in &spans_u {
+        for &iv in &spans_v {
+            let w = window(iu, iv);
+            let flat: Vec<V> = w.iter().flatten().copied().collect();
+            key.push(box_dist(&bbox(&flat), pos));
+            pairs.push((iu, iv));
+        }
+    }
+    let mut best = -2.0_f64;
+    let mut have = -1.0 < best;
+    let mut found = None;
+    for &j in &heap_order(&key) {
+        if have && best <= key[j] && key[j] != best {
+            break;
+        }
+        let (iu, iv) = pairs[j];
+        let patch = extract(window(iu, iv), ku, kv, iu, iv, pu, pv);
+        let flat: Vec<V> = patch.iter().flatten().copied().collect();
+        let k2 = box_dist(&bbox(&flat), pos);
+        if !have || k2 <= best {
+            let (u0, u1) = (ku[iu], ku[iu + 1]);
+            let (v0, v1) = (kv[iv], kv[iv + 1]);
+            let (st, d) = patch_foot(&patch, pu, pv, [u0, u1], [v0, v1], pos)?;
+            if !have || d < best {
+                found = Some([(u1 - u0) * st[0] + u0, (v1 - v0) * st[1] + v0]);
+                best = d;
+            }
+            have = true;
+        }
+    }
+    found
+}
+
+/// The Bézier patch of the span pair `(iu, iv)` from its window, indexed `[a][b]` with `a`
+/// along u: `t₁` inserted at the right end along u then v, then `t₀` at the left end along u
+/// then v.
+fn extract(
+    mut q: Vec<Vec<V>>,
+    ku: &[f64],
+    kv: &[f64],
+    iu: usize,
+    iv: usize,
+    pu: usize,
+    pv: usize,
+) -> Vec<Vec<V>> {
+    let mut col = vec![[0.0f64; 3]; pu + 1];
+    let along_u = |q: &mut Vec<Vec<V>>, col: &mut Vec<V>, f: &dyn Fn(&mut [V])| {
+        for b in 0..=pv {
+            for a in 0..=pu {
+                col[a] = q[a][b];
+            }
+            f(col);
+            for a in 0..=pu {
+                q[a][b] = col[a];
+            }
+        }
+    };
+    along_u(&mut q, &mut col, &|w| insert_right(w, ku, iu, pu));
+    for row in q.iter_mut() {
+        insert_right(row, kv, iv, pv);
+    }
+    along_u(&mut q, &mut col, &|w| insert_left(w, ku, iu, pu));
+    for row in q.iter_mut() {
+        insert_left(row, kv, iv, pv);
+    }
+    q
+}
+
+/// The patch's power form over `[0, 1]²`: backward differences along u, then along v, each
+/// coefficient then multiplied by `C(p_v, b)·C(p_u, a)`.
+fn power_form(patch: &[Vec<V>], pu: usize, pv: usize) -> Vec<Vec<V>> {
+    let mut q = patch.to_vec();
+    let mut col = vec![[0.0f64; 3]; pu + 1];
+    for b in 0..=pv {
+        for a in 0..=pu {
+            col[a] = q[a][b];
+        }
+        differences(&mut col, pu);
+        for a in 0..=pu {
+            q[a][b] = col[a];
+        }
+    }
+    for row in q.iter_mut() {
+        differences(row, pv);
+    }
+    for (a, row) in q.iter_mut().enumerate() {
+        for (b, c) in row.iter_mut().enumerate() {
+            let f = binomial(pv, b) * binomial(pu, a);
+            for x in c.iter_mut() {
+                *x *= f;
+            }
+        }
+    }
+    q
+}
+
+/// The u-isocurve at `s` of the power form: for each v coefficient, Horner along u from the top.
+fn iso_u(power: &[Vec<V>], s: f64) -> Vec<V> {
+    let pu = power.len() - 1;
+    (0..power[0].len())
+        .map(|b| {
+            let mut acc = power[pu][b];
+            for a in (0..pu).rev() {
+                for c in 0..3 {
+                    acc[c] = s * acc[c] + power[a][b][c];
+                }
+            }
+            acc
+        })
+        .collect()
+}
+
+/// The v-isocurve at `t` of the power form: for each u coefficient, Horner along v from the top.
+fn iso_v(power: &[Vec<V>], t: f64) -> Vec<V> {
+    power
+        .iter()
+        .map(|row| {
+            let pv = row.len() - 1;
+            let mut acc = row[pv];
+            for b in (0..pv).rev() {
+                for c in 0..3 {
+                    acc[c] = t * acc[c] + row[b][c];
+                }
+            }
+            acc
+        })
+        .collect()
+}
+
+/// The foot on a power-form isocurve: the curve piece search started with no best.
+fn iso_foot(iso: &[V], pos: V) -> f64 {
+    let mut best = -2.0;
+    piece_search(iso, pos, &mut best).unwrap_or(0.0)
+}
+
+/// The power form's point at `(s, t)`: one Taylor pass along v for each row, then along u.
+fn power_point(power: &[Vec<V>], s: f64, t: f64) -> V {
+    let col: Vec<V> = power.iter().map(|row| horner_v(row, t)).collect();
+    horner_v(&col, s)
+}
+
+/// The grid start: the nearest isocurve foot over `2p_u + 1` u-isocurves, then `2p_v + 1`
+/// v-isocurves, as `(s, t)` over `[0, 1]²`.
+fn grid_start(power: &[Vec<V>], pos: V, nu: usize, nv: usize) -> [f64; 2] {
+    let at = |i: usize, n: usize| -> f64 {
+        if i == 0 {
+            0.0
+        } else if i == n - 1 {
+            1.0
+        } else {
+            i as f64 / (n - 1) as f64
+        }
+    };
+    let mut best = 999.9_f64;
+    let mut first = true;
+    let mut st = [0.0, 0.0];
+    for i in 0..nu {
+        let s = at(i, nu);
+        let iso = iso_u(power, s);
+        let t = iso_foot(&iso, pos);
+        let d = dist_sq(pos, horner_v(&iso, t));
+        if first || best > d {
+            st = [s, t];
+            best = d;
+            first = false;
+        }
+    }
+    for i in 0..nv {
+        let t = at(i, nv);
+        let iso = iso_v(power, t);
+        let s = iso_foot(&iso, pos);
+        let d = dist_sq(pos, horner_v(&iso, s));
+        if first || best > d {
+            st = [s, t];
+            best = d;
+            first = false;
+        }
+    }
+    st
+}
+
+/// The patch search: `(s, t)` over `[0, 1]²` and the squared distance it reaches. `None` when
+/// the patch cannot be built as a surface.
+fn patch_foot(
+    patch: &[Vec<V>],
+    pu: usize,
+    pv: usize,
+    ur: [f64; 2],
+    vr: [f64; 2],
+    pos: V,
+) -> Option<([f64; 2], f64)> {
+    let power = power_form(patch, pu, pv);
+    let st = grid_start(&power, pos, 2 * pu + 1, 2 * pv + 1);
+    let (du, dv) = (ur[1] - ur[0], vr[1] - vr[0]);
+    let mut uv = [du * st[0] + ur[0], dv * st[1] + vr[0]];
+    let out = newton(patch, pu, pv, pos, &mut uv, ur, vr, NEWTON_TOL);
+    let mut s = (uv[0] - ur[0]) / du;
+    let mut t = (uv[1] - vr[0]) / dv;
+    if let Some(out) = out {
+        return Some(([s, t], dist_sq(out, pos)));
+    }
+    let thr = (1e-6 * 0.25) * 1e-6;
+    let mut prev = power_point(&power, s, t);
+    let mut rounds = 10;
+    loop {
+        t = iso_foot(&iso_u(&power, s), pos);
+        let iv = iso_v(&power, t);
+        s = iso_foot(&iv, pos);
+        let cur = horner_v(&iv, s);
+        let moved = dist_sq(prev, cur);
+        prev = cur;
+        if thr >= moved {
+            break;
+        }
+        rounds -= 1;
+        if rounds <= 0 {
+            break;
+        }
+    }
+    Some(([s, t], dist_sq(pos, prev)))
+}
+
+/// The kernel's Newton for the point of `surf` nearest `pos`, from `uv` (updated in place):
+/// the point projected onto the last tangent plane when it converges.
+#[allow(clippy::too_many_arguments)]
+fn newton(
+    patch: &[Vec<V>],
+    pu: usize,
+    pv: usize,
+    pos: V,
+    uv: &mut [f64; 2],
+    ur: [f64; 2],
+    vr: [f64; 2],
+    tol: f64,
+) -> Option<V> {
+    let tol = if 0.0 < tol {
+        tol.max(1e-6)
+    } else {
+        (-1e-6f64).min(tol)
+    };
+    let tol2 = tol * tol;
+    let mut last = 1e10_f64;
+    let mut iter = 0;
+    let mut conv = false;
+    let mut out = [0.0; 3];
+    loop {
+        if conv {
+            return Some(out);
+        }
+        iter += 1;
+        let e = patch_eval(patch, pu, pv, ur, vr, uv[0], uv[1]);
+        let (p, su, sv) = (e[0][0], e[1][0], e[0][1]);
+        let n = cross(su, sv);
+        let nn = dot(n, n);
+        if 1e-11 > nn.abs() {
+            return None;
+        }
+        let r = [pos[0] - p[0], pos[1] - p[1], pos[2] - p[2]];
+        let k = dot(r, n) / nn;
+        out = [pos[0] - k * n[0], pos[1] - k * n[1], pos[2] - k * n[2]];
+        let rr = [out[0] - p[0], out[1] - p[1], out[2] - p[2]];
+        let a = dot(su, sv);
+        let b = dot(rr, sv);
+        let c = dot(sv, sv);
+        let d = dot(rr, su);
+        let e2 = dot(su, su);
+        let d1 = d * c - a * b;
+        let det = e2 * c - a * a;
+        let d4 = e2 * b - d * a;
+        if det.abs() * 1e10 <= d1.abs() || det.abs() * 1e10 <= d4.abs() {
+            return None;
+        }
+        uv[0] += d1 / det;
+        uv[1] += d4 / det;
+        if uv[0] < ur[0] {
+            uv[0] = ur[0];
+        } else if ur[1] < uv[0] {
+            uv[0] = ur[1];
+        }
+        if uv[1] < vr[0] {
+            uv[1] = vr[0];
+        } else if vr[1] < uv[1] {
+            uv[1] = vr[1];
+        }
+        conv = within(out, p, tol2);
+        if conv && 0.0 >= tol {
+            let dd = dist_sq(out, p);
+            if last > dd {
+                conv = false;
+            }
+            last = dd * 0.25;
+        }
+        if iter > 10 {
+            return conv.then_some(out);
+        }
+    }
+}
+
+/// A knot gap or distance under this counts as zero in the de Boor evaluator.
+const GAP: f64 = 1e-20;
+
+fn gap_ok(x: f64) -> bool {
+    GAP < x.abs() || x.abs() == GAP
+}
+
+/// The patch's point and first derivatives at `(u, v)` by the kernel's de Boor evaluator for a
+/// one-span patch with knots `u₀ × (p_u + 1), u₁ × (p_u + 1)` (and the same along v), indexed
+/// `[a][b]` for the `(a, b)` derivative.
+///
+/// In each direction the local knots and points are taken from the nearer end: from the left
+/// (`T[j] = k[i + j]`) unless the parameter is in the right half of the span
+/// (`k[i+1] − t ≤ t − k[i]`), then mirrored (`T[j] = k[i + 1 − j]`, points from the right).
+/// The full triangle runs along u over every column, then along v over the rows the
+/// derivatives need; each level forms `a·P[i+1] + (1 − a)·P[i]` with
+/// `a = (t − T[i+s−p]) / (T[i+1] − T[i+s−p])` (`1` across a zero gap). The derivatives are the
+/// differences of the triangle's last points, `(P[j] − P[j−1])·(deg / (T[j−e+1] − t))` (zero
+/// across a zero gap), along u and then along v.
+fn patch_eval(
+    patch: &[Vec<V>],
+    pu: usize,
+    pv: usize,
+    ur: [f64; 2],
+    vr: [f64; 2],
+    u: f64,
+    v: f64,
+) -> Vec<Vec<V>> {
+    let (ndu, ndv) = (1usize, 1usize);
+    let full = |p: usize, r: [f64; 2]| -> Vec<f64> {
+        let mut k = vec![r[0]; p + 1];
+        k.extend(std::iter::repeat_n(r[1], p + 1));
+        k
+    };
+    let (ku, kv) = (full(pu, ur), full(pv, vr));
+    let (iu, iv) = (pu, pv);
+    let right_u = ku[iu + 1] - u <= u - ku[iu];
+    let right_v = kv[iv + 1] - v <= v - kv[iv];
+    // T[j] for j in 1 − p ..= p, stored at j + p − 1.
+    let local = |k: &[f64], i: usize, p: usize, right: bool| -> Vec<f64> {
+        (0..2 * p)
+            .map(|x| {
+                let j = x as isize + 1 - p as isize;
+                if right {
+                    k[(i as isize + 1 - j) as usize]
+                } else {
+                    k[(i as isize + j) as usize]
+                }
+            })
+            .collect()
+    };
+    let tu = local(&ku, iu, pu, right_u);
+    let tv = local(&kv, iv, pv, right_v);
+    let t_u = |j: isize| tu[(j + pu as isize - 1) as usize];
+    let t_v = |j: isize| tv[(j + pv as isize - 1) as usize];
+    let mut q: Vec<Vec<V>> = (0..=pu)
+        .map(|a| {
+            let ia = if right_u { pu - a } else { a };
+            (0..=pv)
+                .map(|b| {
+                    let ib = if right_v { pv - b } else { b };
+                    patch[ia][ib]
+                })
+                .collect()
+        })
+        .collect();
+    for s in 1..=pu {
+        let r = pu - s;
+        for i in 0..=r {
+            let lo = t_u(i as isize + s as isize - pu as isize);
+            let hi = t_u(i as isize + 1);
+            let g = hi - lo;
+            let a = if gap_ok(g) { (u - lo) / g } else { 1.0 };
+            let b = 1.0 - a;
+            for col in 0..=pv {
+                for c in 0..3 {
+                    q[i][col][c] = a * q[i + 1][col][c] + b * q[i][col][c];
+                }
+            }
+        }
+    }
+    let mu = ndu.min(pu);
+    for s in 1..=pv {
+        let r = pv - s;
+        for i in 0..=r {
+            let lo = t_v(i as isize + s as isize - pv as isize);
+            let hi = t_v(i as isize + 1);
+            let g = hi - lo;
+            let a = if gap_ok(g) { (v - lo) / g } else { 1.0 };
+            let b = 1.0 - a;
+            for row in q.iter_mut().take(mu + 1) {
+                for c in 0..3 {
+                    row[i][c] = a * row[i + 1][c] + b * row[i][c];
+                }
+            }
+        }
+    }
+    let maxnd = ndu.max(ndv);
+    for e in 1..=mu {
+        let deg = (pu - (e - 1)) as i32;
+        for j in (e..=mu).rev() {
+            let d = t_u(j as isize - e as isize + 1) - u;
+            let f = if gap_ok(d) { f64::from(deg) / d } else { 0.0 };
+            for col in 0..=(maxnd - j).min(pv) {
+                for c in 0..3 {
+                    q[j][col][c] = (q[j][col][c] - q[j - 1][col][c]) * f;
+                }
+            }
+        }
+    }
+    let mv = ndv.min(pv);
+    for e in 1..=mv {
+        let deg = (pv - (e - 1)) as i32;
+        for k in (e..=mv).rev() {
+            let d = t_v(k as isize - e as isize + 1) - v;
+            let f = if gap_ok(d) { f64::from(deg) / d } else { 0.0 };
+            for row in q.iter_mut().take((maxnd - k).min(pu) + 1) {
+                for c in 0..3 {
+                    row[k][c] = (row[k][c] - row[k - 1][c]) * f;
+                }
+            }
+        }
+    }
+    q
+}
+
+/// Whether `|p − out|² ≤ tol2`, summed coordinate by coordinate and stopping at the first
+/// partial sum over it.
+fn within(out: V, p: V, tol2: f64) -> bool {
+    let mut s = 0.0;
+    for i in 0..3 {
+        let d = p[i] - out[i];
+        s += d * d;
+        if tol2 < s {
+            return false;
+        }
+    }
+    true
+}
+
+/// The kernel's two-sided range of one direction: unbounded when the direction is periodic.
+#[derive(Clone, Copy)]
+struct Range1 {
+    lo: f64,
+    hi: f64,
+    bounded: bool,
+}
+
+impl Range1 {
+    /// The bound `t` falls past, if any: below first, then above.
+    fn passed(&self, t: f64) -> Option<f64> {
+        if !self.bounded {
+            None
+        } else if self.lo > t {
+            Some(self.lo)
+        } else if t > self.hi {
+            Some(self.hi)
+        } else {
+            None
+        }
+    }
+}
+
+/// The kernel's ranges of `s` for the foot iteration, unbounded in a periodic direction.
+fn ranges(s: &NurbsSurface) -> [Range1; 2] {
+    let (ur, vr) = (s.u_range(), s.v_range());
+    [
+        Range1 {
+            lo: ur.start,
+            hi: ur.end,
+            bounded: !s.is_periodic_u(),
+        },
+        Range1 {
+            lo: vr.start,
+            hi: vr.end,
+            bounded: !s.is_periodic_v(),
+        },
+    ]
+}
+
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `((a·b)` summed `y, x, z`, the order the iteration's projections use.
+fn dot_yxz(a: V, b: V) -> f64 {
+    (a[1] * b[1] + a[0] * b[0]) + a[2] * b[2]
+}
+
+/// The parameter step `(δu, δv)` that moves the surface point by `w` in the tangent plane of
+/// `S_u`, `S_v`, by Cramer's rule on the normal equations. A direction whose length squared,
+/// times `resnor²·100`, exceeds the other's is degenerate: when exactly one is, the step lies
+/// along the other alone; when both are, the Cramer step stands (zero for a singular system).
+fn tangent_step(w: V, su: V, sv: V) -> [f64; 2] {
+    let suw = (su[0] * w[0] + su[1] * w[1]) + su[2] * w[2];
+    let svw = (sv[0] * w[0] + sv[1] * w[1]) + sv[2] * w[2];
+    let e = (su[0] * su[0] + su[1] * su[1]) + su[2] * su[2];
+    let g = (sv[0] * sv[0] + sv[1] * sv[1]) + sv[2] * sv[2];
+    let f = (sv[0] * su[0] + sv[1] * su[1]) + sv[2] * su[2];
+    let det = g * e - f * f;
+    let c = RESNOR * RESNOR * 100.0;
+    let u_degenerate = g * c > e;
+    let v_degenerate = e * c > g;
+    let mut out = [0.0, 0.0];
+    if det != 0.0 {
+        out = [(g * suw - f * svw) / det, (e * svw - f * suw) / det];
+    }
+    if u_degenerate {
+        if !v_degenerate {
+            out = [0.0, svw / g];
+        }
+    } else if v_degenerate {
+        out = [suw / e, 0.0];
+    }
+    out
+}
+
+/// One direction's step along a boundary isocurve, where the other parameter is held at its
+/// bound: `t + (S'·D) / (d·|S'|²)` with `d = 1 − R·D`, `R = ((S' × S'') × S') / |S'|⁴` (the
+/// isocurve's curvature vector), `d` replaced by `1` when negative under `flag` and kept at
+/// least `0.1` in size (its sign, `+` for NaN).
+fn edge_step(t: f64, d1: V, d2: V, diff: V, flag: bool) -> f64 {
+    let g = (d1[0] * d1[0] + d1[1] * d1[1]) + d1[2] * d1[2];
+    let q = [
+        d2[2] * d1[1] - d2[1] * d1[2],
+        d2[0] * d1[2] - d2[2] * d1[0],
+        d2[1] * d1[0] - d2[0] * d1[1],
+    ];
+    let g2 = g * g;
+    let r = [
+        (d1[2] * q[1] - d1[1] * q[2]) / g2,
+        (d1[0] * q[2] - d1[2] * q[0]) / g2,
+        (d1[1] * q[0] - d1[0] * q[1]) / g2,
+    ];
+    let kd = (r[0] * diff[0] + r[1] * diff[1]) + r[2] * diff[2];
+    let mut den = 1.0 - kd;
+    if flag && 0.0 > den {
+        den = 1.0;
+    }
+    if !(den.abs() > 0.1) {
+        den = if 0.0 > den { -0.1 } else { 0.1 };
+    }
+    ((d1[1] * diff[1] + d1[0] * diff[0]) + d1[2] * diff[2]) / (den * g) + t
+}
+
+/// The foot the kernel's iteration ends at: its point, unit normal and parameters, and whether
+/// it converged.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IterFoot {
+    pub foot: V,
+    pub normal: V,
+    /// The parameters, which the kernel's parameter search does not take from here.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub uv: [f64; 2],
+    pub converged: bool,
+}
+
+/// The kernel's curvature-guided iteration for the foot of the perpendicular from `pos` to `s`
+/// from `start`, at most 50 rounds. `flag` is the kernel's second attempt: progress measured by
+/// the distance itself rather than its part off the normal, and the step's denominators forced
+/// towards a step that approaches.
+///
+/// - **Each round:** `S` and its first and second derivatives at `(u, v)`, `D = P − S`,
+///   `N = unit(S_u × S_v)`. Four rounds running whose `S` moves no more than `tol = resabs·1e-3`
+///   (the first compared with `P`) end it as converged, as does `|N × D| < tol`.
+/// - **Getting worse** (no edge step taken yet, a later round, the measure above the last):
+///   when the last step met a bound and the rise is under `1e-11`, three such rises in all are
+///   let through; otherwise the step is halved back towards the last parameters, ending it as
+///   failed when that half step moves `S` by less than `tol`.
+/// - **The step:** in the principal frame `(t₁, κ₁)`, `(t₂, κ₂)` (infinite curvatures taken as
+///   zero), `A = κ₁D + N`, `B = κ₂D + N`, `d₁ = (t₁ × A)·t₂`, `d₂ = (t₂ × B)·t₁` (each moved
+///   out to at least `0.1` in size, then under `flag` to `−1` when positive, `1` when
+///   negative), `C = D × N`, `W = ((t₂·C)/d₁)·t₁ + ((t₁·C)/d₂)·t₂`, turned into a parameter
+///   step by [`tangent_step`].
+/// - **Bounds:** a new parameter past a bound goes to it, and stays stuck when it was already
+///   there. Both stuck end it as converged; one stuck steps the other along the boundary
+///   isocurve ([`edge_step`]), ending it as converged when that too sticks or the part of `D`
+///   along the free direction is under `tol`.
+pub(crate) fn iterate(s: &NurbsSurface, pos: V, start: [f64; 2], flag: bool) -> IterFoot {
+    let rg = ranges(s);
+    let tol = RESABS * 0.001;
+    let (mut u, mut v) = (start[0], start[1]);
+    if let Some(b) = rg[0].passed(u) {
+        u = b;
+    }
+    if let Some(b) = rg[1].passed(v) {
+        v = b;
+    }
+    let mut reference = pos;
+    let mut near = 0;
+    let mut rises = 3;
+    let mut prev_e = 0.0;
+    let mut prev = [0.0, 0.0];
+    let mut edge_stepped = false;
+    let mut met_bound = false;
+    let mut normal = [0.0; 3];
+    let mut curv = (([0.0; 3], 0.0), ([0.0; 3], 0.0));
+    let mut iter = 0;
+    loop {
+        let Some(d) = evaluate(s, u, v, 2) else {
+            return IterFoot {
+                foot: [0.0; 3],
+                normal: [0.0; 3],
+                uv: [u, v],
+                converged: false,
+            };
+        };
+        let p = d.point;
+        let here = [u, v];
+        // The kernel reports the parameters it holds, which after a step (or a halving) are the
+        // new ones while the point is still the one evaluated here.
+        let report = move |normal: V, uv: [f64; 2], converged: bool| IterFoot {
+            foot: p,
+            normal,
+            uv,
+            converged,
+        };
+        let done = move |normal: V, converged: bool| report(normal, here, converged);
+        let moved = sub(p, reference);
+        let within = moved.iter().all(|&x| !(tol < x) && !(x < -tol))
+            && !(tol * tol < (moved[1] * moved[1] + moved[0] * moved[0]) + moved[2] * moved[2]);
+        if within {
+            if near > 2 {
+                return done(normal, true);
+            }
+            near += 1;
+        } else {
+            near = 0;
+        }
+        let diff = sub(pos, p);
+        let (su, sv) = (d.du, d.dv);
+        normal = normalise([
+            sv[2] * su[1] - sv[1] * su[2],
+            sv[0] * su[2] - su[0] * sv[2],
+            su[0] * sv[1] - sv[0] * su[1],
+        ]);
+        let n = normal;
+        if let Some(c) = surf_deriv_to_curv(su, sv, d.duu, d.duv, d.dvv) {
+            curv = ((c.dir1, c.cur1), (c.dir2, c.cur2));
+        }
+        let off = vlen([
+            diff[2] * n[1] - diff[1] * n[2],
+            diff[0] * n[2] - diff[2] * n[0],
+            diff[1] * n[0] - diff[0] * n[1],
+        ]);
+        if tol > off {
+            return done(n, true);
+        }
+        let mut e = off;
+        if !edge_stepped {
+            if flag {
+                e = vlen(diff);
+            }
+            if iter >= 1 && e > prev_e {
+                let let_through = met_bound && e - prev_e < 1e-11 && {
+                    rises -= 1;
+                    rises > 0
+                };
+                if !let_through {
+                    let du = u - prev[0];
+                    let dv = v - prev[1];
+                    let j = [
+                        dv * sv[0] + du * su[0],
+                        dv * sv[1] + du * su[1],
+                        dv * sv[2] + du * su[2],
+                    ];
+                    if tol > vlen(j) {
+                        return done(n, false);
+                    }
+                    u = du * 0.5 + prev[0];
+                    v = dv * 0.5 + prev[1];
+                    iter += 1;
+                    if iter >= 50 {
+                        return report(n, [u, v], false);
+                    }
+                    continue;
+                }
+            }
+        }
+        prev_e = e;
+        prev = [u, v];
+        let ((t1, mut k1), (t2, mut k2)) = curv;
+        if k1.is_infinite() {
+            k1 = 0.0;
+        }
+        if k2.is_infinite() {
+            k2 = 0.0;
+        }
+        let a = [
+            diff[0] * k1 + n[0],
+            diff[1] * k1 + n[1],
+            diff[2] * k1 + n[2],
+        ];
+        let ta = [
+            a[2] * t1[1] - a[1] * t1[2],
+            a[0] * t1[2] - a[2] * t1[0],
+            a[1] * t1[0] - a[0] * t1[1],
+        ];
+        let d1 = (ta[1] * t2[1] + ta[0] * t2[0]) + ta[2] * t2[2];
+        let b = [
+            diff[0] * k2 + n[0],
+            diff[1] * k2 + n[1],
+            diff[2] * k2 + n[2],
+        ];
+        let tb = [
+            b[2] * t2[1] - b[1] * t2[2],
+            b[0] * t2[2] - b[2] * t2[0],
+            b[1] * t2[0] - b[0] * t2[1],
+        ];
+        let d2 = (tb[0] * t1[0] + tb[1] * t1[1]) + tb[2] * t1[2];
+        let widen = |x: f64| {
+            if 0.0 > x {
+                minsd(-0.1, x)
+            } else if 0.1 > x {
+                0.1
+            } else {
+                x
+            }
+        };
+        let (mut d1, mut d2) = (widen(d1), widen(d2));
+        if flag {
+            if d1 > 0.0 {
+                d1 = -1.0;
+            }
+            if 0.0 > d2 {
+                d2 = 1.0;
+            }
+        }
+        let c = [
+            diff[1] * n[2] - diff[2] * n[1],
+            diff[2] * n[0] - diff[0] * n[2],
+            diff[0] * n[1] - diff[1] * n[0],
+        ];
+        let s1 = dot_yxz(t2, c) / d1;
+        let s2 = dot_yxz(t1, c) / d2;
+        let w = [
+            s1 * t1[0] + s2 * t2[0],
+            s1 * t1[1] + s2 * t2[1],
+            s1 * t1[2] + s2 * t2[2],
+        ];
+        let step = tangent_step(w, su, sv);
+        let mut nu = step[0] + u;
+        let mut nv = step[1] + v;
+        let mu = dot_yxz(diff, normalise(su));
+        let mv = dot_yxz(diff, normalise(sv));
+        let (mut u_stuck, mut v_stuck) = (false, false);
+        met_bound = false;
+        if let Some(bd) = rg[0].passed(nu) {
+            u_stuck = u == bd;
+            met_bound = true;
+            nu = bd;
+        }
+        if let Some(bd) = rg[1].passed(nv) {
+            v_stuck = v == bd;
+            met_bound = true;
+            nv = bd;
+        }
+        if u_stuck || v_stuck {
+            if u_stuck && v_stuck {
+                return done(n, true);
+            }
+            let (m, fixed_ok) = if u_stuck {
+                nv = edge_step(v, sv, d.dvv, diff, flag);
+                let mut stuck = false;
+                if let Some(bd) = rg[1].passed(nv) {
+                    stuck = v == bd;
+                    nv = bd;
+                }
+                (mv, stuck)
+            } else {
+                nu = edge_step(u, su, d.duu, diff, flag);
+                let mut stuck = false;
+                if let Some(bd) = rg[0].passed(nu) {
+                    stuck = u == bd;
+                    nu = bd;
+                }
+                (mu, stuck)
+            };
+            if fixed_ok || tol > m.abs() {
+                return done(n, true);
+            }
+            edge_stepped = true;
+        }
+        reference = p;
+        u = nu;
+        v = nv;
+        iter += 1;
+        if iter >= 50 {
+            return report(n, [u, v], false);
+        }
+    }
+}
+
+/// The kernel's foot of the perpendicular from `pos` to the spline surface `s`: its point,
+/// unit normal and parameters. `singular` holds the surface's recorded singularities (bit 0 at
+/// the low end, bit 1 at the high end) in u and v, `closed` whether each direction is closed
+/// (not periodic).
+///
+/// - **With a guess:** the guess is moved into the range of each non-periodic direction, to
+///   `resabs` inside an end that is singular. The iteration runs from it, and on failure again
+///   with the kernel's second-attempt flag. Should both fail, the start search's parameters are
+///   taken instead, unless a closed direction (u first, else v) puts them more than `0.9` of its
+///   range from the guess, and the two attempts run from there.
+/// - **Without one:** the start search ([`start_param`]), then the two attempts.
+///
+/// The result is the last attempt's, converged or not. `None` where the start search has no
+/// answer.
+pub(crate) fn perp(
+    s: &NurbsSurface,
+    singular: [u8; 2],
+    closed: [bool; 2],
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> Option<IterFoot> {
+    let attempts = |start: [f64; 2]| {
+        let f = iterate(s, pos, start, false);
+        if f.converged {
+            f
+        } else {
+            iterate(s, pos, start, true)
+        }
+    };
+    let Some(g) = guess else {
+        return Some(attempts(start_param(s, pos)?));
+    };
+    let mut uv = g;
+    let periodic = [s.is_periodic_u(), s.is_periodic_v()];
+    let ranges = [s.u_range(), s.v_range()];
+    for k in 0..2 {
+        if periodic[k] {
+            continue;
+        }
+        let (lo, hi) = (ranges[k].start, ranges[k].end);
+        let singular_at = |t: f64| {
+            if (t - lo).abs() < 1e-11 {
+                singular[k] & 1 != 0
+            } else if (t - hi).abs() < 1e-11 {
+                singular[k] & 2 != 0
+            } else {
+                false
+            }
+        };
+        if lo > uv[k] {
+            uv[k] = if singular_at(lo) { lo + RESABS } else { lo };
+        } else if uv[k] > hi {
+            uv[k] = if singular_at(hi) { hi - RESABS } else { hi };
+        }
+    }
+    let first = attempts(uv);
+    if first.converged {
+        return Some(first);
+    }
+    let start = start_param(s, pos)?;
+    let far = |k: usize| (start[k] - g[k]).abs() > (ranges[k].end - ranges[k].start) * 0.9;
+    if closed[0] {
+        if far(0) {
+            return Some(first);
+        }
+    } else if closed[1] && far(1) {
+        return Some(first);
+    }
+    Some(attempts(start))
+}
+
+/// The kernel's foot of the perpendicular from `pos` to an exact spline surface, as its spline
+/// surface data finds it: a guess that already lies on the perpendicular stands, otherwise
+/// [`perp`] on the spline itself.
+///
+/// The guess stands when `S` and its first derivatives there give `|D × N| < resabs·1e-3`
+/// (`D = P − S`, `N = unit(S_u × S_v)`); a guess beyond `±1e33` in one direction is measured by
+/// `D` along the unit derivative of the other instead (signed, as the kernel compares it), and
+/// one beyond it in both stands at once.
+pub(crate) fn spline_point_perp(
+    s: &NurbsSurface,
+    singular: [u8; 2],
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> Option<IterFoot> {
+    if let Some(g) = guess
+        && let Some(d) = evaluate(s, g[0], g[1], 1)
+    {
+        let (su, sv) = (d.du, d.dv);
+        let n = normalise([
+            sv[2] * su[1] - sv[1] * su[2],
+            sv[0] * su[2] - su[0] * sv[2],
+            su[0] * sv[1] - sv[0] * su[1],
+        ]);
+        let off = |t: f64| -1e33 >= t || t >= 1e33;
+        let (eu, ev) = (off(g[0]), off(g[1]));
+        let diff = sub(pos, d.point);
+        let stands = (eu && ev) || {
+            let e = if eu {
+                dot_yxz(diff, normalise(sv))
+            } else if ev {
+                dot_yxz(diff, normalise(su))
+            } else {
+                vlen([
+                    diff[1] * n[2] - diff[2] * n[1],
+                    diff[2] * n[0] - diff[0] * n[2],
+                    diff[0] * n[1] - diff[1] * n[0],
+                ])
+            };
+            RESABS * 0.001 > e
+        };
+        if stands {
+            return Some(IterFoot {
+                foot: d.point,
+                normal: n,
+                uv: g,
+                converged: true,
+            });
+        }
+    }
+    let closed = [
+        s.is_closed_u() && !s.is_periodic_u(),
+        s.is_closed_v() && !s.is_periodic_v(),
+    ];
+    perp(s, singular, closed, pos, guess)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_math::Point3;
+    use cw_nurbs::NurbsSurfaceProperties;
+
+    /// The kernel's test surfaces: degrees, control point counts, knots and control points
+    /// (v fastest), as bit patterns.
+    /// Degrees, control point counts, knots and control points of one test surface.
+    type SurfData = (
+        usize,
+        usize,
+        usize,
+        usize,
+        &'static [u64],
+        &'static [u64],
+        &'static [u64],
+    );
+
+    const SURFS: &[SurfData] = &[
+        (
+            3,
+            2,
+            5,
+            4,
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe3333333333333,
+                0x3fc8bceae4ba8543,
+                0x0000000000000000,
+                0x3ff3333333333333,
+                0x3fd2ebaeb92953ce,
+                0x0000000000000000,
+                0x3ffccccccccccccc,
+                0x3fd092d8bff3ab64,
+                0x3fe0000000000000,
+                0x0000000000000000,
+                0x3fd28014c90fdefa,
+                0x3fe0000000000000,
+                0x3fe3333333333333,
+                0x3fd17560f34a9f5d,
+                0x3fe0000000000000,
+                0x3ff3333333333333,
+                0x3fc06950af493107,
+                0x3fe0000000000000,
+                0x3ffccccccccccccc,
+                0xbfb3a0247acbf545,
+                0x3ff0000000000000,
+                0x0000000000000000,
+                0x3fc3cb95adf3d3ad,
+                0x3ff0000000000000,
+                0x3fe3333333333333,
+                0xbfa83ad02675423b,
+                0x3ff0000000000000,
+                0x3ff3333333333333,
+                0xbfcd0fabd70824d0,
+                0x3ff0000000000000,
+                0x3ffccccccccccccc,
+                0xbfd332d2a2bb2764,
+                0x3ff8000000000000,
+                0x0000000000000000,
+                0xbfca690436260af7,
+                0x3ff8000000000000,
+                0x3fe3333333333333,
+                0xbfd31430a5385ad6,
+                0x3ff8000000000000,
+                0x3ff3333333333333,
+                0xbfcff58598e1af75,
+                0x3ff8000000000000,
+                0x3ffccccccccccccc,
+                0xbfb57588400729b3,
+                0x4000000000000000,
+                0x0000000000000000,
+                0xbfd0f65b3809494e,
+                0x4000000000000000,
+                0x3fe3333333333333,
+                0xbfbcb6b6de747c87,
+                0x4000000000000000,
+                0x3ff3333333333333,
+                0x3fb7ed27064ad837,
+                0x4000000000000000,
+                0x3ffccccccccccccc,
+                0x3fd05410ea781290,
+            ],
+        ),
+        (
+            3,
+            3,
+            6,
+            6,
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd5555555555555,
+                0x3fe5555555555555,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd5555555555555,
+                0x3fe5555555555555,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd999999999999a,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe999999999999a,
+                0x8000000000000000,
+                0x0000000000000000,
+                0x3ff3333333333334,
+                0x8000000000000000,
+                0x0000000000000000,
+                0x3ff999999999999a,
+                0x8000000000000000,
+                0x0000000000000000,
+                0x4000000000000000,
+                0x8000000000000000,
+                0x3fd999999999999a,
+                0x0000000000000000,
+                0x3fd91103985da841,
+                0x3fd999999999999a,
+                0x3fd999999999999a,
+                0x3fd176c6d850890e,
+                0x3fd999999999999a,
+                0x3fe999999999999a,
+                0xbf876bf5b764f092,
+                0x3fd999999999999a,
+                0x3ff3333333333334,
+                0xbfd27bdda6ed1859,
+                0x3fd999999999999a,
+                0x3ff999999999999a,
+                0xbfd90612541d7bef,
+                0x3fd999999999999a,
+                0x4000000000000000,
+                0xbfd06270b7263654,
+                0x3fe999999999999a,
+                0x0000000000000000,
+                0x3fdf29c281bd15f0,
+                0x3fe999999999999a,
+                0x3fd999999999999a,
+                0x3fd5b628a554c954,
+                0x3fe999999999999a,
+                0x3fe999999999999a,
+                0xbf8d1e4bfb031897,
+                0x3fe999999999999a,
+                0x3ff3333333333334,
+                0xbfd6fabffbbaaa1a,
+                0x3fe999999999999a,
+                0x3ff999999999999a,
+                0xbfdf1c27ea92bd1b,
+                0x3fe999999999999a,
+                0x4000000000000000,
+                0xbfd45e9c9eb9237a,
+                0x3ff3333333333334,
+                0x0000000000000000,
+                0x3fcb5a312424a70c,
+                0x3ff3333333333334,
+                0x3fd999999999999a,
+                0x3fc30e795fbd0745,
+                0x3ff3333333333334,
+                0x3fe999999999999a,
+                0xbf798ebdba84dde1,
+                0x3ff3333333333334,
+                0x3ff3333333333334,
+                0xbfc42b5f51fac5a1,
+                0x3ff3333333333334,
+                0x3ff999999999999a,
+                0xbfcb4e406c2b6186,
+                0x3ff3333333333334,
+                0x4000000000000000,
+                0xbfc1e0f027aa59cd,
+                0x3ff999999999999a,
+                0x0000000000000000,
+                0xbfcc524143f0d1f1,
+                0x3ff999999999999a,
+                0x3fd999999999999a,
+                0xbfc3bb4d1f96360d,
+                0x3ff999999999999a,
+                0x3fe999999999999a,
+                0x3f7a768702f1edcf,
+                0x3ff999999999999a,
+                0x3ff3333333333334,
+                0x3fc4e24adcc20468,
+                0x3ff999999999999a,
+                0x3ff999999999999a,
+                0x3fcc45e4420abc36,
+                0x3ff999999999999a,
+                0x4000000000000000,
+                0x3fc28315387b445a,
+                0x4000000000000000,
+                0x0000000000000000,
+                0xbfdf47ed3dc74080,
+                0x4000000000000000,
+                0x3fd999999999999a,
+                0xbfd5cb2d207516bc,
+                0x4000000000000000,
+                0x3fe999999999999a,
+                0x3f8d3a7bfc50d5db,
+                0x4000000000000000,
+                0x3ff3333333333334,
+                0x3fd710feade1c6de,
+                0x4000000000000000,
+                0x3ff999999999999a,
+                0x3fdf3a457b59b951,
+                0x4000000000000000,
+                0x4000000000000000,
+                0x3fd472548942ae7a,
+            ],
+        ),
+        (
+            2,
+            2,
+            5,
+            5,
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd999999999999a,
+                0x3fd999999999999a,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd3333333333333,
+                0x3fe6666666666666,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fa999999999999a,
+                0x3fd6666666666666,
+                0x3fc70a3d70a3d70b,
+                0x3fb999999999999a,
+                0x3fe6666666666666,
+                0x3fceb851eb851eb8,
+                0x3fc3333333333334,
+                0x3ff0cccccccccccc,
+                0x3fc70a3d70a3d70b,
+                0x3fc999999999999a,
+                0x3ff6666666666666,
+                0x0000000000000000,
+                0x3fd3333333333333,
+                0x0000000000000000,
+                0xbfc70a3d70a3d70b,
+                0x3fd6666666666666,
+                0x3fd6666666666666,
+                0x0000000000000000,
+                0x3fd999999999999a,
+                0x3fe6666666666666,
+                0x3faeb851eb851eb8,
+                0x3fdccccccccccccd,
+                0x3ff0cccccccccccc,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff6666666666666,
+                0xbfc70a3d70a3d70b,
+                0x3fe3333333333333,
+                0x0000000000000000,
+                0xbfceb851eb851eb8,
+                0x3fe4cccccccccccd,
+                0x3fd6666666666666,
+                0xbfaeb851eb851eb8,
+                0x3fe6666666666666,
+                0x3fe6666666666666,
+                0x0000000000000000,
+                0x3fe8000000000000,
+                0x3ff0cccccccccccc,
+                0xbfaeb851eb851eb8,
+                0x3fe999999999999a,
+                0x3ff6666666666666,
+                0xbfceb851eb851eb8,
+                0x3feccccccccccccc,
+                0x0000000000000000,
+                0xbfc70a3d70a3d70b,
+                0x3fee666666666666,
+                0x3fd6666666666666,
+                0x0000000000000000,
+                0x3fefffffffffffff,
+                0x3fe6666666666666,
+                0x3faeb851eb851eb8,
+                0x3ff0cccccccccccc,
+                0x3ff0cccccccccccc,
+                0x0000000000000000,
+                0x3ff1999999999999,
+                0x3ff6666666666666,
+                0xbfc70a3d70a3d70b,
+                0x3ff3333333333333,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3ff4000000000000,
+                0x3fd6666666666666,
+                0x3fc70a3d70a3d70b,
+                0x3ff4cccccccccccd,
+                0x3fe6666666666666,
+                0x3fceb851eb851eb8,
+                0x3ff599999999999a,
+                0x3ff0cccccccccccc,
+                0x3fc70a3d70a3d70b,
+                0x3ff6666666666666,
+                0x3ff6666666666666,
+                0x0000000000000000,
+            ],
+        ),
+        (
+            1,
+            3,
+            3,
+            5,
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fd999999999999a,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3fcba9d9b2bb3dad,
+                0x0000000000000000,
+                0x3ff0000000000000,
+                0xbfc54e8512a92804,
+                0x0000000000000000,
+                0x3ff8000000000000,
+                0xbfd95803cb9e5175,
+                0x0000000000000000,
+                0x4000000000000000,
+                0xbfd0bbb8057c1d67,
+                0x3ff0000000000000,
+                0x0000000000000000,
+                0x3fe0000000000000,
+                0x3ff0000000000000,
+                0x3fe0000000000000,
+                0x3fd43b533fc4053d,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0xbfb103708bb8b66e,
+                0x3ff0000000000000,
+                0x3ff8000000000000,
+                0xbfd2f19d6537eb0e,
+                0x3ff0000000000000,
+                0x4000000000000000,
+                0xbfc4aaa33e2b6e01,
+                0x4000000000000000,
+                0x0000000000000000,
+                0x3fe3333333333334,
+                0x4000000000000000,
+                0x3fe0000000000000,
+                0x3fdaa1b9a62a6ba4,
+                0x4000000000000000,
+                0x3ff0000000000000,
+                0x3fa12c521bc1c658,
+                0x4000000000000000,
+                0x3ff8000000000000,
+                0xbfc9166dfda30950,
+                0x4000000000000000,
+                0x4000000000000000,
+                0xbfaf7759c57a84d0,
+            ],
+        ),
+        (
+            2,
+            2,
+            3,
+            3,
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+            ],
+            &[
+                0x0000000000000000,
+                0x0000000000000000,
+                0x3fe999999999999a,
+                0x0000000000000000,
+                0x3ff0000000000000,
+                0x8000000000000000,
+                0x0000000000000000,
+                0x4000000000000000,
+                0xbfe999999999999a,
+                0x3ff0000000000000,
+                0x0000000000000000,
+                0x8000000000000000,
+                0x3ff0000000000000,
+                0x3ff0000000000000,
+                0x0000000000000000,
+                0x3ff0000000000000,
+                0x4000000000000000,
+                0x0000000000000000,
+                0x4000000000000000,
+                0x0000000000000000,
+                0xbfe999999999999a,
+                0x4000000000000000,
+                0x3ff0000000000000,
+                0x0000000000000000,
+                0x4000000000000000,
+                0x4000000000000000,
+                0x3fe999999999999a,
+            ],
+        ),
+    ];
+
+    /// Point → the kernel's start `(u, v)`, as bit patterns.
+    const CASES: &[(usize, [u64; 3], [u64; 2])] = &[
+        (
+            0,
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x3ff8000000000000],
+            [0x3fc164af8bc9afc4, 0x3fd031325c04e6f1],
+        ),
+        (
+            0,
+            [0x3ff0000000000000, 0x3feccccccccccccd, 0xbfd3333333333333],
+            [0x3fe189c95f472922, 0x3fe0b394ee80efaf],
+        ),
+        (
+            0,
+            [0xbfe0000000000000, 0xbfd999999999999a, 0x3fc999999999999a],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            0,
+            [0x4004000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            0,
+            [0x3fe6666666666666, 0x3fc999999999999a, 0x3fa999999999999a],
+            [0x3fd4f10e4b3f6c6b, 0x3fb836fdc7691fad],
+        ),
+        (
+            0,
+            [0x3ff199999999999a, 0x3ff4cccccccccccd, 0x3fe3333333333333],
+            [0x3fd7cb328acabf47, 0x3fe60e47ca4185fa],
+        ),
+        (
+            0,
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            0,
+            [0x3ffe666666666666, 0x3fb999999999999a, 0xbff0000000000000],
+            [0x3fefe36258ff2540, 0x0000000000000000],
+        ),
+        (
+            0,
+            [0x3fd3333333333333, 0x3ff999999999999a, 0xbfc999999999999a],
+            [0x3fc508ea506ddec6, 0x3fededa8ed7093ce],
+        ),
+        (
+            0,
+            [0x4014000000000000, 0x4014000000000000, 0x4014000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            0,
+            [0x3fee666666666666, 0x3fee666666666666, 0x3f847ae147ae147b],
+            [0x3fdc8540c13c3f19, 0x3fe0f53c57fba111],
+        ),
+        (
+            0,
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x3fc999999999999a],
+            [0x3fc860dd5446b14e, 0x3fe238d8aebf9e52],
+        ),
+        (
+            0,
+            [0xbff0000000000000, 0x3ff0000000000000, 0x4008000000000000],
+            [0x0000000000000000, 0x3fe581351fa9ae42],
+        ),
+        (
+            0,
+            [0x3ff4cccccccccccd, 0x3fd999999999999a, 0xbfd999999999999a],
+            [0x3fe7562a411087d4, 0x3fc9817b6cffbdad],
+        ),
+        (
+            1,
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x3ff8000000000000],
+            [0x3fce654532ac1326, 0x3f9ec23363a87621],
+        ),
+        (
+            1,
+            [0x3ff0000000000000, 0x3feccccccccccccd, 0xbfd3333333333333],
+            [0x3fde6e18c6124ccc, 0x3fdfd8686b10f389],
+        ),
+        (
+            1,
+            [0xbfe0000000000000, 0xbfd999999999999a, 0x3fc999999999999a],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            1,
+            [0x4004000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            1,
+            [0x3fe6666666666666, 0x3fc999999999999a, 0x3fa999999999999a],
+            [0x3fd28649defe24ed, 0x3fba45ae8c97f5c4],
+        ),
+        (
+            1,
+            [0x3ff199999999999a, 0x3ff4cccccccccccd, 0x3fe3333333333333],
+            [0x3fe9efac51e04611, 0x3fe766e623f85744],
+        ),
+        (
+            1,
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            1,
+            [0x3ffe666666666666, 0x3fb999999999999a, 0xbff0000000000000],
+            [0x3ff0000000000000, 0x0000000000000000],
+        ),
+        (
+            1,
+            [0x3fd3333333333333, 0x3ff999999999999a, 0xbfc999999999999a],
+            [0x3fb78564ad9ca5b6, 0x3febab1c03203737],
+        ),
+        (
+            1,
+            [0x4014000000000000, 0x4014000000000000, 0x4014000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            1,
+            [0x3fee666666666666, 0x3fee666666666666, 0x3f847ae147ae147b],
+            [0x3fde086a6f542a7e, 0x3fdb454da104574c],
+        ),
+        (
+            1,
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x3fc999999999999a],
+            [0x3fc66bb956358b3e, 0x3fd8ae1307f6f8e0],
+        ),
+        (
+            1,
+            [0xbff0000000000000, 0x3ff0000000000000, 0x4008000000000000],
+            [0x0000000000000000, 0x3fdfffffffffffff],
+        ),
+        (
+            1,
+            [0x3ff4cccccccccccd, 0x3fd999999999999a, 0xbfd999999999999a],
+            [0x3fea348ef6d4b42c, 0x3fbe91f7f51b0510],
+        ),
+        (
+            2,
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x3ff8000000000000],
+            [0x0000000000000000, 0x3fdb3fe763f11b8c],
+        ),
+        (
+            2,
+            [0x3ff0000000000000, 0x3feccccccccccccd, 0xbfd3333333333333],
+            [0x3fe2323a431b34b7, 0x3fe94a037d052313],
+        ),
+        (
+            2,
+            [0xbfe0000000000000, 0xbfd999999999999a, 0x3fc999999999999a],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            2,
+            [0x4004000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            2,
+            [0x3fe6666666666666, 0x3fc999999999999a, 0x3fa999999999999a],
+            [0x3fe00d9f3cbf2d0c, 0x3fbff54dd0bba894],
+        ),
+        (
+            2,
+            [0x3ff199999999999a, 0x3ff4cccccccccccd, 0x3fe3333333333333],
+            [0x3ff0000000000000, 0x3feadc64290b854c],
+        ),
+        (
+            2,
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            2,
+            [0x3ffe666666666666, 0x3fb999999999999a, 0xbff0000000000000],
+            [0x3ff0000000000000, 0x0000000000000000],
+        ),
+        (
+            2,
+            [0x3fd3333333333333, 0x3ff999999999999a, 0xbfc999999999999a],
+            [0x3fbaba1d422661e4, 0x3ff0000000000000],
+        ),
+        (
+            2,
+            [0x4014000000000000, 0x4014000000000000, 0x4014000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            2,
+            [0x3fee666666666666, 0x3fee666666666666, 0x3f847ae147ae147b],
+            [0x3fe3a19193addcf1, 0x3fe7df0aec03216c],
+        ),
+        (
+            2,
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x3fc999999999999a],
+            [0x3fc97f9a578c7201, 0x3fe830b8ea821439],
+        ),
+        (
+            2,
+            [0xbff0000000000000, 0x3ff0000000000000, 0x4008000000000000],
+            [0x0000000000000000, 0x3fe1580db2955fe7],
+        ),
+        (
+            2,
+            [0x3ff4cccccccccccd, 0x3fd999999999999a, 0xbfd999999999999a],
+            [0x3feb2ef27697f10e, 0x3fbd8950136b8655],
+        ),
+        (
+            3,
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x3ff8000000000000],
+            [0x3fd040eedc5a7033, 0x3f9bd7bd21655f35],
+        ),
+        (
+            3,
+            [0x3ff0000000000000, 0x3feccccccccccccd, 0xbfd3333333333333],
+            [0x3fdf38bc023b59c0, 0x3fe0ece0a8bb56d2],
+        ),
+        (
+            3,
+            [0xbfe0000000000000, 0xbfd999999999999a, 0x3fc999999999999a],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            3,
+            [0x4004000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            3,
+            [0x3fe6666666666666, 0x3fc999999999999a, 0x3fa999999999999a],
+            [0x3fd5820e7809fec4, 0x3fbff95d85accc56],
+        ),
+        (
+            3,
+            [0x3ff199999999999a, 0x3ff4cccccccccccd, 0x3fe3333333333333],
+            [0x3fe28487c2c6d3f8, 0x3fdd577d369b3fa1],
+        ),
+        (
+            3,
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3fa942998e671a24],
+        ),
+        (
+            3,
+            [0x3ffe666666666666, 0x3fb999999999999a, 0xbff0000000000000],
+            [0x3fec8e3207c1d358, 0x3fd92ecf57272baf],
+        ),
+        (
+            3,
+            [0x3fd3333333333333, 0x3ff999999999999a, 0xbfc999999999999a],
+            [0x3fc3c6cd80500d55, 0x3feb0bfc695b3252],
+        ),
+        (
+            3,
+            [0x4014000000000000, 0x4014000000000000, 0x4014000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            3,
+            [0x3fee666666666666, 0x3fee666666666666, 0x3f847ae147ae147b],
+            [0x3fde6d787c1d74a0, 0x3fdda38b4dc631d8],
+        ),
+        (
+            3,
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x3fc999999999999a],
+            [0x3fd0a13d5e7506a3, 0x3fdaac1deb1c7fb5],
+        ),
+        (
+            3,
+            [0xbff0000000000000, 0x3ff0000000000000, 0x4008000000000000],
+            [0x0000000000000000, 0x3f806c331ff16a11],
+        ),
+        (
+            3,
+            [0x3ff4cccccccccccd, 0x3fd999999999999a, 0xbfd999999999999a],
+            [0x3fe3e9289a3c8a01, 0x3fd59d5d0d8498a6],
+        ),
+        (
+            4,
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x3ff8000000000000],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            4,
+            [0x3ff0000000000000, 0x3feccccccccccccd, 0xbfd3333333333333],
+            [0x3fe0677a32afe01c, 0x3fdc9b7c52882dc5],
+        ),
+        (
+            4,
+            [0xbfe0000000000000, 0xbfd999999999999a, 0x3fc999999999999a],
+            [0x0000000000000000, 0x3f98f9c18f9c18ff],
+        ),
+        (
+            4,
+            [0x4004000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3fe9c18f9c18f9c1],
+        ),
+        (
+            4,
+            [0x3fe6666666666666, 0x3fc999999999999a, 0x3fa999999999999a],
+            [0x3fd8608a61fbf4f3, 0x3fbc02fe1ea3c793],
+        ),
+        (
+            4,
+            [0x3ff199999999999a, 0x3ff4cccccccccccd, 0x3fe3333333333333],
+            [0x3fe44951b2d8ac00, 0x3fe68e6b1075cbf2],
+        ),
+        (
+            4,
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3fc09e98ea320027, 0x3fc09e9878199fca],
+        ),
+        (
+            4,
+            [0x3ffe666666666666, 0x3fb999999999999a, 0xbff0000000000000],
+            [0x3ff0000000000000, 0x0000000000000000],
+        ),
+        (
+            4,
+            [0x3fd3333333333333, 0x3ff999999999999a, 0xbfc999999999999a],
+            [0x3fc5c733d8eb2324, 0x3fe8d45849f2b99f],
+        ),
+        (
+            4,
+            [0x4014000000000000, 0x4014000000000000, 0x4014000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000],
+        ),
+        (
+            4,
+            [0x3fee666666666666, 0x3fee666666666666, 0x3f847ae147ae147b],
+            [0x3fde63c52d86f699, 0x3fde63c52d86f699],
+        ),
+        (
+            4,
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x3fc999999999999a],
+            [0x3fcf62d765895cfa, 0x3fddc341921e9442],
+        ),
+        (
+            4,
+            [0xbff0000000000000, 0x3ff0000000000000, 0x4008000000000000],
+            [0x0000000000000000, 0x0000000000000000],
+        ),
+        (
+            4,
+            [0x3ff4cccccccccccd, 0x3fd999999999999a, 0xbfd999999999999a],
+            [0x3fe6655faf6a21f7, 0x3fc5bc4f6fb53240],
+        ),
+    ];
+
+    fn surface(k: usize) -> NurbsSurface {
+        let (du, dv, nu, nv, ku, kv, pts) = SURFS[k];
+        let f = |b: &[u64]| -> Vec<f64> { b.iter().map(|&x| f64::from_bits(x)).collect() };
+        let c = f(pts);
+        let cps: Vec<Point3> = c.chunks(3).map(|p| Point3::new(p[0], p[1], p[2])).collect();
+        NurbsSurface::create(
+            du,
+            dv,
+            nu,
+            nv,
+            &cps,
+            &f(ku),
+            &f(kv),
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap()
+    }
+
+    /// Recorded from the kernel's start search: every start matches bit for bit, including the
+    /// ones settled by the patch Newton (mirrored de Boor evaluation in the far half of a span)
+    /// and the ones on an edge of the surface.
+    #[test]
+    fn starts_match_the_kernel() {
+        let surfs: Vec<NurbsSurface> = (0..SURFS.len()).map(surface).collect();
+        let mut bad = Vec::new();
+        for (k, &(s, p, want)) in CASES.iter().enumerate() {
+            let pos = p.map(f64::from_bits);
+            let got = start_param(&surfs[s], pos).map(|g| g.map(f64::to_bits));
+            if got != Some(want) {
+                bad.push((k, got, want));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:x?}");
+    }
+
+    /// Rational and periodic surfaces are not handled yet.
+    #[test]
+    fn rational_has_no_start_yet() {
+        let s = surface(4);
+        let (du, dv, nu, nv, ku, kv, _) = SURFS[4];
+        let f = |b: &[u64]| -> Vec<f64> { b.iter().map(|&x| f64::from_bits(x)).collect() };
+        let cps: Vec<Point3> = (0..nu * nv).map(|i| s.control_points()[i]).collect();
+        let w = vec![1.0; nu * nv];
+        let r = NurbsSurface::create(
+            du,
+            dv,
+            nu,
+            nv,
+            &cps,
+            &f(ku),
+            &f(kv),
+            &w,
+            NurbsSurfaceProperties::OPEN | NurbsSurfaceProperties::RATIONAL,
+            NurbsSurfaceProperties::OPEN | NurbsSurfaceProperties::RATIONAL,
+        )
+        .unwrap();
+        assert_eq!(start_param(&r, [0.4, 0.5, 1.5]), None);
+    }
+
+    /// The kernel's feet on the five test surfaces, 14 points each, without a guess and from
+    /// seven guesses (some outside the range): `surface point… n|g guess… → u v foot… normal…`,
+    /// as bit patterns. Every parameter, foot and normal matches bit for bit.
+    #[test]
+    fn feet_match_the_kernel() {
+        let surfs: Vec<NurbsSurface> = (0..SURFS.len()).map(surface).collect();
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let mut bad = Vec::new();
+        for (k, line) in include_str!("testdata/surface_perp.txt")
+            .lines()
+            .enumerate()
+        {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let si: usize = w[0].parse().unwrap();
+            let pos = [hx(w[1]), hx(w[2]), hx(w[3])];
+            let guess = (w[4] == "g").then(|| [hx(w[5]), hx(w[6])]);
+            let want: Vec<u64> = w[7..].iter().map(|t| hx(t).to_bits()).collect();
+            let got: Vec<u64> = perp(&surfs[si], [0, 0], [false, false], pos, guess)
+                .map(|f| {
+                    f.uv.iter()
+                        .chain(&f.foot)
+                        .chain(&f.normal)
+                        .map(|x| x.to_bits())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if got != want {
+                bad.push(k);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+}
