@@ -665,7 +665,10 @@ impl Build<'_, '_> {
             n.properties_u(),
             n.properties_v(),
         )
-        .map(|p| p.with_singularity(n.singularity()))
+        .map(|p| {
+            p.with_singularity(n.singularity())
+                .with_rational_directions(n.rational_directions())
+        })
         .map_err(|e| bad(format!("B-spline surface: {e}")))
     }
 }
@@ -786,7 +789,10 @@ fn bs3_surface(b: &layout::Bs3Surface) -> Result<NurbsSurface> {
         props,
         props,
     )
-    .map(|n| n.with_singularity(b.singularity.map(|v| v as u8)))
+    .map(|n| {
+        n.with_singularity(b.singularity.map(|v| v as u8))
+            .with_rational_directions(b.rational)
+    })
     .map_err(|e| bad(format!("B-spline surface: {e}")))
 }
 
@@ -810,7 +816,32 @@ mod tests {
                 [1.0, 1.0, 1.0],
             ],
             weights: Vec::new(),
+            rational: [false; 2],
         };
         assert_eq!(bs3_surface(&b).unwrap().singularity(), [1, 2]);
+    }
+
+    /// A surface data block's rational directions are kept on the surface.
+    #[test]
+    fn surface_keeps_its_rational_directions() {
+        let b = layout::Bs3Surface {
+            degree: [1, 1],
+            closure: [0, 0],
+            singularity: [0, 0],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            count: [2, 2],
+            points: vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+            ],
+            weights: vec![1.0, 1.0, 2.0, 2.0],
+            rational: [true, false],
+        };
+        assert_eq!(
+            bs3_surface(&b).unwrap().rational_directions(),
+            [true, false]
+        );
     }
 }

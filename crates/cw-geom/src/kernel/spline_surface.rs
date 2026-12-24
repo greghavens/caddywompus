@@ -282,15 +282,20 @@ pub(crate) fn evaluate_from(
     }
     along_u(&mut q, &mut col, &|w| taylor(w, pu, su, order + 1));
     if rational {
+        // A rational derivative past the degree is not zero: the quotient runs to the order
+        // asked for, with the weighted coefficients past the degree taken as zero.
         let inv_w = 1.0 / q[0][0][3];
-        let (mu, mv) = (order.min(pu), order.min(pv));
-        let mut out = vec![vec![[0.0f64; 4]; mv + 1]; mu + 1];
+        let mut out = vec![vec![[0.0f64; 4]; order + 1]; order + 1];
         for d in 0..=order {
-            for a in d.saturating_sub(mv)..=d.min(mu) {
+            for a in 0..=d {
                 let b = d - a;
-                let mut acc = q[a][b];
-                for k in 0..=a {
-                    for l in 0..=b {
+                let mut acc = if a <= pu && b <= pv {
+                    q[a][b]
+                } else {
+                    [0.0; 4]
+                };
+                for k in 0..=a.min(pu) {
+                    for l in 0..=b.min(pv) {
                         if k == 0 && l == 0 {
                             continue;
                         }
@@ -307,14 +312,10 @@ pub(crate) fn evaluate_from(
                 out[a][b] = acc;
             }
         }
-        for a in 0..=mu {
-            for b in 0..=mv {
-                q[a][b] = out[a][b];
-            }
-        }
+        q = out;
     }
     let at = |a: usize, b: usize| -> [f64; 3] {
-        if a > pu || b > pv {
+        if !rational && (a > pu || b > pv) {
             return [0.0; 3];
         }
         let mut pv_pow = 1.0;

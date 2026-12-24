@@ -796,7 +796,9 @@ fn bs3_surface(n: &NurbsSurface, f: &mut Vec<F>) {
     f.push(lit(Field::Int(n.degree_u() as i64)));
     f.push(lit(Field::Int(n.degree_v() as i64)));
     if w.is_some() {
-        f.push(lit(Field::Word("both")));
+        f.push(lit(Field::Word(layout::rational_word(
+            n.rational_directions(),
+        ))));
     }
     let closed_u = (0..cv).all(|j| {
         n.control_point(0, j)
@@ -888,5 +890,32 @@ mod tests {
             .collect();
         assert_eq!(words[5], &Field::Enum(3, "both"));
         assert_eq!(words[6], &Field::Enum(0, "none"));
+    }
+
+    /// A rational surface names its rational directions after the degrees: `u`, `v` or `both`.
+    #[test]
+    fn surface_writes_its_rational_directions() {
+        let pts = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ];
+        let k = [0.0, 0.0, 1.0, 1.0];
+        let r = NurbsSurfaceProperties::RATIONAL;
+        let n =
+            NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[1.0, 2.0, 1.0, 1.0], r, r).unwrap();
+        for (dirs, word) in [
+            ([true, true], "both"),
+            ([true, false], "u"),
+            ([false, true], "v"),
+        ] {
+            let mut f = Vec::new();
+            bs3_surface(&n.clone().with_rational_directions(dirs), &mut f);
+            assert!(
+                matches!(&f[3], F::Lit(Field::Word(w)) if *w == word),
+                "{dirs:?}"
+            );
+        }
     }
 }

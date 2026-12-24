@@ -249,7 +249,7 @@ pub(super) fn piece_search(a: &[V], pos: V, best: &mut f64) -> Option<f64> {
 
 /// [`piece_search`] for a rational piece in homogeneous power form: the candidates' points
 /// from the rational evaluation, the feet from [`feet_rational`].
-fn piece_search_rational(a: &[V4], pos: V, best: &mut f64) -> Option<f64> {
+pub(super) fn piece_search_rational(a: &[V4], pos: V, best: &mut f64) -> Option<f64> {
     let first = *best < -1.0;
     let mut cands = vec![0.0];
     if let Some(r) = feet_rational(a, pos) {

@@ -150,6 +150,9 @@ pub struct NurbsSurface {
     /// The recorded singularity in u and v: bit 0 when the low end collapses to a point, bit 1
     /// when the high end does.
     pub(crate) singular: [u8; 2],
+    /// Which directions the kernel counts as rational, u then v: both for a rational surface
+    /// unless a file says otherwise, neither for a non-rational one.
+    pub(crate) rational_dirs: [bool; 2],
 }
 
 /// The full definition of a surface, as API `getData` returns it.
@@ -349,6 +352,7 @@ impl NurbsSurface {
             v: Axis::new(degree[1], count[1], knots[1]),
             points,
             rational: weights.is_some(),
+            rational_dirs: [weights.is_some(); 2],
             weights,
             empty: false,
             normal_flip: false,
@@ -789,6 +793,28 @@ impl NurbsSurface {
     #[must_use]
     pub fn with_singularity(mut self, s: [u8; 2]) -> Self {
         self.singular = s.map(|b| b & 3);
+        self
+    }
+
+    /// Which directions the kernel counts as rational, u then v. A file can mark a rational
+    /// surface rational in one direction only; the weights are still one per point, but some
+    /// kernel searches treat the weight as constant along the other direction. Both for a
+    /// rational surface unless set with
+    /// [`with_rational_directions`](Self::with_rational_directions), neither for a
+    /// non-rational one; edits do not keep it.
+    #[must_use]
+    pub fn rational_directions(&self) -> [bool; 2] {
+        self.rational_dirs
+    }
+
+    /// This surface with the rational directions `d` (see
+    /// [`rational_directions`](Self::rational_directions)). A non-rational surface, or `d`
+    /// naming neither direction, leaves the surface as it is.
+    #[must_use]
+    pub fn with_rational_directions(mut self, d: [bool; 2]) -> Self {
+        if self.rational && (d[0] || d[1]) {
+            self.rational_dirs = d;
+        }
         self
     }
 

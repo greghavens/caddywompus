@@ -24,6 +24,12 @@
 //! - **Fallback.** When the Newton fails, alternating isocurve feet (u-isocurve then v-isocurve)
 //!   for at most 10 rounds, until the point moves less than `(1e-6·0.25)·1e-6` squared; its
 //!   distance is to the last point.
+//! - **Rational surfaces.** The boxes are over the Cartesian control points. A patch is cut
+//!   out of the weighted window (`w·P`) and stored unweighted again (`P·(1/w)`, weight kept).
+//!   The power form re-weights it; an isocurve is rational when the direction it runs along is
+//!   rational, and when only the fixed direction is, the weight's value at the isocurve (from
+//!   the first row) divides its coefficients. The Newton evaluates the re-weighted patch and
+//!   takes `S = (1/w)·A`, `S_u = (1/w)·A_u − ((1/w)·w_u)·S` (and the same along v).
 
 // The negated comparisons keep the kernel's outcome when a value is NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -32,7 +38,10 @@ use cw_nurbs::NurbsSurface;
 
 use super::curve_function::{minsd, vlen};
 use super::cvec::{RESABS, RESNOR, normalise};
-use super::spline_foot::{bbox, box_dist, heap_order, horner_v, piece_search};
+use super::spline_foot::{
+    bbox, box_dist, heap_order, horner_v, piece_search, piece_search_rational,
+};
+use super::spline_length::{V4, rational_power_eval};
 use super::spline_surface::{
     binomial, differences, evaluate, evaluate_from, insert_left, insert_right,
 };
@@ -66,11 +75,14 @@ fn cross(a: V, b: V) -> V {
 }
 
 /// The kernel's starting `(u, v)` for the foot of the perpendicular from `pos` to the
-/// non-rational, non-periodic surface `s` when no guess is given. `None` for the surfaces not
-/// worked out here yet (rational or periodic) and when no patch was searched.
+/// non-periodic surface `s` when no guess is given. `None` for a periodic surface (not worked
+/// out here yet) and when no patch was searched.
 pub(crate) fn start_param(s: &NurbsSurface, pos: V) -> Option<[f64; 2]> {
-    if s.is_empty() || s.is_rational() || s.is_periodic_u() || s.is_periodic_v() {
+    if s.is_empty() || s.is_periodic_u() || s.is_periodic_v() {
         return None;
+    }
+    if s.is_rational() {
+        return start_param_rational(s, pos);
     }
     let (pu, pv) = (s.degree_u(), s.degree_v());
     let (nu, nv) = (s.control_point_count_u(), s.control_point_count_v());
@@ -126,20 +138,357 @@ pub(crate) fn start_param(s: &NurbsSurface, pos: V) -> Option<[f64; 2]> {
     found
 }
 
+/// [`start_param`] for a rational surface. The kernel keeps a rational surface's points
+/// Cartesian with their weights, so the boxes are over the Cartesian points. A patch is cut out
+/// of the weighted window (`w·P`) and stored unweighted again (`P·(1/w)`, weight kept); its
+/// power form, isocurves and Newton work on the re-weighted points.
+fn start_param_rational(s: &NurbsSurface, pos: V) -> Option<[f64; 2]> {
+    let flags = rational_flags(s);
+    let (pu, pv) = (s.degree_u(), s.degree_v());
+    let (nu, nv) = (s.control_point_count_u(), s.control_point_count_v());
+    let ku = s.evaluation_knots_u();
+    let kv = s.evaluation_knots_v();
+    let cart = s.control_points();
+    let w = s.weights().expect("a rational surface");
+    let spans_u: Vec<usize> = (pu..nu).filter(|&i| ku[i] != ku[i + 1]).collect();
+    let spans_v: Vec<usize> = (pv..nv).filter(|&i| kv[i] != kv[i + 1]).collect();
+    let at = |i: usize| -> (V, f64) {
+        let p = cart[i];
+        ([p.x, p.y, p.z], w[i])
+    };
+    let mut pairs = Vec::new();
+    let mut key = Vec::new();
+    for &iu in &spans_u {
+        for &iv in &spans_v {
+            let mut flat = Vec::with_capacity((pu + 1) * (pv + 1));
+            for a in 0..=pu {
+                for b in 0..=pv {
+                    flat.push(at((iu - pu + a) * nv + iv - pv + b).0);
+                }
+            }
+            key.push(box_dist(&bbox(&flat), pos));
+            pairs.push((iu, iv));
+        }
+    }
+    let mut best = -2.0_f64;
+    let mut have = -1.0 < best;
+    let mut found = None;
+    for &j in &heap_order(&key) {
+        if have && best <= key[j] && key[j] != best {
+            break;
+        }
+        let (iu, iv) = pairs[j];
+        let window: Vec<Vec<V4>> = (0..=pu)
+            .map(|a| {
+                (0..=pv)
+                    .map(|b| {
+                        let (p, wt) = at((iu - pu + a) * nv + iv - pv + b);
+                        [wt * p[0], wt * p[1], wt * p[2], wt]
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut patch = extract(window, ku, kv, iu, iv, pu, pv);
+        for row in patch.iter_mut() {
+            for c in row.iter_mut() {
+                let inv = 1.0 / c[3];
+                for x in c.iter_mut().take(3) {
+                    *x *= inv;
+                }
+            }
+        }
+        let flat: Vec<V> = patch.iter().flatten().map(|c| [c[0], c[1], c[2]]).collect();
+        let k2 = box_dist(&bbox(&flat), pos);
+        if !have || k2 <= best {
+            let (u0, u1) = (ku[iu], ku[iu + 1]);
+            let (v0, v1) = (kv[iv], kv[iv + 1]);
+            let (st, d) = patch_foot_rational(&patch, pu, pv, flags, [u0, u1], [v0, v1], pos)?;
+            if !have || d < best {
+                found = Some([(u1 - u0) * st[0] + u0, (v1 - v0) * st[1] + v0]);
+                best = d;
+            }
+            have = true;
+        }
+    }
+    found
+}
+
+/// Which directions of a rational surface the kernel counts as rational.
+fn rational_flags(s: &NurbsSurface) -> [bool; 2] {
+    s.rational_directions()
+}
+
+/// The weighted power form of an unweighted rational patch: each point weighted again
+/// (`w·P`), then differenced and scaled as [`power_form`] does, in all four coordinates.
+fn power_form_rational(patch: &[Vec<V4>], pu: usize, pv: usize) -> Vec<Vec<V4>> {
+    let mut q: Vec<Vec<V4>> = patch
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|c| [c[3] * c[0], c[3] * c[1], c[3] * c[2], c[3]])
+                .collect()
+        })
+        .collect();
+    let mut col = vec![[0.0f64; 4]; pu + 1];
+    for b in 0..=pv {
+        for a in 0..=pu {
+            col[a] = q[a][b];
+        }
+        differences(&mut col, pu);
+        for a in 0..=pu {
+            q[a][b] = col[a];
+        }
+    }
+    for row in q.iter_mut() {
+        differences(row, pv);
+    }
+    for (a, row) in q.iter_mut().enumerate() {
+        for (b, c) in row.iter_mut().enumerate() {
+            let f = binomial(pv, b) * binomial(pu, a);
+            for x in c.iter_mut() {
+                *x *= f;
+            }
+        }
+    }
+    q
+}
+
+/// An isocurve of a rational power form: rational (weighted, four coordinates) when the
+/// direction it runs along is rational, otherwise plain.
+enum Iso {
+    Plain(Vec<V>),
+    Rational(Vec<V4>),
+}
+
+impl Iso {
+    /// The curve piece search started with no best.
+    fn foot(&self, pos: V) -> f64 {
+        let mut best = -2.0;
+        match self {
+            Iso::Plain(a) => piece_search(a, pos, &mut best),
+            Iso::Rational(a) => piece_search_rational(a, pos, &mut best),
+        }
+        .unwrap_or(0.0)
+    }
+
+    fn point(&self, s: f64) -> V {
+        match self {
+            Iso::Plain(a) => horner_v(a, s),
+            Iso::Rational(a) => rational_power_eval(a, 0.0, 1.0, s).0,
+        }
+    }
+}
+
+/// The isocurve of the weighted power form with the first direction (`along_first`: u, else
+/// v) fixed at `s`. Each coefficient is Horner's rule over the fixed direction from the top. When
+/// only the fixed direction is rational, the weight is constant along the curve: its value at
+/// `s` (from the first row) divides the coefficients, which leaves a plain curve.
+fn iso_rational(power: &[Vec<V4>], s: f64, along_first: bool, flags: [bool; 2]) -> Iso {
+    let (pu, pv) = (power.len() - 1, power[0].len() - 1);
+    let coef = |a: usize, b: usize| power[a][b];
+    let (fixed_rat, kept_rat) = if along_first {
+        (flags[0], flags[1])
+    } else {
+        (flags[1], flags[0])
+    };
+    let (n_fixed, n_kept) = if along_first { (pu, pv) } else { (pv, pu) };
+    let get = |f: usize, k: usize| if along_first { coef(f, k) } else { coef(k, f) };
+    let horner = |k: usize| -> V4 {
+        let mut acc = get(n_fixed, k);
+        for f in (0..n_fixed).rev() {
+            let c = get(f, k);
+            for i in 0..4 {
+                acc[i] = s * acc[i] + c[i];
+            }
+        }
+        acc
+    };
+    if kept_rat {
+        return Iso::Rational((0..=n_kept).map(horner).collect());
+    }
+    if fixed_rat {
+        let mut wsum = get(n_fixed, 0)[3];
+        for f in (0..n_fixed).rev() {
+            wsum = wsum * s + get(f, 0)[3];
+        }
+        let inv = 1.0 / wsum;
+        return Iso::Plain(
+            (0..=n_kept)
+                .map(|k| {
+                    let h = horner(k);
+                    [inv * h[0], inv * h[1], inv * h[2]]
+                })
+                .collect(),
+        );
+    }
+    Iso::Plain(
+        (0..=n_kept)
+            .map(|k| {
+                let h = horner(k);
+                [h[0], h[1], h[2]]
+            })
+            .collect(),
+    )
+}
+
+/// The weighted power form's point at `(s, t)`: one Taylor pass along v for each row, then
+/// along u, in all four coordinates, then divided by the weight (`·(1/w)`).
+fn power_point_rational(power: &[Vec<V4>], s: f64, t: f64) -> V {
+    let row_at = |row: &[V4], x: f64| -> V4 {
+        let p = row.len() - 1;
+        let mut v = row[p];
+        for k in (0..p).rev() {
+            for i in 0..4 {
+                v[i] = x * v[i] + row[k][i];
+            }
+        }
+        v
+    };
+    let col: Vec<V4> = power.iter().map(|row| row_at(row, t)).collect();
+    let h = row_at(&col, s);
+    let inv = 1.0 / h[3];
+    [inv * h[0], inv * h[1], inv * h[2]]
+}
+
+/// [`grid_start`] on a weighted power form.
+fn grid_start_rational(
+    power: &[Vec<V4>],
+    pos: V,
+    nu: usize,
+    nv: usize,
+    flags: [bool; 2],
+) -> [f64; 2] {
+    let at = |i: usize, n: usize| -> f64 {
+        if i == 0 {
+            0.0
+        } else if i == n - 1 {
+            1.0
+        } else {
+            i as f64 / (n - 1) as f64
+        }
+    };
+    let mut best = 999.9_f64;
+    let mut first = true;
+    let mut st = [0.0, 0.0];
+    for i in 0..nu {
+        let s = at(i, nu);
+        let iso = iso_rational(power, s, true, flags);
+        let t = iso.foot(pos);
+        let d = dist_sq(pos, iso.point(t));
+        if first || best > d {
+            st = [s, t];
+            best = d;
+            first = false;
+        }
+    }
+    for i in 0..nv {
+        let t = at(i, nv);
+        let iso = iso_rational(power, t, false, flags);
+        let s = iso.foot(pos);
+        let d = dist_sq(pos, iso.point(s));
+        if first || best > d {
+            st = [s, t];
+            best = d;
+            first = false;
+        }
+    }
+    st
+}
+
+/// [`patch_foot`] on an unweighted rational patch.
+#[allow(clippy::too_many_arguments)]
+fn patch_foot_rational(
+    patch: &[Vec<V4>],
+    pu: usize,
+    pv: usize,
+    flags: [bool; 2],
+    ur: [f64; 2],
+    vr: [f64; 2],
+    pos: V,
+) -> Option<([f64; 2], f64)> {
+    let power = power_form_rational(patch, pu, pv);
+    let st = grid_start_rational(&power, pos, 2 * pu + 1, 2 * pv + 1, flags);
+    let (du, dv) = (ur[1] - ur[0], vr[1] - vr[0]);
+    let mut uv = [du * st[0] + ur[0], dv * st[1] + vr[0]];
+    let eval = |u: f64, v: f64| patch_eval_rational(patch, pu, pv, ur, vr, u, v);
+    let out = newton_with(&eval, pos, &mut uv, ur, vr, NEWTON_TOL);
+    let mut s = (uv[0] - ur[0]) / du;
+    let mut t = (uv[1] - vr[0]) / dv;
+    if let Some(out) = out {
+        return Some(([s, t], dist_sq(out, pos)));
+    }
+    let thr = (1e-6 * 0.25) * 1e-6;
+    let mut prev = power_point_rational(&power, s, t);
+    let mut rounds = 10;
+    loop {
+        t = iso_rational(&power, s, true, flags).foot(pos);
+        let iv = iso_rational(&power, t, false, flags);
+        s = iv.foot(pos);
+        let cur = iv.point(s);
+        let moved = dist_sq(prev, cur);
+        prev = cur;
+        if thr >= moved {
+            break;
+        }
+        rounds -= 1;
+        if rounds <= 0 {
+            break;
+        }
+    }
+    Some(([s, t], dist_sq(pos, prev)))
+}
+
+/// [`patch_eval`] on an unweighted rational patch: the evaluator runs on the weighted points
+/// (`w·P`) in four coordinates, then the point and first derivatives come from the quotient
+/// rule as `S = (1/w)·A`, `S_u = (1/w)·A_u − ((1/w)·w_u)·S` and the same along v.
+fn patch_eval_rational(
+    patch: &[Vec<V4>],
+    pu: usize,
+    pv: usize,
+    ur: [f64; 2],
+    vr: [f64; 2],
+    u: f64,
+    v: f64,
+) -> (V, V, V) {
+    let hom: Vec<Vec<V4>> = patch
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|c| [c[3] * c[0], c[3] * c[1], c[3] * c[2], c[3]])
+                .collect()
+        })
+        .collect();
+    let e = patch_eval_n(&hom, pu, pv, ur, vr, u, v);
+    let inv = 1.0 / e[0][0][3];
+    let s = [inv * e[0][0][0], inv * e[0][0][1], inv * e[0][0][2]];
+    let quot = |a: V4| -> V {
+        let r = inv * a[3];
+        [
+            inv * a[0] - r * s[0],
+            inv * a[1] - r * s[1],
+            inv * a[2] - r * s[2],
+        ]
+    };
+    let sv = quot(e[0][1]);
+    let su = quot(e[1][0]);
+    (s, su, sv)
+}
+
 /// The Bézier patch of the span pair `(iu, iv)` from its window, indexed `[a][b]` with `a`
 /// along u: `t₁` inserted at the right end along u then v, then `t₀` at the left end along u
 /// then v.
-fn extract(
-    mut q: Vec<Vec<V>>,
+fn extract<const D: usize>(
+    mut q: Vec<Vec<[f64; D]>>,
     ku: &[f64],
     kv: &[f64],
     iu: usize,
     iv: usize,
     pu: usize,
     pv: usize,
-) -> Vec<Vec<V>> {
-    let mut col = vec![[0.0f64; 3]; pu + 1];
-    let along_u = |q: &mut Vec<Vec<V>>, col: &mut Vec<V>, f: &dyn Fn(&mut [V])| {
+) -> Vec<Vec<[f64; D]>> {
+    let mut col = vec![[0.0f64; D]; pu + 1];
+    type Col<const D: usize> = Vec<[f64; D]>;
+    let along_u = |q: &mut Vec<Col<D>>, col: &mut Col<D>, f: &dyn Fn(&mut [[f64; D]])| {
         for b in 0..=pv {
             for a in 0..=pu {
                 col[a] = q[a][b];
@@ -328,6 +677,22 @@ fn newton(
     vr: [f64; 2],
     tol: f64,
 ) -> Option<V> {
+    let eval = |u: f64, v: f64| {
+        let e = patch_eval(patch, pu, pv, ur, vr, u, v);
+        (e[0][0], e[1][0], e[0][1])
+    };
+    newton_with(&eval, pos, uv, ur, vr, tol)
+}
+
+/// [`newton`] with the patch's point and first derivatives from `eval`.
+fn newton_with(
+    eval: &dyn Fn(f64, f64) -> (V, V, V),
+    pos: V,
+    uv: &mut [f64; 2],
+    ur: [f64; 2],
+    vr: [f64; 2],
+    tol: f64,
+) -> Option<V> {
     let tol = if 0.0 < tol {
         tol.max(1e-6)
     } else {
@@ -343,8 +708,7 @@ fn newton(
             return Some(out);
         }
         iter += 1;
-        let e = patch_eval(patch, pu, pv, ur, vr, uv[0], uv[1]);
-        let (p, su, sv) = (e[0][0], e[1][0], e[0][1]);
+        let (p, su, sv) = eval(uv[0], uv[1]);
         let n = cross(su, sv);
         let nn = dot(n, n);
         if 1e-11 > nn.abs() {
@@ -419,6 +783,19 @@ fn patch_eval(
     u: f64,
     v: f64,
 ) -> Vec<Vec<V>> {
+    patch_eval_n(patch, pu, pv, ur, vr, u, v)
+}
+
+/// [`patch_eval`] in `D` coordinates.
+fn patch_eval_n<const D: usize>(
+    patch: &[Vec<[f64; D]>],
+    pu: usize,
+    pv: usize,
+    ur: [f64; 2],
+    vr: [f64; 2],
+    u: f64,
+    v: f64,
+) -> Vec<Vec<[f64; D]>> {
     let (ndu, ndv) = (1usize, 1usize);
     let full = |p: usize, r: [f64; 2]| -> Vec<f64> {
         let mut k = vec![r[0]; p + 1];
@@ -446,7 +823,7 @@ fn patch_eval(
     let tv = local(&kv, iv, pv, right_v);
     let t_u = |j: isize| tu[(j + pu as isize - 1) as usize];
     let t_v = |j: isize| tv[(j + pv as isize - 1) as usize];
-    let mut q: Vec<Vec<V>> = (0..=pu)
+    let mut q: Vec<Vec<[f64; D]>> = (0..=pu)
         .map(|a| {
             let ia = if right_u { pu - a } else { a };
             (0..=pv)
@@ -466,7 +843,7 @@ fn patch_eval(
             let a = if gap_ok(g) { (u - lo) / g } else { 1.0 };
             let b = 1.0 - a;
             for col in 0..=pv {
-                for c in 0..3 {
+                for c in 0..D {
                     q[i][col][c] = a * q[i + 1][col][c] + b * q[i][col][c];
                 }
             }
@@ -482,7 +859,7 @@ fn patch_eval(
             let a = if gap_ok(g) { (v - lo) / g } else { 1.0 };
             let b = 1.0 - a;
             for row in q.iter_mut().take(mu + 1) {
-                for c in 0..3 {
+                for c in 0..D {
                     row[i][c] = a * row[i + 1][c] + b * row[i][c];
                 }
             }
@@ -495,7 +872,7 @@ fn patch_eval(
             let d = t_u(j as isize - e as isize + 1) - u;
             let f = if gap_ok(d) { f64::from(deg) / d } else { 0.0 };
             for col in 0..=(maxnd - j).min(pv) {
-                for c in 0..3 {
+                for c in 0..D {
                     q[j][col][c] = (q[j][col][c] - q[j - 1][col][c]) * f;
                 }
             }
@@ -508,7 +885,7 @@ fn patch_eval(
             let d = t_v(k as isize - e as isize + 1) - v;
             let f = if gap_ok(d) { f64::from(deg) / d } else { 0.0 };
             for row in q.iter_mut().take((maxnd - k).min(pu) + 1) {
-                for c in 0..3 {
+                for c in 0..D {
                     row[k][c] = (row[k][c] - row[k - 1][c]) * f;
                 }
             }
@@ -1987,28 +2364,82 @@ mod tests {
         }
     }
 
-    /// Rational and periodic surfaces are not handled yet.
+    /// Reads a rational surface from its recorded definition: `surf du dv R nu nv fu fv`, the
+    /// points (v fastest), one weight per point, then each direction's knot count and knots,
+    /// all as bit patterns. `R` is 1 for rational in both directions, 2 for u only, 3 for v
+    /// only.
+    fn recorded_rational_surface(t: &[&str]) -> NurbsSurface {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let n = |i: usize| t[i].parse::<usize>().unwrap();
+        let (du, dv, rat, nu, nv) = (n(1), n(2), n(3), n(4), n(5));
+        let mut k = 8;
+        let cps: Vec<Point3> = (0..nu * nv)
+            .map(|i| Point3::new(hx(t[k + 3 * i]), hx(t[k + 3 * i + 1]), hx(t[k + 3 * i + 2])))
+            .collect();
+        k += 3 * nu * nv;
+        let w: Vec<f64> = t[k..k + nu * nv].iter().map(|x| hx(x)).collect();
+        k += nu * nv;
+        let nk = n(k);
+        let ku: Vec<f64> = t[k + 1..k + 1 + nk].iter().map(|x| hx(x)).collect();
+        k += 1 + nk;
+        let nk = n(k);
+        let kv: Vec<f64> = t[k + 1..k + 1 + nk].iter().map(|x| hx(x)).collect();
+        let pr = NurbsSurfaceProperties::OPEN | NurbsSurfaceProperties::RATIONAL;
+        NurbsSurface::create(du, dv, nu, nv, &cps, &ku, &kv, &w, pr, pr)
+            .unwrap()
+            .with_rational_directions([rat != 3, rat != 2])
+    }
+
+    /// The kernel's start points and feet on the five test nets made rational (weights varying
+    /// over the net), marked rational in both directions, in u only and in v only: every start
+    /// `(u, v)` and every foot's parameters, point and normal match bit for bit. When only one
+    /// direction is rational the kernel takes the weight as constant along the other one in its
+    /// isocurves, so the three markings give different answers on the same net.
     #[test]
-    fn rational_has_no_start_yet() {
-        let s = surface(4);
-        let (du, dv, nu, nv, ku, kv, _) = SURFS[4];
-        let f = |b: &[u64]| -> Vec<f64> { b.iter().map(|&x| f64::from_bits(x)).collect() };
-        let cps: Vec<Point3> = (0..nu * nv).map(|i| s.control_points()[i]).collect();
-        let w = vec![1.0; nu * nv];
-        let r = NurbsSurface::create(
-            du,
-            dv,
-            nu,
-            nv,
-            &cps,
-            &f(ku),
-            &f(kv),
-            &w,
-            NurbsSurfaceProperties::OPEN | NurbsSurfaceProperties::RATIONAL,
-            NurbsSurfaceProperties::OPEN | NurbsSurfaceProperties::RATIONAL,
-        )
-        .unwrap();
-        assert_eq!(start_param(&r, [0.4, 0.5, 1.5]), None);
+    fn rational_starts_and_feet_match_the_kernel() {
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        let mut s = None;
+        let mut bad = Vec::new();
+        for (k, line) in include_str!("testdata/surface_perp_rational.txt")
+            .lines()
+            .enumerate()
+        {
+            let t: Vec<&str> = line.split_whitespace().collect();
+            let want: Vec<u64> = line
+                .split(" -> ")
+                .nth(1)
+                .map(|r| r.split_whitespace().map(|x| hx(x).to_bits()).collect())
+                .unwrap_or_default();
+            let got: Vec<u64> = match t[0] {
+                "surf" => {
+                    s = Some(recorded_rational_surface(&t));
+                    continue;
+                }
+                "start" => {
+                    let pos = [hx(t[1]), hx(t[2]), hx(t[3])];
+                    start_param(s.as_ref().unwrap(), pos)
+                        .map(|g| g.iter().map(|x| x.to_bits()).collect())
+                        .unwrap_or_default()
+                }
+                _ => {
+                    let pos = [hx(t[1]), hx(t[2]), hx(t[3])];
+                    let guess = (t[4] == "g").then(|| [hx(t[5]), hx(t[6])]);
+                    perp(s.as_ref().unwrap(), [0, 0], [false, false], pos, guess)
+                        .map(|f| {
+                            f.uv.iter()
+                                .chain(&f.foot)
+                                .chain(&f.normal)
+                                .map(|x| x.to_bits())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            };
+            if got != want {
+                bad.push(k);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     /// The kernel's feet on the five test surfaces, 14 points each, without a guess and from

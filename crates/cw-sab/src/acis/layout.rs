@@ -116,6 +116,9 @@ pub struct Bs3Surface {
     /// One weight per control point (same indexing) for a rational surface, empty
     /// otherwise.
     pub weights: Vec<f64>,
+    /// The rational directions, u then v: neither for `nubs`, else as the `u`, `v` or `both`
+    /// word names them.
+    pub rational: [bool; 2],
 }
 
 fn rational_kind(c: &mut Cursor<'_>) -> Result<bool> {
@@ -164,9 +167,14 @@ pub fn read_bs3_curve(c: &mut Cursor<'_>) -> Result<Bs3Curve> {
 pub fn read_bs3_surface(c: &mut Cursor<'_>) -> Result<Bs3Surface> {
     let rational = rational_kind(c)?;
     let (du, dv) = (degree(c)?, degree(c)?);
+    let mut dirs = [false; 2];
     if rational {
-        // Which directions are rational: `u`, `v` or `both`.
-        c.ident()?;
+        // Which directions are rational: `u` or `v` names one, anything else both.
+        dirs = match c.ident()? {
+            "u" => [true, false],
+            "v" => [false, true],
+            _ => [true, true],
+        };
     }
     let closure = [c.enumeration(&CLOSURE)?, c.enumeration(&CLOSURE)?];
     let singularity = [c.enumeration(&SINGULARITY)?, c.enumeration(&SINGULARITY)?];
@@ -195,6 +203,7 @@ pub fn read_bs3_surface(c: &mut Cursor<'_>) -> Result<Bs3Surface> {
         count: [cu, cv],
         points,
         weights,
+        rational: dirs,
     })
 }
 
@@ -249,6 +258,16 @@ pub fn bs3_curve_fields(n: &Bs3Curve) -> Vec<Field> {
     f
 }
 
+/// The word naming a rational surface's rational directions: `u`, `v` or `both`.
+#[must_use]
+pub fn rational_word(dirs: [bool; 2]) -> &'static str {
+    match dirs {
+        [true, false] => "u",
+        [false, true] => "v",
+        _ => "both",
+    }
+}
+
 /// The fields of a 3D B-spline surface's data block, the points with u varying fastest.
 #[must_use]
 pub fn bs3_surface_fields(n: &Bs3Surface) -> Vec<Field> {
@@ -259,7 +278,7 @@ pub fn bs3_surface_fields(n: &Bs3Surface) -> Vec<Field> {
         count(n.degree[1]),
     ];
     if rational {
-        f.push(Field::Word("both"));
+        f.push(Field::Word(rational_word(n.rational)));
     }
     f.extend(n.closure.map(|c| word(&CLOSURE, c)));
     f.extend(n.singularity.map(|s| word(&SINGULARITY, s)));
@@ -398,5 +417,40 @@ impl Target {
     #[must_use]
     pub fn end_marker(self) -> String {
         format!("End-of-{}-data", self.end_word())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A degree-(1, 1) rational surface block naming `dirs` as its rational directions.
+    fn block(dirs: &str) -> Vec<Tok> {
+        let w = |s: &str| Tok::Word(s.to_string());
+        let mut t = vec![w("nurbs"), w("1"), w("1"), w(dirs)];
+        t.extend(["open", "open", "none", "none", "2", "2"].map(w));
+        for _ in 0..2 {
+            t.extend(["0", "1", "1", "1"].map(w));
+        }
+        for p in [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 1]] {
+            t.extend(p.map(|x| w(&x.to_string())));
+            t.push(w("1"));
+        }
+        t
+    }
+
+    /// The word after the degrees names the rational directions; it is written back the same.
+    #[test]
+    fn rational_directions_read_and_write() {
+        for (word, dirs) in [
+            ("u", [true, false]),
+            ("v", [false, true]),
+            ("both", [true, true]),
+        ] {
+            let toks = block(word);
+            let b = read_bs3_surface(&mut Cursor::new(&toks, "test")).unwrap();
+            assert_eq!(b.rational, dirs, "{word}");
+            assert_eq!(bs3_surface_fields(&b)[3], Field::Word(word), "{word}");
+        }
     }
 }
