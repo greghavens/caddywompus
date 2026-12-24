@@ -108,3 +108,34 @@ fn aspect_balancing() {
     let plain = face_grid(&b, &scale, &settings(0.01, 15.0, 0.0), 0.0);
     assert_eq!((plain.u.n, plain.v.n), (1, 32));
 }
+
+/// The face settings from a refinement: a normal tolerance under 1° becomes 1°, the default
+/// grid limit 512 stays 512 for a fresh working face (−1 face lines) and is raised to a
+/// larger face count, a zero limit is that count kept between 512 and 4096, a helix gets
+/// 4096, and a surface tolerance of exactly −1 takes the dynamic one.
+#[test]
+fn face_settings_from_the_refinement() {
+    use cw_brep::facet::Refinement;
+    let mut r = Refinement::default();
+    r.set_normal_tol(0.5);
+    r.set_surface_tol(-1.0);
+    r.set_dynamic_surface_tol(0.02);
+    let (s, aspect) = GridSettings::for_face(&r, -1, false);
+    assert_eq!(s.normal_tol, 1.0);
+    assert_eq!(s.surface_tol, 0.02);
+    assert_eq!(s.max_grid_lines, 512);
+    assert_eq!(aspect, r.grid_aspect_ratio());
+    assert_eq!(GridSettings::for_face(&r, 700, false).0.max_grid_lines, 700);
+    assert_eq!(GridSettings::for_face(&r, 700, true).0.max_grid_lines, 4096);
+    r.set_max_grid_lines(0);
+    assert_eq!(
+        GridSettings::for_face(&r, 9000, false).0.max_grid_lines,
+        4096
+    );
+    assert_eq!(GridSettings::for_face(&r, -1, false).0.max_grid_lines, 512);
+    r.set_max_grid_lines(100);
+    assert_eq!(
+        GridSettings::for_face(&r, 9000, false).0.max_grid_lines,
+        100
+    );
+}
