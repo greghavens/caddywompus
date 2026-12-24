@@ -640,8 +640,6 @@ fn edge_step(t: f64, d1: V, d2: V, diff: V, flag: bool) -> f64 {
 pub(crate) struct IterFoot {
     pub foot: V,
     pub normal: V,
-    /// The parameters, which the kernel's parameter search does not take from here.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub uv: [f64; 2],
     pub converged: bool,
 }
@@ -1002,11 +1000,27 @@ pub(crate) fn spline_point_perp(
             });
         }
     }
-    let closed = [
+    perp(s, singular, closed_dirs(s), pos, guess)
+}
+
+/// Whether each direction of `s` is closed but not periodic.
+fn closed_dirs(s: &NurbsSurface) -> [bool; 2] {
+    [
         s.is_closed_u() && !s.is_periodic_u(),
         s.is_closed_v() && !s.is_periodic_v(),
-    ];
-    perp(s, singular, closed, pos, guess)
+    ]
+}
+
+/// The kernel's parameters of `pos` on an exact spline surface: those of the foot [`perp`]
+/// finds, without [`spline_point_perp`]'s check of the guess. `None` where the start search
+/// has no answer.
+pub(crate) fn spline_param(
+    s: &NurbsSurface,
+    singular: [u8; 2],
+    pos: V,
+    guess: Option<[f64; 2]>,
+) -> Option<[f64; 2]> {
+    Some(perp(s, singular, closed_dirs(s), pos, guess)?.uv)
 }
 
 #[cfg(test)]
@@ -1873,6 +1887,25 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:x?}");
+    }
+
+    /// The parameter search takes the foot's parameters: the recorded `(u, v)` of every case.
+    #[test]
+    fn params_match_the_kernel() {
+        let surfs: Vec<NurbsSurface> = (0..SURFS.len()).map(surface).collect();
+        let hx = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).unwrap());
+        for line in include_str!("testdata/surface_perp.txt").lines() {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let si: usize = w[0].parse().unwrap();
+            let pos = [hx(w[1]), hx(w[2]), hx(w[3])];
+            let guess = (w[4] == "g").then(|| [hx(w[5]), hx(w[6])]);
+            let got = spline_param(&surfs[si], [0, 0], pos, guess).unwrap();
+            assert_eq!(
+                got.map(f64::to_bits),
+                [hx(w[7]).to_bits(), hx(w[8]).to_bits()],
+                "{line}"
+            );
+        }
     }
 
     /// Rational and periodic surfaces are not handled yet.

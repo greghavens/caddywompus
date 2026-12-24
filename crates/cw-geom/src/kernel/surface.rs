@@ -659,7 +659,12 @@ impl<'a> KernelSurface<'a> {
                 }
                 [u, v]
             }
-            Self::Spline { .. } => guess.unwrap_or([0.0, 0.0]),
+            // Where the start search has no answer the kernel raises an error; the origin
+            // stands in for it.
+            Self::Spline { surface } => {
+                super::spline_surface_foot::spline_param(surface, [0, 0], pos, guess)
+                    .unwrap_or([0.0, 0.0])
+            }
         }
     }
 
