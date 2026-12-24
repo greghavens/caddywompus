@@ -121,6 +121,19 @@ impl StepConsumer {
 }
 
 impl Consumer for StepConsumer {
+    /// The semantic, targeted-object, dimensioning-standard and PMI-target ids when semantic
+    /// PMI is wanted, then always the physical-material id.
+    fn supported_extensions(&self) -> ExtensionIdSet {
+        let mut set = ExtensionIdSet::new();
+        if self.options.want_semantic_pmi {
+            for id in &crate::neutron::EXT_PMI[..4] {
+                set.insert(id);
+            }
+        }
+        set.insert(crate::ext::physical_material::PHYSICAL_MATERIAL_TYPE_ID);
+        set
+    }
+
     fn begin_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
         self.admitted.clear();
         Ok(())
@@ -232,6 +245,9 @@ impl Producer for StepProducer {
                 && self
                     .accepted
                     .contains(crate::ext::pmi::SemanticExtensionData::TYPE_ID),
+            physical_material: self
+                .accepted
+                .contains(crate::ext::physical_material::PHYSICAL_MATERIAL_TYPE_ID),
         };
         read_with_options(&text, &name, &options, events)
     }
