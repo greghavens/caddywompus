@@ -17,7 +17,9 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+mod body1;
 pub mod body_kinds;
+mod body_state;
 pub mod body_tree;
 mod compound;
 mod dimensions;
@@ -26,6 +28,7 @@ pub mod edges;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
+mod plane_math;
 mod quick_checks;
 mod reduction;
 
@@ -457,6 +460,9 @@ pub struct ConstraintSystem {
     /// Bodies placed by a one-body solve (stays set).
     solved_externally: Vec<bool>,
     quick_solve_armed: bool,
+    /// Each body's placement state for the closed-form solvers (see `body_state`), by
+    /// global index; grown on demand.
+    body_states: Vec<body_state::BodyState>,
     changed_since_init: Vec<usize>,
     last_moved_bodies: Vec<usize>,
     /// The constraints that were unmet when the last solve failed.
@@ -565,6 +571,7 @@ impl ConstraintSystem {
             positioned: Vec::new(),
             solved_externally: Vec::new(),
             quick_solve_armed: false,
+            body_states: Vec::new(),
             changed_since_init: Vec::new(),
             last_moved_bodies: Vec::new(),
             failed: Vec::new(),
@@ -1700,7 +1707,7 @@ impl ConstraintSystem {
         self.positioned.iter_mut().for_each(|p| *p = false);
         let result = self
             .pre_solve_check()
-            .and_then(|()| self.newton_solve_with(&cons, None, None));
+            .and_then(|()| self.do_solve(&cons, None, None));
         self.finish_dimensions(result.is_ok());
         if result.is_ok() {
             for i in 0..self.bodies.len() {
@@ -1994,7 +2001,10 @@ impl ConstraintSystem {
                 .bodies
                 .iter()
                 .chain(self.helpers.iter().map(|h| &h.body))
-                .map(|b| [b.norm * b.angle.cos(), -b.norm * b.angle.sin(), b.x, b.y])
+                .map(|b| {
+                    let (c, sn) = b.rotation_cos_sin();
+                    [b.norm * c, -b.norm * sn, b.x, b.y]
+                })
                 .collect(),
             radii: (0..n)
                 .map(|i| self.radii.get(i).copied().unwrap_or(0.0))

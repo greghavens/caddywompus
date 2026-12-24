@@ -1270,6 +1270,13 @@ impl Constraint2D {
     #[must_use]
     pub fn angle(geom: BodyPair, dir1: Local, dir2: Local, ty: u8, value: f64, mode: u8) -> Self {
         let (ty, mode, reverse) = crate::angle::normalise(ty, value, mode);
+        // Each direction is stored as a unit vector, as the reference's vector geometry
+        // keeps it (its world direction is normalised once more when it is read).
+        let unit = |d: Local| {
+            let n = crate::angle::normal(V2::new(d.x, d.y));
+            Local::dir(n.x, n.y)
+        };
+        let (dir1, dir2) = (unit(dir1), unit(dir2));
         let dir2 = if reverse {
             Local::dir(-dir2.x, -dir2.y)
         } else {

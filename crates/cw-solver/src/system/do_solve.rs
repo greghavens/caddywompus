@@ -1,4 +1,6 @@
-//! The stages of the whole-system solve, in the order the solve runs them.
+//! The stages of the whole-system solve, in the order the solve runs them: the pre-solve
+//! check, then the quick solve, and when it gives no verdict the closed-form placement of
+//! points and the numeric solve.
 //!
 //! The pre-solve check runs after the preparation pass (groups built, constraints
 //! prepared): an active constraint whose bodies are all fixed and that is not met makes
@@ -12,9 +14,33 @@
 //!
 //! [`solve_mode::SKIP_FIXED_CHECK`]: super::solve_mode::SKIP_FIXED_CHECK
 
-use super::{ConstraintSystem, SolverError};
+use super::{ConstraintStatus, ConstraintSystem, SolveReport, SolverError};
+use crate::constraints::Constraint2D;
 
 impl ConstraintSystem {
+    /// The whole-system solve over `list`, moving only `movable` (all when `None`): the
+    /// quick solve first (see `body1`); when it gives no verdict, the closed-form
+    /// placement of points (see `reduction`), then the numeric solve.
+    pub(super) fn do_solve(
+        &mut self,
+        list: &[(u64, Constraint2D)],
+        movable: Option<&[usize]>,
+        priority: Option<&[usize]>,
+    ) -> Result<SolveReport, SolverError> {
+        self.validate_poses(None)?;
+        if self.quick_solve_two(movable) == ConstraintStatus::Solved {
+            return Ok(SolveReport {
+                iterations: 0,
+                converged: true,
+                final_residual: 0.0,
+                attempts: 0,
+                status: self.success_status(),
+            });
+        }
+        self.analytic_placement(movable);
+        self.newton_solve_with(list, movable, priority)
+    }
+
     /// Whether a body counts as fixed for the pre-solve check.
     fn fixed_for_solve(&self, b: usize) -> bool {
         self.bodies.get(b).is_some_and(|body| body.grounded)

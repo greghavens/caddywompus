@@ -365,7 +365,7 @@ impl ConstraintSystem {
     }
 
     /// Whether a body may move in a least-motion solve.
-    fn movable_body(&self, b: usize) -> bool {
+    pub(super) fn movable_body(&self, b: usize) -> bool {
         let body = &self.bodies[b];
         !body.grounded && !body.externally_driven && body.state().dof > 0
     }
@@ -421,7 +421,7 @@ impl ConstraintSystem {
             self.radius_variable[b] = false;
         }
         let cons = self.active_solve_list();
-        let result = self.newton_solve_with(&cons, Some(&region), None);
+        let result = self.do_solve(&cons, Some(&region), None);
         for (b, v) in saved {
             self.radius_variable[b] = v;
         }
@@ -487,7 +487,7 @@ impl ConstraintSystem {
         let cons = self.active_solve_list();
         for region in regions {
             let movable: Option<&[usize]> = region.as_deref();
-            match self.newton_solve_with(&cons, movable, None) {
+            match self.do_solve(&cons, movable, None) {
                 Ok(_) if self.all_constraints_met() => {
                     let moved: Vec<usize> = match &region {
                         Some(r) => r.clone(),
@@ -1362,8 +1362,7 @@ impl ConstraintSystem {
                 .collect();
             let mut free: Vec<usize> = vec![from];
             for _ in 0..=max_rings {
-                self.analytic_placement(Some(&free));
-                match self.newton_solve_with(&cons, Some(&free), None) {
+                match self.do_solve(&cons, Some(&free), None) {
                     Ok(_) if self.all_constraints_met() => {
                         self.mark_region(&free);
                         return Ok(ConstraintStatus::Solved);
@@ -1400,8 +1399,7 @@ impl ConstraintSystem {
                 free.sort_unstable();
             }
         }
-        self.analytic_placement(None);
-        match self.newton_solve_with(&cons, None, None) {
+        match self.do_solve(&cons, None, None) {
             Ok(_) if self.all_constraints_met() => {
                 let all: Vec<usize> = (0..self.bodies.len()).collect();
                 self.mark_region(&all);
