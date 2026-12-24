@@ -21,28 +21,33 @@
 //! Dropping the services stops every running program (the closing-down pass), stops the
 //! MCP listener and shuts the interpreter down.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cw_addins::core_api::{HostSession, LogSink, core_schema, install_session};
 use cw_addins::discovery::ScanScope;
 use cw_addins::dispatch::install_schema;
 use cw_addins::enums::{HostType, LogLevel};
+use cw_addins::error::AddinError;
 use cw_addins::hosts::ModuleLoader;
 use cw_addins::javascript::{self, JavaScriptLoader};
 use cw_addins::manager::{ScriptManager, SharedManager};
 use cw_addins::manifest::ReaderSettings;
 use cw_addins::native::native_loaders;
 use cw_addins::paths::{HostPaths, SampleRoots};
+use cw_addins::python::commands::RunScriptFolders;
 use cw_addins::python::{self, PythonLayout, PythonLoader};
 use cw_ai_automation::server::Server;
 use cw_ai_automation::settings::{MCPServerSettings, apply_command_line};
+use cw_ai_automation::text_command::DesignSource;
 use cw_ai_automation::transport;
 use cw_design::{Design, Document};
+use cw_textcmd::{CommandResult, CommandSpec, Origin, Parameters, TextCommandProcessor};
 use serde_json::{Value, json};
 
 use crate::documents::Documents;
@@ -183,16 +188,25 @@ pub fn write_mcp_settings(path: &Path, settings: &MCPServerSettings) -> std::io:
     std::fs::write(path, text)
 }
 
+/// The document the services work on while a call runs: the active document, lent out of
+/// the document list for the duration of the call.
+pub type LentDocument = Rc<RefCell<Option<Arc<Mutex<Document>>>>>;
+
 /// The running services.
 pub struct Services {
     /// The script and add-in manager.
     pub manager: SharedManager,
     /// The local MCP server.
-    pub mcp: Server,
+    pub mcp: Rc<RefCell<Server>>,
+    /// The text-command processor.
+    pub processor: Rc<TextCommandProcessor>,
+    /// The Text Commands palette's mode, which `Python.Enable` and `Python.Disable` switch.
+    pub palette_mode: Rc<Cell<PaletteMode>>,
     /// The backend automatic compute targets resolve to, or why selection failed.
     pub compute: Result<cw_compute::Backend, cw_compute::ComputeError>,
     /// Whether the embedded interpreter started, or why not.
     pub python: Result<(), String>,
+    lent: LentDocument,
     folders: ServiceFolders,
     log: LogSink,
 }
@@ -200,7 +214,7 @@ pub struct Services {
 impl std::fmt::Debug for Services {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Services")
-            .field("mcp", &self.mcp.settings)
+            .field("mcp", &self.mcp.borrow().settings)
             .field("compute", &self.compute)
             .field("python", &self.python)
             .field("folders", &self.folders)
@@ -250,9 +264,36 @@ impl Services {
             ReaderSettings::default(),
             loaders,
         )));
+
+        let mcp = Rc::new(RefCell::new(Server::new()));
+        let lent: LentDocument = Rc::new(RefCell::new(None));
+        let processor = TextCommandProcessor::new();
+        let palette_mode = Rc::new(Cell::new(PaletteMode::Text));
+        register_text_commands(
+            &processor,
+            &manager,
+            &mcp,
+            &lent,
+            &palette_mode,
+            &folders,
+            Rc::clone(&log),
+        );
+
         install_schema(core_schema());
         let mut session = HostSession::new(Rc::clone(&manager), env!("CARGO_PKG_VERSION"));
         session.log_file = Some(Rc::clone(&log));
+        let weak = Rc::downgrade(&processor);
+        session.text_commands = Some(Rc::new(move |line: &str| {
+            let Some(processor) = weak.upgrade() else {
+                return Err(AddinError::bad_call("text commands are not available"));
+            };
+            let result = processor.execute(line, Origin::External);
+            if result.is_ok() {
+                Ok(result.text)
+            } else {
+                Err(AddinError::bad_call(result.text))
+            }
+        }));
         install_session(session);
         if python.is_ok() {
             let console = manager.borrow().console().clone();
@@ -272,17 +313,22 @@ impl Services {
         for line in apply_command_line(&mut settings, args) {
             log(&line, LogLevel::Info);
         }
-        let mut mcp = Server::new();
-        mcp.state.transport.set_waker(wake);
-        for event in mcp.apply_settings(settings) {
-            log(&format!("MCP server: {event:?}"), LogLevel::Info);
+        {
+            let mut server = mcp.borrow_mut();
+            server.state.transport.set_waker(wake);
+            for event in server.apply_settings(settings) {
+                log(&format!("MCP server: {event:?}"), LogLevel::Info);
+            }
         }
 
         Self {
             manager,
             mcp,
+            processor,
+            palette_mode,
             compute,
             python,
+            lent,
             folders,
             log,
         }
@@ -297,34 +343,80 @@ impl Services {
                 LogLevel::Error,
             );
         }
-        for event in self.mcp.apply_settings(settings) {
+        for event in self.mcp.borrow_mut().apply_settings(settings) {
             (self.log)(&format!("MCP server: {event:?}"), LogLevel::Info);
         }
     }
 
-    /// One idle turn: the manager's idle tasks, then the queued MCP requests against the
-    /// active document. Returns the number of MCP requests run.
+    /// One idle turn: the manager's idle tasks, then the queued MCP requests, with the
+    /// active document lent to both. Returns the number of MCP requests run.
     pub fn idle(&mut self, documents: &mut Documents) -> usize {
-        ScriptManager::process_idle_shared(&self.manager);
-        ScriptManager::stop_terminated_shared(&self.manager);
-        serve_mcp(&mut self.mcp, documents)
+        let manager = Rc::clone(&self.manager);
+        let mcp = Rc::clone(&self.mcp);
+        lend_active(&self.lent, documents, |lent| {
+            ScriptManager::process_idle_shared(&manager);
+            ScriptManager::stop_terminated_shared(&manager);
+            let Ok(mut server) = mcp.try_borrow_mut() else {
+                return 0;
+            };
+            server.state.design.clone_from(&lent.borrow());
+            let count = transport::poll(&mut server);
+            server.state.design = None;
+            count
+        })
+    }
+
+    /// Runs a line typed into the Text Commands palette, with the active document lent.
+    pub fn execute_palette_line(&mut self, line: &str, documents: &mut Documents) -> CommandResult {
+        let processor = Rc::clone(&self.processor);
+        lend_active(&self.lent, documents, |_| {
+            processor.execute(line, Origin::Palette)
+        })
+    }
+
+    /// Runs a text command from outside the palette (the command line's `--execute`), with
+    /// the active document lent.
+    pub fn execute_external(&mut self, line: &str, documents: &mut Documents) -> CommandResult {
+        let processor = Rc::clone(&self.processor);
+        lend_active(&self.lent, documents, |_| {
+            processor.execute(line, Origin::External)
+        })
+    }
+
+    /// The lines programs and the host wrote to the console since `from`, and the new
+    /// position.
+    #[must_use]
+    pub fn console_since(&self, from: usize) -> (Vec<String>, usize) {
+        let lines = self.manager.borrow().console().lines();
+        let new = lines
+            .get(from..)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+        (new, lines.len())
     }
 }
 
-/// Runs the queued MCP requests with the active document lent to the server; without an
-/// active document the server has no design and its tools report that.
-pub fn serve_mcp(server: &mut Server, documents: &mut Documents) -> usize {
+/// Lends the active document to `slot` while `body` runs, and takes it back afterwards
+/// (also when a tool kept a reference to it). Without an active document the slot stays
+/// empty. A slot that is already filled (a nested call) is used as it is.
+pub fn lend_active<R>(
+    slot: &LentDocument,
+    documents: &mut Documents,
+    body: impl FnOnce(&LentDocument) -> R,
+) -> R {
+    if slot.borrow().is_some() {
+        return body(slot);
+    }
     let Some(active) = documents.active_mut() else {
-        server.state.design = None;
-        return transport::poll(server);
+        return body(slot);
     };
     let placeholder = Document::new(Design::default());
     let lent = std::mem::replace(&mut active.doc, placeholder);
     #[allow(clippy::arc_with_non_send_sync)]
     let shared = Arc::new(Mutex::new(lent));
-    server.state.design = Some(Arc::clone(&shared));
-    let count = transport::poll(server);
-    server.state.design = None;
+    *slot.borrow_mut() = Some(Arc::clone(&shared));
+    let result = body(slot);
+    *slot.borrow_mut() = None;
     match Arc::try_unwrap(shared) {
         Ok(mutex) => {
             active.doc = mutex
@@ -339,16 +431,163 @@ pub fn serve_mcp(server: &mut Server, documents: &mut Documents) -> usize {
             active.doc = std::mem::replace(&mut *guard, Document::new(Design::default()));
         }
     }
-    count
+    result
+}
+
+/// Runs the queued MCP requests with the active document lent to the server; without an
+/// active document the server has no design and its tools report that.
+pub fn serve_mcp(server: &mut Server, documents: &mut Documents) -> usize {
+    let slot: LentDocument = Rc::new(RefCell::new(None));
+    lend_active(&slot, documents, |lent| {
+        server.state.design.clone_from(&lent.borrow());
+        let count = transport::poll(server);
+        server.state.design = None;
+        count
+    })
+}
+
+/// The mode of the Text Commands palette: plain text commands, or Python source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteMode {
+    /// Lines are text commands.
+    Text,
+    /// Lines are Python source.
+    Python,
+}
+
+/// Registers every text command the services provide.
+fn register_text_commands(
+    processor: &Rc<TextCommandProcessor>,
+    manager: &SharedManager,
+    mcp: &Rc<RefCell<Server>>,
+    lent: &LentDocument,
+    palette_mode: &Rc<Cell<PaletteMode>>,
+    folders: &ServiceFolders,
+    log: LogSink,
+) {
+    processor.observe(Rc::new(move |line: &str, origin| {
+        log(
+            &format!("text command ({origin:?}): {line}"),
+            LogLevel::Info,
+        );
+    }));
+    cw_addins::textcmd::register(processor, manager, Duration::from_millis(100));
+    let source = Rc::clone(lent);
+    let design: DesignSource = Rc::new(move || source.borrow().clone());
+    cw_ai_automation::text_command::register(processor, mcp, &design);
+    let paths = folders.host_paths();
+    python::commands::register(
+        processor,
+        RunScriptFolders {
+            executable: folders.install.clone(),
+            user_data: folders.data.clone(),
+            scripts: vec![
+                paths.default_programs.clone(),
+                paths.samples.python_scripts.clone(),
+                paths.samples.python_addins.clone(),
+                paths.standard_installed.clone(),
+                paths.app_store.clone(),
+            ],
+            test_data: paths.test_data.clone(),
+        },
+        folders.data.join("tmp"),
+    );
+    register_palette_python_commands(processor, palette_mode);
+}
+
+/// The palette's own `Python` commands: `Python.Run`, `Python.Enable`, `Python.Disable` and
+/// `Python.CheckTkinterEnv` (palette commands, not exported).
+///
+/// `Python.Run <file or source>` fails with its help text without a parameter. A parameter
+/// that holds a line break or names no existing file is run as Python source in the
+/// interpreter's main module; otherwise the file runs in its own sandbox module without a
+/// `run` call. The output is what the code printed, followed by the error report when it
+/// failed (the command then fails).
+fn register_palette_python_commands(
+    processor: &Rc<TextCommandProcessor>,
+    palette_mode: &Rc<Cell<PaletteMode>>,
+) {
+    const RUN_HELP: &str = "Runs Python: give either a script file name or a script string.";
+    processor.register(
+        CommandSpec::new("Python", "Run", RUN_HELP)
+            .access(false, false)
+            .raw(),
+        Rc::new(|parameters: &Parameters| {
+            let Some(parameter) = parameters.get(0) else {
+                return CommandResult::failed(RUN_HELP);
+            };
+            let parameter = cw_addins::textcmd::unquote(parameter);
+            let path = Path::new(parameter);
+            let run = if parameter.contains('\n') || !path.is_file() {
+                python::execute_source(parameter)
+            } else {
+                python::execute_script_file(path)
+            };
+            match run.error {
+                Some(error) => CommandResult::failed(format!("{}{error}", run.output)),
+                None => CommandResult::ok(run.output),
+            }
+        }),
+    );
+    let mode = Rc::clone(palette_mode);
+    processor.register(
+        CommandSpec::new(
+            "Python",
+            "Enable",
+            "Makes the Text Commands palette take Python.",
+        )
+        .access(false, false),
+        Rc::new(move |_: &Parameters| {
+            mode.set(PaletteMode::Python);
+            CommandResult::ok("")
+        }),
+    );
+    let mode = Rc::clone(palette_mode);
+    processor.register(
+        CommandSpec::new(
+            "Python",
+            "Disable",
+            "Makes the Text Commands palette take text commands.",
+        )
+        .access(false, false),
+        Rc::new(move |_: &Parameters| {
+            mode.set(PaletteMode::Text);
+            CommandResult::ok("")
+        }),
+    );
+    processor.register(
+        CommandSpec::new(
+            "Python",
+            "CheckTkinterEnv",
+            "Reports true when the Tcl/Tk environment tkinter needs is set; otherwise says \
+             how to set it.",
+        )
+        .access(false, false),
+        Rc::new(|_: &Parameters| {
+            let set = |name: &str| std::env::var_os(name).is_some_and(|v| Path::new(&v).is_dir());
+            if set("TCL_LIBRARY") && set("TK_LIBRARY") {
+                CommandResult::ok("true")
+            } else {
+                CommandResult::failed(
+                    "tkinter needs TCL_LIBRARY and TK_LIBRARY to name the Tcl and Tk \
+                     library folders.",
+                )
+            }
+        }),
+    );
 }
 
 impl Drop for Services {
     fn drop(&mut self) {
         ScriptManager::fire_closing_down_shared(&self.manager);
-        self.mcp.apply_settings(MCPServerSettings {
-            enabled: false,
-            ..self.mcp.settings.clone()
-        });
+        {
+            let mut server = self.mcp.borrow_mut();
+            let settings = MCPServerSettings {
+                enabled: false,
+                ..server.settings.clone()
+            };
+            server.apply_settings(settings);
+        }
         cw_addins::core_api::clear_session();
         if self.python.is_ok() {
             python::native::set_report(None);

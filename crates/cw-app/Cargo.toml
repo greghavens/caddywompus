@@ -10,6 +10,7 @@ links = "cw_app_python"
 
 [dependencies]
 cw-addins = { path = "../cw-addins" }
+cw-textcmd = { path = "../cw-textcmd" }
 cw-ai-automation = { path = "../cw-ai-automation" }
 cw-compute = { path = "../cw-compute" }
 cw-design = { path = "../cw-design" }

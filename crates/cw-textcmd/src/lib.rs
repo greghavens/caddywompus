@@ -22,27 +22,32 @@
 //! **Execution** ([`TextCommandProcessor::execute`]), in order:
 //!
 //! 1. An empty line fails at once.
-//! 2. The line goes to the observers (log, transcript recording) and is tokenized
-//!    ([`tokenizer`]).
+//! 2. The line goes to the observers (log) and is tokenized ([`tokenizer`]) after trailing
+//!    white space is removed.
 //! 3. No command token is result code 2. More than one is allowed only when the first
 //!    command starts with one of the test-runner prefixes ([`MULTI_COMMAND_PREFIXES`]).
-//! 4. One trailing `.` is dropped from the command name.
-//! 5. `?` prints the basic help; `ls <text>` lists the commands whose full name contains the
-//!    text (no text fails).
+//! 4. One trailing `.` is dropped from the command name; nothing left is result code 2.
+//! 5. `?` gives the basic help of the visible areas (result code 1); `ls <text>` (exactly
+//!    `ls`) lists the commands whose full name contains the text (no text fails).
 //! 6. The command is looked up with partial matching. A call from outside the palette may
 //!    not run a command that is not exported.
-//! 7. Not found: a subject-area name (exact or unique prefix) prints the area's help (`/brief`
-//!    gives the names only); with `/?` the commands starting with the typed text are listed;
-//!    otherwise the result is "no such command".
+//! 7. Not found: a subject-area name (exact or unique prefix) gives the area's help
+//!    (`/brief` keeps each help text's first line); with `/?` the commands starting with
+//!    the typed text are listed; otherwise the result is "no such command".
 //! 8. Found with `/?`: the command's help text, without running it.
 //! 9. Found: the parameters are checked against the format ([`format`]), the command runs,
 //!    and with timing on the elapsed seconds are put before the result text.
-//! 10. With an output file the result text replaces the file's content; a file that cannot
-//!     be written turns the result into a failure, success adds a line naming the file.
+//! 10. With an output file and a non-empty result text, the text replaces the file's
+//!     content and the result text becomes a note naming the file; a file that cannot be
+//!     written turns the result into a failure.
+//! 11. An outermost line is recorded in the history (when switched on) and its result goes
+//!     to the result observers (the Text Commands palette); a nested line's text is kept
+//!     as nested output instead.
 //!
 //! The processor also completes names ([`TextCommandProcessor::complete`], hidden areas
-//! skipped) and keeps the history of the lines run from the palette.
+//! skipped). The `TextCommands` area ([`builtin`]) manages areas, timing and listings.
 
+pub mod builtin;
 pub mod format;
 pub mod tokenizer;
 
@@ -63,8 +68,8 @@ pub const MULTI_COMMAND_PREFIXES: [&str; 5] = [
     "NTestAutomation.ExportTestNTP",
 ];
 
-/// The number of lines the history keeps.
-pub const HISTORY_LIMIT: usize = 500;
+/// The number of entries the history keeps.
+pub const HISTORY_LIMIT: usize = 256;
 
 /// The result code of a text command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,8 +292,60 @@ impl Parameters {
 pub type Handler = Rc<dyn Fn(&Parameters) -> CommandResult>;
 /// Says whether a command is available in the current context.
 pub type Availability = Rc<dyn Fn() -> bool>;
-/// Sees every line run.
+/// Sees every line run through [`TextCommandProcessor::execute`], before it runs.
 pub type LineObserver = Rc<dyn Fn(&str, Origin)>;
+/// Sees the result of every outermost line run through [`TextCommandProcessor::execute`]
+/// (the Text Commands palette shows them).
+pub type ResultObserver = Rc<dyn Fn(&CommandEvent)>;
+/// Replays a transcript file for `TextCommands.Run`; the error is the failure text.
+pub type TranscriptReplayer = Rc<dyn Fn(&str) -> Result<(), String>>;
+
+/// A finished line, as the result observers see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandEvent {
+    /// The full name of the command that ran (empty when no command was found), or the whole
+    /// line for lines a language host ran.
+    pub command: String,
+    /// The text after the first space of the line.
+    pub arguments: String,
+    /// The result.
+    pub result: CommandResult,
+}
+
+impl CommandEvent {
+    /// The text the Text Commands palette appends for the event: the command and its
+    /// arguments, then the result text on a new line when there is one.
+    #[must_use]
+    pub fn palette_text(&self) -> String {
+        let mut text = format!("{} {}", self.command, self.arguments);
+        if !self.result.text.is_empty() {
+            text.push_str("\r\n");
+            text.push_str(&self.result.text);
+        }
+        text
+    }
+}
+
+/// One entry of the command history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// The line as run.
+    pub line: String,
+    /// The line up to its first space.
+    pub command: String,
+    /// The result code recorded with the entry.
+    pub code: u32,
+    /// The flag recorded with the entry.
+    pub flag: bool,
+    /// Milliseconds on a monotonic clock when the entry was added.
+    pub millis: u64,
+}
+
+/// The line prefixes (any case) the history never records.
+pub const SENSITIVE_HISTORY_PREFIXES: [&str; 2] = ["Login.", "Auth."];
+
+/// The environment variable that switches the command history on (value `1`).
+pub const HISTORY_ENV: &str = "CW_NTESTGEN_MCP";
 
 struct Command {
     spec: CommandSpec,
@@ -324,8 +381,12 @@ pub struct CommandInfo {
 struct State {
     commands: BTreeMap<String, Rc<Command>>,
     areas: BTreeMap<String, SubjectArea>,
-    history: Vec<String>,
+    history: std::collections::VecDeque<HistoryEntry>,
+    session_boundaries: Vec<String>,
     observers: Vec<LineObserver>,
+    result_observers: Vec<ResultObserver>,
+    nested_output: String,
+    replayer: Option<TranscriptReplayer>,
 }
 
 /// The text-command processor. It is shared (`Rc`) and may be re-entered: a command can run
@@ -334,7 +395,10 @@ struct State {
 pub struct TextCommandProcessor {
     state: RefCell<State>,
     display_timing: Cell<bool>,
+    show_all_commands: Cell<bool>,
+    history_enabled: Cell<Option<bool>>,
     running: Cell<usize>,
+    depth: Cell<usize>,
 }
 
 impl fmt::Debug for TextCommandProcessor {
@@ -346,6 +410,9 @@ impl fmt::Debug for TextCommandProcessor {
             .finish_non_exhaustive()
     }
 }
+
+/// The message of an empty line.
+const EMPTY_LINE: &str = "Use '/?' to get help on available commands";
 
 impl TextCommandProcessor {
     /// An empty processor.
@@ -396,14 +463,65 @@ impl TextCommandProcessor {
             });
     }
 
+    /// Hides or shows every area whose name equals `name` (any case); `false` when none
+    /// does.
+    pub fn set_area_hidden(&self, name: &str, hidden: bool) -> bool {
+        let wanted = name.to_lowercase();
+        let mut found = false;
+        for area in self.state.borrow_mut().areas.values_mut() {
+            if area.name.to_lowercase() == wanted {
+                area.hidden = hidden;
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Shows every area.
+    pub fn show_all_areas(&self) {
+        for area in self.state.borrow_mut().areas.values_mut() {
+            area.hidden = false;
+        }
+    }
+
     /// Adds an observer that sees every line before it runs.
     pub fn observe(&self, observer: LineObserver) {
         self.state.borrow_mut().observers.push(observer);
     }
 
+    /// Adds an observer of the results of outermost lines.
+    pub fn observe_results(&self, observer: ResultObserver) {
+        self.state.borrow_mut().result_observers.push(observer);
+    }
+
+    /// Sends `event` to the result observers (language hosts report the lines they ran
+    /// this way).
+    pub fn fire_result(&self, event: &CommandEvent) {
+        let observers = self.state.borrow().result_observers.clone();
+        for observer in observers {
+            observer(event);
+        }
+    }
+
     /// Turns the display of each command's elapsed time on or off.
     pub fn set_display_timing(&self, on: bool) {
         self.display_timing.set(on);
+    }
+
+    /// Whether each command's elapsed time is displayed.
+    #[must_use]
+    pub fn display_timing(&self) -> bool {
+        self.display_timing.get()
+    }
+
+    /// Sets the general option that lets `TextCommands.List /Hidden` list hidden areas.
+    pub fn set_show_all_commands(&self, on: bool) {
+        self.show_all_commands.set(on);
+    }
+
+    /// Sets what `TextCommands.Run` replays transcripts with.
+    pub fn set_transcript_replayer(&self, replayer: Option<TranscriptReplayer>) {
+        self.state.borrow_mut().replayer = replayer;
     }
 
     /// Whether a command is running.
@@ -438,6 +556,15 @@ impl TextCommandProcessor {
             .filter(|c| c.spec.group.to_lowercase() == area)
             .cloned()
             .collect()
+    }
+
+    /// Whether the area of `command` is hidden (a command without an area is not).
+    fn in_hidden_area(&self, command: &Command) -> bool {
+        self.state
+            .borrow()
+            .areas
+            .get(&command.spec.group.to_lowercase())
+            .is_some_and(|area| area.hidden)
     }
 
     /// The area named `text`: exact name first, then a unique prefix among the visible
@@ -493,54 +620,105 @@ impl TextCommandProcessor {
         })
     }
 
-    /// The names that complete `text`: area names (visible areas only) when `text` has no
-    /// `.`, else the full names of the commands of that area that start with the rest.
+    /// Completion number `index` of `text` (TAB completion). Without a `.` in `text` the
+    /// candidates are the visible areas whose name starts with it (any case), each given as
+    /// `<area>.`; with a `.` they are the full names of the commands of visible areas that
+    /// start with it. An index past the candidates wraps around; no candidate gives an
+    /// empty string.
     #[must_use]
-    pub fn complete(&self, text: &str) -> Vec<String> {
+    pub fn complete(&self, text: &str, index: usize) -> String {
         let wanted = text.to_lowercase();
         let state = self.state.borrow();
-        match wanted.split_once('.') {
-            None => state
+        let candidates: Vec<String> = if wanted.contains('.') {
+            state
+                .commands
+                .values()
+                .filter(|c| {
+                    !state
+                        .areas
+                        .get(&c.spec.group.to_lowercase())
+                        .is_some_and(|a| a.hidden)
+                        && c.spec.full_name().to_lowercase().starts_with(&wanted)
+                })
+                .map(|c| c.spec.full_name())
+                .collect()
+        } else {
+            state
                 .areas
-                .iter()
-                .filter(|(key, area)| !area.hidden && key.starts_with(&wanted))
-                .map(|(_, area)| area.name.clone())
-                .collect(),
-            Some((area_part, command_part)) => {
-                let Some(area) = state.areas.get(area_part).filter(|a| !a.hidden) else {
-                    return Vec::new();
-                };
-                let area_key = area.name.to_lowercase();
-                state
-                    .commands
-                    .values()
-                    .filter(|c| {
-                        c.spec.group.to_lowercase() == area_key
-                            && c.spec.name.to_lowercase().starts_with(command_part)
-                    })
-                    .map(|c| format!("{}.{}", area.name, c.spec.name))
-                    .collect()
-            }
+                .values()
+                .filter(|a| !a.hidden && a.name.to_lowercase().starts_with(&wanted))
+                .map(|a| format!("{}.", a.name))
+                .collect()
+        };
+        if candidates.is_empty() {
+            return String::new();
         }
+        candidates[index % candidates.len()].clone()
     }
 
-    /// Adds a line to the history (consecutive repeats are kept once).
-    pub fn append_to_history(&self, line: &str) {
-        let mut state = self.state.borrow_mut();
-        if state.history.last().map(String::as_str) == Some(line) {
+    /// Whether the history records lines: the environment variable [`HISTORY_ENV`] is `1`
+    /// (read once), unless set otherwise with [`Self::set_history_enabled`].
+    #[must_use]
+    pub fn history_enabled(&self) -> bool {
+        if let Some(on) = self.history_enabled.get() {
+            return on;
+        }
+        let on = std::env::var_os(HISTORY_ENV).is_some_and(|v| v == "1");
+        self.history_enabled.set(Some(on));
+        on
+    }
+
+    /// Switches the history on or off, overriding the environment.
+    pub fn set_history_enabled(&self, on: bool) {
+        self.history_enabled.set(Some(on));
+    }
+
+    /// Sets the commands that start a new session: a line starting with one of them (any
+    /// case) clears the history before it is recorded.
+    pub fn set_session_boundary_commands(&self, commands: Vec<String>) {
+        self.state.borrow_mut().session_boundaries = commands;
+    }
+
+    /// Records `line` in the history (when enabled): lines starting with a sensitive prefix
+    /// are not recorded, session-boundary lines clear the history first, and the oldest
+    /// entry goes when [`HISTORY_LIMIT`] entries are kept.
+    pub fn append_to_history(&self, line: &str, command: &str, code: u32, flag: bool) {
+        if !self.history_enabled() {
             return;
         }
-        state.history.push(line.to_owned());
-        let excess = state.history.len().saturating_sub(HISTORY_LIMIT);
-        state.history.drain(..excess);
+        let lower = line.to_lowercase();
+        if SENSITIVE_HISTORY_PREFIXES
+            .iter()
+            .any(|p| lower.starts_with(&p.to_lowercase()))
+        {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        if state
+            .session_boundaries
+            .iter()
+            .any(|p| lower.starts_with(&p.to_lowercase()))
+        {
+            state.history.clear();
+        }
+        if state.history.len() >= HISTORY_LIMIT {
+            state.history.pop_front();
+        }
+        state.history.push_back(HistoryEntry {
+            line: line.to_owned(),
+            command: command.to_owned(),
+            code,
+            flag,
+            millis: monotonic_millis(),
+        });
     }
 
-    /// The last `count` lines of the history, oldest first.
+    /// The last `count` history entries, oldest first.
     #[must_use]
-    pub fn recent_history(&self, count: usize) -> Vec<String> {
+    pub fn recent_history(&self, count: usize) -> Vec<HistoryEntry> {
         let state = self.state.borrow();
         let start = state.history.len().saturating_sub(count);
-        state.history[start..].to_vec()
+        state.history.iter().skip(start).cloned().collect()
     }
 
     /// Clears the history.
@@ -548,107 +726,198 @@ impl TextCommandProcessor {
         self.state.borrow_mut().history.clear();
     }
 
-    /// The basic help: the visible areas, then the hidden ones marked, then the usage notes.
+    /// Takes the text nested and quiet lines produced (joined with line breaks).
+    pub fn take_nested_output(&self) -> String {
+        std::mem::take(&mut self.state.borrow_mut().nested_output)
+    }
+
+    /// The basic help (`?`): the commonly used (visible) areas when `common_only`, else all
+    /// areas with the hidden ones marked `(H)`.
     #[must_use]
-    pub fn basic_help(&self) -> String {
-        let areas = self.areas();
-        let mut text = String::from("Subject areas:\n");
-        for area in areas.iter().filter(|a| !a.hidden) {
-            text.push_str(&area_line(area));
-        }
-        for area in areas.iter().filter(|a| a.hidden) {
-            text.push_str(&area_line(area));
-        }
-        text.push_str(
-            "\nType <Area> to list an area's commands, <Area.Command> /? for a command's \
-             help, ls <text> to search the command names. TAB completes a name. \
-             > <file> writes the output to a file.",
+    pub fn basic_help(&self, common_only: bool) -> String {
+        let mut text = String::from(
+            "This is a DOS box like command window. Command names are split into Subject \
+             Areas and Operations (e.g. 'Document.Open').",
         );
+        text.push_str(if common_only {
+            " Commonly used Subject Areas are..."
+        } else {
+            " All Subject Areas (hidden - i.e. infrequently used - ones are followed by (H)) are..."
+        });
+        text.push_str("\r\n");
+        for area in self.areas() {
+            if common_only && area.hidden {
+                continue;
+            }
+            text.push_str(&area.name);
+            if area.hidden {
+                text.push_str(" (H)");
+            }
+            text.push_str("    ");
+        }
+        text.push_str("\r\n");
+        text.push_str(
+            "Use '/?' to get help on a Subject Area or specific Command (e.g. 'Document /?' or \
+             'Document.Open /?'). ",
+        );
+        text.push_str("Use <TAB> to auto-complete a Subject Area or Command. ");
+        text.push_str("You can pipe output to a file using the normal convention.");
         text
     }
 
-    /// The help of area `area`: one line per command with its help text; `brief` gives the
-    /// names only.
+    /// The help of area `area`: its name and description, then one line per available
+    /// command with its help text (`brief`: the help text's first line only).
     #[must_use]
     pub fn area_help(&self, area: &SubjectArea, brief: bool) -> String {
-        let mut text = format!(
-            "{}{}{}\n",
-            area.name,
-            if area.hidden { " (hidden)" } else { "" },
-            if area.help.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", area.help)
-            }
-        );
+        let mut text = if area.hidden {
+            format!("{} (hidden) - {}", area.name, area.help)
+        } else {
+            format!("{} - {}", area.name, area.help)
+        };
+        text.push_str("\r\n");
         for command in self.area_commands(&area.name.to_lowercase()) {
-            if brief {
-                text.push_str(&format!("  {}\n", command.spec.full_name()));
-            } else {
-                text.push_str(&format!(
-                    "  {}  {}\n",
-                    command.spec.full_name(),
-                    command.spec.help
-                ));
+            if !command.is_available() {
+                continue;
             }
+            let mut line = format!("    {} - {}", command.spec.name, command.spec.help);
+            if brief && let Some(cut) = line.find(['\r', '\n']) {
+                line.truncate(cut);
+            }
+            text.push_str(&line);
+            text.push_str("\r\n");
         }
         text
     }
 
-    /// The full names of the commands that contain `text` (any case).
+    /// The commands whose full name contains `text` (any case), for `ls`.
     #[must_use]
-    pub fn search(&self, text: &str) -> Vec<String> {
+    pub fn search(&self, text: &str) -> String {
+        let trimmed = text.trim();
         let wanted = text.to_lowercase();
-        self.state
-            .borrow()
-            .commands
-            .iter()
-            .filter(|(key, _)| key.contains(&wanted))
-            .map(|(_, c)| c.spec.full_name())
-            .collect()
+        let mut out = format!("Commands contain {trimmed}\r\n");
+        let mut count = 0;
+        for command in self.state.borrow().commands.values().cloned().collect::<Vec<_>>() {
+            if !command.is_available()
+                || !command.spec.full_name().to_lowercase().contains(&wanted)
+            {
+                continue;
+            }
+            out.push_str(&command.spec.full_name());
+            out.push_str(if self.in_hidden_area(&command) {
+                " (H)  "
+            } else {
+                "  "
+            });
+            count += 1;
+        }
+        if count == 0 {
+            return format!("There are no commands contain {trimmed}");
+        }
+        out
     }
 
-    /// The full names of the commands that start with `text` (any case).
-    fn starting_with(&self, text: &str) -> Vec<String> {
+    /// The commands whose full name starts with `text` (any case), for `<text> /?`.
+    #[must_use]
+    pub fn command_list(&self, text: &str) -> String {
         let wanted = text.to_lowercase();
-        self.state
-            .borrow()
-            .commands
-            .iter()
-            .filter(|(key, _)| key.starts_with(&wanted))
-            .map(|(_, c)| c.spec.full_name())
-            .collect()
+        let mut out = format!("Commands starting with {text}\r\n");
+        let mut visible = 0;
+        let mut hidden = 0;
+        for command in self.state.borrow().commands.values().cloned().collect::<Vec<_>>() {
+            if !command.is_available()
+                || !command.spec.full_name().to_lowercase().starts_with(&wanted)
+            {
+                continue;
+            }
+            if self.in_hidden_area(&command) {
+                hidden += 1;
+            } else {
+                out.push_str(&command.spec.full_name());
+                out.push_str("    ");
+                visible += 1;
+            }
+        }
+        if visible > 0 {
+            out
+        } else if hidden > 0 {
+            format!("There are commands starting with {text}")
+        } else {
+            format!("There are no commands starting with {text}")
+        }
     }
 
-    /// Runs one line without the output redirection and history of the palette.
+    /// Runs one line without observers, history, events or output redirection.
     pub fn execute_without_output(&self, line: &str, origin: Origin) -> CommandResult {
-        self.run_line(line, origin, false)
+        if line.is_empty() {
+            return CommandResult::failed(EMPTY_LINE);
+        }
+        let tokens = self.tokenize(line);
+        self.run_tokens(&tokens, origin).0
     }
 
-    /// Runs one line (see the crate documentation). Lines from the palette go into the
-    /// history.
+    /// Runs one line (see the crate documentation).
     pub fn execute(&self, line: &str, origin: Origin) -> CommandResult {
-        if origin == Origin::Palette && !line.trim().is_empty() {
-            self.append_to_history(line);
-        }
-        self.run_line(line, origin, true)
+        self.execute_with(line, origin, false)
     }
 
-    fn run_line(&self, line: &str, origin: Origin, redirect: bool) -> CommandResult {
-        if line.trim().is_empty() {
-            return CommandResult::failed("Empty command; type /? for help.");
+    /// Runs one line; a `quiet` line fires no result event and its text goes to the nested
+    /// output instead.
+    pub fn execute_with(&self, line: &str, origin: Origin, quiet: bool) -> CommandResult {
+        if line.is_empty() {
+            return CommandResult::failed(EMPTY_LINE);
         }
+        let outermost = self.depth.get() == 0;
         let observers = self.state.borrow().observers.clone();
         for observer in observers {
             observer(line, origin);
         }
-        let tokens = tokenizer::parse(line, &|word| {
+        let tokens = self.tokenize(line);
+        self.depth.set(self.depth.get() + 1);
+        let (result, full_name) = self.run_tokens(&tokens, origin);
+        self.depth.set(self.depth.get() - 1);
+        if outermost {
+            let command = line.split(' ').next().unwrap_or_default();
+            self.append_to_history(line, command, 0, false);
+        }
+        if outermost && !quiet {
+            let trimmed = line.trim();
+            let arguments = trimmed
+                .split_once(' ')
+                .map(|(_, rest)| rest.to_owned())
+                .unwrap_or_default();
+            self.fire_result(&CommandEvent {
+                command: full_name,
+                arguments,
+                result: result.clone(),
+            });
+        } else if !result.text.is_empty() {
+            let mut state = self.state.borrow_mut();
+            if !state.nested_output.is_empty() {
+                state.nested_output.push('\n');
+            }
+            state.nested_output.push_str(&result.text);
+        }
+        result
+    }
+
+    fn tokenize(&self, line: &str) -> Tokens {
+        tokenizer::parse(line.trim_end(), &|word| {
             self.find_command(word, true)
                 .is_some_and(|command| command.spec.raw)
-        });
+        })
+    }
+
+    /// Runs a tokenized line; also returns the full name of the command that ran.
+    fn run_tokens(&self, tokens: &Tokens, origin: Origin) -> (CommandResult, String) {
         let commands = tokens.commands();
         let Some(&typed) = commands.first() else {
-            return CommandResult::no_command("The line has no command.");
+            return (
+                CommandResult::no_command(
+                    "No command specified or not a valid command, Use '/?' to get help on \
+                     available commands",
+                ),
+                String::new(),
+            );
         };
         if commands.len() > 1 {
             let lower = typed.to_lowercase();
@@ -656,52 +925,59 @@ impl TextCommandProcessor {
                 .iter()
                 .any(|prefix| lower.starts_with(&prefix.to_lowercase()))
             {
-                return CommandResult::failed("Only one command can be run per line.");
+                return (
+                    CommandResult::failed("Multiple commands are specified in a single line"),
+                    String::new(),
+                );
             }
         }
         let name = typed.strip_suffix('.').unwrap_or(typed).to_owned();
-        let help_wanted = tokens.has_flag("?");
-        let result = self.dispatch(&name, &tokens, origin, help_wanted);
-        if redirect {
-            redirect_output(result, tokens.output_file())
-        } else {
-            result
+        if name.is_empty() {
+            return (
+                CommandResult::no_command(
+                    "No command specified or not a valid command. Use '/?' to get help on \
+                     available commands",
+                ),
+                String::new(),
+            );
         }
-    }
-
-    fn dispatch(
-        &self,
-        name: &str,
-        tokens: &Tokens,
-        origin: Origin,
-        help_wanted: bool,
-    ) -> CommandResult {
         if name == "?" {
-            return CommandResult::ok(self.basic_help());
+            return (CommandResult::failed(self.basic_help(true)), String::new());
         }
-        if name.eq_ignore_ascii_case("ls") {
+        if name == "ls" {
             return match tokens.parameters().first() {
-                Some(text) => CommandResult::ok(self.search(text).join("\n")),
-                None => CommandResult::failed("ls needs the text to search for."),
+                Some(text) => (CommandResult::ok(self.search(text)), String::new()),
+                None => (
+                    CommandResult::failed("No searched string specified"),
+                    String::new(),
+                ),
             };
         }
-        let Some(command) = self.find_command(name, true) else {
-            if let Some(area) = self.find_area(name) {
-                return CommandResult::ok(self.area_help(&area, tokens.has_flag("brief")));
-            }
-            if help_wanted {
-                return CommandResult::ok(self.starting_with(name).join("\n"));
-            }
-            return CommandResult::failed(format!("{name} is not a command."));
+        let help_wanted = tokens.has_flag("?");
+        let Some(command) = self.find_command(&name, true) else {
+            let result = if let Some(area) = self.find_area(&name) {
+                CommandResult::ok(self.area_help(&area, tokens.has_flag("brief")))
+            } else if help_wanted {
+                CommandResult::ok(self.command_list(&name))
+            } else {
+                CommandResult::failed(format!(
+                    "There is no command {name}. Use ? to get help on available commands"
+                ))
+            };
+            return (result, String::new());
         };
         if origin == Origin::External && !command.spec.exported {
-            return CommandResult::failed(format!(
-                "{} cannot be run from outside the Text Commands palette.",
-                command.spec.full_name()
-            ));
+            return (
+                CommandResult::failed(format!(
+                    "Command {name} is not executed for it is not external command. Use '/?' \
+                     to get help on available commands"
+                )),
+                String::new(),
+            );
         }
+        let full_name = command.spec.full_name();
         if help_wanted {
-            return CommandResult::ok(command.spec.help.clone());
+            return (CommandResult::ok(command.spec.help.clone()), full_name);
         }
         let mut tokens = tokens.clone();
         if let Some(first) = tokens
@@ -709,48 +985,88 @@ impl TextCommandProcessor {
             .iter_mut()
             .find(|t| t.kind == TokenKind::Command)
         {
-            first.text = command.spec.full_name();
+            first.text.clone_from(&full_name);
         }
         let parameters = Parameters {
-            command: command.spec.full_name(),
+            command: full_name.clone(),
             tokens,
             origin,
         };
         if let Err(message) = format::validate(&command.spec.format, &parameters.all()) {
-            return CommandResult::failed(message);
+            return (CommandResult::failed(message), full_name);
         }
         self.running.set(self.running.get() + 1);
         let started = Instant::now();
         let mut result = (command.handler)(&parameters);
         self.running.set(self.running.get() - 1);
         if self.display_timing.get() {
-            result.text = format!("{:.3} s\n{}", started.elapsed().as_secs_f64(), result.text);
+            result.text = format!(
+                "<< {} seconds >>  {}",
+                format_general(started.elapsed().as_secs_f64()),
+                result.text
+            );
         }
-        result
+        (redirect_output(result, parameters.tokens.output_file()), full_name)
     }
 }
 
-fn area_line(area: &SubjectArea) -> String {
-    format!(
-        "  {}{}\n",
-        area.name,
-        if area.hidden { " (hidden)" } else { "" }
-    )
+/// Milliseconds on a monotonic clock (since the first call in the process).
+fn monotonic_millis() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// `value` as a C++ output stream writes a double by default: six significant digits,
+/// trailing zeros dropped, scientific notation (two-digit exponent at least) when the
+/// exponent is below -4 or at least 6.
+#[must_use]
+pub fn format_general(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !value.is_finite() {
+        return if value.is_nan() {
+            "nan".to_owned()
+        } else if value > 0.0 {
+            "inf".to_owned()
+        } else {
+            "-inf".to_owned()
+        };
+    }
+    let scientific = format!("{value:.5e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let trim = |s: &str| -> String {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    if !(-4..6).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
+    } else {
+        let decimals = usize::try_from(5 - exponent).unwrap_or(0);
+        trim(&format!("{value:.decimals$}"))
+    }
+}
+
+/// Writes a non-empty result text to the output file of the line: the file is replaced by
+/// the text and a line break, and the result text becomes a note naming the file.
 fn redirect_output(result: CommandResult, file: Option<&str>) -> CommandResult {
-    let Some(file) = file else {
+    let Some(file) = file.filter(|f| !f.is_empty()) else {
         return result;
     };
     if result.text.is_empty() {
         return result;
     }
-    match std::fs::write(file, &result.text) {
+    match std::fs::write(file, format!("{}\n", result.text)) {
         Ok(()) => CommandResult {
             code: result.code,
-            text: format!("{}\nThe output was written to {file}.", result.text),
+            text: format!("Results were written into file {file}"),
         },
-        Err(error) => CommandResult::failed(format!("Cannot write the output to {file}: {error}")),
+        Err(_) => CommandResult::failed(format!("Failed to open {file}")),
     }
 }
 
@@ -818,7 +1134,9 @@ mod tests {
     #[test]
     fn execution_paths() {
         let p = processor();
-        assert_eq!(p.execute("", Origin::Palette).code, ResultCode::Failure);
+        let empty = p.execute("", Origin::Palette);
+        assert_eq!(empty.code, ResultCode::Failure);
+        assert_eq!(empty.text, "Use '/?' to get help on available commands");
         assert_eq!(
             p.execute("Scripts.Run a b", Origin::Palette).text,
             "Scripts.Run|a,b"
@@ -827,44 +1145,124 @@ mod tests {
             p.execute("scripts.run. x", Origin::Palette).text,
             "Scripts.Run|x"
         );
-        assert!(
-            p.execute("Scripts", Origin::Palette)
-                .text
-                .contains("Scripts.StopAll")
+        assert_eq!(
+            p.execute("Scripts", Origin::Palette).text,
+            "Scripts - Running programs\r\n    Run - run it\r\n    Stop - stop it\r\n    \
+             StopAll - stop all\r\n"
         );
-        assert!(p.execute("Scripts.Run /?", Origin::Palette).text == "run it");
+        assert_eq!(p.execute("Scripts.Run /?", Origin::Palette).text, "run it");
         assert_eq!(
             p.execute("Scripts.S /?", Origin::Palette).text,
-            "Scripts.Stop\nScripts.StopAll"
+            "Commands starting with Scripts.S\r\nScripts.Stop    Scripts.StopAll    "
         );
         assert_eq!(
-            p.execute("No.Such", Origin::Palette).code,
-            ResultCode::Failure
+            p.execute("Secre /?", Origin::Palette).text,
+            "There are commands starting with Secre"
+        );
+        assert_eq!(
+            p.execute("Zz.T /?", Origin::Palette).text,
+            "There are no commands starting with Zz.T"
+        );
+        let missing = p.execute("No.Such", Origin::Palette);
+        assert_eq!(missing.code, ResultCode::Failure);
+        assert_eq!(
+            missing.text,
+            "There is no command No.Such. Use ? to get help on available commands"
         );
         assert_eq!(
             p.execute("ls stop", Origin::Palette).text,
-            "Scripts.Stop\nScripts.StopAll"
-        );
-        assert_eq!(p.execute("ls", Origin::Palette).code, ResultCode::Failure);
-        assert!(
-            p.execute("?", Origin::Palette)
-                .text
-                .contains("Secret (hidden)")
+            "Commands contain stop\r\nScripts.Stop  Scripts.StopAll  "
         );
         assert_eq!(
-            p.execute("Scripts.Run -Scripts.Stop", Origin::Palette).code,
-            ResultCode::Failure
+            p.execute("ls thing", Origin::Palette).text,
+            "Commands contain thing\r\nSecret.Thing (H)  "
         );
+        assert_eq!(
+            p.execute("ls zzz", Origin::Palette).text,
+            "There are no commands contain zzz"
+        );
+        assert_eq!(
+            p.execute("ls", Origin::Palette).text,
+            "No searched string specified"
+        );
+        // `LS` is not the search command.
+        assert!(p.execute("LS stop", Origin::Palette).text.starts_with("There is no command LS."));
+        let help = p.execute("?", Origin::Palette);
+        assert_eq!(help.code, ResultCode::Failure);
+        assert!(help.text.contains("Commonly used Subject Areas are...\r\nScripts    \r\n"));
+        assert!(!help.text.contains("Secret"));
+        assert_eq!(
+            p.execute("Scripts.Run -Scripts.Stop", Origin::Palette).text,
+            "Multiple commands are specified in a single line"
+        );
+        assert_eq!(p.execute(".", Origin::Palette).code, ResultCode::NoCommand);
         // Not exported: refused from outside the palette.
         assert!(p.execute("Loose.Cmd", Origin::Palette).is_ok());
         assert_eq!(
-            p.execute("Loose.Cmd", Origin::External).code,
-            ResultCode::Failure
+            p.execute("loose.cmd", Origin::External).text,
+            "Command loose.cmd is not executed for it is not external command. Use '/?' to get \
+             help on available commands"
         );
+    }
+
+    #[test]
+    fn events_and_nested_output() {
+        let p = processor();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        p.observe_results(Rc::new(move |e: &CommandEvent| seen.borrow_mut().push(e.clone())));
+        let weak = Rc::downgrade(&p);
+        p.register(
+            CommandSpec::new("Scripts", "Outer", ""),
+            Rc::new(move |_| {
+                let p = weak.upgrade().unwrap();
+                p.execute("Scripts.Run in1", Origin::External);
+                p.execute("Scripts.Run in2", Origin::External);
+                CommandResult::ok(p.take_nested_output())
+            }),
+        );
+        // The arguments are what follows the first space, so a second space stays.
+        p.execute("scripts.outer  a b ", Origin::Palette);
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].command, "Scripts.Outer");
+        assert_eq!(events[0].arguments, " a b");
+        assert_eq!(events[0].result.text, "Scripts.Run|in1\nScripts.Run|in2");
         assert_eq!(
-            p.recent_history(2),
-            ["Scripts.Run -Scripts.Stop", "Loose.Cmd"]
+            events[0].palette_text(),
+            "Scripts.Outer  a b\r\nScripts.Run|in1\nScripts.Run|in2"
         );
+    }
+
+    #[test]
+    fn history_rules() {
+        let p = processor();
+        p.execute("Scripts.Run", Origin::Palette);
+        assert!(p.recent_history(10).is_empty());
+        p.set_history_enabled(true);
+        p.set_session_boundary_commands(vec!["Scripts.Stop".to_owned()]);
+        p.execute("Scripts.Run a", Origin::Palette);
+        p.execute("login.user x", Origin::Palette);
+        assert_eq!(p.recent_history(10).len(), 1);
+        assert_eq!(p.recent_history(10)[0].command, "Scripts.Run");
+        p.execute("Scripts.StopAll", Origin::Palette);
+        let entries = p.recent_history(10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].line, "Scripts.StopAll");
+        for k in 0..300 {
+            p.execute(&format!("Scripts.Run {k}"), Origin::Palette);
+        }
+        assert_eq!(p.recent_history(1000).len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn general_number_format() {
+        assert_eq!(format_general(0.5), "0.5");
+        assert_eq!(format_general(0.000_123_456_7), "0.000123457");
+        assert_eq!(format_general(0.000_012_3), "1.23e-05");
+        assert_eq!(format_general(123_456.7), "123457");
+        assert_eq!(format_general(1_234_567.0), "1.23457e+06");
+        assert_eq!(format_general(2.0), "2");
     }
 
     #[test]
@@ -876,10 +1274,16 @@ mod tests {
         let line = format!("Scripts.Run a > {}", file.display());
         let result = p.execute(&line, Origin::Palette);
         assert!(result.is_ok());
-        assert!(result.text.contains("out.txt"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Scripts.Run|a");
-        let bad = format!("Scripts.Run a > {}", dir.path().join("no/such/f").display());
-        assert_eq!(p.execute(&bad, Origin::Palette).code, ResultCode::Failure);
+        assert_eq!(
+            result.text,
+            format!("Results were written into file {}", file.display())
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Scripts.Run|a\n");
+        let bad_path = dir.path().join("no/such/f");
+        let bad = format!("Scripts.Run a > {}", bad_path.display());
+        let failed = p.execute(&bad, Origin::Palette);
+        assert_eq!(failed.code, ResultCode::Failure);
+        assert_eq!(failed.text, format!("Failed to open {}", bad_path.display()));
     }
 
     #[test]
@@ -902,13 +1306,14 @@ mod tests {
     }
 
     #[test]
-    fn completion_skips_hidden_areas() {
+    fn completion_skips_hidden_areas_and_wraps() {
         let p = processor();
-        assert_eq!(p.complete("s"), ["Scripts"]);
-        assert_eq!(
-            p.complete("scripts.st"),
-            ["Scripts.Stop", "Scripts.StopAll"]
-        );
-        assert!(p.complete("secret.").is_empty());
+        assert_eq!(p.complete("s", 0), "Scripts.");
+        assert_eq!(p.complete("s", 1), "Scripts.");
+        assert_eq!(p.complete("scripts.st", 0), "Scripts.Stop");
+        assert_eq!(p.complete("scripts.st", 1), "Scripts.StopAll");
+        assert_eq!(p.complete("scripts.st", 2), "Scripts.Stop");
+        assert_eq!(p.complete("secret.", 0), "");
+        assert_eq!(p.complete("zz", 0), "");
     }
 }
