@@ -1,400 +1,517 @@
 //! Unit-string parsing for the parameter unit system.
 //!
-//! Grammar (whitespace allowed between tokens):
+//! A unit string is read with the expression tokenizer ([`crate::lex`]) and this grammar:
 //!
 //! ```text
-//! units  := term (('*' | '/') term)*        left-associative
-//! term   := factor ('^' exponent)?
-//! factor := name | '1' | '(' units ')'
-//! exponent := ['+' | '-'] digits  |  '(' ['+' | '-'] digits ')'
+//! units  := term (('*' | '/') term)*        each '/' divides by the next term only
+//! term   := factor power? (factor power?)*  juxtaposed factors multiply
+//! power  := '^' number                      a whole number above zero
+//! factor := '(' units ')' | name
 //! ```
 //!
-//! A name is a run of characters other than whitespace, operators and parentheses. It resolves
-//! to a simple unit by exact spelling (symbol, spelled-out name or alternative), or else to a
-//! magnitude prefix followed by a unit that accepts prefixes: a short prefix with the unit's
-//! symbol (`mm`, `kN`, `MPa`) or a long prefix with the spelled-out name (`millimeter`).
+//! Parsing stops at the first token the grammar cannot take, and what was read so far is the
+//! unit: `km/h` is `km` (there is no unit `h`), `m%` is `m`, `m^-1` is `m` (the power must be a
+//! whole number above zero). It fails only when the first term cannot be read: `1/s`, `%` and
+//! blank text are not unit strings. A name resolves through [`resolve_name`].
 
 use crate::complex::{ComplexUnit, Spelling, UnitFactor};
 use crate::error::UnitError;
+use crate::lex::{LexOptions, Tok, Token, tokenize};
 use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
-/// Whether unit names are matched case-sensitively. Case matters (`m` milli versus `M` mega,
-/// `K` kelvin versus `k` kilo), so lookups are exact. The reference parses `INCH`
-/// and `FT` but not `MM`. This port is fully case-sensitive — a settled
-/// divergence (UNCERTAIN.md item 4).
-pub const UNIT_NAMES_CASE_SENSITIVE: bool = true;
+/// The spellings of every simple unit, one table per kind, each sorted by bytes. The lookups
+/// try the names, the abbreviations, the display symbols and the alternative names, in this
+/// order; no two units share a spelling.
+static SPELLING_TABLES: std::sync::LazyLock<[Vec<(&'static str, SimpleUnit)>; 4]> =
+    std::sync::LazyLock::new(|| {
+        let mut t: [Vec<(&'static str, SimpleUnit)>; 4] = Default::default();
+        for u in SimpleUnit::ALL {
+            let d = u.def();
+            t[0].push((d.name, u));
+            t[1].push((d.abbreviation, u));
+            if let Some(s) = d.symbol {
+                t[2].push((s, u));
+            }
+            if let Some(a) = d.alternative {
+                t[3].push((a, u));
+            }
+        }
+        for v in &mut t {
+            v.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        }
+        t
+    });
 
-/// Whether plural spellings (`inches`, `meters`) are accepted. They are not — confirmed: the
-/// reference accepts no plural spellings (UNCERTAIN.md
-/// item 4).
-pub const ACCEPTS_PLURALS: bool = false;
-
-/// Every exact spelling, sorted by bytes for binary search.
-#[rustfmt::skip]
-pub static SPELLINGS: [(&str, SimpleUnit, Spelling); 144] = [
-    ("\"", SimpleUnit::Inch, Spelling::Alternative),
-    ("$", SimpleUnit::Dollar, Spelling::Alternative),
-    ("%", SimpleUnit::Percentage, Spelling::Symbol),
-    ("A", SimpleUnit::Amp, Spelling::Symbol),
-    ("Btu", SimpleUnit::Btu, Spelling::Symbol),
-    ("C", SimpleUnit::Celsius, Spelling::Symbol),
-    ("CCS", SimpleUnit::Ccs, Spelling::Symbol),
-    ("CFM", SimpleUnit::Cfm, Spelling::Symbol),
-    ("CIS", SimpleUnit::Cis, Spelling::Symbol),
-    ("CMH", SimpleUnit::Cmh, Spelling::Symbol),
-    ("EV", SimpleUnit::ExposureValue, Spelling::Symbol),
-    ("F", SimpleUnit::Fahrenheit, Spelling::Symbol),
-    ("GPM", SimpleUnit::Gpm, Spelling::Symbol),
-    ("H", SimpleUnit::Henry, Spelling::Symbol),
-    ("Hz", SimpleUnit::Hertz, Spelling::Symbol),
-    ("J", SimpleUnit::Joule, Spelling::Symbol),
-    ("K", SimpleUnit::Kelvin, Spelling::Symbol),
-    ("Knots", SimpleUnit::Knot, Spelling::Name),
-    ("LPH", SimpleUnit::Lph, Spelling::Symbol),
-    ("Mole", SimpleUnit::Mole, Spelling::Name),
-    ("N", SimpleUnit::Newton, Spelling::Symbol),
-    ("Pa", SimpleUnit::Pascal, Spelling::Symbol),
-    ("R", SimpleUnit::Rankine, Spelling::Symbol),
-    ("S", SimpleUnit::Siemens, Spelling::Symbol),
-    ("T", SimpleUnit::Tesla, Spelling::Symbol),
-    ("V", SimpleUnit::Volt, Spelling::Symbol),
-    ("W", SimpleUnit::Watt, Spelling::Symbol),
-    ("Wb", SimpleUnit::Weber, Spelling::Symbol),
-    ("acre", SimpleUnit::Acre, Spelling::Symbol),
-    ("ampere", SimpleUnit::Amp, Spelling::Name),
-    ("atm", SimpleUnit::Atm, Spelling::Symbol),
-    ("bar", SimpleUnit::Bar, Spelling::Symbol),
-    ("calorie", SimpleUnit::Calorie, Spelling::Symbol),
-    ("candela", SimpleUnit::Candela, Spelling::Name),
-    ("ccs", SimpleUnit::Ccs, Spelling::Name),
-    ("cd", SimpleUnit::Candela, Spelling::Symbol),
-    ("celsius", SimpleUnit::Celsius, Spelling::Name),
-    ("cfm", SimpleUnit::Cfm, Spelling::Name),
-    ("circularmil", SimpleUnit::CircularMil, Spelling::Name),
-    ("cis", SimpleUnit::Cis, Spelling::Name),
-    ("cmh", SimpleUnit::Cmh, Spelling::Name),
-    ("cmil", SimpleUnit::CircularMil, Spelling::Symbol),
-    ("coulomb", SimpleUnit::Coulomb, Spelling::Symbol),
-    ("cup", SimpleUnit::Cup, Spelling::Symbol),
-    ("deg", SimpleUnit::Degree, Spelling::Symbol),
-    ("degree", SimpleUnit::Degree, Spelling::Name),
-    ("dol", SimpleUnit::Dollar, Spelling::Symbol),
-    ("dollar", SimpleUnit::Dollar, Spelling::Name),
-    ("dyne", SimpleUnit::Dyne, Spelling::Symbol),
-    ("erg", SimpleUnit::Erg, Spelling::Symbol),
-    ("fahrenheit", SimpleUnit::Fahrenheit, Spelling::Name),
-    ("farad", SimpleUnit::Farad, Spelling::Symbol),
-    ("fl_oz", SimpleUnit::OunceVolume, Spelling::Symbol),
-    ("foot", SimpleUnit::Foot, Spelling::Name),
-    ("fps", SimpleUnit::FeetPerSecond, Spelling::Symbol),
-    ("ft", SimpleUnit::Foot, Spelling::Symbol),
-    ("ftH2O", SimpleUnit::FtH2O, Spelling::Symbol),
-    ("ftpm", SimpleUnit::FtPerMin, Spelling::Symbol),
-    ("g", SimpleUnit::Gram, Spelling::Symbol),
-    ("gal", SimpleUnit::Gallon, Spelling::Symbol),
-    ("gallon", SimpleUnit::Gallon, Spelling::Name),
-    ("gamma", SimpleUnit::Gamma, Spelling::Symbol),
-    ("gauss", SimpleUnit::Gauss, Spelling::Symbol),
-    ("gpm", SimpleUnit::Gpm, Spelling::Name),
-    ("grad", SimpleUnit::Grad, Spelling::Symbol),
-    ("gram", SimpleUnit::Gram, Spelling::Name),
-    ("henry", SimpleUnit::Henry, Spelling::Name),
-    ("hertz", SimpleUnit::Hertz, Spelling::Name),
-    ("horsepower", SimpleUnit::HorsePower, Spelling::Name),
-    ("hour", SimpleUnit::Hour, Spelling::Name),
-    ("hp", SimpleUnit::HorsePower, Spelling::Symbol),
-    ("hr", SimpleUnit::Hour, Spelling::Symbol),
-    ("in", SimpleUnit::Inch, Spelling::Symbol),
-    ("inH2O", SimpleUnit::InH2O, Spelling::Symbol),
-    ("inHg", SimpleUnit::InHg, Spelling::Symbol),
-    ("inch", SimpleUnit::Inch, Spelling::Name),
-    ("inpm", SimpleUnit::InPerMin, Spelling::Symbol),
-    ("joule", SimpleUnit::Joule, Spelling::Name),
-    ("kelvin", SimpleUnit::Kelvin, Spelling::Name),
-    ("knots", SimpleUnit::Knot, Spelling::Symbol),
-    ("ksi", SimpleUnit::Ksi, Spelling::Symbol),
-    ("l", SimpleUnit::Liter, Spelling::Symbol),
-    ("lbforce", SimpleUnit::LbForce, Spelling::Symbol),
-    ("lbmass", SimpleUnit::PoundMass, Spelling::Symbol),
-    ("liter", SimpleUnit::Liter, Spelling::Name),
-    ("lm", SimpleUnit::Lumen, Spelling::Symbol),
-    ("lph", SimpleUnit::Lph, Spelling::Name),
-    ("lumen", SimpleUnit::Lumen, Spelling::Name),
-    ("lux", SimpleUnit::Lux, Spelling::Name),
-    ("lx", SimpleUnit::Lux, Spelling::Symbol),
-    ("m", SimpleUnit::Meter, Spelling::Symbol),
-    ("mH2O", SimpleUnit::MH2O, Spelling::Symbol),
-    ("maxwell", SimpleUnit::Maxwell, Spelling::Symbol),
-    ("meter", SimpleUnit::Meter, Spelling::Name),
-    ("mho", SimpleUnit::Mho, Spelling::Symbol),
-    ("mi", SimpleUnit::Mile, Spelling::Symbol),
-    ("micron", SimpleUnit::Micron, Spelling::Symbol),
-    ("mil", SimpleUnit::Mil, Spelling::Symbol),
-    ("mile", SimpleUnit::Mile, Spelling::Name),
-    ("min", SimpleUnit::Minute, Spelling::Symbol),
-    ("minute", SimpleUnit::Minute, Spelling::Name),
-    ("mmHg", SimpleUnit::MmHg, Spelling::Symbol),
-    ("mmpm", SimpleUnit::MmPerMin, Spelling::Symbol),
-    ("mole", SimpleUnit::Mole, Spelling::Symbol),
-    ("mph", SimpleUnit::MilesPerHour, Spelling::Symbol),
-    ("mpm", SimpleUnit::MPerMin, Spelling::Symbol),
-    ("mps", SimpleUnit::MetersPerSecond, Spelling::Symbol),
-    ("nauticalmile", SimpleUnit::NauticalMile, Spelling::Name),
-    ("newton", SimpleUnit::Newton, Spelling::Name),
-    ("nmi", SimpleUnit::NauticalMile, Spelling::Symbol),
-    ("oersted", SimpleUnit::Oersted, Spelling::Symbol),
-    ("ohm", SimpleUnit::Ohm, Spelling::Symbol),
-    ("ounceforce", SimpleUnit::OunceForce, Spelling::Symbol),
-    ("ouncemass", SimpleUnit::OunceMass, Spelling::Symbol),
-    ("pascal", SimpleUnit::Pascal, Spelling::Name),
-    ("pcs", SimpleUnit::Pieces, Spelling::Symbol),
-    ("percent", SimpleUnit::Percentage, Spelling::Name),
-    ("pieces", SimpleUnit::Pieces, Spelling::Name),
-    ("pint", SimpleUnit::Pint, Spelling::Name),
-    ("poise", SimpleUnit::Poise, Spelling::Symbol),
-    ("psf", SimpleUnit::Psf, Spelling::Symbol),
-    ("psi", SimpleUnit::Psi, Spelling::Symbol),
-    ("pt", SimpleUnit::Pint, Spelling::Symbol),
-    ("qt", SimpleUnit::Quart, Spelling::Symbol),
-    ("quart", SimpleUnit::Quart, Spelling::Name),
-    ("rad", SimpleUnit::Radian, Spelling::Symbol),
-    ("radian", SimpleUnit::Radian, Spelling::Name),
-    ("rankine", SimpleUnit::Rankine, Spelling::Name),
-    ("rpm", SimpleUnit::Rpm, Spelling::Symbol),
-    ("s", SimpleUnit::Second, Spelling::Symbol),
-    ("second", SimpleUnit::Second, Spelling::Name),
-    ("siemens", SimpleUnit::Siemens, Spelling::Name),
-    ("slug", SimpleUnit::Slug, Spelling::Symbol),
-    ("sr", SimpleUnit::Steradian, Spelling::Symbol),
-    ("steradian", SimpleUnit::Steradian, Spelling::Name),
-    ("tesla", SimpleUnit::Tesla, Spelling::Name),
-    ("tonforce", SimpleUnit::TonForce, Spelling::Symbol),
-    ("tonmass", SimpleUnit::TonMass, Spelling::Symbol),
-    ("volt", SimpleUnit::Volt, Spelling::Name),
-    ("watt", SimpleUnit::Watt, Spelling::Name),
-    ("weber", SimpleUnit::Weber, Spelling::Name),
-    ("yard", SimpleUnit::Yard, Spelling::Name),
-    ("yd", SimpleUnit::Yard, Spelling::Symbol),
-    ("°", SimpleUnit::Degree, Spelling::Alternative),
+const TABLE_SPELLINGS: [Spelling; 4] = [
+    Spelling::Name,
+    Spelling::Symbol,
+    Spelling::Alternative,
+    Spelling::Alternative,
 ];
 
-/// Looks up an exact spelling.
-#[inline]
-#[must_use]
-pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
-    if UNIT_NAMES_CASE_SENSITIVE {
-        SPELLINGS
-            .binary_search_by(|e| e.0.cmp(s))
-            .ok()
-            .map(|i| (SPELLINGS[i].1, SPELLINGS[i].2))
-    } else {
-        SPELLINGS
-            .iter()
-            .find(|e| e.0.eq_ignore_ascii_case(s))
-            .map(|e| (e.1, e.2))
-    }
+/// A prefixed unit the session has resolved, with its spellings per table: the long prefix
+/// and the name, the short prefix and the abbreviation, no display symbol (no unit with a
+/// symbol takes prefixes) and, when the unit has an alternative name, the long prefix and it.
+struct PrefixedUnit {
+    unit: SimpleUnit,
+    prefix: Prefix,
+    spellings: [Option<String>; 4],
 }
 
-/// Whether a prefix written in the given form may combine with a unit written in the given
-/// spelling: short prefixes go with symbols, long prefixes with spelled-out names. A unit whose
-/// name and symbol are the same string takes either form. In the reference
-/// `kilom` and `kmeter` parse.
-/// This port enforces the
-/// binding — a settled divergence (UNCERTAIN.md item 3).
-#[inline]
-#[must_use]
-pub const fn prefix_combination_allowed(long_prefix: bool, unit_spelling: Spelling) -> bool {
-    match unit_spelling {
-        Spelling::Symbol => !long_prefix,
-        Spelling::Name => long_prefix,
-        Spelling::Alternative => false,
+/// The prefixed units resolved so far in this process, in the order they were first
+/// resolved. Their spellings join the lookup tables: once `fT` has been read, `fT` is found
+/// directly and `FT` matches two units case-insensitively.
+static PREFIXED_UNITS: std::sync::RwLock<Vec<PrefixedUnit>> = std::sync::RwLock::new(Vec::new());
+
+fn prefixed_units() -> std::sync::RwLockReadGuard<'static, Vec<PrefixedUnit>> {
+    PREFIXED_UNITS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The prefixed unit `prefix` + `unit`, recorded in the session's lookup tables the first time
+/// it is resolved.
+fn register_prefixed(unit: SimpleUnit, prefix: Prefix) {
+    if prefixed_units()
+        .iter()
+        .any(|p| p.unit == unit && p.prefix == prefix)
+    {
+        return;
     }
+    let mut all = PREFIXED_UNITS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if all.iter().any(|p| p.unit == unit && p.prefix == prefix) {
+        return;
+    }
+    let d = unit.def();
+    all.push(PrefixedUnit {
+        unit,
+        prefix,
+        spellings: [
+            Some(format!("{}{}", prefix.long(), d.name)),
+            Some(format!("{}{}", prefix.short(), d.abbreviation)),
+            None,
+            d.alternative.map(|a| format!("{}{a}", prefix.long())),
+        ],
+    });
+}
+
+/// A unit found in the lookup tables: a simple unit, prefixed when the session resolved it so
+/// before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Found {
+    unit: SimpleUnit,
+    prefix: Option<Prefix>,
+}
+
+/// Exact lookup in one table: the simple units first, then the prefixed units in the order
+/// they were resolved (a spelling already in a table keeps its first unit).
+fn lookup_in(table: usize, s: &str) -> Option<Found> {
+    let t = &SPELLING_TABLES[table];
+    if let Ok(k) = t.binary_search_by(|e| e.0.cmp(s)) {
+        return Some(Found {
+            unit: t[k].1,
+            prefix: None,
+        });
+    }
+    prefixed_units()
+        .iter()
+        .find(|p| p.spellings[table].as_deref() == Some(s))
+        .map(|p| Found {
+            unit: p.unit,
+            prefix: Some(p.prefix),
+        })
+}
+
+fn lookup_found(s: &str) -> Option<(Found, Spelling)> {
+    (0..4).find_map(|i| lookup_in(i, s).map(|f| (f, TABLE_SPELLINGS[i])))
+}
+
+/// Looks up an exact (case-sensitive) spelling of an unprefixed simple unit: its name, its
+/// abbreviation, its display symbol (`°`, `$`, `"`, `µ`) or its alternative name.
+#[must_use]
+pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
+    (0..4).find_map(|i| {
+        let t = &SPELLING_TABLES[i];
+        t.binary_search_by(|e| e.0.cmp(s))
+            .ok()
+            .map(|k| (t[k].1, TABLE_SPELLINGS[i]))
+    })
+}
+
+/// The case-insensitive fallback: the one unit with a spelling equal to `s` when both are
+/// upper-cased (ASCII letters only), provided the unit takes no magnitude prefix. The prefixed
+/// units resolved so far count as units of their own. A spelling shared by two units, or a
+/// unit that takes prefixes, gives nothing: `INCH` is the inch; `MM` is nothing; `FT` is the
+/// foot until `fT` has been read, and nothing after.
+fn case_insensitive(s: &str) -> Option<SimpleUnit> {
+    let mut found: Option<Found> = None;
+    let mut offer = |f: Found| -> bool {
+        match found {
+            None => {
+                found = Some(f);
+                true
+            }
+            Some(g) => g == f,
+        }
+    };
+    let prefixed = prefixed_units();
+    for (i, t) in SPELLING_TABLES.iter().enumerate() {
+        for &(spelling, u) in t {
+            if spelling.eq_ignore_ascii_case(s)
+                && !offer(Found {
+                    unit: u,
+                    prefix: None,
+                })
+            {
+                return None;
+            }
+        }
+        for p in prefixed.iter() {
+            if p.spellings[i]
+                .as_deref()
+                .is_some_and(|sp| sp.eq_ignore_ascii_case(s))
+                && !offer(Found {
+                    unit: p.unit,
+                    prefix: Some(p.prefix),
+                })
+            {
+                return None;
+            }
+        }
+    }
+    // A prefixed unit takes prefixes too, so only an unprefixed unit can be the answer.
+    found
+        .filter(|f| f.prefix.is_none() && !f.unit.def().supports_magnitude)
+        .map(|f| f.unit)
 }
 
 /// Resolves one unit name to a factor with power 1.
+///
+/// The whole name is looked up first; then leading characters move one at a time into a
+/// prospective prefix until the rest is a spelling. A prefix must be a short or long magnitude
+/// prefix (`k`, `kilo`, `micro`) and the unit must take prefixes, so `kilom`, `kmeter` and
+/// `kmps` are prefixed units while `um` and `krad` are not. When that fails the
+/// case-insensitive fallback applies (`INCH`, `Grad` and `hR` resolve; `MM` does not).
+///
+/// Every prefixed unit resolved joins the lookup tables for the rest of the process, under its
+/// long-prefixed name, its short-prefixed abbreviation and its long-prefixed alternative name:
+/// it is then found as a whole spelling, a name whose rest is such a spelling resolves to
+/// nothing (`kmm` once `mm` has been read), and it can make the case-insensitive fallback
+/// ambiguous.
 #[must_use]
 pub fn resolve_name(s: &str) -> Option<UnitFactor> {
-    if let Some((unit, spelling)) = lookup_spelling(s) {
-        return Some(UnitFactor {
-            unit,
-            prefix: None,
-            power: 1,
-            spelling,
-        });
-    }
-    // Long forms before short forms. In the Rust implementation `micro` has no short form of
-    // its own: its short slot holds `micro` again, so `microm` (the canonical text of a
-    // micrometre) parses while `um` and `µm` do not.
-    for long in [true, false] {
-        for p in Prefix::ALL {
-            let text = if long { p.long() } else { p.short() };
-            let Some(rest) = s.strip_prefix(text) else {
-                continue;
-            };
-            if rest.is_empty() {
-                continue;
+    let factor = |unit, prefix, spelling| UnitFactor {
+        unit,
+        prefix,
+        power: 1,
+        spelling,
+    };
+    let hit = s
+        .char_indices()
+        .find_map(|(i, _)| lookup_found(&s[i..]).map(|(f, sp)| (i, f, sp)));
+    let fallback = || case_insensitive(s).map(|u| factor(u, None, Spelling::Symbol));
+    match hit {
+        None => fallback(),
+        Some((0, f, sp)) => Some(factor(f.unit, f.prefix, sp)),
+        Some((i, f, sp)) => {
+            if !f.unit.def().supports_magnitude {
+                return fallback();
             }
-            if let Some((unit, spelling)) = lookup_spelling(rest)
-                && unit.def().supports_magnitude
-                && (prefix_combination_allowed(long, spelling)
-                    || unit.name() == unit.abbreviation())
-            {
-                let spelling = if long {
-                    Spelling::Name
-                } else {
-                    Spelling::Symbol
-                };
-                return Some(UnitFactor {
-                    unit,
-                    prefix: Some(p),
-                    power: 1,
-                    spelling,
-                });
+            // A unit that already carries a prefix takes no second one.
+            if f.prefix.is_some() {
+                return None;
+            }
+            match Prefix::from_text(&s[..i]) {
+                Some(p) => {
+                    register_prefixed(f.unit, p);
+                    Some(factor(f.unit, Some(p), sp))
+                }
+                None => fallback(),
             }
         }
     }
-    None
 }
 
-struct Lexer<'a> {
-    s: &'a str,
-    pos: usize,
-}
-
-impl Lexer<'_> {
-    fn skip_ws(&mut self) {
-        while let Some(c) = self.s[self.pos..].chars().next() {
-            if c.is_whitespace() {
-                self.pos += c.len_utf8();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&mut self) -> Option<char> {
-        self.skip_ws();
-        self.s[self.pos..].chars().next()
-    }
-
-    fn eat(&mut self, c: char) -> bool {
-        if self.peek() == Some(c) {
-            self.pos += c.len_utf8();
-            true
-        } else {
-            false
-        }
-    }
-}
-
-#[inline]
-fn is_name_char(c: char) -> bool {
-    !(c.is_whitespace() || matches!(c, '*' | '/' | '^' | '(' | ')'))
-}
-
-/// Parses a unit string into a complex unit. An empty or blank string is the unitless unit.
+/// Parses a unit string into a complex unit. Empty text is the unitless unit.
 ///
 /// # Errors
-/// [`UnitError::BadUnitString`] for malformed text, [`UnitError::UnknownUnit`] for an unknown
-/// name, [`UnitError::TooComplex`] when the unit does not fit.
+/// [`UnitError::BadUnitString`] when the text does not start with a unit (blank text, `%`,
+/// `1/s`), [`UnitError::TooComplex`] when the unit does not fit.
 pub fn parse_unit(s: &str) -> Result<ComplexUnit, UnitError> {
-    let mut lx = Lexer { s, pos: 0 };
-    if lx.peek().is_none() {
+    if s.is_empty() {
         return Ok(ComplexUnit::UNITLESS);
     }
-    let u = parse_units(&mut lx, 0)?;
-    if lx.peek().is_some() {
-        return Err(UnitError::BadUnitString { position: lx.pos });
-    }
-    Ok(u)
+    let mut p = UnitParser::new(s);
+    let mut out = None;
+    // As in the reference, the read position starts on the token after the first one.
+    let mut cur = p.next(1).unwrap_or(1);
+    p.units(1, &mut cur, &mut out)?;
+    out.ok_or(UnitError::BadUnitString { position: 0 })
 }
 
-const MAX_DEPTH: u32 = 32;
+/// Token kinds as the unit grammar sees them. `Dead` is a token the grammar has marked as an
+/// error: no rule takes it afterwards.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Dead,
+    End,
+    LParen,
+    RParen,
+    Star,
+    Slash,
+    Caret,
+    Num(f64),
+    Name,
+    Other,
+}
 
-fn parse_units(lx: &mut Lexer<'_>, depth: u32) -> Result<ComplexUnit, UnitError> {
-    let mut acc = parse_term(lx, depth)?;
-    loop {
-        if lx.eat('*') {
-            let t = parse_term(lx, depth)?;
-            acc.multiply_by(&t)?;
-        } else if lx.eat('/') {
-            let t = parse_term(lx, depth)?;
-            acc.divide_by(&t)?;
-        } else {
-            return Ok(acc);
+/// The unit grammar over the token list of a unit string or of an expression. Positions are
+/// token indexes; `cur` is the last token read. Every rule returns how many tokens it read
+/// (0 when it failed) and multiplies what it read into `out`.
+#[derive(Debug)]
+pub struct UnitParser<'a> {
+    src: &'a str,
+    toks: Vec<Token>,
+    dead: Vec<bool>,
+}
+
+fn mul_into(out: &mut Option<ComplexUnit>, u: &ComplexUnit) -> Result<(), UnitError> {
+    match out {
+        None => *out = Some(u.clone()),
+        Some(o) => o.multiply_by(u)?,
+    }
+    Ok(())
+}
+
+/// Multiplies `u` into `out` `n − 1` more times, as the power `^n` after a factor `u` already
+/// multiplied in once. A one-factor `u` merges with the factor it just added each time, so its
+/// power grows by `p·(n − 1)` at once ([`UnitError::TooComplex`] past the power range); a
+/// longer `u` is multiplied in that many times.
+fn repeat_into(out: &mut Option<ComplexUnit>, u: &ComplexUnit, n: f64) -> Result<(), UnitError> {
+    if let [f] = u.factors() {
+        let extra = i64::from(f.power) as f64 * (n - 1.0);
+        if extra == 0.0 {
+            return Ok(());
+        }
+        if extra.abs() > f64::from(crate::complex::MAX_POWER) {
+            return Err(UnitError::TooComplex);
+        }
+        let mut g = *f;
+        g.power = extra as i32;
+        let mut step = ComplexUnit::UNITLESS;
+        step.push(g)?;
+        return mul_into(out, &step);
+    }
+    let mut k = 1.0;
+    while k < n {
+        mul_into(out, u)?;
+        k += 1.0;
+    }
+    Ok(())
+}
+
+impl<'a> UnitParser<'a> {
+    /// A parser over the tokens of `src`. Token 0 stands for the start of the text: the first
+    /// token of `src` is token 1.
+    #[must_use]
+    pub fn new(src: &'a str) -> Self {
+        let mut toks = vec![Token {
+            tok: Tok::Unknown,
+            start: 0,
+            end: 0,
+        }];
+        toks.extend(tokenize(src, LexOptions::default()));
+        let dead = vec![false; toks.len()];
+        Self { src, toks, dead }
+    }
+
+    fn kind(&self, i: usize) -> Kind {
+        if self.dead[i] {
+            return Kind::Dead;
+        }
+        if i == 0 {
+            return Kind::Other;
+        }
+        match &self.toks[i].tok {
+            Tok::End => Kind::End,
+            Tok::LParen => Kind::LParen,
+            Tok::RParen => Kind::RParen,
+            Tok::Star => Kind::Star,
+            Tok::Slash => Kind::Slash,
+            Tok::Caret => Kind::Caret,
+            Tok::Num { value, .. } => Kind::Num(*value),
+            Tok::Name => Kind::Name,
+            _ => Kind::Other,
         }
     }
-}
 
-fn parse_term(lx: &mut Lexer<'_>, depth: u32) -> Result<ComplexUnit, UnitError> {
-    let mut u = parse_factor(lx, depth)?;
-    if lx.eat('^') {
-        let n = parse_exponent(lx)?;
-        u.powi(n)?;
+    fn next(&self, i: usize) -> Option<usize> {
+        (i + 1 < self.toks.len()).then_some(i + 1)
     }
-    Ok(u)
-}
 
-fn parse_exponent(lx: &mut Lexer<'_>) -> Result<i32, UnitError> {
-    let paren = lx.eat('(');
-    let neg = if lx.eat('-') {
-        true
-    } else {
-        lx.eat('+');
-        false
-    };
-    lx.skip_ws();
-    let start = lx.pos;
-    let digits = lx.s[start..].bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return Err(UnitError::BadUnitString { position: start });
-    }
-    lx.pos += digits;
-    // A fractional exponent is not an integer power.
-    if lx.s[lx.pos..].starts_with('.') {
-        return Err(UnitError::BadUnitString { position: lx.pos });
-    }
-    let v: i32 = lx.s[start..lx.pos]
-        .parse()
-        .map_err(|_| UnitError::TooComplex)?;
-    if paren && !lx.eat(')') {
-        return Err(UnitError::BadUnitString { position: lx.pos });
-    }
-    Ok(if neg { -v } else { v })
-}
-
-fn parse_factor(lx: &mut Lexer<'_>, depth: u32) -> Result<ComplexUnit, UnitError> {
-    match lx.peek() {
-        None => Err(UnitError::BadUnitString { position: lx.pos }),
-        Some('(') => {
-            if depth >= MAX_DEPTH {
-                return Err(UnitError::TooComplex);
-            }
-            lx.pos += 1;
-            let u = parse_units(lx, depth + 1)?;
-            if !lx.eat(')') {
-                return Err(UnitError::BadUnitString { position: lx.pos });
-            }
-            Ok(u)
+    /// `units := term (('*' | '/') term)*`, starting at token `i`.
+    ///
+    /// # Errors
+    /// [`UnitError::TooComplex`] when the unit does not fit.
+    pub fn units(
+        &mut self,
+        i: usize,
+        cur: &mut usize,
+        out: &mut Option<ComplexUnit>,
+    ) -> Result<u32, UnitError> {
+        let mut first = None;
+        let mut n = self.term(i, cur, &mut first)?;
+        if n == 0 {
+            return Ok(0);
         }
-        Some(c) if is_name_char(c) => {
-            let start = lx.pos;
-            let len: usize = lx.s[start..]
-                .chars()
-                .take_while(|&c| is_name_char(c))
-                .map(char::len_utf8)
-                .sum();
-            lx.pos += len;
-            let name = &lx.s[start..lx.pos];
-            if name == "1" {
-                return Ok(ComplexUnit::UNITLESS);
-            }
-            let f = resolve_name(name).ok_or(UnitError::UnknownUnit { position: start })?;
-            let mut u = ComplexUnit::UNITLESS;
-            u.push(f)?;
-            Ok(u)
+        if let Some(u) = &first {
+            mul_into(out, u)?;
         }
-        Some(_) => Err(UnitError::BadUnitString { position: lx.pos }),
+        let mut t = self.next(*cur);
+        while let Some(op) = t {
+            let divide = match self.kind(op) {
+                Kind::Star => false,
+                Kind::Slash => true,
+                _ => break,
+            };
+            let Some(next) = self.next(op) else { break };
+            let mut part = None;
+            let k = self.term(next, cur, &mut part)?;
+            if k < 1 {
+                break;
+            }
+            t = self.next(*cur);
+            if let Some(mut u) = part {
+                if divide {
+                    u.invert();
+                }
+                mul_into(out, &u)?;
+            }
+            n += 1 + k;
+        }
+        Ok(n)
+    }
+
+    /// The optional `^ n` after a factor read into `unit`: on a whole `n` above zero the
+    /// factor is multiplied in `n - 1` more times and the two tokens are read; otherwise the
+    /// `^` is marked as an error and nothing is read.
+    fn power(
+        &mut self,
+        cur: &mut usize,
+        acc: &mut Option<ComplexUnit>,
+        factor: &Option<ComplexUnit>,
+    ) -> Result<u32, UnitError> {
+        let Some(caret) = self.next(*cur) else {
+            return Ok(0);
+        };
+        if self.kind(caret) != Kind::Caret {
+            return Ok(0);
+        }
+        let Some(num) = self.next(caret) else {
+            return Ok(0);
+        };
+        match self.kind(num) {
+            Kind::Num(v) if v > 0.0 && v.floor() == v => {
+                if let Some(f) = factor {
+                    repeat_into(acc, f, v)?;
+                }
+                *cur = num;
+                Ok(2)
+            }
+            _ => {
+                self.dead[caret] = true;
+                Ok(0)
+            }
+        }
+    }
+
+    /// `term := factor power? (factor power?)*`.
+    fn term(
+        &mut self,
+        i: usize,
+        cur: &mut usize,
+        out: &mut Option<ComplexUnit>,
+    ) -> Result<u32, UnitError> {
+        let mut factor = None;
+        let mut n = self.factor(i, cur, &mut factor)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let mut acc = factor.clone();
+        n += self.power(cur, &mut acc, &factor)?;
+        if let Some(u) = &acc {
+            mul_into(out, u)?;
+        }
+        let mut t = self.next(*cur);
+        while let Some(j) = t {
+            let mut factor = None;
+            let k = self.factor(j, cur, &mut factor)?;
+            if k == 0 {
+                break;
+            }
+            let mut acc = factor.clone();
+            let k = k + self.power(cur, &mut acc, &factor)?;
+            n += 1 + k;
+            t = self.next(*cur);
+            if let Some(u) = &acc {
+                mul_into(out, u)?;
+            }
+        }
+        Ok(n)
+    }
+
+    /// `factor := '(' units ')' | name`.
+    fn factor(
+        &mut self,
+        i: usize,
+        cur: &mut usize,
+        out: &mut Option<ComplexUnit>,
+    ) -> Result<u32, UnitError> {
+        match self.kind(i) {
+            Kind::LParen => {
+                let saved = *cur;
+                let inner = match self.next(i) {
+                    Some(j) => self.units(j, cur, out)?,
+                    None => 0,
+                };
+                if inner == 0 {
+                    *cur = saved;
+                    return Ok(0);
+                }
+                if self.kind(*cur) != Kind::End
+                    && let Some(close) = self.next(*cur)
+                    && self.kind(close) == Kind::RParen
+                {
+                    *cur = close;
+                    return Ok(inner + 2);
+                }
+                *cur = saved;
+                if self.kind(saved) != Kind::End
+                    && let Some(j) = self.next(saved)
+                    && self.kind(j) != Kind::End
+                {
+                    self.dead[j] = true;
+                }
+                Ok(0)
+            }
+            Kind::Name => {
+                let t = &self.toks[i];
+                let name = &self.src[t.start as usize..t.end as usize];
+                match resolve_name(name) {
+                    Some(f) => {
+                        let mut u = ComplexUnit::UNITLESS;
+                        u.push(f)?;
+                        *out = Some(u);
+                        *cur = i;
+                        Ok(1)
+                    }
+                    None => Ok(0),
+                }
+            }
+            _ => Ok(0),
+        }
     }
 }

@@ -26,13 +26,14 @@ pub mod convert;
 pub mod dims;
 pub mod display;
 pub mod error;
+pub mod lex;
 pub mod material;
 pub mod parse;
 pub mod prefix;
 pub mod simple;
 pub mod system;
 
-pub use complex::{ComplexUnit, MAX_FACTORS, Spelling, UnitFactor};
+pub use complex::{ComplexUnit, MAX_POWER, Spelling, UnitFactor};
 pub use convert::{
     Conversion, DEFAULT_DISTANCE, INTERNAL_UNITS, UnitSpec, convert, convert_difference,
     convert_units, resolve_units,

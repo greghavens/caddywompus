@@ -584,7 +584,7 @@ fn evaluate(comp: &Component, value: &ValueInput, units: &str) -> Result<f64, Fe
     match value {
         ValueInput::Real(v) => Ok(*v),
         ValueInput::Expression(text) => {
-            let context = *comp.document_units();
+            let context = comp.document_units().clone();
             comp.params().evaluate(text, units, &context)
         }
     }

@@ -38,7 +38,7 @@ impl UnitSystem {
 
     /// The system for an API value; `None` outside 0..=5.
     #[must_use]
-    pub const fn from_api(v: i32) -> Option<Self> {
+    pub fn from_api(v: i32) -> Option<Self> {
         Some(match v {
             0 => Self::Custom,
             1 => Self::MillimeterGram,
@@ -78,7 +78,7 @@ impl UnitSystem {
 
     /// The system's length unit (`None` for [`UnitSystem::Custom`]).
     #[must_use]
-    pub const fn length_unit(self) -> Option<ComplexUnit> {
+    pub fn length_unit(self) -> Option<ComplexUnit> {
         Some(match self {
             Self::Custom => return None,
             Self::MillimeterGram => ComplexUnit::prefixed(SimpleUnit::Meter, Some(Prefix::Milli)),
@@ -91,7 +91,7 @@ impl UnitSystem {
 
     /// The system's mass unit (`None` for [`UnitSystem::Custom`]).
     #[must_use]
-    pub const fn mass_unit(self) -> Option<ComplexUnit> {
+    pub fn mass_unit(self) -> Option<ComplexUnit> {
         Some(match self {
             Self::Custom => return None,
             Self::MillimeterGram | Self::CentimeterGram => ComplexUnit::simple(SimpleUnit::Gram),
@@ -139,7 +139,7 @@ pub enum DistanceUnits {
 impl DistanceUnits {
     /// The value for an API integer; `None` outside 0..=10.
     #[must_use]
-    pub const fn from_api(v: i32) -> Option<Self> {
+    pub fn from_api(v: i32) -> Option<Self> {
         Some(match v {
             0 => Self::Millimeter,
             1 => Self::Centimeter,
@@ -158,7 +158,7 @@ impl DistanceUnits {
 
     /// The unit.
     #[must_use]
-    pub const fn unit(self) -> ComplexUnit {
+    pub fn unit(self) -> ComplexUnit {
         match self {
             Self::Millimeter => ComplexUnit::prefixed(SimpleUnit::Meter, Some(Prefix::Milli)),
             Self::Centimeter => ComplexUnit::prefixed(SimpleUnit::Meter, Some(Prefix::Centi)),
@@ -196,7 +196,7 @@ pub enum MassUnits {
 impl MassUnits {
     /// The value for an API integer; `None` outside 0..=5.
     #[must_use]
-    pub const fn from_api(v: i32) -> Option<Self> {
+    pub fn from_api(v: i32) -> Option<Self> {
         Some(match v {
             0 => Self::Gram,
             1 => Self::Kilogram,
@@ -210,7 +210,7 @@ impl MassUnits {
 
     /// The unit.
     #[must_use]
-    pub const fn unit(self) -> ComplexUnit {
+    pub fn unit(self) -> ComplexUnit {
         match self {
             Self::Gram => ComplexUnit::simple(SimpleUnit::Gram),
             Self::Kilogram => ComplexUnit::prefixed(SimpleUnit::Gram, Some(Prefix::Kilo)),
@@ -245,7 +245,7 @@ pub enum ForceUnits {
 impl ForceUnits {
     /// The value for an API integer; `None` outside 0..=6.
     #[must_use]
-    pub const fn from_api(v: i32) -> Option<Self> {
+    pub fn from_api(v: i32) -> Option<Self> {
         Some(match v {
             0 => Self::Default,
             1 => Self::Unknown,
@@ -320,7 +320,7 @@ pub const SIMULATION_SYSTEM_UNITS: [(&str, &str, &str); 13] = [
 pub const DEFAULT_ANGLE_UNIT: SimpleUnit = SimpleUnit::Degree;
 
 /// The units a context resolves bare numbers and context-dependent names with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitContext {
     /// Active unit system.
     pub system: UnitSystem,
@@ -334,13 +334,18 @@ pub struct UnitContext {
     pub time: ComplexUnit,
     /// Default temperature unit.
     pub temperature: ComplexUnit,
+    /// Whether the context carries its unit system: then its default units, and units built
+    /// from them, give a unit to a unitless operand beside a dimensioned one and the angle unit
+    /// reads trigonometric arguments. A context made only for an expected unit (the units
+    /// manager's calls) carries none: see [`UnitContext::without_system`].
+    pub has_system: bool,
 }
 
 impl UnitContext {
     /// The context of a predefined system. For [`UnitSystem::Custom`] this gives centimetre
     /// and gram; use [`UnitContext::custom`] to choose.
     #[must_use]
-    pub const fn for_system(system: UnitSystem) -> Self {
+    pub fn for_system(system: UnitSystem) -> Self {
         let length = match system.length_unit() {
             Some(u) => u,
             None => ComplexUnit::prefixed(SimpleUnit::Meter, Some(Prefix::Centi)),
@@ -360,27 +365,40 @@ impl UnitContext {
             } else {
                 SimpleUnit::Celsius
             }),
+            has_system: true,
         }
+    }
+
+    /// The same context without its unit system (see [`UnitContext::has_system`]); the default
+    /// units stay readable (`DefaultDistance` still names the default length unit).
+    #[must_use]
+    pub fn without_system(mut self) -> Self {
+        self.has_system = false;
+        self
     }
 
     /// A custom context with the given length and mass units.
     #[must_use]
-    pub const fn custom(length: ComplexUnit, mass: ComplexUnit) -> Self {
+    pub fn custom(length: ComplexUnit, mass: ComplexUnit) -> Self {
         let mut c = Self::for_system(UnitSystem::Custom);
         c.length = length;
         c.mass = mass;
         c
     }
 
-    /// The context's default unit for a dimension, if it has one.
+    /// The context's default unit for a dimension, if it has one (none without a unit
+    /// system).
     #[must_use]
     pub fn default_for(&self, dims: &Dimensions) -> Option<ComplexUnit> {
+        if !self.has_system {
+            return None;
+        }
         [
-            self.length,
-            self.mass,
-            self.angle,
-            self.time,
-            self.temperature,
+            self.length.clone(),
+            self.mass.clone(),
+            self.angle.clone(),
+            self.time.clone(),
+            self.temperature.clone(),
         ]
         .into_iter()
         .find(|u| u.dimensions() == *dims)

@@ -36,7 +36,7 @@ pub enum ParameterKind {
 }
 
 /// The value type of a parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParameterUnit {
     /// A number in this unit (the unitless unit for a unitless parameter).
     Number(ComplexUnit),
@@ -183,7 +183,7 @@ impl Parameter {
     /// The value type and unit.
     #[must_use]
     pub fn unit(&self) -> ParameterUnit {
-        self.unit
+        self.unit.clone()
     }
 
     /// The expression text: the rebuilt form of the text last set, or the text as given when
@@ -283,7 +283,7 @@ impl VariableResolver for Scope<'_> {
         Some(Variable {
             id,
             kind: match p.unit {
-                ParameterUnit::Number(u) => VariableKind::Number(u),
+                ParameterUnit::Number(ref u) => VariableKind::Number(u.clone()),
                 ParameterUnit::Text => VariableKind::Text,
             },
             configured: p.configured,
@@ -331,7 +331,7 @@ fn parse_parameter_unit(unit: &str) -> Result<ParameterUnit, ParameterError> {
 }
 
 /// What to compile a parameter's text as.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Target<'n> {
     name: &'n str,
     unit: ParameterUnit,
@@ -486,13 +486,13 @@ impl ParameterTable {
     }
 
     fn compile_options<'n>(&self, t: &Target<'n>) -> CompileOptions<'n> {
-        let expected = match (t.unit, t.bare_unit) {
+        let expected = match (t.unit.clone(), t.bare_unit.clone()) {
             (ParameterUnit::Text, _) => Expected::Text,
             (ParameterUnit::Number(_), Some(b)) => Expected::Unit(b),
             (ParameterUnit::Number(u), None) => Expected::Unit(u),
         };
         CompileOptions {
-            context: self.context,
+            context: self.context.clone(),
             expected,
             self_name: Some(t.name),
             allow_configured: true,
@@ -657,15 +657,15 @@ impl ParameterTable {
         let punit = parse_parameter_unit(unit)?;
         let target = Target {
             name,
-            unit: punit,
-            bare_unit: self.bare_unit_of(kind, punit),
+            unit: punit.clone(),
+            bare_unit: self.bare_unit_of(kind, punit.clone()),
             version,
         };
-        let unitless = matches!(punit, ParameterUnit::Number(u) if u.is_unitless());
+        let unitless = matches!(punit, ParameterUnit::Number(ref u) if u.is_unitless());
         let scope = self.scope();
         let (compiled, value, text, error) = match self.compile_rebuilt(&target, expression, &scope)
         {
-            Ok(e) => match self.evaluate_into(&e, punit, &scope) {
+            Ok(e) => match self.evaluate_into(&e, punit.clone(), &scope) {
                 Ok((v, t)) => (Some(e), v, t, None),
                 Err(err) if unitless => (Some(e), 0.0, None, Some(err)),
                 Err(err) => return Err(err.into()),
@@ -685,7 +685,7 @@ impl ParameterTable {
             name: name.to_owned(),
             kind,
             unit_text: unit.to_owned(),
-            unit: punit,
+            unit: punit.clone(),
             expression,
             compiled,
             error,
@@ -859,7 +859,7 @@ impl ParameterTable {
         let mut texts: Vec<(ParamId, String)> = Vec::with_capacity(edits.len());
         for (id, edit) in edits {
             let p = self.get_or(*id)?;
-            let text = match (edit, p.unit) {
+            let text = match (edit, p.unit.clone()) {
                 (ParameterEdit::Expression(s), _) => s.clone(),
                 (ParameterEdit::Value(v), ParameterUnit::Number(u)) => self.value_text(*v, &u)?,
                 (ParameterEdit::Value(_), ParameterUnit::Text) => {
@@ -943,8 +943,8 @@ impl ParameterTable {
             let edit = edit_of[id as usize];
             let target = Target {
                 name: &p.name,
-                unit: p.unit,
-                bare_unit: p.bare_unit,
+                unit: p.unit.clone(),
+                bare_unit: p.bare_unit.clone(),
                 version: p.version,
             };
             let scope = Scope {
@@ -957,17 +957,17 @@ impl ParameterTable {
             // compiled and not checked again (`(3 mm)^n` follows `n`). A text that did not
             // compile is compiled again.
             let (e, result) = match (edit, &p.compiled) {
-                (NO_EDIT, Some(c)) => (None, self.evaluate_into(c, p.unit, &scope)),
+                (NO_EDIT, Some(c)) => (None, self.evaluate_into(c, p.unit.clone(), &scope)),
                 (NO_EDIT, None) => match self.compile(&target, &p.expression, &scope) {
                     Ok(e) => {
-                        let r = self.evaluate_into(&e, p.unit, &scope);
+                        let r = self.evaluate_into(&e, p.unit.clone(), &scope);
                         (Some(e), r)
                     }
                     Err(err) => (None, Err(err)),
                 },
                 (k, _) => {
                     let e = self.compile_rebuilt(&target, &texts[k as usize].1, &scope)?;
-                    let r = self.evaluate_into(&e, p.unit, &scope);
+                    let r = self.evaluate_into(&e, p.unit.clone(), &scope);
                     (Some(e), r)
                 }
             };
@@ -1099,8 +1099,8 @@ impl ParameterTable {
                 let p = self.get_or(*d)?;
                 let target = Target {
                     name: &p.name,
-                    unit: p.unit,
-                    bare_unit: p.bare_unit,
+                    unit: p.unit.clone(),
+                    bare_unit: p.bare_unit.clone(),
                     version: p.version,
                 };
                 match self.compile(&target, text, &scope) {
@@ -1205,19 +1205,19 @@ impl ParameterTable {
                     c.evaluate(self.values.as_slice()).map(|v| (v, None))
                 }
                 // A number computed from text (`if(label == 'a'; 1; 2)`), or text.
-                _ => self.evaluate_into(c, p.unit, &scope),
+                _ => self.evaluate_into(c, p.unit.clone(), &scope),
             });
             let (r, recompiled) = match stored {
                 Some(r) => (r, None),
                 None => {
                     let target = Target {
                         name: &p.name,
-                        unit: p.unit,
-                        bare_unit: p.bare_unit,
+                        unit: p.unit.clone(),
+                        bare_unit: p.bare_unit.clone(),
                         version: p.version,
                     };
                     match self.compile(&target, &p.expression, &scope) {
-                        Ok(c) => (self.evaluate_into(&c, p.unit, &scope), Some(c)),
+                        Ok(c) => (self.evaluate_into(&c, p.unit.clone(), &scope), Some(c)),
                         Err(e) => (Err(e), None),
                     }
                 }
@@ -1338,5 +1338,96 @@ fn topo_order<'a>(
         Err((0..n as ParamId)
             .filter(|&i| slots[i as usize].is_some() && !placed[i as usize])
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod name_rule_tests {
+    use super::is_valid_parameter_name;
+
+    /// Which names the reference accepts for a new user parameter, as recorded.
+    const RECORDED: &[(&str, bool)] = &[
+        ("c", false),
+        ("C", false),
+        ("m", false),
+        ("M", true),
+        ("mm", false),
+        ("MM", true),
+        ("in", false),
+        ("IN", false),
+        ("ft", false),
+        ("Ft", false),
+        ("FT", false),
+        ("x", true),
+        ("s", false),
+        ("deg", false),
+        ("pi", true),
+        ("PI", false),
+        ("e", true),
+        ("kg", false),
+        ("km", false),
+        ("Hz", false),
+        ("dam", false),
+        ("abc", true),
+        ("b", true),
+        ("c2", true),
+        ("c3", true),
+        ("f", false),
+        ("F", false),
+        ("t", true),
+        ("T", false),
+        ("g", false),
+        ("G", true),
+        ("a", true),
+        ("A", false),
+        ("h", true),
+        ("H", false),
+        ("n", true),
+        ("N", false),
+        ("v", true),
+        ("V", false),
+        ("k", true),
+        ("K", false),
+        ("inch", false),
+        ("INCH", false),
+        ("Inch", false),
+        ("grad", false),
+        ("Grad", false),
+        ("hr", false),
+        ("hR", false),
+        ("HR", false),
+        ("mm2", true),
+        ("E", false),
+        ("Pi", true),
+        ("pI", true),
+        ("sec", true),
+        ("day", true),
+        ("rad", false),
+        ("Rad", false),
+        ("um", true),
+        ("kmm", true),
+        ("N2", true),
+        ("w", true),
+        ("W", false),
+        ("l", false),
+        ("L", true),
+        ("j", true),
+        ("J", false),
+        ("R", false),
+        ("r", false),
+        ("S", false),
+        ("acre", false),
+        ("Acre", false),
+        ("mil", false),
+        ("Mil", false),
+    ];
+
+    #[test]
+    fn names_follow_the_recorded_rule() {
+        let wrong: Vec<_> = RECORDED
+            .iter()
+            .filter(|(n, ok)| is_valid_parameter_name(n) != *ok)
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

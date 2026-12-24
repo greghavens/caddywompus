@@ -13,7 +13,8 @@ use cw_units::{UnitContext, UnitSystem};
 fn bare_number_takes_expected_unit() {
     assert_eq!(ev("1", "mm").unwrap(), 0.1);
     assert_eq!(ev("2", "in").unwrap(), 5.08);
-    assert_eq!(ev("1", "internalUnits").unwrap(), 1.0);
+    // The internal-units sentinel is not a unit string for the units manager's calls.
+    assert_eq!(kind("1", "internalUnits"), ErrorKind::BadUnitString);
     assert_eq!(ev("1", "").unwrap(), 1.0);
     // DefaultDistance is the document length unit.
     assert_eq!(ev("10", "DefaultDistance").unwrap(), 1.0);
@@ -39,8 +40,19 @@ fn bare_sibling_keeps_its_own_default_unit() {
     close(ev("1 cm + 1", "cm").unwrap(), 2.0);
     close(ev("1 + 1 in", "mm").unwrap(), 2.64);
     close(ev("1 in - 1", "mm").unwrap(), 2.44);
-    // An expected unit of another kind: the document's unit for the dimension.
-    close(ev("1 cm + 1", "internalUnits").unwrap(), 1.1);
+    // Without an expected length the units manager's calls carry no unit system, so the
+    // bare number has no unit to take.
+    assert_eq!(kind("1 cm + 1", ""), ErrorKind::UnitsDontEval);
+    assert_eq!(kind("1 cm + 1", "kg"), ErrorKind::UnitsDontEval);
+    // In a context that carries the document's system (parameters), an expected unit of
+    // another kind gives the bare number the document's unit for the dimension.
+    let e = Expression::compile(
+        "1 cm + 1",
+        &CompileOptions::expecting(Expected::Internal).with_context(mm()),
+        &NoVariables,
+    )
+    .unwrap();
+    close(e.evaluate(&NoVariables).unwrap(), 1.1);
     // Modulo adopts nothing.
     assert_eq!(kind("7 in % 2", "mm"), ErrorKind::UnitsDontEval);
     // Comparisons read the bare side in its own default unit when that fits, else in the
@@ -77,11 +89,15 @@ fn unit_products_and_quotients() {
     close(ev("10 m/s", "m/s").unwrap(), 1000.0);
     close(ev("1 / 2 s", "Hz").unwrap(), 0.5);
     close(ev("3 kg * 2 m / s^2", "N").unwrap(), 600.0);
-    close(ev("1 N", "internalUnits").unwrap(), 100.0);
-    close(ev("1 mm^3", "internalUnits").unwrap(), 0.001);
-    close(ev("1 / 1 mm", "1/cm").unwrap(), 10.0);
+    close(ev("1 N", "").unwrap(), 100.0);
+    close(ev("1 mm^3", "").unwrap(), 0.001);
+    // A unit string has no numbers and does not start with an operator, so an inverse unit
+    // has no spelling: the unit string is checked before the expression.
+    close(ev("1 / 1 mm", "").unwrap(), 10.0);
+    assert_eq!(kind("1 / 1 mm", "1/cm"), ErrorKind::BadUnitString);
+    assert_eq!(kind("1 / 1 mm", "/mm"), ErrorKind::BadUnitString);
     // A unit power is a whole number from 1.
-    let e = ev("1 mm^-1", "1/cm").unwrap_err();
+    let e = ev("1 mm^-1", "mm").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
 }
 
@@ -148,7 +164,9 @@ fn negative_literal_with_offset_unit() {
 fn units_dont_eval() {
     assert_eq!(kind("1 mm + 1 kg", "mm"), ErrorKind::UnitsDontEval);
     // Comparisons do not check dimensions; the result's unit is the quotient of the sides.
-    assert_eq!(kind("1 mm > 1 s", ""), ErrorKind::UnitMismatch);
+    assert_eq!(ev("1 mm > 1 s", "").unwrap(), 0.0);
+    assert_eq!(ev("1 mm > 1 s", "m/s").unwrap(), 0.0);
+    assert_eq!(kind("1 mm > 1 s", "mm"), ErrorKind::UnitMismatch);
     assert_eq!(kind("max(1 mm; 1 s)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("if(1 > 0; 1 mm; 1 s)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("2 ^ (1 mm)", ""), ErrorKind::UnitsDontEval);
@@ -167,53 +185,40 @@ fn units_dont_eval() {
     assert_eq!(ev("1 mm and 1", "").unwrap(), 1.0);
     assert_eq!(ev("if(1 mm; 1; 2)", "").unwrap(), 1.0);
     assert_eq!(kind("'a' and true", ""), ErrorKind::UnitsDontEval);
-    // More distinct factors than a unit can hold.
+    // A unit holds any number of distinct factors (recorded with 17 and 18), in a literal's
+    // unit and in a product of quantities alike.
     let factors = [
-        "m",
-        "km",
-        "cm",
-        "mm",
-        "nm",
-        "pm",
-        "fm",
-        "am",
-        "dm",
-        "dam",
-        "hm",
-        "Mm",
-        "Gm",
-        "Tm",
-        "Pm",
-        "Em",
-        "micrometer",
-        "kg",
-        "s",
-        "A",
+        "m", "ft", "in", "yd", "mi", "s", "hr", "min", "g", "lbmass", "K", "N", "Pa", "J", "W",
+        "V", "Hz", "ohm",
     ];
-    assert!(factors.len() > cw_units::MAX_FACTORS);
-    // A literal's unit with more factors than a unit holds fails where it overflows; so does
-    // a product of quantities.
-    let product = format!("1 {}", factors.join("*"));
-    assert_eq!(kind(&product, ""), ErrorKind::FailedToParse);
-    let product = format!("1 {}", factors.join(" * 1 "));
-    assert_eq!(kind(&product, ""), ErrorKind::UnitsDontEval);
+    for (n, bits) in [(17, 0x4522_7769_d444_b433_u64), (18, 0x45f6_8ac4_af9d_ddf8)] {
+        let f = &factors[..n];
+        let literal = format!("1 {}", f.join("*"));
+        assert_eq!(ev(&literal, "").unwrap().to_bits(), bits, "{literal}");
+        let product = format!("1 {}", f.join(" * 1 "));
+        assert_eq!(ev(&product, "").unwrap().to_bits(), bits, "{product}");
+    }
 }
 
 #[test]
 fn unit_mismatch_against_expected() {
     let e = ev("1 kg", "mm").unwrap_err();
     assert_eq!(e.kind, ErrorKind::UnitMismatch);
-    assert_eq!(kind("1 mm", ""), ErrorKind::UnitMismatch);
+    // Empty units leave the result unconstrained.
+    close(ev("1 mm", "").unwrap(), 0.1);
     assert_eq!(kind("1 mm * 1 mm", "mm"), ErrorKind::UnitMismatch);
     assert_eq!(kind("'text'", "mm"), ErrorKind::UnitMismatch);
     assert_eq!(kind("1", "Text"), ErrorKind::UnitMismatch);
-    assert_eq!(kind("'text'", "internalUnits"), ErrorKind::UnitMismatch);
+    assert_eq!(kind("'text'", ""), ErrorKind::UnitMismatch);
 }
 
 #[test]
 fn bad_unit_string() {
     assert_eq!(kind("1", "furlong"), ErrorKind::BadUnitString);
-    assert_eq!(kind("1", "mm/"), ErrorKind::BadUnitString);
+    assert_eq!(kind("1", "1/mm"), ErrorKind::BadUnitString);
+    // A unit string is read up to its first error, so a trailing operator is ignored.
+    close(ev("1", "mm/").unwrap(), 0.1);
+    close(ev("1", "mm^2^2").unwrap(), 0.01);
 }
 
 #[test]
@@ -224,7 +229,7 @@ fn powers_and_roots() {
     close(ev("sqrt(4 m^2 / 1 s^2)", "m/s").unwrap(), 200.0);
     close(ev("(4 mm^2)^0.5", "mm").unwrap(), 0.2);
     close(ev("(2 mm)^(1+1)", "mm^2").unwrap(), 0.04);
-    close(ev("(2 mm)^-1", "1/mm").unwrap(), 5.0);
+    close(ev("(2 mm)^-1", "").unwrap(), 5.0);
     close(ev("(2 mm)^0", "").unwrap(), 1.0);
     assert_eq!(ev("2^10", "").unwrap(), 1024.0);
 }
