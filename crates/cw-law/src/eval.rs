@@ -271,8 +271,60 @@ fn multiple_data(
             };
             Ok(v.to_vec())
         }
+        // The mapped law: the law of item 0 at `(e − s)·x + s` for the range `s..e` of item 1.
+        Class::Map => {
+            let (s, e) = data.get(1).ok_or(NO_DATA)?.range();
+            let t = (e - s) * input(x, 0)? + s;
+            eval_p(p, held(0)?, &[t], side)
+        }
+        // The parameter on a curve item at the length given by law 2 from the parameter law 1
+        // gives.
+        Class::LengthParam if item.kind().type_id() == 3 => {
+            let start = first(p, held(1)?, x, side)?;
+            let len = first(p, held(2)?, x, side)?;
+            Ok(vec![g::curve_length_param(item, start, len)?])
+        }
+        // The parameter of the foot on a curve item of the point law 1 gives, near the
+        // parameter law 2 gives when there is one.
+        Class::Curveperp if item.kind().type_id() == 3 => {
+            let pos = point_of(&eval_p(p, held(1)?, x, side)?)?;
+            let guess = if data.len() == 3 {
+                Some(first(p, held(2)?, x, side)?)
+            } else {
+                None
+            };
+            Ok(vec![g::curve_point_perp(item, pos, guess)?])
+        }
+        // The parameters of the foot on a surface item of the point law 1 gives, near the
+        // parameters law 2 gives when there is one.
+        Class::Surfperp if item.kind() == DataKind::Surface => {
+            let pos = point_of(&eval_p(p, held(1)?, x, side)?)?;
+            let guess = if data.len() == 3 {
+                match eval_p(p, held(2)?, x, side)?.as_slice() {
+                    [u, v, ..] => Some([*u, *v]),
+                    _ => {
+                        return Err(LawError::Crash(
+                            "a law with fewer than two outputs gives parameters",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            Ok(g::surface_point_perp(item, pos, guess)?.to_vec())
+        }
         _ => Err(LawError::Unported(
             "evaluating a law over this kind of item",
+        )),
+    }
+}
+
+/// The first three outputs of a law, as a point.
+fn point_of(v: &[f64]) -> Result<[f64; 3]> {
+    match v {
+        [a, b, c, ..] => Ok([*a, *b, *c]),
+        _ => Err(LawError::Crash(
+            "a law with fewer than three outputs gives a point",
         )),
     }
 }

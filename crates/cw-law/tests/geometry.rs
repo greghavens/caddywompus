@@ -144,3 +144,81 @@ fn the_curvatures_of_a_surface_item() {
     assert_eq!(at("GAUSCUR(SURF1)", sphere())[0], 0.25 * 0.25);
     assert_eq!(at("MEANCUR(SURF1)", sphere())[0], 0.25);
 }
+
+#[test]
+fn lengths_and_feet_on_curve_items() {
+    // The line runs from (1, 2, 3) along (0, 0.6, 0.8) at scale 2 over [0, 5].
+    let lp = law_over("LENGTH_PARAM(EDGE1, X, 3)", line());
+    assert_eq!(evaluate(&lp, &[1.0], None).unwrap(), vec![2.5]);
+    // A length past the end stops at it.
+    assert_eq!(evaluate(&lp, &[4.5], None).unwrap(), vec![5.0]);
+    let perp = law_over("CURVEPERP(EDGE1, VEC(5, 2 + 1.2 * X, 3 + 1.6 * X))", line());
+    let t = evaluate(&perp, &[2.0], None).unwrap();
+    assert!((t[0] - 2.0).abs() < 1e-15, "{t:?}");
+    // Held to the curve's ends.
+    assert_eq!(evaluate(&perp, &[9.0], None).unwrap(), vec![5.0]);
+    let guessed = law_over("CURVEPERP(EDGE1, VEC(0, 2, 3), 1)", line());
+    assert_eq!(evaluate(&guessed, &[0.0], None).unwrap(), vec![0.0]);
+    // An ellipse: the length a quarter of the way round a circle of radius 2.
+    let lp = law_over("LENGTH_PARAM(EDGE1, 0, X)", circle());
+    let t = evaluate(&lp, &[std::f64::consts::PI], None).unwrap();
+    assert!((t[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-15, "{t:?}");
+}
+
+#[test]
+fn feet_on_surface_items() {
+    let plane = Plane::create(Point3::new(0.0, 0.0, 1.0), Vector3::new(0.0, 0.0, 1.0)).unwrap();
+    let full = cw_law::interval::Interval::new(-10.0, 10.0);
+    let item = LawData::with_surface(Surface::Plane(plane), full, full);
+    let p = evaluate(&law_over("SURF(SURF1)", item.clone()), &[0.25, -0.5], None).unwrap();
+    let perp = law_over("SURFPERP(SURF1, VEC(X, Y, 7))", item.clone());
+    let uv = evaluate(&perp, &[p[0], p[1]], None).unwrap();
+    assert!(
+        (uv[0] - 0.25).abs() < 1e-15 && (uv[1] + 0.5).abs() < 1e-15,
+        "{uv:?}"
+    );
+    // Held to the item's intervals.
+    let far = evaluate(&perp, &[1e3, -1e3], None).unwrap();
+    assert!(far.iter().all(|t| t.abs() == 10.0), "{far:?}");
+    // A torus foot, near a guess.
+    let torus = Torus::create(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        3.0,
+        1.0,
+    )
+    .unwrap();
+    let pi = cw_law::interval::Interval::new(-std::f64::consts::PI, std::f64::consts::PI);
+    let item = LawData::with_surface(Surface::Torus(torus), pi, pi);
+    let on = evaluate(&law_over("SURF(SURF1)", item.clone()), &[0.5, 1.0], None).unwrap();
+    let perp = law_over(
+        &format!("SURFPERP(SURF1, VEC({}, {}, {}))", on[0], on[1], on[2]),
+        item.clone(),
+    );
+    let uv = evaluate(&perp, &[0.0], None).unwrap();
+    assert!(
+        (uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 1.0).abs() < 1e-12,
+        "{uv:?}"
+    );
+    let guessed = law_over(
+        &format!(
+            "SURFPERP(SURF1, VEC({}, {}, {}), VEC(0.4, 0.9))",
+            on[0], on[1], on[2]
+        ),
+        item,
+    );
+    let uv = evaluate(&guessed, &[0.0], None).unwrap();
+    assert!(
+        (uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 1.0).abs() < 1e-12,
+        "{uv:?}"
+    );
+}
+
+#[test]
+fn a_mapped_law_reads_its_input_across_an_item_range() {
+    // The law of the first item at (e − s)·x + s for the second item's range s..e = 0..5.
+    let law = str_to_law(b"MAP(X^2, EDGE1)", &[Some(line())], &mut { Session::STOP })
+        .expect("reads")
+        .expect("gives a law");
+    assert_eq!(evaluate(&law, &[0.5], None).unwrap(), vec![6.25]);
+}

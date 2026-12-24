@@ -18,6 +18,8 @@ pub(crate) mod cubic;
 pub mod curve;
 #[allow(dead_code)]
 pub mod curve_function;
+/// Lengths along curves, parameters at a length and feet of perpendiculars.
+pub mod curve_length;
 #[allow(dead_code)]
 pub mod cvec;
 #[allow(dead_code)]

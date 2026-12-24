@@ -66,6 +66,116 @@ pub(crate) fn curve_eval(item: &LawData, t: f64, which: i32, side: i32) -> Resul
     }
 }
 
+/// A curve item's foot or length that is not worked out for its curve yet.
+const CURVE_UNPORTED: LawError =
+    LawError::Unported("the foot of a perpendicular or a length on this kind of curve");
+
+/// The parameter `len` along a curve item's curve from `start`.
+pub(crate) fn curve_length_param(item: &LawData, start: f64, len: f64) -> Result<f64> {
+    let (t, _) = curve_of(item)?
+        .length_param(start, len)
+        .ok_or(CURVE_UNPORTED)?;
+    Ok(t)
+}
+
+/// The parameter of the foot of the perpendicular from `pos` to a curve item's curve (near
+/// the parameter `guess` when given).
+pub(crate) fn curve_point_perp(item: &LawData, pos: [f64; 3], _guess: Option<f64>) -> Result<f64> {
+    Ok(curve_of(item)?.point_perp(pos).ok_or(CURVE_UNPORTED)?.param)
+}
+
+/// The kernel's interval of a law interval.
+fn kernel_interval(i: crate::interval::Interval) -> cw_geom::kernel::interval::Interval {
+    use crate::interval::Bound;
+    use cw_geom::kernel::interval::Bounds;
+    cw_geom::kernel::interval::Interval {
+        lo: i.low,
+        hi: i.high,
+        bounds: match i.bound {
+            Bound::Finite => Bounds::Both,
+            Bound::Below => Bounds::Below,
+            Bound::Above => Bounds::Above,
+            Bound::Infinite => Bounds::Neither,
+        },
+    }
+}
+
+/// Brings one parameter of a foot into the item's interval `within`: a parameter outside it
+/// (by more than the absolute resolution) on a periodic direction is moved by the surface's
+/// whole parameter range towards it, and kept so when that lands inside; otherwise it is held
+/// to the interval's ends.
+fn into_item_range(
+    t: &mut f64,
+    within: crate::interval::Interval,
+    periodic: bool,
+    range: &cw_geom::kernel::interval::Interval,
+) {
+    let k = kernel_interval(within);
+    if k.contains(*t, crate::interval::RESABS) {
+        return;
+    }
+    if periodic {
+        let moved = if k.lo <= *t {
+            if k.hi <= *t && *t != k.hi {
+                *t - range.length()
+            } else {
+                *t
+            }
+        } else {
+            range.length() + *t
+        };
+        if k.contains(moved, crate::interval::RESABS) {
+            *t = moved;
+            return;
+        }
+    }
+    if *t < k.lo {
+        *t = k.lo;
+    }
+    if k.hi < *t {
+        *t = k.hi;
+    }
+}
+
+/// The parameters of the foot of the perpendicular from `pos` to a surface item's surface:
+/// near `guess` when given, otherwise brought into the item's parameter intervals.
+pub(crate) fn surface_point_perp(
+    item: &LawData,
+    pos: [f64; 3],
+    guess: Option<[f64; 2]>,
+) -> Result<[f64; 2]> {
+    let s = surface_of(item)?;
+    let mut uv = match s {
+        KernelSurface::Spline { .. } => {
+            return Err(LawError::Unported(
+                "the foot of a perpendicular on a spline surface",
+            ));
+        }
+        KernelSurface::Plane { .. } => s.param(pos, None),
+        _ => {
+            let (foot, _) = s.point_perp(pos, guess).ok_or(SURFACE_NOT_EVALUATED)?;
+            s.param(foot, guess)
+        }
+    };
+    if guess.is_none() {
+        let (mut u, mut v) = (uv[0], uv[1]);
+        into_item_range(
+            &mut u,
+            item.surface_range(0),
+            s.periodic_u(),
+            &s.param_range_u(),
+        );
+        into_item_range(
+            &mut v,
+            item.surface_range(1),
+            s.periodic_v(),
+            &s.param_range_v(),
+        );
+        uv = [u, v];
+    }
+    Ok(uv)
+}
+
 /// The kernel's error for the curvature of a parameter curve.
 const NO_PCURVE_CURVATURE: LawError = LawError::Hard(0x1773c);
 
