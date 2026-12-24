@@ -8,7 +8,7 @@
 //! directions it names are converted into each body's own frame at creation, so the
 //! constraint follows the bodies from then on.
 //!
-//! Creation only adds a constraint. [`SketchVcsInterface::solve_new`] then moves it in
+//! Creation only adds a constraint. [`SketchSolverInterface::solve_new`] then moves it in
 //! with the least-motion solve at the sketch tolerance and reports the outcome:
 //! solved, over-constrained (the constraint is implied by the others), or failed.
 
@@ -33,11 +33,11 @@ pub enum SolveOutcome {
 
 /// The sketch's solver interface over one system.
 #[derive(Clone, Debug, Default)]
-pub struct SketchVcsInterface {
+pub struct SketchSolverInterface {
     system: ConstraintSystem,
 }
 
-impl SketchVcsInterface {
+impl SketchSolverInterface {
     /// An interface over an empty system.
     #[must_use]
     pub fn new() -> Self {
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn local_coordinates_follow_the_body_frame() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let b = s.create_rbody((1.0, 2.0), std::f64::consts::FRAC_PI_2);
         let l = s.local_point(b, (1.0, 3.0)).expect("local");
         assert!((l.x - 1.0).abs() <= TOL && l.y.abs() <= TOL);
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_new_distance_moves_the_free_point_and_a_repeat_is_over_constrained() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let a = s.create_rbody((0.0, 0.0), 0.0);
         s.ground(a).expect("ground");
         let b = s.create_rbody((3.0, 0.0), 0.0);
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_parallel_to_a_grounded_axis_turns_the_line() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let axis = s.create_rbody((0.0, 0.0), 0.0);
         s.ground(axis).expect("ground");
         let line = s.create_rbody((0.0, 0.0), 0.2);
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_triangle_side_no_triangle_can_have_fails() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let a = s.create_rbody((0.0, 0.0), 0.0);
         let b = s.create_rbody((3.0, 0.0), 0.0);
         let c = s.create_rbody((3.0, 4.0), 0.0);
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn equal_circles_share_the_radius() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let c1 = s.variable_circle((0.0, 0.0), 1.0).expect("c1");
         s.set_invariable(c1, true).expect("fix c1");
         let c2 = s.variable_circle((5.0, 0.0), 2.0).expect("c2");

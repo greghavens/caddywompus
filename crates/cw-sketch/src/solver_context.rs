@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use cw_solver::constraints::DistanceMode;
-use cw_solver::interface::{SketchVcsInterface, SolveOutcome};
+use cw_solver::interface::{SketchSolverInterface, SolveOutcome};
 
 use crate::constraints::GeometricConstraint;
 use crate::dimension_form::ConstraintGraph;
@@ -86,7 +86,7 @@ fn failed() -> SketchError {
 
 /// The sketch put into a solver system.
 pub(crate) struct SolverContext {
-    iface: SketchVcsInterface,
+    iface: SketchSolverInterface,
     geometry: BTreeMap<EntityId, Solver>,
     /// Grounded axis bodies by direction.
     axes: Vec<(Xy, usize)>,
@@ -566,7 +566,7 @@ impl Sketch {
         constant: BTreeMap<EntityId, f64>,
     ) -> Option<SolverContext> {
         let mut ctx = SolverContext {
-            iface: SketchVcsInterface::new(),
+            iface: SketchSolverInterface::new(),
             geometry: BTreeMap::new(),
             axes: Vec::new(),
             helpers: BTreeMap::new(),
