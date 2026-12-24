@@ -249,26 +249,24 @@ impl Environment {
         }
     }
 
-    /// The rotation for a scene whose up axis is `up` (+Y or +Z), turned about it by
-    /// `angle` radians.
+    /// The world → map rotation of a scene whose up axis is +Z (as scene files are written),
+    /// with the environment turned by `center_angle` radians.
+    ///
+    /// The renderer's frame has y up and is reached by exchanging y and z (a reflection: the
+    /// map's azimuth runs clockwise seen from above). The map then turns about its up axis by
+    /// `π/2 − center_angle`.
     #[must_use]
-    pub fn rotation(z_up: bool, angle: f32) -> [f32; 9] {
-        let (s, c) = angle.sin_cos();
-        // Rotate about the map's up (y) by `angle`, after bringing world up to y.
-        let spin = [c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c];
-        let base = if z_up {
-            // World z → map y, world y → map −z.
-            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
-        } else {
-            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
-        };
-        let mut out = [0.0f32; 9];
-        for r in 0..3 {
-            for col in 0..3 {
-                out[r * 3 + col] = (0..3).map(|k| spin[r * 3 + k] * base[k * 3 + col]).sum();
-            }
-        }
-        out
+    pub fn rotation(center_angle: f32) -> [f32; 9] {
+        let (s, c) = (std::f32::consts::FRAC_PI_2 - center_angle).sin_cos();
+        // Turn about map y; the y ↔ z exchange is folded into the columns.
+        [c, -s, 0.0, 0.0, 0.0, 1.0, s, c, 0.0]
+    }
+
+    /// The map's value in world direction `d`, without the gain (the ground's de-lighting
+    /// reads the map itself).
+    #[must_use]
+    pub fn map_value(&self, d: V3) -> V3 {
+        self.map.lookup(mat3_mul(&self.to_map, d))
     }
 
     /// The radiance arriving from world direction `d`.
@@ -503,11 +501,21 @@ mod tests {
 
     #[test]
     fn environment_rotation_sends_up_to_map_up() {
-        let m = Environment::rotation(true, 0.7);
+        let m = Environment::rotation(0.7);
         let up = mat3_mul(&m, V3::new(0.0, 0.0, 1.0));
         assert!((up - V3::new(0.0, 1.0, 0.0)).length() < 1.0e-6);
         let back = mat3_tmul(&m, up);
         assert!((back - V3::new(0.0, 0.0, 1.0)).length() < 1.0e-6);
+        // A reflection: the determinant is −1.
+        let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        assert!((det + 1.0).abs() < 1.0e-6);
+        // At a centre angle of π/2 world +x looks along map +x.
+        let x = mat3_mul(
+            &Environment::rotation(std::f32::consts::FRAC_PI_2),
+            V3::new(1.0, 0.0, 0.0),
+        );
+        assert!((x - V3::new(1.0, 0.0, 0.0)).length() < 1.0e-6);
     }
 
     #[test]

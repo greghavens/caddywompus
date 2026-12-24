@@ -314,7 +314,7 @@ pub fn radiance(scene: &Scene, camera_ray: Ray, rng: &mut Rng, clamp: f32) -> Sa
         }
         let material = &scene.materials[mat_index];
         let env = &scene.environment;
-        let shaded = material.shade(&sp, &|d| env.map.lookup(d));
+        let shaded = material.shade(&sp, &|d| env.map_value(d));
         let wo = -ray.dir;
         if shaded.emission.max_component() > 0.0 {
             l += throughput * shaded.emission;
