@@ -5,7 +5,7 @@
 
 use super::bsdf::Bsdf;
 use super::bvh::Hit;
-use super::material::ShadingPoint;
+use super::material::{Material, ShadingPoint};
 use super::rng::Rng;
 use super::scene::{Background, Scene};
 use super::subsurface::Medium;
@@ -120,8 +120,14 @@ pub fn shading_point(scene: &Scene, hit: &Hit, ray: &Ray) -> (ShadingPoint, usiz
 }
 
 /// The nearest surface along `ray` that its material does not cull, with the colour lost
-/// passing culled surfaces (always one: culling is all or nothing).
-fn trace(scene: &Scene, ray: &Ray, rng: &mut Rng) -> Option<(Hit, ShadingPoint, usize, bool)> {
+/// passing culled surfaces (always one: culling is all or nothing). A matte ground is seen only
+/// by camera rays (`primary`); other rays pass it.
+fn trace(
+    scene: &Scene,
+    ray: &Ray,
+    primary: bool,
+    rng: &mut Rng,
+) -> Option<(Hit, ShadingPoint, usize, bool)> {
     let mut origin = ray.origin;
     for _ in 0..MAX_PASS {
         let r = Ray {
@@ -130,7 +136,9 @@ fn trace(scene: &Scene, ray: &Ray, rng: &mut Rng) -> Option<(Hit, ShadingPoint, 
         };
         let hit = scene.bvh.nearest(&r, 0.0, f32::INFINITY)?;
         let (sp, mat, ground) = shading_point(scene, &hit, &r);
-        if !scene.materials[mat].cull(&sp, rng.next_f32()) {
+        let m = &scene.materials[mat];
+        let passed = !primary && matches!(m, Material::Ground(g) if g.matte);
+        if !passed && !m.cull(&sp, rng.next_f32()) {
             return Some((hit, sp, mat, ground));
         }
         origin = offset(sp.p, sp.ng, ray.dir);
@@ -225,7 +233,7 @@ pub fn radiance(scene: &Scene, camera_ray: Ray, rng: &mut Rng, clamp: f32) -> Sa
     let mut feature_set = false;
     let mut depth = 0;
     while depth < MAX_DEPTH {
-        let hit = trace(scene, &ray, rng);
+        let hit = trace(scene, &ray, primary, rng);
         // Media along the segment.
         if let Some(m) = medium {
             let seg = hit.as_ref().map_or(f32::INFINITY, |h| h.0.t);

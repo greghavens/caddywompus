@@ -366,6 +366,8 @@ pub struct Ground {
     pub fade_scales: [f32; 3],
     /// The tone mapper (for the LDR colour).
     pub tone: ToneMap,
+    /// A matte object: seen by camera rays only (the solid-colour ground).
+    pub matte: bool,
 }
 
 /// A material.

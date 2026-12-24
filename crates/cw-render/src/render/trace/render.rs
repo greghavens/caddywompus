@@ -21,7 +21,7 @@ use super::denoise::{self, Features};
 use super::integrator::{self, Sample};
 use super::rng::Rng;
 use super::scene::Scene;
-use super::tonemap::{CurveTable, LOG_MAX, SHIFT};
+use super::tonemap::{LOG_MAX, SHIFT, approx_exp2, approx_log2};
 use super::vec::V3;
 
 /// Render options.
@@ -141,15 +141,10 @@ const WARM_UP: u32 = 5;
 /// Most samples a tile takes in one iteration.
 const MAX_PER_ITERATION: i32 = 16;
 
-/// Base-2 logarithm.
-fn log2(x: f32) -> f32 {
-    x.log2()
-}
-
 /// The display value (0..255) of radiance `x` at exposure `s` for the noise measure.
 fn measure_display(x: f32, s: f32) -> f32 {
-    let l = (log2((s * x).abs()) * (1.0 / 2.2)).clamp(-127.0, 127.0);
-    (l.exp2() * 255.0).min(255.0)
+    let l = approx_log2(s * x) * (1.0 / 2.2);
+    (approx_exp2(l) * 255.0).min(255.0)
 }
 
 /// A tile's noise ratio from the means of its two sample halves, `a` and `b` (one per
@@ -184,7 +179,7 @@ pub fn geometric_mean_luminance(pixels: &[V3]) -> f32 {
     for p in pixels {
         let l = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z;
         if l > 1.0e-5 {
-            sum += log2(l + 1.0e-5);
+            sum += approx_log2(l + 1.0e-5);
             n += 1;
         }
     }
@@ -193,7 +188,7 @@ pub fn geometric_mean_luminance(pixels: &[V3]) -> f32 {
     }
     #[allow(clippy::cast_precision_loss)]
     let m = (sum / n as f32).clamp(-127.0, 127.0);
-    m.exp2()
+    approx_exp2(m)
 }
 
 /// The exposure key of the tiles' geometric mean luminances: their log-luminances in 1024
@@ -207,7 +202,7 @@ pub fn exposure_key(tiles: &[f32]) -> f32 {
     for &v in tiles {
         if v > 1.0e-5 {
             counted += 1;
-            let l = log2(v + 1.0e-5);
+            let l = approx_log2(v + 1.0e-5);
             #[allow(clippy::cast_possible_truncation)]
             let bin = if l < -16.0 {
                 0
@@ -249,7 +244,7 @@ pub fn exposure_key(tiles: &[f32]) -> f32 {
     }
     #[allow(clippy::cast_precision_loss)]
     let mean = sum / tiles.len().max(1) as f32;
-    mean.clamp(-127.0, 127.0).exp2()
+    approx_exp2(mean)
 }
 
 /// Samples per tile for the next iteration by noise-ratio bin, from the fraction of measured
@@ -493,8 +488,7 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
     let start = Instant::now();
     let (w, h) = (opts.width, opts.height);
     let n = w * h;
-    let table = CurveTable::new();
-    let tone = |c: V3| scene.tone.apply(&table, c);
+    let tone = |c: V3| scene.tone.apply(c);
     #[allow(clippy::cast_possible_truncation)]
     let white = 10f32.powf(LOG_MAX as f32) * SHIFT / scene.tone.factor();
     let clamp = outlier_clamp(opts.target_pnr) * white;

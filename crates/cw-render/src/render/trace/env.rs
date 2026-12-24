@@ -433,32 +433,44 @@ impl LatLong {
         self.lookup_uv(u, v)
     }
 
-    /// The cosine-weighted mean radiance over the hemisphere around `up` (map frame): the
-    /// irradiance divided by π.
+    /// The cosine-weighted mean radiance of the upper hemisphere (map +y): the sky's
+    /// irradiance divided by π. Each row of the upper half weighs `cos(lat) · sin(lat)` at its
+    /// centre latitude; the sums are taken in double precision.
     #[must_use]
-    pub fn hemisphere_mean(&self, up: V3) -> V3 {
-        let mut sum = V3::ZERO;
+    pub fn sky_color(&self) -> V3 {
+        let h = self.height;
+        let mut sum = [0.0f64; 3];
         let mut weight = 0.0f64;
-        for y in 0..self.height {
+        for r in 0..h / 2 {
             #[allow(clippy::cast_precision_loss)]
-            let v = (y as f32 + 0.5) / self.height as f32;
-            let sin_t = (v * PI).sin();
-            for x in 0..self.width {
-                #[allow(clippy::cast_precision_loss)]
-                let u = (x as f32 + 0.5) / self.width as f32;
-                let d = Self::direction(u, v);
-                let c = d.dot(up);
-                if c > 0.0 {
-                    sum += self.texels[y * self.width + x] * (c * sin_t);
-                }
-                weight += f64::from(sin_t);
+            let lat = ((r as f64 + 0.5) / h as f64 - 0.5) * std::f64::consts::PI;
+            let w = lat.cos() * (std::f64::consts::FRAC_PI_2 - lat).cos();
+            for t in &self.texels[r * self.width..(r + 1) * self.width] {
+                sum[0] += f64::from(t.x) * w;
+                sum[1] += f64::from(t.y) * w;
+                sum[2] += f64::from(t.z) * w;
+                weight += w;
             }
         }
-        // ∫ L cos dω / π over the hemisphere, with dω = sinθ dθ dφ; the full-sphere weight
-        // sum stands for 4π.
+        if weight == 0.0 {
+            return V3::ZERO;
+        }
         #[allow(clippy::cast_possible_truncation)]
-        let k = (4.0 / weight) as f32;
-        sum * k
+        let c = sum.map(|s| (s / weight) as f32);
+        V3::new(c[0], c[1], c[2])
+    }
+
+    /// The gain that makes the sky give `illuminance` on a level surface: `illuminance` over π
+    /// times the sky colour's luminance, at least 1e-6; 1 for a negative illuminance or a
+    /// black sky.
+    #[must_use]
+    pub fn illuminance_gain(&self, illuminance: f32) -> f32 {
+        let s = self.sky_color();
+        let lum = 0.212_671 * s.x + 0.715_16 * s.y + 0.072_169 * s.z;
+        if illuminance < 0.0 || lum <= 0.0 {
+            return 1.0;
+        }
+        (illuminance / (lum * PI)).max(1.0e-6)
     }
 }
 
@@ -653,13 +665,16 @@ mod tests {
     }
 
     #[test]
-    fn constant_map_hemisphere_mean() {
+    fn constant_map_sky_color_and_gain() {
         let m = LatLong {
             width: 64,
             height: 32,
             texels: vec![V3::splat(2.0); 64 * 32],
         };
-        let e = m.hemisphere_mean(V3::new(0.0, 1.0, 0.0));
-        assert!((e.x - 2.0).abs() < 0.02, "{e:?}");
+        let e = m.sky_color();
+        assert!((e.x - 2.0).abs() < 1.0e-5, "{e:?}");
+        // 1000 lx from a sky of luminance 2.
+        assert!((m.illuminance_gain(1000.0) - 1000.0 / (2.0 * PI)).abs() < 1.0e-2);
+        assert_eq!(m.illuminance_gain(-1.0), 1.0);
     }
 }

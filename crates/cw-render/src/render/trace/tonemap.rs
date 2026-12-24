@@ -2,14 +2,16 @@
 //!
 //! The renderer uses a camera-curve tone mapper. Radiance `L` is first scaled by the exposure
 //! factor `e = 2^EV` and divided by the 18 % grey point, then taken to `log10` and normalised
-//! over the curve's range [−2.1525, 1.1638]; the curve maps that position to the display value.
-//! The curve is given by its inverse, a pair of rational cubics that the backdrop and ground
-//! shaders also use to turn a display colour back into radiance (so a solid background shows
-//! exactly the colour asked for). The forward curve is that inverse inverted numerically.
+//! over the curve's range [−2.1525, 1.1638]; a polynomial in that position (clamped to [0, 1])
+//! gives the display value. The backdrop and ground shaders turn a display colour back into
+//! radiance through a pair of rational cubics fitted to the curve's inverse.
 //!
-//! The colour-preserving variant tone maps the luminance with the sigmoid
-//! `T(x) = a − b / (1 + c·x^d)` and scales the colour by the luminance ratio, then applies a
-//! 2.2 gamma.
+//! The colour-preserving variant caps each channel at 3, tone maps the luminance with the
+//! sigmoid `T(x) = a − b / (1 + c·x^d)`, scales the colour by the luminance ratio and applies
+//! a 2.2 gamma.
+//!
+//! Logarithms and powers of two go through the renderer's own fast approximations
+//! ([`approx_log2`], [`approx_exp2`]) so that the display values come out the same.
 
 // The curve constants are kept exactly as the curve was published, digit for digit.
 #![allow(clippy::excessive_precision)]
@@ -63,67 +65,50 @@ pub fn reverse_curve(y: f32) -> f32 {
     }
 }
 
-/// The forward curve: normalised log position (clamped to [0, 1]) → display value in [0, 1].
+/// The renderer's fast base-2 logarithm (of `|x|`): the exponent plus a polynomial in the
+/// mantissa.
+#[must_use]
+pub fn approx_log2(x: f32) -> f32 {
+    let bits = x.to_bits() & 0x7fff_ffff;
+    let m = f32::from_bits(bits & 0x007f_ffff | 0x3f80_0000);
+    #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+    let e = (((bits & 0x7f80_0000) >> 23) as i32 - 127) as f32;
+    let p = ((((-0.034_436_006 * m + 0.318_213_37) * m - 1.231_530_3) * m + 2.598_845_2) * m
+        - 3.324_199)
+        * m
+        + 3.115_79;
+    p * (m - 1.0) + e
+}
+
+/// The renderer's fast power of two (argument clamped to ±127): a polynomial in the fraction
+/// times the power of the nearest lower integer.
+#[must_use]
+pub fn approx_exp2(x: f32) -> f32 {
+    let x = x.clamp(-127.0, 127.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let i = (x - 0.5).round_ties_even() as i32;
+    #[allow(clippy::cast_precision_loss)]
+    let f = x - i as f32;
+    let p = ((((0.001_877_576_7 * f + 0.008_989_34) * f + 0.055_826_318) * f + 0.240_153_61) * f
+        + 0.693_153_1)
+        * f
+        + 0.999_999_94;
+    #[allow(clippy::cast_sign_loss)]
+    let scale = f32::from_bits(((i + 127).clamp(0, 255) as u32) << 23);
+    p * scale
+}
+
+/// The camera curve: normalised log position (clamped to [0, 1]) → display value in [0, 1].
 #[must_use]
 pub fn curve(s: f32) -> f32 {
-    // The inverse rises from 0 at y = 0 to about 1.001 at y = 1.
-    if s <= 0.0 {
-        return 0.0;
-    }
-    if s >= reverse_curve(1.0) {
-        return 1.0;
-    }
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        if reverse_curve(mid) < s {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-/// A precomputed table of the forward curve for speed.
-#[derive(Clone, Debug)]
-pub struct CurveTable {
-    values: Vec<f32>,
-}
-
-const CURVE_STEPS: usize = 4096;
-
-impl Default for CurveTable {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl CurveTable {
-    /// Tabulates the curve.
-    #[must_use]
-    pub fn new() -> Self {
-        let values = (0..=CURVE_STEPS)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                let s = i as f32 / CURVE_STEPS as f32;
-                curve(s)
-            })
-            .collect();
-        Self { values }
-    }
-
-    /// The curve at `s` (linear between table points).
-    #[must_use]
-    pub fn at(&self, s: f32) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let f = s.clamp(0.0, 1.0) * CURVE_STEPS as f32;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let i = (f as usize).min(CURVE_STEPS - 1);
-        #[allow(clippy::cast_precision_loss)]
-        let t = f - i as f32;
-        self.values[i] * (1.0 - t) + self.values[i + 1] * t
-    }
+    let s = s.clamp(0.0, 1.0);
+    let s2 = s * s;
+    let s4 = s2 * s2;
+    let y = (2.907_698_4 - s * 14.690_442) * s2
+        + (0.001 - s * 0.145_852_54)
+        + (35.017_517 - s * 25.128_168) * s4
+        + s4 * s4 * 3.041_410_7;
+    y.clamp(0.0, 1.0)
 }
 
 /// The tone mapper's settings.
@@ -174,33 +159,31 @@ impl ToneMap {
     /// The exposure factor.
     #[must_use]
     pub fn factor(&self) -> f32 {
-        self.ev.exp2()
+        approx_exp2(self.ev)
     }
 
     /// Radiance → display value (each channel in [0, 1]).
     #[must_use]
-    pub fn apply(&self, table: &CurveTable, l: V3) -> V3 {
+    pub fn apply(&self, l: V3) -> V3 {
         let e = self.factor();
         if self.color_preserving {
-            let c = l * e;
+            // Each channel at most 3, the sigmoid on the luminance, the channels scaled by its
+            // ratio, then gamma 2.2.
+            let c = (l * e).map(|v| v.min(3.0));
             let lum = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
-            let c = if lum > 0.0 {
-                c * (sigmoid(lum).max(0.0) / lum)
-            } else {
-                V3::ZERO
-            };
-            return c.map(|v| v.clamp(0.0, 1.0).powf(1.0 / 2.2));
+            let y = (1.0592 - 1.0631 / (approx_exp2(approx_log2(lum) * 1.5823) * 4.5805 + 1.0))
+                .clamp(0.0, 1.0);
+            let k = y / (lum + f32::EPSILON);
+            return (c * k).map(|v| approx_exp2(approx_log2(v.clamp(0.0, 1.0)) * (1.0 / 2.2)));
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let span = (LOG_MAX - LOG_MIN) as f32;
-        #[allow(clippy::cast_possible_truncation)]
-        let lo = LOG_MIN as f32;
+        // The constants as the renderer has them: 1 / grey, log10 2, −(low end), 1 / range.
         l.map(|v| {
-            let x = v * e / SHIFT;
+            let x = v * e * 5.555_555_3;
             if x <= 0.0 {
                 return 0.0;
             }
-            table.at((x.log10() - lo) / span)
+            #[allow(clippy::approx_constant)]
+            curve((approx_log2(x) * 0.301_03 + 2.152_529_2) * 0.301_538_94)
         })
     }
 
@@ -235,28 +218,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curve_inverts_the_reverse_curve() {
-        for y in [0.05f32, 0.2, 0.5, 0.698, 0.9, 0.99, 0.995] {
-            let s = reverse_curve(y);
-            assert!((curve(s) - y).abs() < 1.0e-5, "{y}");
+    fn fast_log_and_power_are_close() {
+        for x in [1.0e-6f32, 0.18, 1.0, 3.7, 1234.5] {
+            assert!((approx_log2(x) - x.log2()).abs() < 2.0e-4, "{x}");
         }
-        assert_eq!(curve(0.0), 0.0);
+        for x in [-20.0f32, -9.0, -0.3, 0.0, 0.7, 12.0] {
+            assert!((approx_exp2(x) / x.exp2() - 1.0).abs() < 1.0e-4, "{x}");
+        }
+    }
+
+    #[test]
+    fn reverse_curve_fits_the_curve() {
+        // The shaders' reverse is a fit: within 1.5% of the display range.
+        for y in [0.05f32, 0.2, 0.5, 0.698, 0.9, 0.99] {
+            let s = reverse_curve(y);
+            assert!((curve(s) - y).abs() < 0.015, "{y}: {}", curve(s));
+        }
+        assert!((curve(0.0) - 0.001).abs() < 1.0e-7);
         assert_eq!(curve(2.0), 1.0);
     }
 
     #[test]
-    fn background_round_trips_to_its_byte() {
-        // A solid background of 178 shows as 178 after the forward mapping.
+    fn written_ground_colour_shows_as_its_grey() {
+        // The ground radiance a scene writer stores for grey 178 at exposure −8.974 shows as
+        // 178 (as the far ground does in the renderer's image).
         let tm = ToneMap {
-            ev: -9.0,
+            ev: -8.974,
             color_preserving: false,
         };
-        let table = CurveTable::new();
-        let c = V3::splat(178.0 / 255.0);
-        let l = tm.reverse(c);
-        let back = tm.apply(&table, l);
+        let l = display_to_scene_radiance([178; 3], -8.974);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let byte = (back.x * 255.0 + 0.5) as u8;
+        let byte = (tm.apply(l).x * 255.0 + 0.5) as u8;
         assert_eq!(byte, 178);
     }
 

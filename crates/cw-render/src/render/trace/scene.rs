@@ -291,10 +291,11 @@ impl Environment {
         self.sampler.pdf(u, v)
     }
 
-    /// The mean radiance over the hemisphere around world `up` (irradiance / π).
+    /// The sky colour of the map (its upper hemisphere: [`LatLong::sky_color`]), which the
+    /// rotation turns to the scene's up.
     #[must_use]
-    pub fn sky_color(&self, up: V3) -> V3 {
-        self.map.hemisphere_mean(mat3_mul(&self.to_map, up))
+    pub fn sky_color(&self) -> V3 {
+        self.map.sky_color()
     }
 }
 
