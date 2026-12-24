@@ -386,7 +386,7 @@ pub(crate) fn tweak_with_sides(
             coedge.pcurve = None;
         }
     }
-    let out = BRepBody::from_built_topology(Topology::from_parts(parts));
+    let out = body.with_edited_topology(Topology::from_parts(parts));
     if crate::body_ops::is_solid_body(body) {
         let m = crate::body_ops::measure(&out).map_err(|_| TweakError::TopologyChange)?;
         if m.volume <= 0.0 {

@@ -3585,10 +3585,12 @@ fn split_face_direction_must_be_straight_or_flat() {
         Some(cw_geom::Curve3D::Line(_))
     ));
 
+    // The tool body is not registered: the split itself is not computed,
+    // only the direction rule is under test.
     let input_with = |direction: SplitFaceDirection| {
         let mut input = SplitFaceFeatures::create_input(
             vec![FaceId::new(0)],
-            SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1))),
+            SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(7))),
             false,
         );
         // The setter takes any non-null direction.

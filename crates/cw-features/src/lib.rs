@@ -69,6 +69,7 @@ pub mod extent;
 pub mod extrude;
 pub mod extrude_add;
 pub(crate) mod extrude_solid;
+pub(crate) mod face_split;
 pub mod feature;
 pub mod fillet;
 pub mod form;

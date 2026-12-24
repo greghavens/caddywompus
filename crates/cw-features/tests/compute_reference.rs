@@ -343,6 +343,62 @@ mod split_body {
 // Mirror
 // ---------------------------------------------------------------------------
 
+mod split_face {
+    use super::*;
+    use cw_features::add_split_face;
+    use cw_features::body_ops::face_outer_polyline;
+    use cw_features::extent::PlaneId;
+    use cw_features::split::{SplitFaceFeatures, SplitTool, SplitToolSource};
+    use cw_geom::Plane;
+    use cw_topology::FaceId;
+
+    /// The top of the box split by the YZ plane: one body of 7 faces, 15
+    /// edges and 10 vertices, the same volume and area; the top's two halves
+    /// are 8 cm² each, the half behind the plane (x < 0) keeping the face.
+    #[test]
+    fn the_top_splits_along_the_yz_plane() {
+        let body = std_box();
+        let top: FaceId = body
+            .faces()
+            .into_iter()
+            .find(|f| face_outer_polyline(&body, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0)))
+            .unwrap();
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body);
+        comp.register_plane_geometry(
+            PlaneId::new(1),
+            Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let mut input = SplitFaceFeatures::create_input(
+            vec![top],
+            SplitToolSource::Entity(SplitTool::ConstructionPlane(PlaneId::new(1))),
+            true,
+        );
+        let id = add_split_face(&mut comp, &mut input).unwrap();
+        assert!(comp.computed(id).is_some());
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 32.0, 64.0, [7, 15, 10]);
+        let split = comp.body_geometry(BodyId::new(0)).unwrap();
+        let halves: Vec<FaceId> = split
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                face_outer_polyline(split, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0))
+            })
+            .collect();
+        assert_eq!(halves.len(), 2);
+        for h in &halves {
+            let area = split.face_evaluator(*h).unwrap();
+            use cw_math::eval::SurfaceEvaluator;
+            assert!((area.area().unwrap() - 8.0).abs() < TOL);
+        }
+        let kept = face_outer_polyline(split, top).unwrap();
+        assert!(kept.iter().all(|q| q.x <= 1e-12));
+    }
+}
+
 mod mirror {
     use super::*;
     use cw_features::extent::PlaneId;

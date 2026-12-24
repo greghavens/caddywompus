@@ -1251,6 +1251,19 @@ fn create_split_face(
         check_direction_geometry(comp, direction)?;
     }
 
+    // The split runs as part of the creation: a tool that divides no face
+    // fails the add and leaves no feature.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = crate::split_compute::plan_split_face(
+        comp,
+        &inputs,
+        &input.faces_to_split,
+        &tool,
+        input.is_splitting_tool_extended,
+        input.split_type,
+        split_direction(input.split_type, input.direction_entity.as_ref()),
+    )?;
+
     let id = comp.add_feature_with_roles(FeatureClass::SplitFace, &[]);
 
     // The state is stored on parametric designs only (the §7.3/§12.1 state
@@ -1259,7 +1272,9 @@ fn create_split_face(
     if comp.is_parametric_component() {
         let state = SplitFaceState::new(input, &tool);
         comp.set_split_face_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
 
     Ok(id)
 }
@@ -1309,6 +1324,30 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(state) = comp.split_body_state(id).cloned() {
         recompute_split_body(comp, id, &state);
     }
+    if let Some(state) = comp.split_face_state(id).cloned() {
+        crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+            crate::split_compute::plan_split_face(
+                comp,
+                inputs,
+                state.faces_to_split(),
+                &state.splitting_tool,
+                state.is_splitting_tool_extended,
+                state.split_type,
+                split_direction(state.split_type, state.direction_entity.as_ref()),
+            )
+        });
+    }
+}
+
+/// The direction a split face projects its tool along: the direction entity
+/// in the along-vector mode, none otherwise.
+fn split_direction(
+    split_type: SplitFaceSplitTypes,
+    direction: Option<&SplitFaceDirection>,
+) -> Option<&SplitFaceDirection> {
+    (split_type == SplitFaceSplitTypes::AlongVectorSplitType)
+        .then_some(direction)
+        .flatten()
 }
 
 /// Recomputes a split body after an edit made at its timeline position:
