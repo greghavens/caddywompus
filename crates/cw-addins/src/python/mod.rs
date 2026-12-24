@@ -30,6 +30,7 @@
 
 pub mod commands;
 pub mod native;
+pub mod repl;
 
 use std::ffi::{CString, c_int};
 use std::path::{Path, PathBuf};
