@@ -12,6 +12,7 @@ pub mod flat_pattern;
 pub mod fst;
 pub mod iges;
 pub mod mesh;
+pub mod native_cad;
 pub mod obj;
 pub mod pc3;
 pub mod pdf;
