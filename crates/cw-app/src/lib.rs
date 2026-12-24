@@ -47,6 +47,7 @@ pub mod shell;
 pub mod shortcuts;
 pub mod sketch_tools;
 pub mod snap;
+pub mod text_palette;
 pub mod theme;
 pub mod timeline;
 pub mod toolbars;

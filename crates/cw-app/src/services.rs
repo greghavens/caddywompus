@@ -54,6 +54,8 @@ use crate::documents::Documents;
 
 /// The file the MCP server settings are kept in, in the configuration folder.
 pub const MCP_SETTINGS_FILE: &str = "mcp-server.json";
+/// The Python-mode line the palette runs as a text command rather than as Python.
+pub const PYTHON_OFF_LINE: &str = "Options.Set WantToRunPythonInTCW OFF";
 /// The application log file, in the data folder.
 pub const LOG_FILE: &str = "caddywompus.log";
 
@@ -372,6 +374,32 @@ impl Services {
         lend_active(&self.lent, documents, |_| {
             processor.execute(line, Origin::Palette)
         })
+    }
+
+    /// The folders the services use.
+    #[must_use]
+    pub fn folders(&self) -> &ServiceFolders {
+        &self.folders
+    }
+
+    /// Runs one line queued by the Text Commands palette in `mode`, with the active document
+    /// lent. Text lines go through the processor. Python lines go to the palette's Python
+    /// prompt, except the line that switches the palette back to text commands, which runs
+    /// as a text command. The result reaches the palette through the processor's result
+    /// event.
+    pub fn run_palette_task(&mut self, line: &str, mode: PaletteMode, documents: &mut Documents) {
+        let processor = Rc::clone(&self.processor);
+        lend_active(&self.lent, documents, |_| match mode {
+            PaletteMode::Text => {
+                processor.execute(line, Origin::Palette);
+            }
+            PaletteMode::Python if line == PYTHON_OFF_LINE => {
+                processor.execute(line, Origin::Palette);
+            }
+            PaletteMode::Python => {
+                python::repl::execute_line(line, true, Some(&processor));
+            }
+        });
     }
 
     /// Runs a text command from outside the palette (the command line's `--execute`), with

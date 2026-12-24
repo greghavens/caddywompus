@@ -375,6 +375,8 @@ pub struct Shell {
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
     /// The scripting, MCP and compute services, once started.
     pub services: Option<crate::services::Services>,
+    /// The Text Commands palette, once the services run.
+    pub(crate) text_palette: Option<crate::text_palette::TextPalette>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -483,6 +485,7 @@ impl Shell {
             click_edit: None,
             body_dialog: None,
             services: None,
+            text_palette: None,
         }
     }
 
@@ -933,6 +936,7 @@ impl Shell {
                 .show_separator_line(false)
                 .show(ui, |ui| self.timeline_bar(ui));
         }
+        self.text_commands_panel(ui);
         let canvas = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.canvas(ui))
             .response
