@@ -224,21 +224,23 @@ impl FlatPattern {
             .collect()
     }
 
-    /// The bend lines the pattern shows, in `bendLinesBody` order: per bend of the sheet
-    /// the line on the top face, then the one on the bottom face; then the same for every
-    /// cosmetic bend laid on the flat (§14), in timeline order.
+    /// The bend lines the pattern shows, in `bendLinesBody` order (measured): while a
+    /// cosmetic bend (§14) is laid on the flat and computes, only the **last** such bend in
+    /// timeline order shows — its line on the top face, then the one on the bottom face —
+    /// in place of the sheet's own bends; otherwise every bend of the sheet shows, per bend
+    /// the line on the top face, then the one on the bottom face.
     pub(crate) fn shown_bend_lines(&self) -> Vec<FlatBendLine> {
-        let mut lines = self.layout.bend_lines.clone();
-        for cosmetic in self.cosmetic_bends.lines() {
-            for line in [cosmetic.top, cosmetic.bottom] {
-                lines.push(FlatBendLine {
+        match self.cosmetic_bends.lines().last() {
+            Some(cosmetic) => [cosmetic.top, cosmetic.bottom]
+                .into_iter()
+                .map(|line| FlatBendLine {
                     line,
                     is_bend_up: cosmetic.is_direction_up,
                     angle: cosmetic.angle,
-                });
-            }
+                })
+                .collect(),
+            None => self.layout.bend_lines.clone(),
         }
-        lines
     }
 
     /// `bendLinesBody` getter (§16.1): a wire body of the bend centre lines (see

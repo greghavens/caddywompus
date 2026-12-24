@@ -1007,9 +1007,11 @@ mod tests {
         let feature = bends.add(input).unwrap();
         assert_eq!(bends.count(), 1);
         assert_eq!(feature.name(), "CosmeticBend1");
+        // Measured: the cosmetic bend's two lines show in place of the sheet's.
         let lines = shown(&pattern);
-        assert_eq!(lines.len(), before + 2);
-        for ((a, b, up, angle), z) in lines[before..].iter().zip([0.0, -0.25]) {
+        assert_eq!(before, 2);
+        assert_eq!(lines.len(), 2);
+        for ((a, b, up, angle), z) in lines.iter().zip([0.0, -0.25]) {
             assert_near(a[0], 0.0);
             assert_near(b[0], 10.0);
             assert_near(a[1], 4.0);
@@ -1021,7 +1023,7 @@ mod tests {
         }
         // getBendInfo reports the cosmetic lines too.
         let edges = pattern.bend_line_edges();
-        let (up, angle) = pattern.get_bend_info(&edges[before]).unwrap().unwrap();
+        let (up, angle) = pattern.get_bend_info(&edges[0]).unwrap().unwrap();
         assert!(!up);
         assert_near(angle, 1.2);
         // The angle is a parameter.
@@ -1043,8 +1045,8 @@ mod tests {
             .unwrap();
         bends.add(input).unwrap();
         let lines = shown(&pattern);
-        assert_eq!(lines.len(), before + 2);
-        for (_, _, up, angle) in &lines[before..] {
+        assert_eq!(lines.len(), before);
+        for (_, _, up, angle) in &lines {
             assert!(up);
             assert_near(*angle, FRAC_PI_2);
         }
@@ -1064,9 +1066,11 @@ mod tests {
             .unwrap();
         bends.add(input).unwrap();
         let lines = shown(&pattern);
-        assert_near(lines[before].0[0], 0.0);
-        assert_near(lines[before].1[0], 10.0);
-        // A diagonal across the flange's bend stays one piece and is cut to the flat.
+        assert_eq!(lines.len(), before);
+        assert_near(lines[0].0[0], 0.0);
+        assert_near(lines[0].1[0], 10.0);
+        // A diagonal across the flange's bend stays one piece and is cut to the flat;
+        // the latest bend is the one shown.
         let input = bends
             .create_input(
                 line(-1.0, -1.0, 11.0, 11.0),
@@ -1076,7 +1080,7 @@ mod tests {
             .unwrap();
         bends.add(input).unwrap();
         let lines = shown(&pattern);
-        let (a, b, _, _) = lines[before + 2];
+        let (a, b, _, _) = lines[0];
         assert_near(a[0], 0.0);
         assert_near(a[1], 0.0);
         let y_max = pattern.flat_body().bounding_box().max.y;
@@ -1094,7 +1098,19 @@ mod tests {
         assert_eq!(err.message(), failure::COSMETIC_LINE_OFF_FLAT);
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(bends.count(), 2);
-        assert_eq!(shown(&pattern).len(), before + 4);
+        assert_eq!(shown(&pattern).len(), 2);
+        // Measured: (-1, -1) to (11, 9) is cut to (0.2, 0) and the flat's far edge.
+        let input = bends
+            .create_input(
+                line(-1.0, -1.0, 11.0, 9.0),
+                CosmeticBendTypes::PressBrake,
+                None,
+            )
+            .unwrap();
+        bends.add(input).unwrap();
+        let (a, b, _, _) = shown(&pattern)[0];
+        assert!((a[0] - 0.2).abs() < 1e-6 && a[1].abs() < 1e-6);
+        assert!((b[0] - 9.878_584).abs() < 1e-6 && (b[1] - 8.065_487).abs() < 1e-6);
     }
 
     #[test]
@@ -1196,7 +1212,6 @@ mod tests {
             )
             .unwrap();
         let feature = bends.add(input).unwrap();
-        let before = shown(&pattern).len() - 2;
         feature.set_history_based(false);
         assert!(feature.reference_line().is_err());
         assert!(feature.bend_type().is_err());
@@ -1226,13 +1241,16 @@ mod tests {
         // An edit to an angle out of range is refused and changes nothing.
         assert!(feature.redefine_as_press_brake(real(9.0)).is_err());
         assert_near(feature.angle().unwrap().unwrap().value().unwrap(), 0.7);
-        // While rolled back the bend is not on the flat; at the end it is, as edited.
-        assert_eq!(shown(&pattern).len(), before);
+        // While rolled back the sheet's own bend lines show; at the end the cosmetic
+        // bend's replace them, as edited.
+        let sheet = shown(&pattern);
+        assert_eq!(sheet.len(), 2);
+        assert!(sheet.iter().all(|l| l.0[1] != 4.0 || l.1[1] != 4.0));
         pattern.timeline().move_to_end();
         let lines = shown(&pattern);
-        assert_eq!(lines.len(), before + 2);
-        assert!(!lines[before].2);
-        assert_near(lines[before].3, 0.7);
+        assert_eq!(lines.len(), 2);
+        assert!(!lines[0].2);
+        assert_near(lines[0].3, 0.7);
     }
 
     #[test]
