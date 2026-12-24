@@ -147,7 +147,7 @@ pub trait ProgramModule {
     fn run(
         &mut self,
         context: &ContextArgument,
-        runtime: &ProgramRuntime,
+        runtime: &Rc<ProgramRuntime>,
     ) -> Result<bool, ProgramFailure>;
 
     /// Whether the module defines `stop`.
@@ -157,7 +157,7 @@ pub trait ProgramModule {
     fn stop(
         &mut self,
         context: &ContextArgument,
-        runtime: &ProgramRuntime,
+        runtime: &Rc<ProgramRuntime>,
     ) -> Result<bool, ProgramFailure>;
 
     /// Whether the module defines `run` (a C++ module without the export fails to start).
@@ -605,7 +605,7 @@ mod tests {
         fn run(
             &mut self,
             context: &ContextArgument,
-            runtime: &ProgramRuntime,
+            runtime: &Rc<ProgramRuntime>,
         ) -> Result<bool, ProgramFailure> {
             self.log.borrow_mut().push(format!(
                 "run startup={:?} active={:?}",
@@ -628,7 +628,7 @@ mod tests {
         fn stop(
             &mut self,
             context: &ContextArgument,
-            _runtime: &ProgramRuntime,
+            _runtime: &Rc<ProgramRuntime>,
         ) -> Result<bool, ProgramFailure> {
             self.log.borrow_mut().push(format!(
                 "stop closing={:?}",

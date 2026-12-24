@@ -105,7 +105,6 @@ enum OwnerMethod {
 
 /// The local MCP server (§2.3): the listener, the session set and the owner-work
 /// queue.
-#[derive(Debug)]
 pub struct McpServer {
     /// The port the running listener is bound to, `None` when stopped.
     bound_port: Option<u32>,
@@ -117,6 +116,8 @@ pub struct McpServer {
     sessions: Arc<Sessions>,
     /// The owner-work queue the connection threads send into.
     queue_tx: Sender<OwnerWork>,
+    /// Called after a connection thread queues work, so the owner can service it.
+    waker: Arc<Mutex<Option<Waker>>>,
     /// The owner end of the queue.
     queue_rx: Receiver<OwnerWork>,
 }
@@ -124,6 +125,15 @@ pub struct McpServer {
 impl std::fmt::Debug for OwnerWork {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OwnerWork").field("id", &self.id).finish()
+    }
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("bound_port", &self.bound_port)
+            .field("running", &self.accept.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -137,6 +147,7 @@ impl Default for McpServer {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             queue_tx,
             queue_rx,
+            waker: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -165,12 +176,24 @@ impl McpServer {
         lock(&self.sessions).clear();
         let shutdown = Arc::clone(&self.shutdown);
         let sessions = Arc::clone(&self.sessions);
-        let queue_tx = self.queue_tx.clone();
+        let queue_tx = WorkSender {
+            tx: self.queue_tx.clone(),
+            waker: Arc::clone(&self.waker),
+        };
         let accept = std::thread::Builder::new()
             .name("mcp-accept".to_owned())
             .spawn(move || accept_loop(listener, bound, shutdown, sessions, queue_tx))?;
         self.accept = Some(accept);
         Ok(bound)
+    }
+
+    /// Sets the function connection threads call after queueing work for the owner (the
+    /// application uses it to wake its idle loop); `None` removes it.
+    pub fn set_waker(&mut self, waker: Option<Waker>) {
+        *self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = waker;
     }
 
     /// The port the running listener is bound to, `None` when stopped.
@@ -202,6 +225,16 @@ impl McpServer {
         }
         works
     }
+
+    /// Takes the queued owner work out without waiting when nothing is queued: an empty
+    /// queue returns at once; otherwise the queue drains until it runs dry.
+    fn poll_queue(&self) -> Vec<OwnerWork> {
+        let mut works = Vec::new();
+        while let Ok(work) = self.queue_rx.try_recv() {
+            works.push(work);
+        }
+        works
+    }
 }
 
 impl Drop for McpServer {
@@ -222,6 +255,17 @@ fn lock(sessions: &Sessions) -> std::sync::MutexGuard<'_, HashMap<String, bool>>
 /// run.
 pub fn pump(server: &mut Server) -> usize {
     let works = server.state.transport.drain_queue();
+    run_owner_work(server, works)
+}
+
+/// Runs the owner work queued so far against `server`, without waiting when none is
+/// queued: the form an application's idle loop calls. Returns the number of requests run.
+pub fn poll(server: &mut Server) -> usize {
+    let works = server.state.transport.poll_queue();
+    run_owner_work(server, works)
+}
+
+fn run_owner_work(server: &mut Server, works: Vec<OwnerWork>) -> usize {
     let count = works.len();
     for work in works {
         let OwnerWork {
@@ -448,12 +492,39 @@ fn electronics_schema() -> Value {
 
 /// The accept loop: one thread per connection; the wake connection of a stop is
 /// dropped without a handler.
+/// A function the owner registers to be woken when work is queued.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// The connection threads' end of the owner-work queue: each send wakes the owner.
+#[derive(Clone)]
+struct WorkSender {
+    tx: Sender<OwnerWork>,
+    waker: Arc<Mutex<Option<Waker>>>,
+}
+
+impl WorkSender {
+    /// Queues the work and wakes the owner; work for an owner that has gone is dropped.
+    fn send(&self, work: OwnerWork) {
+        if self.tx.send(work).is_err() {
+            return;
+        }
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+}
+
 fn accept_loop(
     listener: TcpListener,
     port: u32,
     shutdown: Arc<AtomicBool>,
     sessions: Arc<Sessions>,
-    queue_tx: Sender<OwnerWork>,
+    queue_tx: WorkSender,
 ) {
     while !shutdown.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -545,12 +616,7 @@ fn read_request(stream: &TcpStream) -> std::io::Result<ParsedRequest> {
 
 /// Handles one connection: parse, route, answer (or hand the work to the owner
 /// thread).
-fn handle_connection(
-    mut stream: TcpStream,
-    port: u32,
-    sessions: &Sessions,
-    queue_tx: &Sender<OwnerWork>,
-) {
+fn handle_connection(mut stream: TcpStream, port: u32, sessions: &Sessions, queue_tx: &WorkSender) {
     let Ok(request) = read_request(&stream) else {
         return;
     };
@@ -626,7 +692,7 @@ fn route_post(
     request: &ParsedRequest,
     stream: &mut TcpStream,
     sessions: &Sessions,
-    queue_tx: &Sender<OwnerWork>,
+    queue_tx: &WorkSender,
 ) {
     let Some(body) = request.body.as_deref() else {
         http_error(stream, 413, &[], "Request body too large");
@@ -742,7 +808,7 @@ fn route_post(
         }
         "ping" => write_rpc(stream, request.sse, &[], &rpc_result(&id, json!({}))),
         "tools/list" => {
-            let _ = queue_tx.send(owner(OwnerMethod::ToolsList));
+            queue_tx.send(owner(OwnerMethod::ToolsList));
         }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
@@ -755,13 +821,13 @@ fn route_post(
                 return;
             };
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-            let _ = queue_tx.send(owner(OwnerMethod::ToolCall {
+            queue_tx.send(owner(OwnerMethod::ToolCall {
                 name: name.to_owned(),
                 arguments,
             }));
         }
         "resources/list" => {
-            let _ = queue_tx.send(owner(OwnerMethod::ResourcesList));
+            queue_tx.send(owner(OwnerMethod::ResourcesList));
         }
         "resources/read" => {
             let uri = params
@@ -769,7 +835,7 @@ fn route_post(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let _ = queue_tx.send(owner(OwnerMethod::ResourcesRead { uri }));
+            queue_tx.send(owner(OwnerMethod::ResourcesRead { uri }));
         }
         // No tool runs as a background task, so every task id is unknown.
         "tasks/get" | "tasks/cancel" | "tasks/update" => write_rpc(
@@ -1008,6 +1074,31 @@ mod tests {
             assert!(body.is_empty());
             session
         }
+    }
+
+    #[test]
+    fn poll_returns_at_once_and_the_waker_announces_queued_work() {
+        let mut server = test_server();
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        server.state.transport.set_waker(Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })));
+        let port = server.state.transport.bind(0).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(poll(&mut server), 0);
+        assert!(started.elapsed() < HANDOFF_WINDOW);
+        let mut client = Client::connect(port);
+        let session = client.open_session();
+        client.post(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+            Some(&session),
+        );
+        while woken.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(poll(&mut server), 1);
+        assert!(client.json()["result"]["tools"].is_array());
     }
 
     #[test]

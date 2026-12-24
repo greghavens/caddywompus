@@ -196,6 +196,17 @@ impl Server {
         events
     }
 
+    /// The running server's URL, `http://127.0.0.1:<bound port>/mcp`; empty when the
+    /// listener is stopped (§2.1).
+    #[must_use]
+    pub fn server_url(&self) -> String {
+        self.state
+            .transport
+            .port()
+            .map(|port| crate::settings::URL_PATTERN.replace("%1", &port.to_string()))
+            .unwrap_or_default()
+    }
+
     /// One tool call (§2.6): the tool id and its argument object. Returns the JSON
     /// result the protocol carries.
     pub fn dispatch(&mut self, tool: &str, arguments: &Value) -> Value {

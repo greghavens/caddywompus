@@ -2,10 +2,9 @@
 //!
 //! Two persistent preferences live in the general option group: `MCPServerEnabled` (bool,
 //! default off, stored as `ON`/`OFF` when the dialog writes it back) and `MCPServerPort`
-//! (int, default 27182, range 0-65535). The preferences page renders the server URL as
-//! `http://127.0.0.1:<port>/mcp` from the stored port; the status line shows it only when
-//! the server is on and the manager reports a running URL (an empty string means the
-//! server is not running).
+//! (int, default 27182, range 0-65535). The preferences page shows the running server's
+//! URL as a link while the server is on and the manager reports a running URL (an empty
+//! string means the server is not running); see [`McpDialogState`].
 //!
 //! The command line offers `--enableMCPServerOption` (no parameter, sets the preference to
 //! true) and `--setMCPServerPortOption <port>` (the parameter follows the C `%d` scan
@@ -146,6 +145,13 @@ pub fn apply_command_line(settings: &mut MCPServerSettings, args: &[String]) -> 
 }
 
 /// What the preferences dialog renders for the MCP options (§2.2).
+///
+/// The enable checkbox commits at once: toggling it writes the option (`ON`/`OFF`), fires
+/// the option commit (the listener starts or stops) and saves the options, then refreshes
+/// the status line. The port is an ordinary option committed by Apply and OK; changing the
+/// spin box only refreshes the status line from the new value. The copy button copies the
+/// running server's URL and shows it highlighted for [`COPIED_FEEDBACK_MS`] before the
+/// status line returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpDialogState {
     /// The checkbox value (the live enable state reads the checkbox when the dialog has one,
@@ -157,20 +163,37 @@ pub struct McpDialogState {
     pub stored_enabled: bool,
     /// The stored port option.
     pub stored_port: u32,
-    /// Whether the manager reports a running URL (empty string means not running).
-    pub server_url_running: bool,
+    /// The URL the manager reports for the running server; empty when it is not running.
+    pub running_url: String,
 }
 
+/// How long the copy button's highlighted URL shows before the status line returns.
+pub const COPIED_FEEDBACK_MS: u64 = 1200;
+
 impl McpDialogState {
-    /// The status line target: `Some(url)` shows the link whose target and text are the
-    /// URL; `None` shows the "not running" message.
+    /// The status line when the dialog opens, after the checkbox is toggled and after the
+    /// copy feedback ends: `Some(url)` shows a link whose target and text are the running
+    /// server's URL, while the checkbox is checked and the server runs; `None` shows the
+    /// "not running" message.
     #[must_use]
     pub fn status_line(&self) -> Option<String> {
-        if self.stored_enabled && self.server_url_running {
-            Some(format!("http://127.0.0.1:{}/mcp", self.stored_port))
-        } else {
-            None
-        }
+        (self.checkbox && !self.running_url.is_empty()).then(|| self.running_url.clone())
+    }
+
+    /// The status line after the spin box changed to `port`: while the checkbox is checked
+    /// and the server runs, a link built from [`URL_PATTERN`] and `port`; otherwise the
+    /// "not running" message.
+    #[must_use]
+    pub fn status_line_for_port(&self, port: u32) -> Option<String> {
+        (self.checkbox && !self.running_url.is_empty())
+            .then(|| URL_PATTERN.replace("%1", &port.to_string()))
+    }
+
+    /// What the copy button copies: the running server's URL while the checkbox is
+    /// checked; `None` (nothing is copied and the button stays unchecked) otherwise.
+    #[must_use]
+    pub fn copy_target(&self) -> Option<String> {
+        self.status_line()
     }
 
     /// The port spin box is enabled only while the enable checkbox is checked (§2.2).
@@ -384,25 +407,34 @@ mod tests {
             spin_port: 27182,
             stored_enabled: true,
             stored_port: 27182,
-            server_url_running: true,
+            running_url: "http://127.0.0.1:27182/mcp".to_owned(),
         };
         assert_eq!(
             on.status_line().as_deref(),
             Some("http://127.0.0.1:27182/mcp")
         );
+        // A spin change shows the URL of the new value while the server runs.
+        assert_eq!(
+            on.status_line_for_port(9000).as_deref(),
+            Some("http://127.0.0.1:9000/mcp")
+        );
+        assert_eq!(on.copy_target(), on.status_line());
         assert!(on.spin_enabled());
         assert!(on.link_enabled());
 
         let off = McpDialogState {
-            server_url_running: false,
+            running_url: String::new(),
             ..on.clone()
         };
         assert_eq!(off.status_line(), None);
+        assert_eq!(off.status_line_for_port(9000), None);
+        assert_eq!(off.copy_target(), None);
         // Spin box disabled when the checkbox is unchecked.
         let unchecked = McpDialogState {
             checkbox: false,
             ..on.clone()
         };
+        assert_eq!(unchecked.status_line(), None);
         assert!(!unchecked.spin_enabled());
         assert!(!unchecked.link_enabled());
         // Link disabled when the spin box differs from the stored port.
@@ -417,7 +449,7 @@ mod tests {
             spin_port: 100,
             stored_enabled: true,
             stored_port: 200,
-            server_url_running: true,
+            running_url: "http://127.0.0.1:200/mcp".to_owned(),
         };
         // Captured: checkbox off, port 200. The enable state differs from stored, so it
         // is written back; the port does not differ, so it is not.

@@ -4,16 +4,23 @@ description = "The script and add-in host: discovery, manifests, the run/stop li
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# Publishes the embedded interpreter's library folder to dependent build scripts
+# (DEP_CW_PYTHON_LIB_DIR), which add it to their binaries' run-time search path.
+links = "cw_python"
 
 [dependencies]
 cw-design = { path = "../cw-design" }
 cw-features = { path = "../cw-features" }
+cw-textcmd = { path = "../cw-textcmd" }
 fancy-regex = "0.22.0"
 icu_collator = "2.4.1"
 icu_locale_core = "2.4.0"
 libloading = "0.9.1"
+pyo3 = "0.30.1"
 serde = "1.0.230"
 serde_json = "1.0.157"
+# The JavaScript engine of the TypeScript host (V8 through rusty_v8, MIT).
+v8 = "158.1.0"
 xml-rs = "0.8.29"
 
 [lints]
@@ -21,3 +28,6 @@ workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[build-dependencies]
+pyo3-build-config = "0.30.1"
