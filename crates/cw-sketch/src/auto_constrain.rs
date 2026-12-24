@@ -11,8 +11,8 @@
 //! [`AutoConstrainInput::validate`] runs the input checks in order, each failing code 3:
 //! the parent sketch (always present with a typed reference), not a 3D sketch (the crate
 //! has no 3D sketches), not empty (no points and fewer than two curves), not already fully
-//! constrained (this slot needs a degrees-of-freedom analysis, which cw-sketch does not
-//! carry, so it always passes here), no more than [`DEFAULT_ENTITIES_ALLOWED`] points and
+//! constrained (every point and curve fully constrained or fixed, see [`crate::dof`]; a
+//! sketch whose status cannot be worked out passes), no more than [`DEFAULT_ENTITIES_ALLOWED`] points and
 //! curves, a datum point that is still a point of the parent sketch, and the four strategy
 //! members left at their defaults unless the result option is Option2.
 //!
@@ -300,9 +300,10 @@ impl<'a> AutoConstrainInput<'a> {
     ///   Option2 (they are recipe preferences for the cloud ML path; for the in-scope
     ///   options they must stay at Default).
     ///
-    /// The **already fully constrained** check, between the empty-sketch check and the
-    /// entity limit, needs a degrees-of-freedom analysis the crate does not carry and
-    /// always passes here.
+    /// The **already fully constrained** check runs between the empty-sketch check and the
+    /// entity limit: it fails when the sketch has a point or curve and every point and
+    /// curve is fully constrained or fixed (see [`crate::dof`]). A sketch whose status
+    /// cannot be worked out passes it.
     pub fn validate(&self) -> Result<(), SketchError> {
         let points = self
             .parent
@@ -316,6 +317,9 @@ impl<'a> AutoConstrainInput<'a> {
             .count();
         if points == 0 && curves < 2 {
             return Err(SketchError::AutoConstrainInput("empty_sketch"));
+        }
+        if self.parent.every_entity_fully_constrained() == Some(true) {
+            return Err(SketchError::AutoConstrainInput("fully_constrained"));
         }
         if points + curves > DEFAULT_ENTITIES_ALLOWED {
             return Err(SketchError::AutoConstrainInput("entity_limit"));
@@ -587,12 +591,21 @@ mod tests {
 
     /// The validator's empty-sketch check: no points and fewer than two curves. Two curves
     /// with no points pass the empty gate; the origin point (seeded by the constructor)
-    /// makes a fresh sketch non-empty.
+    /// makes a fresh sketch non-empty, but it is fixed, so the fresh sketch is fully
+    /// constrained and refused by the next check; a free point clears that.
     #[test]
     fn validate_empty_sketch() {
         let mut s = sketch();
+        assert_eq!(
+            s.create_auto_constrain_input().validate(),
+            Err(SketchError::AutoConstrainInput("fully_constrained"))
+        );
+        let free = s
+            .add_point(Some(cw_math::Point3::new(1.0, 1.0, 0.0)))
+            .unwrap();
         assert!(s.create_auto_constrain_input().validate().is_ok());
-        // Drop the origin point: now no points and no curves.
+        // Drop both points: now no points and no curves.
+        assert!(s.delete_entity(free));
         assert!(s.delete_entity(0));
         let input = s.create_auto_constrain_input();
         assert_eq!(
@@ -745,6 +758,10 @@ mod tests {
     #[test]
     fn auto_constrain_rejections_carry_their_messages() {
         let mut s = sketch();
+        // A free point keeps the sketch from being fully constrained.
+        let free = s
+            .add_point(Some(cw_math::Point3::new(1.0, 1.0, 0.0)))
+            .unwrap();
         let mut input = s.create_auto_constrain_input();
         let off = [
             input.set_dimension_strategy(0),
@@ -810,6 +827,7 @@ mod tests {
         }
         input.set_result_option(RESULT_OPTION2).unwrap();
         assert!(input.validate().is_ok());
+        assert!(s.delete_entity(free));
         assert!(s.delete_entity(0));
         s.push_curve(
             CurveKind::Line,
@@ -828,15 +846,20 @@ mod tests {
         let point = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
         let stale = handle(&s, point);
         assert!(s.delete_entity(point));
+        s.add_raw_point(cw_math::Point3::new(3.0, 2.0, 0.0));
         let mut input = s.create_auto_constrain_input();
         let setter = input.set_datum_point(Some(stale)).unwrap_err();
         input.datum_point = Some(stale);
         let validator = input.validate().unwrap_err();
         assert_eq!(setter, validator);
         assert_eq!(setter.message(), validator.message());
-        // The entity limit has its own message.
+        // The entity limit and the fully-constrained check have their own messages.
         assert_ne!(
             SketchError::AutoConstrainInput("entity_limit").message(),
+            SketchError::AutoConstrainInput("empty_sketch").message()
+        );
+        assert_ne!(
+            SketchError::AutoConstrainInput("fully_constrained").message(),
             SketchError::AutoConstrainInput("empty_sketch").message()
         );
     }

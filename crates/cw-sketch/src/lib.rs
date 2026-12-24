@@ -11,6 +11,7 @@ pub mod constraints;
 pub mod creators;
 mod dimension_form;
 pub mod dimensions;
+mod dof;
 mod edit_plan;
 pub mod entity;
 mod entity_relations;

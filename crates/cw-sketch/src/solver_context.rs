@@ -322,7 +322,17 @@ impl SolverContext {
                 self.iface.ang_vec_vec(b1, d1, b2, d2, kind, 0.0).ok()?;
             }
             GeometricConstraint::Coincident { first, second } => match self.geometry.get(second)? {
-                Solver::Point { .. } => {}
+                Solver::Point { .. } => {
+                    // Coincident points share a body, except a circle's centre, which is
+                    // the circle's own body: tie the two bodies at the point.
+                    let (a, _) = self.point(*first)?;
+                    let (b, _) = self.point(*second)?;
+                    if a != b {
+                        let p = self.point_now(*first)?;
+                        let q = self.point_now(*second)?;
+                        self.iface.dist_pt_pt(a, p, b, q, 0.0, false).ok()?;
+                    }
+                }
                 Solver::Line { .. } => {
                     let (pb, _) = self.point(*first)?;
                     let p = self.point_now(*first)?;
@@ -347,6 +357,79 @@ impl SolverContext {
             _ => return None,
         }
         Some(())
+    }
+
+    /// What the solver's body freedom analysis (the full one, with probe solves) settles,
+    /// by sketch entity:
+    ///
+    /// - a point when its body cannot translate, and cannot turn either unless the point
+    ///   sits on the body's origin;
+    /// - a line when both its end points are settled (the line's own body keeps the
+    ///   slide along itself, which moves nothing);
+    /// - a circle when its body cannot translate (its turn moves nothing) and its radius
+    ///   is decided (a constant circle).
+    ///
+    /// `None` when the analysis fails or runs out of probes before settling every body.
+    pub(crate) fn determined_entities(
+        &mut self,
+        sketch: &Sketch,
+    ) -> Option<BTreeMap<EntityId, bool>> {
+        // Each line body that is not fixed is pinned to its start point for the analysis:
+        // its slide along itself moves nothing and must not leave what hangs on it
+        // unsettled. A fixed line's body is grounded and has no slide.
+        let lines: Vec<(usize, EntityId)> = self
+            .geometry
+            .iter()
+            .filter_map(|(id, g)| match (g, sketch.entity_by_id(*id)) {
+                (Solver::Line { body, .. }, Some(SketchEntity::Curve(c))) if !c.is_fixed() => {
+                    c.point_refs().first().map(|s| (*body, *s))
+                }
+                _ => None,
+            })
+            .collect();
+        for (line_body, start) in lines {
+            let (pb, _) = self.point(start)?;
+            let at = self.point_now(start)?;
+            self.iface
+                .dist_pt_pt(line_body, at, pb, at, 0.0, false)
+                .ok()?;
+        }
+        self.iface.initialize();
+        let report = self.iface.system_mut().body_freedom_report(false).ok()?;
+        if report.status != cw_solver::ConstraintStatus::Solved {
+            return None;
+        }
+        let body = |b: usize| report.bodies.iter().find(|s| s.body == b);
+        let mut settled: BTreeMap<EntityId, bool> = BTreeMap::new();
+        for (id, g) in &self.geometry {
+            match g {
+                Solver::Point { body: b, local } => {
+                    let still = body(*b).is_some_and(|s| {
+                        s.translation_dof == 0
+                            && (s.rotation_dof == 0 || (local.0 == 0.0 && local.1 == 0.0))
+                    });
+                    settled.insert(*id, still);
+                }
+                Solver::Circle { body: b, .. } => {
+                    let still = body(*b).is_some_and(|s| s.translation_dof == 0);
+                    settled.insert(*id, still && self.constant.contains_key(id));
+                }
+                Solver::Line { .. } => {}
+            }
+        }
+        for (id, g) in &self.geometry {
+            if let Solver::Line { .. } = g {
+                let still = match sketch.entity_by_id(*id) {
+                    Some(SketchEntity::Curve(c)) => c
+                        .point_refs()
+                        .iter()
+                        .all(|e| settled.get(e).copied().unwrap_or(false)),
+                    _ => false,
+                };
+                settled.insert(*id, still);
+            }
+        }
+        Some(settled)
     }
 
     /// Move the new or changed constraint `handle` in. On success the solved geometry is
@@ -619,6 +702,16 @@ impl Sketch {
                             (body, Some(rim))
                         };
                         ctx.geometry.insert(c.id(), Solver::Circle { body, rim });
+                        // A fixed centre point holds the circle's body in place.
+                        if !c.is_fixed()
+                            && let Some(centre) = c.point_refs().first()
+                            && matches!(
+                                self.entity_by_id(*centre),
+                                Some(SketchEntity::Point(p)) if p.is_fixed()
+                            )
+                        {
+                            ctx.iface.ground(body).ok()?;
+                        }
                         if let Some(centre) = c.point_refs().first() {
                             ctx.geometry.insert(
                                 *centre,
