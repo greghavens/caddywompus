@@ -26,7 +26,8 @@
 //! axis) in both directions, and the body is constrained when every probe is
 //! inconsistent. Constrained bodies count as known and the bookkeeping runs again, up to
 //! ten probes (fewer above 200 bodies: one less per 50 bodies). The analysis never changes
-//! a pose or a status.
+//! a pose or a status. On a system whose bodies never had their kinds given it gives them
+//! first (see [`super::body_kinds`]).
 
 use super::{BodyPair, ConstraintStatus, ConstraintSystem, JournalArg, Local, SolverError};
 use crate::constraints::Constraint2D;
@@ -65,6 +66,7 @@ impl ConstraintSystem {
             vec![JournalArg::Flag(quick)],
             format!("body_freedom_report(quick={quick})"),
         );
+        self.ensure_kinds();
         let result = self.freedom_analysis(!quick);
         self.end(
             "body_freedom_report",
@@ -88,6 +90,7 @@ impl ConstraintSystem {
             excluded.iter().map(|&h| JournalArg::Handle(h)).collect(),
             format!("body_freedom_report_excluding({excluded:?})"),
         );
+        self.ensure_kinds();
         for (h, _) in self.constraints.iter_mut() {
             if excluded.contains(&h.id) {
                 h.active = false;

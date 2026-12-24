@@ -2890,3 +2890,45 @@ fn symmetric_ellipses_mirror_the_centre_and_the_major_axis() {
     );
     assert!(a.sin().abs() < 1e-7, "{:?}", pose(&s, 1));
 }
+
+/// A point held on the line through `on` along `along` of body `line`, at distance zero.
+fn on_line(point: usize, line: usize, along: (f64, f64)) -> Constraint2D {
+    Constraint2D::PointLineDistance {
+        geom: pair(point, line),
+        point: Local::pt(0.0, 0.0),
+        point_body: point,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: line,
+        line2: Local::pt(along.0, along.1),
+        line2_body: line,
+        value: 0.0,
+    }
+}
+
+#[test]
+fn freedom_analysis_gives_kinds_once_when_never_initialized() {
+    use cw_solver::system::body_kinds::BodyKind;
+    let mut s = ConstraintSystem::new();
+    for i in 0..5 {
+        s.add_body(RigidBody::new(i, 0.0, 0.0, 0.0));
+    }
+    s.set_grounded(0, true).unwrap();
+    s.add_constraint(on_line(1, 2, (1.0, 0.0))).unwrap();
+    s.add_constraint(on_line(1, 3, (0.0, 1.0))).unwrap();
+    s.add_constraint(dist(1.0)).unwrap();
+    // Neither a solve nor a least-motion solve gives kinds.
+    s.solve().unwrap();
+    assert_eq!(s.body_kind(1), BodyKind::None);
+    s.body_freedom_report(false).unwrap();
+    assert_eq!(s.body_kind(1), BodyKind::Point);
+    assert_eq!(s.body_kind(2), BodyKind::Line);
+    assert_eq!(s.body_kind(3), BodyKind::Line);
+    assert_eq!(s.body_kind(4), BodyKind::None);
+    // A body added later has no kind until the next initialize.
+    s.add_body(RigidBody::new(5, 0.0, 0.0, 0.0));
+    s.add_constraint(on_line(5, 2, (1.0, 0.0))).unwrap();
+    s.body_freedom_report(false).unwrap();
+    assert_eq!(s.body_kind(5), BodyKind::None);
+    s.initialize();
+    assert_eq!(s.body_kind(5), BodyKind::Point);
+}

@@ -525,6 +525,9 @@ pub struct ConstraintSystem {
     precedences: HashMap<usize, u8>,
     /// The precedence of each piece as last set, by its attach order.
     piece_precs: HashMap<u64, u8>,
+    /// Kinds were given to the bodies (by [`Self::initialize`] or lazily); a later lazy
+    /// pass does nothing.
+    kinds_given: bool,
 }
 
 impl Default for ConstraintSystem {
@@ -602,6 +605,7 @@ impl ConstraintSystem {
             body_kinds: HashMap::new(),
             precedences: HashMap::new(),
             piece_precs: HashMap::new(),
+            kinds_given: false,
         }
     }
 

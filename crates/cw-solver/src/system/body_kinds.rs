@@ -18,7 +18,10 @@
 //!   whose radius is variable is a circle body whatever the walk found;
 //! - otherwise the body keeps no kind.
 //!
-//! A kind once given stays: later calls only look at bodies without one.
+//! A kind once given stays: later calls only look at bodies without one. The freedom
+//! analysis of a system whose bodies never had their kinds given gives them (without
+//! building the constraints first), once: a body added after that has no kind until the
+//! next [`ConstraintSystem::initialize`].
 //!
 //! **Order of precedence.** A body's constraints are listed in ascending order of
 //! precedence (see [`super::edges`]).
@@ -177,6 +180,7 @@ impl ConstraintSystem {
     /// Gives every body without a geometry kind its kind, in body order: user bodies,
     /// then helpers.
     pub(super) fn assign_kinds(&mut self) {
+        self.kinds_given = true;
         let links = self.links();
         let n = self.bodies.len();
         for b in 0..n + self.helpers.len() {
@@ -197,6 +201,15 @@ impl ConstraintSystem {
             } else {
                 self.helpers[b - n].kind = kind;
             }
+        }
+    }
+
+    /// Gives the bodies their kinds, without building anything first, unless kinds were
+    /// given already (by [`Self::initialize`] or an earlier call): the freedom analysis
+    /// does this on a system never initialized.
+    pub(super) fn ensure_kinds(&mut self) {
+        if !self.kinds_given {
+            self.assign_kinds();
         }
     }
 
