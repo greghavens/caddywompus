@@ -1,0 +1,2437 @@
+//! Compute results of the body-editing families, checked against the
+//! reference product's results for the same fixtures: the box spans
+//! [−2, 2] × [−2, 2] × [0, 2] cm unless a test says otherwise; volumes are
+//! cm³ and areas cm².
+
+use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
+use cw_features::Component;
+use cw_features::body_ops::{BodyMeasure, measure};
+use cw_math::{Point3, Vector3};
+use cw_topology::BodyId;
+
+/// The reference values are measured to the kernel's resolution.
+const TOL: f64 = 1e-9;
+
+fn block(lo: [f64; 3], hi: [f64; 3]) -> BRepBody {
+    let center = Point3::new(
+        0.5 * (lo[0] + hi[0]),
+        0.5 * (lo[1] + hi[1]),
+        0.5 * (lo[2] + hi[2]),
+    );
+    let obb = OrientedBoundingBox3D::create(
+        center,
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        hi[0] - lo[0],
+        hi[1] - lo[1],
+        hi[2] - lo[2],
+    )
+    .unwrap();
+    TemporaryBRepManager::get().create_box(&obb).unwrap()
+}
+
+fn std_box() -> BRepBody {
+    block([-2.0, -2.0, 0.0], [2.0, 2.0, 2.0])
+}
+
+fn cylinder(cx: f64, cy: f64, r: f64, z0: f64, z1: f64) -> BRepBody {
+    TemporaryBRepManager::get()
+        .create_cylinder_or_cone(Point3::new(cx, cy, z0), r, Point3::new(cx, cy, z1), r)
+        .unwrap()
+}
+
+/// The registered bodies of a component, measured, in id order.
+fn bodies(comp: &Component) -> Vec<(BodyId, BodyMeasure)> {
+    comp.resolved_body_geometries()
+        .into_iter()
+        .map(|(id, b)| (id, measure(b).unwrap()))
+        .collect()
+}
+
+/// Checks one measured body against the reference (solid flag, volume,
+/// area, faces, edges, vertices).
+#[track_caller]
+fn check(m: &BodyMeasure, solid: bool, volume: f64, area: f64, counts: [usize; 3]) {
+    assert_eq!(m.is_solid, solid, "solid flag of {m:?}");
+    assert!(
+        (m.volume - volume).abs() < TOL * volume.abs().max(1.0),
+        "volume of {m:?}, want {volume}"
+    );
+    assert!(
+        (m.area - area).abs() < TOL * area.abs().max(1.0),
+        "area of {m:?}, want {area}"
+    );
+    assert_eq!([m.faces, m.edges, m.vertices], counts, "counts of {m:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Combine
+// ---------------------------------------------------------------------------
+
+mod combine {
+    use super::*;
+    use cw_features::add_combine;
+    use cw_features::combine::CombineFeatures;
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::extrude::FeatureOperations;
+
+    fn tools(kind: &str) -> Vec<BRepBody> {
+        match kind {
+            "box" => vec![block([0.0, -1.0, 0.0], [4.0, 1.0, 1.0])],
+            "cyl" => vec![cylinder(0.0, 0.0, 1.0, 0.0, 3.0)],
+            "disjoint" => vec![block([5.0, -1.0, 0.0], [7.0, 1.0, 1.0])],
+            "same" => vec![std_box()],
+            "touch" => vec![block([2.0, -1.0, 0.0], [4.0, 1.0, 1.0])],
+            "two" => vec![
+                block([0.0, -1.0, 0.0], [4.0, 1.0, 1.0]),
+                block([-4.0, -1.0, 1.0], [0.0, 1.0, 2.0]),
+            ],
+            _ => unreachable!(),
+        }
+    }
+
+    /// Runs one combine of the box with the tools of `kind`; the measured
+    /// bodies left, or the add error code.
+    fn run(
+        op: FeatureOperations,
+        keep: bool,
+        kind: &str,
+        new_component: bool,
+    ) -> Result<(Component, Vec<(BodyId, BodyMeasure)>), FeatureErrorCode> {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let mut ids = Vec::new();
+        for (i, t) in tools(kind).into_iter().enumerate() {
+            let id = BodyId::new(i as u32 + 1);
+            comp.register_body_geometry(id, t);
+            ids.push(id);
+        }
+        let mut input = CombineFeatures::create_input(BodyId::new(0), ids);
+        input.set_operation(op).unwrap();
+        input.set_is_keep_tool_bodies(keep);
+        input.set_is_new_component(new_component);
+        match add_combine(&mut comp, &mut input) {
+            Ok(Some(id)) => {
+                assert!(comp.computed(id).is_some());
+                let measured = bodies(&comp);
+                Ok((comp, measured))
+            }
+            Ok(None) => unreachable!("a parametric combine creates a feature"),
+            Err(e) => Err(e.code()),
+        }
+    }
+
+    const J: FeatureOperations = FeatureOperations::JoinFeatureOperation;
+    const C: FeatureOperations = FeatureOperations::CutFeatureOperation;
+    const I: FeatureOperations = FeatureOperations::IntersectFeatureOperation;
+    const CYL_JOIN_V: f64 = 35.141_592_653_589_925;
+    const CYL_CUT_V: f64 = 25.716_814_692_820_144;
+    const CYL_AREA: f64 = 70.283_185_307_179_58;
+
+    #[test]
+    fn join_keeps_one_body_and_consumes_or_keeps_the_tool() {
+        let (_, b) = run(J, false, "box", false).unwrap();
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 36.0, 76.0, [10, 24, 16]);
+        let (_, b) = run(J, true, "box", false).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 36.0, 76.0, [10, 24, 16]);
+        check(&b[1].1, true, 8.0, 28.0, [6, 12, 8]);
+    }
+
+    #[test]
+    fn join_variants() {
+        let (_, b) = run(J, false, "cyl", false).unwrap();
+        check(&b[0].1, true, CYL_JOIN_V, CYL_AREA, [8, 14, 10]);
+        // Disjoint tools leave the pieces as separate bodies, the target's
+        // piece first.
+        let (_, b) = run(J, false, "disjoint", false).unwrap();
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        assert_eq!(
+            b[1].0,
+            BodyId::new(2),
+            "a fresh id, never the consumed tool's"
+        );
+        check(&b[1].1, true, 4.0, 16.0, [6, 12, 8]);
+        let (_, b) = run(J, false, "same", false).unwrap();
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        let (_, b) = run(J, false, "touch", false).unwrap();
+        check(&b[0].1, true, 36.0, 76.0, [10, 24, 16]);
+        let (_, b) = run(J, false, "two", false).unwrap();
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 40.0, 88.0, [14, 36, 24]);
+    }
+
+    #[test]
+    fn cut_variants() {
+        let (_, b) = run(C, false, "box", false).unwrap();
+        check(&b[0].1, true, 28.0, 68.0, [10, 24, 16]);
+        let (_, b) = run(C, true, "box", false).unwrap();
+        check(&b[0].1, true, 28.0, 68.0, [10, 24, 16]);
+        check(&b[1].1, true, 8.0, 28.0, [6, 12, 8]);
+        let (_, b) = run(C, false, "cyl", false).unwrap();
+        check(&b[0].1, true, CYL_CUT_V, CYL_AREA, [7, 14, 10]);
+        let (_, b) = run(C, false, "disjoint", false).unwrap();
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        assert_eq!(
+            run(C, false, "same", false).unwrap_err(),
+            FeatureErrorCode::BadApiCallError
+        );
+        let (_, b) = run(C, false, "touch", false).unwrap();
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        let (_, b) = run(C, false, "two", false).unwrap();
+        check(&b[0].1, true, 24.0, 72.0, [14, 35, 22]);
+    }
+
+    #[test]
+    fn intersect_variants() {
+        let (_, b) = run(I, false, "box", false).unwrap();
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 4.0, 16.0, [6, 12, 8]);
+        let (_, b) = run(I, true, "box", false).unwrap();
+        check(&b[1].1, true, 8.0, 28.0, [6, 12, 8]);
+        let (_, b) = run(I, false, "cyl", false).unwrap();
+        check(
+            &b[0].1,
+            true,
+            2.0 * std::f64::consts::PI,
+            6.0 * std::f64::consts::PI,
+            [3, 2, 2],
+        );
+        assert_eq!(
+            run(I, false, "disjoint", false).unwrap_err(),
+            FeatureErrorCode::BadApiCallError
+        );
+        let (_, b) = run(I, false, "same", false).unwrap();
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        assert_eq!(
+            run(I, false, "touch", false).unwrap_err(),
+            FeatureErrorCode::BadApiCallError
+        );
+        // Several tools: the target meets their union.
+        let (_, b) = run(I, false, "two", false).unwrap();
+        check(&b[0].1, true, 8.0, 32.0, [12, 23, 14]);
+    }
+
+    #[test]
+    fn a_new_component_takes_the_result_and_the_target_stays() {
+        let (comp, b) = run(J, false, "box", true).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        check(&b[1].1, true, 36.0, 76.0, [10, 24, 16]);
+        let id = CombineFeatures::new(&comp).item(0).unwrap().unwrap().id();
+        let (_, placed) = comp.new_component_result(id).unwrap();
+        assert_eq!(placed, &[b[1].0]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Split body
+// ---------------------------------------------------------------------------
+
+mod split_body {
+    use super::*;
+    use cw_features::add_split_body;
+    use cw_features::error::FeatureErrorCode;
+    use cw_features::extent::PlaneId;
+    use cw_features::split::{SplitBodyFeatures, SplitTool, SplitToolSource};
+    use cw_geom::Plane;
+
+    type Piece = (BodyId, BodyMeasure, (Point3, Point3));
+
+    fn run(comp: &mut Component, tool: SplitTool) -> Result<Vec<Piece>, FeatureErrorCode> {
+        let mut input = SplitBodyFeatures::create_input(
+            vec![BodyId::new(0)],
+            SplitToolSource::Entity(tool),
+            true,
+        );
+        match add_split_body(comp, &mut input) {
+            Ok(id) => {
+                assert!(comp.computed(id).is_some());
+                Ok(comp
+                    .resolved_body_geometries()
+                    .into_iter()
+                    .map(|(id, b)| (id, measure(b).unwrap(), cw_features::body_ops::extent(b)))
+                    .collect())
+            }
+            Err(e) => Err(e.code()),
+        }
+    }
+
+    fn with_plane(origin: Point3, normal: Vector3) -> Result<Vec<Piece>, FeatureErrorCode> {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        comp.register_plane_geometry(PlaneId::new(1), Plane::create(origin, normal).unwrap());
+        run(&mut comp, SplitTool::ConstructionPlane(PlaneId::new(1)))
+    }
+
+    #[test]
+    fn a_plane_leaves_the_piece_behind_it_in_the_split_body() {
+        // The YZ plane (normal +X): the x < 0 half keeps the body.
+        let b = with_plane(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 16.0, 40.0, [6, 12, 8]);
+        check(&b[1].1, true, 16.0, 40.0, [6, 12, 8]);
+        assert!(
+            b[0].2.1.x.abs() < 1e-12 && b[0].2.0.x == -2.0,
+            "the x < 0 half"
+        );
+        // The XZ plane offset to y = 1: the y < 1 part keeps the body.
+        let b = with_plane(Point3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
+        check(&b[0].1, true, 24.0, 52.0, [6, 12, 8]);
+        check(&b[1].1, true, 8.0, 28.0, [6, 12, 8]);
+        // The plane through the X axis turned 30° from XY.
+        let a = 30f64.to_radians();
+        let b = with_plane(Point3::ORIGIN, Vector3::new(0.0, -a.sin(), a.cos())).unwrap();
+        check(
+            &b[0].1,
+            true,
+            4.618_802_153_517_006,
+            24.165_807_537_309_52,
+            [5, 9, 6],
+        );
+        check(
+            &b[1].1,
+            true,
+            27.381_197_846_482_994,
+            58.309_401_076_758_5,
+            [7, 15, 10],
+        );
+        // A plane that misses the body does not split it (code 3).
+        assert_eq!(
+            with_plane(Point3::new(0.0, 0.0, 5.0), Vector3::new(0.0, 0.0, 1.0)).unwrap_err(),
+            FeatureErrorCode::BadApiCallError
+        );
+    }
+
+    /// A sketch line across the box (x from −4 to 4 on the XY sketch): the
+    /// positive-Y half keeps the body.
+    #[test]
+    fn a_sketch_line_splits_along_the_sketch_normal() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let line = cw_geom::Line3D::create(Point3::new(-4.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0))
+            .unwrap();
+        let curve = comp.add_sketch_curve(cw_geom::Curve3D::Line(line));
+        comp.register_sketch_curve_normal(curve, Vector3::new(0.0, 0.0, 1.0));
+        let b = run(&mut comp, SplitTool::SketchCurve(curve)).unwrap();
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 16.0, 40.0, [6, 12, 8]);
+        assert!(b[0].2.0.y.abs() < 1e-12, "the y > 0 half first");
+    }
+
+    #[test]
+    fn a_solid_tool_keeps_the_inside_piece_and_stays() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        comp.register_body_geometry(BodyId::new(1), cylinder(0.0, 0.0, 1.0, 0.0, 3.0));
+        let b = run(&mut comp, SplitTool::BRepBody(BodyId::new(1))).unwrap();
+        assert_eq!(b.len(), 3);
+        let pi = std::f64::consts::PI;
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, true, 2.0 * pi, 6.0 * pi, [3, 2, 2]);
+        assert_eq!(b[1].0, BodyId::new(1));
+        check(&b[1].1, true, 3.0 * pi, 8.0 * pi, [3, 2, 2]);
+        assert_eq!(b[2].0, BodyId::new(2));
+        check(&b[2].1, true, 32.0 - 2.0 * pi, 64.0 + 2.0 * pi, [7, 14, 10]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mirror
+// ---------------------------------------------------------------------------
+
+mod split_face {
+    use super::*;
+    use cw_features::add_split_face;
+    use cw_features::body_ops::face_outer_polyline;
+    use cw_features::extent::PlaneId;
+    use cw_features::split::{SplitFaceFeatures, SplitTool, SplitToolSource};
+    use cw_geom::Plane;
+    use cw_topology::FaceId;
+
+    /// The top of the box split by the YZ plane: one body of 7 faces, 15
+    /// edges and 10 vertices, the same volume and area; the top's two halves
+    /// are 8 cm² each, the half behind the plane (x < 0) keeping the face.
+    #[test]
+    fn the_top_splits_along_the_yz_plane() {
+        let body = std_box();
+        let top: FaceId = body
+            .faces()
+            .into_iter()
+            .find(|f| face_outer_polyline(&body, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0)))
+            .unwrap();
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body);
+        comp.register_plane_geometry(
+            PlaneId::new(1),
+            Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let mut input = SplitFaceFeatures::create_input(
+            vec![top],
+            SplitToolSource::Entity(SplitTool::ConstructionPlane(PlaneId::new(1))),
+            true,
+        );
+        let id = add_split_face(&mut comp, &mut input).unwrap();
+        assert!(comp.computed(id).is_some());
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 32.0, 64.0, [7, 15, 10]);
+        let split = comp.body_geometry(BodyId::new(0)).unwrap();
+        let halves: Vec<FaceId> = split
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                face_outer_polyline(split, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0))
+            })
+            .collect();
+        assert_eq!(halves.len(), 2);
+        for h in &halves {
+            let area = split.face_evaluator(*h).unwrap();
+            use cw_math::eval::SurfaceEvaluator;
+            assert!((area.area().unwrap() - 8.0).abs() < TOL);
+        }
+        let kept = face_outer_polyline(split, top).unwrap();
+        assert!(kept.iter().all(|q| q.x <= 1e-12));
+    }
+}
+
+mod mirror {
+    use super::*;
+    use cw_features::extent::PlaneId;
+    use cw_features::extrude::{ExtrudeFeatures, FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::feature::FeatureHealthState;
+    use cw_features::{MirrorEntity, MirrorFeatures, MirrorPlane, ValueInput, add_mirror};
+    use cw_geom::Plane;
+    use cw_topology::FaceId;
+
+    fn yz(comp: &mut Component) -> MirrorPlane {
+        comp.register_plane_geometry(
+            PlaneId::new(1),
+            Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        MirrorPlane::ConstructionPlane(PlaneId::new(1))
+    }
+
+    fn mirror_bodies(
+        source: BRepBody,
+        plane: impl FnOnce(&mut Component) -> MirrorPlane,
+        combine: bool,
+    ) -> (Component, cw_features::FeatureId) {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), source);
+        let plane = plane(&mut comp);
+        let mut input =
+            MirrorFeatures::create_input(vec![MirrorEntity::BRepBody(BodyId::new(0))], plane);
+        input.set_is_combine(combine);
+        let id = add_mirror(&mut comp, &input).unwrap();
+        assert!(comp.computed(id).is_some());
+        (comp, id)
+    }
+
+    #[test]
+    fn one_face_of_a_box_has_nothing_to_mirror() {
+        let body = block([0.0; 3], [2.0; 3]);
+        let top = super::rectangular_pattern::face_where(&body, |q| q.z == 2.0);
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body);
+        let plane = yz(&mut comp);
+        let input = MirrorFeatures::create_input(vec![MirrorEntity::BRepFace(top)], plane);
+        let err = add_mirror(&mut comp, &input).unwrap_err();
+        assert_eq!(
+            err.code(),
+            cw_features::error::FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            err.message(),
+            format!("Mirror1{}", super::rectangular_pattern::NO_PASTE)
+        );
+        assert_eq!(comp.iter_creation_order().count(), 0);
+    }
+
+    #[test]
+    fn a_body_copy_is_a_new_body_listed_first() {
+        let (comp, id) = mirror_bodies(block([1.0, -1.0, 0.0], [3.0, 1.0, 2.0]), yz, false);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 8.0, 24.0, [6, 12, 8]);
+        check(&b[1].1, true, 8.0, 24.0, [6, 12, 8]);
+        let (lo, hi) = cw_features::body_ops::extent(comp.body_geometry(BodyId::new(1)).unwrap());
+        assert_eq!((lo.x, hi.x), (-3.0, -1.0));
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(1), BodyId::new(0)]);
+        // The copy keeps the source's sense: every face normal points out.
+        let copy = comp.body_geometry(BodyId::new(1)).unwrap();
+        assert!(copy.validate().is_empty());
+    }
+
+    #[test]
+    fn combine_joins_a_touching_copy() {
+        let (comp, id) = mirror_bodies(block([0.0, -1.0, 0.0], [2.0, 1.0, 2.0]), yz, true);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 16.0, 40.0, [6, 12, 8]);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+    }
+
+    #[test]
+    fn combine_keeps_a_separate_copy_apart_with_a_warning() {
+        let (comp, id) = mirror_bodies(block([1.0, -1.0, 0.0], [3.0, 1.0, 2.0]), yz, true);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 8.0, 24.0, [6, 12, 8]);
+        check(&b[1].1, true, 8.0, 24.0, [6, 12, 8]);
+        let f = comp.feature(id).unwrap();
+        assert_eq!(
+            f.health_state(),
+            FeatureHealthState::WarningFeatureHealthState
+        );
+        assert_eq!(
+            f.error_or_warning_message(),
+            "Could not join, multiple bodies created.Compute FailedMirror1"
+        );
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(1), BodyId::new(0)]);
+    }
+
+    #[test]
+    fn a_face_plane_mirrors_through_the_face() {
+        // The box's top face (z = 2) as the plane: the copy spans z 2..4.
+        let (comp, _) = mirror_bodies(
+            std_box(),
+            |c: &mut Component| {
+                let top = top_face(c.body_geometry(BodyId::new(0)).unwrap());
+                MirrorPlane::BRepFace(top)
+            },
+            false,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[1].1, true, 32.0, 64.0, [6, 12, 8]);
+        let (lo, hi) = cw_features::body_ops::extent(comp.body_geometry(BodyId::new(1)).unwrap());
+        assert_eq!((lo.z, hi.z), (2.0, 4.0));
+    }
+
+    fn top_face(body: &BRepBody) -> FaceId {
+        body.faces()
+            .into_iter()
+            .find(|f| {
+                cw_features::body_ops::face_outer_polyline(body, *f)
+                    .is_some_and(|p| p.iter().all(|q| q.z == 2.0))
+            })
+            .unwrap()
+    }
+
+    /// The box with the 1 × 1 × 1 pocket [0.5, 1.5] × [−0.5, 0.5] × [1, 2].
+    fn pocketed() -> BRepBody {
+        cw_features::body_ops::boolean(
+            &std_box(),
+            &block([0.5, -0.5, 1.0], [1.5, 0.5, 2.0]),
+            cw_brep::BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_feature_is_replayed_in_the_plane() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), pocketed());
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::new(0.5, -0.5, 2.0),
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(0.5, -0.5, 2.0),
+                    Point3::new(1.5, -0.5, 2.0),
+                    Point3::new(1.5, 0.5, 2.0),
+                    Point3::new(0.5, 0.5, 2.0),
+                ],
+                closed: true,
+            },
+        });
+        let cut = ExtrudeFeatures::add_simple(
+            &mut comp,
+            Some(profile),
+            Some(ValueInput::Real(-1.0)),
+            FeatureOperations::CutFeatureOperation,
+        )
+        .unwrap();
+        comp.compute_extrude(cut).unwrap();
+        let plane = yz(&mut comp);
+        let input = MirrorFeatures::create_input(vec![MirrorEntity::Feature(cut)], plane);
+        let id = add_mirror(&mut comp, &input).unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 30.0, 72.0, [16, 36, 24]);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+    }
+
+    #[test]
+    fn faces_are_replayed_in_the_plane() {
+        let mut comp = Component::new();
+        let body = pocketed();
+        let pocket: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                cw_features::body_ops::face_outer_polyline(&body, *f).is_some_and(|p| {
+                    p.iter().all(|q| {
+                        (0.5..=1.5).contains(&q.x)
+                            && (-0.5..=0.5).contains(&q.y)
+                            && (1.0..=2.0).contains(&q.z)
+                    })
+                })
+            })
+            .collect();
+        assert_eq!(pocket.len(), 5);
+        comp.register_body_geometry(BodyId::new(0), body);
+        let plane = yz(&mut comp);
+        let input = MirrorFeatures::create_input(
+            pocket.into_iter().map(MirrorEntity::BRepFace).collect(),
+            plane,
+        );
+        add_mirror(&mut comp, &input).unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 30.0, 72.0, [16, 36, 24]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rectangular pattern
+// ---------------------------------------------------------------------------
+
+mod rectangular_pattern {
+    use super::*;
+    use cw_features::extrude::{ExtrudeFeatures, FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::sweep::ConstructionAxisId;
+    use cw_features::{
+        PatternDistanceType, RectangularDirectionEntity, RectangularPatternEntity,
+        RectangularPatternFeatures, ValueInput, add_rectangular_pattern,
+    };
+    use cw_geom::InfiniteLine3D;
+    use cw_topology::FaceId;
+
+    const S: PatternDistanceType = PatternDistanceType::SpacingPatternDistanceType;
+    const E: PatternDistanceType = PatternDistanceType::ExtentPatternDistanceType;
+
+    fn axes(comp: &mut Component) -> (RectangularDirectionEntity, RectangularDirectionEntity) {
+        let x = ConstructionAxisId::new(1);
+        let y = ConstructionAxisId::new(2);
+        comp.register_axis_geometry(
+            x,
+            InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        comp.register_axis_geometry(
+            y,
+            InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 1.0, 0.0)).unwrap(),
+        );
+        (
+            RectangularDirectionEntity::ConstructionAxis(x),
+            RectangularDirectionEntity::ConstructionAxis(y),
+        )
+    }
+
+    fn run(
+        comp: &mut Component,
+        entities: Vec<RectangularPatternEntity>,
+        one: (f64, f64),
+        two: (f64, f64),
+        kind: PatternDistanceType,
+    ) -> cw_features::FeatureId {
+        let (x, y) = axes(comp);
+        let mut input = RectangularPatternFeatures::create_input(
+            entities,
+            x,
+            ValueInput::Real(one.0),
+            ValueInput::Real(one.1),
+            kind,
+        )
+        .unwrap();
+        input.set_direction_two(
+            Some(y),
+            Some(ValueInput::Real(two.0)),
+            Some(ValueInput::Real(two.1)),
+        );
+        let id = add_rectangular_pattern(comp, &input).unwrap();
+        assert!(comp.computed(id).is_some());
+        id
+    }
+
+    /// The unit cube pattern: the lower corner of every body, in id order.
+    fn cube_corners(
+        one: (f64, f64),
+        two: (f64, f64),
+        kind: PatternDistanceType,
+    ) -> (Vec<[f64; 3]>, Vec<BodyId>) {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), block([0.0; 3], [1.0; 3]));
+        let id = run(
+            &mut comp,
+            vec![RectangularPatternEntity::BRepBody(BodyId::new(0))],
+            one,
+            two,
+            kind,
+        );
+        let corners = bodies(&comp)
+            .into_iter()
+            .map(|(b, m)| {
+                check(&m, true, 1.0, 6.0, [6, 12, 8]);
+                let (lo, _) = cw_features::body_ops::extent(comp.body_geometry(b).unwrap());
+                [lo.x, lo.y, lo.z]
+            })
+            .collect();
+        (corners, comp.result_bodies(id).to_vec())
+    }
+
+    #[test]
+    fn body_copies_land_on_the_grid() {
+        let (c, result) = cube_corners((3.0, 2.0), (2.0, 3.0), S);
+        assert_eq!(
+            c,
+            vec![
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [0.0, 3.0, 0.0],
+                [2.0, 3.0, 0.0],
+                [4.0, 3.0, 0.0],
+            ]
+        );
+        // The new bodies first, the source last.
+        let mut want: Vec<BodyId> = (1..6).map(BodyId::new).collect();
+        want.push(BodyId::new(0));
+        assert_eq!(result, want);
+        let (c, _) = cube_corners((3.0, 4.0), (1.0, 0.0), E);
+        assert_eq!(c, vec![[0.0; 3], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        let (c, _) = cube_corners((2.0, -3.0), (1.0, 0.0), S);
+        assert_eq!(c, vec![[0.0; 3], [-3.0, 0.0, 0.0]]);
+        // Overlapping copies stay separate bodies.
+        let (c, _) = cube_corners((3.0, 0.5), (1.0, 0.0), S);
+        assert_eq!(c, vec![[0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    }
+
+    /// A symmetric pattern of the unit cube: the elements (id, name,
+    /// translation x, y) and the lower corners of the bodies in id order.
+    #[allow(clippy::type_complexity)]
+    fn symmetric(
+        one: (f64, f64),
+        two: (f64, f64),
+        sym_two: bool,
+        kind: PatternDistanceType,
+    ) -> (Vec<(u64, String, f64, f64)>, Vec<[f64; 2]>) {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), block([0.0; 3], [1.0; 3]));
+        let (x, y) = axes(&mut comp);
+        let mut input = RectangularPatternFeatures::create_input(
+            vec![RectangularPatternEntity::BRepBody(BodyId::new(0))],
+            x,
+            ValueInput::Real(one.0),
+            ValueInput::Real(one.1),
+            kind,
+        )
+        .unwrap();
+        input.set_direction_two(
+            Some(y),
+            Some(ValueInput::Real(two.0)),
+            Some(ValueInput::Real(two.1)),
+        );
+        input.set_is_symmetric_in_direction_one(true);
+        input.set_is_symmetric_in_direction_two(sym_two);
+        let id = add_rectangular_pattern(&mut comp, &input).unwrap();
+        let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
+        assert_eq!(feature.feature().unwrap().id(), id);
+        let elements = feature
+            .pattern_elements()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let m = e.transform().unwrap();
+                let t = m.translation();
+                (e.id(), e.name().to_owned(), t.x, t.y)
+            })
+            .collect();
+        let corners = bodies(&comp)
+            .into_iter()
+            .map(|(b, m)| {
+                check(&m, true, 1.0, 6.0, [6, 12, 8]);
+                let (lo, _) = cw_features::body_ops::extent(comp.body_geometry(b).unwrap());
+                [lo.x, lo.y]
+            })
+            .collect();
+        (elements, corners)
+    }
+
+    fn named(list: &[(u64, &str, f64, f64)]) -> Vec<(u64, String, f64, f64)> {
+        list.iter()
+            .map(|(i, n, x, y)| (*i, (*n).to_owned(), *x, *y))
+            .collect()
+    }
+
+    #[test]
+    fn symmetric_spacing_runs_both_ways() {
+        let (e, c) = symmetric((4.0, 2.0), (1.0, 0.0), false, S);
+        assert_eq!(
+            e,
+            named(&[
+                (0, "Occurrence7", -2.0, 0.0),
+                (1, "Occurrence2", 0.0, 0.0),
+                (2, "Occurrence4", 2.0, 0.0),
+                (3, "Occurrence11", 4.0, 0.0),
+            ])
+        );
+        // The source keeps Body1; the copies follow the element order.
+        assert_eq!(c, vec![[0.0, 0.0], [-2.0, 0.0], [2.0, 0.0], [4.0, 0.0]]);
+        let (e, c) = symmetric((5.0, 2.0), (1.0, 0.0), false, S);
+        assert_eq!(
+            e,
+            named(&[
+                (0, "Occurrence16", -4.0, 0.0),
+                (1, "Occurrence7", -2.0, 0.0),
+                (2, "Occurrence2", 0.0, 0.0),
+                (3, "Occurrence4", 2.0, 0.0),
+                (4, "Occurrence11", 4.0, 0.0),
+            ])
+        );
+        assert_eq!(
+            c,
+            vec![[0.0, 0.0], [-4.0, 0.0], [-2.0, 0.0], [2.0, 0.0], [4.0, 0.0]]
+        );
+        let (e, c) = symmetric((2.0, 2.0), (1.0, 0.0), false, S);
+        assert_eq!(
+            e,
+            named(&[(0, "Occurrence2", 0.0, 0.0), (1, "Occurrence4", 2.0, 0.0)])
+        );
+        assert_eq!(c, vec![[0.0, 0.0], [2.0, 0.0]]);
+    }
+
+    #[test]
+    fn symmetric_extent_spans_the_longer_side() {
+        let (e, c) = symmetric((3.0, 4.0), (1.0, 0.0), false, E);
+        assert_eq!(
+            e,
+            named(&[
+                (0, "Occurrence7", -4.0, 0.0),
+                (1, "Occurrence2", 0.0, 0.0),
+                (2, "Occurrence4", 4.0, 0.0),
+            ])
+        );
+        assert_eq!(c, vec![[0.0, 0.0], [-4.0, 0.0], [4.0, 0.0]]);
+        let (e, c) = symmetric((4.0, 6.0), (1.0, 0.0), false, E);
+        assert_eq!(
+            e,
+            named(&[
+                (0, "Occurrence7", -3.0, 0.0),
+                (1, "Occurrence2", 0.0, 0.0),
+                (2, "Occurrence4", 3.0, 0.0),
+                (3, "Occurrence11", 6.0, 0.0),
+            ])
+        );
+        assert_eq!(c, vec![[0.0, 0.0], [-3.0, 0.0], [3.0, 0.0], [6.0, 0.0]]);
+    }
+
+    #[test]
+    fn symmetric_in_both_directions() {
+        let (e, c) = symmetric((3.0, 2.0), (3.0, 3.0), true, S);
+        assert_eq!(
+            e,
+            named(&[
+                (0, "Occurrence14", -2.0, -3.0),
+                (1, "Occurrence5", 0.0, -3.0),
+                (2, "Occurrence9", 2.0, -3.0),
+                (3, "Occurrence7", -2.0, 0.0),
+                (4, "Occurrence2", 0.0, 0.0),
+                (5, "Occurrence4", 2.0, 0.0),
+                (6, "Occurrence10", -2.0, 3.0),
+                (7, "Occurrence3", 0.0, 3.0),
+                (8, "Occurrence6", 2.0, 3.0),
+            ])
+        );
+        assert_eq!(
+            c,
+            vec![
+                [0.0, 0.0],
+                [-2.0, -3.0],
+                [0.0, -3.0],
+                [2.0, -3.0],
+                [-2.0, 0.0],
+                [2.0, 0.0],
+                [-2.0, 3.0],
+                [0.0, 3.0],
+                [2.0, 3.0],
+            ]
+        );
+    }
+
+    /// The box with the 0.5 × 0.5 × 1 pocket at [−1.75, −1.25]² × [1, 2].
+    fn pocketed() -> BRepBody {
+        cw_features::body_ops::boolean(
+            &std_box(),
+            &block([-1.75, -1.75, 1.0], [-1.25, -1.25, 2.0]),
+            cw_brep::BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_feature_is_replayed_at_every_element() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), pocketed());
+        let (a, b) = (-1.75, -1.25);
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::new(a, a, 2.0),
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(a, a, 2.0),
+                    Point3::new(b, a, 2.0),
+                    Point3::new(b, b, 2.0),
+                    Point3::new(a, b, 2.0),
+                ],
+                closed: true,
+            },
+        });
+        let cut = ExtrudeFeatures::add_simple(
+            &mut comp,
+            Some(profile),
+            Some(ValueInput::Real(-1.0)),
+            FeatureOperations::CutFeatureOperation,
+        )
+        .unwrap();
+        comp.compute_extrude(cut).unwrap();
+        let id = run(
+            &mut comp,
+            vec![RectangularPatternEntity::Feature(cut)],
+            (3.0, 1.0),
+            (2.0, 2.0),
+            S,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 30.5, 76.0, [36, 84, 56]);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+    }
+
+    #[test]
+    fn faces_are_replayed_at_every_element() {
+        let mut comp = Component::new();
+        let body = pocketed();
+        let pocket: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                cw_features::body_ops::face_outer_polyline(&body, *f).is_some_and(|p| {
+                    p.iter().all(|q| {
+                        (-1.75..=-1.25).contains(&q.x)
+                            && (-1.75..=-1.25).contains(&q.y)
+                            && (1.0..=2.0).contains(&q.z)
+                    })
+                })
+            })
+            .collect();
+        assert_eq!(pocket.len(), 5);
+        comp.register_body_geometry(BodyId::new(0), body);
+        run(
+            &mut comp,
+            pocket
+                .into_iter()
+                .map(RectangularPatternEntity::BRepFace)
+                .collect(),
+            (3.0, 1.0),
+            (2.0, 2.0),
+            S,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 30.5, 76.0, [36, 84, 56]);
+    }
+
+    /// The text of a face pattern that encloses nothing to paste.
+    pub(super) const NO_PASTE: &str = " / Compute Failed // ASM_PATTERN_FEATURES_NO_PASTE_INT_EDGES - \
+        \u{20} No pattern instances could be intersected with the original body.\n    Try \
+        adjusting the pattern settings, or changing the selections.";
+
+    /// The face of `body` whose every outline point satisfies `on`.
+    pub(super) fn face_where(body: &BRepBody, on: impl Fn(&Point3) -> bool) -> FaceId {
+        let found: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                cw_features::body_ops::face_outer_polyline(body, *f)
+                    .is_some_and(|p| p.iter().all(&on))
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+
+    /// A pattern of faces that enclose no volume fails with nothing made.
+    #[track_caller]
+    fn fails_with_nothing_to_paste(body: BRepBody, face: FaceId) {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body.clone());
+        let (x, y) = axes(&mut comp);
+        let mut input = RectangularPatternFeatures::create_input(
+            vec![RectangularPatternEntity::BRepFace(face)],
+            x,
+            ValueInput::Real(3.0),
+            ValueInput::Real(1.0),
+            S,
+        )
+        .unwrap();
+        input.set_direction_two(
+            Some(y),
+            Some(ValueInput::Real(1.0)),
+            Some(ValueInput::Real(0.0)),
+        );
+        let err = add_rectangular_pattern(&mut comp, &input).unwrap_err();
+        assert_eq!(
+            err.code(),
+            cw_features::error::FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(err.message(), format!("R-Pattern1{NO_PASTE}"));
+        assert_eq!(comp.iter_creation_order().count(), 0);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].1, measure(&body).unwrap());
+    }
+
+    #[test]
+    fn one_face_of_a_box_has_nothing_to_paste() {
+        let body = block([0.0; 3], [2.0; 3]);
+        let top = face_where(&body, |q| q.z == 2.0);
+        fails_with_nothing_to_paste(body.clone(), top);
+        let side = face_where(&body, |q| q.x == 2.0);
+        fails_with_nothing_to_paste(body, side);
+    }
+
+    #[test]
+    fn the_floor_of_a_pocket_alone_has_nothing_to_paste() {
+        let body = pocketed();
+        let floor = face_where(&body, |q| {
+            q.z == 1.0 && (-1.75..=-1.25).contains(&q.x) && (-1.75..=-1.25).contains(&q.y)
+        });
+        fails_with_nothing_to_paste(body, floor);
+    }
+
+    /// The std box with the 0.5 × 0.5 × 0.5 boss joined on its top at
+    /// [−1.75, −1.25]², and the boss feature.
+    fn bossed(comp: &mut Component) -> cw_features::FeatureId {
+        // The extrude compute settles the boss tool; the body carries it
+        // joined.
+        let joined = cw_features::body_ops::boolean(
+            &std_box(),
+            &block([-1.75, -1.75, 2.0], [-1.25, -1.25, 2.5]),
+            cw_brep::BooleanType::Union,
+        )
+        .unwrap()
+        .unwrap();
+        comp.register_body_geometry(BodyId::new(0), joined);
+        let (a, b) = (-1.75, -1.25);
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::new(a, a, 2.0),
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(a, a, 2.0),
+                    Point3::new(b, a, 2.0),
+                    Point3::new(b, b, 2.0),
+                    Point3::new(a, b, 2.0),
+                ],
+                closed: true,
+            },
+        });
+        let boss = ExtrudeFeatures::add_simple(
+            comp,
+            Some(profile),
+            Some(ValueInput::Real(0.5)),
+            FeatureOperations::JoinFeatureOperation,
+        )
+        .unwrap();
+        comp.compute_extrude(boss).unwrap();
+        boss
+    }
+
+    #[test]
+    fn a_boss_feature_is_joined_at_every_element() {
+        let mut comp = Component::new();
+        let boss = bossed(&mut comp);
+        let id = run(
+            &mut comp,
+            vec![RectangularPatternEntity::Feature(boss)],
+            (3.0, 1.0),
+            (1.0, 0.0),
+            S,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 32.375, 67.0, [21, 48, 32]);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0)]);
+    }
+
+    #[test]
+    fn boss_faces_are_joined_at_every_element() {
+        let mut comp = Component::new();
+        bossed(&mut comp);
+        let body = comp.body_geometry(BodyId::new(0)).unwrap().clone();
+        let faces: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                cw_features::body_ops::face_outer_polyline(&body, *f).is_some_and(|p| {
+                    p.iter().all(|q| {
+                        (-1.75..=-1.25).contains(&q.x)
+                            && (-1.75..=-1.25).contains(&q.y)
+                            && (2.0..=2.5).contains(&q.z)
+                    })
+                })
+            })
+            .collect();
+        assert_eq!(faces.len(), 5);
+        run(
+            &mut comp,
+            faces
+                .into_iter()
+                .map(RectangularPatternEntity::BRepFace)
+                .collect(),
+            (3.0, 1.0),
+            (1.0, 0.0),
+            S,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, true, 32.375, 67.0, [21, 48, 32]);
+    }
+
+    #[test]
+    fn a_new_body_feature_makes_new_bodies() {
+        let mut comp = Component::new();
+        // The extrude compute settles the cube tool; its body is registered.
+        comp.register_body_geometry(BodyId::new(0), block([0.0; 3], [1.0; 3]));
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 0.0, 0.0),
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(0.0, 1.0, 0.0),
+                ],
+                closed: true,
+            },
+        });
+        let cube = ExtrudeFeatures::add_simple(
+            &mut comp,
+            Some(profile),
+            Some(ValueInput::Real(1.0)),
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        comp.compute_extrude(cube).unwrap();
+        let first = bodies(&comp);
+        assert_eq!(first.len(), 1);
+        let source = first[0].0;
+        let id = run(
+            &mut comp,
+            vec![RectangularPatternEntity::Feature(cube)],
+            (3.0, 2.0),
+            (1.0, 0.0),
+            S,
+        );
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 3);
+        let mut corners = Vec::new();
+        for (body, m) in &b {
+            check(m, true, 1.0, 6.0, [6, 12, 8]);
+            corners.push(
+                cw_features::body_ops::extent(comp.body_geometry(*body).unwrap())
+                    .0
+                    .x,
+            );
+        }
+        assert_eq!(corners, vec![0.0, 2.0, 4.0]);
+        let result = comp.result_bodies(id);
+        assert_eq!(result.len(), 2);
+        assert!(!result.contains(&source));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Delete face
+// ---------------------------------------------------------------------------
+
+mod delete_face {
+    use super::*;
+    use cw_brep::BooleanType;
+    use cw_features::add_delete_face;
+    use cw_features::body_ops::{boolean, face_outer_polyline};
+    use cw_features::error::FeatureErrorCode;
+    use cw_topology::FaceId;
+
+    fn faces_where(body: &BRepBody, keep: impl Fn(&Point3) -> bool) -> Vec<FaceId> {
+        body.faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(&keep)))
+            .collect()
+    }
+
+    fn delete(
+        body: BRepBody,
+        faces: Vec<FaceId>,
+    ) -> Result<BodyMeasure, cw_features::FeatureError> {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body);
+        let id = add_delete_face(&mut comp, faces)?.unwrap();
+        assert!(comp.computed(id).is_some());
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        Ok(b[0].1)
+    }
+
+    /// The healed box: the reference reads the plain 4 × 4 × 2 box back.
+    #[track_caller]
+    fn plain_box(m: &BodyMeasure) {
+        check(m, true, 32.0, 64.0, [6, 12, 8]);
+    }
+
+    #[test]
+    fn a_chamfer_heals_by_extending_its_neighbours() {
+        // The 0.5 chamfer on the edge x = 2, z = 2.
+        let n = Vector3::new(1.0, 0.0, 1.0) * std::f64::consts::FRAC_1_SQRT_2;
+        let p0 = Point3::new(1.75, 0.0, 1.75);
+        let obb = OrientedBoundingBox3D::create(
+            p0 + n * 1.0,
+            n,
+            Vector3::new(0.0, 1.0, 0.0),
+            2.0,
+            10.0,
+            10.0,
+        )
+        .unwrap();
+        let wedge = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let body = boolean(&std_box(), &wedge, BooleanType::Difference)
+            .unwrap()
+            .unwrap();
+        let chamfer = faces_where(&body, |q| (q.x + q.z - 3.5).abs() < 1e-9);
+        assert_eq!(chamfer.len(), 1);
+        plain_box(&delete(body, chamfer).unwrap());
+    }
+
+    #[test]
+    fn a_pocket_is_filled() {
+        let body = boolean(
+            &std_box(),
+            &block([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0]),
+            BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let pocket = faces_where(&body, |q| {
+            q.x.abs() <= 1.0 && q.y.abs() <= 1.0 && (1.0..=2.0).contains(&q.z)
+        });
+        assert_eq!(pocket.len(), 5);
+        plain_box(&delete(body, pocket).unwrap());
+    }
+
+    #[test]
+    fn a_boss_is_removed() {
+        let body = boolean(
+            &std_box(),
+            &block([-1.0, -1.0, 2.0], [1.0, 1.0, 3.0]),
+            BooleanType::Union,
+        )
+        .unwrap()
+        .unwrap();
+        let boss = faces_where(&body, |q| {
+            q.x.abs() <= 1.0 && q.y.abs() <= 1.0 && (2.0..=3.0).contains(&q.z)
+        });
+        assert_eq!(boss.len(), 5);
+        plain_box(&delete(body, boss).unwrap());
+    }
+
+    #[test]
+    fn a_through_hole_is_filled() {
+        let body = boolean(
+            &std_box(),
+            &cylinder(0.0, 0.0, 0.5, 0.0, 2.0),
+            BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let hole: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    body.face(*f).unwrap().surface,
+                    cw_geom::Surface::Cylinder(_)
+                )
+            })
+            .collect();
+        assert_eq!(hole.len(), 1);
+        plain_box(&delete(body, hole).unwrap());
+    }
+
+    #[test]
+    fn the_top_of_a_box_cannot_heal() {
+        let body = std_box();
+        let top = faces_where(&body, |q| q.z == 2.0);
+        let err = delete(body, top).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            err.message(),
+            "DeleteFace1 / Compute Failed // DELETE_FACES_FAILED_TO_FILL_GAP - Cannot delete \
+             individual faces. To delete the whole body, please use the Browser or Selection \
+             Filters."
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Surface utilities
+// ---------------------------------------------------------------------------
+
+mod surface_utilities {
+    use super::*;
+    use cw_features::body_ops::{extent, face_outer_polyline};
+    use cw_features::{UnstitchEntity, add_surface_delete_face, add_unstitch};
+    use cw_topology::FaceId;
+
+    /// The face of the box whose every outline point satisfies `on`.
+    fn face_where(body: &BRepBody, on: impl Fn(&Point3) -> bool) -> FaceId {
+        let found: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(&on)))
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+
+    fn top(body: &BRepBody) -> FaceId {
+        face_where(body, |q| q.z == 2.0)
+    }
+
+    fn box_component() -> (Component, BRepBody) {
+        let body = std_box();
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), body.clone());
+        (comp, body)
+    }
+
+    /// The extents of the registered bodies, rounded, in id order.
+    fn extents(comp: &Component) -> Vec<[[f64; 3]; 2]> {
+        comp.resolved_body_geometries()
+            .into_iter()
+            .map(|(_, b)| {
+                let (lo, hi) = extent(b);
+                [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]].map(|p| p.map(|c| (c * 1e9).round() / 1e9))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn surface_delete_of_the_top_leaves_an_open_box() {
+        let (mut comp, body) = box_component();
+        add_surface_delete_face(&mut comp, vec![top(&body)])
+            .unwrap()
+            .unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, false, 0.0, 48.0, [5, 12, 8]);
+    }
+
+    #[test]
+    fn surface_delete_of_the_top_and_a_side() {
+        let (mut comp, body) = box_component();
+        let side = face_where(&body, |q| q.x == 2.0);
+        add_surface_delete_face(&mut comp, vec![top(&body), side])
+            .unwrap()
+            .unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, false, 0.0, 40.0, [4, 11, 8]);
+    }
+
+    #[test]
+    fn unstitching_the_top_makes_it_a_body() {
+        let (mut comp, body) = box_component();
+        add_unstitch(&mut comp, vec![UnstitchEntity::Face(top(&body))], false).unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, false, 0.0, 48.0, [5, 12, 8]);
+        check(&b[1].1, false, 0.0, 16.0, [1, 4, 4]);
+        assert_eq!(extents(&comp)[1], [[-2.0, -2.0, 2.0], [2.0, 2.0, 2.0]]);
+    }
+
+    /// Every face becomes its own sheet, in the box's face order, and the
+    /// box itself goes: by all faces, by the body, or by a chained face.
+    #[track_caller]
+    fn all_six(comp: &Component, body: &BRepBody) {
+        let b = bodies(comp);
+        assert_eq!(b.len(), 6);
+        assert!(b.iter().all(|(id, _)| *id != BodyId::new(0)));
+        for (_, m) in &b {
+            assert!(!m.is_solid);
+            assert_eq!([m.faces, m.edges, m.vertices], [1, 4, 4]);
+        }
+        let want: Vec<[[f64; 3]; 2]> = body
+            .faces()
+            .into_iter()
+            .map(|f| {
+                let one = cw_features::body_ops::keep_faces(body, &[f], true);
+                let (lo, hi) = extent(&one);
+                [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
+            })
+            .collect();
+        assert_eq!(extents(comp), want);
+        let mut areas: Vec<f64> = b.iter().map(|(_, m)| m.area).collect();
+        areas.sort_by(f64::total_cmp);
+        assert_eq!(areas, [8.0, 8.0, 8.0, 8.0, 16.0, 16.0]);
+    }
+
+    #[test]
+    fn unstitching_every_face() {
+        let (mut comp, body) = box_component();
+        let faces = body.faces().into_iter().map(UnstitchEntity::Face).collect();
+        add_unstitch(&mut comp, faces, false).unwrap();
+        all_six(&comp, &body);
+    }
+
+    #[test]
+    fn unstitching_the_body() {
+        let (mut comp, body) = box_component();
+        add_unstitch(&mut comp, vec![UnstitchEntity::Body(BodyId::new(0))], false).unwrap();
+        all_six(&comp, &body);
+    }
+
+    #[test]
+    fn stitching_the_unstitched_box_gives_the_solid_back() {
+        use cw_features::extrude::FeatureOperations;
+        use cw_features::{StitchFeatures, ValueInput, add_stitch};
+        let (mut comp, _) = box_component();
+        add_unstitch(&mut comp, vec![UnstitchEntity::Body(BodyId::new(0))], false).unwrap();
+        let sheets: Vec<BodyId> = bodies(&comp).into_iter().map(|(id, _)| id).collect();
+        let input = StitchFeatures::create_input(
+            sheets,
+            ValueInput::Real(0.01),
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        add_stitch(&mut comp, &input).unwrap().unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        // The sixth unstitched sheet was Body7; the stitch makes Body8.
+        assert_eq!(b[0].0, BodyId::new(7));
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        assert_eq!(extents(&comp)[0], [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+    }
+
+    fn patch(shape: cw_features::extrude::ProfileShape) -> Component {
+        use cw_features::extrude::{FeatureOperations, ProfileGeometry};
+        use cw_features::{PatchBoundaryCurve, PatchFeatures, add_patch};
+        let mut comp = Component::new();
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::new(0.0, 0.0, 0.0),
+            shape,
+        });
+        let input = PatchFeatures::new(&comp)
+            .create_input(
+                PatchBoundaryCurve::Profile(profile),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+        add_patch(&mut comp, &input).unwrap();
+        comp
+    }
+
+    fn square() -> cw_features::extrude::ProfileShape {
+        cw_features::extrude::ProfileShape::Polygon {
+            points: vec![
+                Point3::new(-2.0, -2.0, 0.0),
+                Point3::new(2.0, -2.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(-2.0, 2.0, 0.0),
+            ],
+            closed: true,
+        }
+    }
+
+    /// The normal of the one face of a sheet at its centre, and whether the
+    /// face runs against its surface.
+    fn sheet_normal(body: &BRepBody) -> (Vector3, bool) {
+        use cw_math::eval::SurfaceEvaluator;
+        let f = body.faces()[0];
+        let eval = body.face_evaluator(f).unwrap();
+        let r = eval.parametric_range();
+        let mid = cw_math::Point2::new(0.5 * (r.min.x + r.max.x), 0.5 * (r.min.y + r.max.y));
+        (
+            eval.normal_at_parameter(mid).unwrap(),
+            body.is_param_reversed(f),
+        )
+    }
+
+    #[test]
+    fn a_square_patch() {
+        let comp = patch(square());
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, false, 0.0, 16.0, [1, 4, 4]);
+        assert_eq!(extents(&comp)[0], [[-2.0, -2.0, 0.0], [2.0, 2.0, 0.0]]);
+        let (n, reversed) = sheet_normal(comp.resolved_body_geometries()[0].1);
+        assert!((n - Vector3::new(0.0, 0.0, 1.0)).length() < TOL);
+        assert!(!reversed);
+    }
+
+    #[test]
+    fn a_circle_patch() {
+        let comp = patch(cw_features::extrude::ProfileShape::Circle {
+            center: Point3::new(0.0, 0.0, 0.0),
+            radius: 1.0,
+        });
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, false, 0.0, std::f64::consts::PI, [1, 1, 1]);
+        assert_eq!(extents(&comp)[0], [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]]);
+    }
+
+    #[test]
+    fn reverse_normal_turns_the_patch_over() {
+        use cw_features::add_reverse_normal;
+        let mut comp = patch(square());
+        let id = comp.resolved_body_geometries()[0].0;
+        add_reverse_normal(&mut comp, Some(vec![id]))
+            .unwrap()
+            .unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].0, id);
+        check(&b[0].1, false, 0.0, 16.0, [1, 4, 4]);
+        let body = comp.resolved_body_geometries()[0].1;
+        let (n, reversed) = sheet_normal(body);
+        assert!((n - Vector3::new(0.0, 0.0, -1.0)).length() < TOL);
+        assert!(reversed);
+        // The surface itself keeps its normal.
+        let cw_geom::Surface::Plane(plane) = &body.face(body.faces()[0]).unwrap().surface else {
+            panic!("the patch is planar");
+        };
+        assert!((plane.normal() - Vector3::new(0.0, 0.0, 1.0)).length() < TOL);
+    }
+
+    #[test]
+    fn remove_takes_the_body_away() {
+        use cw_features::{RemoveItem, add_remove};
+        let (mut comp, _) = box_component();
+        comp.register_body_geometry(BodyId::new(1), block([5.0, -1.0, 0.0], [7.0, 1.0, 1.0]));
+        add_remove(&mut comp, Some(RemoveItem::Body(BodyId::new(1)))).unwrap();
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].0, BodyId::new(0));
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+    }
+
+    #[test]
+    fn unstitching_a_chained_face() {
+        let (mut comp, body) = box_component();
+        add_unstitch(&mut comp, vec![UnstitchEntity::Face(top(&body))], true).unwrap();
+        all_six(&comp, &body);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct edits
+// ---------------------------------------------------------------------------
+
+mod direct_edits {
+    use super::*;
+    use cw_features::body_ops::face_outer_polyline;
+    use cw_features::{OffsetFacesFeatures, ValueInput, add_offset_faces};
+    use cw_topology::FaceId;
+
+    fn face_where(body: &BRepBody, on: impl Fn(&Point3) -> bool) -> FaceId {
+        let found: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(&on)))
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+
+    fn extent_of(comp: &Component) -> [[f64; 3]; 2] {
+        let (lo, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]].map(|p| p.map(|c| (c * 1e9).round() / 1e9))
+    }
+
+    fn offset(
+        body: BRepBody,
+        faces: impl Fn(&BRepBody) -> Vec<FaceId>,
+        d: f64,
+    ) -> Result<Component, cw_features::FeatureError> {
+        let mut comp = Component::new();
+        let faces = faces(&body);
+        comp.register_body_geometry(BodyId::new(0), body);
+        let input = OffsetFacesFeatures::create_input(faces, ValueInput::Real(d)).unwrap();
+        add_offset_faces(&mut comp, &input)?.unwrap();
+        Ok(comp)
+    }
+
+    #[test]
+    fn offset_faces_moves_the_top_up() {
+        let comp = offset(std_box(), |b| vec![face_where(b, |q| q.z == 2.0)], 1.0).unwrap();
+        let b = bodies(&comp);
+        check(&b[0].1, true, 48.0, 80.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 3.0]]);
+    }
+
+    #[test]
+    fn offset_faces_moves_a_side_in() {
+        let comp = offset(std_box(), |b| vec![face_where(b, |q| q.x == 2.0)], -0.5).unwrap();
+        let b = bodies(&comp);
+        check(&b[0].1, true, 28.0, 58.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [1.5, 2.0, 2.0]]);
+    }
+
+    #[test]
+    fn offset_faces_moves_the_top_and_a_side() {
+        let comp = offset(
+            std_box(),
+            |b| vec![face_where(b, |q| q.z == 2.0), face_where(b, |q| q.x == 2.0)],
+            0.5,
+        )
+        .unwrap();
+        let b = bodies(&comp);
+        check(&b[0].1, true, 45.0, 78.5, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.5, 2.0, 2.5]]);
+    }
+
+    #[test]
+    fn offset_faces_raises_a_pocket_floor() {
+        let pocketed = cw_features::body_ops::boolean(
+            &std_box(),
+            &block([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0]),
+            cw_brep::BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let comp = offset(
+            pocketed,
+            |b| {
+                vec![face_where(b, |q| {
+                    q.z == 1.0 && q.x.abs() <= 1.0 && q.y.abs() <= 1.0
+                })]
+            },
+            0.5,
+        )
+        .unwrap();
+        let b = bodies(&comp);
+        check(&b[0].1, true, 30.0, 68.0, [11, 24, 16]);
+    }
+
+    fn replace(target: impl FnOnce(&mut Component) -> cw_features::ReplaceFaceTarget) -> Component {
+        use cw_features::{ReplaceFaceFeatures, add_replace_face};
+        let mut comp = Component::new();
+        let body = std_box();
+        let top = face_where(&body, |q| q.z == 2.0);
+        comp.register_body_geometry(BodyId::new(0), body);
+        let target = target(&mut comp);
+        let input = ReplaceFaceFeatures::create_input(vec![top], false, target);
+        add_replace_face(&mut comp, &input).unwrap();
+        comp
+    }
+
+    fn plane_at(
+        comp: &mut Component,
+        origin: Point3,
+        normal: Vector3,
+    ) -> cw_features::ReplaceFaceTarget {
+        use cw_features::extent::PlaneId;
+        comp.register_plane_geometry(
+            PlaneId::new(7),
+            cw_geom::Plane::create(origin, normal).unwrap(),
+        );
+        cw_features::ReplaceFaceTarget::ConstructionPlane(PlaneId::new(7))
+    }
+
+    #[test]
+    fn replace_face_with_a_plane_above_or_below() {
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let comp = replace(|c| plane_at(c, Point3::new(0.0, 0.0, 3.0), up));
+        check(&bodies(&comp)[0].1, true, 48.0, 80.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 3.0]]);
+        let comp = replace(|c| plane_at(c, Point3::new(0.0, 0.0, 1.0), up));
+        check(&bodies(&comp)[0].1, true, 16.0, 48.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 1.0]]);
+    }
+
+    #[test]
+    fn replace_face_with_a_tilted_plane() {
+        // The XY plane turned 10° about the Y axis, offset 2 along its normal.
+        let a = 10f64.to_radians();
+        let n = Vector3::new(a.sin(), 0.0, a.cos());
+        let comp = replace(|c| plane_at(c, Point3::ORIGIN + n * 2.0, n));
+        let b = bodies(&comp);
+        let m = &b[0].1;
+        assert!((m.volume - 32.493_651_580_343_86).abs() < 1e-9, "{m:?}");
+        assert!((m.area - 64.740_477_370_515_78).abs() < 1e-9, "{m:?}");
+        assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
+        let (_, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        assert!((hi.z - 2.383_507_185_188_421).abs() < 1e-9);
+    }
+
+    #[test]
+    fn replace_face_with_a_surface_body() {
+        let comp = replace(|c| {
+            // The 10 × 10 sheet at z = 3, kept as the bottom of a slab so its
+            // face handle differs from the box top's.
+            let slab = block([-5.0, -5.0, 3.0], [5.0, 5.0, 4.0]);
+            let bottom = face_where(&slab, |q| q.z == 3.0);
+            let sheet = cw_features::body_ops::keep_faces(&slab, &[bottom], true);
+            c.register_body_geometry(BodyId::new(1), sheet);
+            cw_features::ReplaceFaceTarget::SurfaceBody(BodyId::new(1))
+        });
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 48.0, 80.0, [6, 12, 8]);
+        check(&b[1].1, false, 0.0, 100.0, [1, 4, 4]);
+    }
+
+    #[test]
+    fn offset_faces_through_the_body_fails() {
+        let err = offset(std_box(), |b| vec![face_where(b, |q| q.z == 2.0)], -3.0).unwrap_err();
+        assert_eq!(
+            err.code(),
+            cw_features::error::FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            err.message(),
+            "OffsetFaces1 / Compute Failed // ASM_RBI_NO_LUMP_LEFT -   The operation does not \
+             cause a meaningful shape change.\n    Try adjusting the values or changing the \
+             input geometry."
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Move
+// ---------------------------------------------------------------------------
+
+mod moves {
+    use super::*;
+    use cw_features::sweep::ConstructionAxisId;
+    use cw_features::{
+        MoveEntity, MoveFeature, MoveFeatures, MoveLinearEntity, MoveTransform, ValueInput,
+        add_move,
+    };
+
+    fn extent_of(comp: &Component) -> [[f64; 3]; 2] {
+        let (lo, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]].map(|p| p.map(|c| (c * 1e9).round() / 1e9))
+    }
+
+    fn translated() -> (Component, cw_features::FeatureId) {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let mut input = MoveFeatures::new(&comp)
+            .create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))])
+            .unwrap();
+        input.define_as_translate_xyz(
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.5),
+            true,
+        );
+        let id = add_move(&mut comp, &input).unwrap();
+        (comp, id)
+    }
+
+    #[test]
+    fn a_body_is_translated() {
+        let (comp, _) = translated();
+        check(&bodies(&comp)[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-1.0, -2.0, 0.5], [3.0, 2.0, 2.5]]);
+    }
+
+    #[test]
+    fn a_redefined_move_starts_from_the_body_it_read() {
+        let (mut comp, id) = translated();
+        comp.roll_to(id).unwrap();
+        MoveFeature::redefine_as_translate_xyz(
+            &mut comp,
+            id,
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.5),
+            true,
+        )
+        .unwrap();
+        assert_eq!(extent_of(&comp), [[-1.0, -2.0, 0.5], [3.0, 2.0, 2.5]]);
+    }
+
+    #[test]
+    fn a_body_is_rotated() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let z = ConstructionAxisId::new(3);
+        comp.register_axis_geometry(
+            z,
+            cw_geom::InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 0.0, 1.0)).unwrap(),
+        );
+        let mut input = MoveFeatures::new(&comp)
+            .create_input2(vec![MoveEntity::BRepBody(BodyId::new(0))])
+            .unwrap();
+        input.define_as_rotate(
+            MoveLinearEntity::ConstructionAxis(z),
+            ValueInput::Real(std::f64::consts::FRAC_PI_4),
+        );
+        add_move(&mut comp, &input).unwrap();
+        check(&bodies(&comp)[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        let r = 2.0 * std::f64::consts::SQRT_2;
+        let r = (r * 1e9).round() / 1e9;
+        assert_eq!(extent_of(&comp), [[-r, -r, 0.0], [r, r, 2.0]]);
+    }
+
+    #[test]
+    fn faces_of_a_parametric_design_make_no_move() {
+        let mut comp = Component::new();
+        let body = std_box();
+        let top = body.faces()[0];
+        comp.register_body_geometry(BodyId::new(0), body);
+        let mut input = MoveFeatures::new(&comp)
+            .create_input2(vec![MoveEntity::BRepFace(top)])
+            .unwrap();
+        input.define_as_translate_xyz(
+            ValueInput::Real(1.0),
+            ValueInput::Real(0.0),
+            ValueInput::Real(0.5),
+            true,
+        );
+        let err = add_move(&mut comp, &input).unwrap_err();
+        assert_eq!(
+            err.code(),
+            cw_features::error::FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+    }
+
+    #[test]
+    fn faces_of_a_direct_design_are_tweaked() {
+        let mut comp = Component::new_direct();
+        let body = std_box();
+        let top = body.faces()[0];
+        comp.register_body_geometry(BodyId::new(0), body);
+        let mut input = MoveFeatures::new(&comp)
+            .create_input2(vec![MoveEntity::BRepFace(top)])
+            .unwrap();
+        input
+            .set_transform(MoveTransform::translation(0.0, 0.0, 0.5))
+            .unwrap();
+        let _ = add_move(&mut comp, &input);
+        check(&bodies(&comp)[0].1, true, 40.0, 72.0, [6, 12, 8]);
+        assert_eq!(extent_of(&comp), [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.5]]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Thicken and surface offset
+// ---------------------------------------------------------------------------
+
+mod thicken_and_offset {
+    use super::*;
+    use cw_features::body_ops::{extent, face_outer_polyline, keep_faces};
+    use cw_features::extrude::{FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::{FeatureErrorCode, FeatureId};
+    use cw_features::{
+        OffsetFeatures, PatchBoundaryCurve, PatchFeatures, ThickenFeatures, ValueInput, add_offset,
+        add_patch, add_thicken,
+    };
+    use cw_topology::FaceId;
+
+    /// A square patch `[-h, h]²` at z = 0 with its normal up; returns its
+    /// body id.
+    fn add_square_patch(comp: &mut Component, h: f64) -> BodyId {
+        let before: Vec<BodyId> = comp
+            .resolved_body_geometries()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(-h, -h, 0.0),
+                    Point3::new(h, -h, 0.0),
+                    Point3::new(h, h, 0.0),
+                    Point3::new(-h, h, 0.0),
+                ],
+                closed: true,
+            },
+        });
+        let input = PatchFeatures::new(comp)
+            .create_input(
+                PatchBoundaryCurve::Profile(profile),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+        add_patch(comp, &input).unwrap();
+        comp.resolved_body_geometries()
+            .iter()
+            .map(|(id, _)| *id)
+            .find(|id| !before.contains(id))
+            .unwrap()
+    }
+
+    fn only_face(comp: &Component, body: BodyId) -> FaceId {
+        comp.body_geometry(body).unwrap().faces()[0]
+    }
+
+    fn thicken(
+        comp: &mut Component,
+        faces: Vec<FaceId>,
+        t: f64,
+        symmetric: bool,
+        op: FeatureOperations,
+    ) -> Result<FeatureId, cw_features::FeatureError> {
+        let input = ThickenFeatures::create_input(faces, ValueInput::Real(t), symmetric, op, true);
+        add_thicken(comp, &input)
+    }
+
+    fn rounded_extent(b: &BRepBody) -> [[f64; 3]; 2] {
+        let (lo, hi) = extent(b);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]].map(|p| p.map(|c| (c * 1e9).round() / 1e9))
+    }
+
+    /// Thickens the 4 × 4 patch: the new solid first in the result, the
+    /// sheet after it, and the solid's extent.
+    fn patch_slab(t: f64, symmetric: bool) -> [[f64; 3]; 2] {
+        let mut comp = Component::new();
+        let sheet = add_square_patch(&mut comp, 2.0);
+        let face = only_face(&comp, sheet);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            t,
+            symmetric,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let result = comp.result_bodies(id).to_vec();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[1], sheet);
+        check(
+            &measure(comp.body_geometry(sheet).unwrap()).unwrap(),
+            false,
+            0.0,
+            16.0,
+            [1, 4, 4],
+        );
+        let solid = comp.body_geometry(result[0]).unwrap();
+        let m = measure(solid).unwrap();
+        let h = if symmetric { 4.0 * t.abs() } else { t.abs() };
+        check(&m, true, 16.0 * h, 32.0 + 16.0 * h, [6, 12, 8]);
+        rounded_extent(solid)
+    }
+
+    #[test]
+    fn a_patch_thickens_along_its_normal() {
+        assert_eq!(patch_slab(0.5, false), [[-2.0, -2.0, 0.0], [2.0, 2.0, 0.5]]);
+        assert_eq!(
+            patch_slab(-0.5, false),
+            [[-2.0, -2.0, -0.5], [2.0, 2.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn a_symmetric_thicken_goes_twice_the_thickness_each_way() {
+        assert_eq!(patch_slab(0.5, true), [[-2.0, -2.0, -1.0], [2.0, 2.0, 1.0]]);
+    }
+
+    #[test]
+    fn a_zero_thickness_fails() {
+        let mut comp = Component::new();
+        let sheet = add_square_patch(&mut comp, 2.0);
+        let face = only_face(&comp, sheet);
+        let err = thicken(
+            &mut comp,
+            vec![face],
+            0.0,
+            false,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "invalid input thickness");
+    }
+
+    #[test]
+    fn a_face_of_a_solid_cannot_be_thickened() {
+        let mut comp = Component::new();
+        let body = std_box();
+        let top = body
+            .faces()
+            .into_iter()
+            .find(|f| face_outer_polyline(&body, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.0)))
+            .unwrap();
+        comp.register_body_geometry(BodyId::new(0), body);
+        for op in [
+            FeatureOperations::NewBodyFeatureOperation,
+            FeatureOperations::JoinFeatureOperation,
+        ] {
+            let err = thicken(&mut comp, vec![top], 0.5, false, op).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), "input face cannot be from solid body");
+        }
+    }
+
+    #[test]
+    fn a_cylindrical_sheet_thickens_outward() {
+        let mut comp = Component::new();
+        let solid = cylinder(0.0, 0.0, 1.0, 0.0, 2.0);
+        let side = solid
+            .faces()
+            .into_iter()
+            .find(|f| {
+                matches!(
+                    solid.face(*f).unwrap().surface,
+                    cw_geom::Surface::Cylinder(_)
+                )
+            })
+            .unwrap();
+        let sheet = keep_faces(&solid, &[side], true);
+        check(
+            &measure(&sheet).unwrap(),
+            false,
+            0.0,
+            4.0 * std::f64::consts::PI,
+            [1, 2, 2],
+        );
+        let face = sheet.faces()[0];
+        comp.register_body_geometry(BodyId::new(0), sheet);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            0.25,
+            false,
+            FeatureOperations::NewBodyFeatureOperation,
+        )
+        .unwrap();
+        let result = comp.result_bodies(id).to_vec();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[1], BodyId::new(0));
+        let tube = comp.body_geometry(result[0]).unwrap();
+        check(
+            &measure(tube).unwrap(),
+            true,
+            3.534291735288668,
+            31.808625617596658,
+            [4, 4, 4],
+        );
+        assert_eq!(
+            rounded_extent(tube),
+            [[-1.25, -1.25, 0.0], [1.25, 1.25, 2.0]]
+        );
+    }
+
+    /// A 2 × 2 sheet at z = 0 with its normal up, whose face handle no box
+    /// face shares (face handles are per body; a bare handle names a face
+    /// only when one body holds it): the floor of a pocket, kept as a sheet
+    /// and moved down.
+    fn unique_square_sheet() -> BRepBody {
+        use cw_brep::BooleanType;
+        use cw_features::body_ops::{boolean, transformed};
+        let pocketed = boolean(
+            &std_box(),
+            &block([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0]),
+            BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let floor = pocketed
+            .faces()
+            .into_iter()
+            .find(|f| {
+                face_outer_polyline(&pocketed, *f).is_some_and(|p| {
+                    p.iter()
+                        .all(|q| q.z == 1.0 && q.x.abs() <= 1.0 && q.y.abs() <= 1.0)
+                })
+            })
+            .unwrap();
+        assert!(floor.index() >= 6);
+        let sheet = keep_faces(&pocketed, &[floor], true);
+        transformed(
+            &sheet,
+            cw_math::Matrix4::from_translation(Vector3::new(0.0, 0.0, -1.0)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_thickened_patch_joins_the_box_it_touches() {
+        let mut comp = Component::new();
+        comp.register_body_geometry(BodyId::new(0), std_box());
+        let sheet_body = unique_square_sheet();
+        let face = sheet_body.faces()[0];
+        let sheet = BodyId::new(1);
+        comp.register_body_geometry(sheet, sheet_body);
+        let id = thicken(
+            &mut comp,
+            vec![face],
+            -0.5,
+            false,
+            FeatureOperations::JoinFeatureOperation,
+        )
+        .unwrap();
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0), sheet]);
+        let b = bodies(&comp);
+        assert_eq!(b.len(), 2);
+        check(&b[0].1, true, 34.0, 68.0, [11, 24, 16]);
+        assert_eq!(
+            rounded_extent(comp.body_geometry(BodyId::new(0)).unwrap()),
+            [[-2.0, -2.0, -0.5], [2.0, 2.0, 2.0]]
+        );
+        check(&b[1].1, false, 0.0, 4.0, [1, 4, 4]);
+    }
+
+    /// Offsets faces of the box chosen by `pick`; returns the offset sheet.
+    fn offset_box(pick: impl Fn(&[Point3]) -> bool, d: f64) -> (Component, FeatureId) {
+        let mut comp = Component::new();
+        let body = std_box();
+        let faces: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(&body, *f).is_some_and(|p| pick(&p)))
+            .collect();
+        comp.register_body_geometry(BodyId::new(0), body);
+        let input = OffsetFeatures::create_input(
+            faces,
+            ValueInput::Real(d),
+            FeatureOperations::NewBodyFeatureOperation,
+            false,
+        );
+        let id = add_offset(&mut comp, &input).unwrap();
+        (comp, id)
+    }
+
+    #[test]
+    fn the_top_offsets_to_a_square_sheet() {
+        for (d, z) in [(1.0, 3.0), (-1.0, 1.0)] {
+            let (comp, id) = offset_box(|p| p.iter().all(|q| q.z == 2.0), d);
+            assert_eq!(comp.result_bodies(id), &[BodyId::new(0), BodyId::new(1)]);
+            let b = bodies(&comp);
+            check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+            check(&b[1].1, false, 0.0, 16.0, [1, 4, 4]);
+            assert_eq!(
+                rounded_extent(comp.body_geometry(BodyId::new(1)).unwrap()),
+                [[-2.0, -2.0, z], [2.0, 2.0, z]]
+            );
+        }
+    }
+
+    #[test]
+    fn every_face_offsets_to_a_closed_sheet() {
+        let (comp, id) = offset_box(|_| true, 0.5);
+        assert_eq!(comp.result_bodies(id), &[BodyId::new(0), BodyId::new(1)]);
+        let b = bodies(&comp);
+        check(&b[1].1, false, 0.0, 110.0, [6, 12, 8]);
+        assert_eq!(
+            rounded_extent(comp.body_geometry(BodyId::new(1)).unwrap()),
+            [[-2.5, -2.5, -0.5], [2.5, 2.5, 2.5]]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Draft
+// ---------------------------------------------------------------------------
+
+mod draft {
+    use super::*;
+    use cw_features::body_ops::face_outer_polyline;
+    use cw_features::extent::PlaneId;
+    use cw_features::{DraftFeatures, DraftPlane, ValueInput, add_draft};
+    use cw_topology::FaceId;
+
+    fn face_where(body: &BRepBody, on: impl Fn(&Point3) -> bool) -> FaceId {
+        let found: Vec<FaceId> = body
+            .faces()
+            .into_iter()
+            .filter(|f| face_outer_polyline(body, *f).is_some_and(|p| p.iter().all(&on)))
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+
+    fn extent_of(comp: &Component) -> [[f64; 3]; 2] {
+        let (lo, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
+    }
+
+    #[track_caller]
+    fn check_extent(comp: &Component, want: [[f64; 3]; 2]) {
+        let got = extent_of(comp);
+        for k in 0..2 {
+            for i in 0..3 {
+                assert!(
+                    (got[k][i] - want[k][i]).abs() < 1e-9,
+                    "extent {got:?}, want {want:?}"
+                );
+            }
+        }
+    }
+
+    #[track_caller]
+    fn check_com(comp: &Component, want: [f64; 3]) {
+        let body = comp.resolved_body_geometries()[0].1;
+        let c = body.mass_properties(1e-12).unwrap().centroid;
+        for (got, want) in [c.x, c.y, c.z].into_iter().zip(want) {
+            assert!(
+                (got - want).abs() < 1e-9,
+                "centre of mass {c:?}, want {want}"
+            );
+        }
+    }
+
+    enum Pull {
+        Bottom,
+        Top,
+        AtHeight(f64),
+    }
+
+    enum Angles {
+        None,
+        One(bool, &'static str),
+        Two(&'static str, &'static str),
+    }
+
+    fn run(sides: &[[f64; 3]], pull: Pull, angles: Angles, flip: bool) -> Component {
+        let mut comp = Component::new();
+        let body = std_box();
+        let faces: Vec<FaceId> = sides
+            .iter()
+            .map(|n| {
+                face_where(&body, |q| {
+                    (q.x * n[0] + q.y * n[1] + q.z * n[2] - 2.0).abs() < 1e-12
+                })
+            })
+            .collect();
+        let plane = match pull {
+            Pull::Bottom => DraftPlane::BRepFace(face_where(&body, |q| q.z == 0.0)),
+            Pull::Top => DraftPlane::BRepFace(face_where(&body, |q| q.z == 2.0)),
+            Pull::AtHeight(z) => {
+                comp.register_plane_geometry(
+                    PlaneId::new(3),
+                    cw_geom::Plane::create(Point3::new(0.0, 0.0, z), Vector3::new(0.0, 0.0, 1.0))
+                        .unwrap(),
+                );
+                DraftPlane::ConstructionPlane(PlaneId::new(3))
+            }
+        };
+        comp.register_body_geometry(BodyId::new(0), body);
+        let mut input = DraftFeatures::create_input(faces, plane, false);
+        match angles {
+            Angles::None => {}
+            Angles::One(sym, a) => {
+                input
+                    .set_single_angle(sym, Some(ValueInput::Expression(a.into())))
+                    .unwrap();
+            }
+            Angles::Two(a, b) => {
+                input
+                    .set_two_angles(
+                        Some(ValueInput::Expression(a.into())),
+                        Some(ValueInput::Expression(b.into())),
+                    )
+                    .unwrap();
+            }
+        }
+        input.set_is_direction_flipped(flip);
+        add_draft(&mut comp, &input).unwrap();
+        comp
+    }
+
+    const SIDES: [[f64; 3]; 4] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    const PLUS_X: [[f64; 3]; 1] = [[1.0, 0.0, 0.0]];
+
+    #[test]
+    fn the_sides_lean_out_from_the_bottom() {
+        let comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            34.88128273944879,
+            68.44950599026517,
+            [6, 12, 8],
+        );
+        let w = 2.174977327051848;
+        check_extent(&comp, [[-w, -w, 0.0], [w, w, 2.0]]);
+        check_com(&comp, [0.0, 0.0, 1.0279242931382]);
+    }
+
+    #[test]
+    fn a_flipped_draft_leans_the_sides_in() {
+        let comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), true);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            29.282008273789664,
+            60.03990013236675,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [0.0, 0.0, 0.9695243014314576]);
+    }
+
+    #[test]
+    fn a_face_drafts_from_the_top() {
+        let comp = run(&PLUS_X, Pull::Top, Angles::One(false, "10 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            33.41061584566772,
+            66.23933666358754,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.35265396141693, 2.0, 2.0]]);
+        check_com(&comp, [0.08940426182117726, 0.0, 0.9859264706744334]);
+    }
+
+    #[test]
+    fn a_face_drafts_from_a_construction_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(0.0),
+            Angles::One(false, "10 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            30.58938415433228,
+            62.00748912658438,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.08680828363855617, 0.0, 0.984628481583123]);
+    }
+
+    #[test]
+    fn a_symmetric_draft_splits_the_face_at_the_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::One(true, "10 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.294692077166136,
+            62.36014308800131,
+            [7, 15, 10],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.043750579282176946, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn two_angles_split_the_face_at_the_plane() {
+        let comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::Two("10 deg", "5 deg"),
+            false,
+        );
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.472368711531217,
+            62.757907576544426,
+            [7, 15, 10],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.03270908118776286, 0.0, 0.9962363465342435]);
+    }
+
+    #[test]
+    fn a_negative_angle_leans_the_other_way() {
+        let comp = run(&PLUS_X, Pull::Bottom, Angles::One(false, "-5 deg"), false);
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.300090691792608,
+            62.980694738035695,
+            [6, 12, 8],
+        );
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+        check_com(&comp, [-0.0434182723777703, 0.0, 0.9925462483469106]);
+    }
+
+    #[test]
+    fn no_angle_leaves_the_body() {
+        let comp = run(&PLUS_X, Pull::Bottom, Angles::None, false);
+        let b = bodies(&comp);
+        check(&b[0].1, true, 32.0, 64.0, [6, 12, 8]);
+        check_extent(&comp, [[-2.0, -2.0, 0.0], [2.0, 2.0, 2.0]]);
+    }
+
+    #[test]
+    fn flipping_the_feature_recomputes_it() {
+        use cw_features::DraftFeature;
+        let mut comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), false);
+        let id = DraftFeatures::new(&comp).item(0).unwrap().id();
+        comp.roll_to(id).unwrap();
+        DraftFeature::set_is_direction_flipped(&mut comp, id, true).unwrap();
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            29.282008273789664,
+            60.03990013236675,
+            [6, 12, 8],
+        );
+        check_com(&comp, [0.0, 0.0, 0.9695243014314576]);
+    }
+
+    #[test]
+    fn an_angle_parameter_edit_recomputes_the_draft() {
+        let mut comp = run(
+            &PLUS_X,
+            Pull::AtHeight(1.0),
+            Angles::One(true, "10 deg"),
+            false,
+        );
+        let id = DraftFeatures::new(&comp).item(0).unwrap().id();
+        let angle_two = comp.feature(id).unwrap().parameters()[1];
+        let units = *comp.document_units();
+        comp.set_parameter_expression(angle_two, "5 deg", &units)
+            .unwrap();
+        let b = bodies(&comp);
+        check(
+            &b[0].1,
+            true,
+            31.472368711531217,
+            62.757907576544426,
+            [7, 15, 10],
+        );
+        check_com(&comp, [-0.03270908118776286, 0.0, 0.9962363465342435]);
+    }
+}

@@ -192,6 +192,16 @@ pub struct Component {
     /// registered without geometry keeps the handle-only model of the other
     /// families.
     body_geometries: HashMap<BodyId, cw_brep::BRepBody>,
+    /// The bodies each body-editing feature left as its result, in result
+    /// order (the edited body first, then the bodies it created).
+    result_bodies: HashMap<FeatureId, Vec<BodyId>>,
+    /// The bodies a body-editing feature read at its timeline position.
+    feature_inputs: HashMap<FeatureId, crate::body_ops::InputSnapshot>,
+    /// The plane normal of the sketch each registered sketch curve lies in.
+    sketch_curve_normals: HashMap<crate::loft::SketchCurveId, cw_math::Vector3>,
+    /// The bodies a feature placed in the new component it created, with
+    /// that component's occurrence.
+    new_component_results: HashMap<FeatureId, (crate::assembly::OccurrenceId, Vec<BodyId>)>,
     /// The geometry of construction planes the geometry layer registered: the
     /// to-entity extents terminate on them.
     plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
@@ -460,6 +470,10 @@ impl Component {
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
+            result_bodies: HashMap::new(),
+            feature_inputs: HashMap::new(),
+            sketch_curve_normals: HashMap::new(),
+            new_component_results: HashMap::new(),
             plane_geometries: HashMap::new(),
             axis_geometries: HashMap::new(),
             sketch_curve_geometries: HashMap::new(),
@@ -633,6 +647,31 @@ impl Component {
     #[must_use]
     pub(crate) fn knows_bodies(&self) -> bool {
         !self.bodies.is_empty()
+    }
+
+    /// The name the next feature of `class` would take (its default name with
+    /// the next running number), without taking it.
+    pub(crate) fn next_feature_name(&self, class: FeatureClass) -> String {
+        let counter = counter_next(self.class_counters[class.index()], class.default_name());
+        crate::feature::unique_name(
+            &format!("{}{counter}", class.default_name()),
+            &self.taken_names,
+        )
+    }
+
+    /// The failure of a compute that runs as part of an `add`: code 3 with
+    /// the text `<feature name> / Compute Failed // <key> - <message>`, the
+    /// name the feature would have taken.
+    pub(crate) fn compute_failed(
+        &self,
+        class: FeatureClass,
+        key: &str,
+        message: &str,
+    ) -> FeatureError {
+        FeatureError::RequestFailedRuntime(format!(
+            "{} / Compute Failed // {key} - {message}",
+            self.next_feature_name(class)
+        ))
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
@@ -2815,6 +2854,39 @@ impl Component {
         self.sketch_curve_geometries.insert(curve, geometry);
     }
 
+    /// Records the bodies a body-editing feature read at its timeline
+    /// position.
+    pub(crate) fn set_feature_inputs(
+        &mut self,
+        id: FeatureId,
+        inputs: crate::body_ops::InputSnapshot,
+    ) {
+        self.feature_inputs.insert(id, inputs);
+    }
+
+    /// The bodies a body-editing feature read at its timeline position.
+    pub(crate) fn feature_inputs(&self, id: FeatureId) -> Option<&crate::body_ops::InputSnapshot> {
+        self.feature_inputs.get(&id)
+    }
+
+    /// Registers the plane normal of the sketch a sketch curve lies in.
+    pub fn register_sketch_curve_normal(
+        &mut self,
+        curve: crate::loft::SketchCurveId,
+        normal: cw_math::Vector3,
+    ) {
+        self.sketch_curve_normals.insert(curve, normal);
+    }
+
+    /// The registered plane normal of the sketch a sketch curve lies in.
+    #[must_use]
+    pub fn sketch_curve_normal(
+        &self,
+        curve: crate::loft::SketchCurveId,
+    ) -> Option<cw_math::Vector3> {
+        self.sketch_curve_normals.get(&curve).copied()
+    }
+
     /// The registered geometry of a sketch curve.
     #[must_use]
     pub fn sketch_curve_geometry(
@@ -3079,6 +3151,49 @@ impl Component {
     #[must_use]
     pub fn owns_body(&self, body: BodyId) -> bool {
         self.bodies.contains(&body)
+    }
+
+    /// The bodies a body-editing feature left as its result (the edited
+    /// body first, then the bodies it created); empty for a feature that has
+    /// not computed.
+    #[must_use]
+    pub fn result_bodies(&self, id: FeatureId) -> &[BodyId] {
+        self.result_bodies.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Records the bodies a feature left as its result.
+    pub(crate) fn set_result_bodies(&mut self, id: FeatureId, bodies: Vec<BodyId>) {
+        self.result_bodies.insert(id, bodies);
+    }
+
+    /// The occurrence of the new component a feature created and the bodies
+    /// it placed there; `None` when the feature made no new component.
+    #[must_use]
+    pub fn new_component_result(
+        &self,
+        id: FeatureId,
+    ) -> Option<(crate::assembly::OccurrenceId, &[BodyId])> {
+        self.new_component_results
+            .get(&id)
+            .map(|(o, b)| (*o, b.as_slice()))
+    }
+
+    /// Records the new component a feature created and its bodies.
+    pub(crate) fn set_new_component_result(
+        &mut self,
+        id: FeatureId,
+        occurrence: crate::assembly::OccurrenceId,
+        bodies: Vec<BodyId>,
+    ) {
+        self.new_component_results.insert(id, (occurrence, bodies));
+    }
+
+    /// The registered bodies of this component's topology arena, in id
+    /// order.
+    pub fn registered_bodies(&self) -> impl Iterator<Item = BodyId> + '_ {
+        let mut ids: Vec<BodyId> = self.bodies.iter().copied().collect();
+        ids.sort_by_key(|b| b.index());
+        ids.into_iter()
     }
 
     /// Registers the mesh body `mesh` (raw handle, CF-165) as this
@@ -4258,7 +4373,8 @@ impl Component {
     /// live parameters, dimensions match the role's unit, no self reference,
     /// no cycle) and every parameter that depends on it is re-evaluated.
     /// Editing needs no roll-back. On failure the previous expression is
-    /// restored and nothing changes. A rectangular pattern re-reads its counts.
+    /// restored and nothing changes. A rectangular pattern re-reads its counts;
+    /// a thicken, surface offset or offset faces feature recomputes.
     ///
     /// # Errors
     /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
@@ -4278,8 +4394,17 @@ impl Component {
             .flatten()
             .find(|f| f.parameters().contains(&id))
             .map(|f| (f.id(), f.class()));
-        if let Some((owner, FeatureClass::RectangularPattern)) = owner {
-            crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
+        match owner {
+            Some((owner, FeatureClass::RectangularPattern)) => {
+                crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
+            }
+            Some((owner, FeatureClass::Thicken)) => crate::thicken::recompute_thicken(self, owner),
+            Some((owner, FeatureClass::Offset)) => crate::offset::recompute_offset(self, owner),
+            Some((owner, FeatureClass::OffsetFaces)) => {
+                crate::direct_edit::recompute_offset_faces(self, owner);
+            }
+            Some((owner, FeatureClass::Draft)) => crate::draft::recompute_draft(self, owner),
+            _ => {}
         }
         Ok(())
     }

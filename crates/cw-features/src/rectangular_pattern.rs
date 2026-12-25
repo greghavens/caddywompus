@@ -233,6 +233,7 @@ pub(crate) fn refresh_rectangular_quantities(comp: &mut Component, feature: Feat
     if state.grid_history.last() != Some(&grid) {
         state.grid_history.push(grid);
     }
+    recompute_rectangular(comp, feature);
 }
 
 /// The message of a construction-geometry pattern given more than one entity.
@@ -705,6 +706,8 @@ pub struct RectangularPatternState {
     param_ids: Vec<crate::parameter::ParamId>,
     /// The (quantityOne, quantityTwo) grids the pattern has had, oldest first.
     grid_history: Vec<(u64, u64)>,
+    /// The bodies at the feature's timeline position.
+    inputs: crate::body_ops::InputSnapshot,
 }
 
 impl RectangularPatternState {
@@ -738,12 +741,84 @@ impl RectangularPatternState {
             direction_two_vector: None,
             param_ids: Vec::new(),
             grid_history: vec![(grid_count(quantity_one), grid_count(quantity_two))],
+            inputs: crate::body_ops::InputSnapshot::default(),
         }
+    }
+
+    /// The element grid of the pattern, its elements parented to `parent`.
+    pub(crate) fn grid(&self, parent: FeatureId) -> GridElements {
+        let step = |v: Option<Vector3D>, distance: f64, count: i64, symmetric: bool| {
+            let s = if symmetric {
+                Self::symmetric_instance_spacing(distance, count, self.pattern_distance_type)
+            } else {
+                Self::instance_spacing(distance, count, self.pattern_distance_type)
+            };
+            v.map(|v| [v.x * s, v.y * s, v.z * s])
+        };
+        let steps = step(
+            self.direction_one_vector,
+            self.distance_one,
+            self.quantity_one,
+            self.is_symmetric_in_direction_one,
+        )
+        .zip(step(
+            self.direction_two_vector,
+            self.distance_two,
+            self.quantity_two,
+            self.is_symmetric_in_direction_two,
+        ));
+        GridElements {
+            parent,
+            history: self.grid_history.clone(),
+            suppressed: self.suppressed_element_ids.clone(),
+            steps,
+            symmetric: (
+                self.is_symmetric_in_direction_one,
+                self.is_symmetric_in_direction_two,
+            ),
+        }
+    }
+
+    /// The placements of the elements other than the source, in element
+    /// list order, without the suppressed ones; `None` when the directions
+    /// do not resolve.
+    fn placements(&self, parent: FeatureId) -> Option<Vec<crate::copy_ops::Placement>> {
+        let elements = PatternElements::grid(self.grid(parent));
+        let mut out = Vec::new();
+        for element in elements.iter() {
+            if element.is_identity_transform() || element.is_suppressed() {
+                continue;
+            }
+            out.push(crate::copy_ops::Placement::Rigid(element.transform()?));
+        }
+        Some(out)
     }
 
     /// Sets the role parameters (the `add` path after the allocation).
     pub(crate) fn set_param_ids(&mut self, param_ids: Vec<crate::parameter::ParamId>) {
         self.param_ids = param_ids;
+    }
+
+    /// The per-instance spacing of a symmetric direction: with the extent
+    /// distance type the distance spans the longer side, so the value is
+    /// `distance / ⌊count / 2⌋`; with the spacing type it is the distance
+    /// itself; it is 0 whenever the count is below 2.
+    #[must_use]
+    pub fn symmetric_instance_spacing(
+        distance: f64,
+        count: i64,
+        distance_type: PatternDistanceType,
+    ) -> f64 {
+        if count < 2 {
+            0.0
+        } else if matches!(
+            distance_type,
+            PatternDistanceType::ExtentPatternDistanceType
+        ) {
+            distance / (count / 2) as f64
+        } else {
+            distance
+        }
     }
 
     /// The per-instance spacing (§4.5): with the extent distance type the value
@@ -1264,6 +1339,24 @@ fn create_rectangular_pattern(
         )?;
     }
 
+    // The pattern runs as part of the creation (parametric designs, where it
+    // has a state): a pattern whose geometry cannot be built fails the add
+    // and leaves no feature behind.
+    let mut planned = None;
+    if comp.is_parametric_component() {
+        let mut state = RectangularPatternState::new(
+            input,
+            quantity_one,
+            distance_one,
+            quantity_two,
+            distance_two,
+        );
+        state.set_direction_vectors(directions.0, directions.1);
+        state.inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+        let name = comp.next_feature_name(FeatureClass::RectangularPattern);
+        planned = plan_rectangular(comp, &state, &name)?;
+    }
+
     // The request executes: the role parameters are allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
@@ -1309,10 +1402,95 @@ fn create_rectangular_pattern(
         }
         state.set_param_ids(param_ids);
         state.set_direction_vectors(directions.0, directions.1);
+        state.inputs = crate::body_ops::InputSnapshot::capture_all(comp);
         comp.set_rectangular_pattern_state(id, state);
+        if let Some(outcome) = planned {
+            crate::body_ops::apply_outcome(
+                comp,
+                id,
+                outcome,
+                crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            )?;
+        }
     }
 
     Ok(id)
+}
+
+/// The inputs of a pattern as copy inputs (occurrences and construction
+/// geometry place no bodies).
+fn copy_inputs(entities: &[RectangularPatternEntity]) -> Vec<crate::copy_ops::CopyInput> {
+    use crate::copy_ops::CopyInput;
+    entities
+        .iter()
+        .filter_map(|e| match e {
+            RectangularPatternEntity::BRepBody(b) => Some(CopyInput::Body(*b)),
+            RectangularPatternEntity::Feature(f) => Some(CopyInput::Feature(*f)),
+            RectangularPatternEntity::BRepFace(f) => Some(CopyInput::Face(*f)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rectangular pattern compute: the inputs copied or replayed at every
+/// element but the source. `None` when the directions or the inputs do not
+/// resolve (the handle-only model).
+///
+/// # Errors
+/// As [`crate::copy_ops::plan_copies`].
+fn plan_rectangular(
+    comp: &Component,
+    state: &RectangularPatternState,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let parent = FeatureId(comp.id(), u64::MAX);
+    let Some(placements) = state.placements(parent) else {
+        return Ok(None);
+    };
+    crate::copy_ops::plan_copies(
+        comp,
+        &state.inputs,
+        &copy_inputs(&state.input_entities),
+        &placements,
+        name,
+    )
+}
+
+/// Recomputes a rectangular pattern after an edit: the captured inputs are
+/// put back and the pattern runs again; a pattern that no longer builds is
+/// marked failed.
+pub(crate) fn recompute_rectangular(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.rectangular_pattern_state(id).cloned() else {
+        return;
+    };
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    let name = comp
+        .feature(id)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    match plan_rectangular(comp, &state, &name) {
+        Ok(Some(outcome)) => {
+            let _ = crate::body_ops::apply_outcome(
+                comp,
+                id,
+                outcome,
+                crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            comp.set_result_bodies(id, Vec::new());
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = err.message();
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1601,30 +1779,7 @@ impl<'a> RectangularPatternFeature<'a> {
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        let step = |v: Option<Vector3D>, distance: f64, count: i64| {
-            let s = RectangularPatternState::instance_spacing(
-                distance,
-                count,
-                state.pattern_distance_type,
-            );
-            v.map(|v| [v.x * s, v.y * s, v.z * s])
-        };
-        let steps = step(
-            state.direction_one_vector,
-            state.distance_one,
-            state.quantity_one,
-        )
-        .zip(step(
-            state.direction_two_vector,
-            state.distance_two,
-            state.quantity_two,
-        ));
-        Some(PatternElements::grid(GridElements {
-            parent: self.feature,
-            history: state.grid_history.clone(),
-            suppressed: state.suppressed_element_ids.clone(),
-            steps,
-        }))
+        Some(PatternElements::grid(state.grid(self.feature)))
     }
 
     /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
@@ -1664,6 +1819,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.input_entities = entities;
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1678,6 +1834,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.direction_one_entity = Some(entity);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1693,6 +1850,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.direction_two_entity = entity;
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1708,6 +1866,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_is_symmetric_in_direction_one(symmetric);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1723,6 +1882,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_is_symmetric_in_direction_two(symmetric);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1756,6 +1916,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_pattern_distance_type(distance_type);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1770,6 +1931,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_suppressed_element_ids(ids);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1795,6 +1957,7 @@ impl<'a> RectangularPatternFeature<'a> {
                 s.suppressed_element_ids.retain(|id| *id != element_id);
             }
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 
@@ -1829,6 +1992,7 @@ impl<'a> RectangularPatternFeature<'a> {
         if let Some(s) = comp.rectangular_pattern_state_mut(feature) {
             s.set_pattern_compute_option(option);
         }
+        recompute_rectangular(comp, feature);
         Ok(())
     }
 }

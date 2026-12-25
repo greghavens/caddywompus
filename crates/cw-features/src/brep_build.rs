@@ -160,6 +160,11 @@ impl BodyBuilder {
         Ok(face)
     }
 
+    /// The topology built so far.
+    pub(crate) fn topology(&self) -> &Topology {
+        &self.topo
+    }
+
     /// Marks `face` as running against its surface's normal.
     pub(crate) fn reverse_face(&mut self, face: FaceId) -> Result<(), FeatureError> {
         self.topo

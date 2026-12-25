@@ -176,8 +176,9 @@ impl<'a> UnstitchFeature<'a> {
         comp.check_body_inputs(&entity_bodies(faces))?;
         let expanded = expand_selection(comp, faces, is_chain_selection);
         if let Some(state) = comp.unstitch_state_mut(feature) {
-            *state = UnstitchState::new(expanded, is_chain_selection);
+            *state = UnstitchState::new(expanded.clone(), is_chain_selection);
         }
+        crate::body_ops::recompute_with(comp, feature, |_, inputs| Ok(plan(inputs, &expanded)));
         Ok(true)
     }
 }
@@ -289,15 +290,32 @@ fn create_unstitch(
 ) -> Result<FeatureId, FeatureError> {
     // §3.5: a body an active Remove has removed is absent (code 3).
     comp.check_body_inputs(&entity_bodies(faces))?;
+    let expanded = expand_selection(comp, faces, is_chain_selection);
+    // The faces come apart as part of the creation.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan(&inputs, &expanded);
     let id = comp.add_feature(FeatureClass::Unstitch);
     if comp.is_parametric_component() {
-        let state = UnstitchState::new(
-            expand_selection(comp, faces, is_chain_selection),
-            is_chain_selection,
-        );
-        comp.set_unstitch_state(id, state);
+        comp.set_unstitch_state(id, UnstitchState::new(expanded, is_chain_selection));
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// The unstitch compute over the expanded entries.
+fn plan(
+    inputs: &crate::body_ops::InputSnapshot,
+    entries: &[UnstitchEntity],
+) -> Option<crate::body_ops::BodyOutcome> {
+    let faces: Vec<FaceId> = entries
+        .iter()
+        .filter_map(|e| match e {
+            UnstitchEntity::Face(f) => Some(*f),
+            UnstitchEntity::Body(_) => None,
+        })
+        .collect();
+    crate::surface_ops::plan_unstitch(inputs, &faces, &entity_bodies(entries))
 }
 
 /// The BRep bodies among unstitch entities (§3.5: the removed-body check
