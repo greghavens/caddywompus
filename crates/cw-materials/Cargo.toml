@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 # The 16-bit images the standard_surface bakers write.
 png = "0.18.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
 # SPD segments are zlib-framed streams (RFC 1950) inside a custom `spd!` container — not ZIP
 # members. Reading inflates through flate2's zlib backend (statically linked), mirroring
 # cw-zip's byte-exact zlib pinning. cw-zip is a dependency for the §7.4

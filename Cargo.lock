@@ -2240,6 +2240,7 @@ dependencies = [
  "cw-units",
  "cw-zip",
  "flate2",
+ "image",
  "libz-sys",
  "miniz_oxide 0.9.1",
  "png",
@@ -3913,6 +3914,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

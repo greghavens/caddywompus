@@ -652,6 +652,43 @@ impl Writer<'_> {
         Ok(Some("normal_map_output".into()))
     }
 
+    /// The bitmap bump: the bitmap read at its own size, its first channel converted to a
+    /// normal image with a slope scale of 1, written as `<bitmap stem>_normalmap.png`, and a
+    /// normal-map node with the bitmap's placement and the bump amount as `normal_scale`.
+    fn bitmap_normal(&mut self, tex: &Asset, amount: f32) -> Result<Option<String>> {
+        let p = Props::new(tex);
+        let file = p.text("unifiedbitmap_Bitmap").unwrap_or_default();
+        let file = file.split('|').next().unwrap_or_default().to_string();
+        if file.is_empty() {
+            return Ok(None);
+        }
+        let Some(height) = read_bitmap(Path::new(&file)) else {
+            self.messages
+                .push(format!("normal: the bump bitmap {file} could not be read"));
+            return Ok(None);
+        };
+        let image = normal_from_height(&height, 0.0, [1.0, 1.0], [1.0, 1.0]);
+        let stem = Path::new(&forward_slashes(&file))
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = forward_slashes(&self.options.output_directory);
+        let path = format!("{}/{stem}_normalmap.png", dir.trim_end_matches('/'));
+        write_png16(&image, Path::new(&path))?;
+        self.baked.push(BakedImage { path: path.clone() });
+        let g = self.graph()?;
+        let node = self.doc.add_child(g, "cw:normal_map", "normal_map")?;
+        self.doc.set_attribute(node, "type", "vector3");
+        let i = self.input(node, "file", "filename", &path)?;
+        self.doc.set_attribute(i, "colorspace", "lin_rec709");
+        self.placement(node, &p)?;
+        self.input(node, "normal_scale", "float", &format_float(amount))?;
+        let o = self.doc.add_child(g, "output", "normal_map_output")?;
+        self.doc.set_attribute(o, "type", "vector3");
+        self.doc.set_attribute(o, "nodename", "normal_map");
+        Ok(Some("normal_map_output".into()))
+    }
+
     /// The noise bump: the noise image baked to a normal image in the output directory
     /// (real-world scale 1 x 1 for the bake) and a normal-map node reading it.
     fn noise_normal(&mut self, tex: &Asset, amount: f32) -> Result<Option<String>> {
@@ -869,10 +906,48 @@ impl Writer<'_> {
     }
 }
 
-/// Writes a float image as a 16-bit PNG (values clamped to [0, 1] and rounded).
-///
-/// # Errors
-/// The file cannot be written.
+/// A bitmap as a three-channel float image. Integer samples are scaled the way the reference
+/// image library converts them: the sample times `1 / max` (both in single precision).
+fn read_bitmap(path: &Path) -> Option<FloatImage> {
+    let img = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let (width, height) = (img.width(), img.height());
+    let data: Vec<f32> = match img {
+        image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_) => {
+            img.into_rgb32f().into_raw()
+        }
+        image::DynamicImage::ImageLuma16(_)
+        | image::DynamicImage::ImageLumaA16(_)
+        | image::DynamicImage::ImageRgb16(_)
+        | image::DynamicImage::ImageRgba16(_) => {
+            let scale = 1.0f32 / 65535.0;
+            img.into_rgb16()
+                .into_raw()
+                .into_iter()
+                .map(|v| f32::from(v) * scale)
+                .collect()
+        }
+        _ => {
+            let scale = 1.0f32 / 255.0;
+            img.into_rgb8()
+                .into_raw()
+                .into_iter()
+                .map(|v| f32::from(v) * scale)
+                .collect()
+        }
+    };
+    Some(FloatImage {
+        width,
+        height,
+        channels: 3,
+        data,
+    })
+}
+
 pub fn write_png16(image: &FloatImage, path: &Path) -> Result<()> {
     let io = |e: &dyn std::fmt::Display| MtlxError::Exception(format!("{}: {e}", path.display()));
     let file = std::fs::File::create(path).map_err(|e| io(&e))?;
@@ -1021,6 +1096,7 @@ pub fn write(
         let out = match t.class.as_str() {
             "GradientSchema" => w.gradient_normal(t, s.bump)?,
             "NoiseSchema" => w.noise_normal(t, s.bump)?,
+            "UnifiedBitmapSchema" => w.bitmap_normal(t, s.bump)?,
             other => {
                 w.messages.push(format!(
                     "normal: baking a {other} bump is not supported yet"
@@ -1269,6 +1345,45 @@ mod tests {
         let text = c.document.write(false);
         assert!(text.contains("<cw:normal_map name=\"normal_map\" type=\"vector3\">"));
         assert!(text.contains("name=\"realworld_scale\" type=\"vector2\" value=\"1, 1\""));
+        assert!(!c.messages.iter().any(|m| m.contains("not supported")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bitmap_bump_is_baked_at_the_bitmap_size() {
+        let dir = std::env::temp_dir().join(format!("cw-stdsurf-bmp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("bumps.png");
+        let mut ramp = image::RgbImage::new(5, 3);
+        for (x, _, px) in ramp.enumerate_pixels_mut() {
+            let v = u8::try_from(x * 60).unwrap();
+            *px = image::Rgb([v, v, v]);
+        }
+        ramp.save(&src).unwrap();
+        let mut a = metal_generic();
+        a.push(prop("generic_bump_amount", ValueType::Double, "0.4"));
+        a.push(prop("generic_bump_map", ValueType::Link, "#bmp"));
+        let mut b = Asset::new("UnifiedBitmapSchema", "bmp");
+        b.push(prop(
+            "unifiedbitmap_Bitmap",
+            ValueType::String,
+            &src.to_string_lossy(),
+        ));
+        let resolve = |p: &Property| (p.value == "#bmp").then(|| b.clone());
+        let options = ConverterOptions {
+            output_directory: dir.to_string_lossy().into_owned(),
+            ..ConverterOptions::default()
+        };
+        let (c, baked) = translate(&options, &a, &resolve).unwrap();
+        assert_eq!(baked.len(), 1);
+        assert!(baked[0].path.ends_with("/bumps_normalmap.png"));
+        let decoder = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(&baked[0].path).unwrap(),
+        ));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (5, 3));
+        let text = c.document.write(false);
+        assert!(text.contains("name=\"normal_scale\" type=\"float\" value=\"0.4\""));
         assert!(!c.messages.iter().any(|m| m.contains("not supported")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
