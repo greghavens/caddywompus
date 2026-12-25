@@ -66,6 +66,7 @@ mod draft_compute;
 pub mod emboss;
 pub mod error;
 pub mod extend;
+mod extend_compute;
 pub mod extent;
 pub mod extrude;
 pub mod extrude_add;

@@ -240,6 +240,64 @@ fn sew_faces(body: &BRepBody) -> Result<Vec<SewFace>, FeatureError> {
     Ok(out)
 }
 
+/// Splits each straight edge use at the corners of other uses lying inside
+/// it, so a face's edge that only part of a neighbour's edge meets is sewn
+/// along that part (the T-junction where one face ends partway along
+/// another's edge).
+fn split_at_corners(faces: &mut [SewFace], tol: f64) -> Result<(), FeatureError> {
+    let corners: Vec<Point3> = faces
+        .iter()
+        .flat_map(|f| f.loops.iter().flatten())
+        .flat_map(|u| [u.start, u.end])
+        .collect();
+    for face in faces.iter_mut() {
+        for lp in &mut face.loops {
+            let mut out: Vec<EdgeUse> = Vec::with_capacity(lp.len());
+            for u in lp.drain(..) {
+                let straight = matches!(u.curve, Curve3D::Line(_) | Curve3D::InfiniteLine(_));
+                let chord = u.end - u.start;
+                let len = chord.length();
+                if u.closed || !straight || len <= 2.0 * tol {
+                    out.push(u);
+                    continue;
+                }
+                let d = chord * (1.0 / len);
+                let mut cuts: Vec<f64> = corners
+                    .iter()
+                    .filter_map(|p| {
+                        let s = (*p - u.start).dot(d);
+                        let off = (*p - (u.start + d * s)).length();
+                        (off <= tol && s > tol && s < len - tol).then_some(s)
+                    })
+                    .collect();
+                if cuts.is_empty() {
+                    out.push(u);
+                    continue;
+                }
+                cuts.sort_by(f64::total_cmp);
+                cuts.dedup_by(|a, b| (*a - *b).abs() <= tol);
+                let mut stops = vec![u.start];
+                stops.extend(cuts.iter().map(|s| u.start + d * *s));
+                stops.push(u.end);
+                for w in stops.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    out.push(EdgeUse {
+                        curve: crate::brep_build::line_curve(a, b)?,
+                        start: a,
+                        end: b,
+                        mid: a + (b - a) * 0.5,
+                        along: true,
+                        closed: false,
+                        dir: b - a,
+                    });
+                }
+            }
+            *lp = out;
+        }
+    }
+    Ok(())
+}
+
 /// Sews sheet bodies within `tolerance`.
 ///
 /// # Errors
@@ -250,6 +308,7 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
         faces.extend(sew_faces(s)?);
     }
     let tol = tolerance.max(1e-9);
+    split_at_corners(&mut faces, tol)?;
     // Shared vertices and edges.
     let mut points: Vec<Point3> = Vec::new();
     let mut vertex_of = |p: Point3| -> usize {

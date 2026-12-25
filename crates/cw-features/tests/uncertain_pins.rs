@@ -4496,14 +4496,21 @@ fn extend_edge_rules_run_at_add() {
     assert_eq!(ExtendFeatures::new(&open).count(), 0);
 
     let input = ExtendFeatures::create_input(vec![rim[0]], ValueInput::Real(0.3), natural);
-    assert!(add_extend(&mut open, &input).is_ok());
-    let input = ExtendFeatures::create_input(
-        vec![rim[0], rim[1]],
-        ValueInput::Real(-0.3),
-        SurfaceExtendTypes::PerpendicularSurfaceExtendType,
-    );
-    assert!(add_extend(&mut open, &input).is_ok());
-    assert_eq!(ExtendFeatures::new(&open).count(), 2);
+    let r = add_extend(&mut open, &input);
+    assert!(r.is_ok(), "{r:?}");
+    // The natural extend kept rim[1]'s corners, so rim[0] no longer meets
+    // it: the reference refuses a perpendicular extend of the two ("Input
+    // coedges are not connected", code 3) for either sign.
+    for d in [-0.3, 0.3] {
+        let input = ExtendFeatures::create_input(
+            vec![rim[0], rim[1]],
+            ValueInput::Real(d),
+            SurfaceExtendTypes::PerpendicularSurfaceExtendType,
+        );
+        let err = add_extend(&mut open, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    }
+    assert_eq!(ExtendFeatures::new(&open).count(), 1);
 }
 
 /// A parametric mirror of faces, bodies or features owns one

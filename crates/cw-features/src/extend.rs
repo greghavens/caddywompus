@@ -500,6 +500,19 @@ fn create_extend(
 ) -> Result<FeatureId, FeatureError> {
     check_extend_request(comp, input, None)?;
 
+    // The edges are extended as part of the request: an extension the
+    // faces cannot take fails it and leaves nothing behind.
+    let distance = extend_distance(comp, input.distance.as_ref())?;
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let name = comp.next_feature_name(FeatureClass::Extend);
+    let run = crate::extend_compute::ExtendRun {
+        edges: input.edges.clone(),
+        distance,
+        kind: input.extend_type,
+        chain: input.is_chaining_enabled,
+    };
+    let planned = crate::extend_compute::plan_extend(&inputs, &run, &name)?;
+
     // The request executes: the §24.6 role parameter is allocated in the fixed
     // source order. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
@@ -520,12 +533,63 @@ fn create_extend(
                 ));
             }
         };
+        if let (Some(pid), Some(value)) = (param_ids.first(), input.distance.as_ref()) {
+            comp.write_value(*pid, value);
+        }
         let mut state = ExtendState::new(input);
         state.set_param_ids(param_ids);
         comp.set_extend_state(id, state);
+        comp.set_feature_inputs(id, inputs);
+        crate::body_ops::apply_planned(comp, id, planned)?;
+    } else if let Some(outcome) = planned {
+        crate::body_ops::apply_bodies(comp, outcome);
     }
 
     Ok(id)
+}
+
+/// The extend distance in centimetres.
+fn extend_distance(comp: &Component, distance: Option<&ValueInput>) -> Result<f64, FeatureError> {
+    match distance {
+        None => Err(FeatureError::InternalValidation(
+            "the extend has no distance",
+        )),
+        Some(ValueInput::Real(v)) => Ok(*v),
+        Some(ValueInput::Expression(text)) => {
+            let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+            comp.params()
+                .evaluate(text, "cm", &context)
+                .map_err(|_| FeatureError::InternalValidation("the extend distance is invalid"))
+        }
+    }
+}
+
+/// Recomputes an extend feature after an edit: the distance is read from
+/// the `extendDistance` parameter.
+pub(crate) fn recompute_extend(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.extend_state(feature).cloned() else {
+        return;
+    };
+    let context = cw_units::UnitContext::for_system(cw_units::UnitSystem::CentimeterGram);
+    let distance = state
+        .param_ids
+        .first()
+        .and_then(|id| comp.params().value(*id, &context).ok())
+        .or_else(|| extend_distance(comp, state.distance.as_ref()).ok())
+        .unwrap_or(0.0);
+    let run = crate::extend_compute::ExtendRun {
+        edges: state.edges.clone(),
+        distance,
+        kind: state.extend_type,
+        chain: state.is_chaining_enabled,
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+        crate::extend_compute::plan_extend(inputs, &run, &name)
+    });
 }
 
 /// The request checks of `add` and of the `setInputEntities` rebuild, in
@@ -747,6 +811,7 @@ impl<'a> ExtendFeature<'a> {
             s.edges = edges;
             s.is_chaining_enabled = is_chaining_enabled;
         }
+        recompute_extend(comp, feature);
         Ok(true)
     }
 
@@ -790,6 +855,7 @@ impl<'a> ExtendFeature<'a> {
         if let Some(s) = comp.extend_state_mut(feature) {
             s.extend_type = extend_type;
         }
+        recompute_extend(comp, feature);
         Ok(())
     }
 
@@ -833,6 +899,7 @@ impl<'a> ExtendFeature<'a> {
         if let Some(s) = comp.extend_state_mut(feature) {
             s.extend_alignment = extend_alignment;
         }
+        recompute_extend(comp, feature);
         Ok(())
     }
 }

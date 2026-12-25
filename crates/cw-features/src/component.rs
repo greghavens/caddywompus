@@ -4404,6 +4404,7 @@ impl Component {
                 crate::direct_edit::recompute_offset_faces(self, owner);
             }
             Some((owner, FeatureClass::Draft)) => crate::draft::recompute_draft(self, owner),
+            Some((owner, FeatureClass::Extend)) => crate::extend::recompute_extend(self, owner),
             _ => {}
         }
         Ok(())

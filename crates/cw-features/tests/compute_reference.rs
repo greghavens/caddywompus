@@ -2435,3 +2435,281 @@ mod draft {
         check_com(&comp, [-0.03270908118776286, 0.0, 0.9962363465342435]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Extend
+// ---------------------------------------------------------------------------
+
+mod extend {
+    use super::*;
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{
+        ExtendFeatures, PatchBoundaryCurve, PatchFeatures, SurfaceExtendTypes, ValueInput,
+        add_extend, add_patch,
+    };
+    use cw_topology::EdgeId;
+
+    /// The square patch [−2, 2]² at z = 0, normal +z.
+    fn patch() -> (Component, BodyId) {
+        let mut comp = Component::new();
+        let h = 2.0;
+        let profile = comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(-h, -h, 0.0),
+                    Point3::new(h, -h, 0.0),
+                    Point3::new(h, h, 0.0),
+                    Point3::new(-h, h, 0.0),
+                ],
+                closed: true,
+            },
+        });
+        let input = PatchFeatures::new(&comp)
+            .create_input(
+                PatchBoundaryCurve::Profile(profile),
+                FeatureOperations::NewBodyFeatureOperation,
+            )
+            .unwrap();
+        add_patch(&mut comp, &input).unwrap();
+        let id = comp.resolved_body_geometries()[0].0;
+        (comp, id)
+    }
+
+    /// The edge of the patch along x = 2.
+    fn right_edge(comp: &Component, body: BodyId) -> EdgeId {
+        let b = comp.body_geometry(body).unwrap();
+        let topo = b.topology();
+        b.edges()
+            .into_iter()
+            .find(|e| {
+                let edge = topo.edge(*e).unwrap();
+                [edge.start, edge.end]
+                    .iter()
+                    .all(|v| (topo.vertex(*v).unwrap().point.x - 2.0).abs() < 1e-12)
+            })
+            .unwrap()
+    }
+
+    fn extend(kind: SurfaceExtendTypes, d: f64, all: bool, chain: bool) -> Component {
+        let (mut comp, body) = patch();
+        let edges = if all {
+            comp.body_geometry(body).unwrap().edges()
+        } else {
+            vec![right_edge(&comp, body)]
+        };
+        let mut input = ExtendFeatures::create_input(edges, ValueInput::Real(d), kind);
+        input.set_is_chaining_enabled(chain);
+        add_extend(&mut comp, &input).unwrap();
+        comp
+    }
+
+    #[track_caller]
+    fn check_sheet(comp: &Component, area: f64, counts: [usize; 3], extent: [[f64; 3]; 2]) {
+        let b = bodies(comp);
+        assert_eq!(b.len(), 1);
+        check(&b[0].1, false, 0.0, area, counts);
+        let (lo, hi) = cw_features::body_ops::extent(comp.resolved_body_geometries()[0].1);
+        let got = [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]];
+        for k in 0..2 {
+            for i in 0..3 {
+                assert!((got[k][i] - extent[k][i]).abs() < 1e-9, "extent {got:?}");
+            }
+        }
+    }
+
+    use SurfaceExtendTypes::{
+        NaturalSurfaceExtendType as Natural, PerpendicularSurfaceExtendType as Perpendicular,
+        TangentSurfaceExtendType as Tangent,
+    };
+
+    #[test]
+    fn natural_grows_the_face() {
+        let comp = extend(Natural, 1.0, false, false);
+        check_sheet(&comp, 20.0, [1, 4, 4], [[-2.0, -2.0, 0.0], [3.0, 2.0, 0.0]]);
+    }
+
+    #[test]
+    fn natural_with_chaining_stops_at_the_corners() {
+        let comp = extend(Natural, 1.0, false, true);
+        check_sheet(&comp, 20.0, [1, 4, 4], [[-2.0, -2.0, 0.0], [3.0, 2.0, 0.0]]);
+    }
+
+    #[test]
+    fn natural_on_every_edge_keeps_sharp_corners() {
+        let comp = extend(Natural, 1.0, true, false);
+        check_sheet(
+            &comp,
+            36.00000000000002,
+            [1, 4, 4],
+            [[-3.0, -3.0, 0.0], [3.0, 3.0, 0.0]],
+        );
+    }
+
+    #[test]
+    fn tangent_adds_a_face() {
+        let comp = extend(Tangent, 1.0, false, false);
+        check_sheet(&comp, 20.0, [2, 7, 6], [[-2.0, -2.0, 0.0], [3.0, 2.0, 0.0]]);
+    }
+
+    #[test]
+    #[ignore = "the reference rounds each corner with the kernel's cubic fit of the arc (area 0.785528 per quarter, against the exact arc's pi/4); that fit is not ported yet"]
+    fn tangent_on_every_edge_rounds_the_corners() {
+        let comp = extend(Tangent, 1.0, true, false);
+        check_sheet(
+            &comp,
+            35.142111833961195,
+            [2, 12, 12],
+            [[-3.0, -3.0, 0.0], [3.0, 3.0, 0.0]],
+        );
+    }
+
+    /// The 2 x 3 x 4 box centred on the origin with its top face (z = 2)
+    /// removed, and its rim edges: y = -1.5, x = 1, y = 1.5, x = -1.
+    fn open_box() -> (Component, BodyId, Vec<EdgeId>) {
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::ORIGIN,
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            2.0,
+            3.0,
+            4.0,
+        )
+        .unwrap();
+        let mut body = cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap();
+        let top = body
+            .faces()
+            .into_iter()
+            .find(|f| {
+                let slot = body.face_slot(*f).unwrap();
+                let topo = body.topology();
+                topo.face_loops(slot).iter().all(|l| {
+                    topo.loop_coedges(*l).iter().all(|c| {
+                        let e = topo.edge(topo.coedge(*c).unwrap().edge).unwrap();
+                        topo.vertex(e.start).unwrap().point.z == 2.0
+                            && topo.vertex(e.end).unwrap().point.z == 2.0
+                    })
+                })
+            })
+            .unwrap();
+        body.remove_faces(&[top]);
+        let rim_at = |want: &dyn Fn(Point3) -> bool| -> EdgeId {
+            let topo = body.topology();
+            body.edges()
+                .into_iter()
+                .find(|e| {
+                    let edge = topo.edge(*e).unwrap();
+                    [edge.start, edge.end].iter().all(|v| {
+                        let p = topo.vertex(*v).unwrap().point;
+                        p.z == 2.0 && want(p)
+                    })
+                })
+                .unwrap()
+        };
+        let rim = vec![
+            rim_at(&|p| p.y == -1.5),
+            rim_at(&|p| p.x == 1.0),
+            rim_at(&|p| p.y == 1.5),
+            rim_at(&|p| p.x == -1.0),
+        ];
+        let mut comp = Component::new();
+        let id = BodyId::new(1);
+        comp.register_body_geometry(id, body);
+        (comp, id, rim)
+    }
+
+    fn extend_box(
+        ks: &[usize],
+        d: f64,
+        kind: SurfaceExtendTypes,
+        chain: bool,
+    ) -> Result<Component, cw_features::FeatureError> {
+        let (mut comp, _, rim) = open_box();
+        let edges = ks.iter().map(|k| rim[*k]).collect();
+        let mut input = ExtendFeatures::create_input(edges, ValueInput::Real(d), kind);
+        input.set_is_chaining_enabled(chain);
+        add_extend(&mut comp, &input).map(|_| comp)
+    }
+
+    #[test]
+    fn natural_on_one_rim_edge_of_an_open_box_keeps_the_shared_corners() {
+        for chain in [false, true] {
+            let comp = extend_box(&[0], 0.3, Natural, chain).unwrap();
+            check_sheet(
+                &comp,
+                46.6,
+                [5, 14, 10],
+                [[-1.0, -1.5, -2.0], [1.0, 1.5, 2.3]],
+            );
+        }
+        // A plane continued tangentially is the same plane.
+        let comp = extend_box(&[0], 0.3, Tangent, true).unwrap();
+        check_sheet(
+            &comp,
+            46.6,
+            [5, 14, 10],
+            [[-1.0, -1.5, -2.0], [1.0, 1.5, 2.3]],
+        );
+    }
+
+    #[test]
+    fn natural_on_the_whole_rim_of_an_open_box_moves_the_corners() {
+        let comp = extend_box(&[0, 1, 2, 3], 0.3, Natural, false).unwrap();
+        check_sheet(
+            &comp,
+            49.0,
+            [5, 12, 8],
+            [[-1.0, -1.5, -2.0], [1.0, 1.5, 2.3]],
+        );
+    }
+
+    #[test]
+    fn perpendicular_into_an_open_box_mitres_the_corner() {
+        let comp = extend_box(&[0, 1], -0.3, Perpendicular, true).unwrap();
+        check_sheet(
+            &comp,
+            47.41,
+            [6, 16, 11],
+            [[-1.0, -1.5, -2.0], [1.0, 1.5, 2.0]],
+        );
+    }
+
+    #[test]
+    #[ignore = "the reference rounds the outer corner with the kernel's cubic fit of the arc; that fit is not ported yet"]
+    fn perpendicular_out_of_an_open_box_rounds_the_corner() {
+        let comp = extend_box(&[0, 1], 0.3, Perpendicular, true).unwrap();
+        check_sheet(
+            &comp,
+            47.57066988241563,
+            [6, 17, 12],
+            [[-1.0, -1.8, -2.0], [1.3, 1.5, 2.0]],
+        );
+    }
+
+    #[test]
+    fn open_box_extends_the_reference_refuses() {
+        // A natural extend inward, and a tangent extend of two rim edges that
+        // do not meet, fail with code 3.
+        let err = extend_box(&[0], -0.3, Natural, true).unwrap_err();
+        assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+        let err = extend_box(&[0, 2], 0.3, Tangent, true).unwrap_err();
+        assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn perpendicular_follows_the_normal_by_the_signed_distance() {
+        let comp = extend(Perpendicular, 1.0, false, false);
+        check_sheet(&comp, 20.0, [2, 7, 6], [[-2.0, -2.0, 0.0], [2.0, 2.0, 1.0]]);
+        let comp = extend(Perpendicular, -1.0, false, false);
+        check_sheet(
+            &comp,
+            20.0,
+            [2, 7, 6],
+            [[-2.0, -2.0, -1.0], [2.0, 2.0, 0.0]],
+        );
+    }
+}

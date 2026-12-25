@@ -367,7 +367,8 @@ impl BRepBody {
 
     /// Removes the listed faces without healing (§8 `deleteFaces`): the faces, their loops
     /// and their co-edges go; the edges and vertices survive as free entities. The shells
-    /// and lumps survive too (emptied where their faces went) — nothing is healed. The
+    /// and lumps survive too (emptied where their faces went, and open where a shell lost
+    /// a face) — nothing is healed. The
     /// handles of the surviving faces keep naming the same faces, the handles of the
     /// removed faces stop resolving, and edge and vertex ids are unchanged. Handles that
     /// do not resolve are ignored. Returns the new topology.
@@ -484,6 +485,9 @@ impl BRepBody {
                     (m != u32::MAX).then(|| FaceId::new(m))
                 })
                 .collect();
+            // A shell that lost a face is open (the reference's body is no
+            // longer solid after deleteFaces).
+            kept.closed = shell.closed && kept.faces.len() == shell.faces.len();
             parts.shells.push(kept);
         }
         // Lumps and bodies: kept, filtering the dead children out.
