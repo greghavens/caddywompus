@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use cw_mesh::mesh_data::PolygonFace;
 use cw_mesh::readers::{ImportFormat, add_mesh_file};
 use cw_mesh::{
-    DesignMode, GenericErrorCode, MeshBodies, MeshBody, MeshConvertAccuracyTypes,
-    MeshConvertFeatures, MeshConvertMethodTypes, MeshConvertOperationTypes,
-    MeshConvertResolutionTypes, MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeatures,
-    MeshReduceFeatures, MeshRemoveFeatures, MeshRepairFeatures, MeshRepairRebuildTypes,
+    DesignMode, GenericErrorCode, MeshBodies, MeshBody, MeshConvertFeatures,
+    MeshConvertMethodTypes, MeshConvertOperationTypes, MeshConvertResolutionTypes,
+    MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeatures, MeshReduceFeatures,
+    MeshReduceTargetTypes, MeshRemoveFeatures, MeshRepairFeatures, MeshRepairRebuildTypes,
     MeshShellFeatures, PlaneCutPlane, PolygonMesh, TessellateFeatures, TessellateRefinementTypes,
     TriangleMeshCalculator, ValueInput,
 };
@@ -42,29 +42,33 @@ fn scratch_dir(tag: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 1: import failure error texts are the crate's own.
-// Settled 2026-12-22 from the recorded import failures: the failure codes
-// split in two — code 3 for an unsupported
-// extension or bad filename parameter, code 2 for content/validation/execute
-// failures. The crate's own texts are what is observed. The
-// exact user-facing text Fusion reports stays a differential target, so the
-// pin stands ignored.
+// UNCERTAIN 1: import failure codes and texts — settled from the reference runs
+// (2026-12-23, 2026-12-25): an unreadable or empty file fails with code 2 and the text
+// `insertProcessor.execute(pInsertRequest.get())`; an unknown extension with code 3.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn import_failure_error_texts_are_crate_own() {
-    // A missing file: code 2, crate-own text naming the file.
-    let err = add_mesh_file("missing.stl", ImportFormat::Stl, 10.0).expect_err("must fail");
-    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
-    assert!(err.message().contains("missing.stl"));
-
-    // An .stl that passes neither content test: code 2.
+fn import_failures_match_the_reference() {
     let dir = scratch_dir("import_failure");
     let junk = dir.join("junk.stl");
     std::fs::write(&junk, b"not a mesh at all").unwrap();
-    let err = add_mesh_file(junk.to_str().unwrap(), ImportFormat::Stl, 10.0).expect_err("fails");
+    let err = MeshBodies::new()
+        .add(Some(junk.to_str().unwrap()), 0, None)
+        .expect_err("fails");
     assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
+    // The reference reports "2 : InternalValidationError : insertProcessor...": code,
+    // then this message.
+    assert_eq!(
+        err.message(),
+        "InternalValidationError : insertProcessor.execute(pInsertRequest.get())"
+    );
+    let xyz = dir.join("model.xyz");
+    std::fs::write(&xyz, b"1 2 3\n").unwrap();
+    let err = MeshBodies::new()
+        .add(Some(xyz.to_str().unwrap()), 0, None)
+        .expect_err("fails");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Unsupport file format");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -271,7 +275,9 @@ fn tmf_micron_unit_is_100x_too_large() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn obj_groups_in_file_order() {
+fn obj_o_statements_are_ignored() {
+    // Recorded (o_only): `o` does not start a body; both faces land in one body named
+    // after the file.
     let dir = scratch_dir("obj_groups");
     let file = dir.join("groups.obj");
     std::fs::write(
@@ -281,45 +287,37 @@ fn obj_groups_in_file_order() {
          o second\nf 1 2 3\n",
     )
     .unwrap();
-    let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Obj, 10.0).expect("reads");
-    assert_eq!(bodies.len(), 2, "one body per o/g group");
-    assert_eq!(bodies[0].name(), "first");
-    assert_eq!(bodies[1].name(), "second");
+    let bodies = MeshBodies::new()
+        .add(Some(file.to_str().unwrap()), 0, None)
+        .expect("reads");
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].name(), "groups.obj");
+    assert_eq!(bodies[0].mesh().triangle_count(), 2);
     std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 5 (disposition alignment): a face whose normal reference is out
-// of range is skipped whole while parsing continues — the settled
-// disposition. Covers the ordinary out-of-range index and the
-// minimum `i64` normal index (the bounds check must skip it, not overflow).
-// Driven through MeshBodies::add: the malformed
-// face alongside a valid one changes the triangle count (the pre-fix crate
-// kept the malformed face; this test pins the aligned behavior).
+// UNCERTAIN 5: a face whose normal index is out of range is kept — recorded
+// (vn_oor, vn_neg_oor). An index outside the 32-bit range (here the minimum `i64`) fails
+// the whole import, as the parser reads indices with `std::stoi`; it must not
+// overflow.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn obj_out_of_range_normal_index_skips_face() {
+fn obj_out_of_range_normal_index_keeps_face() {
     let dir = scratch_dir("obj_bad_normal");
-    let file = dir.join("bad_normal.obj");
-    std::fs::write(
-        &file,
-        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\n\
-         f 1/1/1 2/1/1 3/1/1\n\
-         f 1/1/2 2/1/1 3/1/1\n\
-         f 1/1/-9223372036854775808 2/1/1 3/1/1\n",
-    )
-    .unwrap();
-    let mut bodies = MeshBodies::new();
-    let produced = bodies
-        .add(Some(file.to_str().unwrap()), 0, None)
-        .expect("the valid face carries the body");
-    assert_eq!(produced.len(), 1);
-    // The first face is valid; the second references normal index 2, out of
-    // range (one vn collected), and the third references the minimum i64
-    // normal index — negating that index would overflow a checked build, so
-    // the overflow-safe check skips it too. One triangle remains.
-    assert_eq!(produced[0].mesh().triangle_count(), 1);
+    let count = |text: &str| {
+        let file = dir.join("bad_normal.obj");
+        std::fs::write(&file, text).unwrap();
+        MeshBodies::new()
+            .add(Some(file.to_str().unwrap()), 0, None)
+            .map(|b| b[0].mesh().triangle_count())
+    };
+    let base = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n";
+    assert_eq!(count(&format!("{base}f 2//5 4//5 3//5\n")).unwrap(), 2);
+    let err = count(&format!("{base}f 2//-9223372036854775808 4//1 3//1\n"))
+        .expect_err("outside the 32-bit range");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -367,26 +365,17 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 7: calculator default tolerance unset; calculate is a gap.
-// Settled 2026-12-22: Fusion's default is indeterminate, and the crate's `None`
-// ("never set") is the faithful encoding; `calculate` fails with code 2 on
-// the no-face path, matching Fusion's contract. The faceter is not
-// reproduced in this lane, so the pin stands ignored as a differential
-// parity target.
+// UNCERTAIN 7: the triangle mesh calculator — settled: the crate re-exports the B-Rep
+// faceter's calculator, whose defaults and results are pinned in cw-brep.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn calculator_default_tolerance_is_unset() {
+fn calculator_is_the_brep_faceters() {
     let calc = TriangleMeshCalculator::new();
-    assert!(
-        calc.surface_tolerance().is_none(),
-        "default tolerance unset"
+    assert_eq!(
+        calc.surface_tolerance(),
+        cw_brep::facet::TriangleMeshCalculator::new().surface_tolerance()
     );
-    // The faceter is not reproduced: calculate fails with code 2 until a
-    // differential result replaces the gap.
-    let err = calc.calculate().expect_err("faceter not reproduced");
-    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
 }
 
 // ---------------------------------------------------------------------------
@@ -588,201 +577,242 @@ fn obj_texture_coordinates_are_dropped() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 14: ValueInputs accept out-of-range values at add.
+// UNCERTAIN 14-26: feature parameters, defaults and failures — settled from the
+// reference runs of 2026-12-23 (mesh-probe) and 2026-12-25 (mesh-pins-2).
 // ---------------------------------------------------------------------------
 
+/// Reduce stores what it is given, without a range check (reduce_big: 1e9 cm kept).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn value_inputs_accept_out_of_range_values() {
-    // Reduce's maxdev has no range check at set time (settled); the open
-    // question is whether `add` rejects or clamps. The crate stores as-is.
+fn reduce_keeps_out_of_range_values() {
     let mut reduce = MeshReduceFeatures::new(DesignMode::Parametric);
     let mut input = reduce.create_input(Some(triangle_body())).unwrap();
     input
         .set_maximum_deviation(Some(ValueInput::new(1.0e9)))
         .unwrap();
     let feature = reduce.add(Some(input)).unwrap().unwrap();
-    assert_eq!(
-        feature.maximum_deviation().unwrap().value(),
-        1.0e9,
-        "out-of-range value stored unchanged"
-    );
+    assert_eq!(feature.maximum_deviation().value(), 1.0e9);
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 15: Convert's unset numberOfFaces.
-// ---------------------------------------------------------------------------
-
+/// Convert creates no parameter: numberOfFaces reads none, whether set or not.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn convert_number_of_faces_stays_unset() {
-    let mut convert = MeshConvertFeatures::new(DesignMode::Parametric);
-    let input = convert.create_input(vec![triangle_body()]).unwrap();
-    // No setter call: numberOfFaces stays unset; the enum defaults read back.
-    let feature = convert.add(Some(input)).unwrap().unwrap();
-    assert!(feature.number_of_faces().is_none());
-    assert_eq!(feature.method_type(), MeshConvertMethodTypes::Faceted);
-    assert_eq!(feature.accuracy_type(), MeshConvertAccuracyTypes::Medium);
-    assert_eq!(
-        feature.resolution_type(),
-        MeshConvertResolutionTypes::ByAccuracy
-    );
+fn convert_has_no_number_of_faces_parameter() {
+    for faces in [None, Some(1000.0)] {
+        let mut convert = MeshConvertFeatures::new(DesignMode::Parametric);
+        let mut input = convert.create_input(vec![triangle_body()]).unwrap();
+        if let Some(n) = faces {
+            input.set_number_of_faces(Some(ValueInput::new(n))).unwrap();
+        }
+        let feature = convert.add(Some(input)).unwrap().unwrap();
+        assert!(feature.number_of_faces().is_none());
+        assert_eq!(feature.method_type(), MeshConvertMethodTypes::Faceted);
+        assert_eq!(
+            feature.resolution_type(),
+            MeshConvertResolutionTypes::ByAccuracy
+        );
+    }
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 16: Convert add in BaseFeature mode returns the parametric
-// feature.
-// ---------------------------------------------------------------------------
-
+/// Convert as a base feature returns no feature and leaves the collection empty.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn convert_base_feature_mode_returns_parametric() {
+fn convert_base_feature_returns_none() {
     let mut convert = MeshConvertFeatures::new(DesignMode::Parametric);
     let mut input = convert.create_input(vec![triangle_body()]).unwrap();
     input.set_operation_type(MeshConvertOperationTypes::BaseFeature);
-    let feature = convert.add(Some(input)).expect("BaseFeature still adds");
-    // The crate ignores the operation type on this path (return value open).
-    assert!(
-        feature.is_some(),
-        "returns the parametric feature regardless"
-    );
+    assert!(convert.add(Some(input)).unwrap().is_none());
+    assert_eq!(convert.count(), 0);
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 17: boundaryTolerance stored raw.
-// ---------------------------------------------------------------------------
-
+/// Generate Face Groups: an in-range boundary tolerance is stored as given
+/// (gfg_all_set: 0.005 cm reads "0.05 mm"); outside [1e-8, 0.01] cm the add fails.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn boundary_tolerance_stored_raw() {
+fn boundary_tolerance_stored_and_range_checked() {
     let mut gfg = MeshGenerateFaceGroupsFeatures::new(DesignMode::Parametric);
+    let mut input = gfg.create_input(Some(triangle_body())).unwrap();
+    input
+        .set_boundary_tolerance(Some(ValueInput::new(0.005)))
+        .unwrap();
+    let feature = gfg.add(Some(input)).unwrap().unwrap();
+    // Read back from "0.05 mm", as the reference's value 0x1.47ae147ae147cp-8.
+    assert_eq!(
+        feature.boundary_tolerance().value().to_bits(),
+        0x3f747ae147ae147c
+    );
+    assert_eq!(feature.boundary_tolerance().expression(), "0.05 mm");
     let mut input = gfg.create_input(Some(triangle_body())).unwrap();
     input
         .set_boundary_tolerance(Some(ValueInput::new(0.125)))
         .unwrap();
-    let feature = gfg.add(Some(input)).unwrap().unwrap();
-    assert_eq!(feature.boundary_tolerance().unwrap().value(), 0.125);
+    let err = gfg.add(Some(input)).expect_err("out of range");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 18: Plane Cut isFlip round-trips.
-// ---------------------------------------------------------------------------
-
+/// Plane Cut keeps isFlip either way (plane_cut: MeshPlaneCut1 true, MeshPlaneCut2 false).
 #[test]
-#[ignore = "needs differential confirmation"]
 fn plane_cut_is_flip_round_trips() {
     let mut plane_cut = MeshPlaneCutFeatures::new(DesignMode::Parametric);
-    // `cutPlane` is required (null is code 3); the plane itself is an opaque
-    // marker (not reproduced), so any instance validates the same.
-    let mut input = plane_cut
-        .create_input(Some(triangle_body()), Some(PlaneCutPlane))
-        .unwrap();
-    input.set_is_flip(true);
-    let feature = plane_cut.add(Some(input)).unwrap().unwrap();
-    assert!(feature.is_flip());
-    let mut input = plane_cut
-        .create_input(Some(triangle_body()), Some(PlaneCutPlane))
-        .unwrap();
-    input.set_is_flip(false);
-    let feature = plane_cut.add(Some(input)).unwrap().unwrap();
-    assert!(!feature.is_flip());
+    for flip in [true, false] {
+        let mut input = plane_cut
+            .create_input(Some(triangle_body()), Some(PlaneCutPlane))
+            .unwrap();
+        input.set_is_flip(flip);
+        let feature = plane_cut.add(Some(input)).unwrap().unwrap();
+        assert_eq!(feature.is_flip(), flip);
+    }
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 19: Reduce's unset proportion/facecount.
-// ---------------------------------------------------------------------------
-
+/// Reduce always has three parameters; only the target's keeps its value, the others
+/// read 0 (reduce_prop, reduce_faces, reduce_unset_target); a face-count target without
+/// a face count fails with code 2 naming `facecount_`.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn reduce_unset_parameters_fail_and_stay_unset() {
+fn reduce_keeps_only_the_target_value() {
     let mut reduce = MeshReduceFeatures::new(DesignMode::Parametric);
     let mut input = reduce.create_input(Some(triangle_body())).unwrap();
+    input.set_target_type(MeshReduceTargetTypes::Proportion);
+    input.set_proportion(Some(ValueInput::new(0.5))).unwrap();
+    input.set_facecount(Some(ValueInput::new(1000.0))).unwrap();
     input
         .set_maximum_deviation(Some(ValueInput::new(0.1)))
         .unwrap();
     let feature = reduce.add(Some(input)).unwrap().unwrap();
-    // Only maxdev was set: proportion and facecount stay unset.
-    assert!(feature.proportion().is_none());
-    assert!(feature.facecount().is_none());
-    assert_eq!(feature.maximum_deviation().unwrap().value(), 0.1);
+    assert_eq!(feature.proportion().value(), 0.5);
+    assert_eq!(feature.facecount().value(), 0.0);
+    assert_eq!(feature.maximum_deviation().value(), 0.0);
+    assert_eq!(feature.maximum_deviation().expression(), "0.00 mm");
+
+    let input = reduce.create_input(Some(triangle_body())).unwrap();
+    let feature = reduce.add(Some(input)).unwrap().unwrap();
+    assert_eq!(feature.maximum_deviation().value(), 0.0);
+    assert_eq!(feature.proportion().value(), 0.0);
+
+    let mut input = reduce.create_input(Some(triangle_body())).unwrap();
+    input.set_target_type(MeshReduceTargetTypes::FaceCount);
+    let err = reduce.add(Some(input)).expect_err("facecount unset");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
+    assert_eq!(err.message(), "InternalValidationError : facecount_");
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 20: Remove direct mode yields no features.
-// ---------------------------------------------------------------------------
-
+/// Remove fails with code 3 in direct mode; in parametric mode it makes one feature per
+/// body, named MeshRemove1, MeshRemove2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn remove_direct_mode_is_empty_array() {
+fn remove_direct_mode_fails() {
     let mut remove = MeshRemoveFeatures::new(DesignMode::Direct);
     let input = remove
         .create_input(vec![triangle_body(), triangle_body()])
         .unwrap();
-    let features = remove.add(Some(input)).unwrap();
-    assert!(features.is_empty(), "direct mode: empty feature array");
+    let err = remove.add(Some(input)).expect_err("direct");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "Mesh remove only available in parametric mode"
+    );
     let mut remove = MeshRemoveFeatures::new(DesignMode::Parametric);
     let input = remove
         .create_input(vec![triangle_body(), triangle_body()])
         .unwrap();
-    let features = remove.add(Some(input)).unwrap();
-    assert_eq!(features.len(), 2, "parametric: one feature per input body");
+    let names: Vec<_> = remove
+        .add(Some(input))
+        .unwrap()
+        .iter()
+        .map(|f| f.index())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|i| remove.timeline().name(i))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            Some("MeshRemove1".to_string()),
+            Some("MeshRemove2".to_string())
+        ]
+    );
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 21: Shell thickness stored as given.
-// ---------------------------------------------------------------------------
-
+/// Shell: a thickness below 1e-6 cm fails (code 3, MESH_OOB_HOLLOW_INSIDETHICKNESS); an
+/// unset thickness takes 0.2 cm, read as "2.00 mm" (shell_sphere_default).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn shell_thickness_stored_as_given() {
+fn shell_thickness_checked_and_defaulted() {
     let mut shell = MeshShellFeatures::new(DesignMode::Parametric);
     let mut input = shell.create_input(Some(triangle_body())).unwrap();
     input.set_thickness(Some(ValueInput::new(-0.5))).unwrap();
-    let feature = shell.add(Some(input)).unwrap().unwrap();
-    assert_eq!(feature.thickness().unwrap().value(), -0.5);
+    let err = shell.add(Some(input)).expect_err("too thin");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert!(
+        err.message().contains("MESH_OOB_HOLLOW_INSIDETHICKNESS"),
+        "{}",
+        err.message()
+    );
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 22/23: Tessellate Custom inputs unset, no preset numerics.
-// ---------------------------------------------------------------------------
-
+/// Tessellate Custom: surface and normal deviation must be set (code 2 naming
+/// `surfaceDeviation_` then `normalDeviation_`); with all four set they are kept as
+/// given and the feature reads refinement type Custom.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn tessellate_custom_inputs_stay_unset() {
+fn tessellate_custom_keeps_its_values() {
     let mut tessellate = TessellateFeatures::new(DesignMode::Parametric);
     let mut input = tessellate
         .create_input(vec![cw_brep::BRepBody::new_empty()])
         .unwrap();
     input.set_refinement_type(TessellateRefinementTypes::Custom);
+    let err = tessellate.add(Some(input)).expect_err("unset");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
+    assert_eq!(err.message(), "InternalValidationError : surfaceDeviation_");
+
+    let mut input = tessellate
+        .create_input(vec![cw_brep::BRepBody::new_empty()])
+        .unwrap();
+    input.set_refinement_type(TessellateRefinementTypes::Custom);
+    input
+        .set_surface_deviation(Some(ValueInput::new(0.02)))
+        .unwrap();
+    let err = tessellate.add(Some(input)).expect_err("normal unset");
+    assert_eq!(err.message(), "InternalValidationError : normalDeviation_");
+
+    let mut input = tessellate
+        .create_input(vec![cw_brep::BRepBody::new_empty()])
+        .unwrap();
+    input.set_refinement_type(TessellateRefinementTypes::Custom);
+    input
+        .set_surface_deviation(Some(ValueInput::new(0.01)))
+        .unwrap();
+    input
+        .set_normal_deviation(Some(ValueInput::new(20.0)))
+        .unwrap();
+    input
+        .set_maximum_edge_length(Some(ValueInput::new(1.5)))
+        .unwrap();
+    input.set_aspect_ratio(Some(ValueInput::new(7.0))).unwrap();
     let feature = tessellate.add(Some(input)).unwrap().unwrap();
-    assert!(feature.surface_deviation().is_none());
-    assert!(feature.normal_deviation().is_none());
-    assert!(feature.maximum_edge_length().is_none());
-    assert!(feature.aspect_ratio().is_none());
     assert_eq!(feature.refinement_type(), TessellateRefinementTypes::Custom);
+    assert_eq!(feature.surface_deviation().expression(), "0.10 mm");
+    assert_eq!(feature.normal_deviation().value(), 20.0);
+    assert_eq!(feature.aspect_ratio().value(), 7.0);
     assert!(!feature.create_quads());
 }
 
+/// Tessellate presets ignore given values: the Medium preset reads 0.004 mm, 15 and
+/// 21.5, and the feature reads refinement type Custom (tess_preset_with_values).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn tessellate_presets_have_no_numeric_values() {
+fn tessellate_presets_use_their_own_values() {
     let mut tessellate = TessellateFeatures::new(DesignMode::Parametric);
-    let input = tessellate
+    let mut input = tessellate
         .create_input(vec![cw_brep::BRepBody::new_empty()])
         .unwrap();
-    // The input default refinement is Medium; the crate stores only the
-    // refinement type: preset deviation values are unknown.
+    input
+        .set_surface_deviation(Some(ValueInput::new(0.01)))
+        .unwrap();
+    input
+        .set_normal_deviation(Some(ValueInput::new(20.0)))
+        .unwrap();
+    input.set_aspect_ratio(Some(ValueInput::new(7.0))).unwrap();
     let feature = tessellate.add(Some(input)).unwrap().unwrap();
-    assert_eq!(feature.refinement_type(), TessellateRefinementTypes::Medium);
-    assert!(feature.surface_deviation().is_none());
+    assert_eq!(feature.refinement_type(), TessellateRefinementTypes::Custom);
+    assert_eq!(feature.surface_deviation().expression(), "0.004 mm");
+    assert_eq!(feature.normal_deviation().value(), 15.0);
+    assert_eq!(feature.aspect_ratio().value(), 21.5);
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 24: all six Repair rebuild values accepted.
-// ---------------------------------------------------------------------------
-
+/// Repair takes all six rebuild types (repair: MeshRepair1..6 read 0..5).
 #[test]
-#[ignore = "needs differential confirmation"]
 fn repair_rebuild_types_all_accepted() {
     let mut repair = MeshRepairFeatures::new(DesignMode::Parametric);
     let mut seen = Vec::new();
@@ -790,60 +820,48 @@ fn repair_rebuild_types_all_accepted() {
         let mut inp = repair.create_input(Some(triangle_body())).unwrap();
         inp.set_rebuild_type(MeshRepairRebuildTypes::from_raw(raw).unwrap());
         let feature = repair.add(Some(inp)).unwrap().unwrap();
-        seen.push(feature.rebuild_type());
+        seen.push(feature.rebuild_type() as i32);
     }
-    assert_eq!(
-        seen,
-        vec![
-            MeshRepairRebuildTypes::Fast,
-            MeshRepairRebuildTypes::PreserveSharpEdges,
-            MeshRepairRebuildTypes::Accurate,
-            MeshRepairRebuildTypes::Blocky,
-            MeshRepairRebuildTypes::Adaptive,
-            MeshRepairRebuildTypes::AdaptivePreserveSharpEdges,
-        ]
-    );
+    assert_eq!(seen, vec![0, 1, 2, 3, 4, 5]);
 }
 
-// ---------------------------------------------------------------------------
-// UNCERTAIN 25: timeline entry names generated.
-// ---------------------------------------------------------------------------
-
+/// Timeline names and parameter names: features are MeshReduce1, MeshTessellate1, …;
+/// parameters are the design-wide d1, d2, … with the reference's roles.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn timeline_names_are_generated() {
+fn timeline_and_parameter_names_match_the_reference() {
     let mut reduce = MeshReduceFeatures::new(DesignMode::Parametric);
     let mut input = reduce.create_input(Some(triangle_body())).unwrap();
     input
         .set_maximum_deviation(Some(ValueInput::new(0.1)))
         .unwrap();
-    let index = reduce.add(Some(input)).unwrap().unwrap().index();
+    let feature = reduce.add(Some(input)).unwrap().unwrap();
+    let index = feature.index();
+    let roles = [
+        (
+            feature.proportion().name().to_string(),
+            feature.proportion().role().to_string(),
+        ),
+        (
+            feature.maximum_deviation().name().to_string(),
+            feature.maximum_deviation().role().to_string(),
+        ),
+        (
+            feature.facecount().name().to_string(),
+            feature.facecount().role().to_string(),
+        ),
+    ];
     assert_eq!(
         reduce.timeline().name(index),
         Some("MeshReduce1".to_string())
     );
-
-    // Remove: one feature per input body, numbered sequentially.
-    let mut remove = MeshRemoveFeatures::new(DesignMode::Parametric);
-    let input = remove
-        .create_input(vec![triangle_body(), triangle_body()])
-        .unwrap();
-    let indices: Vec<usize> = remove
-        .add(Some(input))
-        .unwrap()
-        .iter()
-        .map(|feature| feature.index())
-        .collect();
     assert_eq!(
-        remove.timeline().name(indices[0]),
-        Some("MeshRemove1".to_string())
+        roles,
+        [
+            ("d1".to_string(), "Proportion".to_string()),
+            ("d2".to_string(), "Tolerance".to_string()),
+            ("d3".to_string(), "Face Count".to_string()),
+        ]
     );
-    assert_eq!(
-        remove.timeline().name(indices[1]),
-        Some("MeshRemove2".to_string())
-    );
-
-    // Tessellate carries no `Mesh` prefix (also unconfirmed).
     let mut tessellate = TessellateFeatures::new(DesignMode::Parametric);
     let input = tessellate
         .create_input(vec![cw_brep::BRepBody::new_empty()])
@@ -851,36 +869,6 @@ fn timeline_names_are_generated() {
     let index = tessellate.add(Some(input)).unwrap().unwrap().index();
     assert_eq!(
         tessellate.timeline().name(index),
-        Some("Tessellate1".to_string())
+        Some("MeshTessellate1".to_string())
     );
-}
-
-// ---------------------------------------------------------------------------
-// UNCERTAIN 26: ModelParameter identifiers
-// assumed outside Reduce.
-// ---------------------------------------------------------------------------
-
-#[test]
-#[ignore = "needs differential confirmation"]
-fn model_parameter_names_assumed_outside_reduce() {
-    let mut reduce = MeshReduceFeatures::new(DesignMode::Parametric);
-    let mut input = reduce.create_input(Some(triangle_body())).unwrap();
-    input
-        .set_maximum_deviation(Some(ValueInput::new(0.1)))
-        .unwrap();
-    input.set_proportion(Some(ValueInput::new(0.5))).unwrap();
-    input.set_facecount(Some(ValueInput::new(1000.0))).unwrap();
-    let feature = reduce.add(Some(input)).unwrap().unwrap();
-    // Reduce's names are settled (§8.7).
-    assert_eq!(feature.maximum_deviation().unwrap().name(), "maxdev");
-    assert_eq!(feature.proportion().unwrap().name(), "proportion");
-    assert_eq!(feature.facecount().unwrap().name(), "facecount");
-
-    // Everything else is inferred from property identifiers.
-    let mut convert = MeshConvertFeatures::new(DesignMode::Parametric);
-    let mut cin = convert.create_input(vec![triangle_body()]).unwrap();
-    cin.set_number_of_faces(Some(ValueInput::new(1000.0)))
-        .unwrap();
-    let feature = convert.add(Some(cin)).unwrap().unwrap();
-    assert_eq!(feature.number_of_faces().unwrap().name(), "numberOfFaces");
 }
