@@ -13,6 +13,7 @@ use cw_math::{Point2, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
 
 use super::boundary::{BoundaryCoedge, WorkingFace, build_boundary};
+use super::degenerate::{mark_degenerate_loops, mark_short_edges};
 use super::edge::{EdgeFacetSettings, EdgePoint, facet_edge};
 use super::flip::flip_triangles;
 use super::grid::{Direction, GridSettings, analytic_scale, face_grid};
@@ -111,9 +112,24 @@ fn edge_points(
                 .parameter_at_point(p)
                 .map_err(|_| FaceFacetError::Evaluation)
         };
-        let (mut t0, mut t1) = (at(p0)?, at(p1)?);
         let closed = e.start == e.end || p0.distance_to(p1) <= 1e-9;
-        if closed {
+        // The edge's own parameters at its vertices, as the kernel takes them, when the
+        // curve passes through the vertices there; otherwise the vertices' projections.
+        let on = |t: f64, p: Point3| {
+            curve
+                .evaluate(t, 0)
+                .is_ok_and(|d| d.point.distance_to(p) <= 1e-9 * p.as_vector().length().max(1.0))
+        };
+        let stated = e
+            .vertex_parameters()
+            .filter(|&(a, b)| on(a, p0) && on(b, p1) && (!closed || (b - a).abs() > 0.0));
+        let (mut t0, mut t1) = match stated {
+            Some(t) => t,
+            None => (at(p0)?, at(p1)?),
+        };
+        if stated.is_some() {
+            // Taken as stated.
+        } else if closed {
             // A closed edge runs once round from its vertex.
             match curve.period() {
                 Some(p) => t1 = t0 + p,
@@ -258,6 +274,17 @@ fn facet_face(
         update_boundary(&mut wf, &ladders, true);
         build_grids(&mut wf, &ladders, false, false);
     }
+    let (sense, surf) = (wf.sense, wf.surface);
+    let position = |uv: Point2| {
+        let uv = if sense < 0 {
+            Point2::new(-uv.x, uv.y)
+        } else {
+            uv
+        };
+        surf.evaluate(uv, 0)
+            .map(|e| e.point)
+            .unwrap_or(Point3::ORIGIN)
+    };
     let mode = r.triangulation_mode();
     if mode != 0 {
         let conversion = r.conversion_mode() == 3;
@@ -265,24 +292,16 @@ fn facet_face(
         // The check after triangulation: the grid's splits on edge chords come off the
         // boundary again, and the face is triangulated again when that leaves a loop
         // the pass could not fan.
-        let (sense, surf) = (wf.sense, wf.surface);
-        let position = |uv: Point2| {
-            let uv = if sense < 0 {
-                Point2::new(-uv.x, uv.y)
-            } else {
-                uv
-            };
-            surf.evaluate(uv, 0)
-                .map(|e| e.point)
-                .unwrap_or(Point3::ORIGIN)
-        };
         let fan_more = conversion || mode == 1;
         if remove_loose_splits(&mut wf.mesh, LooseSource::Mesh, fan_more, &position) {
             triangulate(&mut wf.mesh, fringe(mode as u32), conversion, &NoTopology)?;
         }
         let min = r.min_edge_length();
-        flip_triangles(&mut wf.mesh, true, scale, min * min);
+        flip_triangles(&mut wf.mesh, true, scale, min, Some(&position));
     }
+    // Before the mesh is handed on: positions current, collapsed edges flagged.
+    mark_short_edges(&mut wf.mesh, &position);
+    mark_degenerate_loops(&mut wf.mesh);
     fan_remaining(&mut wf.mesh);
     output(&wf, surface, f.reversed)
 }

@@ -9,7 +9,7 @@
 //! [`TriangulateError::NeedsRegularization`] and nothing is changed.
 
 use super::boundary::{RESABS, RESNOR};
-use super::mesh::{AT_VERTEX, BIT25, Link, OUTSIDE, UseId, UseSet};
+use super::mesh::{AT_VERTEX, BIT25, DELETED, Link, MARK, OUTSIDE, UseId, UseSet};
 use super::seam::join;
 use super::smooth::loops_near_boundary;
 
@@ -519,7 +519,7 @@ pub fn triangulate(
         }
     }
     let made = std::mem::take(&mut s.made);
-    clear_grid_flags_at_slings(s.mesh);
+    clear_grid_flags_inside_triangles(s.mesh);
     Ok(made)
 }
 
@@ -544,36 +544,42 @@ pub fn fan_remaining(mesh: &mut UseSet) {
     }
 }
 
-/// The kernel's last step: at every vertex with no outside use whose every use lies in
-/// a loop of two, the grid-line flag is cleared on all its uses.
-fn clear_grid_flags_at_slings(mesh: &mut UseSet) {
-    let mut seen = vec![false; mesh.uses.len()];
+/// The kernel's last step: every vertex with no outside use whose every use lies in a
+/// triangle loses the grid-line flag on all its uses, so the flips may turn the grid
+/// edges around it. The walk leaves [`MARK`] on every live use it reaches, as the
+/// kernel's does.
+fn clear_grid_flags_inside_triangles(mesh: &mut UseSet) {
+    for id in 0..mesh.uses.len() {
+        if mesh.get(id).flags & DELETED == 0 {
+            mesh.set_flag(id, MARK, false);
+        }
+    }
     let mut rings = Vec::new();
     for id in 0..mesh.uses.len() {
-        if mesh.get(id).flags & super::mesh::DELETED != 0 || seen[id] {
+        let f = mesh.get(id).flags;
+        if f & DELETED != 0 || f & MARK != 0 {
             continue;
         }
-        let mut outside = 0;
-        let mut odd = 0;
+        let mut bad = false;
         let mut ring = Vec::new();
         let mut u = id;
         loop {
-            seen[u] = true;
+            mesh.set_flag(u, MARK, true);
             ring.push(u);
-            if mesh.get(u).flags & OUTSIDE == 0 {
-                let n = mesh.get(u).next;
-                if n == u || mesh.get(n).next != u {
-                    odd += 1;
-                }
+            if mesh.get(u).flags & OUTSIDE != 0 {
+                bad = true;
             } else {
-                outside += 1;
+                let n = mesh.get(u).next;
+                if n == u || mesh.get(mesh.get(n).next).next != u {
+                    bad = true;
+                }
             }
             u = mesh.get(u).mate;
             if u == id {
                 break;
             }
         }
-        if outside == 0 && odd == 0 {
+        if !bad {
             rings.push(ring);
         }
     }

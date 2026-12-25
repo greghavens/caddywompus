@@ -6,7 +6,8 @@
 //! a seam or on the outside are never flipped, nor, when the grid is kept, grid-line edges.
 
 use super::boundary::RESNOR;
-use super::mesh::{BIT23, BIT25, OUTSIDE, SEAM_SIDE, UseId, UseSet};
+use super::degenerate::{PositionFn, mark_short_edges};
+use super::mesh::{BIT23, BIT25, DELETED, MARK, OUTSIDE, SEAM_SIDE, UseId, UseSet};
 use super::seam::splice;
 
 /// Flags that keep an edge from flipping.
@@ -60,7 +61,6 @@ struct Flipper<'a> {
     mesh: &'a mut UseSet,
     keep_grid: bool,
     scale: (f64, f64),
-    queued: Vec<bool>,
     stack: Vec<UseId>,
 }
 
@@ -88,14 +88,14 @@ impl Flipper<'_> {
     fn push(&mut self, u: UseId) {
         let e = self.partner(u);
         let (fu, fe) = (self.mesh.get(u).flags, self.mesh.get(e).flags);
-        if fu & FIXED != 0 || fe & FIXED != 0 || self.queued[u] || self.queued[e] {
+        if fu & FIXED != 0 || fe & FIXED != 0 || (fu | fe) & MARK != 0 {
             return;
         }
         if self.keep_grid && (fu & BIT25 != 0 || fe & BIT25 != 0) {
             return;
         }
-        self.queued[u] = true;
-        self.queued[e] = true;
+        self.mesh.set_flag(u, MARK, true);
+        self.mesh.set_flag(e, MARK, true);
         self.stack.push(u);
     }
 
@@ -152,21 +152,37 @@ impl Flipper<'_> {
 /// square-cell scale (parameters are divided by it; a zero factor leaves its parameter
 /// alone); `keep_grid` keeps grid-line edges; `min_edge` is the refinement's minimum edge
 /// length, which, when positive, flips an edge shorter than it whose other diagonal is
-/// longer, by the uses' model-space positions (which must be current). Returns the number
+/// longer, by the uses' model-space positions. `position`, given for a working face's
+/// flips, is the surface point at a use's parameters: the kernel then brings every
+/// position up to date and flags the edges with no model length after stacking the
+/// edges (see [`mark_short_edges`]); a bare use set's flips have none. Returns the number
 /// of flips.
-pub fn flip_triangles(mesh: &mut UseSet, keep_grid: bool, scale: (f64, f64), min_edge: f64) -> u32 {
+pub fn flip_triangles(
+    mesh: &mut UseSet,
+    keep_grid: bool,
+    scale: (f64, f64),
+    min_edge: f64,
+    position: Option<PositionFn>,
+) -> u32 {
     let n = mesh.uses.len();
     let mut f = Flipper {
         mesh,
         keep_grid,
         scale,
-        queued: vec![false; n],
         stack: Vec::new(),
     };
     for u in 0..n {
-        if f.mesh.get(u).flags & super::mesh::DELETED == 0 {
+        if f.mesh.get(u).flags & DELETED == 0 {
+            f.mesh.set_flag(u, MARK, false);
+        }
+    }
+    for u in 0..n {
+        if f.mesh.get(u).flags & DELETED == 0 {
             f.push(u);
         }
+    }
+    if let Some(p) = position {
+        mark_short_edges(f.mesh, p);
     }
     let rounds = 4 * f.stack.len();
     let min_len2 = min_edge * min_edge;
@@ -176,8 +192,8 @@ pub fn flip_triangles(mesh: &mut UseSet, keep_grid: bool, scale: (f64, f64), min
             break;
         };
         let e = f.partner(u);
-        f.queued[u] = false;
-        f.queued[e] = false;
+        f.mesh.set_flag(u, MARK, false);
+        f.mesh.set_flag(e, MARK, false);
         if f.try_flip(u, min_len2) {
             flips += 1;
         }

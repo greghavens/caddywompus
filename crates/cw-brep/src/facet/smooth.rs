@@ -13,7 +13,7 @@ use super::mesh::{BIT25, DELETED, ON_BOX, OUTSIDE, UseId, UseSet, VISITED};
 use super::seam::join;
 
 /// The marker the boundary smoothing sets on a vertex it has collected.
-const COLLECTED: u32 = 0x4000000;
+const COLLECTED: u32 = super::mesh::MARK;
 
 /// The step below which a vertex is left where it is, and the change below which the
 /// passes stop.
@@ -455,7 +455,7 @@ pub fn smooth(mesh: &mut UseSet, with_grid: bool, scale: (f64, f64)) {
                 }
             }
         }
-        if flip_triangles(mesh, !with_grid, scale, 0.0) != 0 {
+        if flip_triangles(mesh, !with_grid, scale, 0.0, None) != 0 {
             verts = smoothing_vertices(mesh, with_grid);
         }
         round += 1;

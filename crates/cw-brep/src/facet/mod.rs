@@ -3,6 +3,7 @@
 pub mod boundary;
 pub mod calculator;
 pub mod closure;
+pub mod degenerate;
 pub mod discontinuity;
 pub mod edge;
 pub mod face;

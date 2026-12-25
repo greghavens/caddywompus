@@ -2066,15 +2066,20 @@ fn floats(v: &[[f32; 3]]) -> Vec<u32> {
     v.iter().flatten().map(|c| c.to_bits()).collect()
 }
 
-fn scratch_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cw-mesh-obj-reference-{}", std::process::id()));
+/// A scratch directory of the test `name` alone: the tests run in parallel and each
+/// removes its directory when done.
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "cw-mesh-obj-reference-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 #[test]
 fn obj_import_matches_the_reference() {
-    let dir = scratch_dir();
+    let dir = scratch_dir("import");
     let mut failures = Vec::new();
     for case in CASES {
         let path = match case.file {
@@ -2248,7 +2253,7 @@ fn obj_repeated_corners_and_counts_match_the_reference() {
             },
         ),
     ];
-    let dir = scratch_dir();
+    let dir = scratch_dir("corners");
     let mut failures = Vec::new();
     for (text, case) in &cases {
         let path = dir.join(format!("{}.obj", case.key));

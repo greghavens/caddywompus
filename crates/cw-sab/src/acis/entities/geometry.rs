@@ -229,14 +229,17 @@ fn join(a: &cw_geom::NurbsCurve3, b: &cw_geom::NurbsCurve3) -> Result<cw_geom::N
     }
 }
 
-/// The surface with the opposite normal, covering at least `points`.
+/// The surface with the opposite normal, covering at least `points`. A plane keeps its
+/// second direction and turns its first: the parameters the kernel itself works a
+/// reversed face in (its first parameter negated), so the face meshes as the kernel
+/// meshes it.
 ///
 /// # Errors
 /// A surface with no reversed form.
 pub fn reversed_surface(surface: &Surface, points: &[Point3]) -> Result<Surface> {
     match surface {
         Surface::Plane(p) => Ok(Surface::Plane(
-            Plane::create_using_directions(p.origin(), p.v_direction(), p.u_direction())
+            Plane::create_using_directions(p.origin(), -p.u_direction(), p.v_direction())
                 .map_err(|e| failed(format!("plane: {e}")))?,
         )),
         Surface::Nurbs(n) => Ok(Surface::Nurbs(transpose(n)?)),

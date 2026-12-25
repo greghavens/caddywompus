@@ -9,7 +9,7 @@ use cw_geom::{
     InfiniteLine3D, Line3D, NurbsCurve3, NurbsSurface, NurbsSurfaceProperties, Plane, Sphere,
     Surface, Torus,
 };
-use cw_math::eval::SurfaceEvaluator;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Point3, Vector3};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
@@ -398,9 +398,11 @@ impl Build<'_, '_> {
         }
         let (_, mut c) = self.rd.entity(p, "edge")?;
         let sv = c.ptr()?;
-        if self.rd.v.has_edge_params() {
-            c.real()?;
-        }
+        let start_param = if self.rd.v.has_edge_params() {
+            Some(c.real()?)
+        } else {
+            None
+        };
         let ev = c.ptr()?;
         if self.rd.v.has_edge_params() {
             c.real()?;
@@ -425,6 +427,18 @@ impl Build<'_, '_> {
             // The exchange edge runs along its curve.
             let (a, b) = if reversed { (e, s) } else { (s, e) };
             let (p0, p1) = (self.x.vertices[a], self.x.vertices[b]);
+            // A closed edge round a whole circle keeps the stored parameters: its range
+            // starts at the edge's start parameter when the vertex lies there.
+            let curve = match (&curve, start_param) {
+                (Curve3D::Circle(k), Some(t)) if a == b => {
+                    let moved = k.with_range_start(t);
+                    let on = moved
+                        .evaluate(t, 0)
+                        .is_ok_and(|d| d.point.distance_to(p0) <= 1e-12 * k.radius().max(1.0));
+                    if on { Curve3D::Circle(moved) } else { curve }
+                }
+                _ => curve,
+            };
             let mut trimmed = trim_curve(&curve, p0, p1, a == b)?;
             if !exact {
                 snap_ends(&mut trimmed, p0, p1)?;
@@ -464,7 +478,12 @@ impl Build<'_, '_> {
                 let ratio = c.real()?;
                 let a = pl.length(major.length());
                 let curve = if (ratio - 1.0).abs() <= 1e-12 {
-                    Curve3D::Circle(Circle3D::create_by_center(center, normal, a).map_err(geom)?)
+                    // The stored major axis is the circle's parameter origin.
+                    Curve3D::Circle(
+                        Circle3D::create_with_reference(center, normal, major, a)
+                            .or_else(|_| Circle3D::create_by_center(center, normal, a))
+                            .map_err(geom)?,
+                    )
                 } else if ratio < 1.0 {
                     Curve3D::Ellipse(
                         Ellipse3D::create(center, normal, major.normalized(), a, a * ratio)

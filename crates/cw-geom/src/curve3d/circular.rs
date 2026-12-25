@@ -284,6 +284,37 @@ impl Circle3D {
         }
     }
 
+    /// Creates the circle with the given centre, normal, reference direction (the point at
+    /// parameter 0 lies along it) and radius: the normal is made unit, the reference is
+    /// made perpendicular to it and unit, and the second axis is `normal × reference`.
+    ///
+    /// # Errors
+    /// [`GeomError::InvalidArgument`] for a zero normal, or a reference along the normal.
+    pub fn create_with_reference(
+        center: Point3,
+        normal: Vector3,
+        reference: Vector3,
+        radius: f64,
+    ) -> Result<Self, GeomError> {
+        let fail =
+            GeomError::InvalidArgument("the circle needs a normal and a reference across it");
+        let n = normal.normalized();
+        if n.length().is_nan() || n.length() <= 0.5 {
+            return Err(fail);
+        }
+        let r = reference - n * reference.dot(n);
+        let lim = 1e-12 * reference.length().max(1e-300);
+        if r.length().is_nan() || r.length() <= lim {
+            return Err(fail);
+        }
+        Ok(Self::with_frame(
+            center,
+            n,
+            r.normalized(),
+            circle_radius(radius),
+        ))
+    }
+
     /// The same circle with its parameter range starting at `start`.
     #[inline]
     pub fn with_range_start(mut self, start: f64) -> Self {

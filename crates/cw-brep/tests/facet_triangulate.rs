@@ -143,7 +143,7 @@ fn flips_only_improve_the_worst_triangle() {
     split_on_grid(&mut wf, &grid, false);
     build_grids(&mut wf, &grid, false, true);
     triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
-    assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0), 0);
+    assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0, None), 0);
 
     // A quadrilateral cut from its lowest corner's neighbours, (0, 1)–(3, 0).
     let c = [(0.0, 0.0), (3.0, 0.0), (2.0, 1.0), (0.0, 1.0)];
@@ -151,7 +151,7 @@ fn flips_only_improve_the_worst_triangle() {
     let made = triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
     assert_eq!(made.len(), 1);
     let (before, after) = aspect_ratios(c[3], c[0], c[1], c[2]);
-    let flips = flip_triangles(&mut wf.mesh, false, (1.0, 1.0), 0.0);
+    let flips = flip_triangles(&mut wf.mesh, false, (1.0, 1.0), 0.0, None);
     assert_eq!(flips, u32::from(before + 1e-10 < after));
     assert!(before + 1e-10 < after, "{before} {after}");
     // Now the diagonal joins (0, 0) and (2, 1).
@@ -232,7 +232,7 @@ fn box_top_face_matches_the_recorded_render_diagonals() {
     split_on_grid(&mut wf, &grid, false);
     build_grids(&mut wf, &grid, false, true);
     triangulate(&mut wf.mesh, fringe(3), false, &NoTopology).expect("monotone");
-    assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0), 0);
+    assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0, None), 0);
     fan_remaining(&mut wf.mesh);
     let ring = "\\".repeat(15);
     let inner = format!("\\\\{}\\\\", "/".repeat(11));
@@ -241,4 +241,92 @@ fn box_top_face_matches_the_recorded_render_diagonals() {
     want.extend([ring.clone(), ring]);
     assert_eq!(diagonals(&mut wf, 15, 12, 4.0, 3.0), want);
     assert_eq!(triangles(&mut wf).len(), 2 * 15 * 12);
+}
+
+/// The triangulation's last step clears the grid-line flag at every inside vertex that
+/// only triangles surround, so the flips may turn the grid edges there; a vertex still
+/// beside an untriangulated cell keeps it, as does a vertex on the boundary.
+#[test]
+fn grid_flags_come_off_where_only_triangles_meet() {
+    use cw_brep::facet::mesh::{BIT25, DELETED, OUTSIDE};
+    let s = plane();
+    let (w, h) = (4.0, 3.0);
+    let inside = |p: Point2| 0.0 < p.x && p.x < w && 0.0 < p.y && p.y < h;
+    for limit in [None, Some(2)] {
+        let mut wf = face(&s, &[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
+        let grid = [
+            equal(Direction::U, 15, 0.0, w),
+            equal(Direction::V, 12, 0.0, h),
+        ];
+        split_on_grid(&mut wf, &grid, false);
+        build_grids(&mut wf, &grid, false, true);
+        triangulate(&mut wf.mesh, limit, false, &NoTopology).expect("monotone");
+        let m = &wf.mesh;
+        let ringed_by_triangles = |u: usize| {
+            let mut v = u;
+            loop {
+                let n = m.get(v).next;
+                if m.get(v).flags & OUTSIDE != 0 || m.get(m.get(n).next).next != v {
+                    return false;
+                }
+                v = m.get(v).mate;
+                if v == u {
+                    return true;
+                }
+            }
+        };
+        let (mut cleared, mut kept_inside, mut kept_boundary) = (0, 0, 0);
+        for u in 0..m.uses.len() {
+            let f = m.get(u).flags;
+            if f & DELETED != 0 || f & OUTSIDE != 0 {
+                continue;
+            }
+            let at = m.get(u).uv;
+            if ringed_by_triangles(u) {
+                assert_eq!(f & BIT25, 0, "{limit:?} {at:?}");
+                cleared += 1;
+            } else if f & BIT25 != 0 {
+                if inside(at) {
+                    kept_inside += 1;
+                } else {
+                    kept_boundary += 1;
+                }
+            }
+        }
+        assert!(cleared > 0 && kept_boundary > 0, "{limit:?}");
+        assert_eq!(kept_inside > 0, limit.is_some(), "{limit:?}");
+    }
+}
+
+/// An edge with no model-space length (here the top side of a square that the surface
+/// pinches to one point) is flagged on both its sides; the other edges are not, and
+/// every position is left current. The triangles along it are flagged at it too.
+#[test]
+fn edges_with_no_model_length_are_flagged() {
+    use cw_brep::facet::degenerate::{mark_degenerate_loops, mark_short_edges};
+    use cw_brep::facet::mesh::{DELETED, ON_BOX};
+    let s = plane();
+    let mut wf = face(&s, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    let pinch = |p: Point2| Point3::new((1.0 - p.y) * p.x, p.y, 0.0);
+    triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    mark_short_edges(&mut wf.mesh, &pinch);
+    mark_degenerate_loops(&mut wf.mesh);
+    let m = &wf.mesh;
+    let mut short = 0;
+    for u in 0..m.uses.len() {
+        let x = m.get(u);
+        if x.flags & DELETED != 0 {
+            continue;
+        }
+        assert!(!x.position_stale, "{u}");
+        let n = m.get(x.next);
+        let collapsed = x.position.distance_to(n.position) == 0.0;
+        if collapsed {
+            short += 1;
+            assert_ne!(x.flags & ON_BOX, 0, "{u}");
+        } else {
+            assert_eq!(x.flags & ON_BOX, 0, "{u}");
+        }
+    }
+    assert!(short > 0);
 }

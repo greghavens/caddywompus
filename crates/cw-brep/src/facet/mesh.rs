@@ -26,6 +26,9 @@ pub const BIT23: u32 = 0x800000;
 pub const SEAM_SIDE: u32 = 0x1000000;
 /// Copied to new uses like [`ON_BOX`].
 pub const BIT25: u32 = 0x2000000;
+/// The kernel's scratch mark: a use already reached by a vertex walk, or an edge waiting
+/// in a queue. Passes that use it clear it on the live uses first.
+pub const MARK: u32 = 0x4000000;
 /// A use that starts at a singular point of the surface (a pole).
 pub const SINGULAR: u32 = 0x20000000;
 /// A deleted use.
