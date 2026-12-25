@@ -187,6 +187,44 @@ impl ToneMap {
         })
     }
 
+    /// Display value → the radiance [`apply`](Self::apply) maps to it, to within a few parts
+    /// in a million (each channel found by bisection over its logarithm; the
+    /// colour-preserving variant uses its analytic reverse). Values at or below the curve's
+    /// floor give 0, values at or above 1 the curve's white point. The renderer composites
+    /// the solid background and the matte ground in display space; this turns the composite
+    /// back into radiance for the denoiser and the final tone mapping.
+    #[must_use]
+    pub fn inverse(&self, display: V3) -> V3 {
+        if self.color_preserving {
+            return self.reverse(display);
+        }
+        let plain = ToneMap {
+            ev: self.ev,
+            color_preserving: false,
+        };
+        let channel = |y: f32| {
+            let one = |v: f32| plain.apply(V3::splat(v)).x;
+            if y <= curve(0.0) {
+                return 0.0;
+            }
+            // The curve saturates at 1 from the top of its range: the lowest radiance there.
+            #[allow(clippy::cast_possible_truncation)]
+            let white = 10f32.powf(LOG_MAX as f32) * SHIFT / self.factor();
+            let y = y.min(one(white));
+            let (mut lo, mut hi) = ((white * 1.0e-6).log2(), white.log2());
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi);
+                if one(mid.exp2()) < y {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            (0.5 * (lo + hi)).exp2()
+        };
+        display.map(channel)
+    }
+
     /// Display value → the radiance that maps to it (the backdrop and ground shaders'
     /// reverse tone mapping).
     #[must_use]
@@ -236,6 +274,37 @@ mod tests {
         }
         assert!((curve(0.0) - 0.001).abs() < 1.0e-7);
         assert_eq!(curve(2.0), 1.0);
+    }
+
+    #[test]
+    fn inverse_undoes_the_tone_mapping() {
+        for color_preserving in [false, true] {
+            for ev in [-8.974f32, -13.474, 0.0] {
+                let tm = ToneMap {
+                    ev,
+                    color_preserving,
+                };
+                for c in [
+                    [40u8, 90, 200],
+                    [178, 178, 178],
+                    [230, 30, 30],
+                    [3, 250, 128],
+                ] {
+                    let d = V3::new(
+                        f32::from(c[0]) / 255.0,
+                        f32::from(c[1]) / 255.0,
+                        f32::from(c[2]) / 255.0,
+                    );
+                    let back = tm.apply(tm.inverse(d));
+                    assert!(
+                        (back - d).max_component().abs() < 0.5 / 255.0
+                            && (d - back).max_component() < 0.5 / 255.0,
+                        "{c:?} at {ev} ({color_preserving}): {:?}",
+                        back * 255.0
+                    );
+                }
+            }
+        }
     }
 
     #[test]

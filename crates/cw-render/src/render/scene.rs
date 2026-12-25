@@ -108,7 +108,16 @@ impl RenderEnvironments {
         let mut items: Vec<RenderEnvironment> = super::envlib::RENDER_LIBRARY
             .iter()
             .filter_map(|id| super::envlib::find(id))
-            .map(|e| RenderEnvironment::library(&e.id, &e.name, e.exposure_base.unwrap_or(0.0)))
+            .map(|e| {
+                let mut r =
+                    RenderEnvironment::library(&e.id, &e.name, e.exposure_base.unwrap_or(0.0));
+                // The library's centre angles are whole degrees.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    r.angle_degrees = e.center_angle.round() as i32;
+                }
+                r
+            })
             .collect();
         items.push(RenderEnvironment {
             id: super::envlib::CUSTOM_SLOT_ID.to_owned(),
@@ -549,12 +558,14 @@ impl SceneSettings {
     }
 
     /// `backgroundEnvironment` (set): a library or custom environment; switches the
-    /// background to environment.
+    /// background to environment and seeds the centre angle from the environment's own
+    /// angle.
     ///
     /// # Errors
     /// Code 3 for a missing environment.
     pub fn set_background_environment(&mut self, e: Option<&RenderEnvironment>) -> ApiResult<bool> {
         let e = e.ok_or_else(|| ApiError::bad_call("the environment is missing"))?;
+        self.environment_angle = -f64::from(e.angle_degrees) / DEGREES_PER_RADIAN_F;
         self.environment = Some(e.clone());
         self.background_type = MODEL_BACKGROUND_ENVIRONMENT;
         Ok(true)
@@ -799,7 +810,8 @@ mod tests {
         let prefs = RenderPreferences::factory();
         let s = SceneSettings::for_new_design(&prefs, &RenderEnvironments::builtin(), Vector3::Y);
         assert_eq!(s.environment().unwrap().id, "Studio1");
-        assert_eq!(s.environment_angle(), 0.0);
+        // The scene file's centre angle for the first studio: -135 degrees.
+        assert_eq!(s.environment_angle(), -135.0 / DEGREES_PER_RADIAN_F);
         assert_eq!(s.camera_exposure(), 9.5);
         assert_eq!(
             s.background_solid_color().unwrap(),
@@ -814,6 +826,7 @@ mod tests {
         p2.aspect_ratio = Some(RenderAspectRatio::Widescreen16to9);
         let s2 = SceneSettings::for_new_design(&p2, &RenderEnvironments::builtin(), Vector3::Y);
         assert_eq!(s2.background_environment().unwrap().name, "Grid Light");
+        assert_eq!(s2.environment_angle(), -30.0 / DEGREES_PER_RADIAN_F);
         assert_eq!(s2.background_color, ColorF::new(0.5, 0.5, 0.5, 1.0));
         assert_eq!((s2.aspect_ratio_width(), s2.aspect_ratio_height()), (16, 9));
         assert!(s2.background_solid_color().is_err());

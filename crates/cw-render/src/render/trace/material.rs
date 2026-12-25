@@ -99,16 +99,93 @@ impl Texture {
         Ok(Self::from_srgb8(w as usize, h as usize, img.as_raw()))
     }
 
-    fn texel(&self, x: isize, y: isize) -> [f32; 4] {
+    /// A bitmap from 8-bit RGBA rows (top row first) whose channels are taken as stored,
+    /// over 255: the renderer reads the bitmaps of scalar and unencoded colour slots
+    /// (roughness, f0, fraction, rotation, normal maps, the mean-free-path modifier) without
+    /// a decode curve.
+    #[must_use]
+    pub fn from_linear8(width: usize, height: usize, rgba: &[u8]) -> Self {
+        let texels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(width * height)
+            .map(|p| p.map(|c| f32::from(c) / 255.0))
+            .collect();
+        Self {
+            width,
+            height,
+            texels,
+        }
+    }
+
+    /// A bitmap read from an image file; see [`Texture::decode_bitmap`].
+    ///
+    /// # Errors
+    /// The file cannot be read or decoded.
+    pub fn load_bitmap(
+        path: &std::path::Path,
+        srgb: bool,
+        invert: bool,
+    ) -> Result<Self, image::ImageError> {
+        Ok(Self::decode_bitmap(&image::open(path)?, srgb, invert))
+    }
+
+    /// A bitmap from a decoded image. With `invert` set, the stored bytes of the colour
+    /// channels are inverted (`255 - c`) first (a grey image's one channel, then spread
+    /// over red, green and blue), alpha kept; then the channels are decoded with the sRGB
+    /// curve when `srgb` is set ([`Texture::from_srgb8`]) and taken as stored otherwise
+    /// ([`Texture::from_linear8`]).
+    #[must_use]
+    pub fn decode_bitmap(img: &image::DynamicImage, srgb: bool, invert: bool) -> Self {
+        let colour_channels = if img.color().has_color() { 3 } else { 1 };
+        let mut rgba = img.to_rgba8();
+        if invert {
+            for p in rgba.pixels_mut() {
+                for c in &mut p.0[..colour_channels] {
+                    *c = !*c;
+                }
+                if colour_channels == 1 {
+                    p.0[1] = p.0[0];
+                    p.0[2] = p.0[0];
+                }
+            }
+        }
+        let (w, h) = rgba.dimensions();
+        if srgb {
+            Self::from_srgb8(w as usize, h as usize, rgba.as_raw())
+        } else {
+            Self::from_linear8(w as usize, h as usize, rgba.as_raw())
+        }
+    }
+
+    fn texel(&self, x: isize, y: isize, repeat: [bool; 2]) -> [f32; 4] {
         #[allow(clippy::cast_possible_wrap)]
         let (w, h) = (self.width as isize, self.height as isize);
+        let x = if repeat[0] {
+            x.rem_euclid(w)
+        } else {
+            x.clamp(0, w - 1)
+        };
+        let y = if repeat[1] {
+            y.rem_euclid(h)
+        } else {
+            y.clamp(0, h - 1)
+        };
         #[allow(clippy::cast_sign_loss)]
-        self.texels[(y.rem_euclid(h) * w + x.rem_euclid(w)) as usize]
+        self.texels[(y * w + x) as usize]
     }
 
     /// The bilinear lookup at (u, v), repeating outside [0, 1].
     #[must_use]
     pub fn lookup(&self, uv: [f32; 2]) -> [f32; 4] {
+        self.lookup_wrapped(uv, [true, true])
+    }
+
+    /// The bilinear lookup at (u, v), each direction repeating outside [0, 1] or held at
+    /// its edge texels.
+    #[must_use]
+    pub fn lookup_wrapped(&self, uv: [f32; 2], repeat: [bool; 2]) -> [f32; 4] {
         if self.texels.is_empty() {
             return [0.0; 4];
         }
@@ -121,10 +198,10 @@ impl Texture {
         let (tx, ty) = (fx - x0, fy - y0);
         #[allow(clippy::cast_possible_truncation)]
         let (x0, y0) = (x0 as isize, y0 as isize);
-        let a = self.texel(x0, y0);
-        let b = self.texel(x0 + 1, y0);
-        let c = self.texel(x0, y0 + 1);
-        let d = self.texel(x0 + 1, y0 + 1);
+        let a = self.texel(x0, y0, repeat);
+        let b = self.texel(x0 + 1, y0, repeat);
+        let c = self.texel(x0, y0 + 1, repeat);
+        let d = self.texel(x0 + 1, y0 + 1, repeat);
         let mut out = [0.0; 4];
         for k in 0..4 {
             let top = a[k] + (b[k] - a[k]) * tx;
@@ -144,6 +221,9 @@ pub struct MapSlot {
     pub transform: [f32; 9],
     /// The amount the lookup is scaled by.
     pub amount: f32,
+    /// Whether the texture repeats along u and along v; a direction that does not repeat
+    /// holds its edge texels.
+    pub repeat: [bool; 2],
 }
 
 impl MapSlot {
@@ -154,6 +234,7 @@ impl MapSlot {
             texture,
             transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             amount: 1.0,
+            repeat: [true, true],
         }
     }
 
@@ -170,7 +251,7 @@ impl MapSlot {
     /// The raw lookup at the transformed coordinates.
     #[must_use]
     pub fn raw(&self, uv: [f32; 2]) -> [f32; 4] {
-        self.texture.lookup(self.map_uv(uv))
+        self.texture.lookup_wrapped(self.map_uv(uv), self.repeat)
     }
 
     /// `amount × lookup.rgb`.
@@ -719,6 +800,13 @@ impl Material {
         }
     }
 
+    /// Whether this is a matte object (the solid-colour ground): the camera sees it as the
+    /// background colour, darkened where the model shadows it.
+    #[must_use]
+    pub fn is_matte(&self) -> bool {
+        matches!(self, Self::Ground(g) if g.matte)
+    }
+
     /// Whether the material may let light straight through (shadow rays test it).
     #[must_use]
     pub fn transparent_hint(&self) -> bool {
@@ -1092,13 +1180,14 @@ fn decal(d: &Decal, sp: &ShadingPoint) -> Shaded {
     }
 }
 
-fn ground(g: &Ground, sp: &ShadingPoint, sample_env: &dyn Fn(V3) -> V3) -> Shaded {
+/// The ground's diffuse albedo at a point (`computeDiffuseAlbedo`).
+fn ground_albedo(g: &Ground, sp: &ShadingPoint, sample_env: &dyn Fn(V3) -> V3) -> V3 {
     // The environment direction: the ray's own, or from the pivot when projected.
     let dir = match g.pivot {
         Some(pivot) => -(pivot - sp.p).normalize(),
         None => sp.ray_dir,
     };
-    let mut albedo = match g.shading {
+    let albedo = match g.shading {
         GroundShading::Delighting => {
             let e = sample_env(dir);
             V3::new(
@@ -1126,11 +1215,15 @@ fn ground(g: &Ground, sp: &ShadingPoint, sample_env: &dyn Fn(V3) -> V3) -> Shade
         }
     };
     let max = albedo.max_component();
-    albedo = if max == 0.0 {
+    if max == 0.0 {
         V3::splat(0.01)
     } else {
         albedo.max(V3::splat(0.01 * max))
-    };
+    }
+}
+
+fn ground(g: &Ground, sp: &ShadingPoint, sample_env: &dyn Fn(V3) -> V3) -> Shaded {
+    let albedo = ground_albedo(g, sp, sample_env);
     let n = sp.ns;
     let mut bsdf = if g.reflections && g.roughness < PERFECT_SPECULAR_ROUGHNESS {
         let specular = Bsdf::single(V3::ONE, Closure::Mirror { n });

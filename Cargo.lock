@@ -2300,6 +2300,7 @@ dependencies = [
  "cw-expr",
  "cw-features",
  "cw-geom",
+ "cw-materials",
  "cw-math",
  "cw-translators",
  "cw-units",

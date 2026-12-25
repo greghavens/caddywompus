@@ -5,7 +5,7 @@
 
 use super::bsdf::Bsdf;
 use super::bvh::Hit;
-use super::material::{Material, ShadingPoint};
+use super::material::ShadingPoint;
 use super::rng::Rng;
 use super::scene::{Background, Scene};
 use super::subsurface::Medium;
@@ -35,6 +35,13 @@ pub struct Sample {
     pub normal: V3,
     /// Distance there (denoiser feature).
     pub depth: f32,
+    /// When the camera saw the solid background or a matte object: the numerator and
+    /// denominator of the factor (per channel) the background's display colour is shown at,
+    /// composited in display space on top of [`radiance`](Self::radiance). A pixel's factor
+    /// is the ratio of its sums. The background itself gives the path's throughput over 1; a
+    /// matte object its direct light with shadows over the same without, so that only the
+    /// model's shadows show on it, at any exposure.
+    pub matte: Option<(V3, V3)>,
 }
 
 fn power_heuristic(a: f32, b: f32) -> f32 {
@@ -137,7 +144,7 @@ fn trace(
         let hit = scene.bvh.nearest(&r, 0.0, f32::INFINITY)?;
         let (sp, mat, ground) = shading_point(scene, &hit, &r);
         let m = &scene.materials[mat];
-        let passed = !primary && matches!(m, Material::Ground(g) if g.matte);
+        let passed = !primary && m.is_matte();
         if !passed && !m.cull(&sp, rng.next_f32()) {
             return Some((hit, sp, mat, ground));
         }
@@ -189,6 +196,19 @@ fn lum(c: V3) -> f32 {
 /// Direct light at a surface point: environment and lights, each by light sampling with MIS
 /// against the BSDF.
 fn direct(scene: &Scene, bsdf: &Bsdf, sp: &ShadingPoint, wo: V3, rng: &mut Rng) -> V3 {
+    direct_with(scene, bsdf, sp, wo, rng, true)
+}
+
+/// [`direct`], optionally without the shadow tests (the matte objects' unoccluded estimate:
+/// with the same random numbers it differs only where something casts a shadow).
+fn direct_with(
+    scene: &Scene,
+    bsdf: &Bsdf,
+    sp: &ShadingPoint,
+    wo: V3,
+    rng: &mut Rng,
+    shadows: bool,
+) -> V3 {
     let mut out = V3::ZERO;
     // Environment.
     let (a, b) = rng.next_2d();
@@ -197,7 +217,11 @@ fn direct(scene: &Scene, bsdf: &Bsdf, sp: &ShadingPoint, wo: V3, rng: &mut Rng) 
         let (f, bpdf) = bsdf.eval(wo, wi, sp.ng);
         if f.max_component() > 0.0 {
             let o = offset(sp.p, sp.ng, wi);
-            let vis = visibility(scene, o, wi, f32::INFINITY, rng);
+            let vis = if shadows {
+                visibility(scene, o, wi, f32::INFINITY, rng)
+            } else {
+                V3::ONE
+            };
             if vis.max_component() > 0.0 {
                 out += f * le * vis * (power_heuristic(pdf, bpdf) / pdf);
             }
@@ -211,7 +235,11 @@ fn direct(scene: &Scene, bsdf: &Bsdf, sp: &ShadingPoint, wo: V3, rng: &mut Rng) 
                 continue;
             }
             let o = offset(sp.p, sp.ng, wi);
-            let vis = visibility(scene, o, wi, dist * (1.0 - 1.0e-4), rng);
+            let vis = if shadows {
+                visibility(scene, o, wi, dist * (1.0 - 1.0e-4), rng)
+            } else {
+                V3::ONE
+            };
             out += f * li * vis;
         }
     }
@@ -305,6 +333,10 @@ pub fn radiance(scene: &Scene, camera_ray: Ray, rng: &mut Rng, clamp: f32) -> Sa
         }
         let Some((_, sp, mat_index, is_ground)) = hit else {
             let le = if primary {
+                if matches!(scene.background, Background::Color(_)) {
+                    out.matte = Some((throughput, V3::ONE));
+                    break;
+                }
                 background(scene, ray.dir)
             } else {
                 let le = scene.environment.radiance(ray.dir);
@@ -339,6 +371,31 @@ pub fn radiance(scene: &Scene, camera_ray: Ray, rng: &mut Rng, clamp: f32) -> Sa
             out.depth = (sp.p - camera_ray.origin).length();
         }
         if bsdf.lobes.is_empty() {
+            break;
+        }
+        if primary && material.is_matte() {
+            // A matte object seen from the camera ends the path: its factor is its direct
+            // light with shadows over the same estimate without them (the same random
+            // numbers, so the two differ only where the model shadows it), both plus the
+            // environment in the sampled direction, unoccluded.
+            let mut shadowed = V3::ZERO;
+            let mut open = V3::ZERO;
+            if !bsdf.all_delta() {
+                open = direct_with(scene, &bsdf, &sp, wo, &mut rng.clone(), false);
+                shadowed = direct(scene, &bsdf, &sp, wo, rng);
+            }
+            if let Some(s) = bsdf.sample(wo, sp.ng, rng.next_f32(), rng.next_f32(), rng.next_f32())
+            {
+                let w = if s.delta {
+                    1.0
+                } else {
+                    power_heuristic(s.pdf, env.pdf(s.wi))
+                };
+                let sky = s.weight * env.radiance(s.wi) * w;
+                shadowed += sky;
+                open += sky;
+            }
+            out.matte = Some((throughput * shadowed, open));
             break;
         }
         if !bsdf.all_delta() {

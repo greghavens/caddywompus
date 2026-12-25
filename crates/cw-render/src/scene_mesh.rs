@@ -122,9 +122,17 @@ pub fn trace_mesh(body: &BRepBody, level: i32, material: usize) -> cw_translator
     } else {
         Vec::new()
     };
+    // Texture coordinates are the faces' own surface parameters (cm).
+    #[allow(clippy::cast_possible_truncation)]
+    let uvs = m.uvs.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
     Ok(Mesh {
         positions,
         normals,
+        uv_sets: if m.uvs.len() == m.positions.len() {
+            vec![uvs]
+        } else {
+            Vec::new()
+        },
         indices: m.triangles,
         material,
         ..Mesh::default()

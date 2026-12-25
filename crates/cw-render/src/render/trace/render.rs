@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use super::denoise::{self, Features};
 use super::integrator::{self, Sample};
 use super::rng::Rng;
-use super::scene::Scene;
+use super::scene::{Background, Scene};
 use super::tonemap::{LOG_MAX, SHIFT, approx_exp2, approx_log2};
 use super::vec::V3;
 
@@ -375,10 +375,25 @@ impl Convergence {
     }
 }
 
+/// `a / b` per channel; 1 where `b` is not positive (no light to shadow).
+fn ratio(a: V3, b: V3) -> V3 {
+    let one = |x: f32, y: f32| if y > 0.0 { x / y } else { 1.0 };
+    V3::new(one(a.x, b.x), one(a.y, b.y), one(a.z, b.z))
+}
+
 /// A pixel's running sums.
 #[derive(Clone, Copy, Debug, Default)]
 struct PixelAcc {
+    /// Sum of the samples' radiance with the background composite counted in radiance (the
+    /// noise estimates use it).
     sum: V3,
+    /// Sum of the samples' own radiance (without the background composite).
+    model: V3,
+    /// Sums of the display-space background factors' numerators and denominators, and how
+    /// many samples had one.
+    matte_num: V3,
+    matte_den: V3,
+    matte_n: u32,
     sq: V3,
     /// Mean of the samples taken at even tile counts.
     half: V3,
@@ -410,7 +425,7 @@ struct Tile {
 impl Tile {
     /// Adds one sample to every pixel; every second one updates the half means and, from the
     /// fourth on, the noise ratio.
-    fn sample(&mut self, scene: &Scene, opts: &Options, clamp: f32, scale: f32) {
+    fn sample(&mut self, scene: &Scene, opts: &Options, clamp: f32, scale: f32, bg: V3) {
         let (w, h) = (opts.width, opts.height);
         #[allow(clippy::cast_precision_loss)]
         let (wf, hf) = (w as f32, h as f32);
@@ -425,14 +440,24 @@ impl Tile {
                 #[allow(clippy::cast_precision_loss)]
                 let ray = scene.camera.ray(x as f32 + jx, y as f32 + jy, wf, hf, lens);
                 let s: Sample = integrator::radiance(scene, ray, &mut rng, clamp);
-                let r = if s.radiance.x.is_finite()
-                    && s.radiance.y.is_finite()
-                    && s.radiance.z.is_finite()
-                {
+                let finite = |c: V3| c.x.is_finite() && c.y.is_finite() && c.z.is_finite();
+                let own = if finite(s.radiance) {
                     s.radiance
                 } else {
                     V3::ZERO
                 };
+                let mut r = own;
+                if let Some((num, den)) = s.matte.filter(|(a, b)| finite(*a) && finite(*b)) {
+                    p.matte_num += num;
+                    p.matte_den += den;
+                    p.matte_n += 1;
+                    // For the noise estimates only: this sample's factor against the
+                    // pixel's running denominator.
+                    #[allow(clippy::cast_precision_loss)]
+                    let mean_den = p.matte_den / p.matte_n as f32;
+                    r += bg * ratio(num, mean_den);
+                }
+                p.model += own;
                 p.sum += r;
                 p.sq += r * r;
                 p.alpha += s.alpha;
@@ -492,6 +517,12 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
     #[allow(clippy::cast_possible_truncation)]
     let white = 10f32.powf(LOG_MAX as f32) * SHIFT / scene.tone.factor();
     let clamp = outlier_clamp(opts.target_pnr) * white;
+    // The solid background's display colour, and the radiance it tone maps from.
+    let bg_display = match scene.background {
+        Background::Color(c) => c,
+        Background::Environment => V3::ZERO,
+    };
+    let bg_radiance = scene.tone.inverse(bg_display);
     let limit = max_samples(opts.target_pnr);
     let mut tiles: Vec<Tile> = Vec::new();
     for y0 in (0..h).step_by(TILE) {
@@ -554,7 +585,7 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
                 let bin = (t.pnr as i32).clamp(0, 63) as usize;
                 let times = u32::try_from(per_bin[bin].max(0)).unwrap_or(0);
                 for _ in 0..times {
-                    t.sample(scene, opts, clamp, scale);
+                    t.sample(scene, opts, clamp, scale, bg_radiance);
                 }
                 times
             })
@@ -596,6 +627,24 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
     #[allow(clippy::cast_precision_loss)]
     let count = |p: &PixelAcc| p.n.max(1) as f32;
     let mean: Vec<V3> = acc.iter().map(|p| p.sum / count(p)).collect();
+    // The pixel colours: the samples' own radiance plus the background composited in display
+    // space (its mean factor times the background colour), turned back into radiance.
+    #[allow(clippy::cast_precision_loss)]
+    let composite: Vec<V3> = acc
+        .iter()
+        .map(|p| {
+            let k = count(p);
+            let mut c = p.model / k;
+            if p.matte_n > 0 {
+                let n = p.matte_n as f32;
+                c += scene
+                    .tone
+                    .inverse(bg_display * ratio(p.matte_num, p.matte_den))
+                    * (n / k);
+            }
+            c
+        })
+        .collect();
     let variance: Vec<V3> = acc
         .iter()
         .zip(&mean)
@@ -608,7 +657,7 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
     let features = Features {
         width: w,
         height: h,
-        color: mean,
+        color: composite,
         variance,
         albedo: acc.iter().map(|p| p.albedo / count(p)).collect(),
         normal: acc.iter().map(|p| p.normal.normalize()).collect(),
