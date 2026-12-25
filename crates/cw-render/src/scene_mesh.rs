@@ -9,13 +9,15 @@
 //! - maximum edge length `0.05 · d` at level 13 exactly, otherwise none;
 //! - grid aspect ratio 25 on curved faces.
 //!
-//! The faceting itself is the translators' B-rep faceter, which honours the chord, normal
-//! and edge-length controls; it has no grid, so the aspect ratio is carried but shapes
-//! nothing, and its triangles are not the kernel's. The kernel grids a planar face: each
-//! direction is cut into `ceil(length / max edge)` equal steps with two triangles per
-//! cell, faces unwelded (a 4 × 3 × 2 box renders as 1584 triangles on 938 vertices).
+//! The faceting is the kernel's own per-face faceter ([`cw_brep::facet::face`]): each face
+//! gridded, triangulated near its boundary and flipped, faces unwelded (a 4 × 3 × 2 box
+//! renders as 1584 triangles on 938 vertices). A body with a face that needs a stage of
+//! that faceter not yet ported (a spline face's grid, say) is meshed whole by the
+//! translators' B-rep faceter instead, which honours the chord, normal and edge-length
+//! controls but has no grid.
 
 use cw_brep::BRepBody;
+use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
 use cw_translators::atf::model::AtfMesh;
 use cw_translators::atf::settings::TessellationSettings;
 use cw_translators::tess::tessellate_body;
@@ -70,6 +72,15 @@ pub fn tolerances(level: i32, diagonal: f64) -> RenderTolerances {
 pub fn mesh_body(body: &BRepBody, level: i32) -> cw_translators::Result<AtfMesh> {
     let b = body.bounding_box();
     let t = tolerances(level, b.min.distance_to(b.max));
+    let face_settings = FaceSettings {
+        surface_tol: t.surface,
+        normal_tol: t.normal_degrees,
+        max_edge_length: t.max_edge.unwrap_or(0.0),
+        grid_aspect_ratio: t.grid_aspect,
+    };
+    if let Ok(faces) = facet_body(body, &face_settings) {
+        return Ok(join_faces(&faces));
+    }
     let settings = TessellationSettings {
         surface_tolerance: t.surface,
         normal_tolerance: t.normal_degrees,
@@ -78,6 +89,22 @@ pub fn mesh_body(body: &BRepBody, level: i32) -> cw_translators::Result<AtfMesh>
         ..TessellationSettings::default()
     };
     tessellate_body(body, &settings)
+}
+
+/// The faces' meshes as one mesh, unwelded, each triangle tagged with its face.
+fn join_faces(faces: &[FaceMesh]) -> AtfMesh {
+    let mut m = AtfMesh::default();
+    for (k, f) in faces.iter().enumerate() {
+        let base = u32::try_from(m.positions.len()).unwrap_or(u32::MAX);
+        m.positions.extend_from_slice(&f.positions);
+        m.normals.extend_from_slice(&f.normals);
+        m.uvs.extend(f.uvs.iter().map(|p| [p.x, p.y]));
+        m.triangles
+            .extend(f.triangles.iter().map(|t| t.map(|i| base + i)));
+        let face = u32::try_from(k).unwrap_or(u32::MAX);
+        m.face_segments.extend(f.triangles.iter().map(|_| face));
+    }
+    m
 }
 
 /// A body's render mesh in the tracer's form, with material `material`: positions and the
@@ -183,6 +210,26 @@ mod tests {
             (1.0, 30.0, None)
         );
     }
+    /// The 4 × 3 × 2 box meshes as the render meshes it: every face its full grid of
+    /// cells at two triangles each, faces unwelded.
+    #[test]
+    fn a_box_meshes_as_its_render_grids() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(2.0, 1.5, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            4.0,
+            3.0,
+            2.0,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let m = mesh_body(&body, RENDER_LEVEL).unwrap();
+        assert_eq!((m.triangles.len(), m.positions.len()), (1584, 938));
+    }
+
     #[test]
     fn a_cylinder_meshes_within_its_render_tolerances() {
         use cw_brep::TemporaryBRepManager;
