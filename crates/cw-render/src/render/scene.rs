@@ -32,7 +32,7 @@ pub const MODEL_BACKGROUND_ENVIRONMENT: i32 = 2;
 /// A render environment: a library environment or a custom image-based one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderEnvironment {
-    /// Internal id (`GridLight`, ...); custom environments use their file path.
+    /// Internal id (`Studio1`, ...); custom environments use their file path.
     pub id: String,
     /// User-visible name.
     pub name: String,
@@ -45,15 +45,6 @@ pub struct RenderEnvironment {
     /// The environment's integer rotation angle (degrees).
     pub angle_degrees: i32,
 }
-
-/// The ids of the four environments the installation describes locally, with their
-/// exposures. Their images are application assets, not part of this crate.
-pub const BUILTIN_ENVIRONMENTS: [(&str, &str, f64); 4] = [
-    ("GridLight", "Grid Light", -9.0),
-    ("Plaza", "Plaza", -13.0),
-    ("Snowfield", "Snowfield", -11.5),
-    ("WarmLight", "Warm Light", -9.0),
-];
 
 /// Path suffixes accepted for custom environments: the text from the path's last `.` must
 /// equal one of these exactly (case-sensitive).
@@ -94,15 +85,15 @@ impl RenderEnvironment {
     }
 }
 
-/// `RenderManager.renderEnvironments`: the library environments (custom ones are never
-/// members).
+/// `RenderManager.renderEnvironments`: the library environments and the custom slot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderEnvironments {
     items: Vec<RenderEnvironment>,
 }
 
 impl RenderEnvironments {
-    /// A library with the given environments; custom ones are dropped.
+    /// A library with the given environments; custom files are dropped (the library's own
+    /// custom slot comes only with [`Self::builtin`]).
     #[must_use]
     pub fn new(items: Vec<RenderEnvironment>) -> Self {
         Self {
@@ -110,15 +101,24 @@ impl RenderEnvironments {
         }
     }
 
-    /// The library of the locally described built-in environments.
+    /// The library: the render workspace's lighting environments in library order, then
+    /// the custom-environment slot (a custom member named `Custom...`).
     #[must_use]
     pub fn builtin() -> Self {
-        Self::new(
-            BUILTIN_ENVIRONMENTS
-                .iter()
-                .map(|(id, name, exp)| RenderEnvironment::library(id, name, *exp))
-                .collect(),
-        )
+        let mut items: Vec<RenderEnvironment> = super::envlib::RENDER_LIBRARY
+            .iter()
+            .filter_map(|id| super::envlib::find(id))
+            .map(|e| RenderEnvironment::library(&e.id, &e.name, e.exposure_base.unwrap_or(0.0)))
+            .collect();
+        items.push(RenderEnvironment {
+            id: super::envlib::CUSTOM_SLOT_ID.to_owned(),
+            name: super::envlib::CUSTOM_SLOT_NAME.to_owned(),
+            is_custom: true,
+            file: None,
+            exposure: 0.0,
+            angle_degrees: 0,
+        });
+        Self { items }
     }
 
     /// `count`.
@@ -798,8 +798,8 @@ mod tests {
     fn new_design_uses_preferences() {
         let prefs = RenderPreferences::factory();
         let s = SceneSettings::for_new_design(&prefs, &RenderEnvironments::builtin(), Vector3::Y);
-        // Studio1 is not in the local library: no environment applied.
-        assert!(s.environment().is_none());
+        assert_eq!(s.environment().unwrap().id, "Studio1");
+        assert_eq!(s.environment_angle(), 0.0);
         assert_eq!(s.camera_exposure(), 9.5);
         assert_eq!(
             s.background_solid_color().unwrap(),
@@ -808,12 +808,12 @@ mod tests {
         assert!((s.camera_focal_length() - 90.0).abs() < 1e-4);
         assert_eq!((s.aspect_ratio_width(), s.aspect_ratio_height()), (0, 0));
         let mut p2 = prefs.clone();
-        p2.environment = "Plaza".into();
+        p2.environment = "Studio7".into();
         p2.background_is_environment = true;
         p2.background_color = "1,2".into();
         p2.aspect_ratio = Some(RenderAspectRatio::Widescreen16to9);
         let s2 = SceneSettings::for_new_design(&p2, &RenderEnvironments::builtin(), Vector3::Y);
-        assert_eq!(s2.background_environment().unwrap().id, "Plaza");
+        assert_eq!(s2.background_environment().unwrap().name, "Grid Light");
         assert_eq!(s2.background_color, ColorF::new(0.5, 0.5, 0.5, 1.0));
         assert_eq!((s2.aspect_ratio_width(), s2.aspect_ratio_height()), (16, 9));
         assert!(s2.background_solid_color().is_err());
@@ -903,11 +903,12 @@ mod tests {
     #[test]
     fn environments() {
         let lib = RenderEnvironments::builtin();
-        assert_eq!(lib.count(), 4);
-        assert_eq!(lib.item(0).unwrap().id, "GridLight");
+        assert_eq!(lib.count(), 7);
+        assert_eq!(lib.item(0).unwrap().id, "Studio1");
         assert!(lib.item(-1).is_err());
-        assert!(lib.item(4).is_err());
-        assert_eq!(lib.item_by_name("Warm Light").unwrap().exposure, -9.0);
+        assert!(lib.item(7).is_err());
+        assert_eq!(lib.item_by_name("Warm Light").unwrap().id, "Studio5");
+        assert!(lib.item(6).unwrap().is_custom);
         assert!(lib.item_by_name("").is_err());
         assert!(lib.item_by_id("Nope").is_err());
         assert!(RenderEnvironment::load_custom(Path::new("/nonexistent/x.hdr")).is_none());

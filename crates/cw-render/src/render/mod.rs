@@ -5,11 +5,14 @@
 //! application's graphics layer, which receives [`LocalRenderRequest`]s and reports job
 //! status back as [`JobStatus`] records.
 
+pub mod encode;
+pub mod envlib;
 pub mod in_canvas;
 pub mod light_color;
 pub mod lights;
 pub mod rendering;
 pub mod scene;
+pub mod trace;
 
 pub use in_canvas::{InCanvasRendering, RenderEvent, RenderEventArgs, rapid_render_settings};
 pub use lights::{LightId, LightRecord, Lights, MAX_LIGHTS, NamedLight};
@@ -236,13 +239,39 @@ mod tests {
 
     #[test]
     fn environment_library_and_custom_suffixes() {
-        // The offline library holds these four. A custom environment is accepted only when
+        // The library as the reference lists it. A custom environment is accepted only when
         // the text from the path's last '.' is exactly ".hdr" or ".exr" and the file exists.
         let lib = RenderEnvironments::builtin();
         let ids: Vec<_> = (0..lib.count() as i32)
             .map(|i| lib.item(i).unwrap().id.clone())
             .collect();
-        assert_eq!(ids, ["GridLight", "Plaza", "Snowfield", "WarmLight"]);
+        assert_eq!(
+            ids,
+            [
+                "Studio1",
+                "Studio2",
+                "Studio3",
+                "Studio5",
+                "Studio6",
+                "Studio7",
+                "CustomLoadedEnvironment"
+            ]
+        );
+        let names: Vec<_> = (0..lib.count() as i32)
+            .map(|i| lib.item(i).unwrap().name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Sharp Highlights",
+                "Rim Highlights",
+                "Cool Light",
+                "Warm Light",
+                "Soft Light",
+                "Grid Light",
+                "Custom..."
+            ]
+        );
         let dir = std::env::temp_dir().join(format!("cw-render-env-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["sky.hdr", "sky.exr", "sky.HDR", "sky.png", ".hdr"] {

@@ -12,6 +12,20 @@ cw-math = { path = "../cw-math" }
 cw-features = { path = "../cw-features" }
 cw-geom = { path = "../cw-geom" }
 cw-brep = { path = "../cw-brep" }
+crc32fast = "1.5.0"
+libc = "0.2.192"
+# Stock zlib, built from source and linked statically: the PNG writer must reproduce its
+# deflate output.
+libz-sys = { version = "1.1.33", default-features = false, features = ["static", "libc"] }
+# The ray tracer: parallel passes, the environment maps (zstd-packed half floats, as the
+# workspace's other zstd users) and custom OpenEXR environments.
+rayon = "1.12.0"
+zstd = "0.14.4"
+exr = "1.73.0"
+
+[dev-dependencies]
+png = "0.18.1"
+tiff = "0.11.3"
 
 [lints]
 workspace = true
