@@ -11,7 +11,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::bake::{FloatImage, GradientType, gradient_normal_map};
+use super::bake::{
+    FloatImage, GradientType, NoiseSettings, NoiseType, gradient_normal_map, noise_image,
+    normal_from_height,
+};
 use super::convert::{
     Conversion, ConverterOptions, MaterialXConverter, TextureResolver, distance_unit,
     distance_unit_index,
@@ -649,6 +652,61 @@ impl Writer<'_> {
         Ok(Some("normal_map_output".into()))
     }
 
+    /// The noise bump: the noise image baked to a normal image in the output directory
+    /// (real-world scale 1 x 1 for the bake) and a normal-map node reading it.
+    fn noise_normal(&mut self, tex: &Asset, amount: f32) -> Result<Option<String>> {
+        let p = Props::new(tex);
+        let type_id = p.choice("noise_Type")?;
+        let Some(kind) = NoiseType::from_identifier(&type_id) else {
+            return Ok(None);
+        };
+        let float = |id: &str| -> Result<f32> { if p.has(id) { p.float(id) } else { Ok(0.0) } };
+        let (mut color1, mut color2) = ([0.0; 3], [1.0; 3]);
+        if p.has("noise_Color1") && p.has("noise_Color2") {
+            color1 = p.color("noise_Color1")?;
+            color2 = p.color("noise_Color2")?;
+        }
+        let settings = NoiseSettings {
+            kind,
+            color1,
+            color2,
+            size: float("noise_Size")?,
+            low: float("noise_ThresholdLow")?,
+            high: float("noise_ThresholdHigh")?,
+            levels: float("noise_Levels")?,
+            phase: float("noise_Phase")?,
+        };
+        let res = u32::try_from(self.options.bake_resolution).unwrap_or(u32::MAX);
+        let image =
+            normal_from_height(&noise_image(&settings, res), amount, [1.0, 1.0], [1.0, 1.0]);
+        let dir = forward_slashes(&self.options.output_directory);
+        let path = format!(
+            "{}/{type_id}_{res}normal_map.png",
+            dir.trim_end_matches('/')
+        );
+        write_png16(&image, Path::new(&path))?;
+        self.baked.push(BakedImage { path: path.clone() });
+        let g = self.graph()?;
+        let node = self.doc.add_child(g, "cw:normal_map", "normal_map")?;
+        self.doc.set_attribute(node, "type", "vector3");
+        let i = self.input(node, "file", "filename", &path)?;
+        self.doc.set_attribute(i, "colorspace", "lin_rec709");
+        if p.has("texture_RealWorldScaleX") || p.has("texture_RealWorldScaleY") {
+            self.vector2(
+                node,
+                "realworld_scale",
+                &p,
+                ("texture_RealWorldScaleX", "texture_RealWorldScaleY"),
+            )?;
+        } else {
+            self.input(node, "realworld_scale", "vector2", "1, 1")?;
+        }
+        let o = self.doc.add_child(g, "output", "normal_map_output")?;
+        self.doc.set_attribute(o, "type", "vector3");
+        self.doc.set_attribute(o, "nodename", "normal_map");
+        Ok(Some("normal_map_output".into()))
+    }
+
     /// The hardwood tint graph: an overlay blend of the diffuse texture with the tint
     /// colour, per channel.
     fn tint_graph(&mut self, tint: [f32; 3], diffuse_out: &str) -> Result<()> {
@@ -962,6 +1020,7 @@ pub fn write(
     {
         let out = match t.class.as_str() {
             "GradientSchema" => w.gradient_normal(t, s.bump)?,
+            "NoiseSchema" => w.noise_normal(t, s.bump)?,
             other => {
                 w.messages.push(format!(
                     "normal: baking a {other} bump is not supported yet"
@@ -1182,6 +1241,35 @@ mod tests {
         let text = c.document.write(false);
         assert!(text.contains("<cw:normal_map name=\"normal_map\" type=\"vector3\">"));
         assert!(text.contains("output=\"normal_map_output\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_noise_bump_is_baked_with_its_type_in_the_file_name() {
+        let dir = std::env::temp_dir().join(format!("cw-stdsurf-noise-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = metal_generic();
+        a.push(prop("generic_bump_amount", ValueType::Double, "0.3"));
+        a.push(prop("generic_bump_map", ValueType::Link, "#noise"));
+        let mut n = Asset::new("NoiseSchema", "noise");
+        n.push(prop("noise_Type", ValueType::String, "noise_fractal"));
+        n.push(prop("noise_Size", ValueType::Double, "2"));
+        n.push(prop("noise_ThresholdHigh", ValueType::Double, "1"));
+        n.push(prop("noise_Levels", ValueType::Double, "3"));
+        let resolve = |p: &Property| (p.value == "#noise").then(|| n.clone());
+        let options = ConverterOptions {
+            output_directory: dir.to_string_lossy().into_owned(),
+            bake_resolution: 16,
+            ..ConverterOptions::default()
+        };
+        let (c, baked) = translate(&options, &a, &resolve).unwrap();
+        assert_eq!(baked.len(), 1);
+        assert!(baked[0].path.ends_with("/noise_fractal_16normal_map.png"));
+        assert!(std::path::Path::new(&baked[0].path).exists());
+        let text = c.document.write(false);
+        assert!(text.contains("<cw:normal_map name=\"normal_map\" type=\"vector3\">"));
+        assert!(text.contains("name=\"realworld_scale\" type=\"vector2\" value=\"1, 1\""));
+        assert!(!c.messages.iter().any(|m| m.contains("not supported")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

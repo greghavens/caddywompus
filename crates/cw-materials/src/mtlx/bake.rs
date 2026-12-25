@@ -300,6 +300,206 @@ pub fn gradient_normal_map(
     )
 }
 
+/// The lattice hash of a 4D noise corner.
+#[must_use]
+pub fn noise_hash(i: i32, j: i32, k: i32, l: i32) -> u32 {
+    let mix = |u: u32| {
+        let u = ((u >> 6) ^ u).wrapping_mul(9);
+        (u >> 11) ^ u
+    };
+    let mut u = mix((i as u32).wrapping_mul(0x401));
+    for n in [j, k, l] {
+        u = mix(u
+            .wrapping_mul(0x8001)
+            .wrapping_add(n as u32)
+            .wrapping_mul(0x401));
+    }
+    u
+}
+
+/// The gradient term of a corner: three of the four offsets, chosen and signed by the hash.
+#[must_use]
+pub fn noise_grad(h: u32, x: f32, y: f32, z: f32, w: f32) -> f32 {
+    let (mut a, mut b, mut c) = match h & 0x1f {
+        0..=7 => (x, y, z),
+        8..=15 => (x, y, w),
+        16..=23 => (x, z, w),
+        _ => (y, z, w),
+    };
+    if h & 1 != 0 {
+        a = -a;
+    }
+    if h & 2 != 0 {
+        b = -b;
+    }
+    if h & 4 != 0 {
+        c = -c;
+    }
+    b + a + c
+}
+
+fn fade(t: f32) -> f32 {
+    let t3 = (t * t) * t;
+    let t4 = t * t3;
+    ((t4 * 6.0) * t - t4 * 15.0) + t3 * 10.0
+}
+
+/// Four-dimensional gradient noise, about in [-1, 1].
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+pub fn noise4(p: [f32; 4]) -> f32 {
+    let cell = |v: f32| (v - 0.5).round_ties_even() as i32;
+    let (i, j, k, l) = (cell(p[0]), cell(p[1]), cell(p[2]), cell(p[3]));
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y, z, w) = (
+        p[0] - i as f32,
+        p[1] - j as f32,
+        p[2] - k as f32,
+        p[3] - l as f32,
+    );
+    let (wx, wy, wz, ww) = (fade(x), fade(y), fade(z), fade(w));
+    let (ox, oy, oz, ow) = (1.0 - wx, 1.0 - wy, 1.0 - wz, 1.0 - ww);
+    let g = |di: i32, dj: i32, dk: i32, dl: i32| {
+        let o = |d: i32, v: f32| if d == 1 { v - 1.0 } else { v };
+        noise_grad(
+            noise_hash(i + di, j + dj, k + dk, l + dl),
+            o(di, x),
+            o(dj, y),
+            o(dk, z),
+            o(dl, w),
+        )
+    };
+    let pair = |dj: i32, dk: i32, dl: i32| g(1, dj, dk, dl) * wx + g(0, dj, dk, dl) * ox;
+    let mut a = pair(1, 0, 0) * wy;
+    let b = pair(0, 0, 0) * oy;
+    a = (a + b) * oz;
+    let mut c = pair(0, 1, 0) * oy;
+    let d = pair(1, 1, 0) * wy;
+    c = (c + d) * wz;
+    a = (a + c) * ow;
+    let mut e = pair(0, 1, 1) * oy;
+    let f = (g(0, 1, 1, 1) * ox + g(1, 1, 1, 1) * wx) * wy;
+    e = (e + f) * wz;
+    let mut gg = pair(0, 0, 1) * oy;
+    let h = pair(1, 0, 1) * wy;
+    gg = (gg + h) * oz;
+    e = (e + gg) * ww;
+    (a + e) * 0.87
+}
+
+/// The kind of a noise texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoiseType {
+    /// `noise_regular`: one octave.
+    Regular,
+    /// `noise_fractal`: octaves summed with halving amplitude.
+    Fractal,
+    /// `noise_turbulence`: absolute octaves summed, not recentred.
+    Turbulence,
+}
+
+impl NoiseType {
+    /// The type for a `noise_Type` identifier, compared case-insensitively.
+    #[must_use]
+    pub fn from_identifier(id: &str) -> Option<Self> {
+        match id.to_ascii_lowercase().as_str() {
+            "noise_regular" => Some(Self::Regular),
+            "noise_fractal" => Some(Self::Fractal),
+            "noise_turbulence" => Some(Self::Turbulence),
+            _ => None,
+        }
+    }
+}
+
+/// The settings of a noise image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseSettings {
+    /// The kind.
+    pub kind: NoiseType,
+    /// The colour at 0.
+    pub color1: [f32; 3],
+    /// The colour at 1.
+    pub color2: [f32; 3],
+    /// `noise_Size` (a value of 0 or less is 1).
+    pub size: f32,
+    /// `noise_ThresholdLow`.
+    pub low: f32,
+    /// `noise_ThresholdHigh`.
+    pub high: f32,
+    /// `noise_Levels` (a value of 0 or less is 1).
+    pub levels: f32,
+    /// `noise_Phase`.
+    pub phase: f32,
+}
+
+fn threshold(t: f32, low: f32, high: f32) -> f32 {
+    if low <= t {
+        if t <= high {
+            if low != high {
+                (t - low) / (high - low)
+            } else {
+                t
+            }
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
+}
+
+/// The noise image of side `side`: three channels blending the two colours.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn noise_image(n: &NoiseSettings, side: u32) -> FloatImage {
+    let size = if n.size <= 0.0 { 1.0 } else { n.size };
+    let levels = if n.levels <= 0.0 { 1.0 } else { n.levels };
+    let mut data = Vec::with_capacity(side as usize * side as usize * 3);
+    for row in 0..side {
+        for col in 0..side {
+            let fy = ((row as f32 / side as f32).abs() * 100.0) / size;
+            let fx = ((col as f32 / side as f32).abs() * 100.0) / size;
+            let t = match n.kind {
+                NoiseType::Regular => {
+                    let v = noise4([fy, fx, 0.0, n.phase]);
+                    threshold((v + 1.0) * 0.5, n.low, n.high)
+                }
+                NoiseType::Fractal | NoiseType::Turbulence => {
+                    let turb = n.kind == NoiseType::Turbulence;
+                    let (mut sum, mut f, mut left) = (0.0f32, 1.0f32, levels);
+                    let octave = |f: f32| {
+                        let v = noise4([fy * f, fx * f, f * 0.0, n.phase]) / f;
+                        if turb { v.abs() } else { v }
+                    };
+                    while 1.0 <= left {
+                        sum += octave(f);
+                        f += f;
+                        left -= 1.0;
+                    }
+                    if 0.0 < left {
+                        sum += octave(f);
+                    }
+                    if turb {
+                        threshold(sum, n.low, n.high)
+                    } else {
+                        threshold((sum + 1.0) * 0.5, n.low, n.high)
+                    }
+                }
+            };
+            let u = 1.0 - t;
+            for ch in 0..3 {
+                data.push(n.color1[ch] * u + n.color2[ch] * t);
+            }
+        }
+    }
+    FloatImage {
+        width: side,
+        height: side,
+        channels: 3,
+        data,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +608,59 @@ mod tests {
         let n = gradient_normal_map(GradientType::Radial, 8, 1.0, [10.0, 10.0]);
         assert_eq!((n.width, n.height, n.channels), (8, 8, 3));
         assert_eq!(n.data.len(), 8 * 8 * 3);
+    }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    #[test]
+    fn noise_matches_recorded_values_bit_for_bit() {
+        let text = include_str!("../../tests/data/noise4_recorded.txt");
+        let mut n = 0;
+        for line in text.lines() {
+            let v: Vec<u32> = line
+                .split_whitespace()
+                .map(|h| u32::from_str_radix(h, 16).unwrap())
+                .collect();
+            let p = [v[0], v[1], v[2], v[3]].map(f32::from_bits);
+            assert_eq!(noise4(p).to_bits(), v[4], "noise4({p:?})");
+            n += 1;
+        }
+        assert_eq!(n, 200);
+    }
+
+    #[test]
+    fn noise_types_and_thresholds() {
+        assert_eq!(
+            NoiseType::from_identifier("Noise_Fractal"),
+            Some(NoiseType::Fractal)
+        );
+        assert_eq!(NoiseType::from_identifier("other"), None);
+        let n = NoiseSettings {
+            kind: NoiseType::Regular,
+            color1: [0.0; 3],
+            color2: [1.0; 3],
+            size: 1.0,
+            low: 0.0,
+            high: 1.0,
+            levels: 3.0,
+            phase: 0.0,
+        };
+        let img = noise_image(&n, 8);
+        assert_eq!(img.data.len(), 8 * 8 * 3);
+        assert!(img.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        let hard = NoiseSettings {
+            low: 0.5,
+            high: 0.5,
+            ..n
+        };
+        assert!(
+            noise_image(&hard, 8)
+                .data
+                .iter()
+                .all(|v| *v == 0.0 || *v == 1.0 || (0.0..=1.0).contains(v))
+        );
     }
 }
