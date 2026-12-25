@@ -22,6 +22,8 @@ libz-sys = { version = "1.1.33", default-features = false, features = ["static",
 rayon = "1.12.0"
 zstd = "0.14.4"
 exr = "1.73.0"
+# Colour bitmaps on appearances.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
 
 [dev-dependencies]
 png = "0.18.1"

@@ -2303,6 +2303,7 @@ dependencies = [
  "cw-math",
  "cw-units",
  "exr",
+ "image",
  "libc",
  "libz-sys",
  "png",

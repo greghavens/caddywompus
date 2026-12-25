@@ -24,6 +24,21 @@ pub fn user_roughness_to_lobe(r: f32) -> f32 {
     r * r
 }
 
+/// An 8-bit colour-bitmap channel to the linear value the renderer uses: the sRGB curve.
+#[must_use]
+pub fn srgb_decode(c: u8) -> f32 {
+    let x = f64::from(c) / 255.0;
+    let l = if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        l as f32
+    }
+}
+
 /// An RGBA texture with bilinear, repeating lookups.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Texture {
@@ -44,6 +59,44 @@ impl Texture {
             height: 1,
             texels: vec![c],
         }
+    }
+
+    /// A colour bitmap from 8-bit RGBA rows (top row first). The renderer decodes a colour
+    /// bitmap's channels with the sRGB curve ([`srgb_decode`]), not the 2.2 power it applies
+    /// to stored colours; alpha stays linear. Scalar maps (roughness, bump) are not covered.
+    #[must_use]
+    pub fn from_srgb8(width: usize, height: usize, rgba: &[u8]) -> Self {
+        let lut: Vec<f32> = (0..=255u8).map(srgb_decode).collect();
+        let texels = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(width * height)
+            .map(|p| {
+                [
+                    lut[usize::from(p[0])],
+                    lut[usize::from(p[1])],
+                    lut[usize::from(p[2])],
+                    f32::from(p[3]) / 255.0,
+                ]
+            })
+            .collect();
+        Self {
+            width,
+            height,
+            texels,
+        }
+    }
+
+    /// A colour bitmap read from an image file (PNG, JPEG, TIFF or BMP); see
+    /// [`Texture::from_srgb8`].
+    ///
+    /// # Errors
+    /// The file cannot be read or decoded.
+    pub fn load_color_bitmap(path: &std::path::Path) -> Result<Self, image::ImageError> {
+        let img = image::open(path)?.to_rgba8();
+        let (w, h) = img.dimensions();
+        Ok(Self::from_srgb8(w as usize, h as usize, img.as_raw()))
     }
 
     fn texel(&self, x: isize, y: isize) -> [f32; 4] {
@@ -1133,5 +1186,53 @@ fn ground(g: &Ground, sp: &ShadingPoint, sample_env: &dyn Fn(V3) -> V3) -> Shade
     Shaded {
         bsdf,
         ..Shaded::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Texture, srgb_decode};
+
+    /// Uniform colour bitmaps rendered beside solid colours of the same 8-bit value in the
+    /// reference's local renderer: the solid boxes (stored colour, 2.2 power) calibrate pixel
+    /// against linear value, and each bitmap box read back through that calibration gives the
+    /// linear value its bitmap decoded to. Values 40–200, where the calibration is fine enough.
+    const MEASURED: [(u8, f64); 6] = [
+        (40, 0.02127),
+        (64, 0.05181),
+        (96, 0.11683),
+        (128, 0.21631),
+        (160, 0.35196),
+        (200, 0.57777),
+    ];
+
+    #[test]
+    fn colour_bitmaps_decode_with_the_srgb_curve() {
+        for (v, linear) in MEASURED {
+            let ours = f64::from(srgb_decode(v));
+            assert!(
+                (ours - linear).abs() < 2e-3,
+                "{v}: {ours} vs measured {linear}"
+            );
+            // The stored-colour power lies further away wherever the two curves differ.
+            let power = (f64::from(v) / 255.0).powf(2.2);
+            assert!(
+                (ours - linear).abs() <= (power - linear).abs() + 1e-3,
+                "{v}"
+            );
+        }
+        // The dark end, where the curves differ most: bitmap 12 measured 0.0045 (sRGB 0.0037,
+        // power 0.0012).
+        assert!((f64::from(srgb_decode(12)) - 0.003_677).abs() < 1e-5);
+        assert_eq!(srgb_decode(0), 0.0);
+        assert_eq!(srgb_decode(255), 1.0);
+    }
+
+    #[test]
+    fn bitmaps_become_linear_texels_with_linear_alpha() {
+        let t = Texture::from_srgb8(2, 1, &[128, 64, 0, 255, 255, 255, 255, 51]);
+        assert_eq!(t.width, 2);
+        assert_eq!(t.texels[0], [srgb_decode(128), srgb_decode(64), 0.0, 1.0]);
+        assert_eq!(t.texels[1], [1.0, 1.0, 1.0, 0.2]);
     }
 }
