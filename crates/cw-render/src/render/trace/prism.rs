@@ -4,8 +4,10 @@
 //! 1 metal, 2 layered, 3 transparent, 4 wood, 5 glazing) and their values under the shader's
 //! names without the `u_` prefix: `surface_*` for the shared top surface, `opaque_*`,
 //! `metal_*`, `layered_*`, `transparent_*`, `glazing_*` and `wood_*` for the lobes. Colours
-//! carry a `<name>_colorspace` choice (1 sRGB, 2 linear; unspecified is read as sRGB).
-//! Lengths are stored in millimetres and the renderer works in centimetres.
+//! are stored display-encoded and reach the shaders through a 2.2 power on red, green and
+//! blue, whatever their `<name>_colorspace` says; only `opaque_mfp_modifier` (a scale on
+//! the mean free path, not a colour) is passed as stored. Lengths are stored in
+//! millimetres and the renderer works in centimetres.
 
 use std::f32::consts::PI;
 
@@ -44,15 +46,14 @@ pub trait Properties {
     fn map(&self, id: &str) -> Option<MapSlot>;
 }
 
-/// sRGB-encoded to linear.
+/// A stored colour component to the linear value the shaders take.
 #[must_use]
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.040_45 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+pub fn decode_component(c: f64) -> f64 {
+    c.powf(2.2)
 }
+
+/// The colour properties passed to the shaders as stored.
+const UNENCODED_COLORS: [&str; 1] = ["opaque_mfp_modifier"];
 
 struct Reader<'a> {
     p: &'a dyn Properties,
@@ -91,14 +92,14 @@ impl Reader<'_> {
         let Some(Value::Color(c)) = self.p.value(id) else {
             return default;
         };
-        #[allow(clippy::cast_possible_truncation)]
-        let raw = V3::new(c[0] as f32, c[1] as f32, c[2] as f32);
-        let space = self.i(&format!("{id}_colorspace"), 1);
-        if space == 2 {
-            raw
+        let rgb = if UNENCODED_COLORS.contains(&id) {
+            [c[0], c[1], c[2]]
         } else {
-            raw.map(srgb_to_linear)
-        }
+            [c[0], c[1], c[2]].map(decode_component)
+        };
+        // Computed in double precision and stored single, as the scene carries them.
+        #[allow(clippy::cast_possible_truncation)]
+        V3::new(rgb[0] as f32, rgb[1] as f32, rgb[2] as f32)
     }
 
     fn color(&self, id: &str, default: V3) -> Color {
@@ -323,18 +324,39 @@ mod tests {
     }
 
     #[test]
-    fn satin_steel_is_a_metal_with_linear_f0() {
+    fn satin_steel_f0_is_decoded_as_the_scene_carries_it() {
         let p = Map(HashMap::from([
             ("interior_model", Value::Int(1)),
-            ("metal_f0", Value::Color([0.626, 0.626, 0.626, 1.0])),
+            (
+                "metal_f0",
+                Value::Color([0.626_209_681_225, 0.626_209_681_225, 0.626_209_681_225, 1.0]),
+            ),
             ("metal_f0_colorspace", Value::Int(1)),
             ("surface_roughness", Value::Float(0.2646)),
         ]));
         let Some(Material::Metal(m)) = material(&p) else {
             panic!("not a metal");
         };
-        assert!((m.f0.value.x - srgb_to_linear(0.626)).abs() < 1.0e-6);
+        // The scene carries 0.357095 for the library's 0.626209681225.
+        assert!((m.f0.value.x - 0.357_095).abs() < 1.0e-6);
         assert!((m.surface.roughness.value - 0.2646).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn colorspace_is_ignored_and_the_mfp_modifier_passes_as_stored() {
+        let p = Map(HashMap::from([
+            ("interior_model", Value::Int(0)),
+            ("opaque_albedo", Value::Color([0.5, 0.5, 0.5, 1.0])),
+            ("opaque_albedo_colorspace", Value::Int(2)),
+            ("opaque_translucency", Value::Bool(true)),
+            ("opaque_mfp_modifier", Value::Color([0.5, 0.25, 1.0, 1.0])),
+        ]));
+        let Some(Material::Opaque(o)) = material(&p) else {
+            panic!("not opaque");
+        };
+        assert!((o.albedo.value.x - 0.5f32.powf(2.2)).abs() < 1.0e-6);
+        let (_, modifier) = o.translucency.expect("translucent");
+        assert_eq!(modifier.value, V3::new(0.5, 0.25, 1.0));
     }
 
     #[test]
