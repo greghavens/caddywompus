@@ -16,7 +16,7 @@
 
 use super::boundary::{RESNOR, WorkingFace};
 use super::grid_split::{GridLadder, Run, runs, split_runs};
-use super::mesh::{BIT25, Link, OUTSIDE, SINGULAR, SWEEP_SEAM, UseId, UseSet};
+use super::mesh::{BIT25, UseId, UseSet};
 use super::seam::{ring_pair, splice};
 
 /// Two points closer than this along a line are not joined; a stretch covers a gap to
@@ -99,11 +99,6 @@ struct Crossing {
     sign: i32,
 }
 
-/// The use before `u` around its loop.
-fn prev(mesh: &UseSet, u: UseId) -> UseId {
-    mesh.get(mesh.get(mesh.get(u).mate).next).mate
-}
-
 /// The kernel's order of crossings: along the line (to within [`RESNOR`]), then rising
 /// before falling, then, between two crossings of the same sign, one whose use comes
 /// three steps on from the other's.
@@ -160,22 +155,6 @@ fn sort_crossings(mesh: &UseSet, x: &mut [Crossing]) {
 fn turn(mesh: &UseSet, a: UseId, b: UseId, c: UseId) -> f64 {
     let (a, b, c) = (mesh.get(a).uv, mesh.get(b).uv, mesh.get(c).uv);
     (((b.y - c.y) * a.x - (b.x - c.x) * a.y) + (c.y * b.x - c.x * b.y)) * 0.5
-}
-
-/// The kernel's copy of a point onto a new use: its parameters, its outside and singular
-/// flags, its link when it has one, and its sweep-seam flag; the position goes stale.
-fn copy_point(mesh: &mut UseSet, to: UseId, from: UseId) {
-    let src = mesh.get(from).clone();
-    let d = mesh.get_mut(to);
-    d.uv = src.uv;
-    d.flags = (d.flags & !OUTSIDE) | (src.flags & OUTSIDE);
-    if src.link != Link::None {
-        d.link = src.link;
-    }
-    d.flags = (d.flags & !SINGULAR) | (src.flags & SINGULAR);
-    d.flags = (d.flags & !SWEEP_SEAM) | (src.flags & SWEEP_SEAM);
-    d.position_stale = true;
-    d.state2 = false;
 }
 
 /// Whether a use in the band may be a run's crossing: not a run end where the loop turns
@@ -240,11 +219,11 @@ fn walk_rising(
     let f = first?;
     if f != ch.current {
         let a = g.coords(mesh.get(f).uv);
-        let b = g.coords(mesh.get(prev(mesh, f)).uv);
+        let b = g.coords(mesh.get(mesh.prev(f)).uv);
         span.add(((line - tol) - b.1) * (a.0 - b.0) / (a.1 - b.1) + b.0);
     }
     if s == 1 {
-        let a = g.coords(mesh.get(prev(mesh, p)).uv);
+        let a = g.coords(mesh.get(mesh.prev(p)).uv);
         let b = g.coords(mesh.get(p).uv);
         span.add(((line + tol) - a.1) * (b.0 - a.0) / (b.1 - a.1) + a.0);
     }
@@ -300,7 +279,7 @@ fn walk_falling(
         if p == ch.run.start {
             break;
         }
-        p = prev(mesh, p);
+        p = mesh.prev(p);
         c = g.coords(mesh.get(p).uv);
         if p == ch.current {
             return None;
@@ -363,13 +342,13 @@ fn join_pair(
     if GAP_TOL < (ca.1 - cb.1).abs() {
         let mut t = [1.0; 4];
         if ua != ra.start {
-            t[0] = turn(mesh, prev(mesh, ua), ua, ub);
+            t[0] = turn(mesh, mesh.prev(ua), ua, ub);
         }
         if ua != ra.end {
             t[1] = turn(mesh, ub, ua, mesh.get(ua).next);
         }
         if ub != rb.start {
-            t[2] = turn(mesh, prev(mesh, ub), ub, ua);
+            t[2] = turn(mesh, mesh.prev(ub), ub, ua);
         }
         if ub != rb.end {
             t[3] = turn(mesh, ua, ub, mesh.get(ub).next);
@@ -380,9 +359,9 @@ fn join_pair(
     }
     let (na, nb) = ring_pair(mesh, 0);
     splice(mesh, na, ua);
-    copy_point(mesh, na, ua);
+    mesh.copy_point(na, ua);
     splice(mesh, nb, ub);
-    copy_point(mesh, nb, ub);
+    mesh.copy_point(nb, ub);
     mesh.set_flag(na, BIT25, true);
     mesh.set_flag(nb, BIT25, true);
     chains[a.chain].current = na;

@@ -5,6 +5,7 @@ pub mod calculator;
 pub mod closure;
 pub mod discontinuity;
 pub mod edge;
+pub mod flip;
 pub mod grid;
 pub mod grid_lines;
 pub mod grid_split;
@@ -15,6 +16,7 @@ pub mod spline_grid;
 pub mod split;
 pub use cw_geom::stdsort;
 pub mod subdivide;
+pub mod triangulate;
 
 pub use calculator::{FaceterSettings, TriangleMeshCalculator};
 pub use refinement::Refinement;

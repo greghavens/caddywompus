@@ -181,6 +181,28 @@ impl UseSet {
         (a, b)
     }
 
+    /// The use before `u` around its loop.
+    pub fn prev(&self, u: UseId) -> UseId {
+        self.uses[self.uses[self.uses[u].mate].next].mate
+    }
+
+    /// The kernel's copy of a point onto a use: the parameters, the outside and singular
+    /// flags, the link when the source has one, and the sweep-seam flag; the position goes
+    /// stale.
+    pub fn copy_point(&mut self, to: UseId, from: UseId) {
+        let src = self.uses[from].clone();
+        let d = &mut self.uses[to];
+        d.uv = src.uv;
+        d.flags = (d.flags & !OUTSIDE) | (src.flags & OUTSIDE);
+        if src.link != Link::None {
+            d.link = src.link;
+        }
+        d.flags = (d.flags & !SINGULAR) | (src.flags & SINGULAR);
+        d.flags = (d.flags & !SWEEP_SEAM) | (src.flags & SWEEP_SEAM);
+        d.position_stale = true;
+        d.state2 = false;
+    }
+
     /// Records a vertex use (only uses flagged [`AT_VERTEX`] are recorded).
     pub fn record_vertex(&mut self, id: UseId) -> bool {
         if self.uses[id].flags & AT_VERTEX == 0 {
