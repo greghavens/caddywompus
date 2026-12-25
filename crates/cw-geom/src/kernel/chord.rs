@@ -57,6 +57,9 @@ impl RootFunction for PlaneDistance<'_> {
     fn period(&mut self) -> f64 {
         self.cf.period()
     }
+    fn coincident_region(&mut self, lo: &Fval, hi: &Fval) -> bool {
+        super::curve_function::curve_coincident_region(self, lo, hi)
+    }
 }
 
 impl<'a> CurveRoot<'a> for PlaneDistance<'a> {

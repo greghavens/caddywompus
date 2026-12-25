@@ -29,13 +29,15 @@
 //!
 //! The restore flag only matters after a disturbance test: on, the poses from before the
 //! test come back; off, the perturbed solution stays. The constraints a successful solve
-//! processed (those touching the moved region) are marked solved; a redundancy finding
-//! marks the new (or perturbed) constraints [`ConstraintStatus::Redundant`]; nothing else
-//! changes a status.
+//! processed (those touching the moved region) are marked solved; a redundancy finding of
+//! the disturbance test or of a pair of new constraints marks them
+//! [`ConstraintStatus::Redundant`]; a verdict of the quick checks or of the rank (redundant
+//! or independent) changes no status; nothing else changes a status.
 
 use super::body_kinds::{self, BodyKind, code};
 use super::{ConstraintStatus, ConstraintSystem, JournalArg, SolverError, sorted_unique};
 use crate::constraints::Constraint2D;
+use crate::constraints::Ctx as _;
 
 /// The fewest bodies a side must have for the rank to decide whether a met constraint is
 /// redundant when one of its bodies is neither a point body nor a line body.
@@ -286,53 +288,63 @@ impl ConstraintSystem {
         new: usize,
         excluded: &[usize],
     ) -> Result<Option<ConstraintStatus>, SolverError> {
-        let Some(Constraint2D::DirectionAngle {
-            geom,
-            dir1,
-            dir2,
-            value,
-        }) = self.constraint(new).cloned()
+        let Some(
+            c @ Constraint2D::Angle {
+                geom, dir1, dir2, ..
+            },
+        ) = self.constraint(new).cloned()
         else {
             return Ok(None);
         };
-        let angular_tol = self.tol.angular_tolerance();
-        let current = {
-            let probe = Constraint2D::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value: 0.0,
-            };
-            // With a zero target the residual is the unsigned angle itself.
-            self.residual_rows_at_pose(&probe)[0]
+        let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+            return Ok(None);
         };
-        let pi = std::f64::consts::PI;
-        let mut target = (value + pi).rem_euclid(2.0 * pi) - pi;
-        if target == -pi {
-            target = pi;
-        }
-        let target = target.abs();
-        let change = target - current;
-        if change.abs() < MAX_ANGLE_STEP + angular_tol {
+        let Some(spec) = c.angle_spec() else {
+            return Ok(None);
+        };
+        let angular_tol = self.tol.angular_tolerance();
+        let lin = self.tol.linear_tolerance();
+        let (w1, w2) = {
+            let st = self.state();
+            let ctx = st.ctx();
+            (ctx.pose(a).dir(dir1), ctx.pose(b).dir(dir2))
+        };
+        // Stepping starts when the error is at least the step plus the tolerance.
+        let error = crate::angle::error(&spec, w1, w2, lin, angular_tol);
+        if angular_tol > error.abs() - MAX_ANGLE_STEP {
             return Ok(None);
         }
+        let value = spec.value;
+        let current = crate::angle::measure(spec.ty, w1, w2, lin);
+        // The walk heads for the value wrapped into (−π, π], or the value itself when that
+        // is nearer the current angle.
+        let wrapped = crate::angle::wrap_pi(value);
+        let target = if (wrapped - current).abs() > (value - current).abs() {
+            value
+        } else {
+            wrapped
+        };
+        let change = target - current;
+        let sign = if target < current { -1.0 } else { 1.0 };
         let steps = ((change.abs() / MAX_ANGLE_STEP).floor() as usize + 1).min(MAX_ANGLE_STEPS);
+        let mut status = ConstraintStatus::Solved;
         for i in 1..=steps {
-            let mut step_target = current + change * i as f64 / steps as f64;
-            if step_target.abs() < angular_tol {
+            let mut step_target = i as f64 * (change.abs() * sign / steps as f64) + current;
+            if i != steps && step_target.abs() < angular_tol {
                 step_target += ANGLE_NUDGE;
             }
-            self.write_value(new, if i == steps { value } else { step_target });
-            let status = match self.free_cluster_path(&[new], excluded)? {
+            self.write_value(new, step_target);
+            status = match self.free_cluster_path(&[new], excluded)? {
                 Some(s) => s,
                 None => self.main_path(&[new], excluded, false, 0.0, true)?.status,
             };
             if !status.is_success() {
-                self.write_value(new, value);
-                return Ok(Some(status));
+                break;
             }
         }
-        Ok(Some(ConstraintStatus::Solved))
+        // The value itself goes back at the end of the walk.
+        self.write_value(new, value);
+        Ok(Some(status))
     }
 
     /// Writes a constraint's target value without journaling it.
@@ -353,7 +365,7 @@ impl ConstraintSystem {
     }
 
     /// Whether a body may move in a least-motion solve.
-    fn movable_body(&self, b: usize) -> bool {
+    pub(super) fn movable_body(&self, b: usize) -> bool {
         let body = &self.bodies[b];
         !body.grounded && !body.externally_driven && body.state().dof > 0
     }
@@ -409,7 +421,7 @@ impl ConstraintSystem {
             self.radius_variable[b] = false;
         }
         let cons = self.active_solve_list();
-        let result = self.newton_solve_with(&cons, Some(&region), None);
+        let result = self.do_solve(&cons, Some(&region), None);
         for (b, v) in saved {
             self.radius_variable[b] = v;
         }
@@ -475,7 +487,7 @@ impl ConstraintSystem {
         let cons = self.active_solve_list();
         for region in regions {
             let movable: Option<&[usize]> = region.as_deref();
-            match self.newton_solve_with(&cons, movable, None) {
+            match self.do_solve(&cons, movable, None) {
                 Ok(_) if self.all_constraints_met() => {
                     let moved: Vec<usize> = match &region {
                         Some(r) => r.clone(),
@@ -553,10 +565,8 @@ impl ConstraintSystem {
     ) -> Result<Option<LeastMotionOutcome>, SolverError> {
         // The compounds' pieces and helper bodies exist before any check reads them.
         self.prepare();
-        let all: Vec<Constraint2D> = self.active_constraints();
-        let without = |sys: &Self, drop: &[usize]| -> Vec<Constraint2D> {
-            sys.active_iter(drop).map(|(_, c)| c.clone()).collect()
-        };
+        let all = self.active_solve_list();
+        let without = |sys: &Self, drop: &[usize]| sys.active_solve_list_without(drop);
         let full_rank = self.rank_of(&all)?;
         if news.len() == 2 {
             let r0 = self.rank_of(&without(self, &[news[0]]))?;
@@ -597,15 +607,14 @@ impl ConstraintSystem {
         }
         let new = news[0];
         // The quick checks first: implied (redundant), then free (solved, no rank test).
+        // A verdict here leaves the statuses as they are.
         if self.quick_implied(new) {
-            self.mark_redundant(&[new]);
             return Ok(Some(LeastMotionOutcome {
                 status: ConstraintStatus::Redundant,
                 disturbed: [None, None],
             }));
         }
         if self.quick_free(new) {
-            self.mark_processed(&[new]);
             return Ok(Some(LeastMotionOutcome {
                 status: ConstraintStatus::Solved,
                 disturbed: [None, None],
@@ -613,7 +622,6 @@ impl ConstraintSystem {
         }
         match self.rank_verdict(new, full_rank)? {
             Some(true) => {
-                self.mark_redundant(&[new]);
                 return Ok(Some(LeastMotionOutcome {
                     status: ConstraintStatus::Redundant,
                     disturbed: [None, None],
@@ -621,7 +629,6 @@ impl ConstraintSystem {
             }
             Some(false) => {
                 // Independent: already met, nothing moves.
-                self.mark_processed(&[new]);
                 return Ok(Some(LeastMotionOutcome {
                     status: ConstraintStatus::Solved,
                     disturbed: [None, None],
@@ -692,7 +699,7 @@ impl ConstraintSystem {
         if full_rank == 0 {
             return Ok(None);
         }
-        let without: Vec<Constraint2D> = self.active_iter(&[new]).map(|(_, c)| c.clone()).collect();
+        let without = self.active_solve_list_without(&[new]);
         Ok(Some(self.rank_of(&without)? == full_rank))
     }
 
@@ -749,16 +756,15 @@ impl ConstraintSystem {
     /// leaving it out does not lower the rank of the constraint equations at the current
     /// pose.
     pub fn is_implied(&self, id: usize) -> Result<bool, SolverError> {
-        let with: Vec<Constraint2D> = self
-            .active_iter(&[])
-            .map(|(_, c)| c.clone())
-            .chain(
-                self.handle(id)
-                    .filter(|h| !h.active)
-                    .and_then(|_| self.constraint(id).cloned()),
-            )
-            .collect();
-        let without: Vec<Constraint2D> = self.active_iter(&[id]).map(|(_, c)| c.clone()).collect();
+        let mut with = self.active_solve_list();
+        if let Some(c) = self
+            .handle(id)
+            .filter(|h| !h.active)
+            .and_then(|_| self.constraint(id))
+        {
+            with.extend(self.expand([(id, c)]));
+        }
+        let without = self.active_solve_list_without(&[id]);
         Ok(self.rank_of(&without)? == self.rank_of(&with)?)
     }
 
@@ -1356,8 +1362,7 @@ impl ConstraintSystem {
                 .collect();
             let mut free: Vec<usize> = vec![from];
             for _ in 0..=max_rings {
-                self.analytic_placement(Some(&free));
-                match self.newton_solve_with(&cons, Some(&free), None) {
+                match self.do_solve(&cons, Some(&free), None) {
                     Ok(_) if self.all_constraints_met() => {
                         self.mark_region(&free);
                         return Ok(ConstraintStatus::Solved);
@@ -1394,8 +1399,7 @@ impl ConstraintSystem {
                 free.sort_unstable();
             }
         }
-        self.analytic_placement(None);
-        match self.newton_solve_with(&cons, None, None) {
+        match self.do_solve(&cons, None, None) {
             Ok(_) if self.all_constraints_met() => {
                 let all: Vec<usize> = (0..self.bodies.len()).collect();
                 self.mark_region(&all);

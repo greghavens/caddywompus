@@ -88,8 +88,8 @@ impl ValueInput {
                 let expected = cw_expr::expected_from_units(units, parameters.context())
                     .map_err(|_| SketchError::InvalidExpression)?;
                 let opts = CompileOptions {
-                    context: *parameters.context(),
-                    expected,
+                    context: parameters.context().clone(),
+                    expected: expected.clone(),
                     ..CompileOptions::default()
                 };
                 let e = Expression::compile(text, &opts, parameters)

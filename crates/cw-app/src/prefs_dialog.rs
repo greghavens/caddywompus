@@ -693,8 +693,16 @@ impl Shell {
     pub(crate) fn preferences_window(&mut self, ctx: &egui::Context) {
         if !self.show_preferences {
             self.prefs = None;
+            self.mcp_prefs = None;
             return;
         }
+        if self.prefs.is_none() {
+            self.mcp_prefs = self
+                .services
+                .as_ref()
+                .map(|s| crate::mcp_prefs::McpPrefs::open(s));
+        }
+        let (services, mcp_prefs) = (&mut self.services, &mut self.mcp_prefs);
         let mut dialog = self
             .prefs
             .take()
@@ -748,7 +756,13 @@ impl Shell {
                                     (_, "Graphics") => graphics_page(ui, p),
                                     (_, "Unit and Value Display") => units_page(ui, p),
                                     (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
-                                    (_, "API") => api_page(ui, p),
+                                    (_, "API") => {
+                                        let mut c = api_page(ui, p);
+                                        if let (Some(m), Some(s)) = (mcp_prefs.as_mut(), services.as_mut()) {
+                                            c |= m.ui(ui, s);
+                                        }
+                                        c
+                                    }
                                     (18, _) => default_units_design_page(ui, p),
                                     (i, _) if crate::pref_pages::page(&page_key(i)).is_some() => {
                                         let items = crate::pref_pages::page(&page_key(i)).unwrap_or(&[]);
@@ -786,6 +800,13 @@ impl Shell {
         });
         if modal.should_close() {
             cancel = true;
+        }
+        if let (Some(m), Some(s)) = (self.mcp_prefs.as_mut(), self.services.as_mut()) {
+            if ok || apply {
+                m.commit(s);
+            } else if cancel {
+                m.cancel(s);
+            }
         }
         if ok || apply {
             self.app.preferences = dialog.draft.clone();

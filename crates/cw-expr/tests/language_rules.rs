@@ -125,7 +125,10 @@ fn whole_plus_fraction_numbers() {
     // Not a power-of-two denominator: tokens 1, 1, /, 3.
     assert_eq!(kind("1 1/3", ""), ErrorKind::NoResult);
     // A lone N/D is a division when lengths are not displayed as fractions.
-    close(ev("3/4 in", "1/in").unwrap(), 0.75 / 2.54);
+    close(
+        compile_any("3/4 in").evaluate(&NoVariables).unwrap(),
+        0.75 / 2.54,
+    );
 }
 
 #[test]
@@ -409,7 +412,7 @@ fn standardized_layout() {
     assert_eq!(s("10 m/s", "m/s"), "10 m / s");
     assert_eq!(s("1.123456789", ""), "1.123456789");
     assert_eq!(s("2 + 3", "mm"), "2 mm + 3 mm");
-    assert_eq!(s("5", "1/s"), "5 / s");
+    assert_eq!(s("5", "Hz"), "5 Hz");
     assert_eq!(s("2^3^2", ""), "2 ^ 3 ^ 2");
     assert_eq!(s("-2", "mm"), "-2 mm");
     assert_eq!(s("PI", "mm"), "( PI ) * 1 mm");
@@ -474,7 +477,7 @@ fn parameter_bare_number_unit() {
     assert_eq!(t.get(bad).unwrap().expression(), "1 +");
     assert!(t.get(bad).unwrap().error().is_some());
     // With a unit, a failure is an expression error.
-    let e = t.add("c", "1 +", "mm", "").unwrap_err();
+    let e = t.add("c1", "1 +", "mm", "").unwrap_err();
     assert_eq!(e.add_api_code("mm"), 6);
 }
 
@@ -483,7 +486,7 @@ fn value_setter_expression_text() {
     let mut t = ParameterTable::new(mm());
     let a = t.add("a", "1", "in", "").unwrap();
     let b = t.add("b", "1", "mm", "").unwrap();
-    let r = t.add("r", "1", "1/s", "").unwrap();
+    let r = t.add("rate", "1", "Hz", "").unwrap();
     let n = t.add("n", "1", "", "").unwrap();
     t.set_value(a, 2.54).unwrap();
     t.set_value(b, 2.54).unwrap();
@@ -491,7 +494,7 @@ fn value_setter_expression_text() {
     t.set_value(n, 2.54).unwrap();
     assert_eq!(t.get(a).unwrap().expression(), "1 in");
     assert_eq!(t.get(b).unwrap().expression(), "25.4 mm");
-    assert_eq!(t.get(r).unwrap().expression(), "5 / s");
+    assert_eq!(t.get(r).unwrap().expression(), "5 Hz");
     assert_eq!(t.get(n).unwrap().expression(), "2.54");
     t.set_value(b, 1.0 / 30.0).unwrap();
     assert_eq!(t.get(b).unwrap().expression(), "0.3333333 mm");
@@ -626,7 +629,8 @@ fn comparisons_do_not_check_dimensions() {
         compile_any("1 mm < 1 s").evaluate(&NoVariables).unwrap(),
         1.0
     );
-    assert_eq!(kind("1 mm < 1 s", ""), ErrorKind::UnitMismatch);
+    // Empty units leave the result unconstrained: the comparison's unit is mm / s.
+    assert_eq!(ev("1 mm < 1 s", "").unwrap(), 1.0);
     assert_eq!(
         compile_any("1 mm == 1 kg").evaluate(&NoVariables).unwrap(),
         0.0
@@ -639,7 +643,9 @@ fn comparisons_do_not_check_dimensions() {
 fn sibling_rule() {
     close(ev("1 cm + 1", "cm").unwrap(), 2.0);
     close(ev("1 cm + 1", "mm").unwrap(), 1.1);
-    assert_eq!(kind("1 cm + 1", ""), ErrorKind::UnitMismatch);
+    // With empty units there is no expected unit and no unit system to lend the bare number
+    // a length (recorded: `1 in + 1` does not evaluate).
+    assert_eq!(kind("1 cm + 1", ""), ErrorKind::UnitsDontEval);
     close(compile_any("1 cm + 1").evaluate(&NoVariables).unwrap(), 1.1);
     close(
         compile_any("1 in + 2").evaluate(&NoVariables).unwrap(),

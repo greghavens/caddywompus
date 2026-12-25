@@ -55,11 +55,14 @@ fn nested_max_stays_on_the_inline_stack() {
 
 #[test]
 fn unit_power_limits() {
-    // A power past the largest representable exponent is a units error, never a panic.
+    // Recorded: powers have no small limit; a value past the largest double does not
+    // evaluate.
     assert_eq!(
-        kind("1 cm^127 * 1 cm", "internalUnits"),
-        ErrorKind::UnitsDontEval
+        ev("1 m^127 * 1 m", "").unwrap().to_bits(),
+        0x7515_4fdd_7f73_bf3a
     );
+    assert!(ev("1 m^200", "").is_err());
+    assert!(ev("(1 m)^200", "").is_err());
     // A unit power is a whole number from 1.
     assert_eq!(kind("1 cm^-1", ""), ErrorKind::FailedToParse);
     // 150 is not 127: exponents are compared exactly.
@@ -80,13 +83,13 @@ fn square_root_of_mixed_prefixes() {
 }
 
 #[test]
-fn reciprocal_units_after_a_number() {
-    let s = standardize_expression("5", "1/s", &mm(), &NoVariables).unwrap();
-    assert_eq!(s, "5 / s");
-    assert_eq!(ev(&s, "1/s").unwrap(), 5.0);
+fn reciprocal_units_are_not_unit_strings() {
+    // A unit string starts with a unit, so `1/s` names no unit; the hertz does.
+    assert_eq!(kind("5", "1/s"), ErrorKind::BadUnitString);
     let mut t = ParameterTable::new(mm());
-    let r = t.add_value("rate", 5.0, "1/s", "").unwrap();
-    assert_eq!(t.get(r).unwrap().expression(), "5 / s");
+    assert!(t.add_value("rate", 5.0, "1/s", "").is_err());
+    let r = t.add_value("rate", 5.0, "Hz", "").unwrap();
+    assert_eq!(t.get(r).unwrap().expression(), "5 Hz");
     assert_eq!(t.value(r).unwrap(), 5.0);
     t.set_value(r, 2.5).unwrap();
     assert_eq!(t.value(r).unwrap(), 2.5);
@@ -256,7 +259,7 @@ fn batch_keeps_a_failed_dependent_in_error() {
     let mut t = ParameterTable::new(mm());
     let a = t.add("a", "2", "", "").unwrap();
     let b = t.add("b", "1 / a", "", "").unwrap();
-    let c = t.add("c", "5", "mm", "").unwrap();
+    let c = t.add("c1", "5", "mm", "").unwrap();
     // `a` becomes 0, so the existing `b` no longer evaluates: the batch is accepted and `b`
     // keeps its text and last value, in error.
     t.modify(&[
@@ -282,7 +285,7 @@ fn batch_keeps_a_failed_dependent_in_error() {
 #[test]
 fn empty_batch_succeeds_and_recomputes() {
     let mut t = ParameterTable::new(mm());
-    let r = t.add("r", "random()", "", "").unwrap();
+    let r = t.add("r1", "random()", "", "").unwrap();
     let before = t.value(r).unwrap();
     // Each empty batch recomputes, so the value is drawn again (two equal draws in a row
     // are possible, three are not seen in practice).
@@ -362,7 +365,7 @@ fn standardized_text_reads_back_the_same_value() {
         ("1' 2\" ^ 2", "in^2", "1'-2\" ^ 2"),
         ("(1' 2\") ^ 2", "in^2", "( 1'-2\" ) ^ 2"),
         ("7 % 3", "m/s", "( 7 % 3 ) * 1 m / s"),
-        ("10 % 4", "1/s", "( 10 % 4 ) * 1 / s"),
+        ("10 % 4", "Hz", "( 10 % 4 ) * 1 Hz"),
         ("PI * 2", "mm", "( PI * 2 ) * 1 mm"),
         ("2 * PI", "mm", "( 2 * PI ) * 1 mm"),
         ("10 mm^2", "mm^2", "10 mm^2"),
@@ -371,8 +374,9 @@ fn standardized_text_reads_back_the_same_value() {
         let s = standardize_expression(src, units, &mm(), &NoVariables).unwrap();
         assert_eq!(s, want, "{src}");
         let a = ev(src, units).unwrap();
-        // The standardized text carries its units: it reads back the same in internal units.
-        close(ev(&s, "internalUnits").unwrap(), a);
+        // The standardized text carries its units: it reads back the same with no expected
+        // unit.
+        close(ev(&s, "").unwrap(), a);
         close(ev(&s, units).unwrap(), a);
     }
 }

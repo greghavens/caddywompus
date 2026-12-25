@@ -116,6 +116,10 @@ pub struct RigidBody {
     /// The DOF mode remembered by [`Self::save_pose`], put back by
     /// [`Self::restore_saved_dof`].
     cached_dof: Option<DofMode>,
+    /// The rotation's cosine and sine as a closed-form placement left them, with the
+    /// angle they belong to: used while the angle is still that one, so a matrix the
+    /// placement computed is read back bit for bit.
+    exact_rotation: Option<(f64, f64, f64)>,
     /// Dependency ids (first and second).
     pub dependency_a: Option<usize>,
     pub dependency_b: Option<usize>,
@@ -141,6 +145,7 @@ impl RigidBody {
             scalable: false,
             cached: None,
             cached_dof: None,
+            exact_rotation: None,
             dependency_a: None,
             dependency_b: None,
         }
@@ -226,6 +231,24 @@ impl RigidBody {
     #[must_use]
     pub fn keeps_still(&self) -> bool {
         self.move_preference == KEEP_STILL && self.state().dof > 0
+    }
+
+    /// Sets the rotation from its cosine `c` and sine `s` (a unit rotation): the angle
+    /// becomes `atan2(s, c)` and the two values are kept for as long as the angle is not
+    /// changed otherwise.
+    pub fn set_rotation_exact(&mut self, c: f64, s: f64) {
+        self.angle = s.atan2(c);
+        self.exact_rotation = Some((self.angle, c, s));
+    }
+
+    /// The rotation's cosine and sine: the ones [`Self::set_rotation_exact`] kept while
+    /// the angle is still theirs, otherwise computed from the angle.
+    #[must_use]
+    pub fn rotation_cos_sin(&self) -> (f64, f64) {
+        match self.exact_rotation {
+            Some((a, c, s)) if a.to_bits() == self.angle.to_bits() => (c, s),
+            _ => (self.angle.cos(), self.angle.sin()),
+        }
     }
 
     /// Direct pose assignment (the solver does not undo it).

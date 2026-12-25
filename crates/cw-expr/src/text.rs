@@ -310,7 +310,7 @@ pub fn compile_curly_braces<S: VariableResolver + ?Sized>(
     scope: &S,
 ) -> Result<Expression, ExprError> {
     let opts = CompileOptions {
-        context: *context,
+        context: context.clone(),
         expected: Expected::Any,
         ..CompileOptions::default()
     };

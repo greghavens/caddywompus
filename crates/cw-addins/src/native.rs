@@ -113,7 +113,7 @@ impl ProgramModule for NativeModule {
     fn run(
         &mut self,
         context: &ContextArgument,
-        _runtime: &ProgramRuntime,
+        _runtime: &Rc<ProgramRuntime>,
     ) -> Result<bool, ProgramFailure> {
         call(self.run, "run", context)
     }
@@ -125,7 +125,7 @@ impl ProgramModule for NativeModule {
     fn stop(
         &mut self,
         context: &ContextArgument,
-        _runtime: &ProgramRuntime,
+        _runtime: &Rc<ProgramRuntime>,
     ) -> Result<bool, ProgramFailure> {
         call(self.stop, "stop", context)
     }

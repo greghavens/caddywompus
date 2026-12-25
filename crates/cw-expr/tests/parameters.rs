@@ -58,7 +58,7 @@ fn edits_propagate_in_order() {
     let mut t = table();
     let a = t.add("a", "10", "mm", "").unwrap();
     let b = t.add("b", "a * 2", "mm", "").unwrap();
-    let c = t.add("c", "a + b", "mm", "").unwrap();
+    let c = t.add("c1", "a + b", "mm", "").unwrap();
     t.set_expression(a, "1 cm").unwrap();
     close(t.value(b).unwrap(), 2.0);
     close(t.value(c).unwrap(), 3.0);
@@ -80,7 +80,7 @@ fn self_reference_and_cycles() {
     );
     // A new parameter cannot reference its own name either.
     assert_eq!(
-        expr_err(t.add("c", "c * 2", "mm", "")),
+        expr_err(t.add("c1", "c1 * 2", "mm", "")),
         ErrorKind::SameVariableUsed
     );
     let err = t.set_expression(a, "b * 2").unwrap_err();
@@ -107,9 +107,9 @@ fn self_reference_and_cycles() {
         other => panic!("{other:?}"),
     }
     // A longer cycle through three parameters.
-    let c = t.add("c", "b", "mm", "").unwrap();
+    let c = t.add("c1", "b", "mm", "").unwrap();
     assert_eq!(
-        expr_err(t.set_expression(a, "c")),
+        expr_err(t.set_expression(a, "c1")),
         ErrorKind::CyclicDependentVariable
     );
     let _ = c;
@@ -141,7 +141,7 @@ fn batch_edits_are_all_or_nothing() {
     .unwrap();
     close(t.value(a).unwrap(), 1.1);
     // A new parameter with a unit must evaluate.
-    let c = t.add("c", "1 mm / (a - 1.1 cm)", "mm", "");
+    let c = t.add("c1", "1 mm / (a - 1.1 cm)", "mm", "");
     assert_eq!(expr_err(c), ErrorKind::DivisionByZero);
 }
 
@@ -282,8 +282,8 @@ fn add_from_internal_value() {
     let n = t.add_value("n", 0.1, "", "").unwrap();
     assert_eq!(t.get(n).unwrap().expression(), "0.10000000000000001");
     assert_eq!(t.value(n).unwrap(), 0.1);
-    let r = t.add_value("r", 2.5, "1/s", "").unwrap();
-    assert_eq!(t.get(r).unwrap().expression(), "2.5 / s");
+    let r = t.add_value("rate", 2.5, "Hz", "").unwrap();
+    assert_eq!(t.get(r).unwrap().expression(), "2.5 Hz");
     let d = t
         .add_value("ang", core::f64::consts::PI, "deg", "")
         .unwrap();
@@ -479,7 +479,7 @@ fn failing_parameters_keep_their_previous_values() {
     let mut t = table();
     let p = t.add("p", "2", "", "").unwrap();
     let q = t.add("q", "10 mm / p", "mm", "").unwrap();
-    let r = t.add("r", "q * 2", "mm", "").unwrap();
+    let r = t.add("r1", "q * 2", "mm", "").unwrap();
     close(t.value(q).unwrap(), 0.5);
     // An edit that leaves a dependent without a value is accepted; the dependents keep their
     // values and expressions.

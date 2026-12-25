@@ -657,15 +657,17 @@ impl ConstraintSystem {
             let l = pose
                 .inverse_point(d)
                 .minus(pose.inverse_point(V2::new(0.0, 0.0)));
-            Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            Constraint2D::angle(
+                BodyPair {
                     body_a: Some(b),
                     body_b: Some(hb),
                 },
-                dir1: Local::dir(l.x, l.y),
-                dir2: Local::dir(d.x, d.y),
-                value: 0.0,
-            }
+                Local::dir(l.x, l.y),
+                Local::dir(d.x, d.y),
+                0,
+                0.0,
+                0,
+            )
         };
         if Self::distinct_cells(&g, false) > 1 {
             self.next_seq += 1;

@@ -56,9 +56,11 @@ impl<R: Real> V2<R> {
     pub fn cross(self, o: Self) -> R {
         self.x * o.y - self.y * o.x
     }
+    /// The length: the square root of the sum of the squared coordinates, as the
+    /// reference computes it (not `hypot`, which rounds differently).
     #[must_use]
     pub fn len(self) -> R {
-        self.x.hypot(self.y)
+        (self.x * self.x + self.y * self.y).sqrt()
     }
     /// The vector turned +90°.
     #[must_use]

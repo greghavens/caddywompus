@@ -18,17 +18,16 @@
 //!   whose radius is variable is a circle body whatever the walk found;
 //! - otherwise the body keeps no kind.
 //!
-//! A kind once given stays: later calls only look at bodies without one.
+//! A kind once given stays: later calls only look at bodies without one. The freedom
+//! analysis of a system whose bodies never had their kinds given gives them (without
+//! building the constraints first), once: a body added after that has no kind until the
+//! next [`ConstraintSystem::initialize`].
 //!
 //! **Order of precedence.** A body's constraints are listed in ascending order of
-//! precedence (2 for angles between vectors, 3 for point coincidences, 6 for signed
-//! point-line distances, 10 for points on curves and circle distances, 14 for every
-//! other constraint); constraints of equal precedence follow the order in which they
-//! first joined their pair of bodies, then their creation order.
-
-use std::collections::BTreeMap;
+//! precedence (see [`super::edges`]).
 
 use super::ConstraintSystem;
+use super::edges::Links;
 use crate::constraints::DistanceMode;
 use crate::constraints::{Constraint2D, Local};
 use crate::geom::V2;
@@ -76,6 +75,40 @@ pub(super) mod code {
     pub const CIRCLE_DISTANCE: u16 = 0x69;
     pub const EQUAL_RADII: u16 = 0x70;
     pub const POINT_ON_BSPLINE: u16 = 0x80;
+    pub const POINT_ON_LINE: u16 = 0x49;
+    pub const LINES_COINCIDENT: u16 = 0x4b;
+    pub const GEAR: u16 = 0x5f;
+    pub const EQUAL_POINT_LINE: u16 = 0x4f;
+    pub const SYMMETRIC_DIRECTIONS: u16 = 0x54;
+    pub const SYMMETRIC_LINES: u16 = 0x55;
+    pub const TANGENT_CIRCLES: u16 = 0x57;
+    pub const POINT_ON_ELLIPSE: u16 = 0x58;
+    pub const TANGENT_LINE_ELLIPSE: u16 = 0x59;
+    pub const EQUAL_ELLIPSES: u16 = 0x5a;
+    pub const TANGENT_ELLIPSES: u16 = 0x5b;
+    pub const TANGENT_CIRCLE_ELLIPSE: u16 = 0x5c;
+    pub const SYMMETRIC_ELLIPSES: u16 = 0x5e;
+    pub const TANGENT_LINE_CURVE: u16 = 0x62;
+    pub const TANGENT_CIRCLE_CURVE: u16 = 0x63;
+    pub const TANGENT_CURVES: u16 = 0x64;
+    pub const OFFSET_CIRCLES: u16 = 0x6a;
+    pub const SIGNED_CIRCLE_DISTANCE: u16 = 0x6c;
+    pub const POINT_ON_POLYLINE: u16 = 0x6f;
+    pub const TANGENT_LINE_BSPLINE: u16 = 0x76;
+    pub const TANGENT_ELLIPSE_CURVE: u16 = 0x8a;
+    pub const PERPENDICULAR_LINE_CURVE: u16 = 0x94;
+    pub const PERPENDICULAR_LINE_ELLIPSE: u16 = 0x95;
+    pub const PERPENDICULAR_LINE_BSPLINE: u16 = 0x97;
+}
+
+/// The family of a constraint the system holds as a piece of a compound (or a child of a
+/// group): its own family, except a point held on a line, which is the family of a point
+/// on a line rather than of a point-line distance.
+pub(super) fn piece_code(c: &Constraint2D) -> Option<u16> {
+    match c {
+        Constraint2D::PointOnLine { .. } => Some(code::POINT_ON_LINE),
+        _ => type_code(c),
+    }
 }
 
 /// The type code of a constraint; `None` for families no quick check names.
@@ -86,19 +119,16 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         C::PointPointDistance { .. }
         | C::PointPointLimit { .. }
         | C::PointPointVarDistance { .. } => code::POINT_POINT,
-        C::PointLineDistance { .. }
-        | C::PointOnLine { .. }
-        | C::PointLineLimit { .. }
-        | C::PointLineVarDistance { .. } => code::POINT_LINE,
+        C::PointOnLine { .. } => code::POINT_ON_LINE,
+        C::PointLineDistance { .. } | C::PointLineLimit { .. } | C::PointLineVarDistance { .. } => {
+            code::POINT_LINE
+        }
         C::SignedPointLineDistance { .. }
         | C::SignedPointLineLimit { .. }
         | C::SignedPointLineVarDistance { .. } => code::SIGNED_POINT_LINE,
         C::LineLineDistance { .. } => code::LINE_LINE,
         C::SignedLineLineDistance { .. } => code::SIGNED_LINE_LINE,
-        C::DirectionAngle { .. }
-        | C::Parallel { .. }
-        | C::Perpendicular { .. }
-        | C::AngleLimit { .. } => code::ANGLE,
+        C::Angle { .. } => code::ANGLE,
         C::CoincidentPoints { .. } => code::COINCIDENT,
         C::PointOnCircle { .. } => code::POINT_ON_CIRCLE,
         C::TangentLineCircle { .. } => code::TANGENT_LINE_CIRCLE,
@@ -108,48 +138,89 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         C::PointOnBSpline { .. } => code::POINT_ON_BSPLINE,
         C::CircleDistance { .. } | C::CircleVarDistance { .. } => code::CIRCLE_DISTANCE,
         C::EqualRadii { .. } => code::EQUAL_RADII,
-        _ => return None,
+        C::SignedPointLineRadius { .. } => code::SIGNED_POINT_LINE,
+        C::SignedCircleDistance { .. } => code::SIGNED_CIRCLE_DISTANCE,
+        C::OffsetCircles { .. } | C::OffsetCirclesVar { .. } => code::OFFSET_CIRCLES,
+        C::TangentCircles { .. } => code::TANGENT_CIRCLES,
+        C::SymmetricEllipses { .. } => code::SYMMETRIC_ELLIPSES,
+        C::SymmetricDirections { .. } => code::SYMMETRIC_DIRECTIONS,
+        C::SymmetricLines { .. } => code::SYMMETRIC_LINES,
+        C::PointOnEllipse { .. } => code::POINT_ON_ELLIPSE,
+        C::PointOnPolyline { .. } => code::POINT_ON_POLYLINE,
+        C::PerpendicularLineEllipse { .. } => code::PERPENDICULAR_LINE_ELLIPSE,
+        C::TangentLineEllipse { .. } => code::TANGENT_LINE_ELLIPSE,
+        C::TangentCircleEllipse { .. } => code::TANGENT_CIRCLE_ELLIPSE,
+        C::EqualEllipses { .. } => code::EQUAL_ELLIPSES,
+        C::TangentEllipses { .. } => code::TANGENT_ELLIPSES,
+        C::TangentCurves { .. } => code::TANGENT_CURVES,
+        C::TangentCircleCurve { .. } => code::TANGENT_CIRCLE_CURVE,
+        C::TangentEllipseCurve { .. } => code::TANGENT_ELLIPSE_CURVE,
+        C::PerpendicularLineBSpline { .. } => code::PERPENDICULAR_LINE_BSPLINE,
+        C::TangentLineBSpline { .. } => code::TANGENT_LINE_BSPLINE,
+        C::PerpendicularLineCurve { .. } => code::PERPENDICULAR_LINE_CURVE,
+        C::TangentLineCurve { .. } => code::TANGENT_LINE_CURVE,
+        C::EqualPointLineDistances { .. } => code::EQUAL_POINT_LINE,
+        C::RadiusDistance { .. } | C::PatternSlot { .. } | C::PatternGridSlot { .. } => {
+            return None;
+        }
     })
 }
 
-/// The order of precedence of a constraint (see the module notes).
-fn precedence(c: &Constraint2D) -> u8 {
-    match type_code(c) {
-        Some(code::ANGLE) => 2,
-        Some(code::COINCIDENT) => 3,
-        Some(code::SIGNED_POINT_LINE) => 6,
-        Some(code::POINT_ON_CURVE | code::POINT_ON_BSPLINE | code::CIRCLE_DISTANCE) => 10,
-        _ => 14,
-    }
-}
-
 impl ConstraintSystem {
-    /// Gives every body without a geometry kind its kind (see the module notes).
+    /// Builds every constraint (see [`Self::build_all`]), then gives every body, user or
+    /// helper, that has no geometry kind yet its kind (see the module notes).
     pub fn initialize(&mut self) {
-        for b in 0..self.bodies.len() {
-            if self
-                .body_kinds
-                .get(&b)
-                .is_some_and(|k| *k != BodyKind::None)
-            {
+        self.build_all();
+        self.assign_kinds();
+    }
+
+    /// Gives every body without a geometry kind its kind, in body order: user bodies,
+    /// then helpers.
+    pub(super) fn assign_kinds(&mut self) {
+        self.kinds_given = true;
+        let links = self.links();
+        let n = self.bodies.len();
+        for b in 0..n + self.helpers.len() {
+            if self.body_kind(b) != BodyKind::None {
                 continue;
             }
-            let kind = if self.is_point_body(b) {
+            let kind = if self.point_body_in(&links, b) {
                 BodyKind::Point
-            } else if self.is_line_body(b) {
+            } else if self.line_body_in(&links, b) {
                 BodyKind::Line
-            } else if self.is_circle_body(b) {
+            } else if self.circle_body_in(&links, b) {
                 BodyKind::Circle
             } else {
                 BodyKind::None
             };
-            self.body_kinds.insert(b, kind);
+            if b < n {
+                self.body_kinds.insert(b, kind);
+            } else {
+                self.helpers[b - n].kind = kind;
+            }
         }
     }
 
-    /// The geometry kind [`Self::initialize`] gave `body`.
+    /// Gives the bodies their kinds, without building anything first, unless kinds were
+    /// given already (by [`Self::initialize`] or an earlier call): the freedom analysis
+    /// does this on a system never initialized.
+    pub(super) fn ensure_kinds(&mut self) {
+        if !self.kinds_given {
+            self.assign_kinds();
+        }
+    }
+
+    /// The geometry kind [`Self::initialize`] gave `body` (a user body, or a helper at
+    /// its global index).
     #[must_use]
     pub fn body_kind(&self, body: usize) -> BodyKind {
+        let n = self.bodies.len();
+        if body >= n {
+            return self
+                .helpers
+                .get(body - n)
+                .map_or(BodyKind::None, |h| h.kind);
+        }
         self.body_kinds
             .get(&body)
             .copied()
@@ -162,8 +233,8 @@ impl ConstraintSystem {
         match c {
             C::PointPointLimit { .. }
             | C::PointLineLimit { .. }
-            | C::SignedPointLineLimit { .. }
-            | C::AngleLimit { .. } => 1,
+            | C::SignedPointLineLimit { .. } => 1,
+            C::Angle { mode, .. } => mode.code(),
             C::TangentLineCircle { mode, .. } => *mode,
             _ => match self.distance_mode(id) {
                 DistanceMode::Equal => 0,
@@ -276,10 +347,7 @@ impl ConstraintSystem {
             | C::SignedLineLineDistance { a1, a2, b1, b2, .. } => {
                 vec![line(a, a1, a2), line(b, b1, b2)]
             }
-            C::DirectionAngle { dir1, dir2, .. }
-            | C::Parallel { dir1, dir2, .. }
-            | C::Perpendicular { dir1, dir2, .. } => vec![vector(a, dir1), vector(b, dir2)],
-            C::AngleLimit { v1, v2, .. } => vec![vector(a, v1), vector(b, v2)],
+            C::Angle { dir1, dir2, .. } => vec![vector(a, dir1), vector(b, dir2)],
             C::CircleDistance { .. }
             | C::SignedCircleDistance { .. }
             | C::OffsetCircles { .. }
@@ -318,14 +386,30 @@ impl ConstraintSystem {
                 line_body,
                 ..
             } => vec![circle(a), circle(b), line(*line_body, line1, line2)],
+            C::EqualPointLineDistances {
+                point1,
+                point1_body,
+                line1a,
+                line1b,
+                line1_body,
+                point2,
+                point2_body,
+                ..
+            } => vec![
+                pt(*point1_body, point1),
+                line(*line1_body, line1a, line1b),
+                pt(*point2_body, point2),
+            ],
             _ => c.bodies().into_iter().map(|b| (b, Geo::Other)).collect(),
         }
     }
 
-    /// The geometry constraint `c` places on `body`: the first of its geometries on it.
+    /// The geometry constraint `c` places on `body`: its first geometry when that is on
+    /// `body`, else its second when that is; a third geometry never counts.
     pub(super) fn geometry_on(&self, c: &Constraint2D, body: usize) -> Geo {
         self.geometries(c)
             .into_iter()
+            .take(2)
             .find(|(b, _)| *b == body)
             .map_or(Geo::Other, |(_, g)| g)
     }
@@ -336,53 +420,58 @@ impl ConstraintSystem {
         c.bodies().into_iter().find(|&b| b != body)
     }
 
-    /// The constraints on `body` (only those to `other` when given; only active ones when
-    /// `active_only`), in order of precedence (see the module notes).
+    /// The system constraints on `body`'s edges (only those to `other` when given; only
+    /// active ones when `active_only`), pieces and group children left out, in order of
+    /// precedence (see [`super::edges`]).
     pub(super) fn body_constraints(
         &self,
         body: usize,
         other: Option<usize>,
         active_only: bool,
     ) -> Vec<usize> {
-        // The first constraint to join `body` to each other body orders the pairs.
-        let mut pair_order: BTreeMap<usize, usize> = BTreeMap::new();
-        for (h, c) in &self.constraints {
-            let bs = c.bodies();
-            if !bs.contains(&body) {
-                continue;
-            }
-            if let Some(o) = Self::other_body(c, body) {
-                pair_order.entry(o).or_insert(h.id);
-            }
-        }
-        let mut out: Vec<(u8, usize, usize)> = Vec::new();
-        for (h, c) in &self.constraints {
-            if active_only && !h.active {
-                continue;
-            }
-            if !c.bodies().contains(&body) {
-                continue;
-            }
-            let o = Self::other_body(c, body);
-            if other.is_some() && o != other {
-                continue;
-            }
-            let first = o.and_then(|o| pair_order.get(&o).copied()).unwrap_or(h.id);
-            out.push((precedence(c), first, h.id));
-        }
-        out.sort_unstable();
-        out.into_iter().map(|(_, _, id)| id).collect()
+        let links = self.links();
+        self.body_constraints_in(&links, body, other, active_only)
     }
 
-    /// Whether every geometry the constraints place on `body` is a point at one position.
+    /// [`Self::body_constraints`] over the edges of `links`.
+    pub(super) fn body_constraints_in(
+        &self,
+        links: &Links,
+        body: usize,
+        other: Option<usize>,
+        active_only: bool,
+    ) -> Vec<usize> {
+        Self::listed(links, body, other, active_only, false, |id| {
+            self.is_active(id)
+        })
+        .into_iter()
+        .filter_map(|k| links.all[k].owner)
+        .collect()
+    }
+
+    /// Whether system constraint `id` is active.
+    pub(super) fn is_active(&self, id: usize) -> bool {
+        self.constraints
+            .iter()
+            .find(|(h, _)| h.id == id)
+            .is_some_and(|(h, _)| h.active)
+    }
+
+    /// The point-kind test of the module notes.
     pub(super) fn is_point_body(&self, body: usize) -> bool {
+        let links = self.links();
+        self.point_body_in(&links, body)
+    }
+
+    fn point_body_in(&self, links: &Links, body: usize) -> bool {
+        // A body carrying a geometry of its own (a variable circle) is never a point.
+        if self.is_radius_variable(body) {
+            return false;
+        }
         let tol = self.linear_tolerance();
         let mut first: Option<V2<f64>> = None;
-        for (_, c) in &self.constraints {
-            if !c.bodies().contains(&body) {
-                continue;
-            }
-            let Geo::Point(p) = self.geometry_on(c, body) else {
+        for k in Self::listed(links, body, None, false, true, |_| true) {
+            let Geo::Point(p) = self.geometry_on(&links.all[k].c, body) else {
                 return false;
             };
             match first {
@@ -395,12 +484,12 @@ impl ConstraintSystem {
     }
 
     /// The line-kind test of the module notes.
-    fn is_line_body(&self, body: usize) -> bool {
+    fn line_body_in(&self, links: &Links, body: usize) -> bool {
         let lin = self.linear_tolerance();
         let ang = self.angular_tolerance();
         let mut first_line: Option<(V2<f64>, V2<f64>)> = None;
         let mut first_vector: Option<V2<f64>> = None;
-        for id in self.body_constraints(body, None, true) {
+        for id in self.body_constraints_in(links, body, None, true) {
             let Some(c) = self.constraint(id) else {
                 continue;
             };
@@ -432,11 +521,11 @@ impl ConstraintSystem {
     }
 
     /// The circle-kind test of the module notes.
-    fn is_circle_body(&self, body: usize) -> bool {
+    fn circle_body_in(&self, links: &Links, body: usize) -> bool {
         let tol = self.linear_tolerance();
         let mut centre: Option<V2<f64>> = None;
         let mut found = true;
-        for id in self.body_constraints(body, None, true) {
+        for id in self.body_constraints_in(links, body, None, true) {
             let Some(c) = self.constraint(id) else {
                 continue;
             };
@@ -463,7 +552,9 @@ impl ConstraintSystem {
                 }
             }
         }
-        (found && centre.is_some()) || self.radius_variable.get(body).copied().unwrap_or(false)
+        // A body whose own geometry is a circle (a variable circle) is one whatever the
+        // walk found.
+        (found && centre.is_some()) || self.is_radius_variable(body)
     }
 }
 

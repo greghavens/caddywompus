@@ -84,7 +84,7 @@ fn parse_point(design: &Design, object: &Value, key: &str) -> Result<V3, String>
             n
         } else if let Some(text) = item.as_str() {
             design
-                .evaluate_expression(text, cw_units::INTERNAL_UNITS)
+                .evaluate_expression(text, "cm")
                 .map_err(|_| format!("{key}[{k}] is not a valid length expression"))?
         } else {
             return Err(format!(
@@ -155,7 +155,7 @@ fn parse_size(
                 return Err(format!("{name} must not be empty"));
             }
             let value = design
-                .evaluate_expression(text, cw_units::INTERNAL_UNITS)
+                .evaluate_expression(text, "cm")
                 .map_err(|_| format!("{name} has units that do not fit a length: {text}"))?;
             check(value, name)?;
             Ok((value, text.clone()))

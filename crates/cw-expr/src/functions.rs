@@ -195,7 +195,7 @@ const CENTIMETER: UnitFactor = UnitFactor {
     spelling: cw_units::Spelling::Symbol,
 };
 
-const fn per_second(power: i8) -> UnitFactor {
+const fn per_second(power: i32) -> UnitFactor {
     UnitFactor {
         unit: SimpleUnit::Second,
         prefix: None,

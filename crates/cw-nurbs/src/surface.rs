@@ -147,6 +147,14 @@ pub struct NurbsSurface {
     pub(crate) normal_flip: bool,
     /// The homogeneous control points used by evaluation.
     pub(crate) hw: Vec<Homogeneous>,
+    /// The recorded singularity in u and v: bit 0 when the low end collapses to a point, bit 1
+    /// when the high end does.
+    pub(crate) singular: [u8; 2],
+    /// Which directions the kernel counts as rational, u then v: both for a rational surface
+    /// unless a file says otherwise, neither for a non-rational one.
+    pub(crate) rational_dirs: [bool; 2],
+    /// The kernel's form of each direction, u then v: 0 open, 1 closed, 2 periodic.
+    pub(crate) forms: [u8; 2],
 }
 
 /// The full definition of a surface, as API `getData` returns it.
@@ -322,6 +330,49 @@ impl NurbsSurface {
         ))
     }
 
+    /// A surface from a net the surface kernel itself produced, such as a clamped copy of
+    /// another surface: full knot vectors (`count + degree + 1` each), points U-major and, for
+    /// a rational net, one weight per point. Unlike [`create`](Self::create) it does not
+    /// check the definition, since the kernel can produce nets `create` refuses (an end knot
+    /// repeated once more where an interior knot meets the range end).
+    #[must_use]
+    pub fn from_kernel_net(
+        degree: [usize; 2],
+        count: [usize; 2],
+        points: Vec<Point3>,
+        weights: Option<Vec<f64>>,
+        knots: [&[f64]; 2],
+    ) -> Self {
+        Self::build(degree, count, points, weights, knots)
+    }
+
+    /// A net read from a file the kernel wrote, held as the kernel holds it: like
+    /// [`from_kernel_net`](Self::from_kernel_net), after checking only that the definition is
+    /// well formed (degrees 1 to [`MAX_SURFACE_DEGREE`], `count + degree + 1` finite,
+    /// non-decreasing knots per direction, `count_u · count_v` points, and for a rational net
+    /// one finite weight of at least [`MIN_SURFACE_WEIGHT`] per point). `None` otherwise.
+    #[must_use]
+    pub fn from_kernel_file_net(
+        degree: [usize; 2],
+        count: [usize; 2],
+        points: Vec<Point3>,
+        weights: Option<Vec<f64>>,
+        knots: [&[f64]; 2],
+    ) -> Option<Self> {
+        let dir_ok = |k: usize| {
+            (1..=MAX_SURFACE_DEGREE).contains(&degree[k])
+                && knots[k].len() == count[k] + degree[k] + 1
+                && knots[k].iter().all(|x| x.is_finite())
+                && knots[k].windows(2).all(|w| w[0] <= w[1])
+        };
+        let n = count[0].checked_mul(count[1])?;
+        let weights_ok = weights.as_ref().is_none_or(|w| {
+            w.len() == n && w.iter().all(|x| x.is_finite() && *x >= MIN_SURFACE_WEIGHT)
+        });
+        (dir_ok(0) && dir_ok(1) && points.len() == n && weights_ok)
+            .then(|| Self::build(degree, count, points, weights, knots))
+    }
+
     /// The empty surface (see [`NurbsSurface`]).
     fn empty_surface() -> Self {
         let mut s = Self {
@@ -346,16 +397,20 @@ impl NurbsSurface {
             v: Axis::new(degree[1], count[1], knots[1]),
             points,
             rational: weights.is_some(),
+            rational_dirs: [weights.is_some(); 2],
+            forms: [0, 0],
             weights,
             empty: false,
             normal_flip: false,
             hw: Vec::new(),
+            singular: [0, 0],
         };
         s.hw = s.homogeneous_points();
         s.u.closed = s.ends_coincide(Direction::U);
         s.v.closed = s.ends_coincide(Direction::V);
         s.u.periodic = s.detect_periodic(Direction::U);
         s.v.periodic = s.detect_periodic(Direction::V);
+        s.forms = [&s.u, &s.v].map(|a| u8::from(a.periodic) + u8::from(a.closed));
         s
     }
 
@@ -770,6 +825,66 @@ impl NurbsSurface {
             ];
             c[0] * c[0] + c[1] * c[1] + c[2] * c[2] <= limit
         })
+    }
+
+    /// The recorded singularity in u and v, as a file stores it: bit 0 when the low end
+    /// collapses to a point, bit 1 when the high end does. Zero unless set with
+    /// [`with_singularity`](Self::with_singularity); edits do not keep it.
+    #[must_use]
+    pub fn singularity(&self) -> [u8; 2] {
+        self.singular
+    }
+
+    /// This surface with the recorded singularity `s` (see
+    /// [`singularity`](Self::singularity)); bits other than the two ends are dropped.
+    #[must_use]
+    pub fn with_singularity(mut self, s: [u8; 2]) -> Self {
+        self.singular = s.map(|b| b & 3);
+        self
+    }
+
+    /// Which directions the kernel counts as rational, u then v. A file can mark a rational
+    /// surface rational in one direction only; the weights are still one per point, but some
+    /// kernel searches treat the weight as constant along the other direction. Both for a
+    /// rational surface unless set with
+    /// [`with_rational_directions`](Self::with_rational_directions), neither for a
+    /// non-rational one; edits do not keep it.
+    #[must_use]
+    pub fn rational_directions(&self) -> [bool; 2] {
+        self.rational_dirs
+    }
+
+    /// This surface with the rational directions `d` (see
+    /// [`rational_directions`](Self::rational_directions)). A non-rational surface, or `d`
+    /// naming neither direction, leaves the surface as it is.
+    #[must_use]
+    pub fn with_rational_directions(mut self, d: [bool; 2]) -> Self {
+        if self.rational && (d[0] || d[1]) {
+            self.rational_dirs = d;
+        }
+        self
+    }
+
+    /// The kernel's form of each direction, u then v: 0 open, 1 closed, 2 periodic. A file
+    /// records it with the surface; the kernel takes periodicity from it, not from the
+    /// geometry. Unless set with [`with_kernel_forms`](Self::with_kernel_forms) it follows
+    /// [`is_periodic_u`](Self::is_periodic_u) and [`is_closed_u`](Self::is_closed_u) (and the
+    /// same in v); edits do not keep it.
+    #[must_use]
+    pub fn kernel_forms(&self) -> [u8; 2] {
+        self.forms
+    }
+
+    /// This surface with the kernel forms `f` (see [`kernel_forms`](Self::kernel_forms)); a
+    /// value other than 0, 1 or 2 leaves that direction as it is.
+    #[must_use]
+    pub fn with_kernel_forms(mut self, f: [u8; 2]) -> Self {
+        for k in 0..2 {
+            if f[k] <= 2 {
+                self.forms[k] = f[k];
+            }
+        }
+        self
     }
 
     /// Singular parameters in `dir`: none (no singularities are reported for NURBS

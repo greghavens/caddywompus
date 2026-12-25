@@ -182,6 +182,16 @@ impl<'a> CurveFunction<'a> {
     }
 }
 
+/// The kernel's `CURVE_FUNCTION::coincident_region`: `[lo, hi]` is one coincident stretch
+/// when both ends are roots, the two samples are not the same, and a crawl from `lo`
+/// reaches `hi` staying on the zero band.
+pub fn curve_coincident_region<F: RootFunction + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval) -> bool {
+    f.zero(lo)
+        && f.zero(hi)
+        && !f.fvals_equal(lo, hi)
+        && super::function::crawl(f, lo, hi).0 == super::function::Crawl::Reached
+}
+
 /// A root function along a curve: the kernel's `CURVE_FUNCTION` and the functions built on it.
 pub trait CurveRoot<'a>: RootFunction {
     /// The curve function underneath.
@@ -573,6 +583,9 @@ mod tests {
         fn fvals_equal(&self, a: &Fval, b: &Fval) -> bool {
             self.cf.fvals_equal(a, b)
         }
+        fn coincident_region(&mut self, lo: &Fval, hi: &Fval) -> bool {
+            curve_coincident_region(self, lo, hi)
+        }
     }
 
     impl<'a> CurveRoot<'a> for Height<'a> {
@@ -587,6 +600,32 @@ mod tests {
             v.side = c.side;
             Some(v)
         }
+    }
+
+    #[test]
+    fn a_curve_lying_in_the_zero_band_is_one_coincident_region() {
+        let flat = KernelCurve::Straight {
+            root: Point3::new(0.0, 0.5, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            scale: 1.0,
+            subset: Interval::unbounded(),
+        };
+        let mut f = Height {
+            cf: CurveFunction::new(&flat, Interval::new(0.0, 2.0)),
+            state: crate::kernel::function::Finder::default(),
+            h: 0.5,
+        };
+        let (lo, hi) = (f.fval(0.0, 0).unwrap(), f.fval(2.0, 0).unwrap());
+        assert!(f.coincident_region(&lo, &hi));
+        assert!(!f.coincident_region(&lo, &lo));
+        let c = circle();
+        let mut g = Height {
+            cf: CurveFunction::new(&c, Interval::new(-3.0, 3.0)),
+            state: crate::kernel::function::Finder::default(),
+            h: 0.5,
+        };
+        let (a, b) = (g.fval(-3.0, 0).unwrap(), g.fval(3.0, 0).unwrap());
+        assert!(!g.coincident_region(&a, &b));
     }
 
     #[test]

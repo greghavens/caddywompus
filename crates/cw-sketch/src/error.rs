@@ -440,7 +440,9 @@ impl SketchError {
                 }
                 "resultOption" => "the result option value is out of range",
                 // The input validator.
+                "sketch_3d" => "auto-constrain cannot run on a 3D sketch",
                 "empty_sketch" => "auto-constrain cannot run on an empty sketch",
+                "fully_constrained" => "auto-constrain cannot run on a fully constrained sketch",
                 "entity_limit" => "the sketch has too many entities for auto-constrain",
                 "recipe_requires_option2" => {
                     "dimensionStrategy, interLoopDimensionStrategy, symmetricDimensionStrategy and linearDiameterDimensionPreference work only with Option2: reset them to their defaults or choose Option2"
@@ -522,6 +524,7 @@ impl SketchError {
                     "internal check failed: a tangent argument is not a sketch line"
                 }
                 "circle_not_computed" => "internal check failed: the circle could not be computed",
+                "circle" => "internal check failed: the three points do not define a circle",
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
                 "project_nothing" => "internal check failed: the projection produced no geometry",
                 "transform_not_rigid" => {

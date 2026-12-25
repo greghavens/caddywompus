@@ -5304,7 +5304,7 @@ fn rectangular_pattern_elements_rule() {
     input.set_quantity_two(Some(ValueInput::Real(2.0))).unwrap();
     let grid = add_rectangular_pattern(&mut comp, &input).unwrap();
     let count_u = comp.feature(grid).unwrap().parameters()[0];
-    let context = *comp.document_units();
+    let context = comp.document_units().clone();
     comp.set_parameter_expression(count_u, "4", &context)
         .unwrap();
     let (ids, suffixes) = names(&comp, grid);
@@ -5430,7 +5430,7 @@ fn move_roles_provisional() {
         ]
     );
     let feature = move_view(&comp, xyz);
-    let ctx = *comp.document_units();
+    let ctx = comp.document_units().clone();
     let value = |p: &cw_features::ModelParameter| p.value(&ctx).unwrap();
     assert_eq!(value(feature.x_distance().unwrap()), 1.0);
     assert_eq!(value(feature.z_distance().unwrap()), 3.0);
@@ -5659,7 +5659,7 @@ fn move_redefine_no_reallocation() {
     )
     .unwrap();
     assert_eq!(comp.feature(id).unwrap().parameters(), old.as_slice());
-    let ctx = *comp.document_units();
+    let ctx = comp.document_units().clone();
     assert_eq!(comp.param(old[0]).unwrap().value(&ctx).unwrap(), 4.0);
     MoveFeature::redefine_as_rotate(
         &mut comp,
@@ -8776,7 +8776,7 @@ fn volumetric_parameter_edits_are_not_gated() {
         cw_features::RollBackState::NotRolledBack
     ));
     let pid = comp.feature(id).unwrap().parameters()[0];
-    let units = *comp.document_units();
+    let units = comp.document_units().clone();
     comp.set_parameter_expression(pid, "1.5 mm", &units)
         .unwrap();
     assert_eq!(comp.param(pid).unwrap().expression(), "1.5 mm");

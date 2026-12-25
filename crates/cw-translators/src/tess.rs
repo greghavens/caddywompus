@@ -600,17 +600,17 @@ fn build_domain(
             verts.push(Vtx { uv: put(w, c), xyz });
             verts.len() - 1
         };
-        let chain_a = chain(&verts, &rings[winding[0]].0, true);
-        let a_start = chain_a[0].0;
-        let a_cross = chain_a.iter().map(|x| x.1).sum::<f64>() / chain_a.len() as f64;
-        for &(w, c, i) in &chain_a {
-            let id = dup(&mut verts, w, c, i);
-            outer.push((id, true));
-        }
-        let (w0, c0, i0) = chain_a[0];
-        if winding.len() >= 2 {
-            let mut chain_b = chain(&verts, &rings[winding[1]].0, false);
-            // Start B at the point whose w is nearest to a_start + period (mod period).
+        let chain_full = chain(&verts, &rings[winding[0]].0, true);
+        // A rotated to start at its vertex `k`: the part before `k` moves one period on.
+        let rotate_a = |k: usize| {
+            let mut ch: Vec<(f64, f64, usize)> = chain_full[k..].to_vec();
+            ch.extend(chain_full[..k].iter().map(|&(w, c, i)| (w + period, c, i)));
+            ch
+        };
+        // B as a decreasing chain starting at the vertex nearest (in w, modulo the
+        // period) to `a_start + period`, shifted to sit just below it.
+        let arrange_b = |verts: &[Vtx], a_start: f64| {
+            let mut chain_b = chain(verts, &rings[winding[1]].0, false);
             let target = a_start + period;
             let dist = |w: f64| {
                 let f = ((w - target) / period).rem_euclid(1.0);
@@ -629,15 +629,71 @@ fn build_domain(
                 }
             }
             let shift = ((target - chain_b[0].0) / period).round() * period;
+            for x in &mut chain_b {
+                x.0 += shift;
+            }
+            chain_b
+        };
+        // The boundary of the joined band as parameter points: A, the copy of A's start
+        // one period on, B, and the copy of B's start one period back. The two seam
+        // crossings (A's start copy to B's start, B's start copy to A's start) are the
+        // synthetic edges.
+        let band = |a: &[(f64, f64, usize)], b: &[(f64, f64, usize)]| {
+            let mut pts: Vec<Point2> = a.iter().map(|&(w, c, _)| put(w, c)).collect();
+            pts.push(put(a[0].0 + period, a[0].1));
+            pts.extend(b.iter().map(|&(w, c, _)| put(w, c)));
+            pts.push(put(b[0].0 - period, b[0].1));
+            pts
+        };
+        // True when neither seam crossing cuts an edge of the band: a crossing that
+        // runs through a notch of either loop would fold the domain over itself.
+        let seams_clear = |pts: &[Point2], a_len: usize| {
+            let n = pts.len();
+            let seams = [(a_len, a_len + 1), (n - 1, 0)];
+            seams.iter().all(|&(s0, s1)| {
+                (0..n).all(|k| {
+                    let k1 = (k + 1) % n;
+                    if k == s0 || k == s1 || k1 == s0 || k1 == s1 {
+                        return true;
+                    }
+                    !segments_cross(pts[s0], pts[s1], pts[k], pts[k1])
+                })
+            })
+        };
+        let mut chain_a = rotate_a(0);
+        let mut chain_b = Vec::new();
+        if winding.len() >= 2 {
+            chain_b = arrange_b(&verts, chain_a[0].0);
+            if !seams_clear(&band(&chain_a, &chain_b), chain_a.len()) {
+                // Start A elsewhere: the first start whose seam crossings stay clear.
+                for k in 1..chain_full.len() {
+                    let a = rotate_a(k);
+                    let b = arrange_b(&verts, a[0].0);
+                    if seams_clear(&band(&a, &b), a.len()) {
+                        chain_a = a;
+                        chain_b = b;
+                        break;
+                    }
+                }
+            }
+        }
+        let a_start = chain_a[0].0;
+        let a_cross = chain_a.iter().map(|x| x.1).sum::<f64>() / chain_a.len() as f64;
+        for &(w, c, i) in &chain_a {
+            let id = dup(&mut verts, w, c, i);
+            outer.push((id, true));
+        }
+        let (w0, c0, i0) = chain_a[0];
+        if winding.len() >= 2 {
             // The seam crossing from the end of A to the start of B is synthetic.
             let id = dup(&mut verts, w0 + period, c0, i0);
             outer.push((id, false));
             for &(w, c, i) in &chain_b {
-                let id = dup(&mut verts, w + shift, c, i);
+                let id = dup(&mut verts, w, c, i);
                 outer.push((id, true));
             }
             let (wb, cb, ib) = chain_b[0];
-            let id = dup(&mut verts, wb + shift - period, cb, ib);
+            let id = dup(&mut verts, wb - period, cb, ib);
             outer.push((id, false));
             // The edge from the last B point to the closing duplicate is a loop edge;
             // the one from the closing duplicate back to A's start is the seam.
@@ -916,7 +972,9 @@ fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
             break;
         }
         if !clipped {
-            // Degenerate remainder: drop a collinear vertex or fan the rest.
+            // Degenerate remainder: cut off a collinear vertex as a flat triangle (the
+            // vertex stays a corner of the mesh, so the neighbouring face's edge through
+            // it still meets this face), or fan the rest.
             if let Some(i) = (0..poly.len()).find(|&i| {
                 let n = poly.len();
                 turn(
@@ -927,6 +985,8 @@ fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
                 .abs()
                     <= STRAIGHT_TURN
             }) {
+                let n = poly.len();
+                tris.push([poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]]);
                 poly.remove(i);
                 continue;
             }
@@ -1250,24 +1310,44 @@ fn tessellate_face(
     };
     r.refine();
     let mut mesh = AtfMesh::default();
-    // Compact the used vertices.
+    // Compact the used vertices. On a periodic surface the domain is unwrapped, so one
+    // surface point can appear twice — once on each side of the seam — and the two
+    // evaluations differ in the last bits; such copies become one vertex, so the face
+    // closes across its seam instead of leaving a hairline crack.
+    let mut seam_merge = (period_u(surface).is_some() || period_v(surface).is_some())
+        .then(|| SeamMerge::new(s.chord_tolerance * SEAM_MERGE_FRACTION));
     let mut remap = vec![u32::MAX; r.verts.len()];
     for t in &r.tris {
         for &i in t {
             if remap[i] == u32::MAX {
+                let xyz = r.verts[i].xyz;
+                if let Some(existing) = seam_merge.as_ref().and_then(|m| m.find(xyz)) {
+                    remap[i] = existing;
+                    continue;
+                }
                 remap[i] = mesh.positions.len() as u32;
-                mesh.positions.push(r.verts[i].xyz);
+                if let Some(m) = seam_merge.as_mut() {
+                    m.insert(xyz, remap[i]);
+                }
+                mesh.positions.push(xyz);
                 mesh.normals.push(r.normals[i]);
             }
         }
         let mut tri = t.map(|i| remap[i]);
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+            // A sliver across the seam, closed by the merge.
+            continue;
+        }
         if !right_handed {
             // Counter-clockwise in the parameter plane is clockwise about the normal.
             tri.swap(1, 2);
         }
-        // Drop triangles that collapse in 3D (pole fans).
+        // Drop triangles with two corners at one point (pole fans). A flat triangle
+        // whose three corners are distinct stays: it lies along a run of collinear loop
+        // points, and dropping it would open a crack against the neighbouring face.
         let [a, b, c] = tri.map(|k| mesh.positions[k as usize]);
-        if (b - a).cross(c - a).length() > 1e-20 {
+        let tiny = s.chord_tolerance * SEAM_MERGE_FRACTION;
+        if a.distance_to(b) > tiny && b.distance_to(c) > tiny && c.distance_to(a) > tiny {
             mesh.triangles.push(tri);
         }
     }
@@ -1281,6 +1361,51 @@ fn tessellate_face(
         }
     }
     Ok(mesh)
+}
+
+/// Copies of one surface point closer than this fraction of the chord tolerance are one
+/// vertex (seam duplicates differ by rounding only, far below any chord tolerance).
+const SEAM_MERGE_FRACTION: f64 = 1e-6;
+
+/// A grid of the vertices kept so far, to find the copy of a seam point.
+struct SeamMerge {
+    cell: f64,
+    grid: HashMap<[i64; 3], Vec<(Point3, u32)>>,
+}
+
+impl SeamMerge {
+    fn new(tolerance: f64) -> Self {
+        Self {
+            cell: tolerance.max(f64::MIN_POSITIVE),
+            grid: HashMap::new(),
+        }
+    }
+
+    fn key(&self, p: Point3) -> [i64; 3] {
+        [p.x, p.y, p.z].map(|c| (c / self.cell).floor() as i64)
+    }
+
+    fn find(&self, p: Point3) -> Option<u32> {
+        let [x, y, z] = self.key(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = self.grid.get(&[x + dx, y + dy, z + dz])
+                        && let Some((_, id)) =
+                            list.iter().find(|(q, _)| q.distance_to(p) <= self.cell)
+                    {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, p: Point3, id: u32) {
+        let k = self.key(p);
+        self.grid.entry(k).or_default().push((p, id));
+    }
 }
 
 /// The mesh with bit-identical positions merged (shared vertices across faces), dropping

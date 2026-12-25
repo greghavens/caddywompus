@@ -148,7 +148,7 @@ pub fn default_layer_style(name: &str) -> (&'static str, i32) {
 }
 
 /// Layer names may not hold `<>/\":;?*|=,` characters: they become underscores.
-fn layer_name(name: &str) -> String {
+pub fn layer_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if "<>/\\\":;?*|=,`".contains(c) {

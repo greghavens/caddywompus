@@ -110,55 +110,31 @@ fn whitespace_parentheses_and_exponents() {
     assert!(a.is_identical(&b));
     let c = parse_unit("kg/(m*s)").unwrap();
     assert!(c.is_dimensionally_equivalent(&parse_unit("poise").unwrap()));
-    let d = parse_unit("s^-1").unwrap();
-    assert!(d.is_dimensionally_equivalent(&parse_unit("Hz").unwrap()));
-    let e = parse_unit("m^(2)").unwrap();
-    assert!(e.is_dimensionally_equivalent(&parse_unit("acre").unwrap()));
-    assert!(
-        parse_unit("1/s")
-            .unwrap()
-            .is_dimensionally_equivalent(&parse_unit("Hz").unwrap())
-    );
-    assert!(parse_unit("m^0").unwrap().is_unitless());
+    // A power must be a whole number above zero; otherwise reading stops before the `^`.
+    for s in ["s^-1", "m^(2)", "m^0", "m^", "m^0.5", "m^-128"] {
+        assert_eq!(parse_unit(s).unwrap().to_string(), s[..1], "{s}");
+    }
+    // A unit string starts with a unit.
+    assert!(parse_unit("1/s").is_err());
 }
 
 #[test]
 fn malformed_unit_strings() {
-    assert_eq!(
-        parse_unit("foo"),
-        Err(UnitError::UnknownUnit { position: 0 })
-    );
-    assert_eq!(
-        parse_unit("m/foo"),
-        Err(UnitError::UnknownUnit { position: 2 })
-    );
-    assert!(matches!(
-        parse_unit("m*"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    assert!(matches!(
-        parse_unit("(m"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    assert!(matches!(
-        parse_unit("m^"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    assert!(matches!(
-        parse_unit("m^0.5"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    assert!(matches!(
-        parse_unit("N m"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    assert!(matches!(
-        parse_unit(")"),
-        Err(UnitError::BadUnitString { .. })
-    ));
-    // Case matters.
+    // Only text that does not start with a unit fails; anything after the part the grammar
+    // reads is ignored.
+    for s in ["foo", "(m", ")", "   ", "1/(m^-128)"] {
+        assert_eq!(
+            parse_unit(s),
+            Err(UnitError::BadUnitString { position: 0 }),
+            "{s}"
+        );
+    }
+    for s in ["m/foo", "m*", "m%"] {
+        assert_eq!(parse_unit(s).unwrap().to_string(), "m", "{s}");
+    }
+    // Case matters, except in the fallback for units without prefixes.
     assert!(parse_unit("MM").is_err());
-    assert!(parse_unit("Inch").is_err());
+    assert_eq!(parse_unit("Inch").unwrap().to_string(), "in");
     assert_eq!(
         parse_unit("Mm").unwrap().factors()[0].prefix,
         Some(Prefix::Mega)
@@ -174,42 +150,52 @@ fn malformed_unit_strings() {
 #[test]
 fn empty_unit_string_is_unitless() {
     assert!(parse_unit("").unwrap().is_unitless());
-    assert!(parse_unit("   ").unwrap().is_unitless());
+    assert!(parse_unit("   ").is_err());
     assert_eq!(convert(3.0, "", "", None).unwrap(), 3.0);
     assert_eq!(convert(3.0, "", "m", None), Err(UnitError::UnitMismatch));
 }
 
 #[test]
-fn too_many_factors() {
-    // Sixteen distinct factors fit; a seventeenth does not.
-    let sixteen = "m*kg*s*A*K*mole*cd*rad*sr*N*Pa*J*W*V*ohm*Hz";
+fn factor_lists_have_no_limit() {
+    // Recorded: twenty distinct factors all stay, derived units printed first.
+    let twenty = "m*ft*in*yd*mi*s*hr*min*g*lbmass*K*N*Pa*J*W*V*Hz*ohm*farad*T";
+    let u = parse_unit(twenty).unwrap();
+    assert_eq!(u.factors().len(), 20);
     assert_eq!(
-        parse_unit(sixteen).unwrap().factors().len(),
-        cw_units::MAX_FACTORS
+        u.to_string(),
+        "N Pa J W V Hz ohm farad T m ft in yd mi s hr min g lbmass K"
     );
-    let s = format!("{sixteen}*lm");
-    assert_eq!(parse_unit(&s), Err(UnitError::TooComplex));
-    assert!(parse_unit("m*kg*s*A*K*mole*cd*rad*sr").is_ok());
 }
 
 #[test]
-fn power_overflow_is_an_error_not_a_panic() {
-    // A power of -128 would overflow when the unit is inverted.
-    assert_eq!(parse_unit("m^-128"), Err(UnitError::TooComplex));
-    assert_eq!(parse_unit("1/(m^-128)"), Err(UnitError::TooComplex));
-    assert_eq!(parse_unit("1/(m^-127)").unwrap().to_string(), "m^127");
+fn powers_are_32_bit_and_print_narrowed_to_16() {
+    // Recorded: large powers are accepted; the text prints the power as a 16-bit number.
+    assert_eq!(parse_unit("m^128").unwrap().to_string(), "m^128");
+    assert_eq!(parse_unit("m^1000").unwrap().to_string(), "m^1000");
+    assert_eq!(parse_unit("m^127*m").unwrap().to_string(), "m^128");
+    assert_eq!(parse_unit("(m^2)^64").unwrap().to_string(), "m^128");
+    assert_eq!(parse_unit("m^200*m^200").unwrap().to_string(), "m^400");
+    assert_eq!(parse_unit("m^32767").unwrap().to_string(), "m^32767");
+    assert_eq!(parse_unit("m^32768").unwrap().to_string(), "m^-32768");
+    assert_eq!(parse_unit("m^65536").unwrap().to_string(), "m^0");
+    // The unit keeps its whole power: 1 m^65536 is far past the largest double.
+    assert_eq!(
+        parse_unit("m^65536").unwrap().to_internal(1.0),
+        f64::INFINITY
+    );
+    // A negative power is a read error, so the unit stops before it.
+    assert_eq!(parse_unit("s^-200").unwrap().to_string(), "s");
+    // Past the 32-bit range the power cannot be held.
     assert_eq!(parse_unit("(m^2)^2147483647"), Err(UnitError::TooComplex));
-    assert_eq!(parse_unit("(m^2)^-2147483648"), Err(UnitError::TooComplex));
-    assert_eq!(parse_unit("m^127*m"), Err(UnitError::TooComplex));
     assert_eq!(parse_unit("m^99999999999"), Err(UnitError::TooComplex));
 }
 
 #[test]
 fn failed_operations_leave_the_unit_unchanged() {
-    let mut u = parse_unit("m^127").unwrap();
-    let before = u;
+    let mut u = parse_unit("m^2147483647").unwrap();
+    let before = u.clone();
     assert_eq!(
-        u.multiply_by(&parse_unit("s*m").unwrap()),
+        u.multiply_by(&parse_unit("m").unwrap()),
         Err(UnitError::TooComplex)
     );
     assert_eq!(u, before);
@@ -248,9 +234,8 @@ fn canonical_unit_text() {
     assert_eq!(fmt_units("m*m*m/s"), "m^3 / s");
     assert_eq!(fmt_units("inch"), "in");
     assert_eq!(fmt_units("millimeter"), "mm");
-    assert_eq!(fmt_units("N*s/m^2"), "N * s / m^2");
-    assert_eq!(fmt_units("kg/(m*s)"), "kg / (m * s)");
-    assert_eq!(fmt_units("1/s"), "1 / s");
+    assert_eq!(fmt_units("N*s/m^2"), "N s / m^2");
+    assert_eq!(fmt_units("kg/(m*s)"), "kg / (m s)");
     assert_eq!(fmt_units("micrometer"), "microm");
     // Canonical text parses back to the same unit.
     for s in [
@@ -258,7 +243,7 @@ fn canonical_unit_text() {
         "kilonewton*meter/second^2",
         "millimeter^3",
         "MPa",
-        "1/microsecond",
+        "Hz/microsecond",
     ] {
         let canonical = fmt_units(s);
         assert!(
@@ -268,8 +253,8 @@ fn canonical_unit_text() {
             "{s} -> {canonical}"
         );
     }
-    assert_eq!(fmt_units(""), "");
     let mut out = String::new();
+    assert_eq!(format_units("", &mut out), Err(UnitError::InvalidArgument));
     assert!(format_units("bogus", &mut out).is_err());
 }
 
@@ -277,8 +262,7 @@ fn canonical_unit_text() {
 fn canonical_spacing_recorded_format_units_outputs() {
     // Recorded formatUnits outputs (run 20261221T143714Z): canonical text separates numerator
     // and denominator with " / ", prints a power as ^n with the exponent omitted when 1, and
-    // unknown unit strings raise 6. None of these outputs contains multiplication, so the " * "
-    // factor spacing is unrecorded (UNCERTAIN.md item 5).
+    // unknown unit strings raise 6.
     assert_eq!(fmt_units("cm*cm*cm/s"), "cm^3 / s");
     assert_eq!(fmt_units("m^3/s"), "m^3 / s");
     assert_eq!(fmt_units("mm / s"), "mm / s");
@@ -293,7 +277,7 @@ fn canonical_spacing_recorded_format_units_outputs() {
 fn numerator_and_denominator_are_kept_apart() {
     let u = parse_unit("m*s/s").unwrap();
     assert_eq!(u.factors().len(), 3);
-    assert_eq!(u.to_string(), "m * s / s");
+    assert_eq!(u.to_string(), "m s / s");
     assert!(u.is_dimensionally_equivalent(&parse_unit("m").unwrap()));
     assert!(u.is_equivalent(&parse_unit("m").unwrap()));
     assert!(!u.is_identical(&parse_unit("m").unwrap()));
@@ -457,5 +441,6 @@ fn complex_unit_operations() {
     assert!(!u.is_simple_unit());
     assert!(parse_unit("mm").unwrap().is_simple_unit());
     let mut big = parse_unit("m").unwrap();
-    assert_eq!(big.powi(1000), Err(UnitError::TooComplex));
+    big.powi(1000).unwrap();
+    assert_eq!(big.to_string(), "m^1000");
 }

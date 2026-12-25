@@ -23,51 +23,13 @@
 //! [`ConstraintStatus::Redundant`]: super::ConstraintStatus::Redundant
 //! [`ConstraintStatus::Solved`]: super::ConstraintStatus::Solved
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::ConstraintSystem;
 use super::body_kinds::{self, BodyKind, Geo, code, parallel};
+use super::edges::Links;
 use crate::constraints::Constraint2D;
 use crate::geom::V2;
-
-/// A constraint on the edge it joins (see [`Links`]).
-struct Link {
-    /// Its attach order.
-    seq: u64,
-    /// The constraint, helper bodies at their global index.
-    c: Constraint2D,
-    /// The system constraint it is, or whose piece it is; `None` for a group's child.
-    owner: Option<usize>,
-    /// A piece of a compound or a group's child rather than a system constraint.
-    piece: bool,
-}
-
-/// The constraints as they sit on the edges between bodies: every constraint of the
-/// system (active or not), every piece of its compounds (a nested compound followed by its
-/// own pieces) and every child of a group, each on the edge between the bodies carrying
-/// its first and second geometry (on none when that is one body). A body's edges come in
-/// the order of the first constraint, by attach order, to join each pair; an edge's
-/// constraints in attach order.
-struct Links {
-    all: Vec<Link>,
-    per_body: BTreeMap<usize, Vec<(usize, Vec<usize>)>>,
-}
-
-impl Links {
-    /// The edges of `body`: the body at the other end and the constraints on the edge
-    /// (indices into `all`).
-    fn edges(&self, body: usize) -> &[(usize, Vec<usize>)] {
-        self.per_body.get(&body).map_or(&[], Vec::as_slice)
-    }
-
-    /// The constraints on the edge between `a` and `b`, if there is one.
-    fn edge(&self, a: usize, b: usize) -> Option<&[usize]> {
-        self.edges(a)
-            .iter()
-            .find(|(o, _)| *o == b)
-            .map(|(_, ks)| ks.as_slice())
-    }
-}
 
 impl ConstraintSystem {
     /// The implied checks, in order: true when one of them finds the new constraint `new`
@@ -221,143 +183,6 @@ impl ConstraintSystem {
             })
             .map(|&(o, _)| o)
             .collect()
-    }
-
-    /// Whether `link` is plain: an equality, and when it is a piece, a piece of an
-    /// equality (a group's children count as an equality's).
-    fn link_plain(&self, link: &Link) -> bool {
-        if self.link_mode(link) != 0 {
-            return false;
-        }
-        match (link.piece, link.owner) {
-            (true, Some(o)) => self
-                .constraint(o)
-                .is_some_and(|c| self.constraint_mode(o, c) == 0),
-            _ => true,
-        }
-    }
-
-    /// The mode of `link`: a system constraint's own, a piece's from its kind (a bound
-    /// form, or a tangency's mode).
-    fn link_mode(&self, link: &Link) -> u8 {
-        use Constraint2D as C;
-        match (link.piece, link.owner) {
-            (false, Some(o)) => self.constraint_mode(o, &link.c),
-            _ => match &link.c {
-                C::PointPointLimit { .. }
-                | C::PointLineLimit { .. }
-                | C::SignedPointLineLimit { .. }
-                | C::AngleLimit { .. } => 1,
-                C::TangentLineCircle { mode, .. } => *mode,
-                _ => 0,
-            },
-        }
-    }
-
-    /// Whether `link` is active: a system constraint's flag, a piece's owner's; a group's
-    /// children always.
-    fn link_active(&self, link: &Link) -> bool {
-        link.owner.is_none_or(|o| {
-            self.constraints
-                .iter()
-                .find(|(h, _)| h.id == o)
-                .is_some_and(|(h, _)| h.active)
-        })
-    }
-
-    /// Whether a dimension variable drives `link` (a piece only through its own kind).
-    fn link_driven(&self, link: &Link) -> bool {
-        use Constraint2D as C;
-        match (link.piece, link.owner) {
-            (false, Some(o)) => self.driven_by_variable(o, &link.c),
-            _ => matches!(
-                link.c,
-                C::PointPointVarDistance { .. }
-                    | C::PointLineVarDistance { .. }
-                    | C::SignedPointLineVarDistance { .. }
-                    | C::CircleVarDistance { .. }
-                    | C::OffsetCirclesVar { .. }
-            ),
-        }
-    }
-
-    /// Whether `link` is met: a system constraint as its handle, a piece or a child as
-    /// itself.
-    fn link_met(&self, link: &Link) -> bool {
-        match (link.piece, link.owner) {
-            (false, Some(o)) => self.constraint(o).is_some_and(|c| self.handle_met(o, c)),
-            _ => self.constraint_met(&link.c),
-        }
-    }
-
-    /// Every constraint of the system (active or not), every piece of its compounds and
-    /// every child of a group, on their edges (see [`Links`]).
-    fn links(&self) -> Links {
-        let mut all: Vec<Link> = Vec::new();
-        for (h, c) in &self.constraints {
-            if let Some(r) = self.resolved(c) {
-                all.push(Link {
-                    seq: self.seq_of(h.id),
-                    c: r,
-                    owner: Some(h.id),
-                    piece: false,
-                });
-            }
-            self.push_pieces(h.id, h.id, c, &mut all);
-        }
-        for (seq, c) in self.group_children() {
-            all.push(Link {
-                seq,
-                c,
-                owner: None,
-                piece: true,
-            });
-        }
-        let mut per_body: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
-        let mut order: Vec<usize> = (0..all.len()).collect();
-        order.sort_by_key(|&k| all[k].seq);
-        for k in order {
-            let g = self.geometries(&all[k].c);
-            let (Some(&(x, _)), Some(&(y, _))) = (g.first(), g.get(1)) else {
-                continue;
-            };
-            if x == y {
-                continue;
-            }
-            for (from, to) in [(x, y), (y, x)] {
-                let edges = per_body.entry(from).or_default();
-                match edges.iter_mut().find(|(o, _)| *o == to) {
-                    Some((_, ks)) => ks.push(k),
-                    None => edges.push((to, vec![k])),
-                }
-            }
-        }
-        Links { all, per_body }
-    }
-
-    /// Appends the pieces of constraint `id` (a system constraint `owner` or a compound
-    /// nested in it), each nested compound followed by its own pieces. A constraint that
-    /// stands in for itself has none.
-    fn push_pieces(&self, owner: usize, id: usize, c: &Constraint2D, out: &mut Vec<Link>) {
-        let Some(p) = self.prepared.get(&id) else {
-            return;
-        };
-        for (i, (seq, piece)) in p.pieces.iter().enumerate() {
-            if *seq == self.seq_of(id) && piece == c {
-                continue;
-            }
-            if let Some(r) = self.resolved(piece) {
-                out.push(Link {
-                    seq: *seq,
-                    c: r,
-                    owner: Some(owner),
-                    piece: true,
-                });
-            }
-            if let Some(&(_, sub)) = p.nested.iter().find(|(k, _)| *k == i) {
-                self.push_pieces(owner, sub, piece, out);
-            }
-        }
     }
 
     /// The points held on line body `line`, in body order: the point bodies of its
@@ -1872,13 +1697,18 @@ mod tests {
         s.add_constraint(c).unwrap().id
     }
 
-    /// Point `p` of body `pb` held on the line through `o` along `d` of body `lb`.
+    /// Point `p` of body `pb` held on the line through `o` along `d` of body `lb`: a zero
+    /// point-line distance.
     fn on_line(s: &mut ConstraintSystem, pb: usize, p: Xy, lb: usize, o: Xy, d: Xy) -> usize {
-        let c = Constraint2D::PointOnLine {
+        let c = Constraint2D::PointLineDistance {
             geom: pair(pb, lb),
             point: at(s, pb, p),
+            point_body: pb,
             line1: at(s, lb, o),
+            line1_body: lb,
             line2: at(s, lb, (o.0 + d.0, o.1 + d.1)),
+            line2_body: lb,
+            value: 0.0,
         };
         add(s, c)
     }
@@ -1898,22 +1728,27 @@ mod tests {
 
     /// Angle `v` from direction `d1` of `a` to `d2` of `b`.
     fn angle(s: &mut ConstraintSystem, a: usize, d1: Xy, b: usize, d2: Xy, v: f64) -> usize {
-        let c = Constraint2D::DirectionAngle {
-            geom: pair(a, b),
-            dir1: Local::dir(d1.0, d1.1),
-            dir2: Local::dir(d2.0, d2.1),
-            value: v,
-        };
+        let c = Constraint2D::angle(
+            pair(a, b),
+            Local::dir(d1.0, d1.1),
+            Local::dir(d2.0, d2.1),
+            3,
+            v,
+            0,
+        );
         add(s, c)
     }
 
     /// `a` parallel to `b`, both along x.
     fn parallel(s: &mut ConstraintSystem, a: usize, b: usize) -> usize {
-        let c = Constraint2D::Parallel {
-            geom: pair(a, b),
-            dir1: Local::dir(1.0, 0.0),
-            dir2: Local::dir(1.0, 0.0),
-        };
+        let c = Constraint2D::angle(
+            pair(a, b),
+            Local::dir(1.0, 0.0),
+            Local::dir(1.0, 0.0),
+            2,
+            0.0,
+            0,
+        );
         add(s, c)
     }
 
@@ -2054,6 +1889,7 @@ mod tests {
             line1_body: 4,
             line2: Local::pt(0.0, 1.0),
             line2_body: 4,
+            value: 0.0,
         };
         add(&mut s, mirror);
         on_line(&mut s, 2, (1.0, 0.0), 5, (0.0, 0.0), (1.0, 0.0));
@@ -2090,7 +1926,7 @@ mod tests {
     #[test]
     fn a_right_angle_check_needs_a_quarter_turn() {
         let (mut s, new) = symmetry(true, true);
-        if let Some((_, Constraint2D::DirectionAngle { value, .. })) =
+        if let Some((_, Constraint2D::Angle { value, .. })) =
             s.constraints.iter_mut().find(|(h, _)| h.id == new)
         {
             *value = 1.0;
@@ -2250,6 +2086,7 @@ mod tests {
                 line1_body: 3,
                 line2: Local::pt(0.0, 1.0),
                 line2_body: 3,
+                value: 0.0,
             };
             add(&mut s, mirror);
             if held {

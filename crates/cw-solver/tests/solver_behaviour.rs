@@ -43,12 +43,14 @@ fn coincident() -> Constraint2D {
 }
 
 fn angle_value(value: f64) -> Constraint2D {
-    Constraint2D::DirectionAngle {
-        geom: pair(0, 1),
-        dir1: Local::pt(1.0, 0.0),
-        dir2: Local::pt(1.0, 0.0),
+    Constraint2D::angle(
+        pair(0, 1),
+        Local::pt(1.0, 0.0),
+        Local::pt(1.0, 0.0),
+        0,
         value,
-    }
+        0,
+    )
 }
 
 fn angle() -> Constraint2D {
@@ -571,16 +573,22 @@ fn a_one_body_solve_that_cannot_place_its_body() {
 
 #[test]
 fn the_one_body_solve_applies_constraints_by_placement_priority() {
-    let parallel = Constraint2D::Parallel {
-        geom: pair(0, 1),
-        dir1: Local::dir(1.0, 0.0),
-        dir2: Local::dir(1.0, 0.0),
-    };
-    let perpendicular = Constraint2D::Perpendicular {
-        geom: pair(0, 1),
-        dir1: Local::dir(1.0, 0.0),
-        dir2: Local::dir(0.0, 1.0),
-    };
+    let parallel = Constraint2D::angle(
+        pair(0, 1),
+        Local::dir(1.0, 0.0),
+        Local::dir(1.0, 0.0),
+        2,
+        0.0,
+        0,
+    );
+    let perpendicular = Constraint2D::angle(
+        pair(0, 1),
+        Local::dir(1.0, 0.0),
+        Local::dir(0.0, 1.0),
+        2,
+        std::f64::consts::FRAC_PI_2,
+        0,
+    );
     assert_eq!(parallel.placement_priority(), 0);
     assert_eq!(angle_value(std::f64::consts::PI).placement_priority(), 0);
     assert_eq!(angle_value(0.5).placement_priority(), 2);
@@ -1670,6 +1678,7 @@ fn mirrored(a: usize, b: usize) -> Constraint2D {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     }
 }
 
@@ -1699,6 +1708,7 @@ fn a_point_on_the_line_body_pins_the_other_to_its_image() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1720,6 +1730,7 @@ fn mirrored_points_on_one_body_turn_and_move_that_body() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     s.solve().unwrap();
@@ -1744,6 +1755,7 @@ fn mirrored_points_on_the_line_body_are_never_met() {
         line1_body: 0,
         line2: Local::pt(1.0, 0.0),
         line2_body: 0,
+        value: 0.0,
     })
     .unwrap();
     assert!(s.solve().is_err());
@@ -2889,4 +2901,46 @@ fn symmetric_ellipses_mirror_the_centre_and_the_major_axis() {
         pose(&s, 1)
     );
     assert!(a.sin().abs() < 1e-7, "{:?}", pose(&s, 1));
+}
+
+/// A point held on the line through `on` along `along` of body `line`, at distance zero.
+fn on_line(point: usize, line: usize, along: (f64, f64)) -> Constraint2D {
+    Constraint2D::PointLineDistance {
+        geom: pair(point, line),
+        point: Local::pt(0.0, 0.0),
+        point_body: point,
+        line1: Local::pt(0.0, 0.0),
+        line1_body: line,
+        line2: Local::pt(along.0, along.1),
+        line2_body: line,
+        value: 0.0,
+    }
+}
+
+#[test]
+fn freedom_analysis_gives_kinds_once_when_never_initialized() {
+    use cw_solver::system::body_kinds::BodyKind;
+    let mut s = ConstraintSystem::new();
+    for i in 0..5 {
+        s.add_body(RigidBody::new(i, 0.0, 0.0, 0.0));
+    }
+    s.set_grounded(0, true).unwrap();
+    s.add_constraint(on_line(1, 2, (1.0, 0.0))).unwrap();
+    s.add_constraint(on_line(1, 3, (0.0, 1.0))).unwrap();
+    s.add_constraint(dist(1.0)).unwrap();
+    // Neither a solve nor a least-motion solve gives kinds.
+    s.solve().unwrap();
+    assert_eq!(s.body_kind(1), BodyKind::None);
+    s.body_freedom_report(false).unwrap();
+    assert_eq!(s.body_kind(1), BodyKind::Point);
+    assert_eq!(s.body_kind(2), BodyKind::Line);
+    assert_eq!(s.body_kind(3), BodyKind::Line);
+    assert_eq!(s.body_kind(4), BodyKind::None);
+    // A body added later has no kind until the next initialize.
+    s.add_body(RigidBody::new(5, 0.0, 0.0, 0.0));
+    s.add_constraint(on_line(5, 2, (1.0, 0.0))).unwrap();
+    s.body_freedom_report(false).unwrap();
+    assert_eq!(s.body_kind(5), BodyKind::None);
+    s.initialize();
+    assert_eq!(s.body_kind(5), BodyKind::Point);
 }

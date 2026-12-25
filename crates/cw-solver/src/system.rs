@@ -17,14 +17,18 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+mod body1;
 pub mod body_kinds;
+mod body_state;
 pub mod body_tree;
 mod compound;
 mod dimensions;
 mod do_solve;
+pub mod edges;
 mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
+mod plane_math;
 mod quick_checks;
 mod reduction;
 
@@ -456,6 +460,9 @@ pub struct ConstraintSystem {
     /// Bodies placed by a one-body solve (stays set).
     solved_externally: Vec<bool>,
     quick_solve_armed: bool,
+    /// Each body's placement state for the closed-form solvers (see `body_state`), by
+    /// global index; grown on demand.
+    body_states: Vec<body_state::BodyState>,
     changed_since_init: Vec<usize>,
     last_moved_bodies: Vec<usize>,
     /// The constraints that were unmet when the last solve failed.
@@ -519,6 +526,19 @@ pub struct ConstraintSystem {
     dim_reference: std::collections::BTreeSet<usize>,
     /// The geometry kind each body was given by [`Self::initialize`], by body index.
     body_kinds: HashMap<usize, body_kinds::BodyKind>,
+    /// The precedence of each system constraint (and of each nested compound) as last
+    /// set, by handle id (nested id).
+    precedences: HashMap<usize, u8>,
+    /// The precedence of each piece as last set, by its attach order.
+    piece_precs: HashMap<u64, u8>,
+    /// Kinds were given to the bodies (by [`Self::initialize`] or lazily); a later lazy
+    /// pass does nothing.
+    kinds_given: bool,
+    /// The points on a line the build in progress marks (by attach order); the
+    /// preparation pass moves them to the build's record.
+    building_flagged: Vec<u64>,
+    /// The symmetries of two points last built *held apart* (see the compound build).
+    held_apart: std::collections::HashSet<usize>,
 }
 
 impl Default for ConstraintSystem {
@@ -551,6 +571,7 @@ impl ConstraintSystem {
             positioned: Vec::new(),
             solved_externally: Vec::new(),
             quick_solve_armed: false,
+            body_states: Vec::new(),
             changed_since_init: Vec::new(),
             last_moved_bodies: Vec::new(),
             failed: Vec::new(),
@@ -594,6 +615,11 @@ impl ConstraintSystem {
             dims_saved: None,
             dim_reference: std::collections::BTreeSet::new(),
             body_kinds: HashMap::new(),
+            precedences: HashMap::new(),
+            piece_precs: HashMap::new(),
+            kinds_given: false,
+            building_flagged: Vec::new(),
+            held_apart: std::collections::HashSet::new(),
         }
     }
 
@@ -802,15 +828,17 @@ impl ConstraintSystem {
         match reference {
             None => self.bodies[body].lock_rotation(),
             Some(r) if r < self.bodies.len() && r != body => {
-                let lock = Constraint2D::DirectionAngle {
-                    geom: BodyPair {
+                let lock = Constraint2D::angle(
+                    BodyPair {
                         body_a: Some(r),
                         body_b: Some(body),
                     },
-                    dir1: Local::dir(1.0, 0.0),
-                    dir2: Local::dir(1.0, 0.0),
-                    value: 0.0,
-                };
+                    Local::dir(1.0, 0.0),
+                    Local::dir(1.0, 0.0),
+                    0,
+                    0.0,
+                    0,
+                );
                 self.add_hidden_lock(lock);
             }
             Some(_) => {}
@@ -1409,7 +1437,10 @@ impl ConstraintSystem {
             self.attach_offset_variable(id, *value, partner)?;
         }
         self.build_at_creation(id, &c);
-        self.constraints.push((h.clone(), c));
+        self.constraints.push((h.clone(), c.clone()));
+        if let Some(r) = self.resolved(&c) {
+            self.shared_point(edges::PrecKey::Id(id), &r);
+        }
         Ok(h)
     }
 
@@ -1537,6 +1568,7 @@ impl ConstraintSystem {
             *v = value;
         }
         h.value_changed = true;
+        self.after_value_change(id);
         self.journal_call(
             "set_value",
             vec![JournalArg::Handle(id), JournalArg::Number(value)],
@@ -1675,7 +1707,7 @@ impl ConstraintSystem {
         self.positioned.iter_mut().for_each(|p| *p = false);
         let result = self
             .pre_solve_check()
-            .and_then(|()| self.newton_solve_with(&cons, None, None));
+            .and_then(|()| self.do_solve(&cons, None, None));
         self.finish_dimensions(result.is_ok());
         if result.is_ok() {
             for i in 0..self.bodies.len() {
@@ -1969,7 +2001,10 @@ impl ConstraintSystem {
                 .bodies
                 .iter()
                 .chain(self.helpers.iter().map(|h| &h.body))
-                .map(|b| [b.norm * b.angle.cos(), -b.norm * b.angle.sin(), b.x, b.y])
+                .map(|b| {
+                    let (c, sn) = b.rotation_cos_sin();
+                    [b.norm * c, -b.norm * sn, b.x, b.y]
+                })
                 .collect(),
             radii: (0..n)
                 .map(|i| self.radii.get(i).copied().unwrap_or(0.0))
@@ -2520,9 +2555,7 @@ impl ConstraintSystem {
     /// What a solve works on for the active constraints: each compound's pieces or the
     /// constraint itself, with its attach order, then the children of every group.
     fn active_solve_list(&self) -> Vec<(u64, Constraint2D)> {
-        let mut list = self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)));
-        list.extend(self.group_children());
-        list
+        self.active_solve_list_without(&[])
     }
 
     /// The solve list of the constraints behind `ids` (unknown ids are skipped).
@@ -3044,6 +3077,10 @@ impl ConstraintSystem {
     /// tolerance (angular rows against `angular_tolerance`, the rest against
     /// `linear_tolerance`). A residual of exactly the tolerance is unmet.
     fn constraint_met(&self, c: &Constraint2D) -> bool {
+        // An angle has its own met test; every other constraint reads its rows.
+        if let Some(met) = c.angle_met(&self.state().ctx()) {
+            return met;
+        }
         let rows = self.residual_rows_at_pose(c);
         self.rows_satisfied(c, &rows)
     }
@@ -3207,17 +3244,39 @@ impl ConstraintSystem {
         self.solve_vars(None, &[])
     }
 
-    /// Rank of the equation Jacobian of `cons` over every movable body's DOF at the
-    /// current pose. A non-finite Jacobian propagates as [`SolverError::Numerical`].
-    fn rank_of(&self, cons: &[Constraint2D]) -> Result<usize, SolverError> {
-        let vars = self.free_body_vars();
+    /// Rank of the equation Jacobian of the solve list `list` at the current pose, over
+    /// the unknowns a solve of it would have (every moving body, helpers included, by its
+    /// translation and its angle; the variable radii and the auxiliary variables it
+    /// brings). A non-finite Jacobian propagates as [`SolverError::Numerical`].
+    fn rank_of(&self, list: &[(u64, Constraint2D)]) -> Result<usize, SolverError> {
+        let cons: Vec<Constraint2D> = list.iter().map(|(_, c)| c.clone()).collect();
+        let seqs: Vec<u64> = list.iter().map(|(s, _)| *s).collect();
         let rows: usize = cons.iter().map(Constraint2D::eq_rows).sum();
-        if vars.is_empty() || rows == 0 {
+        let layout = self.solve_layout(&cons, &seqs, None, &[]);
+        // The angle stands for the two rotation unknowns of a body.
+        let unknowns: Vec<Unknown> = layout
+            .unknowns
+            .iter()
+            .filter_map(|&u| match u {
+                Unknown::P0(b) => Some(Unknown::Angle(b)),
+                Unknown::P1(_) => None,
+                other => Some(other),
+            })
+            .collect();
+        if unknowns.is_empty() || rows == 0 {
             return Ok(0);
         }
-        let jac = self.build_jacobian(cons, &vars);
-        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, vars.len())?;
+        let jac = equation_jacobian(&cons, &self.state(), &unknowns);
+        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, unknowns.len())?;
         Ok(rank)
+    }
+
+    /// The solve list of the active constraints other than `excluded` (see
+    /// [`Self::active_solve_list`]).
+    fn active_solve_list_without(&self, excluded: &[usize]) -> Vec<(u64, Constraint2D)> {
+        let mut list = self.expand(self.active_iter(excluded).map(|(h, c)| (h.id, c)));
+        list.extend(self.group_children());
+        list
     }
 
     /// Dimension of the projection of the equation Jacobian's null space onto the
@@ -3538,14 +3597,12 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::LineLineDistance { geom, .. }
         | Constraint2D::SignedLineLineDistance { geom, .. }
         | Constraint2D::SignedPointLineDistance { geom, .. }
-        | Constraint2D::DirectionAngle { geom, .. }
+        | Constraint2D::Angle { geom, .. }
         | Constraint2D::EqualRadii { geom }
         | Constraint2D::CircleDistance { geom, .. }
         | Constraint2D::SignedCircleDistance { geom, .. }
         | Constraint2D::OffsetCircles { geom, .. }
         | Constraint2D::CoincidentPoints { geom, .. }
-        | Constraint2D::Perpendicular { geom, .. }
-        | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
         | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnCircle { geom, .. }
@@ -3555,7 +3612,6 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointPointLimit { geom, .. }
         | Constraint2D::PointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
-        | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. }
         | Constraint2D::SymmetricCircles { geom, .. }
         | Constraint2D::SymmetricEllipses { geom, .. }
@@ -3716,9 +3772,17 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Number(*value));
         }
-        Constraint2D::DirectionAngle { geom, value, .. } => {
+        Constraint2D::Angle {
+            geom,
+            ty,
+            value,
+            mode,
+            ..
+        } => {
             push_geom(*geom);
+            args.push(JournalArg::Number(f64::from(ty.code())));
             args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Number(f64::from(mode.code())));
         }
         Constraint2D::EqualRadii { geom } => push_geom(*geom),
         Constraint2D::PointPointVarDistance { geom, var, .. }
@@ -3735,8 +3799,6 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(v as f64));
         }
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
-        Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
-        Constraint2D::Parallel { geom, .. } => push_geom(*geom),
         Constraint2D::TangentCircles {
             geom,
             internal,
@@ -3790,18 +3852,6 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Body(*line2_body));
             args.push(JournalArg::Number(*value));
             args.push(JournalArg::Flag(*at_most));
-        }
-        Constraint2D::AngleLimit {
-            geom,
-            upper,
-            lower_bound,
-            upper_bound,
-            ..
-        } => {
-            push_geom(*geom);
-            args.push(JournalArg::Flag(*upper));
-            args.push(JournalArg::Number(*lower_bound));
-            args.push(JournalArg::Number(*upper_bound));
         }
         Constraint2D::MirroredPoints {
             geom,
@@ -4749,6 +4799,9 @@ impl AttemptProblem for SystemProblem<'_> {
             && self.system.own_rows_met(ctx)
             && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
+                if let Some(met) = c.angle_met(&ctx) {
+                    return met;
+                }
                 c.residuals(0, ctx, &mut rows);
                 self.system.rows_satisfied(c, &rows)
             })
@@ -5465,15 +5518,17 @@ mod tests {
         g.set_grounded(true);
         s.add_body(g);
         s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::dir(1.0, 0.0),
-            dir2: Local::dir(1.0, 0.0),
-            value: std::f64::consts::FRAC_PI_2,
-        })
+            Local::dir(1.0, 0.0),
+            Local::dir(1.0, 0.0),
+            0,
+            std::f64::consts::FRAC_PI_2,
+            0,
+        ))
         .unwrap();
         s.solve().unwrap();
         let b = s.body(1).unwrap();
@@ -5503,15 +5558,17 @@ mod tests {
                 line2_body: 1,
                 value: 0.5,
             },
-            Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-                value: 1.0,
-            },
+                Local::dir(1.0, 0.0),
+                Local::dir(0.0, 1.0),
+                0,
+                1.0,
+                0,
+            ),
         ];
         let st = s.state();
         let us = [
@@ -5961,15 +6018,17 @@ mod tests {
         })
         .unwrap();
         assert!(!s.is_fully_constrained().unwrap());
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
-            value: 0.0,
-        })
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
+            0.0,
+            0,
+        ))
         .unwrap();
         assert!(s.is_fully_constrained().unwrap());
     }
@@ -5986,15 +6045,17 @@ mod tests {
         let value = std::f64::consts::PI - 0.3;
         let free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
         s.add_body(free);
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
             value,
-        })
+            0,
+        ))
         .unwrap();
         assert!(s.all_constraints_met());
         let before = s.body(1).unwrap().angle;
@@ -6164,15 +6225,17 @@ mod tests {
             .unwrap_err();
         assert!(matches!(out_of_range, SolverError::InvalidHandle));
         let missing_pair = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: None,
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap_err();
         assert!(matches!(missing_pair, SolverError::InvalidHandle));
         let out_of_range_field = s
@@ -6553,15 +6616,16 @@ mod tests {
         // row means rank 0, not rank 1.
         assert!(s.all_constraints_met());
         assert_eq!(
-            s.rank_of(&s.active_constraints()).unwrap(),
+            s.rank_of(&s.active_solve_list()).unwrap(),
             0,
             "disabled row leaked into rank"
         );
         assert!(!s.is_fully_constrained().unwrap());
-        // Re-enabling restores the solve and the rank.
+        // Re-enabling restores the solve and the rank: the distance's two coincidences
+        // with its stick helper give four independent rows.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 4);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
@@ -6588,30 +6652,32 @@ mod tests {
             })
             .unwrap();
         let h_angle = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 3);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 3);
         assert!(s.is_fully_constrained().unwrap());
         // Disable the last independent row: rank drops to 2, the check flips.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 2);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 2);
         assert!(!s.is_fully_constrained().unwrap());
         // Disable the coincidence and re-enable the angle: the angle row alone has rank 1.
         s.set_handle_active(h_coincident.id, false).unwrap();
         s.set_handle_active(h_angle.id, true).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 1);
         assert!(!s.is_fully_constrained().unwrap());
         // No active rows at all: rank 0.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 0);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 0);
         assert!(!s.is_fully_constrained().unwrap());
     }
 

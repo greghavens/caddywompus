@@ -434,7 +434,7 @@ impl DimensionKind {
     }
 }
 
-fn geometries(kind: &DimensionKind) -> Vec<EntityId> {
+pub(crate) fn geometries(kind: &DimensionKind) -> Vec<EntityId> {
     match kind {
         DimensionKind::Linear {
             entity_one,

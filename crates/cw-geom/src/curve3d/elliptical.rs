@@ -216,6 +216,29 @@ impl Ellipse3D {
         })
     }
 
+    /// The ellipse with exactly the given frame: `normal`, major axis `x`, minor axis `y` and
+    /// the radii are stored unchanged, with no normalising or re-derivation. For callers that
+    /// have built the frame themselves to the reference's rounding.
+    #[must_use]
+    pub fn from_frame(
+        center: Point3,
+        normal: Vector3,
+        x: Vector3,
+        y: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+    ) -> Self {
+        Self {
+            center,
+            normal,
+            x,
+            y,
+            major_radius,
+            minor_radius,
+            start: 0.0,
+        }
+    }
+
     /// The same ellipse with its parameter range starting at `start`.
     #[inline]
     pub(crate) fn with_range_start(mut self, start: f64) -> Self {

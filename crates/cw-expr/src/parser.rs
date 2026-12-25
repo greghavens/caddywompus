@@ -649,7 +649,7 @@ impl Parser<'_, '_> {
                             ..
                         },
                     unit: None,
-                } if value.fract() == 0.0 && (1.0..=127.0).contains(value) => {
+                } if value.fract() == 0.0 && (1.0..=f64::from(i32::MAX)).contains(value) => {
                     let n = *value as i32;
                     let caret = self.tok().start;
                     self.bump();
@@ -664,7 +664,7 @@ impl Parser<'_, '_> {
                         return Err(too_big());
                     }
                     for f in &mut factors {
-                        f.power = i8::try_from(i32::from(f.power) * n).map_err(|_| too_big())?;
+                        f.power = f.power.checked_mul(n).ok_or_else(too_big)?;
                     }
                 }
                 _ => return Err(Fail::Hard(self.hard_here())),

@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use cw_solver::constraints::DistanceMode;
-use cw_solver::interface::{AngleKind, SketchVcsInterface, SolveOutcome};
+use cw_solver::interface::{SketchSolverInterface, SolveOutcome};
 
 use crate::constraints::GeometricConstraint;
 use crate::dimension_form::ConstraintGraph;
@@ -49,6 +49,16 @@ type Xy = (f64, f64);
 
 fn xy(p: Point3) -> Xy {
     (p.x, p.y)
+}
+
+/// The sense direction `b` turns from `a` now: −1 clockwise, else 1 (also when they are
+/// parallel), the sign a directed angle between them is given.
+fn turn_sign(a: Xy, b: Xy) -> f64 {
+    if a.0 * b.1 - a.1 * b.0 >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    }
 }
 
 /// What a sketch entity is in the solver.
@@ -76,7 +86,7 @@ fn failed() -> SketchError {
 
 /// The sketch put into a solver system.
 pub(crate) struct SolverContext {
-    iface: SketchVcsInterface,
+    iface: SketchSolverInterface,
     geometry: BTreeMap<EntityId, Solver>,
     /// Grounded axis bodies by direction.
     axes: Vec<(Xy, usize)>,
@@ -145,9 +155,7 @@ impl SolverContext {
         let dir = if axis == 0 { (1.0, 0.0) } else { (0.0, 1.0) };
         let h = self.iface.create_rbody(at, 0.0);
         let a = self.axis(dir)?;
-        self.iface
-            .ang_vec_vec(h, dir, a, dir, AngleKind::Parallel, 0.0)
-            .ok()?;
+        self.iface.ang_vec_vec(h, dir, a, dir, 2, 0.0, 0).ok()?;
         self.iface.dist_pt_ln(pb, at, h, at, dir, 0.0).ok()?;
         self.helpers.insert((id, axis), h);
         Some(h)
@@ -253,14 +261,7 @@ impl SolverContext {
                         let h = self.iface.create_rbody((0.0, 0.0), 0.0);
                         self.iface.dist_pt_ln(b2, p2, h, p2, dir, 0.0).ok()?;
                         self.iface
-                            .ang_vec_vec(
-                                lb,
-                                ld,
-                                h,
-                                dir,
-                                AngleKind::Angle,
-                                -std::f64::consts::FRAC_PI_2,
-                            )
+                            .ang_vec_vec(lb, ld, h, dir, 3, -std::f64::consts::FRAC_PI_2, 0)
                             .ok()?;
                         (h, dir)
                     }
@@ -283,10 +284,13 @@ impl SolverContext {
                 let b1 = self.body(*line_one)?;
                 let b2 = self.body(*line_two)?;
                 let d1 = if *supplementary { (-d1.0, -d1.1) } else { d1 };
+                // A directed angle in the sense the lines turn now (counter-clockwise when
+                // they are parallel); a changed value keeps that sense.
+                let sign = turn_sign(d1, d2);
                 self.iface
-                    .ang_vec_vec(b1, d1, b2, d2, AngleKind::Angle, value)
+                    .ang_vec_vec(b1, d1, b2, d2, 3, value.abs() * sign, 0)
                     .ok()
-                    .map(|c| (c, 1.0))
+                    .map(|c| (c, sign))
             }
             _ => None,
         }
@@ -305,24 +309,37 @@ impl SolverContext {
                 let (_, d) = self.line_now(sketch, *line)?;
                 let b = self.body(*line)?;
                 let a = self.axis(dir)?;
-                self.iface
-                    .ang_vec_vec(b, d, a, dir, AngleKind::Parallel, 0.0)
-                    .ok()?;
+                self.iface.ang_vec_vec(b, d, a, dir, 2, 0.0, 0).ok()?;
             }
             GeometricConstraint::Parallel { first, second }
             | GeometricConstraint::Perpendicular { first, second } => {
                 let (_, d1) = self.line_now(sketch, *first)?;
                 let (_, d2) = self.line_now(sketch, *second)?;
-                let kind = if matches!(c, GeometricConstraint::Parallel { .. }) {
-                    AngleKind::Parallel
+                // Parallel: either sense at zero. Perpendicular: a directed angle of −π/2,
+                // the second line's direction taken against its sense when the lines now
+                // turn counter-clockwise (or are parallel), so the lines stay where they are.
+                let (ty, value, d2) = if matches!(c, GeometricConstraint::Parallel { .. }) {
+                    (2, 0.0, d2)
+                } else if turn_sign(d1, d2) > 0.0 {
+                    (3, -std::f64::consts::FRAC_PI_2, (-d2.0, -d2.1))
                 } else {
-                    AngleKind::Perpendicular
+                    (3, -std::f64::consts::FRAC_PI_2, d2)
                 };
                 let (b1, b2) = (self.body(*first)?, self.body(*second)?);
-                self.iface.ang_vec_vec(b1, d1, b2, d2, kind, 0.0).ok()?;
+                self.iface.ang_vec_vec(b1, d1, b2, d2, ty, value, 0).ok()?;
             }
             GeometricConstraint::Coincident { first, second } => match self.geometry.get(second)? {
-                Solver::Point { .. } => {}
+                Solver::Point { .. } => {
+                    // Coincident points share a body, except a circle's centre, which is
+                    // the circle's own body: tie the two bodies at the point.
+                    let (a, _) = self.point(*first)?;
+                    let (b, _) = self.point(*second)?;
+                    if a != b {
+                        let p = self.point_now(*first)?;
+                        let q = self.point_now(*second)?;
+                        self.iface.dist_pt_pt(a, p, b, q, 0.0, false).ok()?;
+                    }
+                }
                 Solver::Line { .. } => {
                     let (pb, _) = self.point(*first)?;
                     let p = self.point_now(*first)?;
@@ -347,6 +364,79 @@ impl SolverContext {
             _ => return None,
         }
         Some(())
+    }
+
+    /// What the solver's body freedom analysis (the full one, with probe solves) settles,
+    /// by sketch entity:
+    ///
+    /// - a point when its body cannot translate, and cannot turn either unless the point
+    ///   sits on the body's origin;
+    /// - a line when both its end points are settled (the line's own body keeps the
+    ///   slide along itself, which moves nothing);
+    /// - a circle when its body cannot translate (its turn moves nothing) and its radius
+    ///   is decided (a constant circle).
+    ///
+    /// `None` when the analysis fails or runs out of probes before settling every body.
+    pub(crate) fn determined_entities(
+        &mut self,
+        sketch: &Sketch,
+    ) -> Option<BTreeMap<EntityId, bool>> {
+        // Each line body that is not fixed is pinned to its start point for the analysis:
+        // its slide along itself moves nothing and must not leave what hangs on it
+        // unsettled. A fixed line's body is grounded and has no slide.
+        let lines: Vec<(usize, EntityId)> = self
+            .geometry
+            .iter()
+            .filter_map(|(id, g)| match (g, sketch.entity_by_id(*id)) {
+                (Solver::Line { body, .. }, Some(SketchEntity::Curve(c))) if !c.is_fixed() => {
+                    c.point_refs().first().map(|s| (*body, *s))
+                }
+                _ => None,
+            })
+            .collect();
+        for (line_body, start) in lines {
+            let (pb, _) = self.point(start)?;
+            let at = self.point_now(start)?;
+            self.iface
+                .dist_pt_pt(line_body, at, pb, at, 0.0, false)
+                .ok()?;
+        }
+        self.iface.initialize();
+        let report = self.iface.system_mut().body_freedom_report(false).ok()?;
+        if report.status != cw_solver::ConstraintStatus::Solved {
+            return None;
+        }
+        let body = |b: usize| report.bodies.iter().find(|s| s.body == b);
+        let mut settled: BTreeMap<EntityId, bool> = BTreeMap::new();
+        for (id, g) in &self.geometry {
+            match g {
+                Solver::Point { body: b, local } => {
+                    let still = body(*b).is_some_and(|s| {
+                        s.translation_dof == 0
+                            && (s.rotation_dof == 0 || (local.0 == 0.0 && local.1 == 0.0))
+                    });
+                    settled.insert(*id, still);
+                }
+                Solver::Circle { body: b, .. } => {
+                    let still = body(*b).is_some_and(|s| s.translation_dof == 0);
+                    settled.insert(*id, still && self.constant.contains_key(id));
+                }
+                Solver::Line { .. } => {}
+            }
+        }
+        for (id, g) in &self.geometry {
+            if let Solver::Line { .. } = g {
+                let still = match sketch.entity_by_id(*id) {
+                    Some(SketchEntity::Curve(c)) => c
+                        .point_refs()
+                        .iter()
+                        .all(|e| settled.get(e).copied().unwrap_or(false)),
+                    _ => false,
+                };
+                settled.insert(*id, still);
+            }
+        }
+        Some(settled)
     }
 
     /// Move the new or changed constraint `handle` in. On success the solved geometry is
@@ -536,15 +626,69 @@ impl Sketch {
             .collect())
     }
 
+    /// Whether the sketch, solved with a new constraint on `extra` (the geometry of a
+    /// dimension being added; empty otherwise), is solved by the 3D solver rather than the
+    /// 2D one. The solve is 3D when some geometry in it is off the sketch plane (fails its
+    /// `is2D` test). Fixed geometry is left out of that test unless constraints reach it:
+    /// the geometry the solve's constraints and driving dimensions name, and everything
+    /// joined to it through further constraints or through a curve's own end and centre
+    /// points, counts; a fixed curve or point that nothing reaches does not.
+    pub(crate) fn solves_in_3d(&self, except: Option<DimensionId>, extra: &[EntityId]) -> bool {
+        let mut groups: Vec<Vec<EntityId>> = self
+            .constraints
+            .iter()
+            .map(GeometricConstraint::entities)
+            .collect();
+        groups.extend(
+            self.dimensions
+                .iter()
+                .filter(|d| d.is_driving && Some(d.id) != except)
+                .map(|d| crate::dimensions::geometries(&d.kind)),
+        );
+        if !extra.is_empty() {
+            groups.push(extra.to_vec());
+        }
+        let mut reached: std::collections::BTreeSet<EntityId> =
+            groups.iter().flatten().copied().collect();
+        // A curve and its own points are joined.
+        for e in &self.entities {
+            if let SketchEntity::Curve(c) = e {
+                let mut g = vec![c.id()];
+                g.extend_from_slice(c.point_refs());
+                groups.push(g);
+            }
+        }
+        loop {
+            let before = reached.len();
+            for g in &groups {
+                if g.iter().any(|id| reached.contains(id)) {
+                    reached.extend(g.iter().copied());
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        self.entities
+            .iter()
+            .filter(|e| !e.is_fixed() || reached.contains(&e.id()))
+            .any(|e| !e.is2d())
+    }
+
     /// The sketch in a solver system, without the driving dimension `except` and with
     /// dimension `value.0` read at `value.1`; `None` when it holds something the context
     /// cannot express, an error when the sketch fails to solve before the system is
-    /// built.
+    /// built. A sketch the 3D solver solves ([`Self::solves_in_3d`], with a new
+    /// dimension on `extra`) has no context: the context is the 2D solver's.
     pub(crate) fn solver_context(
         &self,
         except: Option<DimensionId>,
         value: Option<(DimensionId, f64)>,
+        extra: &[EntityId],
     ) -> Option<Result<SolverContext, SketchError>> {
+        if self.solves_in_3d(except, extra) {
+            return None;
+        }
         let constant = match self.constant_circles(except, value) {
             Ok(c) => c,
             Err(e) => return Some(Err(e)),
@@ -559,7 +703,7 @@ impl Sketch {
         constant: BTreeMap<EntityId, f64>,
     ) -> Option<SolverContext> {
         let mut ctx = SolverContext {
-            iface: SketchVcsInterface::new(),
+            iface: SketchSolverInterface::new(),
             geometry: BTreeMap::new(),
             axes: Vec::new(),
             helpers: BTreeMap::new(),
@@ -619,6 +763,16 @@ impl Sketch {
                             (body, Some(rim))
                         };
                         ctx.geometry.insert(c.id(), Solver::Circle { body, rim });
+                        // A fixed centre point holds the circle's body in place.
+                        if !c.is_fixed()
+                            && let Some(centre) = c.point_refs().first()
+                            && matches!(
+                                self.entity_by_id(*centre),
+                                Some(SketchEntity::Point(p)) if p.is_fixed()
+                            )
+                        {
+                            ctx.iface.ground(body).ok()?;
+                        }
                         if let Some(centre) = c.point_refs().first() {
                             ctx.geometry.insert(
                                 *centre,
@@ -710,7 +864,8 @@ impl Sketch {
         kind: &DimensionKind,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = match self.solver_context(except, None)? {
+        let extra = crate::dimensions::geometries(kind);
+        let mut ctx = match self.solver_context(except, None, &extra)? {
             Ok(ctx) => ctx,
             Err(e) => return Some(Err(e)),
         };
@@ -760,7 +915,7 @@ impl Sketch {
         id: DimensionId,
         value: f64,
     ) -> Option<Result<(), SketchError>> {
-        let mut ctx = match self.solver_context(None, Some((id, value)))? {
+        let mut ctx = match self.solver_context(None, Some((id, value)), &[])? {
             Ok(ctx) => ctx,
             Err(e) => return Some(Err(e)),
         };

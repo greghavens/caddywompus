@@ -16,11 +16,19 @@
 //! So a bare `{"a":"b"}` loses its quotes and is not JSON any more, while `'"{"a": "b"}"'`
 //! reaches the tool intact.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use cw_design::Document;
+use cw_textcmd::{
+    CommandResult, CommandSpec, McpType, Parameters, ResultCode, TextCommandProcessor,
+};
 use serde_json::{Value, json};
 
 use crate::compute::ComputeServer;
 use crate::electronics::{self, ElectronicsError};
-use crate::registry::ToolKind;
+use crate::registry::{self, ToolKind};
 use crate::server::Server;
 
 /// The namespace of the MCP text commands (§2.4).
@@ -188,7 +196,12 @@ pub fn run(server: &mut Server, line: &str) -> TextCommandResult {
         return TextCommandResult::failed("Empty command.");
     }
     let name = tokens.remove(0);
-    let parameters = tokens;
+    run_command(server, &name, tokens)
+}
+
+/// Runs the command `name` with its parameters, already split.
+pub fn run_command(server: &mut Server, name: &str, parameters: Vec<String>) -> TextCommandResult {
+    let name = name.to_owned();
     if let Some(kind) = ToolKind::from_tool_id(&name) {
         return match design_tool_argument(&name, &parameters) {
             Ok(arguments) => TextCommandResult::ok(server.dispatch(kind.tool_id(), &arguments)),
@@ -241,6 +254,185 @@ fn electronics_error(error: &ElectronicsError) -> TextCommandResult {
         ok: false,
         value: json!({"error": error.message()}),
         keeps_key_order: true,
+    }
+}
+
+/// Supplies the document the commands work on when they run outside a request (the
+/// application's active document, lent for the duration of the call).
+pub type DesignSource = Rc<dyn Fn() -> Option<Arc<Mutex<Document>>>>;
+
+/// The text-command areas of this crate: the MCP tools and resources, and the compute
+/// commands.
+const AREAS: [(&str, &str); 3] = [
+    ("MCP", "The local MCP tools and resources"),
+    ("Fusion", "Design compute options and commands"),
+    ("Compute", "Design compute switches"),
+];
+
+/// Adds the MCP tools and resources and the compute commands to `processor`. Each command
+/// runs through `server` with the design from `design` when the server has none of its
+/// own; while the server is busy with another request the command reports the active
+/// command conflict.
+pub fn register(
+    processor: &TextCommandProcessor,
+    server: &Rc<RefCell<Server>>,
+    design: &DesignSource,
+) {
+    for (area, help) in AREAS {
+        processor.register_area(area, false, help);
+    }
+    let mut commands: Vec<(String, String, McpType)> = vec![
+        (
+            registry::TOOL_READ.to_owned(),
+            "<json> reads from the active design.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            registry::TOOL_CREATE.to_owned(),
+            "<json> creates in the active design.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            registry::TOOL_UPDATE.to_owned(),
+            "<json> changes the active design.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            registry::TOOL_DELETE.to_owned(),
+            "<json> deletes from the active design.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            registry::TOOL_EXECUTE.to_owned(),
+            "<json> runs a script or a document action.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            electronics::TOOL_ELECTRONICS_READ.to_owned(),
+            "<json> reads electronics entities from the open electronics document.".to_owned(),
+            McpType::Tool,
+        ),
+        (
+            electronics::RESOURCE_ENTITY_TYPES.to_owned(),
+            "Lists the electronics entity types.".to_owned(),
+            McpType::Resource,
+        ),
+    ];
+    for class in crate::electronics_catalog::CLASSES {
+        commands.push((
+            format!("{}{}", electronics::RESOURCE_SCHEMA, class.name),
+            format!("The queryable properties of {}.", class.name),
+            McpType::Resource,
+        ));
+    }
+    for name in crate::compute::COMMANDS {
+        commands.push((
+            name.to_owned(),
+            compute_help(name).to_owned(),
+            McpType::None,
+        ));
+    }
+    for (full_name, help, mcp) in commands {
+        let Some((group, name)) = full_name.split_once('.') else {
+            continue;
+        };
+        let server = Rc::clone(server);
+        let design = Rc::clone(design);
+        let command = full_name.clone();
+        processor.register(
+            CommandSpec::new(group, name, &help).mcp(mcp),
+            Rc::new(move |parameters: &Parameters| {
+                let words: Vec<String> = parameters
+                    .words()
+                    .iter()
+                    .flat_map(|word| tokenize(word))
+                    .collect();
+                let result = run_registered(&server, &design, &command, mcp, words);
+                CommandResult {
+                    code: if result.ok {
+                        ResultCode::Success
+                    } else {
+                        ResultCode::Failure
+                    },
+                    text: result.text(),
+                }
+            }),
+        );
+    }
+}
+
+fn run_registered(
+    server: &Rc<RefCell<Server>>,
+    design: &DesignSource,
+    command: &str,
+    mcp: McpType,
+    parameters: Vec<String>,
+) -> TextCommandResult {
+    let Ok(mut server) = server.try_borrow_mut() else {
+        return TextCommandResult {
+            ok: false,
+            value: crate::server::failure(crate::server::BlockReason::ActiveCommandConflict),
+            keeps_key_order: false,
+        };
+    };
+    let lent = server.state.design.is_none();
+    if lent {
+        server.state.design = design();
+    }
+    let result = if mcp == McpType::Resource {
+        resource_command(&server, command)
+    } else {
+        run_command(&mut server, command, parameters)
+    };
+    if lent {
+        server.state.design = None;
+    }
+    result
+}
+
+/// A resource command: the resource's JSON, read from the open electronics document.
+fn resource_command(server: &Server, command: &str) -> TextCommandResult {
+    let Some(backend) = server.state.electronics.as_deref() else {
+        return electronics_error(&ElectronicsError::NoActiveDocument);
+    };
+    let (uri, _) = registry::mcp_resource_names(command);
+    match electronics::read_resource(&uri, backend)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    {
+        Some(value) => TextCommandResult {
+            ok: true,
+            value,
+            keeps_key_order: true,
+        },
+        None => TextCommandResult::failed(format!("{command} is not a resource.")),
+    }
+}
+
+/// The help text of a compute command.
+fn compute_help(name: &str) -> &'static str {
+    use crate::compute as c;
+    match name {
+        c::CMD_ENABLE_COMPUTE_MIN_FOR_EDITING => "/on | /off computes only what an edit needs.",
+        c::CMD_ENABLE_SHOW_COMPUTED_FEATURE => "/on | /off lists each computed feature.",
+        c::CMD_COMPUTE_IN_PREVIEW => "/on | /off computes while a command previews.",
+        c::CMD_COMPUTE_IN_MOUSE_DRAG => "/on | /off computes while the mouse drags.",
+        c::CMD_COMPUTE_IN_THREAD => "/on | /off computes in a background thread.",
+        c::CMD_PARALLEL_COMPUTING => "/on | /off computes independent features in parallel.",
+        c::CMD_XREF_PLACE => "/on | /off places referenced designs while computing.",
+        c::CMD_PARALLEL_COMPUTING_STATE => "Shows whether parallel computing is on.",
+        c::CMD_MINIMUM_COMPUTE_TIME => "[seconds] shows or sets the minimum compute time.",
+        c::CMD_MINIMUM_SPEED_UP_RATIO => "[ratio] shows or sets the minimum parallel speed-up.",
+        c::CMD_COMPUTE_ALL => "Computes the whole active design.",
+        c::CMD_COMPUTE_MINIMUM => "Computes only what is out of date in the active design.",
+        c::CMD_COMPUTE_TIME => "Computes the active design and reports the time taken.",
+        c::CMD_CHECK_NO_EDITED_NODES => {
+            "Checks that no feature of the active design waits for a compute."
+        }
+        c::CMD_DUMP_FEATURES_BY_COMPUTE_TIME => "Lists the features by their compute time.",
+        c::CMD_ENABLE_COMPUTE_EARLIEST => {
+            "/on | /off computes the earliest feature for a projected face."
+        }
+        _ => "",
     }
 }
 
@@ -369,5 +561,42 @@ mod tests {
             result.value["error"],
             ElectronicsError::NoActiveDocument.message()
         );
+    }
+
+    #[test]
+    fn registered_commands_run_through_the_processor() {
+        use cw_textcmd::Origin;
+        let processor = TextCommandProcessor::new();
+        let server = Rc::new(RefCell::new(Server::new()));
+        #[allow(clippy::arc_with_non_send_sync)]
+        let document = Arc::new(Mutex::new(Document::new(Design::new(
+            NewDesignOptions::default(),
+        ))));
+        let lent = Arc::clone(&document);
+        let source: DesignSource = Rc::new(move || Some(Arc::clone(&lent)));
+        register(&processor, &server, &source);
+        let read = processor.execute(
+            r#"MCP.Read '"{"queryType": "document"}"'"#,
+            Origin::External,
+        );
+        assert!(read.is_ok(), "{}", read.text);
+        // The design is lent only for the call.
+        assert!(server.borrow().state.design.is_none());
+        // Compute switches read their flags as words.
+        let preview = processor.execute("Fusion.ComputeInPreview /off", Origin::Palette);
+        assert!(preview.is_ok());
+        assert!(!server.borrow().state.compute.preview.compute_in_preview);
+        // Resources need the open electronics document.
+        let types = processor.execute("MCP.ElectronicsEntityTypes", Origin::Palette);
+        assert!(!types.is_ok());
+        server.borrow_mut().state.electronics = Some(electronics::electronics_test_backend());
+        let types = processor.execute("MCP.ElectronicsEntityTypes", Origin::Palette);
+        assert!(types.is_ok(), "{}", types.text);
+        assert!(processor.find("MCP.ElectronicsSchemaWire", false).is_some());
+        // While the server is held, the commands report the conflict.
+        let held = server.borrow_mut();
+        let busy = processor.execute("MCP.Read {}", Origin::External);
+        assert!(busy.text.contains("ActiveCommandConflict"));
+        drop(held);
     }
 }

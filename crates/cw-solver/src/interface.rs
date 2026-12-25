@@ -8,7 +8,7 @@
 //! directions it names are converted into each body's own frame at creation, so the
 //! constraint follows the bodies from then on.
 //!
-//! Creation only adds a constraint. [`SketchVcsInterface::solve_new`] then moves it in
+//! Creation only adds a constraint. [`SketchSolverInterface::solve_new`] then moves it in
 //! with the least-motion solve at the sketch tolerance and reports the outcome:
 //! solved, over-constrained (the constraint is implied by the others), or failed.
 
@@ -19,17 +19,6 @@ use crate::system::{ConstraintStatus, ConstraintSystem, SolverError};
 
 /// A point or direction in sketch coordinates.
 pub type Xy = (f64, f64);
-
-/// The kind of a vector-vector angle constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AngleKind {
-    /// The vectors are perpendicular.
-    Perpendicular = 1,
-    /// The vectors are parallel.
-    Parallel = 2,
-    /// The vectors make the given angle.
-    Angle = 3,
-}
 
 /// The outcome of moving a new or changed constraint in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +33,11 @@ pub enum SolveOutcome {
 
 /// The sketch's solver interface over one system.
 #[derive(Clone, Debug, Default)]
-pub struct SketchVcsInterface {
+pub struct SketchSolverInterface {
     system: ConstraintSystem,
 }
 
-impl SketchVcsInterface {
+impl SketchSolverInterface {
     /// An interface over an empty system.
     #[must_use]
     pub fn new() -> Self {
@@ -173,7 +162,8 @@ impl SketchVcsInterface {
     }
 
     /// Distance `value` from point `p` of `point_body` to the line through `on` along
-    /// `dir` carried by `line_body`. Returns the constraint handle.
+    /// `dir` carried by `line_body` (a zero distance holds the point on the line). Returns
+    /// the constraint handle.
     ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for an unknown body.
@@ -190,26 +180,15 @@ impl SketchVcsInterface {
         let line1 = self.local_point(line_body, on)?;
         let line2 = self.local_point(line_body, (on.0 + dir.0, on.1 + dir.1))?;
         let geom = Self::pair(point_body, line_body);
-        // A zero distance holds the point on the line: the row is the signed distance,
-        // smooth through zero.
-        let c = if value == 0.0 {
-            Constraint2D::PointOnLine {
-                geom,
-                point,
-                line1,
-                line2,
-            }
-        } else {
-            Constraint2D::PointLineDistance {
-                geom,
-                point,
-                point_body,
-                line1,
-                line1_body: line_body,
-                line2,
-                line2_body: line_body,
-                value,
-            }
+        let c = Constraint2D::PointLineDistance {
+            geom,
+            point,
+            point_body,
+            line1,
+            line1_body: line_body,
+            line2,
+            line2_body: line_body,
+            value,
         };
         self.add(c)
     }
@@ -239,35 +218,28 @@ impl SketchVcsInterface {
         self.add(c)
     }
 
-    /// An angle constraint between vector `v1` of `body1` and vector `v2` of `body2`:
-    /// perpendicular, parallel, or the angle `angle` (radians; its sign gives the sense,
-    /// which the angle row does not check). Returns the constraint handle.
+    /// An angle constraint between vector `v1` of `body1` and vector `v2` of `body2` of type
+    /// `ty` (0 the unsigned angle, 1 the same with `v2` reversed, 2 either sense, 3 the
+    /// directed angle), value `angle` (radians) and mode `mode` (0 equal, 1 at most, 2 at
+    /// least); see [`crate::angle`]. Returns the constraint handle.
     ///
     /// # Errors
     /// [`SolverError::InvalidHandle`] for an unknown body.
+    #[allow(clippy::too_many_arguments)]
     pub fn ang_vec_vec(
         &mut self,
         body1: usize,
         v1: Xy,
         body2: usize,
         v2: Xy,
-        kind: AngleKind,
+        ty: u8,
         angle: f64,
+        mode: u8,
     ) -> Result<usize, SolverError> {
         let geom = Self::pair(body1, body2);
         let dir1 = self.local_dir(body1, v1)?;
         let dir2 = self.local_dir(body2, v2)?;
-        let c = match kind {
-            AngleKind::Perpendicular => Constraint2D::Perpendicular { geom, dir1, dir2 },
-            AngleKind::Parallel => Constraint2D::Parallel { geom, dir1, dir2 },
-            AngleKind::Angle => Constraint2D::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value: angle,
-            },
-        };
-        self.add(c)
+        self.add(Constraint2D::angle(geom, dir1, dir2, ty, angle, mode))
     }
 
     /// Point `p` of `point_body` held on the circle of `circle` (centred on that body's
@@ -341,8 +313,10 @@ impl SketchVcsInterface {
             .ok_or(SolverError::InvalidHandle)?;
         self.system
             .set_tolerances(SKETCH_SOLVE_TOLERANCE, SKETCH_SOLVE_TOLERANCE);
-        // A constraint already met goes through the redundancy check and moves nothing;
-        // an unmet one is moved in by the minimum-movement solve.
+        // What changed since the last build is built again first. A constraint already
+        // met then goes through the redundancy check and moves nothing; an unmet one is
+        // moved in by the minimum-movement solve.
+        self.system.rebuild();
         let status = if self.system.check_constraint(handle) == ConstraintStatus::Solved {
             self.system
                 .least_motion_solve(Some(handle), DISTURBANCE_TOLERANCE, true)
@@ -401,7 +375,7 @@ mod tests {
 
     #[test]
     fn local_coordinates_follow_the_body_frame() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let b = s.create_rbody((1.0, 2.0), std::f64::consts::FRAC_PI_2);
         let l = s.local_point(b, (1.0, 3.0)).expect("local");
         assert!((l.x - 1.0).abs() <= TOL && l.y.abs() <= TOL);
@@ -413,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_new_distance_moves_the_free_point_and_a_repeat_is_over_constrained() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let a = s.create_rbody((0.0, 0.0), 0.0);
         s.ground(a).expect("ground");
         let b = s.create_rbody((3.0, 0.0), 0.0);
@@ -434,13 +408,13 @@ mod tests {
 
     #[test]
     fn a_parallel_to_a_grounded_axis_turns_the_line() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let axis = s.create_rbody((0.0, 0.0), 0.0);
         s.ground(axis).expect("ground");
         let line = s.create_rbody((0.0, 0.0), 0.2);
         let dir = (0.2f64.cos(), 0.2f64.sin());
         let h = s
-            .ang_vec_vec(line, dir, axis, (1.0, 0.0), AngleKind::Parallel, 0.0)
+            .ang_vec_vec(line, dir, axis, (1.0, 0.0), 2, 0.0, 0)
             .expect("parallel");
         assert_eq!(s.solve_new(h).expect("solve"), SolveOutcome::Solved);
         let (_, _, a) = s.body_pose(line).expect("pose");
@@ -449,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_triangle_side_no_triangle_can_have_fails() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let a = s.create_rbody((0.0, 0.0), 0.0);
         let b = s.create_rbody((3.0, 0.0), 0.0);
         let c = s.create_rbody((3.0, 4.0), 0.0);
@@ -471,7 +445,7 @@ mod tests {
 
     #[test]
     fn equal_circles_share_the_radius() {
-        let mut s = SketchVcsInterface::new();
+        let mut s = SketchSolverInterface::new();
         let c1 = s.variable_circle((0.0, 0.0), 1.0).expect("c1");
         s.set_invariable(c1, true).expect("fix c1");
         let c2 = s.variable_circle((5.0, 0.0), 2.0).expect("c2");

@@ -33,7 +33,7 @@ own files on their own PC**.
   use different and faster algorithms, data structures and parallelism wherever the outputs
   still match.
 - **GPU acceleration when available.** Linear algebra and vector computation runs on CUDA
-  (NVIDIA) or MLX when the hardware is present, and on the CPU (SIMD) otherwise. All
+  (NVIDIA) when the hardware is present, and on the CPU (SIMD) otherwise. All
   computation goes through one compute layer that picks the backend at run time; the CPU path is
   always available and is the reference implementation. GPU paths must produce results that
   pass the same compatibility rules as the CPU path.

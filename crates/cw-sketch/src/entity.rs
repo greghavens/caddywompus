@@ -501,7 +501,13 @@ impl SketchCurve {
             CurveGeometry::Conic { control_points, .. }
             | CurveGeometry::ControlPointSpline { control_points, .. }
             | CurveGeometry::FixedSpline { control_points, .. } => spline_is_2d(control_points),
-            CurveGeometry::FittedSpline { fit_points, .. } => spline_is_2d(fit_points),
+            // The fitted curve's control points, which overshoot the fit points.
+            CurveGeometry::FittedSpline { fit_points, .. } => {
+                match crate::spline_fit::fitted_spline_curve(&self.curve) {
+                    Some(curve) => spline_is_2d(&curve.control_points()),
+                    None => spline_is_2d(fit_points),
+                }
+            }
         }
     }
     #[must_use]
@@ -804,6 +810,16 @@ impl SketchEntity {
             Self::Point(p) => p.is2d(),
             Self::Curve(c) => c.is2d(),
             Self::Text(t) => t.is2d(),
+        }
+    }
+
+    /// `isFixed` of whichever entity this is.
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        match self {
+            Self::Point(p) => p.is_fixed(),
+            Self::Curve(c) => c.is_fixed(),
+            Self::Text(t) => t.is_fixed(),
         }
     }
 
