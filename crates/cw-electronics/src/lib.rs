@@ -61,6 +61,7 @@ pub mod rule;
 pub mod rules;
 pub mod schematic;
 pub mod scope;
+pub mod spice;
 pub mod stackup;
 pub mod stdsort;
 pub mod units;

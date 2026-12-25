@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 cw-zip = { path = "../cw-zip" }
+fancy-regex = "0.22.0"
 roxmltree = "0.21.2"
 rusqlite = { version = "0.44.0", features = ["bundled", "functions", "hooks", "limits"] }
 
