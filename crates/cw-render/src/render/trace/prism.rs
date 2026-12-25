@@ -219,7 +219,13 @@ pub fn material(p: &dyn Properties) -> Option<Material> {
             bottom_f0: r.color("layered_bottom_f0", V3::ZERO),
             f0: r.scalar("layered_f0", 0.0),
             roughness: r.scalar("layered_roughness", 0.0),
-            fraction: r.f("layered_fraction", 0.0),
+            // A bitmap linked to the fraction is not sampled: the renderer gives the
+            // fraction-0 result whatever the bitmap and the stored value hold.
+            fraction: if r.p.map("layered_fraction").is_some() {
+                0.0
+            } else {
+                r.f("layered_fraction", 0.0)
+            },
             ndf: Ndf::from_type(i32::try_from(r.i("layered_ndf_type", 1)).unwrap_or(1)),
             normal_map: r.normal_map("layered_normal"),
             anisotropy: r.scalar("layered_anisotropy", 0.0),
@@ -310,8 +316,10 @@ pub fn material(p: &dyn Properties) -> Option<Material> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::material::Texture;
     use super::*;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     struct Map(HashMap<&'static str, Value>);
     impl Properties for Map {
@@ -321,6 +329,35 @@ mod tests {
         fn map(&self, _: &str) -> Option<MapSlot> {
             None
         }
+    }
+
+    struct Linked(HashMap<&'static str, Value>, &'static str);
+    impl Properties for Linked {
+        fn value(&self, id: &str) -> Option<Value> {
+            self.0.get(id).cloned()
+        }
+        fn map(&self, id: &str) -> Option<MapSlot> {
+            (id == self.1).then(|| MapSlot::plain(Arc::new(Texture::constant([0.5; 4]))))
+        }
+    }
+
+    #[test]
+    fn a_linked_layer_fraction_renders_as_fraction_zero() {
+        // Layered boxes rendered with a uniform fraction bitmap linked came out as the
+        // fraction-0 box, for bitmaps of 128 and 240 and stored fractions 0 to 1.
+        let props = HashMap::from([
+            ("interior_model", Value::Int(2)),
+            ("layered_fraction", Value::Float(0.75)),
+        ]);
+        let Some(Material::Layered(l)) = material(&Linked(props.clone(), "layered_fraction"))
+        else {
+            panic!("not layered");
+        };
+        assert_eq!(l.fraction, 0.0);
+        let Some(Material::Layered(l)) = material(&Linked(props, "none")) else {
+            panic!("not layered");
+        };
+        assert!((l.fraction - 0.75).abs() < 1.0e-6);
     }
 
     #[test]
