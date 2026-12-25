@@ -1171,6 +1171,36 @@ mod tests {
     }
 
     #[test]
+    fn a_prism_layered_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("PrismLayeredSchema", "Coated");
+        let mut put = |id: &str, ty: ValueType, v: &str| a.push(Property::new(id, ty, None, v));
+        put("layered_diffuse", ValueType::Double3, "0.8 0.6 0.1");
+        put("layered_bottom_f0", ValueType::Double3, "0.2 0.4 0.9");
+        put("layered_f0", ValueType::Double, "0.04");
+        put("layered_fraction", ValueType::Double, "0.25");
+        put("surface_ndf_type", ValueType::Integer, "1");
+        put("surface_roughness", ValueType::Double, "0.6");
+        put("layered_ndf_type", ValueType::Integer, "0");
+        put("layered_roughness", ValueType::Double, "0.5");
+        let form = generic_form(&a, &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        // Expected values computed independently in single precision.
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(
+            d.double3_channels().unwrap(),
+            [
+                0.649_999_976_158_142_1,
+                0.550_000_011_920_929,
+                0.299_999_982_118_606_57
+            ]
+        );
+        assert_eq!(num("generic_diffuse_image_fade"), 0.0);
+        assert_eq!(num("generic_glossiness"), 0.043_816_290_795_803_07);
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
@@ -1185,6 +1215,7 @@ mod tests {
         assert!(has_generic_form("SolidGlassSchema"));
         assert!(has_generic_form("PlasticVinylSchema"));
         assert!(has_generic_form("WallPaintSchema"));
+        assert!(has_generic_form("PrismLayeredSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

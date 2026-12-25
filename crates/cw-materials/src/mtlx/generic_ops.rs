@@ -159,11 +159,8 @@ fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if hi < m { hi } else { m }
 }
 
-/// Glossiness from the surface roughness, by distribution (0 or 1), in single precision.
-#[allow(clippy::cast_possible_truncation)]
-fn prism_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
-    let ndf = i.int("ndf_type")?;
-    let r = i.float("roughness")? as f32;
+/// Glossiness from a roughness, by distribution (0 or 1), in single precision.
+fn glossiness_of(r: f32, ndf: i64) -> Option<f32> {
     let (x, k) = match ndf {
         0 => {
             let x = clamp(r * r, 0.001, 0.7);
@@ -172,13 +169,27 @@ fn prism_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
         1 => (clamp(r * r, 0.001, 1.0), 10.24f32),
         _ => return None,
     };
-    f(clamp((k / x - 20.0) / 180.0, 0.0, 1.0))
+    Some(clamp((k / x - 20.0) / 180.0, 0.0, 1.0))
+}
+
+/// Glossiness from the surface roughness, by distribution (0 or 1), in single precision.
+#[allow(clippy::cast_possible_truncation)]
+fn prism_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    let ndf = i.int("ndf_type")?;
+    let r = i.float("roughness")? as f32;
+    f(glossiness_of(r, ndf)?)
 }
 
 /// The bump amount, read from the texture connected to `surface_normal`: its depth for a
 /// height map (type 0), its normal scale for a normal map (type 1).
 fn prism_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
-    let map = i.linked("surface_normal")?;
+    bump_amount_from(i, "surface_normal")
+}
+
+/// The bump amount read from the texture connected to `property` (see
+/// [`prism_bump_amount`]).
+fn bump_amount_from(i: &Inputs<'_, '_>, property: &str) -> Option<Value> {
+    let map = i.linked(property)?;
     let ty = match i.value_in(&map, "type")? {
         Value::Int(t) => t,
         Value::Bool(b) => i64::from(b),
@@ -707,6 +718,128 @@ fn wall_paint_bitmap_scale_y(i: &Inputs<'_, '_>) -> Option<Value> {
     Some(Value::Measured(300.0, Unit::Inch))
 }
 
+/// `(b - a) t + a` in single precision.
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    (b - a) * t + a
+}
+
+/// The luma of a colour as the reference computes it (see
+/// [`prism_reflectivity_normal`]).
+#[allow(clippy::cast_possible_truncation)]
+fn luma(c: [f64; 3]) -> f32 {
+    let (kr, kg, kb) = (
+        f64::from(0.299f32),
+        f64::from(0.587f32),
+        f64::from(0.114f32),
+    );
+    ((c[1] * kg + c[0] * kr) + c[2] * kb) as f32
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn fraction(i: &Inputs<'_, '_>) -> Option<f32> {
+    Some(i.float("fraction")? as f32)
+}
+
+/// The normal texture in use: the layered one when it has a texture, else the surface's.
+fn layered_normal_property(i: &Inputs<'_, '_>) -> &'static str {
+    if i.linked("layered_normal").is_some() {
+        "layered_normal"
+    } else {
+        "surface_normal"
+    }
+}
+
+fn prism_layered_bump_binding_source_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    fraction(i)?;
+    text(layered_normal_property(i))
+}
+
+fn prism_layered_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    fraction(i)?;
+    bump_amount_from(i, layered_normal_property(i))
+}
+
+fn color_input(i: &Inputs<'_, '_>, input: &str) -> Option<[f64; 3]> {
+    match i.value(input)? {
+        Value::Color(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Neither colour textured: the two blended by the fraction, channel by channel in single
+/// precision. One textured: the other colour. Both: black.
+fn prism_layered_diffuse_color(i: &Inputs<'_, '_>) -> Option<Value> {
+    let c = match (i.is_linked("top_diffuse"), i.is_linked("bottom_f0")) {
+        (false, false) => {
+            let top = color_input(i, "top_diffuse")?;
+            let bottom = color_input(i, "bottom_f0")?;
+            let t = fraction(i)?;
+            #[allow(clippy::cast_possible_truncation)]
+            std::array::from_fn(|k| f64::from(lerp(top[k] as f32, bottom[k] as f32, t)))
+        }
+        (false, true) => color_input(i, "top_diffuse")?,
+        (true, false) => color_input(i, "bottom_f0")?,
+        (true, true) => [0.0; 3],
+    };
+    Some(Value::Color(c))
+}
+
+fn prism_layered_diffuse_image_fade(i: &Inputs<'_, '_>) -> Option<Value> {
+    let (top, bottom) = (i.is_linked("top_diffuse"), i.is_linked("bottom_f0"));
+    let t = fraction(i)?;
+    f(match (top, bottom) {
+        (false, false) => 0.0,
+        (false, true) => t,
+        (true, false) => 1.0 - t,
+        (true, true) => 1.0,
+    })
+}
+
+/// The property holding the diffuse texture: the textured one of the two, or by the
+/// fraction when both are textured (top up to one half).
+fn prism_layered_diffuse_map(i: &Inputs<'_, '_>) -> Option<Value> {
+    let input = match (i.is_linked("top_diffuse"), i.is_linked("bottom_f0")) {
+        (false, false) => return None,
+        (false, true) => "bottom_f0",
+        (true, false) => "top_diffuse",
+        (true, true) => {
+            if fraction(i)? <= 0.5 {
+                "top_diffuse"
+            } else {
+                "bottom_f0"
+            }
+        }
+    };
+    text(i.source_name(input)?)
+}
+
+/// The fraction itself when the bottom colour is textured, else the layered F0 blended
+/// toward the bottom colour's luma.
+#[allow(clippy::cast_possible_truncation)]
+fn prism_layered_reflectivity_normal(i: &Inputs<'_, '_>) -> Option<Value> {
+    let bottom_linked = i.is_linked("bottom_f0");
+    let t = fraction(i)?;
+    if bottom_linked {
+        return f(t);
+    }
+    let f0 = i.float("layered_f0")? as f32;
+    let bottom = color_input(i, "bottom_f0")?;
+    f(lerp(f0, luma(bottom), t))
+}
+
+/// The surface and layered glossiness blended by the fraction.
+#[allow(clippy::cast_possible_truncation)]
+fn prism_layered_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    let ndf = i.int("surface_ndf_type")?;
+    let r = i.float("surface_roughness")? as f32;
+    let layered_ndf = i.int("layered_ndf_type")?;
+    let layered_r = i.float("layered_roughness")? as f32;
+    let t = fraction(i)?;
+    let a = glossiness_of(r, ndf)?;
+    let b = glossiness_of(layered_r, layered_ndf)?;
+    f(lerp(a, b, t))
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -769,6 +902,22 @@ const OPERATORS: &[(&str, Operator)] = &[
     ),
     ("PrismCommonCutoutPropertyName", prism_cutout_property_name),
     ("PrismCommonGlossiness", prism_glossiness),
+    ("PrismLayeredBumpAmount", prism_layered_bump_amount),
+    (
+        "PrismLayeredBumpMapBindingSrcName",
+        prism_layered_bump_binding_source_name,
+    ),
+    ("PrismLayeredDiffuseColor", prism_layered_diffuse_color),
+    (
+        "PrismLayeredDiffuseImageFade",
+        prism_layered_diffuse_image_fade,
+    ),
+    ("PrismLayeredDiffuseMap", prism_layered_diffuse_map),
+    ("PrismLayeredGlossiness", prism_layered_glossiness),
+    (
+        "PrismLayeredReflectivityNormal",
+        prism_layered_reflectivity_normal,
+    ),
     ("PrismMetalDiffuseColor", prism_metal_diffuse_color),
     ("PrismMetalDiffuseImageFade", prism_metal_diffuse_image_fade),
     ("PrismMetalDiffuseMap", prism_metal_diffuse_map),
