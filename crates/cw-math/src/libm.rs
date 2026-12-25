@@ -87,6 +87,14 @@ pub fn sin(x: f64) -> f64 {
     ::libm::sin(x)
 }
 
+/// `x` raised to `y` with the reference platform's C runtime rounding (Arm's
+/// optimized-routines `pow` without fused multiply-add).
+#[inline]
+#[must_use]
+pub fn pow(x: f64, y: f64) -> f64 {
+    crate::libm_pow::pow(x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::acos;
@@ -128,6 +136,106 @@ mod tests {
             let x = f64::from_bits(x);
             assert_eq!(super::cos(x).to_bits(), c, "cos {x}");
             assert_eq!(super::sin(x).to_bits(), s, "sin {x}");
+        }
+    }
+
+    /// `pow` against the reference platform's C runtime, recorded on random and special
+    /// inputs (base, exponent, result as bit patterns).
+    #[test]
+    fn pow_matches_the_recorded_runtime() {
+        let cases: [(u64, u64, u64); 88] = [
+            (0x40369fdc35a04548, 0xbfca6178949fc4e0, 0x3fe0d35e2de21a6d),
+            (0x404164c6d3521b2e, 0xbfd064530fcd7d44, 0x3fd9c93fa716430f),
+            (0x402aab2fd83aaf1b, 0x3fc277e576114930, 0x3ff7402b817306c6),
+            (0x40240c66ee3c0c6b, 0xbfdd041adc713724, 0x3fd681ee4006a7a0),
+            (0x4045205d9e1bdd31, 0x3f8a4ce8ed0b6f00, 0x3ff0c9bb116d9e4c),
+            (0x40372b915f62ed64, 0x3fbcd619a4eb5366, 0x3ff6cbe7b1572b6f),
+            (0x404122b9e1776246, 0xbfefbb5e16b1238a, 0x3f9ec6f63fafcbed),
+            (0x4021b6679fdaaebb, 0x3ffaaa6922d14210, 0x4042f3c84aed3113),
+            (0x4021e5a1da87850f, 0x3fb644b262090644, 0x3ff35c32a9d20417),
+            (0x40345257c386a0a2, 0x3fce386dcbc0d3dd, 0x400049fe020d038b),
+            (0x4048e074ffb5f820, 0x3fe95f5c7c193201, 0x403626b1db7e92cb),
+            (0x4037b8616a835550, 0x3fe1c341ec96bd8a, 0x4017318fa7703292),
+            (0x3fca813331870635, 0xbfeaf5e1e277cce6, 0x400e262f72a7df63),
+            (0x403dedc23f292de3, 0x40018dc957728220, 0x409b154d84705fc3),
+            (0x402abd0e943181a4, 0xbfef64db126235b6, 0x3fb41cb9593f7d68),
+            (0x40299f02f196b0df, 0xbfedce0f06828064, 0x3fb7cdc740ac3103),
+            (0x40253c35037e7451, 0xbf7be86d70ede900, 0x3fef7d30a625c9fc),
+            (0x402e6f90164be21e, 0x3fd116b46728fa32, 0x40008cbc5feac3b3),
+            (0x403ee1b966ecb8c2, 0x3fbfe1e84b424e2c, 0x3ff886f91e337a21),
+            (0x404301272a8e3509, 0xbfe1b9a97334db88, 0x3fc11077524e3b58),
+            (0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+            (0x7ff0000000000000, 0xc090ca0000000000, 0x0000000000000000),
+            (0x3fefffffffffffff, 0x7ff8000000000000, 0x7ff8000000000000),
+            (0x0f707ca804959801, 0xbfde27f1383d67e0, 0x56c89d3a184b8ef7),
+            (0x2c689aa31285aa10, 0x4016000000000000, 0x0000000000000000),
+            (0xb9a228891d679f5c, 0xc06ca00000000000, 0xfff0000000000000),
+            (0x2485ba0c51e8533c, 0x4062a00000000000, 0x0000000000000000),
+            (0x2215cdbd31bf0cf9, 0x3fea31b19b4a0228, 0x27810a4f50e5b6d2),
+            (0xbff92cc15d828408, 0x3fff78bb494e47b4, 0xfff8000000000000),
+            (0x52105b4f87fab9c0, 0xc075900000000000, 0x0000000000000000),
+            (0xb6acf85c58342f30, 0x4004000000000000, 0xfff8000000000000),
+            (0x01e54cbd8fdcb4da, 0xc0830a82ed6324ce, 0x7ff0000000000000),
+            (0x16baffc5a7ef7dc8, 0xbff8000000000000, 0x7dbd3263ce58ce07),
+            (0xc00ec8e79720e552, 0xc060e00000000000, 0xaf8744ee1ce82e00),
+            (0x4856b7bab22dc94b, 0x3ffa6d824473a36c, 0x4dd1f99aa6ed94d4),
+            (0x943fd62790e95cda, 0xc0642a7bb25fdb04, 0xfff8000000000000),
+            (0xf2829551e0a4c08b, 0xc080830ef748aada, 0xfff8000000000000),
+            (0xf2ebb1355d9d16f2, 0x3f963bc2a588a900, 0xfff8000000000000),
+            (0xc020ce9e52cc854c, 0xc062400000000000, 0x23e8d4f18b464103),
+            (0x816e460f640214c3, 0x3feb76cb90e51544, 0xfff8000000000000),
+            (0x0f9f90c44eee3ea0, 0x408b5b927cae8940, 0x0000000000000000),
+            (0x4015b3f900369bec, 0x4065695d88cdf710, 0x5a0e5b37bae1867c),
+            (0x905e3560d6a27212, 0xc06c200000000000, 0xfff0000000000000),
+            (0xc00fe9a15841b154, 0xc0911ede8299724a, 0xfff8000000000000),
+            (0x5e378a7ceee9a236, 0x3ff8000000000000, 0x6d5c8dfc1a36e8d1),
+            (0x685e538a5154345c, 0xc04c800000000000, 0x0000000000000000),
+            (0xae7d06215f5dffc8, 0xc00c000000000000, 0xfff8000000000000),
+            (0x8000000000000001, 0x3ff8000000000000, 0xfff8000000000000),
+            (0x34c8de1c7f3a4840, 0xc04d000000000000, 0x7ff0000000000000),
+            (0x4020f0d16a3d03b8, 0xc0901a5f30279b35, 0x0000000000000000),
+            (0x74dea6d30e41e633, 0x4085ee9b91b78baa, 0x7ff0000000000000),
+            (0xc017f0cc9674dd54, 0xc00c000000000000, 0xfff8000000000000),
+            (0x4420afe85fd83f54, 0xc0781e3a85487724, 0x0000000000000000),
+            (0x6da6967c3f991f9e, 0xc075600000000000, 0x0000000000000000),
+            (0xc019d11505be7b36, 0x3fe0000000000000, 0xfff8000000000000),
+            (0x400222055f4403fc, 0xc00c000000000000, 0x3fad345add702fa2),
+            (0xd3273a5654fa52a4, 0xbfe26fd2d1d57d38, 0xfff8000000000000),
+            (0x528a5d08f4b81d24, 0x4012000000000000, 0x7ff0000000000000),
+            (0x79cebd2322340b58, 0x4063e00000000000, 0x7ff0000000000000),
+            (0x401f4ef986132d78, 0x3fcadeb5d4197f60, 0x3ff8a4cb355891a2),
+            (0x4f4c751d1e0d26b8, 0x406a600000000000, 0x7ff0000000000000),
+            (0xbfe5341101800de0, 0x40771a8351823c10, 0xfff8000000000000),
+            (0xe66617aa457a2ea0, 0xc00c000000000000, 0xfff8000000000000),
+            (0x60f64b97aa6f8486, 0x3ff3c937e0043812, 0x68c71b3f7c6cdec4),
+            (0xa9fc9cc4d8901f6b, 0xc073700000000000, 0xfff0000000000000),
+            (0x131cde76cbe0e1da, 0xbfea730029dc4d38, 0x64faebb5e6ffa087),
+            (0xbdd73565f2ce1780, 0x406cc00000000000, 0x0000000000000000),
+            (0x03bda7021136c604, 0x3ff8000000000000, 0x0000000000000000),
+            (0xf9e0c4f412c2aef0, 0x40880858ee0d9b80, 0xfff8000000000000),
+            (0xc01c78eb7f1e1644, 0xbfedab6602935358, 0xfff8000000000000),
+            (0xd4f8b9e0318d23d4, 0xbfc61b9ca68d8030, 0xfff8000000000000),
+            (0x2638fc337bd94279, 0x3fe1de42bf0c0a00, 0x3193c76337c6dcea),
+            (0xc0119cc9223958f7, 0xc075100000000000, 0x92e3f0eddddbd0c5),
+            (0x5b71815607321b1a, 0xbfe3bf99f2a1a7f8, 0x2ef4ce1657c525a4),
+            (0xc00fe3d6502a84ea, 0x40809b556bca8862, 0xfff8000000000000),
+            (0xbfbfdf3a5305d980, 0x3fdd27be7d6b4ae0, 0xfff8000000000000),
+            (0x4002f51d85474a00, 0xc070800000000000, 0x2b651e3b76bad5ae),
+            (0x6564179ea4eb4a8a, 0xc08d174aaee27ea0, 0x0000000000000000),
+            (0xf1c939b7c66006f6, 0x405da260da62c680, 0xfff8000000000000),
+            (0x4020180b68b03e64, 0x407e3550589c7f48, 0x7ff0000000000000),
+            (0x1b55b1e7a1d6bbc8, 0xc074b00000000000, 0x7ff0000000000000),
+            (0x4019a313f8877060, 0x408a97d9f4d36ddc, 0x7ff0000000000000),
+            (0xbff9ebca161846c0, 0xbfebbad8297ae700, 0xfff8000000000000),
+            (0x35e79147b2699014, 0xc012000000000000, 0x6d0faf5dc3d2b2d1),
+            (0xc4b035970b27895a, 0x400c000000000000, 0xfff8000000000000),
+            (0xc010a15a7a6fd794, 0xbff376da51b68ed6, 0xfff8000000000000),
+            (0x2c88df7809d09fb8, 0x408e7c06b41d0244, 0x0000000000000000),
+            (0xa977b3c728e81c68, 0xc00c000000000000, 0xfff8000000000000),
+        ];
+        for (x, y, r) in cases {
+            let (x, y) = (f64::from_bits(x), f64::from_bits(y));
+            assert_eq!(super::pow(x, y).to_bits(), r, "pow({x:e}, {y:e})");
         }
     }
 }

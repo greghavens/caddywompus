@@ -24,6 +24,7 @@ pub mod error;
 pub mod eval;
 pub mod interval;
 pub mod libm;
+mod libm_pow;
 pub mod matrix3;
 pub mod matrix4;
 pub mod obb;
