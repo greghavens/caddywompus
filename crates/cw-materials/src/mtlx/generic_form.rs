@@ -885,6 +885,72 @@ mod tests {
         assert_eq!(d.double3_channels().unwrap(), [0.25, 0.5, 0.75]);
     }
 
+    fn water(ty: &str, color: &str) -> Asset {
+        let mut a = Asset::new("WaterSchema", "Pool");
+        a.push(Property::new("water_type", ValueType::Integer, None, ty));
+        a.push(Property::new(
+            "water_tint_enable",
+            ValueType::Integer,
+            None,
+            color,
+        ));
+        a.push(Property::new(
+            "water_tint_color",
+            ValueType::Double3,
+            None,
+            "0.1 0.2 0.3",
+        ));
+        a.push(Property::new(
+            "water_bump_amount",
+            ValueType::Double,
+            None,
+            "0.9",
+        ));
+        a
+    }
+
+    #[test]
+    fn a_water_appearance_gets_its_generic_form() {
+        let form = generic_form(&water("2", "7"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_transparency"), f64::from(0.6f32));
+        assert_eq!(num("generic_bump_amount"), f64::from(0.3f32));
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(d.double3_channels().unwrap(), [0.1, 0.2, 0.3]);
+
+        // A preset colour choice, and a choice (2) that keeps the type's base colour.
+        let form = generic_form(&water("1", "5"), &none).unwrap();
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(
+            d.double3_channels().unwrap(),
+            [
+                0x3fc2_8f5c_28f5_c28f,
+                0x3fc4_9ba5_e353_f7cf,
+                0x3fb1_26e9_78d4_fdf4
+            ]
+            .map(f64::from_bits)
+        );
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_transparency").unwrap().value,
+            f64::from(0.45f32)
+        );
+        assert_eq!(g.measured("generic_bump_amount").unwrap().value, 0.0);
+        let form = generic_form(&water("2", "2"), &none).unwrap();
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(
+            d.double3_channels().unwrap(),
+            [
+                0x3fa9_9999_9999_999a,
+                0x3fc3_126e_978d_4fdf,
+                0x3fcf_1a9f_be76_c8b4
+            ]
+            .map(f64::from_bits)
+        );
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -895,6 +961,7 @@ mod tests {
         assert!(has_generic_form("PrismOpaqueSchema"));
         assert!(has_generic_form("PrismMetalSchema"));
         assert!(has_generic_form("HardwoodSchema"));
+        assert!(has_generic_form("WaterSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

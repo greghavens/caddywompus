@@ -316,6 +316,111 @@ fn hardwood_bump_map(i: &Inputs<'_, '_>) -> Option<Value> {
     }
 }
 
+/// A colour stored as three double bit patterns.
+fn bits3(c: [u64; 3]) -> Value {
+    Value::Color(c.map(f64::from_bits))
+}
+
+/// A fixed amount by water type (0 to 4); the user's bump amount must be present but is
+/// replaced.
+fn water_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    i.value("bump_amount")?;
+    match i.int("type")? {
+        0 => f(0.2),
+        1 => f(0.0),
+        2 => f(0.3),
+        3 | 4 => f(0.15),
+        _ => None,
+    }
+}
+
+fn water_bump_map_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    i.value("asset_name")
+}
+
+fn water_bump_map_asset_bindings(i: &Inputs<'_, '_>) -> Option<Value> {
+    i.value("bindings_name")
+}
+
+/// The noise size by water type (0 to 4).
+fn water_bump_map_asset_noise_size(i: &Inputs<'_, '_>) -> Option<Value> {
+    let v = match i.int("type")? {
+        0..=2 => 8.0,
+        3 => 15.0,
+        4 => 25.0,
+        _ => return None,
+    };
+    Some(Value::Float(v))
+}
+
+/// The base colour by water type (0 to 4), replaced by the colour choice: a preset (0,
+/// 1, 4, 5, 6) or the custom colour (7); other choices keep the base colour.
+fn water_diffuse_color(i: &Inputs<'_, '_>) -> Option<Value> {
+    let base = match i.int("type")? {
+        0 => [
+            0x3fda_8f5c_28f5_c28f,
+            0x3fee_76c8_b439_5810,
+            0x3feb_1a9f_be76_c8b4,
+        ],
+        1 => [
+            0x3fb8_e8a7_1de6_9ad4,
+            0x3fb8_ce70_3afb_7e91,
+            0x3fb7_e282_40b7_8034,
+        ],
+        2 => [
+            0x3fa9_9999_9999_999a,
+            0x3fc3_126e_978d_4fdf,
+            0x3fcf_1a9f_be76_c8b4,
+        ],
+        3 | 4 => [
+            0x3fee_e147_ae14_7ae1,
+            0x3fef_5c28_f5c2_8f5c,
+            0x3fef_7ced_9168_72b0,
+        ],
+        _ => return None,
+    };
+    let preset = match i.int("color")? {
+        0 => [
+            0x3fda_9fbe_76c8_b439,
+            0x3fee_7ef9_db22_d0e5,
+            0x3feb_1a9f_be76_c8b4,
+        ],
+        1 => [
+            0x3fe5_9999_9999_999a,
+            0x3fe5_f3b6_45a1_cac1,
+            0x3fe1_d2f1_a9fb_e76d,
+        ],
+        4 => [
+            0x3fdd_6041_8937_4bc7,
+            0x3fdb_d70a_3d70_a3d7,
+            0x3fc8_9374_bc6a_7efa,
+        ],
+        5 | 6 => [
+            0x3fc2_8f5c_28f5_c28f,
+            0x3fc4_9ba5_e353_f7cf,
+            0x3fb1_26e9_78d4_fdf4,
+        ],
+        7 => {
+            return match i.value("custom_color")? {
+                Value::Color(c) => Some(Value::Color(c)),
+                _ => None,
+            };
+        }
+        _ => base,
+    };
+    Some(bits3(preset))
+}
+
+/// Transparency by water type (0 to 4).
+fn water_transparency(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("type")? {
+        0 | 3 | 4 => f(0.8),
+        1 => f(0.45),
+        2 => f(0.6),
+        _ => None,
+    }
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -360,6 +465,15 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("StoneBumpMapAmountSpider", bump_amount),
     ("StoneBumpMapPropertyNameSpider", stone_bump_property_name),
     ("StoneReflGloss", stone_refl_gloss),
+    ("WaterBumpAmount", water_bump_amount),
+    ("WaterBumpMapAssetBindings", water_bump_map_asset_bindings),
+    ("WaterBumpMapAssetName", water_bump_map_asset_name),
+    (
+        "WaterBumpMapAssetNoiseSize",
+        water_bump_map_asset_noise_size,
+    ),
+    ("WaterDiffuseColor", water_diffuse_color),
+    ("WaterTransparency", water_transparency),
 ];
 
 /// Function names the reference rules use but the reference does not implement: their
