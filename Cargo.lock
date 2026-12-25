@@ -2301,6 +2301,7 @@ dependencies = [
  "cw-features",
  "cw-geom",
  "cw-math",
+ "cw-translators",
  "cw-units",
  "exr",
  "image",
