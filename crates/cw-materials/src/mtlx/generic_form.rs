@@ -643,11 +643,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stone_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("StoneSchema", "Granite");
+        a.push(Property::new(
+            "stone_application",
+            ValueType::Integer,
+            None,
+            "2",
+        ));
+        a.push(Property::new(
+            "stone_pattern",
+            ValueType::Integer,
+            None,
+            "1",
+        ));
+        a.push(Property::new(
+            "stone_pattern_amount",
+            ValueType::Double,
+            None,
+            "0.7",
+        ));
+        a.push(Property::new(
+            "stone_bump_amount",
+            ValueType::Double,
+            None,
+            "0.2",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.2f32));
+        assert_eq!(num("generic_glossiness"), f64::from(0.425f32));
+        assert_eq!(num("generic_bump_amount"), f64::from(0.7f32));
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
         assert!(has_generic_form("GlazingSchema"));
         assert!(has_generic_form("MasonryCMUSchema"));
+        assert!(has_generic_form("StoneSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

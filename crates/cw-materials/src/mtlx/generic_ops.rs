@@ -33,7 +33,7 @@ fn ceramic_refl_gloss(i: &Inputs<'_, '_>) -> Option<Value> {
 /// The bump amount: `pattern_amount` when the pattern is 1, else `bump_amount`, rounded
 /// to single precision.
 #[allow(clippy::cast_possible_truncation)]
-fn ceramic_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+fn bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
     let input = if i.int("pattern")? == 1 {
         "pattern_amount"
     } else {
@@ -42,13 +42,35 @@ fn ceramic_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
     f(i.float(input)? as f32)
 }
 
-fn ceramic_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
+/// The class's pattern map when the pattern is 1, else its bump map.
+fn bump_property_name(i: &Inputs<'_, '_>, pattern: &str, bump: &str) -> Option<Value> {
     let name = if i.int("pattern")? == 1 {
-        "ceramic_pattern_map"
+        pattern
     } else {
-        "ceramic_bump_map"
+        bump
     };
     Some(Value::Text(name.into()))
+}
+
+fn ceramic_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    bump_property_name(i, "ceramic_pattern_map", "ceramic_bump_map")
+}
+
+fn stone_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    bump_property_name(i, "stone_pattern_map", "stone_bump_map")
+}
+
+/// A lookup by `application`, 0 to 3.
+fn by_application(i: &Inputs<'_, '_>, table: &[f32; 4]) -> Option<Value> {
+    f(*table.get(usize::try_from(i.int("application")?).ok()?)?)
+}
+
+fn stone_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_application(i, &[0.15, 0.125, 0.2, 0.1])
+}
+
+fn stone_refl_gloss(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_application(i, &[0.8, 0.5, 0.425, 0.2])
 }
 
 /// The property mapped to `round_corners_radius`, when round corners are on.
@@ -131,7 +153,7 @@ fn glazing_transmittance_map(i: &Inputs<'_, '_>) -> Option<Value> {
 }
 
 const OPERATORS: &[(&str, Operator)] = &[
-    ("CeramicBumpMapAmountSpider", ceramic_bump_amount),
+    ("CeramicBumpMapAmountSpider", bump_amount),
     (
         "CeramicBumpMapPropertyNameSpider",
         ceramic_bump_property_name,
@@ -144,6 +166,10 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("GlazingTransmittanceMapSpider", glazing_transmittance_map),
     ("MasonryCMUBrdf0DegreeRefl", masonry_cmu_brdf_0_degree_refl),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
+    ("StoneBrdf0DegreeRefl", stone_brdf_0_degree_refl),
+    ("StoneBumpMapAmountSpider", bump_amount),
+    ("StoneBumpMapPropertyNameSpider", stone_bump_property_name),
+    ("StoneReflGloss", stone_refl_gloss),
 ];
 
 /// Function names the reference rules use but the reference does not implement: their
