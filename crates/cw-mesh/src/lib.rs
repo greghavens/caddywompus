@@ -35,9 +35,11 @@ pub mod error;
 pub mod features;
 pub mod hull;
 pub mod mesh_data;
+pub(crate) mod octree;
+pub mod query;
 pub mod readers;
 
-pub use body::{MeshBodies, MeshBody, MeshBodyList};
+pub use body::{DisplayOverride, MeshBodies, MeshBody, MeshBodyList};
 pub use enums::{
     MeshCombineAlgorithmTypes, MeshCombineOperationTypes, MeshConvertAccuracyTypes,
     MeshConvertMethodTypes, MeshConvertOperationTypes, MeshConvertResolutionTypes,
