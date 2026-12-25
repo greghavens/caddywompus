@@ -1068,6 +1068,46 @@ mod tests {
         }));
     }
 
+    fn plastic_vinyl(ty: &str, application: &str) -> Asset {
+        let mut a = Asset::new("PlasticVinylSchema", "Vinyl");
+        a.push(Property::new(
+            "plasticvinyl_type",
+            ValueType::Integer,
+            None,
+            ty,
+        ));
+        a.push(Property::new(
+            "plasticvinyl_application",
+            ValueType::Integer,
+            None,
+            application,
+        ));
+        a
+    }
+
+    #[test]
+    fn a_plastic_vinyl_appearance_gets_its_generic_form() {
+        let form = generic_form(&plastic_vinyl("1", "2"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.15f32));
+        assert_eq!(num("generic_transparency"), f64::from(0.875f32));
+        assert_eq!(
+            num("generic_refraction_translucency_weight"),
+            f64::from(0.4f32)
+        );
+        assert_eq!(num("generic_glossiness"), f64::from(0.2f32));
+
+        let form = generic_form(&plastic_vinyl("2", "2"), &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            f64::from(0.075f32)
+        );
+        assert_eq!(g.measured("generic_transparency").unwrap().value, 0.0);
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -1081,6 +1121,7 @@ mod tests {
         assert!(has_generic_form("WaterSchema"));
         assert!(has_generic_form("MetallicPaintSchema"));
         assert!(has_generic_form("SolidGlassSchema"));
+        assert!(has_generic_form("PlasticVinylSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

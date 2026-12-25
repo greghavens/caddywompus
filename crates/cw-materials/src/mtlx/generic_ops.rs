@@ -567,6 +567,31 @@ fn solidglass_noise_type(i: &Inputs<'_, '_>) -> Option<Value> {
     Some(Value::Int(if glass_bumped(i)? == 1 { 2 } else { 0 }))
 }
 
+fn plastic_vinyl_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_type_application(i, &[[0.1, 0.1, 0.15], [0.15, 0.1, 0.15], [0.1, 0.1, 0.075]])
+}
+
+fn plastic_vinyl_refr_gloss(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_type_application(
+        i,
+        &[[0.95, 0.45, 0.2], [0.95, 0.45, 0.2], [0.465, 0.465, 0.2]],
+    )
+}
+
+fn plastic_vinyl_transparency(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_type_application(i, &[[0.0; 3], [0.975, 0.95, 0.875], [0.0; 3]])
+}
+
+/// Type 1, application 3 or more, reports success without writing: the destination
+/// stays as it was, as when declining.
+fn plastic_vinyl_refr_translucency(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_type_application(i, &[[0.0; 3], [0.0, 0.175, 0.4], [0.0; 3]])
+}
+
+fn plastic_vinyl_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    bump_property_name(i, "plasticvinyl_pattern_map", "plasticvinyl_bump_map")
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -601,6 +626,21 @@ const OPERATORS: &[(&str, Operator)] = &[
     (
         "MetallicpaintReflectivityAt90Deg",
         metallicpaint_reflectivity_at_90deg,
+    ),
+    (
+        "PlasticVinylBrdf0DegreeRefl",
+        plastic_vinyl_brdf_0_degree_refl,
+    ),
+    ("PlasticVinylBumpMapAmountSpider", bump_amount),
+    ("PlasticVinylRefrGloss", plastic_vinyl_refr_gloss),
+    (
+        "PlasticVinylRefrTranslucency",
+        plastic_vinyl_refr_translucency,
+    ),
+    ("PlasticVinylTransparency", plastic_vinyl_transparency),
+    (
+        "PlasticvinylBumpMapPropertyNameSpider",
+        plastic_vinyl_bump_property_name,
     ),
     ("PrismCommonBumpAmount", prism_bump_amount),
     ("PrismCommonBumpMapAssetName", prism_bump_map_asset_name),
