@@ -226,6 +226,21 @@ impl Inputs<'_, '_> {
         }
     }
 
+    /// The texture connected to a property of the appearance, when there is one.
+    #[must_use]
+    pub fn linked(&self, property: &str) -> Option<Asset> {
+        Props::new(self.source)
+            .link(property)
+            .and_then(|l| (self.eval.resolve)(l))
+    }
+
+    /// The value of an input read from another asset (such as a connected texture).
+    #[must_use]
+    pub fn value_in(&self, asset: &Asset, input: &str) -> Option<Value> {
+        let m = self.maps.iter().find(|m| m.destination == input)?;
+        self.eval.read(asset, m, self.depth)
+    }
+
     /// The name of the appearance property mapped to an input.
     #[must_use]
     pub fn source_name(&self, input: &str) -> Option<&str> {
@@ -679,12 +694,91 @@ mod tests {
     }
 
     #[test]
+    fn a_prism_opaque_appearance_gets_its_glossiness_and_bump() {
+        let gloss = |ndf: &str, r: &str| {
+            let mut a = Asset::new("PrismOpaqueSchema", "Paint");
+            a.push(Property::new(
+                "surface_ndf_type",
+                ValueType::Integer,
+                None,
+                ndf,
+            ));
+            a.push(Property::new(
+                "surface_roughness",
+                ValueType::Double,
+                None,
+                r,
+            ));
+            let form = generic_form(&a, &none).unwrap();
+            Props::new(&form.generic)
+                .measured("generic_glossiness")
+                .unwrap()
+                .value
+        };
+        // Expected values computed independently in single precision.
+        assert_eq!(gloss("0", "0.5"), f64::from(f32::from_bits(0x3d0d_6980)));
+        assert_eq!(gloss("1", "0.3"), f64::from(f32::from_bits(0x3f05_5f72)));
+        assert_eq!(gloss("0", "0.05"), 1.0);
+        assert!(gloss_declines("2"));
+
+        // The bump amount comes from the normal-map texture: its normal scale.
+        let mut a = Asset::new("PrismOpaqueSchema", "Bumpy");
+        a.push(Property::new(
+            "surface_normal",
+            ValueType::Link,
+            None,
+            "tex",
+        ));
+        let tex = |_: &Property| {
+            let mut t = Asset::new("BumpMapSchema", "tex");
+            t.push(Property::new("bumpmap_Type", ValueType::Integer, None, "1"));
+            t.push(Property::new(
+                "bumpmap_NormalScale",
+                ValueType::Double,
+                None,
+                "0.75",
+            ));
+            Some(t)
+        };
+        let form = generic_form(&a, &tex).unwrap();
+        assert_eq!(
+            Props::new(&form.generic)
+                .measured("generic_bump_amount")
+                .unwrap()
+                .value,
+            0.75
+        );
+    }
+
+    fn gloss_declines(ndf: &str) -> bool {
+        let mut a = Asset::new("PrismOpaqueSchema", "Odd");
+        a.push(Property::new(
+            "surface_ndf_type",
+            ValueType::Integer,
+            None,
+            ndf,
+        ));
+        a.push(Property::new(
+            "surface_roughness",
+            ValueType::Double,
+            None,
+            "0.5",
+        ));
+        generic_form(&a, &none)
+            .unwrap()
+            .generic
+            .get("generic_glossiness")
+            .is_none()
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
         assert!(has_generic_form("GlazingSchema"));
         assert!(has_generic_form("MasonryCMUSchema"));
         assert!(has_generic_form("StoneSchema"));
+        assert!(has_generic_form("PrismOpaqueSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

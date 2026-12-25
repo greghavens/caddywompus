@@ -152,6 +152,70 @@ fn glazing_transmittance_map(i: &Inputs<'_, '_>) -> Option<Value> {
     Some(Value::Text(i.source_name("transmittance_map")?.into()))
 }
 
+/// `min(hi, lo <= x ? x : lo)`, the reference's single-precision clamp.
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    let m = if lo > x { lo } else { x };
+    if hi < m { hi } else { m }
+}
+
+/// Glossiness from the surface roughness, by distribution (0 or 1), in single precision.
+#[allow(clippy::cast_possible_truncation)]
+fn prism_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    let ndf = i.int("ndf_type")?;
+    let r = i.float("roughness")? as f32;
+    let (x, k) = match ndf {
+        0 => {
+            let x = clamp(r * r, 0.001, 0.7);
+            (x * x, 1.6384f32)
+        }
+        1 => (clamp(r * r, 0.001, 1.0), 10.24f32),
+        _ => return None,
+    };
+    f(clamp((k / x - 20.0) / 180.0, 0.0, 1.0))
+}
+
+/// The bump amount, read from the texture connected to `surface_normal`: its depth for a
+/// height map (type 0), its normal scale for a normal map (type 1).
+fn prism_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    let map = i.linked("surface_normal")?;
+    let ty = match i.value_in(&map, "type")? {
+        Value::Int(t) => t,
+        Value::Bool(b) => i64::from(b),
+        _ => return None,
+    };
+    let input = match ty {
+        0 => "depth",
+        1 => "normal_scale",
+        _ => return None,
+    };
+    match i.value_in(&map, input)? {
+        Value::Float(v) => Some(Value::Float(v)),
+        #[allow(clippy::cast_precision_loss)]
+        Value::Int(v) => Some(Value::Float(v as f64)),
+        _ => None,
+    }
+}
+
+fn text(s: &str) -> Option<Value> {
+    Some(Value::Text(s.into()))
+}
+
+fn prism_bump_map_asset_name(_: &Inputs<'_, '_>) -> Option<Value> {
+    text("UnifiedBitmap")
+}
+
+fn prism_bump_map_bindings_name(_: &Inputs<'_, '_>) -> Option<Value> {
+    text("bump_map_unifiedbitmap")
+}
+
+fn prism_bump_map_binding_source_name(_: &Inputs<'_, '_>) -> Option<Value> {
+    text("surface_normal")
+}
+
+fn prism_cutout_property_name(_: &Inputs<'_, '_>) -> Option<Value> {
+    text("surface_cutout")
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -165,6 +229,18 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("GlazingRefrColor", glazing_refr_color),
     ("GlazingTransmittanceMapSpider", glazing_transmittance_map),
     ("MasonryCMUBrdf0DegreeRefl", masonry_cmu_brdf_0_degree_refl),
+    ("PrismCommonBumpAmount", prism_bump_amount),
+    ("PrismCommonBumpMapAssetName", prism_bump_map_asset_name),
+    (
+        "PrismCommonBumpMapBindingSrcName",
+        prism_bump_map_binding_source_name,
+    ),
+    (
+        "PrismCommonBumpMapBindingsName",
+        prism_bump_map_bindings_name,
+    ),
+    ("PrismCommonCutoutPropertyName", prism_cutout_property_name),
+    ("PrismCommonGlossiness", prism_glossiness),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
     ("StoneBrdf0DegreeRefl", stone_brdf_0_degree_refl),
     ("StoneBumpMapAmountSpider", bump_amount),
