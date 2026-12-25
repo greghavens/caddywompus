@@ -604,6 +604,161 @@ fn plastic_vinyl_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
     bump_property_name(i, "plasticvinyl_pattern_map", "plasticvinyl_bump_map")
 }
 
+/// `finish` (0 to 4) and `application` (0 to 2) of a concrete appearance.
+fn concrete_finish_sealant(i: &Inputs<'_, '_>) -> Option<(i64, i64)> {
+    let finish = i.int("finish")?;
+    let sealant = i.int("application")?;
+    ((0..=4).contains(&finish) && (0..=2).contains(&sealant)).then_some((finish, sealant))
+}
+
+fn concrete_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    match concrete_finish_sealant(i)? {
+        (0 | 1 | 4, 0) => f(0.05),
+        (2, 0) => f(0.2),
+        _ => f(0.15),
+    }
+}
+
+fn concrete_brdf_90_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    match concrete_finish_sealant(i)? {
+        (_, 0) => f(0.05),
+        _ => Some(Value::Float(1.0)),
+    }
+}
+
+/// A custom finish (4) copies the appearance's own bump amount; when it has none the
+/// destination stays as it was.
+fn concrete_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    // The custom finish does not look at the sealant.
+    if i.int("finish")? == 4 {
+        i.int("application")?;
+        return i.own_property("concrete_bump_amount");
+    }
+    match concrete_finish_sealant(i)? {
+        (0 | 2, 0) => f(0.5),
+        (1, 0) => f(0.85),
+        (3, 0) => Some(Value::Float(0.0)),
+        (3, 1) => f(0.02),
+        (3, _) => f(0.01),
+        (_, 1) => f(0.05),
+        _ => f(0.03),
+    }
+}
+
+fn concrete_refl_gloss_noise_size(i: &Inputs<'_, '_>) -> Option<Value> {
+    Some(Value::Float(match concrete_finish_sealant(i)? {
+        (0 | 1, 0) => 7.5,
+        (2, 0) => 3.5,
+        (3, 0) => 1.0,
+        (4, 0) => 17.5,
+        _ => 5.0,
+    }))
+}
+
+fn grey(v: f64) -> Option<Value> {
+    Some(Value::Color([v; 3]))
+}
+
+fn concrete_refl_gloss_noise_col1(i: &Inputs<'_, '_>) -> Option<Value> {
+    grey(match concrete_finish_sealant(i)? {
+        (0 | 1, 0) => 0.35,
+        (2, 0) => 0.25,
+        _ => 0.55,
+    })
+}
+
+fn concrete_refl_gloss_noise_col2(i: &Inputs<'_, '_>) -> Option<Value> {
+    grey(match concrete_finish_sealant(i)? {
+        (0 | 1, 0) => 0.45,
+        (2, 0) => 0.35,
+        (4, 0) => 0.55,
+        _ => 0.65,
+    })
+}
+
+/// Broom finishes (0, 1) and the custom one (4) bump with a bitmap, the others with noise.
+fn concrete_bitmap_bump(i: &Inputs<'_, '_>) -> Option<bool> {
+    match i.int("finish")? {
+        0 | 1 | 4 => Some(true),
+        2 | 3 => Some(false),
+        _ => None,
+    }
+}
+
+fn concrete_bump_map_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    text(if concrete_bitmap_bump(i)? {
+        "UnifiedBitmap"
+    } else {
+        "Noise"
+    })
+}
+
+fn concrete_bump_map_asset_bindings(i: &Inputs<'_, '_>) -> Option<Value> {
+    text(if concrete_bitmap_bump(i)? {
+        "bump_map_asset_unifiedbitmap"
+    } else {
+        "bump_map_asset_noise"
+    })
+}
+
+/// A property of the bitmap connected to the appearance's own bump map; when there is
+/// none the destination stays as it was.
+fn concrete_custom_bitmap(i: &Inputs<'_, '_>, id: &str) -> Option<Value> {
+    Inputs::asset_property(&i.linked("concrete_bump_map")?, id)
+}
+
+fn concrete_bitmap(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("finish")? {
+        0 => {
+            text("Mats/Concrete/external.dependency/Simple_Concrete_Mtl_BroomStraight_pattern.jpg")
+        }
+        1 => text("Mats/Concrete/external.dependency/Simple_Concrete_Mtl_BroomCurved_pattern.jpg"),
+        4 => concrete_custom_bitmap(i, "unifiedbitmap_Bitmap"),
+        _ => None,
+    }
+}
+
+fn concrete_bitmap_scale(i: &Inputs<'_, '_>, id: &str) -> Option<Value> {
+    match i.int("finish")? {
+        0 | 1 => Some(Value::Measured(20.0, Unit::Inch)),
+        4 => concrete_custom_bitmap(i, id),
+        _ => None,
+    }
+}
+
+fn concrete_bitmap_scale_x(i: &Inputs<'_, '_>) -> Option<Value> {
+    concrete_bitmap_scale(i, "unifiedbitmap_RealWorldScaleX")
+}
+
+fn concrete_bitmap_scale_y(i: &Inputs<'_, '_>) -> Option<Value> {
+    concrete_bitmap_scale(i, "unifiedbitmap_RealWorldScaleY")
+}
+
+fn concrete_noise_size(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("finish")? {
+        2 => Some(Value::Float(0.25)),
+        3 => f(0.2),
+        _ => None,
+    }
+}
+
+/// The reference also clears the colour's alpha, which these three-channel colours do
+/// not carry.
+fn concrete_noise_color1(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("finish")? {
+        2 => grey(0.0),
+        3 => grey(0.5),
+        _ => None,
+    }
+}
+
+fn concrete_noise_color2(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("finish")? {
+        2 | 3 => grey(1.0),
+        _ => None,
+    }
+}
+
 /// A lookup by `finish` (rows 0 to 5) and `application` (columns 0 to 2).
 fn by_finish_application(i: &Inputs<'_, '_>, table: &[[f32; 3]; 6]) -> Option<Value> {
     let finish = i.int("finish")?;
@@ -852,6 +1007,31 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("GlazingBrdf0DegreeRefl", glazing_brdf_0_degree_refl),
     ("GlazingRefrColor", glazing_refr_color),
     ("GlazingTransmittanceMapSpider", glazing_transmittance_map),
+    ("ConcreteBrdf0DegreeRefl", concrete_brdf_0_degree_refl),
+    ("ConcreteBrdf90DegreeRefl", concrete_brdf_90_degree_refl),
+    ("ConcreteBumpAmount", concrete_bump_amount),
+    (
+        "ConcreteBumpMapAssetBindings",
+        concrete_bump_map_asset_bindings,
+    ),
+    ("ConcreteBumpMapAssetName", concrete_bump_map_asset_name),
+    ("ConcreteBumpMapAssetNoiseColor1", concrete_noise_color1),
+    ("ConcreteBumpMapAssetNoiseColor2", concrete_noise_color2),
+    ("ConcreteBumpMapAssetNoiseSize", concrete_noise_size),
+    ("ConcreteBumpMapAssetUnifiedbitmapBitmap", concrete_bitmap),
+    (
+        "ConcreteBumpMapAssetUnifiedbitmapRealWorldScaleX",
+        concrete_bitmap_scale_x,
+    ),
+    (
+        "ConcreteBumpMapAssetUnifiedbitmapRealWorldScaleY",
+        concrete_bitmap_scale_y,
+    ),
+    ("ConcreteGlossinessAssetBindings", pass_bindings_name),
+    ("ConcreteGlossinessAssetName", pass_asset_name),
+    ("ConcreteReflGlossNoiseCol1", concrete_refl_gloss_noise_col1),
+    ("ConcreteReflGlossNoiseCol2", concrete_refl_gloss_noise_col2),
+    ("ConcreteReflGlossNoiseSize", concrete_refl_gloss_noise_size),
     ("HardwoodBrdf0DegreeRefl", hardwood_brdf_0_degree_refl),
     ("HardwoodBrdf90DegreeRefl", hardwood_brdf_90_degree_refl),
     ("HardwoodBumpMap", hardwood_bump_map),

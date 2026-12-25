@@ -237,6 +237,25 @@ impl Inputs<'_, '_> {
             .map(|m| m.value)
     }
 
+    /// A property of another asset (such as a connected texture) read whole, as the
+    /// reference copies it: a number keeps its unit.
+    #[must_use]
+    pub fn asset_property(asset: &Asset, id: &str) -> Option<Value> {
+        let p = Props::new(asset);
+        if let Some(m) = p.plain(id).and_then(|_| p.measured(id).ok())
+            && let Some(u) = m.unit.as_deref().and_then(Unit::from_token)
+        {
+            return Some(Value::Measured(m.value, u));
+        }
+        property_value(asset, id)
+    }
+
+    /// A property of the appearance itself read whole (see [`Inputs::asset_property`]).
+    #[must_use]
+    pub fn own_property(&self, id: &str) -> Option<Value> {
+        Self::asset_property(self.source, id)
+    }
+
     /// The texture connected to a property of the appearance, when there is one.
     #[must_use]
     pub fn linked(&self, property: &str) -> Option<Asset> {
@@ -1200,6 +1219,126 @@ mod tests {
         assert_eq!(num("generic_glossiness"), 0.043_816_290_795_803_07);
     }
 
+    fn concrete(finish: &str, sealant: &str) -> Asset {
+        let mut a = Asset::new("ConcreteSchema", "Slab");
+        a.push(Property::new(
+            "concrete_finish",
+            ValueType::Integer,
+            None,
+            finish,
+        ));
+        a.push(Property::new(
+            "concrete_sealant",
+            ValueType::Integer,
+            None,
+            sealant,
+        ));
+        a.push(Property::new(
+            "concrete_color",
+            ValueType::Double3,
+            None,
+            "0.5 0.5 0.5",
+        ));
+        a
+    }
+
+    #[test]
+    fn a_concrete_appearance_gets_its_generic_form() {
+        let texture = |form: &GenericForm, class: &str| {
+            form.created
+                .iter()
+                .find(|t| t.class.starts_with(class))
+                .cloned()
+                .unwrap_or_else(|| panic!("no {class} texture"))
+        };
+        // Broom straight (finish 0), no sealant: a 20 inch bitmap bump.
+        let form = generic_form(&concrete("0", "0"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.05f32));
+        assert_eq!(num("generic_reflectivity_at_90deg"), f64::from(0.05f32));
+        assert_eq!(num("generic_bump_amount"), 0.5);
+        let bmp = texture(&form, "UnifiedBitmap");
+        assert_eq!(
+            bmp.get("unifiedbitmap_Bitmap").unwrap().value,
+            "Mats/Concrete/external.dependency/Simple_Concrete_Mtl_BroomStraight_pattern.jpg"
+        );
+        let x = bmp.get("unifiedbitmap_RealWorldScaleX").unwrap();
+        assert_eq!((x.value.as_str(), x.unit), ("20.0", Some(Unit::Inch)));
+        let noise = texture(&form, "Noise");
+        assert_eq!(
+            Props::new(&noise).measured("noise_Size").unwrap().value,
+            7.5
+        );
+        assert_eq!(
+            noise
+                .get("noise_Color1")
+                .unwrap()
+                .double3_channels()
+                .unwrap(),
+            [0.35; 3]
+        );
+
+        // Finish 3 with an epoxy sealant (2): noise bump and a 1.0 reflectivity at 90.
+        let form = generic_form(&concrete("3", "2"), &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_90deg").unwrap().value,
+            1.0
+        );
+        assert_eq!(
+            g.measured("generic_bump_amount").unwrap().value,
+            f64::from(0.01f32)
+        );
+        let bumps: Vec<_> = form
+            .created
+            .iter()
+            .filter(|t| t.class.starts_with("Noise"))
+            .collect();
+        assert!(bumps.iter().any(|t| {
+            Props::new(t).measured("noise_Size").ok().map(|m| m.value) == Some(f64::from(0.2f32))
+        }));
+
+        // Custom finish (4): the bump amount and bitmap come from the appearance's own map.
+        let mut a = concrete("4", "1");
+        a.push(Property::new(
+            "concrete_bump_amount",
+            ValueType::Double,
+            None,
+            "0.7",
+        ));
+        a.push(Property::new(
+            "concrete_bump_map",
+            ValueType::Link,
+            None,
+            "mine",
+        ));
+        let mine = |_: &Property| {
+            let mut t = Asset::new("UnifiedBitmapSchema", "mine");
+            t.push(Property::new(
+                "unifiedbitmap_Bitmap",
+                ValueType::String,
+                None,
+                "my.png",
+            ));
+            t.push(Property::new(
+                "unifiedbitmap_RealWorldScaleX",
+                ValueType::Double,
+                Some(Unit::Inch),
+                "3.5",
+            ));
+            Some(t)
+        };
+        let form = generic_form(&a, &mine).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(g.measured("generic_bump_amount").unwrap().value, 0.7);
+        let bmp = texture(&form, "UnifiedBitmap");
+        assert_eq!(bmp.get("unifiedbitmap_Bitmap").unwrap().value, "my.png");
+        let x = bmp.get("unifiedbitmap_RealWorldScaleX").unwrap();
+        assert_eq!((x.value.as_str(), x.unit), ("3.5", Some(Unit::Inch)));
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -1216,6 +1355,7 @@ mod tests {
         assert!(has_generic_form("PlasticVinylSchema"));
         assert!(has_generic_form("WallPaintSchema"));
         assert!(has_generic_form("PrismLayeredSchema"));
+        assert!(has_generic_form("ConcreteSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }
