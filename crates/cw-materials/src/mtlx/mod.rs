@@ -5,6 +5,7 @@ pub mod bake;
 pub mod convert;
 pub mod document;
 mod files;
+pub mod from_api;
 pub mod library;
 pub mod upgrade;
 pub mod value;

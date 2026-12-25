@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <cw:metal name="IronCast_material_shader" type="surfaceshader">
+    <input name="metal_f0" type="color3" value="0.750453, 0.742725, 0.731596" colorspace="rec709_display" />
+    <input name="surface_albedo" type="color3" value="1, 1, 1" colorspace="rec709_display" />
+    <input name="surface_roughness" type="float" output="surface_roughness_output" nodegraph="IronCast_material_inputGraph" />
+    <input name="surface_anisotropy" type="float" value="0" />
+    <input name="surface_rotation" type="float" value="0" />
+    <input name="surface_normal" type="vector3" output="surface_normal_output" nodegraph="IronCast_material_inputGraph" />
+  </cw:metal>
+  <surfacematerial name="IronCast_material" type="material" uiname="IronCast">
+    <input name="surfaceshader" type="surfaceshader" nodename="IronCast_material_shader" />
+  </surfacematerial>
+  <nodegraph name="IronCast_material_inputGraph">
+    <cw:bitmap name="surface_roughness" type="float">
+      <input name="file" type="filename" value="C:/textures/IronCast_material/texture_rough_rough.png" colorspace="lin_rec709" />
+      <input name="realworld_offset" type="vector2" value="0, 0" unit="inch" unittype="distance" />
+      <input name="realworld_scale" type="vector2" value="3, 3" unit="inch" unittype="distance" />
+      <input name="uv_offset" type="vector2" value="0, 0" />
+      <input name="uv_scale" type="vector2" value="1, 1" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="periodic" />
+      <input name="rotation_angle" type="float" value="0" />
+      <input name="rgbamount" type="float" value="1" />
+      <input name="invert" type="boolean" value="false" />
+    </cw:bitmap>
+    <output name="surface_roughness_output" type="float" nodename="surface_roughness" />
+    <cw:height_map name="surface_normal" type="vector3">
+      <input name="file" type="filename" value="C:/textures/IronCast_material/texture_rough_height.png" colorspace="lin_rec709" />
+      <input name="realworld_offset" type="vector2" value="0, 0" unit="inch" unittype="distance" />
+      <input name="realworld_scale" type="vector2" value="3, 3" unit="inch" unittype="distance" />
+      <input name="uv_offset" type="vector2" value="0, 0" />
+      <input name="uv_scale" type="vector2" value="1, 1" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="periodic" />
+      <input name="rotation_angle" type="float" value="0" />
+      <input name="depth" type="float" value="0.015" unit="inch" unittype="distance" />
+    </cw:height_map>
+    <output name="surface_normal_output" type="vector3" nodename="surface_normal" />
+  </nodegraph>
+</materialx>

@@ -38,9 +38,9 @@ pub struct ConverterOptions {
     pub texture_unit: i32,
     /// The distance unit index of baked placement values (2 = millimeter).
     pub bake_unit: i32,
-    /// The output mode: 1 selects the node-library shader nodes built by
-    /// [`MaterialXConverter::translate`]; every other value (the default 0) selects the
-    /// `standard_surface` output, which this converter does not build yet.
+    /// The output mode. [`MaterialXConverter::translate`] builds the node-library shader
+    /// nodes, the output the USD export writes; the `standard_surface` output a different
+    /// mode selects is not built yet.
     pub reserved: i32,
 }
 
@@ -156,7 +156,8 @@ pub fn schema_kind(class: &str) -> Option<SchemaKind> {
     })
 }
 
-/// The Prism lobe properties each `cw:` node takes, with their MaterialX types.
+/// The Prism lobe properties each `cw:` node takes, with their MaterialX types, in the order
+/// the converter writes them.
 fn prism_inputs(node: &str) -> &'static [(&'static str, &'static str)] {
     const SURFACE: [(&str, &str); 6] = [
         ("surface_albedo", "color3"),
@@ -177,48 +178,48 @@ fn prism_inputs(node: &str) -> &'static [(&'static str, &'static str)] {
             SURFACE[5],
         ],
         "cw:opaque" => &[
+            SURFACE[4],
+            SURFACE[5],
+            SURFACE[0],
             ("opaque_albedo", "color3"),
+            SURFACE[1],
+            SURFACE[2],
+            SURFACE[3],
             ("opaque_f0", "float"),
             ("opaque_translucency", "boolean"),
             ("opaque_mfp_modifier", "color3"),
             ("opaque_mfp", "float"),
             ("opaque_emission", "boolean"),
-            ("opaque_luminance_modifier", "color3"),
             ("opaque_luminance", "float"),
-            SURFACE[0],
-            SURFACE[1],
-            SURFACE[2],
-            SURFACE[3],
-            SURFACE[4],
-            SURFACE[5],
+            ("opaque_luminance_modifier", "color3"),
         ],
         "cw:transparent" => &[
-            ("transparent_color", "color3"),
-            ("transparent_distance", "float"),
-            ("transparent_ior", "float"),
             SURFACE[0],
             SURFACE[1],
             SURFACE[2],
             SURFACE[3],
             SURFACE[4],
             SURFACE[5],
+            ("transparent_ior", "float"),
+            ("transparent_color", "color3"),
+            ("transparent_distance", "float"),
         ],
         "cw:layered" => &[
-            ("layered_bottom_f0", "color3"),
-            ("layered_diffuse", "color3"),
+            SURFACE[0],
+            SURFACE[1],
+            SURFACE[2],
+            SURFACE[3],
+            SURFACE[4],
+            SURFACE[5],
             ("layered_f0", "float"),
-            ("layered_fraction", "float"),
-            ("layered_fraction_invert", "boolean"),
             ("layered_roughness", "float"),
             ("layered_anisotropy", "float"),
             ("layered_rotation", "float"),
+            ("layered_diffuse", "color3"),
+            ("layered_bottom_f0", "color3"),
+            ("layered_fraction", "float"),
+            ("layered_fraction_invert", "boolean"),
             ("layered_normal", "vector3"),
-            SURFACE[0],
-            SURFACE[1],
-            SURFACE[2],
-            SURFACE[3],
-            SURFACE[4],
-            SURFACE[5],
         ],
         "cw:glazing" => &[
             SURFACE[0],
@@ -234,6 +235,41 @@ fn prism_inputs(node: &str) -> &'static [(&'static str, &'static str)] {
         ],
         _ => &[],
     }
+}
+
+/// The Prism colour properties whose values are display-referred when their colour space
+/// choice names neither space.
+const DISPLAY_COLORS: [&str; 9] = [
+    "surface_albedo",
+    "opaque_albedo",
+    "opaque_luminance_modifier",
+    "metal_f0",
+    "transparent_color",
+    "layered_bottom_f0",
+    "layered_diffuse",
+    "glazing_transmission_color",
+    "glazing_f0",
+];
+
+/// The colour space of a colour value: from the property's `<id>_colorspace` choice, else
+/// `rec709_display` for the display-referred colour properties and `lin_rec709` for the
+/// cutout and scattering colours.
+fn value_colorspace(asset: &Asset, id: &str) -> Option<&'static str> {
+    let choice = plain(asset, &format!("{id}_colorspace")).map(|p| p.value.as_str());
+    match choice {
+        Some(c) if c.contains("colorspace_sRGB_gamma24") => Some("rec709_display"),
+        Some(c) if c.contains("colorspace_linear") => Some("lin_rec709"),
+        _ if DISPLAY_COLORS.contains(&id) => Some("rec709_display"),
+        _ if matches!(id, "surface_cutout" | "opaque_mfp_modifier") => Some("lin_rec709"),
+        _ => None,
+    }
+}
+
+/// The UI name of a material: the asset's `UIName` (its English name) or its name, keeping
+/// only ASCII letters and digits.
+fn ui_name(asset: &Asset) -> String {
+    let source = plain(asset, "UIName").map_or(asset.name.as_str(), |p| p.value.as_str());
+    source.chars().filter(char::is_ascii_alphanumeric).collect()
 }
 
 /// A texture image the document refers to: where it comes from and the name it is written
@@ -398,7 +434,7 @@ impl Run<'_> {
         let root = self.doc.root();
         let g = self
             .doc
-            .add_child(root, "nodegraph", &format!("{}_nodegraph", self.name))?;
+            .add_child(root, "nodegraph", &format!("{}_inputGraph", self.name))?;
         self.graph = Some(g);
         Ok(g)
     }
@@ -413,8 +449,8 @@ impl Run<'_> {
         };
         self.doc.set_attribute(i, "type", ty);
         self.doc.remove_attribute(i, "value");
-        self.doc.set_attribute(i, "nodegraph", &gname);
         self.doc.set_attribute(i, "output", output);
+        self.doc.set_attribute(i, "nodegraph", &gname);
         Ok(())
     }
 
@@ -453,7 +489,7 @@ impl Run<'_> {
 
     /// The image file input of a texture node, with its colour space; the file is listed
     /// for copying and named by its file name.
-    fn file(&mut self, node: ElemId, tex: &Asset, id: &str) -> Result<()> {
+    fn file(&mut self, node: ElemId, tex: &Asset, id: &str, node_ty: &str) -> Result<()> {
         let Some(path) = plain(tex, id).map(|p| p.value.clone()) else {
             return Ok(());
         };
@@ -463,15 +499,23 @@ impl Run<'_> {
             .next()
             .unwrap_or_default()
             .to_string();
+        let dir = self.options.output_directory.replace('\\', "/");
+        let value = if dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{name}", dir.trim_end_matches('/'))
+        };
         let i = self.doc.add_input(node, "file", "filename")?;
-        self.doc.set_attribute(i, "value", &name);
+        self.doc.set_attribute(i, "value", &value);
         let version = plain(tex, &format!("{id}_colorspace"))
-            .or_else(|| plain(tex, "VersionGUID"))
             .map(|p| p.value.clone())
             .unwrap_or_default();
-        if let Some(cs) = texture_colorspace(&version) {
-            self.doc.set_attribute(i, "colorspace", cs);
-        }
+        let cs = texture_colorspace(&version).unwrap_or(if node_ty == "color3" {
+            "srgb_texture"
+        } else {
+            "lin_rec709"
+        });
+        self.doc.set_attribute(i, "colorspace", cs);
         if !self.textures.iter().any(|t| t.source == path) {
             self.textures.push(TextureFile { source: path, name });
         }
@@ -508,10 +552,6 @@ impl Run<'_> {
             ("texture_UScale", "texture_VScale"),
             false,
         )?;
-        if let Some(v) = plain(tex, "texture_WAngle").and_then(Property::as_f64) {
-            let i = self.doc.add_input(node, "rotation_angle", "float")?;
-            self.doc.set_attribute(i, "value", &format_float(v as f32));
-        }
         for (input, id) in [
             ("uaddressmode", "texture_URepeat"),
             ("vaddressmode", "texture_VRepeat"),
@@ -522,6 +562,10 @@ impl Run<'_> {
                 self.doc
                     .set_attribute(i, "value", if repeat { "periodic" } else { "clamp" });
             }
+        }
+        if let Some(v) = plain(tex, "texture_WAngle").and_then(Property::as_f64) {
+            let i = self.doc.add_input(node, "rotation_angle", "float")?;
+            self.doc.set_attribute(i, "value", &format_float(v as f32));
         }
         Ok(())
     }
@@ -549,15 +593,15 @@ impl Run<'_> {
             "unifiedbitmap" => (
                 "cw:bitmap",
                 if ty == "float" { "float" } else { "color3" },
-                format!("{input}_bitmap"),
+                input.to_string(),
             ),
             "bumpmap" => {
                 let normal = choice(&tex, "bumpmap_Type")
                     .is_some_and(|c| c == "bumpmap_normal_map" || c == "1");
                 if normal {
-                    ("cw:normal_map", "vector3", format!("{input}_normal_map"))
+                    ("cw:normal_map", "vector3", input.to_string())
                 } else {
-                    ("cw:height_map", "vector3", format!("{input}_height_map"))
+                    ("cw:height_map", "vector3", input.to_string())
                 }
             }
             _ => {
@@ -570,7 +614,7 @@ impl Run<'_> {
         self.doc.set_attribute(node, "type", node_ty);
         match category {
             "cw:bitmap" => {
-                self.file(node, &tex, "unifiedbitmap_Bitmap")?;
+                self.file(node, &tex, "unifiedbitmap_Bitmap", node_ty)?;
                 self.texture_placement(node, &tex)?;
                 if let Some(v) = plain(&tex, "unifiedbitmap_RGBAmount").and_then(Property::as_f64) {
                     let i = self.doc.add_input(node, "rgbamount", "float")?;
@@ -584,24 +628,31 @@ impl Run<'_> {
                 }
             }
             "cw:height_map" => {
-                self.file(node, &tex, "bumpmap_Bitmap")?;
-                let depth =
-                    amount.or_else(|| plain(&tex, "bumpmap_Depth").and_then(Property::as_f64));
+                self.file(node, &tex, "bumpmap_Bitmap", node_ty)?;
+                self.texture_placement(node, &tex)?;
+                let stored = plain(&tex, "bumpmap_Depth");
+                let depth = amount.or_else(|| stored.and_then(Property::as_f64));
                 if let Some(d) = depth {
                     let i = self.doc.add_input(node, "depth", "float")?;
                     self.doc.set_attribute(i, "value", &format_float(d as f32));
+                    if let Some(u) = stored
+                        .and_then(|p| p.unit_token.as_deref())
+                        .filter(|u| distance_unit_index(u).is_some())
+                    {
+                        self.doc.set_attribute(i, "unit", u);
+                        self.doc.set_attribute(i, "unittype", "distance");
+                    }
                 }
-                self.texture_placement(node, &tex)?;
             }
             _ => {
-                self.file(node, &tex, "bumpmap_Bitmap")?;
+                self.file(node, &tex, "bumpmap_Bitmap", node_ty)?;
+                self.texture_placement(node, &tex)?;
                 let scale = amount
                     .or_else(|| plain(&tex, "bumpmap_NormalScale").and_then(Property::as_f64));
                 if let Some(s) = scale {
                     let i = self.doc.add_input(node, "normal_scale", "float")?;
                     self.doc.set_attribute(i, "value", &format_float(s as f32));
                 }
-                self.texture_placement(node, &tex)?;
             }
         }
         let out_name = format!("{input}_output");
@@ -642,6 +693,9 @@ impl Run<'_> {
             let ty = self.input_type(id, ty);
             if let Some(out) = self.texture(id, &ty, id, None)? {
                 self.connect(id, &ty, &out)?;
+                if id == "layered_fraction" {
+                    self.boolean("layered_fraction_invert", false)?;
+                }
                 continue;
             }
             let Some(p) = plain(self.asset, id) else {
@@ -651,15 +705,22 @@ impl Run<'_> {
                 continue;
             };
             self.set_value(id, &ty, &v)?;
-            if id == "opaque_luminance" {
-                let unit = match p.unit_token.as_deref() {
-                    Some("footlambert") => "footlambert",
-                    Some("candelapersquarefoot") => "candelapersquarefoot",
-                    _ => "candelapersquaremeter",
-                };
-                let i = self.doc.input(self.shader, id).unwrap_or(self.shader);
+            let i = self.doc.input(self.shader, id).unwrap_or(self.shader);
+            if ty == "color3"
+                && let Some(cs) = value_colorspace(self.asset, id)
+            {
+                self.doc.set_attribute(i, "colorspace", cs);
+            }
+            if let Some(unit) = p
+                .unit_token
+                .as_deref()
+                .filter(|u| distance_unit_index(u).is_some())
+            {
                 self.doc.set_attribute(i, "unit", unit);
-                self.doc.set_attribute(i, "unittype", "luminance");
+                self.doc.set_attribute(i, "unittype", "distance");
+            }
+            if id == "layered_fraction" {
+                self.boolean("layered_fraction_invert", true)?;
             }
         }
         Ok(())
@@ -997,9 +1058,19 @@ impl MaterialXConverter {
         let name = Self::material_name(asset);
         let mut doc = Document::new();
         let root = doc.root();
-        doc.set_attribute(root, "colorspace", "lin_rec709");
         let shader = doc.add_child(root, node, &format!("{name}_shader"))?;
         doc.set_attribute(shader, "type", "surfaceshader");
+        let material = doc.add_child(root, "surfacematerial", &name)?;
+        doc.set_attribute(material, "type", "material");
+        let i = doc.add_input(material, "surfaceshader", "surfaceshader")?;
+        doc.set_attribute(i, "nodename", &format!("{name}_shader"));
+        doc.set_attribute(material, "uiname", &ui_name(asset));
+        if self.options.assign_look {
+            let look = doc.add_child(root, "look", "default")?;
+            let assign = doc.add_child(look, "materialassign", "material_assign_default")?;
+            doc.set_attribute(assign, "material", &name);
+            doc.set_attribute(assign, "geom", "*");
+        }
         let nodedef = library::matching_nodedefs(lib, node).into_iter().next();
         let mut run = Run {
             asset,
@@ -1019,17 +1090,7 @@ impl MaterialXConverter {
         } else {
             run.legacy(node)?;
         }
-        let mut doc = run.doc;
-        let material = doc.add_child(root, "surfacematerial", &name)?;
-        doc.set_attribute(material, "type", "material");
-        let i = doc.add_input(material, "surfaceshader", "surfaceshader")?;
-        doc.set_attribute(i, "nodename", &format!("{name}_shader"));
-        if self.options.assign_look {
-            let look = doc.add_child(root, "look", "default")?;
-            let assign = doc.add_child(look, "materialassign", "material_assign_default")?;
-            doc.set_attribute(assign, "material", &name);
-            doc.set_attribute(assign, "geom", "*");
-        }
+        let doc = run.doc;
         Ok(Conversion {
             name,
             document: doc,
@@ -1096,15 +1157,14 @@ mod tests {
         ));
         assert!(text.contains("name=\"opaque_albedo\" type=\"color3\" value=\"0.8, 0.1, 0.1\""));
         assert!(text.contains("name=\"surface_roughness\" type=\"float\" value=\"0.2\""));
-        assert!(text.contains("<cw:bitmap name=\"surface_albedo_bitmap\" type=\"color3\">"));
+        assert!(text.contains("<cw:bitmap name=\"surface_albedo\" type=\"color3\">"));
         assert!(text.contains("value=\"red.png\""));
         assert!(text.contains("unit=\"inch\" unittype=\"distance\""));
         assert!(text.contains("name=\"uaddressmode\" type=\"string\" value=\"clamp\""));
-        assert!(
-            text.contains(
-                "<surfacematerial name=\"Paint___Enamel_Glossy__Red_\" type=\"material\">"
-            )
-        );
+        assert!(text.contains(
+            "<surfacematerial name=\"Paint___Enamel_Glossy__Red_\" type=\"material\" \
+                 uiname=\"PaintEnamelGlossyRed\">"
+        ));
         assert_eq!(c.textures[0].source, "Mats/Paint/red.png");
         inputs_exist(&c, "cw:opaque");
     }
