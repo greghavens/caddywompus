@@ -216,6 +216,27 @@ fn prism_cutout_property_name(_: &Inputs<'_, '_>) -> Option<Value> {
     text("surface_cutout")
 }
 
+/// Transparency from the transmission roughness: `1 - roughness` in single precision.
+#[allow(clippy::cast_possible_truncation)]
+fn prism_transparency(i: &Inputs<'_, '_>) -> Option<Value> {
+    f(1.0 - i.float("roughness")? as f32)
+}
+
+/// The luma of the metal F0 colour, rounded to single precision. (The PrismGlazing rules
+/// map this operator as a constant, so there it has no effect.)
+#[allow(clippy::cast_possible_truncation)]
+fn prism_reflectivity_normal(i: &Inputs<'_, '_>) -> Option<Value> {
+    let Value::Color([r, g, b]) = i.value("metal_f0")? else {
+        return None;
+    };
+    let (kr, kg, kb) = (
+        f64::from(0.299f32),
+        f64::from(0.587f32),
+        f64::from(0.114f32),
+    );
+    f(((g * kg + r * kr) + b * kb) as f32)
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -241,6 +262,8 @@ const OPERATORS: &[(&str, Operator)] = &[
     ),
     ("PrismCommonCutoutPropertyName", prism_cutout_property_name),
     ("PrismCommonGlossiness", prism_glossiness),
+    ("PrismMetalReflectivityNormal", prism_reflectivity_normal),
+    ("PrismTransparentTransparency", prism_transparency),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
     ("StoneBrdf0DegreeRefl", stone_brdf_0_degree_refl),
     ("StoneBumpMapAmountSpider", bump_amount),

@@ -772,6 +772,32 @@ mod tests {
     }
 
     #[test]
+    fn prism_glazing_and_transparent_appearances_get_their_generic_forms() {
+        let mut a = Asset::new("PrismGlazingSchema", "Window");
+        a.push(Property::new(
+            "glazing_transmission_roughness",
+            ValueType::Double,
+            None,
+            "0.25",
+        ));
+        a.push(Property::new(
+            "glazing_f0",
+            ValueType::Double3,
+            None,
+            "0.5 0.25 1",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let t = g.measured("generic_transparency").unwrap().value;
+        assert_eq!(t, f64::from(1.0f32 - 0.25f32));
+        // The reference rules map the reflectivity operator as a constant, which does not
+        // exist, so the destination keeps its default.
+        assert!(form.generic.get("generic_reflectivity_at_0deg").is_none());
+        assert!(has_generic_form("PrismTransparentSchema"));
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
