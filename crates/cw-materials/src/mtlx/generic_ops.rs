@@ -4,6 +4,7 @@
 //! reference.
 
 use super::generic_form::{Inputs, Operator, Value};
+use crate::model::Unit;
 
 /// A single-precision constant widened to double.
 fn f(v: f32) -> Option<Value> {
@@ -592,6 +593,120 @@ fn plastic_vinyl_bump_property_name(i: &Inputs<'_, '_>) -> Option<Value> {
     bump_property_name(i, "plasticvinyl_pattern_map", "plasticvinyl_bump_map")
 }
 
+/// A lookup by `finish` (rows 0 to 5) and `application` (columns 0 to 2).
+fn by_finish_application(i: &Inputs<'_, '_>, table: &[[f32; 3]; 6]) -> Option<Value> {
+    let finish = i.int("finish")?;
+    let a = i.int("application")?;
+    let row = table.get(usize::try_from(finish).ok()?)?;
+    f(*row.get(usize::try_from(a).ok()?)?)
+}
+
+fn wall_paint_refl_0_deg(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish_application(
+        i,
+        &[
+            [0.0; 3],
+            [0.0; 3],
+            [0.03, 0.12, 0.12],
+            [0.12; 3],
+            [0.11, 0.08, 0.08],
+            [0.08; 3],
+        ],
+    )
+}
+
+fn wall_paint_refl_90_deg(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish_application(
+        i,
+        &[
+            [0.0; 3],
+            [0.5; 3],
+            [0.5, 0.5, 0.4],
+            [0.5; 3],
+            [0.5; 3],
+            [0.5; 3],
+        ],
+    )
+}
+
+/// Outside the table the reference reports success without writing: the destination
+/// stays as it was, as when declining.
+fn wall_paint_refl_gloss(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish_application(
+        i,
+        &[
+            [0.3; 3],
+            [0.2, 0.215, 0.21],
+            [0.28, 0.335, 0.3],
+            [0.345, 0.375, 0.35],
+            [0.37, 0.445, 0.4],
+            [0.52, 0.575, 0.54],
+        ],
+    )
+}
+
+/// The application: 0 for a speckle bump (roller), 1 for a bitmap bump (brush).
+fn wall_paint_application(i: &Inputs<'_, '_>, allowed: &[i64]) -> Option<i64> {
+    i.int("application").filter(|a| allowed.contains(a))
+}
+
+fn wall_paint_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[0, 1])?;
+    f(0.02)
+}
+
+fn wall_paint_bump_map_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    text(if wall_paint_application(i, &[0, 1])? == 0 {
+        "Speckle"
+    } else {
+        "UnifiedBitmap"
+    })
+}
+
+fn wall_paint_bump_map_asset_bindings(i: &Inputs<'_, '_>) -> Option<Value> {
+    text(if wall_paint_application(i, &[0, 1])? == 0 {
+        "bump_map_asset_speckle"
+    } else {
+        "bump_map_asset_unifiedbitmap"
+    })
+}
+
+fn wall_paint_speckle_color1(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[0])?;
+    Some(Value::Color([0.0; 3]))
+}
+
+fn wall_paint_speckle_color2(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[0])?;
+    Some(Value::Color([1.0; 3]))
+}
+
+fn wall_paint_speckle_size(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[0])?;
+    f(0.04)
+}
+
+/// The library texture of the bitmap bump, as the reference names it.
+fn wall_paint_bitmap(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[1])?;
+    text("1/Mats/Metals.Ornamental Metals.Aluminum.Brushed.Random.jpg")
+}
+
+fn wall_paint_bitmap_w_angle(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[1])?;
+    Some(Value::Float(90.0))
+}
+
+fn wall_paint_bitmap_scale_x(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[1])?;
+    Some(Value::Measured(50.0, Unit::Inch))
+}
+
+fn wall_paint_bitmap_scale_y(i: &Inputs<'_, '_>) -> Option<Value> {
+    wall_paint_application(i, &[1])?;
+    Some(Value::Measured(300.0, Unit::Inch))
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -684,6 +799,40 @@ const OPERATORS: &[(&str, Operator)] = &[
     ),
     ("WaterDiffuseColor", water_diffuse_color),
     ("WaterTransparency", water_transparency),
+    ("WallPaintBumpAmount", wall_paint_bump_amount),
+    ("WallPaintRefl0Deg", wall_paint_refl_0_deg),
+    ("WallPaintRefl90Deg", wall_paint_refl_90_deg),
+    ("WallPaintReflGloss", wall_paint_refl_gloss),
+    (
+        "WallpaintBumpMapAssetBindings",
+        wall_paint_bump_map_asset_bindings,
+    ),
+    ("WallpaintBumpMapAssetName", wall_paint_bump_map_asset_name),
+    (
+        "WallpaintBumpMapAssetSpeckleColor1",
+        wall_paint_speckle_color1,
+    ),
+    (
+        "WallpaintBumpMapAssetSpeckleColor2",
+        wall_paint_speckle_color2,
+    ),
+    ("WallpaintBumpMapAssetSpeckleSize", wall_paint_speckle_size),
+    (
+        "WallpaintBumpMapAssetUnifiedbitmapBitmap",
+        wall_paint_bitmap,
+    ),
+    (
+        "WallpaintBumpMapAssetUnifiedbitmapRealWorldScaleX",
+        wall_paint_bitmap_scale_x,
+    ),
+    (
+        "WallpaintBumpMapAssetUnifiedbitmapRealWorldScaleY",
+        wall_paint_bitmap_scale_y,
+    ),
+    (
+        "WallpaintBumpMapAssetUnifiedbitmapWAngle",
+        wall_paint_bitmap_w_angle,
+    ),
 ];
 
 /// Function names the reference rules use but the reference does not implement: their

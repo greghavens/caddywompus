@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use super::convert::TextureResolver;
 use super::props::Props;
-use crate::model::{Asset, Property, ValueType};
+use crate::model::{Asset, Property, Unit, ValueType};
 
 /// A value moved by the rules.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +37,8 @@ pub enum Value {
     Color([f64; 3]),
     /// A text.
     Text(String),
+    /// A number carrying its unit.
+    Measured(f64, Unit),
 }
 
 /// Where a mapping takes its value.
@@ -209,7 +211,7 @@ impl Inputs<'_, '_> {
     #[must_use]
     pub fn float(&self, input: &str) -> Option<f64> {
         match self.value(input)? {
-            Value::Float(f) => Some(f),
+            Value::Float(f) | Value::Measured(f, _) => Some(f),
             #[allow(clippy::cast_precision_loss)]
             Value::Int(i) => Some(i as f64),
             _ => None,
@@ -312,6 +314,9 @@ fn to_property(id: &str, v: &Value) -> Property {
             format!("{:?} {:?} {:?}", c[0], c[1], c[2]),
         ),
         Value::Text(t) => (ValueType::String, t.clone()),
+        Value::Measured(f, u) => {
+            return Property::new(id, ValueType::Double, Some(*u), format!("{f:?}"));
+        }
     };
     Property::new(id, ty, None, text)
 }
@@ -1108,6 +1113,63 @@ mod tests {
         assert_eq!(g.measured("generic_transparency").unwrap().value, 0.0);
     }
 
+    fn wall_paint(finish: &str, application: &str) -> Asset {
+        let mut a = Asset::new("WallPaintSchema", "Wall");
+        a.push(Property::new(
+            "wallpaint_finish",
+            ValueType::Integer,
+            None,
+            finish,
+        ));
+        a.push(Property::new(
+            "wallpaint_application",
+            ValueType::Integer,
+            None,
+            application,
+        ));
+        a
+    }
+
+    #[test]
+    fn a_wall_paint_appearance_gets_its_generic_form() {
+        let form = generic_form(&wall_paint("2", "1"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.12f32));
+        assert_eq!(num("generic_reflectivity_at_90deg"), f64::from(0.5f32));
+        assert_eq!(num("generic_glossiness"), f64::from(0.335f32));
+        assert_eq!(num("generic_bump_amount"), f64::from(0.02f32));
+        // Application 1: a bitmap bump texture, scaled in inches.
+        let tex = form
+            .created
+            .iter()
+            .find(|t| t.class.starts_with("UnifiedBitmap"))
+            .expect("bitmap bump texture");
+        let x = tex.get("unifiedbitmap_RealWorldScaleX").unwrap();
+        assert_eq!((x.value.as_str(), x.unit), ("50.0", Some(Unit::Inch)));
+        let y = tex.get("unifiedbitmap_RealWorldScaleY").unwrap();
+        assert_eq!((y.value.as_str(), y.unit), ("300.0", Some(Unit::Inch)));
+        assert_eq!(
+            tex.get("unifiedbitmap_Bitmap").unwrap().value,
+            "1/Mats/Metals.Ornamental Metals.Aluminum.Brushed.Random.jpg"
+        );
+
+        // Application 0: a speckle bump; finish 2 with application 2: 0.4 at 90 degrees.
+        let form = generic_form(&wall_paint("2", "0"), &none).unwrap();
+        assert!(form.created.iter().any(|t| t.class.starts_with("Speckle")));
+        let form = generic_form(&wall_paint("2", "2"), &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_90deg").unwrap().value,
+            f64::from(0.4f32)
+        );
+        assert_eq!(
+            g.measured("generic_glossiness").unwrap().value,
+            f64::from(0.3f32)
+        );
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -1122,6 +1184,7 @@ mod tests {
         assert!(has_generic_form("MetallicPaintSchema"));
         assert!(has_generic_form("SolidGlassSchema"));
         assert!(has_generic_form("PlasticVinylSchema"));
+        assert!(has_generic_form("WallPaintSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }
