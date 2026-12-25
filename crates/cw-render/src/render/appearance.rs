@@ -506,6 +506,24 @@ mod tests {
         assert_eq!(slot_factor("surface_roughness"), 1.0);
     }
 
+    /// A scalar slot's bitmap gives its grey value over 255, as the reference renderer does:
+    /// a cast steel plate with a grey roughness bitmap renders like the scalar roughness
+    /// v / 255 for every grey tried (40 like 0.151, 128 like 0.501, 200 like 0.788), where
+    /// the sRGB curve would give 0.021, 0.216 and 0.578.
+    #[test]
+    fn a_scalar_bitmap_gives_its_grey_over_255() {
+        for v in [12u8, 40, 128, 200, 240] {
+            let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                2,
+                2,
+                image::Rgb([v; 3]),
+            ));
+            let t = Texture::decode_bitmap(&img, is_color_slot("surface_roughness"), false);
+            let got = t.lookup([0.25, 0.25])[0];
+            assert!((got - f32::from(v) / 255.0).abs() < 1.0e-6, "{v}: {got}");
+        }
+    }
+
     /// A library appearance with a bitmap and a normal map: the layered carbon fibre's
     /// bottom f0 bitmap (0.33 inch repeats) and its normal map are both connected.
     #[test]
