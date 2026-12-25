@@ -951,6 +951,65 @@ mod tests {
         );
     }
 
+    fn metallic_paint(coat: &str, finish: &str) -> Asset {
+        let mut a = Asset::new("MetallicPaintSchema", "Car");
+        let mut put = |id: &str, ty: ValueType, v: &str| a.push(Property::new(id, ty, None, v));
+        put(
+            "metallicpaint_base_color",
+            ValueType::Double3,
+            "0.2 0.4 0.6",
+        );
+        put(
+            "metallicpaint_base_highlightspread",
+            ValueType::Double,
+            "30",
+        );
+        put("metallicpaint_topcoat", ValueType::Integer, coat);
+        put("metallicpaint_topcoat_falloff", ValueType::Double, "0.25");
+        put("metallicpaint_topcoat_glossy", ValueType::Double, "0.5");
+        put("metallicpaint_finish", ValueType::Integer, finish);
+        put("metallicpaint_finish_peelamount", ValueType::Double, "0.4");
+        a
+    }
+
+    #[test]
+    fn a_metallic_paint_appearance_gets_its_generic_form() {
+        let form = generic_form(&metallic_paint("3", "1"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        // Expected values computed independently in single precision.
+        assert_eq!(num("generic_reflectivity_at_0deg"), 0.75);
+        assert_eq!(num("generic_reflectivity_at_90deg"), 0.75);
+        assert_eq!(num("generic_glossiness"), 0.230_000_019_073_486_33);
+        assert_eq!(num("generic_bump_amount"), f64::from(0.4f32));
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(
+            d.double3_channels().unwrap(),
+            [
+                0.160_003_995_895_385_75,
+                0.320_007_991_790_771_5,
+                0.480_011_987_686_157_2
+            ]
+        );
+
+        // Coat 0: the 0-degree default; the 90-degree operator declines, leaving the
+        // destination as it was; full glossiness. Finish 0: no bump.
+        let form = generic_form(&metallic_paint("0", "0"), &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            f64::from(0.2f32)
+        );
+        assert_eq!(g.measured("generic_glossiness").unwrap().value, 1.0);
+        assert_eq!(g.measured("generic_bump_amount").unwrap().value, 0.0);
+        // The operator's tentative 0.6 is not kept: the destination stays as it was.
+        assert!(
+            g.measured("generic_reflectivity_at_90deg")
+                .map_or(true, |m| m.value != f64::from(0.6f32))
+        );
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -962,6 +1021,7 @@ mod tests {
         assert!(has_generic_form("PrismMetalSchema"));
         assert!(has_generic_form("HardwoodSchema"));
         assert!(has_generic_form("WaterSchema"));
+        assert!(has_generic_form("MetallicPaintSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

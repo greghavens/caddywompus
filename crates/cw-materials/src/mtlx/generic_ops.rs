@@ -334,11 +334,11 @@ fn water_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
     }
 }
 
-fn water_bump_map_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
+fn pass_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
     i.value("asset_name")
 }
 
-fn water_bump_map_asset_bindings(i: &Inputs<'_, '_>) -> Option<Value> {
+fn pass_bindings_name(i: &Inputs<'_, '_>) -> Option<Value> {
     i.value("bindings_name")
 }
 
@@ -421,6 +421,63 @@ fn water_transparency(i: &Inputs<'_, '_>) -> Option<Value> {
     }
 }
 
+/// The base colour darkened by the highlight spread (a percentage), in single
+/// precision; the alpha is kept.
+fn metallicpaint_diffuse(i: &Inputs<'_, '_>) -> Option<Value> {
+    let Value::Color(c) = i.value("color")? else {
+        return None;
+    };
+    let h = i.float("highlightspread")? as f32;
+    let k = f64::from(1.0f32 - (h / 100.0f32) * 0.6666f32);
+    Some(Value::Color(c.map(|v| v * k)))
+}
+
+/// By top coat: 0.78 (1), 0.12 (2), one minus the falloff (3), else 0.2.
+fn metallicpaint_reflectivity_at_0deg(i: &Inputs<'_, '_>) -> Option<Value> {
+    let t = i.int("type")?;
+    let falloff = i.float("falloff")? as f32;
+    match t {
+        1 => f(0.78),
+        2 => f(0.12),
+        3 => f(1.0 - falloff),
+        _ => f(0.2),
+    }
+}
+
+/// By top coat: 0.72 (1 or 2), one minus the falloff (3); other coats decline.
+fn metallicpaint_reflectivity_at_90deg(i: &Inputs<'_, '_>) -> Option<Value> {
+    let t = i.int("type")?;
+    let falloff = i.float("falloff")? as f32;
+    match t {
+        1 | 2 => f(0.72),
+        3 => f(1.0 - falloff),
+        _ => None,
+    }
+}
+
+/// By top coat: 1 (0 or 1), 0.31 (2), `(0.6 - 0.28 g) g` from the glossiness (3).
+fn metallicpaint_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    let t = i.int("type")?;
+    let g = i.float("glossy")? as f32;
+    match t {
+        0 | 1 => f(1.0),
+        2 => f(0.31),
+        3 => f((0.6f32 - g * 0.28f32) * g),
+        _ => None,
+    }
+}
+
+/// By finish: 0 (0) or the peel amount (1); other finishes decline.
+fn metallicpaint_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
+    let finish = i.int("finish")?;
+    let peel = i.float("finish_peelamount")? as f32;
+    match finish {
+        0 => Some(Value::Float(0.0)),
+        1 => f(peel),
+        _ => None,
+    }
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -443,6 +500,19 @@ const OPERATORS: &[(&str, Operator)] = &[
     ),
     ("HardwoodGlossiness", hardwood_glossiness),
     ("MasonryCMUBrdf0DegreeRefl", masonry_cmu_brdf_0_degree_refl),
+    ("MetallicpaintBumpAmount", metallicpaint_bump_amount),
+    ("MetallicpaintBumpMapAssetName", pass_asset_name),
+    ("MetallicpaintBumpMapBindingsName", pass_bindings_name),
+    ("MetallicpaintDiffuse", metallicpaint_diffuse),
+    ("MetallicpaintGlossiness", metallicpaint_glossiness),
+    (
+        "MetallicpaintReflectivityAt0Deg",
+        metallicpaint_reflectivity_at_0deg,
+    ),
+    (
+        "MetallicpaintReflectivityAt90Deg",
+        metallicpaint_reflectivity_at_90deg,
+    ),
     ("PrismCommonBumpAmount", prism_bump_amount),
     ("PrismCommonBumpMapAssetName", prism_bump_map_asset_name),
     (
@@ -466,8 +536,8 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("StoneBumpMapPropertyNameSpider", stone_bump_property_name),
     ("StoneReflGloss", stone_refl_gloss),
     ("WaterBumpAmount", water_bump_amount),
-    ("WaterBumpMapAssetBindings", water_bump_map_asset_bindings),
-    ("WaterBumpMapAssetName", water_bump_map_asset_name),
+    ("WaterBumpMapAssetBindings", pass_bindings_name),
+    ("WaterBumpMapAssetName", pass_asset_name),
     (
         "WaterBumpMapAssetNoiseSize",
         water_bump_map_asset_noise_size,
