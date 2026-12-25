@@ -11,12 +11,19 @@
 //!
 //! The faceting itself is the translators' B-rep faceter, which honours the chord, normal
 //! and edge-length controls; it has no grid, so the aspect ratio is carried but shapes
-//! nothing.
+//! nothing, and its triangles are not the kernel's. The kernel grids a planar face: each
+//! direction is cut into `ceil(length / max edge)` equal steps with two triangles per
+//! cell, faces unwelded (a 4 × 3 × 2 box renders as 1584 triangles on 938 vertices).
 
 use cw_brep::BRepBody;
 use cw_translators::atf::model::AtfMesh;
 use cw_translators::atf::settings::TessellationSettings;
 use cw_translators::tess::tessellate_body;
+
+use crate::render::trace::material::Material;
+use crate::render::trace::scene::{Background, Camera, Environment, Light, Mesh, Scene};
+use crate::render::trace::tonemap::ToneMap;
+use crate::render::trace::vec::V3;
 
 /// The level of detail a local render meshes bodies at.
 pub const RENDER_LEVEL: i32 = 13;
@@ -71,6 +78,76 @@ pub fn mesh_body(body: &BRepBody, level: i32) -> cw_translators::Result<AtfMesh>
         ..TessellationSettings::default()
     };
     tessellate_body(body, &settings)
+}
+
+/// A body's render mesh in the tracer's form, with material `material`: positions and the
+/// faceter's per-vertex normals narrowed to single precision.
+///
+/// # Errors
+/// A face the faceter cannot evaluate.
+pub fn trace_mesh(body: &BRepBody, level: i32, material: usize) -> cw_translators::Result<Mesh> {
+    let m = mesh_body(body, level)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let v = |x: f64, y: f64, z: f64| V3::new(x as f32, y as f32, z as f32);
+    let positions = m.positions.iter().map(|p| v(p.x, p.y, p.z)).collect();
+    let normals = if m.normals.len() == m.positions.len() {
+        m.normals.iter().map(|n| v(n.x, n.y, n.z)).collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Mesh {
+        positions,
+        normals,
+        indices: m.triangles,
+        material,
+        ..Mesh::default()
+    })
+}
+
+/// One body of a render: its B-rep, its own level of detail if it asks for one, and its
+/// material.
+#[derive(Debug)]
+pub struct SceneBody<'a> {
+    /// The body.
+    pub body: &'a BRepBody,
+    /// The body's own level of detail, if any.
+    pub level: Option<i32>,
+    /// The body's material.
+    pub material: Material,
+}
+
+/// Builds the tracer scene of `bodies`, each meshed at its effective level with its own
+/// material, under the given camera, environment, background, lights and tone mapper.
+///
+/// # Errors
+/// A face the faceter cannot evaluate.
+pub fn build_scene(
+    bodies: Vec<SceneBody<'_>>,
+    camera: Camera,
+    environment: Environment,
+    background: Background,
+    lights: Vec<Light>,
+    tone: ToneMap,
+) -> cw_translators::Result<Scene> {
+    let mut meshes = Vec::with_capacity(bodies.len());
+    let mut materials = Vec::with_capacity(bodies.len());
+    for b in bodies {
+        meshes.push(trace_mesh(
+            b.body,
+            effective_level(b.level),
+            materials.len(),
+        )?);
+        materials.push(b.material);
+    }
+    Ok(Scene::new(
+        meshes,
+        materials,
+        camera,
+        environment,
+        background,
+        lights,
+        tone,
+    ))
 }
 
 #[cfg(test)]
@@ -140,6 +217,91 @@ mod tests {
                     assert!(2.0 - mid_r <= t.surface + 1e-12, "sag {}", 2.0 - mid_r);
                 }
             }
+        }
+    }
+    #[test]
+    fn bodies_become_one_mesh_each_with_their_own_material() {
+        use std::sync::Arc;
+
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+
+        use crate::render::trace::env::{EnvSampler, LatLong};
+        use crate::render::trace::material::MapSlot;
+        use crate::render::trace::prism::{self, Properties};
+        use crate::render::trace::scene::Projection;
+
+        struct Empty;
+        impl Properties for Empty {
+            fn value(&self, _: &str) -> Option<crate::render::trace::prism::Value> {
+                None
+            }
+            fn map(&self, _: &str) -> Option<MapSlot> {
+                None
+            }
+        }
+        let m = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(5.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            2.0,
+            2.0,
+            2.0,
+        )
+        .unwrap();
+        let cube = m.create_box(&obb).unwrap();
+        let cyl = m
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                2.0,
+                Point3::new(0.0, 0.0, 3.0),
+                2.0,
+            )
+            .unwrap();
+        let mat = || prism::material(&Empty).unwrap();
+        let map = Arc::new(LatLong::constant(V3::new(1.0, 1.0, 1.0)));
+        let env = Environment::new(map.clone(), Environment::rotation(0.0), 1.0);
+        let _ = EnvSampler::new(&map);
+        let camera = Camera {
+            eye: V3::new(0.0, -20.0, 1.5),
+            forward: V3::new(0.0, 1.0, 0.0),
+            up: V3::new(0.0, 0.0, 1.0),
+            projection: Projection::Perspective { fov_y: 0.6 },
+            lens_radius: 0.0,
+            focal_distance: 20.0,
+        };
+        let scene = build_scene(
+            vec![
+                SceneBody {
+                    body: &cube,
+                    level: None,
+                    material: mat(),
+                },
+                SceneBody {
+                    body: &cyl,
+                    level: Some(15),
+                    material: mat(),
+                },
+            ],
+            camera,
+            env,
+            Background::Environment,
+            Vec::new(),
+            ToneMap {
+                ev: 0.0,
+                color_preserving: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(scene.meshes.len(), 2);
+        assert_eq!(scene.materials.len(), 2);
+        assert_eq!((scene.meshes[0].material, scene.meshes[1].material), (0, 1));
+        assert!(scene.meshes.iter().all(|m| !m.indices.is_empty()));
+        let tris: usize = scene.meshes.iter().map(|m| m.indices.len()).sum();
+        assert_eq!(scene.tri_refs.len(), tris);
+        for mesh in &scene.meshes {
+            assert_eq!(mesh.normals.len(), mesh.positions.len());
         }
     }
 }
