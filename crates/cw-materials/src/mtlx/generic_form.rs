@@ -234,6 +234,13 @@ impl Inputs<'_, '_> {
             .and_then(|l| (self.eval.resolve)(l))
     }
 
+    /// Whether the appearance property mapped to an input has a texture connected.
+    #[must_use]
+    pub fn is_linked(&self, input: &str) -> bool {
+        self.source_name(input)
+            .is_some_and(|p| self.linked(p).is_some())
+    }
+
     /// The value of an input read from another asset (such as a connected texture).
     #[must_use]
     pub fn value_in(&self, asset: &Asset, input: &str) -> Option<Value> {
@@ -270,7 +277,9 @@ fn property_value(source: &Asset, id: &str) -> Option<Value> {
             ValueType::Boolean => Value::Bool(p.boolean(id).ok()?),
             ValueType::Integer => Value::Int(p.integer(id).ok()?),
             ValueType::Float | ValueType::Double => Value::Float(p.measured(id).ok()?.value),
-            ValueType::Vec4f | ValueType::Double3 => Value::Color(p.color(id).ok()?.map(f64::from)),
+            // Doubles are read at full precision; Vec4f values are single precision.
+            ValueType::Double3 => Value::Color(stored.double3_channels()?),
+            ValueType::Vec4f => Value::Color(p.color(id).ok()?.map(f64::from)),
             _ => Value::Text(stored.value.clone()),
         });
     }
@@ -798,6 +807,52 @@ mod tests {
     }
 
     #[test]
+    fn a_prism_metal_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("PrismMetalSchema", "Steel");
+        a.push(Property::new(
+            "metal_f0",
+            ValueType::Double3,
+            None,
+            "0.5 0.25 1",
+        ));
+        a.push(Property::new(
+            "surface_albedo",
+            ValueType::Double3,
+            None,
+            "0.5 0.5 0.5",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(d.double3_channels().unwrap(), [0.25, 0.125, 0.5]);
+        assert_eq!(g.measured("generic_diffuse_image_fade").unwrap().value, 0.0);
+        let luma = (0.25 * f64::from(0.587f32) + 0.5 * f64::from(0.299f32)) + f64::from(0.114f32);
+        #[allow(clippy::cast_possible_truncation)]
+        let expect = f64::from(luma as f32);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            expect
+        );
+
+        // A textured F0: the albedo is the tint, the fade is 1.
+        a.push(Property::new("metal_f0", ValueType::Link, None, "tex"));
+        let tex = |_: &Property| Some(Asset::new("UnifiedBitmapSchema", "tex"));
+        let form = generic_form(&a, &tex).unwrap();
+        let g = Props::new(&form.generic);
+        let plain = |id: &str| {
+            form.generic
+                .properties
+                .iter()
+                .find(|p| p.id == id && p.value_type == ValueType::Double3)
+                .and_then(Property::double3_channels)
+        };
+        assert_eq!(plain("generic_diffuse").unwrap(), [0.5, 0.5, 0.5]);
+        assert!(g.link("generic_diffuse").is_some());
+        assert_eq!(g.measured("generic_diffuse_image_fade").unwrap().value, 1.0);
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
@@ -805,6 +860,7 @@ mod tests {
         assert!(has_generic_form("MasonryCMUSchema"));
         assert!(has_generic_form("StoneSchema"));
         assert!(has_generic_form("PrismOpaqueSchema"));
+        assert!(has_generic_form("PrismMetalSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

@@ -237,6 +237,43 @@ fn prism_reflectivity_normal(i: &Inputs<'_, '_>) -> Option<Value> {
     f(((g * kg + r * kr) + b * kb) as f32)
 }
 
+/// The metal diffuse colour: F0 times albedo when neither has a texture, the colour of
+/// the input without a texture when one has, black when both have.
+fn prism_metal_diffuse_color(i: &Inputs<'_, '_>) -> Option<Value> {
+    let color = |input: &str| match i.value(input)? {
+        Value::Color(c) => Some(c),
+        _ => None,
+    };
+    match (i.is_linked("metal_f0"), i.is_linked("surface_albedo")) {
+        (false, false) => {
+            let a = color("surface_albedo")?;
+            let f0 = color("metal_f0")?;
+            Some(Value::Color([f0[0] * a[0], f0[1] * a[1], f0[2] * a[2]]))
+        }
+        (false, true) => Some(Value::Color(color("metal_f0")?)),
+        (true, false) => Some(Value::Color(color("surface_albedo")?)),
+        (true, true) => Some(Value::Color([0.0; 3])),
+    }
+}
+
+/// 1 when F0 or albedo has a texture, else 0.
+fn prism_metal_diffuse_image_fade(i: &Inputs<'_, '_>) -> Option<Value> {
+    let linked = i.is_linked("metal_f0") || i.is_linked("surface_albedo");
+    f(if linked { 1.0 } else { 0.0 })
+}
+
+/// The property whose texture is the diffuse map: F0's when it has one, else albedo's.
+fn prism_metal_diffuse_map(i: &Inputs<'_, '_>) -> Option<Value> {
+    let input = if i.is_linked("metal_f0") {
+        "metal_f0"
+    } else if i.is_linked("surface_albedo") {
+        "surface_albedo"
+    } else {
+        return None;
+    };
+    Some(Value::Text(i.source_name(input)?.into()))
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -262,6 +299,9 @@ const OPERATORS: &[(&str, Operator)] = &[
     ),
     ("PrismCommonCutoutPropertyName", prism_cutout_property_name),
     ("PrismCommonGlossiness", prism_glossiness),
+    ("PrismMetalDiffuseColor", prism_metal_diffuse_color),
+    ("PrismMetalDiffuseImageFade", prism_metal_diffuse_image_fade),
+    ("PrismMetalDiffuseMap", prism_metal_diffuse_map),
     ("PrismMetalReflectivityNormal", prism_reflectivity_normal),
     ("PrismTransparentTransparency", prism_transparency),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
