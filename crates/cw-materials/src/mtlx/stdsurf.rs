@@ -1431,9 +1431,11 @@ mod tests {
     }
 
     #[test]
-    fn other_classes_need_their_generic_form() {
-        let a = Asset::new("MetalSchema", "Steel");
-        let e = translate(&ConverterOptions::default(), &a, &none).unwrap_err();
-        assert!(e.to_string().contains("Generic form of MetalSchema"));
+    fn a_metal_appearance_converts_through_its_generic_form() {
+        let mut a = Asset::new("MetalSchema", "Steel");
+        a.push(prop("metal_type", ValueType::Integer, "2"));
+        a.push(prop("metal_finish", ValueType::Integer, "0"));
+        let (c, _) = translate(&ConverterOptions::default(), &a, &none).unwrap();
+        assert!(c.document.write(false).contains("standard_surface"));
     }
 }

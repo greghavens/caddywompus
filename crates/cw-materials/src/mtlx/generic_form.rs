@@ -39,6 +39,8 @@ pub enum Value {
     Text(String),
     /// A number carrying its unit.
     Measured(f64, Unit),
+    /// A list of three numbers (the gradient texture's node positions).
+    Floats3([f64; 3]),
 }
 
 /// Where a mapping takes its value.
@@ -333,6 +335,10 @@ fn to_property(id: &str, v: &Value) -> Property {
             format!("{:?} {:?} {:?}", c[0], c[1], c[2]),
         ),
         Value::Text(t) => (ValueType::String, t.clone()),
+        Value::Floats3(v) => (
+            ValueType::Double3,
+            format!("{:?} {:?} {:?}", v[0], v[1], v[2]),
+        ),
         Value::Measured(f, u) => {
             return Property::new(id, ValueType::Double, Some(*u), format!("{f:?}"));
         }
@@ -1339,8 +1345,143 @@ mod tests {
         assert_eq!((x.value.as_str(), x.unit), ("3.5", Some(Unit::Inch)));
     }
 
+    fn metal() -> Asset {
+        let mut a = Asset::new("MetalSchema", "Copper");
+        let mut put = |id: &str, ty: ValueType, v: &str| a.push(Property::new(id, ty, None, v));
+        put("metal_type", ValueType::Integer, "3");
+        put("metal_finish", ValueType::Integer, "3");
+        put("metal_patina", ValueType::Double, "0.3");
+        put("metal_color", ValueType::Double3, "0.5 0.5 0.5");
+        put("metal_pattern", ValueType::Integer, "2");
+        put("metal_pattern_scale", ValueType::Double, "0.5");
+        put("metal_perforations", ValueType::Integer, "3");
+        put("metal_perforations_size", ValueType::Double, "0.25");
+        put("metal_perforations_center", ValueType::Double, "0.5");
+        a
+    }
+
     #[test]
-    fn classes_with_unported_operators_have_no_form_yet() {
+    fn a_metal_appearance_gets_its_generic_form() {
+        let form = generic_form(&metal(), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        // Brushed copper.
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.9f32));
+        assert_eq!(num("generic_glossiness"), f64::from(0.275f32));
+        assert!(g.boolean("generic_is_metal").unwrap());
+        assert_eq!(
+            form.generic
+                .get("generic_diffuse")
+                .unwrap()
+                .double3_channels()
+                .unwrap(),
+            [0.737, 0.314, 0.184]
+        );
+        let find = |id: &str, v: &str| {
+            form.created
+                .iter()
+                .any(|t| t.properties.iter().any(|p| p.id == id && p.value == v))
+        };
+        // The diffuse noise: thresholds from the patina, expected values computed
+        // independently in single precision; colour 1 from the patina ramp.
+        assert!(find("noise_ThresholdHigh", "0.38999998569488525"));
+        assert!(find("noise_ThresholdLow", "0.3800000071525574"));
+        assert!(find("noise_ThresholdHigh", "0.39000000715255734"));
+        assert!(form.created.iter().any(|t| {
+            t.get("noise_Color1").and_then(|p| p.double3_channels())
+                == Some([
+                    0.624_605_872_950_132_9,
+                    0.249_211_762_131_429_2,
+                    0.129_152_939_221_438_25,
+                ])
+        }));
+        // The reflectivity noise: black to white. The rules never bind its colours'
+        // bitmaps (their bindings-name operators do not exist), so none is made.
+        assert!(form.created.iter().any(|t| {
+            t.get("noise_Color1").and_then(|p| p.double3_channels()) == Some([0.0; 3])
+                && t.get("noise_Color2").and_then(|p| p.double3_channels()) == Some([1.0; 3])
+                && t.get("noise_Size").is_some_and(|p| p.value == "2.0")
+        }));
+        assert!(!find("unifiedbitmap_UScale", "15.0"));
+        // Diamond plate bump, 20 / 0.5 inches.
+        let bump = form
+            .created
+            .iter()
+            .find(|t| {
+                t.get("unifiedbitmap_Bitmap").is_some_and(|p| {
+                    p.value
+                        == "Mats/Metal/external.dependency/Simple_Metal_Mtl_DiamondPlate_pattern.jpg"
+                })
+            })
+            .expect("bump bitmap");
+        let x = bump.get("unifiedbitmap_RealWorldScaleX").unwrap();
+        assert_eq!((x.value.as_str(), x.unit), ("40.0", Some(Unit::Inch)));
+        // Staggered squares, size 0.25: image 04, scale 2 * 0.25 + 0.4 and offset
+        // (s / 2) * 0.5 + s / 4, single precision.
+        let cut = form
+            .created
+            .iter()
+            .find(|t| {
+                t.get("unifiedbitmap_Bitmap").is_some_and(|p| {
+                    p.value
+                        == "Mats/Metal/external.dependency/Simple_Metal_Mtl_StaggeredSquares_Pattern04.png"
+                })
+            })
+            .expect("cut-out bitmap");
+        let sx = cut.get("unifiedbitmap_RealWorldScaleX").unwrap();
+        assert_eq!(
+            (sx.value.as_str(), sx.unit),
+            ("0.8999999761581421", Some(Unit::Inch))
+        );
+        let ox = cut.get("unifiedbitmap_RealWorldOffsetX").unwrap();
+        assert_eq!(
+            (ox.value.as_str(), ox.unit),
+            ("0.44999998807907104", Some(Unit::Inch))
+        );
+    }
+
+    #[test]
+    fn metal_cut_out_and_bump_rules() {
+        let a = metal();
+        let rules = |pairs: &[(&str, &str)]| {
+            let mut a = a.clone();
+            for (id, v) in pairs {
+                a.properties.retain(|p| p.id != *id);
+                a.push(Property::new(*id, ValueType::Integer, None, *v));
+            }
+            generic_form(&a, &none).unwrap()
+        };
+        let has_bitmap = |form: &GenericForm, v: &str| {
+            form.created
+                .iter()
+                .any(|t| t.get("unifiedbitmap_Bitmap").is_some_and(|p| p.value == v))
+        };
+        // The cloverleaf has one image; other patterns are numbered.
+        let form = rules(&[("metal_perforations", "5")]);
+        assert!(has_bitmap(
+            &form,
+            "Mats/Metal/external.dependency/Simple_Metal_Mtl_Cloverleaf_Pattern.png"
+        ));
+        // A gradient bump: three node positions.
+        let form = rules(&[("metal_pattern", "1")]);
+        assert!(form.created.iter().any(|t| {
+            t.get("gradient_Position")
+                .is_some_and(|p| p.value == "1.0 0.5 0.0")
+        }));
+        // Plain steel (type 0), polished: grey, no noise.
+        let form = rules(&[("metal_type", "0"), ("metal_finish", "0")]);
+        let g = Props::new(&form.generic);
+        assert_eq!(g.measured("generic_glossiness").unwrap().value, 1.0);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            f64::from(0.4f32)
+        );
+        assert!(!form.created.iter().any(|t| t.get("noise_Color1").is_some()));
+    }
+
+    #[test]
+    fn every_class_has_a_generic_form() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
         assert!(has_generic_form("GlazingSchema"));
@@ -1356,7 +1497,6 @@ mod tests {
         assert!(has_generic_form("WallPaintSchema"));
         assert!(has_generic_form("PrismLayeredSchema"));
         assert!(has_generic_form("ConcreteSchema"));
-        assert!(!has_generic_form("MetalSchema"));
-        assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
+        assert!(has_generic_form("MetalSchema"));
     }
 }
