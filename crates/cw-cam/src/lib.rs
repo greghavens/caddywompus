@@ -10,6 +10,7 @@
 //! - [`model`]: the design geometry CAM references (the seam with the design layer).
 //! - [`nesting`]: sheet nesting studies, results and their DXF export.
 //! - [`holes`]: hole recognition, the Hole Manager, hole machining and hole filters.
+//! - [`library`]: the CAM manager, library manager and the local asset libraries.
 //! - [`machining_plan`]: Automated CAM machining plans.
 //! - [`inspection`]: inspection and PMI schema validation, metrology fitting, probing results.
 //! - [`selection`]: curve selections, machine/avoid groups, arrange and scratch selections.
@@ -19,6 +20,7 @@
 //! - [`tool`]: tools, presets and JSON tool libraries.
 //! - [`tool_xml`]: the tool XML of templates and XML tool libraries.
 //! - [`sim`]: the machine-simulation stream format, reader and writer.
+//! - [`sim_model`]: the hidden simulation-model asset of a CAM document ("CAM Component").
 //! - [`machine`]: post kinematics, machine definition files, overtravel and the solver.
 //! - [`xml`]: the XML element tree shared by machine files, templates and documents.
 //! - [`toolpath`]: toolpath data, simplified generators and machining time.
@@ -41,6 +43,7 @@
 pub mod additive;
 pub mod adflow;
 pub mod adflow_toolpath;
+pub mod cld;
 pub mod document;
 pub mod enums;
 pub mod error;
@@ -48,6 +51,7 @@ pub mod expr;
 pub mod extended_enums;
 pub mod holes;
 pub mod inspection;
+pub mod library;
 pub mod machine;
 pub mod machining_plan;
 pub mod metaparams;
@@ -60,6 +64,7 @@ pub mod post;
 pub mod sandvik;
 pub mod selection;
 pub mod sim;
+pub mod sim_model;
 pub mod spun_profile;
 pub mod strategy;
 pub mod template;

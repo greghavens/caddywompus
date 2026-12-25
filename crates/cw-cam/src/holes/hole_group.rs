@@ -74,6 +74,8 @@ impl HoleGroupAction {
 pub struct HoleTemplate {
     pub template: CamTemplate,
     pub signature: HoleSignature,
+    /// The library URL the template was loaded from (`TemplateDocument::getOriginalUrl`).
+    pub original_url: Option<String>,
 }
 
 impl HoleTemplate {
@@ -85,7 +87,49 @@ impl HoleTemplate {
         Some(Self {
             template,
             signature,
+            original_url: None,
         })
+    }
+
+    /// Whether two templates are the same document: the same object, or both loaded from the
+    /// same URL, or neither from any URL.
+    #[must_use]
+    pub fn same_document(a: &Arc<HoleTemplate>, b: &Arc<HoleTemplate>) -> bool {
+        Arc::ptr_eq(a, b) || a.original_url == b.original_url
+    }
+
+    /// `getMachiningTypes`: the bit mask of the operations' `multiAxisMachiningType` values
+    /// (1 `three_axis`, 2 `four_axis`, 4 `five_axis`).
+    #[must_use]
+    pub fn machining_types(&self) -> i32 {
+        let mut mask = 0;
+        for op in &self.template.operations {
+            let Some(p) = op
+                .parameters
+                .iter()
+                .find(|p| p.name == "multiAxisMachiningType")
+            else {
+                continue;
+            };
+            let v = p.expression.trim().trim_matches(|c| c == '\'' || c == '"');
+            mask |= match v {
+                "three_axis" => 1,
+                "four_axis" => 2,
+                "five_axis" => 4,
+                _ => 0,
+            };
+        }
+        mask
+    }
+
+    /// `getHighestMachiningType`: the highest bit of [`Self::machining_types`], 0 when none.
+    #[must_use]
+    pub fn highest_machining_type(&self) -> i32 {
+        let t = self.machining_types();
+        if t == 0 {
+            return 0;
+        }
+        1 << (31 - t.leading_zeros())
     }
 
     /// `getThreadIndices`: the geometry of the first operation that taps or mills a thread,
@@ -265,6 +309,8 @@ pub struct HoleGroup {
     /// The holes were turned round to fit the template.
     pub reversed: bool,
     pub include_simple_drill: bool,
+    /// The groups this group can be combined with (`getCombinableGroups`), by index.
+    pub combinable_groups: Vec<usize>,
 }
 
 impl HoleGroup {
@@ -289,6 +335,7 @@ impl HoleGroup {
             allow_match_reverse: false,
             reversed: false,
             include_simple_drill: true,
+            combinable_groups: Vec::new(),
         }
     }
 
@@ -618,12 +665,72 @@ impl HoleGroup {
         forward && backward
     }
 
-    /// `setAction`.
+    /// `setAction`: the action alone (the combine and template indices are kept), then the
+    /// threads matched again.
     pub fn set_action(&mut self, action: HoleGroupAction) {
         self.action = action;
-        self.combine_index = -1;
-        self.template_index = -1;
         self.match_threads();
+    }
+
+    /// `setActionToCombine`: combined with the group at `index`.
+    pub fn set_action_to_combine(&mut self, index: i32) {
+        self.action = HoleGroupAction::CombineWith;
+        self.combine_index = index;
+        self.match_threads();
+    }
+
+    /// `initializeAction(fromOperations, useDefaultTemplate, ignoreWarnings)`: the action a group
+    /// starts with. With `use_default_template` the default template index is the candidate
+    /// (otherwise the group's current action, combine and template indices are); with
+    /// `from_operations` a group whose holes all carry operations keeps its existing machining.
+    /// A group with warnings (unless they are ignored) is ignored. Otherwise: a valid combine
+    /// index combines, a valid template index takes that template, a group with matching
+    /// templates and no candidate takes the default template, and a group that can be simple
+    /// drilled is simple drilled; anything else is ignored.
+    pub fn initialize_action(
+        &mut self,
+        from_operations: bool,
+        use_default_template: bool,
+        ignore_warnings: bool,
+    ) {
+        let (action, combine, template) = if use_default_template {
+            (0, 0, self.default_template_index())
+        } else {
+            (self.action as i32, self.combine_index, self.template_index)
+        };
+        if (use_default_template || action < 1)
+            && from_operations
+            && self.holes.iter().all(|h| h.signature.has_operations())
+        {
+            self.set_action(HoleGroupAction::KeepExisting);
+            return;
+        }
+        if ignore_warnings || !self.has_warnings() {
+            let n_templates = self.matching_templates.len();
+            if action < 2 {
+                if combine >= 0 && (combine as usize) < self.combinable_groups.len() {
+                    self.set_action_to_combine(combine);
+                    return;
+                }
+                if template >= 0 && (template as usize) < n_templates {
+                    self.set_action_to_template(template);
+                    return;
+                }
+            } else if action < 4 && template >= 0 && (template as usize) < n_templates {
+                self.set_action_to_template(template);
+                return;
+            }
+            if !from_operations && template == -1 && n_templates > 0 {
+                let d = self.default_template_index();
+                self.set_action_to_template(d);
+                return;
+            }
+            if action < 4 && self.can_simple_drill() {
+                self.set_action(HoleGroupAction::SimpleDrill);
+                return;
+            }
+        }
+        self.set_action(HoleGroupAction::Ignore);
     }
 
     /// `setActionToTemplate`: the template at `index` among the matching ones; holes it does
@@ -1094,6 +1201,7 @@ mod tests {
         Arc::new(HoleTemplate {
             template,
             signature,
+            original_url: None,
         })
     }
 

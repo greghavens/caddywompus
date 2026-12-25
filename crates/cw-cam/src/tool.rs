@@ -82,7 +82,7 @@ tool_types! {
     TurningCustom = 26, "turning custom";
     Probe = 27, "probe";
     Wire = 28, "wire";
-    WaterJet = 29, "water jet";
+    WaterJet = 29, "waterjet";
     LaserCutter = 30, "laser cutter";
     Welder = 31, "welder";
     Grinder = 32, "grinder";
