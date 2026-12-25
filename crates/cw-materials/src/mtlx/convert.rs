@@ -39,9 +39,16 @@ pub struct ConverterOptions {
     /// The distance unit index of baked placement values (2 = millimeter).
     pub bake_unit: i32,
     /// The output mode. [`MaterialXConverter::translate`] builds the node-library shader
-    /// nodes, the output the USD export writes; the `standard_surface` output a different
-    /// mode selects is not built yet.
+    /// nodes, the output the USD export writes; [`super::stdsurf::translate`] builds the
+    /// `standard_surface` output.
     pub reserved: i32,
+    /// The colour mode of the `standard_surface` output: 1 and 2 linearise untextured
+    /// colours (exponent 2.2 and 2.4) and, like any other value but 3 and 4, mark colours
+    /// `lin_rec709`; 3 marks them `g22_rec709`, 4 `rec709_display`.
+    pub colour_mode: i32,
+    /// The roughness mode of the `standard_surface` output: 2 takes `1 - glossiness`, any
+    /// other value the glossiness table.
+    pub roughness_mode: i32,
 }
 
 impl Default for ConverterOptions {
@@ -54,6 +61,8 @@ impl Default for ConverterOptions {
             texture_unit: 2,
             bake_unit: 2,
             reserved: 0,
+            colour_mode: 2,
+            roughness_mode: 2,
         }
     }
 }

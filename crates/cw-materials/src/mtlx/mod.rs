@@ -7,6 +7,8 @@ pub mod document;
 mod files;
 pub mod from_api;
 pub mod library;
+pub mod props;
+pub mod stdsurf;
 pub mod upgrade;
 pub mod value;
 pub mod xml;

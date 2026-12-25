@@ -2242,6 +2242,7 @@ dependencies = [
  "flate2",
  "libz-sys",
  "miniz_oxide 0.9.1",
+ "png",
  "uuid",
 ]
 
