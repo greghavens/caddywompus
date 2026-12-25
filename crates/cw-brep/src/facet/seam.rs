@@ -60,6 +60,17 @@ pub fn splice(mesh: &mut UseSet, p: UseId, q: UseId) {
     mesh.get_mut(y).next = xn;
 }
 
+/// Draws an edge from `p` to `q` inside their loop: new uses copying `p` and `q`,
+/// spliced into their vertex rings. Returns the use at `p` and the one at `q`.
+pub fn join(mesh: &mut UseSet, p: UseId, q: UseId) -> (UseId, UseId) {
+    let (a, b) = ring_pair(mesh, 0);
+    mesh.copy_point(a, p);
+    mesh.copy_point(b, q);
+    splice(mesh, p, a);
+    splice(mesh, q, b);
+    (a, b)
+}
+
 fn lerp(a: Point2, b: Point2, f: f64) -> Point2 {
     Point2::new((b.x - a.x) * f + a.x, (b.y - a.y) * f + a.y)
 }

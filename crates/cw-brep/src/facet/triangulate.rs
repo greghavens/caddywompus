@@ -10,7 +10,8 @@
 
 use super::boundary::{RESABS, RESNOR};
 use super::mesh::{AT_VERTEX, BIT25, Link, OUTSIDE, UseId, UseSet};
-use super::seam::{ring_pair, splice};
+use super::seam::join;
+use super::smooth::loops_near_boundary;
 
 /// The lexical order's tolerances: first comparison, snapping grid, snapped comparison.
 const COARSE: f64 = 2e-9;
@@ -145,11 +146,7 @@ impl Sweep<'_> {
     /// Draws an edge from `p` to `q` inside their loop: new uses copying `p` and `q`,
     /// spliced into their vertex rings. Returns the use at `p` and the one at `q`.
     fn diagonal(&mut self, p: UseId, q: UseId) -> (UseId, UseId) {
-        let (a, b) = ring_pair(self.mesh, 0);
-        self.mesh.copy_point(a, p);
-        self.mesh.copy_point(b, q);
-        splice(self.mesh, p, a);
-        splice(self.mesh, q, b);
+        let (a, b) = join(self.mesh, p, q);
         self.made.push(a);
         (a, b)
     }
@@ -453,16 +450,35 @@ fn is_triangle(mesh: &UseSet, u: UseId) -> bool {
     mesh.get(nn).next == u
 }
 
-/// Triangulates every inside loop of the mesh, in the order the faceter collects them.
-/// Returns one use of every diagonal drawn, in the order drawn. `conversion` is whether
-/// the refinement's conversion mode is the kernel's third, which sends a loop with no
-/// minimum to a routine that is not ported.
+/// How far from the boundary a triangulation mode reaches: `None` for every loop, else
+/// the loops within that many steps of the boundary (see
+/// [`loops_near_boundary`]). Mode 0, no triangulation, reaches none.
+pub fn fringe(mode: u32) -> Option<usize> {
+    match mode {
+        1 => None,
+        2 => Some(1),
+        3 => Some(2),
+        4 => Some(3),
+        5 => Some(4),
+        _ => Some(0),
+    }
+}
+
+/// Triangulates the inside loops of the mesh within `limit` steps of the boundary (every
+/// loop when `None`), in the order the faceter collects them; loops further in are left
+/// for the output to fan. Returns one use of every diagonal drawn, in the order drawn.
+/// `conversion` is whether the refinement's conversion mode is the kernel's third, which
+/// sends a loop with no minimum to a routine that is not ported.
 pub fn triangulate(
     mesh: &mut UseSet,
+    limit: Option<usize>,
     conversion: bool,
     topo: &dyn FaceTopology,
 ) -> Result<Vec<UseId>, TriangulateError> {
-    let faces = mesh.loops();
+    let faces = match limit {
+        None => mesh.loops(),
+        Some(d) => loops_near_boundary(mesh, d),
+    };
     let mut s = Sweep {
         mesh,
         frame: Frame::Identity,
@@ -505,6 +521,27 @@ pub fn triangulate(
     let made = std::mem::take(&mut s.made);
     clear_grid_flags_at_slings(s.mesh);
     Ok(made)
+}
+
+/// Fans every inside loop that is still not a triangle from its first use, the way the
+/// output hands such a loop on as triangles. Loops are taken in creation order of their
+/// first use.
+pub fn fan_remaining(mesh: &mut UseSet) {
+    let loops = mesh.loops();
+    for l in loops {
+        let ring = mesh.ring(l);
+        let first = *ring.iter().min().unwrap_or(&l);
+        let mut apex = first;
+        loop {
+            let n = mesh.get(apex).next;
+            let nn = mesh.get(n).next;
+            if mesh.get(nn).next == apex {
+                break;
+            }
+            let (a, _) = join(mesh, apex, nn);
+            apex = a;
+        }
+    }
 }
 
 /// The kernel's last step: at every vertex with no outside use whose every use lies in

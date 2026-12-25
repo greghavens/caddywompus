@@ -12,6 +12,7 @@ pub mod grid_split;
 pub mod mesh;
 pub mod refinement;
 pub mod seam;
+pub mod smooth;
 pub mod spline_grid;
 pub mod split;
 pub use cw_geom::stdsort;
