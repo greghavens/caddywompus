@@ -12,6 +12,7 @@ use cw_math::Point2;
 use super::boundary::WorkingFace;
 use super::grid::{Direction, Ladder, SurfaceKind, UvBox, kind_of, trunc};
 use super::mesh::{UseId, UseSet};
+use super::seam::turns_clockwise;
 use super::split::split_edge;
 
 /// Steps across the lines no longer than this are level unless they move even less along
@@ -94,7 +95,7 @@ impl GridLadder {
     /// A point's coordinates seen from the lines: the second is the coordinate across
     /// them (u for lines of constant u, v otherwise), the first the one along them (−v
     /// for lines of constant u, u otherwise).
-    fn coords(&self, uv: Point2) -> (f64, f64) {
+    pub(crate) fn coords(&self, uv: Point2) -> (f64, f64) {
         match self.direction {
             Direction::U => (-uv.y, uv.x),
             Direction::V => (uv.x, uv.y),
@@ -102,7 +103,7 @@ impl GridLadder {
     }
 
     /// The coordinate of line `i`.
-    fn line(&self, i: i32) -> f64 {
+    pub(crate) fn line(&self, i: i32) -> f64 {
         let i = i as u32;
         if self.lines.is_empty() {
             f64::from(i) * self.ladder.spacing + self.ladder.lo
@@ -151,7 +152,7 @@ impl GridLadder {
     }
 
     /// Whether the lines span nothing (no interval, or both end lines equal).
-    fn is_degenerate(&self) -> bool {
+    pub(crate) fn is_degenerate(&self) -> bool {
         self.ladder.n == 0 || self.ladder.hi == self.ladder.lo
     }
 
@@ -165,12 +166,18 @@ impl GridLadder {
 }
 
 /// A stretch of a loop that moves steadily across the lines: from `start` to `end`
-/// following the uses, rising (1), falling (−1) or level (0).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Run {
-    start: UseId,
-    end: UseId,
-    direction: i32,
+/// following the uses, rising (1), falling (−1) or level (0), with the coordinate across
+/// the lines at each end and whether the loop turns clockwise there, read when the
+/// stretch is found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Run {
+    pub(crate) start: UseId,
+    pub(crate) end: UseId,
+    pub(crate) direction: i32,
+    pub(crate) start_across: f64,
+    pub(crate) end_across: f64,
+    pub(crate) start_clockwise: bool,
+    pub(crate) end_clockwise: bool,
 }
 
 /// The sign of the step from `a` to `b` across the lines; a step within [`LEVEL_STEP`]
@@ -213,7 +220,7 @@ fn turn_at(c0: (f64, f64), c1: (f64, f64), c2: (f64, f64)) -> f64 {
 /// Cuts every loop into its runs across `g`'s lines. The flag is whether the loops
 /// enclose a non-negative area (the runs are made either way).
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-fn runs(mesh: &UseSet, loops: &[UseId], g: &GridLadder) -> (Vec<Run>, bool) {
+pub(crate) fn runs(mesh: &UseSet, loops: &[UseId], g: &GridLadder) -> (Vec<Run>, bool) {
     let mut out = Vec::new();
     let c = |u: UseId| g.coords(mesh.get(u).uv);
     'loops: for &l in loops {
@@ -252,6 +259,7 @@ fn runs(mesh: &UseSet, loops: &[UseId], g: &GridLadder) -> (Vec<Run>, bool) {
         loop {
             let start = p1;
             let start_c = c1.1;
+            let start_clockwise = turns_clockwise(mesh, p0);
             loop {
                 let s = step_sign(c1, c2);
                 if f64::from(s) * turn <= 0.0 {
@@ -261,6 +269,7 @@ fn runs(mesh: &UseSet, loops: &[UseId], g: &GridLadder) -> (Vec<Run>, bool) {
             }
             let end = p1;
             let end_c = c1.1;
+            let end_clockwise = turns_clockwise(mesh, p0);
             let direction = if !(end_c <= start_c) {
                 1
             } else if start_c <= end_c {
@@ -272,6 +281,10 @@ fn runs(mesh: &UseSet, loops: &[UseId], g: &GridLadder) -> (Vec<Run>, bool) {
                 start,
                 end,
                 direction,
+                start_across: start_c,
+                end_across: end_c,
+                start_clockwise,
+                end_clockwise,
             });
             loop {
                 turn = turn_at(c0, c1, c2);
@@ -300,7 +313,14 @@ fn along_edge(mesh: &UseSet, p: UseId, f: f64) -> Point2 {
 }
 
 /// Splits the edges of a rising run at the lines they cross.
-fn split_rising(wf: &mut WorkingFace<'_>, r: &Run, g: &GridLadder, tol: f64, inside: bool) {
+fn split_rising(
+    wf: &mut WorkingFace<'_>,
+    r: &Run,
+    g: &GridLadder,
+    tol: f64,
+    inside: bool,
+    outside: bool,
+) {
     let mut p = r.start;
     loop {
         let mut a = g.coords(wf.mesh.get(p).uv).1;
@@ -317,7 +337,7 @@ fn split_rising(wf: &mut WorkingFace<'_>, r: &Run, g: &GridLadder, tol: f64, ins
             {
                 let f = (x - a) / (b - a);
                 let uv = along_edge(&wf.mesh, p, f);
-                if let Some((n, _)) = split_edge(wf, p, uv, f, g.along(), inside, true, false) {
+                if let Some((n, _)) = split_edge(wf, p, uv, f, g.along(), inside, outside, false) {
                     p = n;
                     a = g.coords(wf.mesh.get(n).uv).1;
                 }
@@ -332,7 +352,14 @@ fn split_rising(wf: &mut WorkingFace<'_>, r: &Run, g: &GridLadder, tol: f64, ins
 }
 
 /// Splits the edges of a falling run at the lines they cross, highest line first.
-fn split_falling(wf: &mut WorkingFace<'_>, r: &Run, g: &GridLadder, tol: f64, inside: bool) {
+fn split_falling(
+    wf: &mut WorkingFace<'_>,
+    r: &Run,
+    g: &GridLadder,
+    tol: f64,
+    inside: bool,
+    outside: bool,
+) {
     let mut p = r.start;
     loop {
         let mut a = g.coords(wf.mesh.get(p).uv).1;
@@ -345,7 +372,7 @@ fn split_falling(wf: &mut WorkingFace<'_>, r: &Run, g: &GridLadder, tol: f64, in
             if (x < a - tol || a + tol < x) && b - tol <= x && b + tol < x && x <= a + tol {
                 let f = (x - a) / (b - a);
                 let uv = along_edge(&wf.mesh, p, f);
-                if let Some((n, _)) = split_edge(wf, p, uv, f, g.along(), inside, true, false) {
+                if let Some((n, _)) = split_edge(wf, p, uv, f, g.along(), inside, outside, false) {
                     p = n;
                     a = g.coords(wf.mesh.get(n).uv).1;
                 }
@@ -370,15 +397,31 @@ pub fn split_on_grid(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], inside: b
         if !ok || g.is_degenerate() {
             continue;
         }
-        let tol = g.ladder.spacing * 0.01;
-        for r in &runs {
-            if r.direction < 1 {
-                if r.direction < 0 {
-                    split_falling(wf, r, g, tol, inside);
-                }
-            } else {
-                split_rising(wf, r, g, tol, inside);
+        split_runs(wf, &runs, g, inside, true);
+    }
+}
+
+/// Splits the edges of every rising and falling run at the lines of `g` they cross, unless
+/// `g`'s lines span nothing. `inside` and `outside` say whether an edge between two inside
+/// uses, and one touching the outside, may be split.
+pub(crate) fn split_runs(
+    wf: &mut WorkingFace<'_>,
+    runs: &[Run],
+    g: &GridLadder,
+    inside: bool,
+    outside: bool,
+) {
+    if g.is_degenerate() {
+        return;
+    }
+    let tol = g.ladder.spacing * 0.01;
+    for r in runs {
+        if r.direction < 1 {
+            if r.direction < 0 {
+                split_falling(wf, r, g, tol, inside, outside);
             }
+        } else {
+            split_rising(wf, r, g, tol, inside, outside);
         }
     }
 }

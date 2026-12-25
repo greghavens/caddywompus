@@ -6,6 +6,7 @@ pub mod closure;
 pub mod discontinuity;
 pub mod edge;
 pub mod grid;
+pub mod grid_lines;
 pub mod grid_split;
 pub mod mesh;
 pub mod refinement;
