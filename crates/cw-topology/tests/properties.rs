@@ -112,6 +112,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         surface: surface.clone(),
                         shell: ShellId::new(*shell),
                         loops: loop_ids.iter().map(|l| LoopId::new(*l)).collect(),
+                        stored_loop_order: Vec::new(),
                         reversed: false,
                         sides: cw_topology::FaceSides::Sheet,
                     })
@@ -275,6 +276,7 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             surface: common::unit_z_plane(),
             shell: ShellId::new(0),
             loops: vec![LoopId::new(0)],
+            stored_loop_order: Vec::new(),
             reversed: false,
             sides: cw_topology::FaceSides::Sheet,
         }],

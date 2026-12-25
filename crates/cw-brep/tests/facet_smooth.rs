@@ -146,7 +146,7 @@ fn interior_points(wf: &mut WorkingFace<'_>) -> Vec<(usize, Point2)> {
 fn a_uniform_grid_stays_put() {
     let s = plane();
     let mut wf = gridded(&s);
-    triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     let before = interior_points(&mut wf);
     smooth_near_boundary(&mut wf.mesh, &Flat, 0.01);
     smooth(&mut wf.mesh, false, (1.0, 1.0));
@@ -165,7 +165,7 @@ fn a_uniform_grid_stays_put() {
 fn a_displaced_vertex_next_to_the_boundary_moves_back() {
     let s = plane();
     let mut wf = gridded(&s);
-    triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     let home = Point2::new(4.0 / 15.0, 0.25);
     let ring: Vec<_> = (0..wf.mesh.uses.len())
         .filter(|&u| {

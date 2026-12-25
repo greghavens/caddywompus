@@ -6,7 +6,7 @@ use cw_brep::facet::boundary::WorkingFace;
 use cw_brep::facet::grid::{Direction, Ladder};
 use cw_brep::facet::grid_lines::build_grids;
 use cw_brep::facet::grid_split::{GridLadder, split_on_grid};
-use cw_brep::facet::triangulate::{NoTopology, TriangulateError, triangulate};
+use cw_brep::facet::triangulate::{NoTopology, triangulate};
 use cw_geom::{Plane, Surface};
 use cw_math::{Point2, Point3, Vector3};
 
@@ -60,7 +60,7 @@ fn triangles(wf: &mut WorkingFace<'_>) -> Vec<Vec<(f64, f64)>> {
 fn square_is_cut_from_its_upper_left_to_its_lower_right() {
     let s = plane();
     let mut wf = face(&s, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
-    let made = triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     assert_eq!(made.len(), 1);
     let a = wf.mesh.get(made[0]).uv;
     let b = wf.mesh.get(wf.mesh.get(made[0]).next).uv;
@@ -83,7 +83,7 @@ fn convex_polygon_becomes_n_minus_two_triangles() {
         (0.0, 0.5),
     ];
     let mut wf = face(&s, &c);
-    let made = triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     assert_eq!(made.len(), 3);
     let t = triangles(&mut wf);
     assert_eq!(t.len(), 4);
@@ -92,17 +92,30 @@ fn convex_polygon_becomes_n_minus_two_triangles() {
     assert!((wf.mesh.area(&loops) - 3.0).abs() < 1e-12);
 }
 
-/// A loop with two minima is not one monotone piece; it needs the sweep's
-/// regularization, which is reported.
+/// A loop with a notch in its bottom is not one monotone piece. The half-turned sweep
+/// finds the notch's top as a minimum where two pieces meet and joins it to the highest
+/// point it sees, (0, 2); the two pieces are then cut into three triangles in all.
 #[test]
-fn two_minima_need_regularization() {
+fn a_notched_loop_is_regularized_into_three_triangles() {
     let s = plane();
     let c = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)];
     let mut wf = face(&s, &c);
-    let before = wf.mesh.uses.len();
-    let r = triangulate(&mut wf.mesh, None, false, &NoTopology);
-    assert!(matches!(r, Err(TriangulateError::NeedsRegularization(_))));
-    assert_eq!(wf.mesh.uses.len(), before);
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("regularized");
+    let t = triangles(&mut wf);
+    let ends = |u| {
+        let a = wf.mesh.get(u).uv;
+        let b = wf.mesh.get(wf.mesh.get(u).next).uv;
+        ((a.x, a.y), (b.x, b.y))
+    };
+    // The regularization's diagonal is the first edge added after the loop's own.
+    assert_eq!(ends(c.len() * 2), ((1.0, 1.0), (0.0, 2.0)));
+    // Only the monotone pass's diagonals are returned.
+    assert_eq!(made.len(), 1);
+    assert_eq!(ends(made[0]), ((1.0, 1.0), (2.0, 2.0)));
+    assert_eq!(t.len(), 3);
+    assert!(t.iter().all(|x| x.len() == 3));
+    let loops = wf.mesh.loops();
+    assert!((wf.mesh.area(&loops) - 3.0).abs() < 1e-12);
 }
 
 /// Every cell of the box's 4 × 3 face on its render grid becomes two triangles, each cut
@@ -117,7 +130,7 @@ fn gridded_face_becomes_two_triangles_a_cell() {
     ];
     split_on_grid(&mut wf, &grid, false);
     build_grids(&mut wf, &grid, false, true);
-    let made = triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     assert_eq!(made.len(), 180);
     for &d in &made {
         let a = wf.mesh.get(d).uv;
@@ -142,13 +155,13 @@ fn flips_only_improve_the_worst_triangle() {
     ];
     split_on_grid(&mut wf, &grid, false);
     build_grids(&mut wf, &grid, false, true);
-    triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0, None), 0);
 
     // A quadrilateral cut from its lowest corner's neighbours, (0, 1)–(3, 0).
     let c = [(0.0, 0.0), (3.0, 0.0), (2.0, 1.0), (0.0, 1.0)];
     let mut wf = face(&s, &c);
-    let made = triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     assert_eq!(made.len(), 1);
     let (before, after) = aspect_ratios(c[3], c[0], c[1], c[2]);
     let flips = flip_triangles(&mut wf.mesh, false, (1.0, 1.0), 0.0, None);
@@ -174,7 +187,7 @@ fn flips_only_improve_the_worst_triangle() {
 /// The output fans a loop the triangulation left from its first use.
 #[test]
 fn a_left_loop_is_fanned_from_its_first_use() {
-    use cw_brep::facet::triangulate::fan_remaining;
+    use cw_brep::facet::triangulate::{SearchOrder, fan_polygons};
     let s = plane();
     let c = [
         (1.0, 0.0),
@@ -185,7 +198,7 @@ fn a_left_loop_is_fanned_from_its_first_use() {
         (0.0, 0.5),
     ];
     let mut wf = face(&s, &c);
-    fan_remaining(&mut wf.mesh);
+    fan_polygons(&mut wf.mesh, SearchOrder::Each);
     let t = triangles(&mut wf);
     assert_eq!(t.len(), 4);
     for x in &t {
@@ -222,7 +235,7 @@ fn diagonals(wf: &mut WorkingFace<'_>, nu: usize, nv: usize, w: f64, h: f64) -> 
 #[test]
 fn box_top_face_matches_the_recorded_render_diagonals() {
     use cw_brep::facet::flip::flip_triangles;
-    use cw_brep::facet::triangulate::{fan_remaining, fringe};
+    use cw_brep::facet::triangulate::{SearchOrder, fan_polygons, fringe};
     let s = plane();
     let mut wf = face(&s, &[(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)]);
     let grid = [
@@ -231,9 +244,9 @@ fn box_top_face_matches_the_recorded_render_diagonals() {
     ];
     split_on_grid(&mut wf, &grid, false);
     build_grids(&mut wf, &grid, false, true);
-    triangulate(&mut wf.mesh, fringe(3), false, &NoTopology).expect("monotone");
+    triangulate(&mut wf.mesh, fringe(3), false, false, &NoTopology).expect("monotone");
     assert_eq!(flip_triangles(&mut wf.mesh, true, (1.0, 1.0), 0.0, None), 0);
-    fan_remaining(&mut wf.mesh);
+    fan_polygons(&mut wf.mesh, SearchOrder::Each);
     let ring = "\\".repeat(15);
     let inner = format!("\\\\{}\\\\", "/".repeat(11));
     let mut want = vec![ring.clone(), ring.clone()];
@@ -260,7 +273,7 @@ fn grid_flags_come_off_where_only_triangles_meet() {
         ];
         split_on_grid(&mut wf, &grid, false);
         build_grids(&mut wf, &grid, false, true);
-        triangulate(&mut wf.mesh, limit, false, &NoTopology).expect("monotone");
+        triangulate(&mut wf.mesh, limit, false, false, &NoTopology).expect("monotone");
         let m = &wf.mesh;
         let ringed_by_triangles = |u: usize| {
             let mut v = u;
@@ -308,7 +321,7 @@ fn edges_with_no_model_length_are_flagged() {
     let s = plane();
     let mut wf = face(&s, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
     let pinch = |p: Point2| Point3::new((1.0 - p.y) * p.x, p.y, 0.0);
-    triangulate(&mut wf.mesh, None, false, &NoTopology).expect("monotone");
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
     mark_short_edges(&mut wf.mesh, &pinch);
     mark_degenerate_loops(&mut wf.mesh);
     let m = &wf.mesh;

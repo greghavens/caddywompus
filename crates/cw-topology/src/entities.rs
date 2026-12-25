@@ -307,6 +307,10 @@ pub struct Face {
     /// A face on a closed periodic surface such as a full cylinder side has
     /// two loops, both outer; a full sphere or torus face has none.
     pub loops: Vec<LoopId>,
+    /// The order a stored body listed the loops in, as positions in `loops`,
+    /// when it differs from `loops`: the order the faceter walks them, as the
+    /// body's own kernel does. Empty when the loops are walked as they stand.
+    pub stored_loop_order: Vec<u32>,
     /// True when the face's normal is opposite to its surface's normal
     /// (`BRepFace.isParamReversed`).
     pub reversed: bool,
@@ -337,6 +341,20 @@ impl FaceSides {
 }
 
 impl Face {
+    /// The face's loops in the order the faceter walks them: the stored
+    /// body's order when one is recorded, else as they stand.
+    #[must_use]
+    pub fn facet_loops(&self) -> Vec<LoopId> {
+        if self.stored_loop_order.len() == self.loops.len() {
+            self.stored_loop_order
+                .iter()
+                .map(|&k| self.loops[k as usize])
+                .collect()
+        } else {
+            self.loops.clone()
+        }
+    }
+
     /// True when the face's normal runs against its surface's parameter
     /// normal (`BRepFace.isParamReversed`): the face's own sense, turned
     /// over again when the surface is a cylinder or cone stored with its

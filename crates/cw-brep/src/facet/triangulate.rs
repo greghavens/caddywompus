@@ -4,9 +4,10 @@
 //! not, and each piece then cut into triangles from its lowest point upwards along its
 //! two chains, a diagonal drawn wherever the chain turns convexly.
 //!
-//! A loop that is not one monotone piece needs the sweep's regularization (diagonals
-//! that split it into monotone pieces), which is not ported: such a loop is reported as
-//! [`TriangulateError::NeedsRegularization`] and nothing is changed.
+//! A loop that is not one monotone piece is first regularized: its minima are swept
+//! upwards, once in the parameters as they are and once half turned, keeping the chains
+//! that bound each region of the loop, and every minimum where two pieces meet is joined
+//! by a diagonal to the highest point swept between the chains around it.
 
 use super::boundary::{RESABS, RESNOR};
 use super::mesh::{AT_VERTEX, BIT25, DELETED, Link, MARK, OUTSIDE, UseId, UseSet};
@@ -24,8 +25,15 @@ const TURN: f64 = 1e-4;
 /// A loop the triangulation could not handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriangulateError {
-    /// The loop (one of its uses) is not a single monotone piece.
-    NeedsRegularization(UseId),
+    /// The loop (one of its uses) has no minimum in either sweep, and the refinement's
+    /// conversion mode sends such a loop to a routine that is not ported.
+    NoMinimum(UseId),
+    /// The sweep could not place a minimum of a face with holes, which sends the face to
+    /// a routine that cuts its loops apart first, not ported.
+    HolesUnjoined,
+    /// The face's single-node flag sends a face with holes to a routine that is not
+    /// ported.
+    SingleNodeHoles,
 }
 
 /// The frame a sweep reads parameters in.
@@ -100,11 +108,53 @@ struct Sweep<'a> {
     events: Vec<(UseId, i32)>,
     starts: i32,
     others: i32,
-    /// The diagonals drawn, one use of each.
+    /// The diagonals drawn since the last reset, one use of each.
     made: Vec<UseId>,
+    /// The regularization's chains, linked left to right between two sentinels.
+    regions: Vec<Region>,
+    /// The left and right sentinels' places in `regions`.
+    left: usize,
+    right: usize,
+    /// Minima the regularization could not place in a region.
+    failures: u32,
+    /// Chains found ended at a point where they may close a region, in pairs.
+    pending: Vec<usize>,
 }
 
-impl Sweep<'_> {
+/// A chain of the regularization's sweep: the point it has reached and its neighbours.
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    /// The use the chain has reached; `None` for a sentinel.
+    at: Option<UseId>,
+    prev: usize,
+    next: usize,
+    /// [`FORWARD`] and [`ENDED`].
+    flags: u8,
+}
+
+/// The chain climbs along the loop (to the right of it lies outside the loop); without
+/// it the chain climbs against the loop.
+const FORWARD: u8 = 1;
+/// The chain has reached its top.
+const ENDED: u8 = 2;
+
+impl<'a> Sweep<'a> {
+    fn new(mesh: &'a mut UseSet) -> Self {
+        Sweep {
+            mesh,
+            frame: Frame::Identity,
+            events: Vec::new(),
+            starts: 0,
+            others: 0,
+            made: Vec::new(),
+            regions: Vec::new(),
+            left: 0,
+            right: 0,
+            failures: 0,
+            pending: Vec::new(),
+        }
+    }
+
     fn cmp(&self, a: UseId, b: UseId) -> i32 {
         order(self.frame.map(self.mesh, a), self.frame.map(self.mesh, b))
     }
@@ -114,6 +164,9 @@ impl Sweep<'_> {
         self.events.clear();
         self.starts = 0;
         self.others = 0;
+        self.made.clear();
+        self.failures = 0;
+        self.pending.clear();
     }
 
     /// Records the local minima of the loop through `f`.
@@ -263,6 +316,507 @@ impl Sweep<'_> {
                 }
                 l = x;
             }
+        }
+    }
+}
+
+/// The regularization: the sweep of a loop's minima that joins every minimum where two
+/// monotone pieces meet to the region below it.
+impl Sweep<'_> {
+    fn at(&self, u: UseId) -> (f64, f64) {
+        self.frame.map(self.mesh, u)
+    }
+
+    /// The lexical order of the second coordinate alone.
+    fn cmp_v(&self, a: UseId, b: UseId) -> i32 {
+        order1(self.at(a).1, self.at(b).1)
+    }
+
+    /// The order the minima are swept in, as the kernel sorts them: −1 when `x` is
+    /// swept after `y`. A tie goes to the minimum where pieces meet, then to the turn
+    /// from the point before `x` through `x` to the point before `y`.
+    fn event_order(&self, x: (UseId, i32), y: (UseId, i32)) -> i32 {
+        let mut c = self.cmp(x.0, y.0);
+        if c != 0 {
+            return c;
+        }
+        if x.1 == 1 {
+            c = -1;
+        } else if y.1 == 1 {
+            c = 1;
+        }
+        if x.0 == y.0 {
+            if x.1 != y.1 {
+                return c;
+            }
+            if self.at(x.0) == self.at(y.0) {
+                return 0;
+            }
+        }
+        if x.1 == y.1 && x.1 != 1 {
+            let b = self.at(self.mesh.prev(x.0));
+            let d = self.at(x.0);
+            let e = self.at(self.mesh.prev(y.0));
+            let cross = (d.0 - b.0) * (e.1 - d.1) - (e.0 - d.0) * (d.1 - b.1);
+            c = if 0.0 < cross { -1 } else { 1 };
+        }
+        c
+    }
+
+    /// Whether `x` goes before `y` in the sorted minima (the last is swept first).
+    fn before(&self, x: (UseId, i32), y: (UseId, i32)) -> bool {
+        0 < self.event_order(x, y)
+    }
+
+    /// The kernel's insertion sort of a run of minima.
+    fn insertion_sort(&self, v: &mut [(UseId, i32)]) {
+        for k in 1..v.len() {
+            let x = v[k];
+            if self.before(x, v[0]) {
+                v.copy_within(0..k, 1);
+                v[0] = x;
+                continue;
+            }
+            let mut j = k;
+            while self.before(x, v[j - 1]) {
+                v[j] = v[j - 1];
+                j -= 1;
+            }
+            v[j] = x;
+        }
+    }
+
+    /// Merges two sorted runs, keeping their order on ties.
+    fn merge(&self, a: &[(UseId, i32)], b: &[(UseId, i32)]) -> Vec<(UseId, i32)> {
+        let mut out = Vec::with_capacity(a.len() + b.len());
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() && j < b.len() {
+            if self.before(b[j], a[i]) {
+                out.push(b[j]);
+                j += 1;
+            } else {
+                out.push(a[i]);
+                i += 1;
+            }
+        }
+        out.extend_from_slice(&a[i..]);
+        out.extend_from_slice(&b[j..]);
+        out
+    }
+
+    /// Sorts a half of the minima the kernel's buffered way: runs of 32 by insertion,
+    /// then merged pairwise.
+    fn chunked_sort(&self, v: &mut [(UseId, i32)]) {
+        const CHUNK: usize = 32;
+        for run in v.chunks_mut(CHUNK) {
+            self.insertion_sort(run);
+        }
+        let mut width = CHUNK;
+        while width < v.len() {
+            let mut start = 0;
+            while start + width < v.len() {
+                let end = (start + 2 * width).min(v.len());
+                let merged = self.merge(&v[start..start + width], &v[start + width..end]);
+                v[start..end].copy_from_slice(&merged);
+                start = end;
+            }
+            width *= 2;
+        }
+    }
+
+    /// Sorts the minima the kernel's stable way.
+    fn sort_events(&mut self) {
+        let mut v = std::mem::take(&mut self.events);
+        if v.len() <= 32 {
+            self.insertion_sort(&mut v);
+        } else {
+            let mid = v.len() - v.len() / 2;
+            let (a, b) = v.split_at_mut(mid);
+            self.chunked_sort(a);
+            self.chunked_sort(b);
+            let merged = self.merge(a, b);
+            v.copy_from_slice(&merged);
+        }
+        self.events = v;
+    }
+
+    /// Adds two linked chains; returns their places.
+    fn push_pair(&mut self, a: Option<UseId>, fa: u8, b: Option<UseId>, fb: u8) -> (usize, usize) {
+        let n = self.regions.len();
+        self.regions.push(Region {
+            at: a,
+            prev: n,
+            next: n + 1,
+            flags: fa & FORWARD,
+        });
+        self.regions.push(Region {
+            at: b,
+            prev: n,
+            next: n + 1,
+            flags: fb & FORWARD,
+        });
+        (n, n + 1)
+    }
+
+    /// Unlinks every chain between `l` and `r`; returns whether there was one.
+    fn unlink_between(&mut self, l: usize, r: usize) -> bool {
+        let x = self.regions[l].next;
+        if x == r {
+            return false;
+        }
+        let y = self.regions[r].prev;
+        self.regions[x].prev = x;
+        self.regions[y].next = y;
+        self.regions[l].next = r;
+        self.regions[r].prev = l;
+        true
+    }
+
+    /// Puts the chains `n` and `n1` in place of every chain between `l` and `r`.
+    fn replace_between(&mut self, l: usize, r: usize, n: usize, n1: usize) {
+        self.unlink_between(l, r);
+        self.regions[l].next = n;
+        self.regions[n].prev = l;
+        self.regions[n1].next = r;
+        self.regions[r].prev = n1;
+    }
+
+    /// Splits the loop the minima were collected from into monotone pieces. Returns the
+    /// number of diagonals drawn.
+    /// With `stop`, the sweep stops at the first minimum it cannot place.
+    fn regularize(&mut self, topo: &dyn FaceTopology, stop: bool) -> usize {
+        if self.others == 0 {
+            return 0;
+        }
+        self.sort_events();
+        self.regions.clear();
+        let (l, r) = self.push_pair(None, FORWARD, None, 0);
+        self.left = l;
+        self.right = r;
+        while let Some(ev) = self.events.pop() {
+            self.sweep_event(ev, topo);
+            if stop && 0 < self.failures {
+                break;
+            }
+        }
+        self.made.len()
+    }
+
+    /// Sweeps one minimum: a start opens a region where it lies outside the loop; a
+    /// minimum where pieces meet is joined to the region it lies in.
+    fn sweep_event(&mut self, ev: (UseId, i32), topo: &dyn FaceTopology) {
+        let (l, r) = self.locate(ev.0, topo);
+        let lf = self.regions[l].flags & FORWARD != 0;
+        let rf = self.regions[r].flags & FORWARD != 0;
+        if ev.1 == -1 {
+            if lf && !rf {
+                let (n, n1) = self.push_pair(Some(ev.0), 0, Some(ev.0), FORWARD);
+                self.replace_between(l, r, n, n1);
+                return;
+            }
+        } else if ev.1 == 1 && !lf && rf {
+            self.connect(ev.0, l, r, topo);
+            return;
+        }
+        self.failures += 1;
+    }
+
+    /// Joins the minimum `ev`, inside the region between the chains `l` and `r`, to the
+    /// highest point the chains between them have reached that it sees.
+    fn connect(&mut self, ev: UseId, l: usize, r: usize, topo: &dyn FaceTopology) {
+        let mut best = r;
+        let mut i = l;
+        while i != r {
+            if let (Some(e), Some(b)) = (self.regions[i].at, self.regions[best].at) {
+                let c = self.cmp_v(e, b);
+                if 0 <= c && self.sees(ev, e, topo) {
+                    let take = if c == 0 {
+                        let (eu, vu, bu) = (self.at(e).0, self.at(ev).0, self.at(b).0);
+                        (bu - vu).abs() > RESNOR + (eu - vu).abs()
+                    } else {
+                        true
+                    };
+                    if take {
+                        best = i;
+                    }
+                }
+            }
+            i = self.regions[i].next;
+        }
+        let Some(target) = self.regions[best].at else {
+            self.failures += 1;
+            return;
+        };
+        let (a, b) = join(self.mesh, ev, target);
+        self.made.push(a);
+        let mut bi = best;
+        let mut assign = true;
+        if self.regions[bi].flags & FORWARD != 0 {
+            let p = self.regions[bi].prev;
+            if self.regions[p].at == self.regions[bi].at {
+                bi = p;
+            }
+            if self.regions[bi].flags & FORWARD != 0 {
+                assign = false;
+            }
+        }
+        if assign {
+            self.regions[bi].at = Some(b);
+        }
+        let (n, n1) = self.push_pair(Some(ev), FORWARD, Some(a), 0);
+        self.replace_between(l, r, n, n1);
+    }
+
+    /// Whether the diagonal from `p` to `q` (lower) runs inside the loop at both ends.
+    #[allow(clippy::many_single_char_names)]
+    fn sees(&self, p: UseId, q: UseId, topo: &dyn FaceTopology) -> bool {
+        let m = &*self.mesh;
+        let (pp, pn) = (m.prev(p), m.get(p).next);
+        let (qp, qn) = (m.prev(q), m.get(q).next);
+        let e = self.at(p);
+        let d = self.at(q);
+        let p2 = self.at(pp);
+        let n2 = self.at(pn);
+        let p3 = self.at(qp);
+        let n3 = self.at(qn);
+        let mut b = true;
+        if self.cmp(qp, q) < 0
+            && self.cmp(qn, q) < 0
+            && classify(m, self.frame, qp, q, qn, true, topo) == 1
+        {
+            b = false;
+        }
+        if self.cmp_v(pp, p) < 0 || self.cmp_v(pn, p) < 0 {
+            b = false;
+        }
+        let v5 = 0 <= self.cmp_v(p, q) && b;
+        let r = RESNOR;
+        let mut v4 = v5;
+        if r + d.0 <= e.0 && r + n2.0 <= e.0 {
+            v4 = 0.0 < (n2.1 - e.1) * (e.0 - d.0) - (e.1 - d.1) * (n2.0 - e.0) && v5;
+        }
+        if e.0 <= d.0 - r && e.0 <= p2.0 - r {
+            v4 = 0.0 < (d.1 - e.1) * (e.0 - p2.0) - (e.1 - p2.1) * (d.0 - e.0) && v4;
+        }
+        if r + e.0 <= d.0 && r + p3.0 <= d.0 {
+            v4 = 0.0 < (e.1 - d.1) * (d.0 - p3.0) - (d.1 - p3.1) * (e.0 - d.0) && v4;
+        }
+        if d.0 <= e.0 - r && d.0 <= n3.0 - r {
+            v4 = 0.0 < (n3.1 - d.1) * (d.0 - e.0) - (d.1 - e.1) * (n3.0 - d.0) && v4;
+        }
+        if self.cmp(q, qn) < 0 {
+            v4 = 0.0 < (n3.1 - d.1) * (d.0 - e.0) - (d.1 - e.1) * (n3.0 - d.0) && v4;
+        }
+        if self.cmp(q, qp) < 0 {
+            v4 = 0.0 < (e.1 - d.1) * (d.0 - p3.0) - (d.1 - p3.1) * (e.0 - d.0) && v4;
+        }
+        if (n3.1 - d.1) * (d.0 - p3.0) - (n3.0 - d.0) * (d.1 - p3.1) <= 0.0 {
+            if 0.0 < (p3.1 - d.1) * (d.0 - n3.0) - (p3.0 - d.0) * (d.1 - n3.1)
+                && 0.0 < (d.0 - e.0) * (p3.1 - d.1) - (d.1 - e.1) * (p3.0 - d.0)
+            {
+                return (e.1 - d.1) * (d.0 - n3.0) - (e.0 - d.0) * (d.1 - n3.1) <= 0.0 && v4;
+            }
+        } else if (e.1 - d.1) * (d.0 - p3.0) - (e.0 - d.0) * (d.1 - p3.1) <= 0.0
+            || (d.0 - e.0) * (n3.1 - d.1) - (d.1 - e.1) * (n3.0 - d.0) <= 0.0
+        {
+            return false;
+        }
+        v4
+    }
+
+    /// The chains on either side of `ev`: the last chain it lies right of and the first
+    /// it lies left of. Chains that end at a point where two of them may close a region
+    /// are paired up afterwards and, where they do, unlinked.
+    fn locate(&mut self, ev: UseId, topo: &dyn FaceTopology) -> (usize, usize) {
+        let (mut l, mut r) = (self.left, self.right);
+        if self.left != self.right {
+            let mut i = self.regions[self.left].next;
+            loop {
+                let j = self.regions[i].next;
+                if j != self.right
+                    && let (Some(x), Some(y)) = (self.regions[i].at, self.regions[j].at)
+                    && x != y
+                {
+                    let (pe, px, py) = (
+                        self.mesh.get(ev).uv,
+                        self.mesh.get(x).uv,
+                        self.mesh.get(y).uv,
+                    );
+                    let near = |a: f64, b: f64| (a - b).abs() < RESNOR;
+                    if near(px.x, pe.x) && near(pe.x, py.x) && near(px.y, pe.y) && near(pe.y, py.y)
+                    {
+                        return (i, j);
+                    }
+                }
+                let mut closes = false;
+                match self.chain_side(ev, i, &mut closes, topo) {
+                    0 => {
+                        r = i;
+                        break;
+                    }
+                    1 => l = i,
+                    2 if closes => self.pending.push(i),
+                    _ => {}
+                }
+                if i == self.right {
+                    break;
+                }
+                i = self.regions[i].next;
+            }
+        }
+        let pending = std::mem::take(&mut self.pending);
+        if pending.len().is_multiple_of(2) {
+            for pair in pending.chunks(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if a == self.left || b == self.right {
+                    continue;
+                }
+                let (ra, rb) = (self.regions[a], self.regions[b]);
+                let (Some(x), Some(y)) = (ra.at, rb.at) else {
+                    continue;
+                };
+                if b != ra.next || a != rb.prev || ra.flags & ENDED == 0 || rb.flags & ENDED == 0 {
+                    continue;
+                }
+                if x != y {
+                    continue;
+                }
+                let n = self.mesh.get(x).next;
+                let p = self.mesh.prev(x);
+                if self.cmp_v(p, x) < 0
+                    && 0 < self.cmp_v(x, n)
+                    && classify(self.mesh, self.frame, p, x, n, true, topo) == 1
+                {
+                    self.unlink_between(ra.prev, rb.next);
+                }
+            }
+        }
+        (l, r)
+    }
+
+    /// Marks the chain `i` ended at `x`, and sets `closes` where `x` is a top the chain
+    /// may close a region at.
+    fn end_chain(&mut self, i: usize, x: UseId, closes: &mut bool, topo: &dyn FaceTopology) -> u8 {
+        self.regions[i].flags |= ENDED;
+        self.regions[i].at = Some(x);
+        let n = self.mesh.get(x).next;
+        let p = self.mesh.prev(x);
+        if 0 <= self.cmp_v(p, x) || self.cmp_v(x, n) < 1 {
+            return 2;
+        }
+        if classify(self.mesh, self.frame, p, x, n, true, topo) == 1 {
+            *closes = true;
+        }
+        2
+    }
+
+    /// Climbs the chain `i` up to `ev` and tells which side of it `ev` lies: 0 left,
+    /// 1 right, 2 when the chain ended below it.
+    fn chain_side(
+        &mut self,
+        ev: UseId,
+        i: usize,
+        closes: &mut bool,
+        topo: &dyn FaceTopology,
+    ) -> u8 {
+        *closes = false;
+        let a = self.at(ev);
+        let reg = self.regions[i];
+        let Some(x0) = reg.at else {
+            return reg.flags & FORWARD;
+        };
+        if reg.flags & ENDED != 0 {
+            return 2;
+        }
+        let fwd = reg.flags & FORWARD != 0;
+        let step = |m: &UseSet, u: UseId| if fwd { m.get(u).next } else { m.prev(u) };
+        let mut b = self.at(x0);
+        let mut cur = x0;
+        loop {
+            let mut nxt = step(self.mesh, cur);
+            let mut c = self.at(nxt);
+            let mut r5 = order(b, c);
+            let mut below = cur;
+            loop {
+                cur = nxt;
+                if r5 != 0 || cur == x0 {
+                    break;
+                }
+                let r = order(c, a);
+                if r < 0 {
+                    b = c;
+                }
+                let keep = if 0 <= r { below } else { cur };
+                nxt = step(self.mesh, cur);
+                c = self.at(nxt);
+                r5 = order(b, c);
+                below = keep;
+            }
+            if cur == x0 && r5 < 0 {
+                self.regions[i].flags |= ENDED;
+                let mut top = cur;
+                let mut tp = self.at(cur);
+                let mut x = cur;
+                loop {
+                    x = self.mesh.get(x).next;
+                    let p = self.at(x);
+                    if tp.1 <= p.1 && (p.1 != tp.1 || tp.0 < p.0) {
+                        top = x;
+                        tp = p;
+                    }
+                    if x == x0 {
+                        break;
+                    }
+                }
+                self.regions[i].at = Some(top);
+                return 2;
+            }
+            let r6 = order(a, b);
+            if 0 <= r5 {
+                return self.end_chain(i, below, closes, topo);
+            }
+            let ac = order(a, c);
+            if ac < 1 {
+                if ac != 0 {
+                    let m = &*self.mesh;
+                    if below == m.get(ev).mate && self.cmp(ev, below) == 0 {
+                        return 1;
+                    }
+                    if ev != m.get(below).mate || self.cmp(ev, below) != 0 {
+                        let i5 = order1(a.0, b.0);
+                        let i7 = order1(a.0, c.0);
+                        if 0 <= i5 || 0 <= i7 {
+                            if i5 < 1 || i7 < 1 {
+                                let mut q = a;
+                                if r6 == 0 {
+                                    q = self.at(m.get(ev).next);
+                                    if 0.0 < (q.1 - c.1) * (c.0 - b.0) - (q.0 - c.0) * (c.1 - b.1) {
+                                        return 0;
+                                    }
+                                    if 0.0 < (q.1 - b.1) * (b.0 - c.0) - (q.0 - b.0) * (b.1 - c.1) {
+                                        return 1;
+                                    }
+                                }
+                                if 0.0 < (q.1 - c.1) * (c.0 - b.0) - (q.0 - c.0) * (c.1 - b.1) {
+                                    return 0;
+                                }
+                                if order1(q.1, c.1) == 0 {
+                                    return 0;
+                                }
+                            }
+                            return 1;
+                        }
+                    }
+                    return 0;
+                }
+                let nn = step(self.mesh, cur);
+                if order(c, self.at(nn)) < 1 {
+                    return reg.flags & FORWARD;
+                }
+                return self.end_chain(i, cur, closes, topo);
+            }
+            b = c;
+            self.regions[i].at = Some(cur);
         }
     }
 }
@@ -468,37 +1022,49 @@ pub fn fringe(mode: u32) -> Option<usize> {
 /// loop when `None`), in the order the faceter collects them; loops further in are left
 /// for the output to fan. Returns one use of every diagonal drawn, in the order drawn.
 /// `conversion` is whether the refinement's conversion mode is the kernel's third, which
-/// sends a loop with no minimum to a routine that is not ported.
+/// sends a loop with no minimum to a routine that is not ported. `holes` is what
+/// [`join_holes`] returned for the face: the sweeps then stop at the first minimum they
+/// cannot place.
 pub fn triangulate(
     mesh: &mut UseSet,
     limit: Option<usize>,
     conversion: bool,
+    holes: bool,
     topo: &dyn FaceTopology,
 ) -> Result<Vec<UseId>, TriangulateError> {
     let faces = match limit {
         None => mesh.loops(),
         Some(d) => loops_near_boundary(mesh, d),
     };
-    let mut s = Sweep {
-        mesh,
-        frame: Frame::Identity,
-        events: Vec::new(),
-        starts: 0,
-        others: 0,
-        made: Vec::new(),
-    };
+    let mut s = Sweep::new(mesh);
+    let mut faces = faces;
     for frame in [Frame::Identity, Frame::HalfTurn] {
+        let mut added = 0;
         for &f in &faces {
             if s.mesh.get(s.mesh.get(f).next).next == f {
                 continue;
             }
             s.reset(frame);
             s.collect(f, topo);
-            let monotone = s.starts == 1 && s.others == 0;
-            let empty = s.starts == 0 && s.others == 0;
-            if !monotone && (!empty || conversion) {
-                return Err(TriangulateError::NeedsRegularization(f));
+            if s.starts == 1 && s.others == 0 {
+                continue;
             }
+            if s.starts == 0 && s.others == 0 {
+                if conversion {
+                    return Err(TriangulateError::NoMinimum(f));
+                }
+                continue;
+            }
+            added += s.regularize(topo, holes);
+            if holes && 0 < s.failures {
+                return Err(TriangulateError::HolesUnjoined);
+            }
+        }
+        if 0 < added {
+            faces = match limit {
+                None => s.mesh.loops(),
+                Some(d) => loops_near_boundary(s.mesh, d),
+            };
         }
     }
     s.reset(Frame::Identity);
@@ -523,25 +1089,37 @@ pub fn triangulate(
     Ok(made)
 }
 
-/// Fans every inside loop that is still not a triangle from its first use, the way the
-/// output hands such a loop on as triangles. Loops are taken in creation order of their
-/// first use.
-pub fn fan_remaining(mesh: &mut UseSet) {
+/// The faceter's pass over a face's boundary before its grid is laid: when the face has
+/// more than one loop and one of them encloses no positive area (a hole), the minima of
+/// all its loops are swept together and every hole is joined by a diagonal to the loop
+/// around it. Returns the number of diagonals drawn and whether the face has holes, which
+/// the later [`triangulate`] needs. `single_node` is the working face's single-node flag.
+///
+/// # Errors
+/// The two routines a face with holes may be sent to that are not ported: the one for
+/// the single-node flag, and the one for a sweep that cannot place every minimum.
+pub fn join_holes(
+    mesh: &mut UseSet,
+    single_node: bool,
+    topo: &dyn FaceTopology,
+) -> Result<(usize, bool), TriangulateError> {
     let loops = mesh.loops();
-    for l in loops {
-        let ring = mesh.ring(l);
-        let first = *ring.iter().min().unwrap_or(&l);
-        let mut apex = first;
-        loop {
-            let n = mesh.get(apex).next;
-            let nn = mesh.get(n).next;
-            if mesh.get(nn).next == apex {
-                break;
-            }
-            let (a, _) = join(mesh, apex, nn);
-            apex = a;
-        }
+    if loops.len() < 2 || !loops.iter().any(|&l| mesh.area(&[l]) <= RESABS * RESABS) {
+        return Ok((0, false));
     }
+    if single_node {
+        return Err(TriangulateError::SingleNodeHoles);
+    }
+    let mut s = Sweep::new(mesh);
+    s.reset(Frame::Identity);
+    for &l in &loops {
+        s.collect(l, topo);
+    }
+    let made = s.regularize(topo, true);
+    if 0 < s.failures {
+        return Err(TriangulateError::HolesUnjoined);
+    }
+    Ok((made, true))
 }
 
 /// The kernel's last step: every vertex with no outside use whose every use lies in a
@@ -586,6 +1164,155 @@ fn clear_grid_flags_inside_triangles(mesh: &mut UseSet) {
     for ring in rings {
         for u in ring {
             mesh.set_flag(u, BIT25, false);
+        }
+    }
+}
+
+/// How the output walks from one polygon to the next: the mesh manager's search
+/// order. The walk starts a polygon at every inside use not yet reached, in creation
+/// order, and the order says where it goes on from the polygon just taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchOrder {
+    /// No strips: each polygon is taken on its own.
+    Each,
+    /// Strips: across the last corner's vertex, every other triangle across the corner
+    /// after it instead (an indexed mesh with strips asked for).
+    Strips,
+    /// Across the vertex after the last corner.
+    AcrossNext,
+    /// Across the last corner's vertex.
+    AcrossLast,
+    /// To the neighbour across the polygon's sides not yet taken, the last one found
+    /// (an indexed mesh by default).
+    Neighbours,
+}
+
+/// The use the output starts a polygon at when the walk reaches `u`: a triangle is
+/// started at a corner whose neighbour round the vertex is outside the face, so a
+/// strip can run on from it, when it has one (the kernel's start search).
+fn polygon_start(mesh: &UseSet, u: UseId, reached: &[bool]) -> UseId {
+    let fs = |x: UseId| mesh.get(x).next;
+    let vs = |x: UseId| mesh.get(x).mate;
+    let open = |x: UseId| mesh.get(x).flags & OUTSIDE == 0 && !reached[x];
+    if fs(fs(fs(u))) != u {
+        return u;
+    }
+    let mut ahead = fs(u);
+    let mut at = u;
+    let mut fallback = None;
+    loop {
+        ahead = fs(ahead);
+        if open(vs(ahead)) {
+            if mesh.get(vs(fs(at))).flags & OUTSIDE == 0 {
+                let across = vs(vs(ahead));
+                return if open(across) { at } else { vs(fs(across)) };
+            }
+            fallback = Some(at);
+        }
+        at = fs(at);
+        if at == u {
+            return fallback.unwrap_or(u);
+        }
+    }
+}
+
+/// The corner each polygon of the mesh is handed on from, in the order the output
+/// takes the polygons. Every polygon has at least three
+/// corners; outside loops are not polygons.
+#[must_use]
+pub fn polygon_starts(mesh: &UseSet, order: SearchOrder) -> Vec<UseId> {
+    let n_uses = mesh.uses.len();
+    let mut reached = vec![false; n_uses];
+    let mut starts = Vec::new();
+    for u in 0..n_uses {
+        if mesh.get(u).flags & DELETED != 0 || reached[u] {
+            continue;
+        }
+        let mut start = polygon_start(mesh, u, &reached);
+        if reached[start] {
+            continue;
+        }
+        // The previous polygon's corner count, and the strip's alternation.
+        let mut previous = -1i32;
+        let mut alternate = false;
+        let mut stepped = -1i32;
+        loop {
+            if mesh.get(start).flags & OUTSIDE != 0 {
+                break;
+            }
+            let ring = mesh.ring(start);
+            for &r in &ring {
+                reached[r] = true;
+            }
+            let n = ring.len() as i32;
+            if n != previous {
+                stepped = -1;
+            }
+            if n > 2 {
+                starts.push(start);
+            }
+            previous = n;
+            if stepped == -1 && n == 3 {
+                alternate = false;
+            }
+            stepped = -1;
+            // The strip goes on from the last corner taken.
+            let last = ring[ring.len() - 1];
+            start = last;
+            if n > 2 {
+                let fs = |x: UseId| mesh.get(x).next;
+                let vs = |x: UseId| mesh.get(x).mate;
+                match order {
+                    SearchOrder::Each => {}
+                    SearchOrder::Strips => {
+                        if !alternate || n > 3 {
+                            start = vs(last);
+                            stepped = n - 2;
+                            if n < 4 && mesh.get(vs(start)).flags & OUTSIDE != 0 {
+                                stepped = -1;
+                            }
+                        } else {
+                            stepped = n - 1;
+                            start = vs(fs(last));
+                        }
+                        alternate = !alternate;
+                    }
+                    SearchOrder::AcrossNext => start = vs(fs(last)),
+                    SearchOrder::AcrossLast => start = vs(last),
+                    SearchOrder::Neighbours => {
+                        let mut p = last;
+                        for _ in 0..n {
+                            p = fs(p);
+                            let m = vs(p);
+                            if mesh.get(m).flags & OUTSIDE == 0 && !reached[m] {
+                                p = m;
+                            }
+                        }
+                        start = p;
+                    }
+                }
+            }
+            if reached[start] {
+                break;
+            }
+        }
+    }
+    starts
+}
+
+/// Splits every polygon of more than three corners into a fan from the corner the
+/// output starts it at, as the mesh output hands polygons on as triangles.
+pub fn fan_polygons(mesh: &mut UseSet, order: SearchOrder) {
+    for s in polygon_starts(mesh, order) {
+        let mut apex = s;
+        loop {
+            let n = mesh.get(apex).next;
+            let nn = mesh.get(n).next;
+            if mesh.get(nn).next == apex {
+                break;
+            }
+            let (a, _) = join(mesh, apex, nn);
+            apex = a;
         }
     }
 }

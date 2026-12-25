@@ -71,3 +71,51 @@ fn cylinder_gets_the_recorded_render_counts() {
         }
     }
 }
+
+/// The output hands the caps' leftover grid cells on in strips, each split from the
+/// corner its strip reaches it at: on the recorded render the cap at z = 0 has 41 of
+/// its inside grid diagonals rising (x and y growing together) and 64 falling, and the
+/// cap at z = 3 the other way round.
+#[test]
+fn cylinder_caps_split_their_cells_as_recorded() {
+    let body = cylinder();
+    let d = 41f64.sqrt();
+    let s = FaceSettings {
+        surface_tol: d / 8192.0,
+        normal_tol: 30.0,
+        max_edge_length: d * 0.05,
+        grid_aspect_ratio: 25.0,
+    };
+    let faces = facet_body(&body, &s).expect("facets");
+    let mut caps = Vec::new();
+    for f in &faces {
+        let z = f.positions[0].z;
+        if f.positions.iter().any(|p| (p.z - z).abs() > 1e-9) {
+            continue;
+        }
+        let mut edges = std::collections::BTreeSet::new();
+        for t in &f.triangles {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                edges.insert((a.min(b), a.max(b)));
+            }
+        }
+        let inside = |p: Point3| p.x.hypot(p.y) < 1.999;
+        let (mut rising, mut falling) = (0, 0);
+        for (a, b) in edges {
+            let (p, q) = (f.positions[a as usize], f.positions[b as usize]);
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            if dx.abs() < 1e-6 || dy.abs() < 1e-6 || !inside(p) || !inside(q) {
+                continue;
+            }
+            if dx * dy > 0.0 {
+                rising += 1;
+            } else {
+                falling += 1;
+            }
+        }
+        caps.push(((z * 1e6).round() as i64, rising, falling));
+    }
+    caps.sort_unstable();
+    assert_eq!(caps, vec![(0, 41, 64), (3_000_000, 64, 41)]);
+}

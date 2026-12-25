@@ -354,6 +354,7 @@ impl Topology {
             surface,
             shell,
             loops: Vec::new(),
+            stored_loop_order: Vec::new(),
             reversed: false,
             sides,
         });
@@ -422,6 +423,7 @@ impl Topology {
         )?;
         let id = LoopId::new(new_slot);
         slot.loops.push(id);
+        slot.stored_loop_order.clear();
         self.parts.loops.push(Loop {
             face,
             coedges: Vec::new(),

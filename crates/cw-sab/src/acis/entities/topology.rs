@@ -89,7 +89,7 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                 }
                 faces.push(XFace {
                     surface: f.surface.clone(),
-                    same_sense: true,
+                    same_sense: !f.reversed,
                     loops,
                 });
             }
@@ -174,10 +174,15 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
             let sh = t.add_shell(l, shell.closed).map_err(topo_err)?;
             for face in &shell.faces {
                 let fp = x.face_points(face);
-                let surface = if face.same_sense {
-                    face.surface.clone()
+                // A reversed plane is stored as the plane with the opposite normal, in the
+                // parameters the kernel works a reversed face in; any other reversed
+                // surface keeps its own form and the face is marked reversed.
+                let (surface, reversed) = if face.same_sense {
+                    (face.surface.clone(), false)
+                } else if matches!(face.surface, Surface::Plane(_)) {
+                    (reversed_surface(&face.surface, &fp)?, false)
                 } else {
-                    reversed_surface(&face.surface, &fp)?
+                    (face.surface.clone(), true)
                 };
                 points.extend(fp);
                 points.extend(closed_surface_extent(&face.surface));
@@ -205,6 +210,9 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                 };
                 let order = outer_first(x, &loops, &surface);
                 let f = t.add_face(surface, sh).map_err(topo_err)?;
+                if reversed {
+                    t.parts_mut().faces[f.index() as usize].reversed = true;
+                }
                 for lp in order.iter().map(|&k| &loops[k]) {
                     let lid = t.add_loop(f).map_err(topo_err)?;
                     for c in lp {
@@ -213,6 +221,15 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                             .ok_or_else(|| invalid("coedge edge index out of range"))?;
                         t.add_coedge(e, lid, c.forward).map_err(topo_err)?;
                     }
+                }
+                // The faceter walks the loops in the file's order, as the kernel that
+                // wrote it does.
+                if order.iter().enumerate().any(|(k, &j)| k != j) {
+                    let mut stored = vec![0u32; order.len()];
+                    for (k, &j) in order.iter().enumerate() {
+                        stored[j] = k as u32;
+                    }
+                    t.parts_mut().faces[f.index() as usize].stored_loop_order = stored;
                 }
             }
         }

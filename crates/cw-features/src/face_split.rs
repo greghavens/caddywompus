@@ -253,6 +253,7 @@ fn add_face_like(parts: &mut TopologyParts, like: FaceId) -> FaceId {
     let id = FaceId::new(parts.faces.len() as u32);
     parts.faces.push(Face {
         loops: Vec::new(),
+        stored_loop_order: Vec::new(),
         ..template
     });
     let shell = parts.faces[id.index() as usize].shell;

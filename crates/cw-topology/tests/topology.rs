@@ -60,6 +60,7 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
         surface: unit_z_plane(),
         shell,
         loops: Vec::new(),
+        stored_loop_order: Vec::new(),
         reversed: false,
         sides: cw_topology::FaceSides::Sheet,
     });
@@ -120,6 +121,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
                 surface: unit_z_plane(),
                 shell,
                 loops: Vec::new(),
+                stored_loop_order: Vec::new(),
                 reversed: false,
                 sides: cw_topology::FaceSides::Sheet,
             })
@@ -182,6 +184,7 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
                 surface: unit_z_plane(),
                 shell: ShellId::new(0),
                 loops: Vec::new(),
+                stored_loop_order: Vec::new(),
                 reversed: false,
                 sides: cw_topology::FaceSides::Sheet,
             },
@@ -189,6 +192,7 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
                 surface: unit_z_plane(),
                 shell: ShellId::new(1),
                 loops: Vec::new(),
+                stored_loop_order: Vec::new(),
                 reversed: false,
                 sides: cw_topology::FaceSides::Sheet,
             },

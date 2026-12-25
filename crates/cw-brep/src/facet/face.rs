@@ -21,7 +21,9 @@ use super::grid_lines::build_grids;
 use super::grid_split::{GridLadder, update_boundary};
 use super::mesh::{DELETED, OUTSIDE, UseId, UseSet};
 use super::refinement::Refinement;
-use super::triangulate::{NoTopology, TriangulateError, fan_remaining, fringe, triangulate};
+use super::triangulate::{
+    NoTopology, SearchOrder, TriangulateError, fan_polygons, fringe, join_holes, triangulate,
+};
 use super::unsplit::{LooseSource, remove_loose_splits};
 use crate::BRepBody;
 
@@ -59,14 +61,18 @@ pub enum FaceFacetError {
     Dangling,
     /// An edge or the surface could not be evaluated.
     Evaluation,
-    /// A stage the face needs is not ported (a spline face's grid, or a loop that needs
-    /// regularizing).
+    /// A stage the face needs is not ported (a spline face's grid, or the conversion
+    /// mode's handling of a loop with no minimum).
     Unsupported(&'static str),
 }
 
 impl From<TriangulateError> for FaceFacetError {
-    fn from(_: TriangulateError) -> Self {
-        Self::Unsupported("a loop that needs regularizing")
+    fn from(e: TriangulateError) -> Self {
+        Self::Unsupported(match e {
+            TriangulateError::NoMinimum(_) => "a loop with no minimum in the conversion mode",
+            TriangulateError::HolesUnjoined => "a face whose holes the sweep cannot join",
+            TriangulateError::SingleNodeHoles => "a face with holes and the single-node flag",
+        })
     }
 }
 
@@ -152,6 +158,14 @@ fn edge_points(
         } else {
             facet_edge(curve, t0, t1, &es).map_err(|_| FaceFacetError::Evaluation)?
         };
+        // The kernel parameterizes a straight edge by length along it; a line here runs
+        // over [0, 1] from end to end.
+        if let cw_geom::Curve3D::Line(l) = curve {
+            let len = l.start_point().distance_to(l.end_point());
+            for q in &mut pts {
+                q.parameter *= len;
+            }
+        }
         if let Some(first) = pts.first_mut() {
             first.point = p0;
         }
@@ -175,14 +189,14 @@ fn boundary_loops<'a>(
     let mut loops = Vec::new();
     let mut index = 0;
     let mut edges_in_face: HashMap<EdgeId, Vec<usize>> = HashMap::new();
-    for (li, &l) in f.loops.iter().enumerate() {
+    for (li, &l) in f.facet_loops().iter().enumerate() {
         let lp = topo.loop_(l).ok_or(FaceFacetError::Dangling)?;
         for &c in &lp.coedges {
             let ce = topo.coedge(c).ok_or(FaceFacetError::Dangling)?;
             edges_in_face.entry(ce.edge).or_default().push(li);
         }
     }
-    for (li, &l) in f.loops.iter().enumerate() {
+    for (li, &l) in f.facet_loops().iter().enumerate() {
         let lp = topo.loop_(l).ok_or(FaceFacetError::Dangling)?;
         let mut out = Vec::new();
         for &c in &lp.coedges {
@@ -247,6 +261,7 @@ fn facet_face(
     wf.needs_grid = r.grid_mode() != 0;
     build_boundary(&mut wf, &loops);
     let mut scale = (1.0, 1.0);
+    let mut ladders = Vec::new();
     if wf.needs_grid {
         let b = wf.uv_box;
         let g = analytic_scale(surface, &b)
@@ -266,13 +281,18 @@ fn facet_face(
         scale = grid.scale;
         let v = GridLadder::equal(Direction::V, grid.v);
         let u = GridLadder::equal(Direction::U, grid.u);
-        let ladders = if r.min_edge_length() <= 0.0 {
-            [v, u]
+        ladders = if r.min_edge_length() <= 0.0 {
+            vec![v, u]
         } else {
-            [u, v]
+            vec![u, v]
         };
         update_boundary(&mut wf, &ladders, true);
-        build_grids(&mut wf, &ladders, false, false);
+    }
+    // The kernel joins a face's holes to the loops around them before laying its grid,
+    // and the grid then splits the joins.
+    let (joined, holes) = join_holes(&mut wf.mesh, false, &NoTopology)?;
+    if wf.needs_grid {
+        build_grids(&mut wf, &ladders, 0 < joined, false);
     }
     let (sense, surf) = (wf.sense, wf.surface);
     let position = |uv: Point2| {
@@ -288,13 +308,25 @@ fn facet_face(
     let mode = r.triangulation_mode();
     if mode != 0 {
         let conversion = r.conversion_mode() == 3;
-        triangulate(&mut wf.mesh, fringe(mode as u32), conversion, &NoTopology)?;
+        triangulate(
+            &mut wf.mesh,
+            fringe(mode as u32),
+            conversion,
+            holes,
+            &NoTopology,
+        )?;
         // The check after triangulation: the grid's splits on edge chords come off the
         // boundary again, and the face is triangulated again when that leaves a loop
         // the pass could not fan.
         let fan_more = conversion || mode == 1;
         if remove_loose_splits(&mut wf.mesh, LooseSource::Mesh, fan_more, &position) {
-            triangulate(&mut wf.mesh, fringe(mode as u32), conversion, &NoTopology)?;
+            triangulate(
+                &mut wf.mesh,
+                fringe(mode as u32),
+                conversion,
+                holes,
+                &NoTopology,
+            )?;
         }
         let min = r.min_edge_length();
         flip_triangles(&mut wf.mesh, true, scale, min, Some(&position));
@@ -302,7 +334,9 @@ fn facet_face(
     // Before the mesh is handed on: positions current, collapsed edges flagged.
     mark_short_edges(&mut wf.mesh, &position);
     mark_degenerate_loops(&mut wf.mesh);
-    fan_remaining(&mut wf.mesh);
+    // The indexed mesh the render reads takes the polygons in strips and each is
+    // split into a fan from the corner it starts at.
+    fan_polygons(&mut wf.mesh, SearchOrder::Strips);
     output(&wf, surface, f.reversed)
 }
 

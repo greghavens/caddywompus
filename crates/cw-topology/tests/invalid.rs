@@ -72,6 +72,7 @@ fn dangling_references_are_reported() {
             surface: unit_z_plane(),
             shell: ShellId::new(9),
             loops: vec![LoopId::new(0)],
+            stored_loop_order: Vec::new(),
             reversed: false,
             sides: cw_topology::FaceSides::Sheet,
         }],
