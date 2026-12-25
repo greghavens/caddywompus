@@ -478,6 +478,95 @@ fn metallicpaint_bump_amount(i: &Inputs<'_, '_>) -> Option<Value> {
     }
 }
 
+/// The tint colour by transmittance preset (0 to 5); a custom transmittance needs a
+/// custom colour input, which the rules do not supply, so it declines.
+fn solid_diffuse_color(i: &Inputs<'_, '_>) -> Option<Value> {
+    let c = match i.int("transmittance")? {
+        0 => [
+            0x3feb_74bc_6a7e_f9db,
+            0x3fec_9374_bc6a_7efa,
+            0x3fec_20c4_9ba5_e354,
+        ],
+        1 => [
+            0x3fe5_a1ca_c083_126f,
+            0x3fe9_8106_24dd_2f1b,
+            0x3fe7_9581_0624_dd2f,
+        ],
+        2 => [
+            0x3fdc_dd2f_1a9f_be77,
+            0x3fdc_bc6a_7ef9_db23,
+            0x3fde_353f_7ced_9168,
+        ],
+        3 => [
+            0x3fd7_7ced_9168_72b0,
+            0x3fe0_72b0_20c4_9ba6,
+            0x3fe4_d4fd_f3b6_45a2,
+        ],
+        4 => [
+            0x3fe4_ed91_6872_b021,
+            0x3fe9_374b_c6a7_ef9e,
+            0x3fe8_b439_5810_624e,
+        ],
+        5 => [
+            0x3fe2_a7ef_9db2_2d0e,
+            0x3fe0_8312_6e97_8d50,
+            0x3fdd_e353_f7ce_d917,
+        ],
+        _ => match i.value("transmittance_custom_color")? {
+            Value::Color(c) => return Some(Value::Color(c)),
+            _ => return None,
+        },
+    };
+    Some(bits3(c))
+}
+
+/// `(1 - g) 0.9 + 0.1` from the appearance's own glossiness `g`: `g` narrowed to
+/// single precision, the arithmetic in double, the result narrowed again.
+#[allow(clippy::cast_possible_truncation)]
+fn solid_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    let g = f64::from(i.property_float("solidglass_glossiness")? as f32);
+    f(((1.0 - g) * 0.9 + 0.1) as f32)
+}
+
+/// Whether the glass has a bump (1 or 2).
+fn glass_bumped(i: &Inputs<'_, '_>) -> Option<i64> {
+    i.int("type").filter(|t| matches!(t, 1 | 2))
+}
+
+fn solidglass_bump_map_asset_name(i: &Inputs<'_, '_>) -> Option<Value> {
+    glass_bumped(i)?;
+    pass_asset_name(i)
+}
+
+fn solidglass_bump_map_asset_bindings(i: &Inputs<'_, '_>) -> Option<Value> {
+    glass_bumped(i)?;
+    pass_bindings_name(i)
+}
+
+fn solidglass_noise_col1(i: &Inputs<'_, '_>) -> Option<Value> {
+    glass_bumped(i)?;
+    Some(Value::Color([0.0; 3]))
+}
+
+fn solidglass_noise_col2(i: &Inputs<'_, '_>) -> Option<Value> {
+    glass_bumped(i)?;
+    Some(Value::Color([1.0; 3]))
+}
+
+/// 0.8 for bump 1, 0.5 for bump 2.
+fn solidglass_noise_size(i: &Inputs<'_, '_>) -> Option<Value> {
+    if glass_bumped(i)? == 1 {
+        f(0.8)
+    } else {
+        f(0.5)
+    }
+}
+
+/// Noise type 2 for bump 1, 0 for bump 2.
+fn solidglass_noise_type(i: &Inputs<'_, '_>) -> Option<Value> {
+    Some(Value::Int(if glass_bumped(i)? == 1 { 2 } else { 0 }))
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -531,6 +620,17 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("PrismMetalReflectivityNormal", prism_reflectivity_normal),
     ("PrismTransparentTransparency", prism_transparency),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
+    ("SolidDiffuseColor", solid_diffuse_color),
+    ("SolidGlossiness", solid_glossiness),
+    (
+        "SolidglassBumpMapAssetBindings",
+        solidglass_bump_map_asset_bindings,
+    ),
+    ("SolidglassBumpMapAssetName", solidglass_bump_map_asset_name),
+    ("SolidglassBumpMapAssetNoiseCol1", solidglass_noise_col1),
+    ("SolidglassBumpMapAssetNoiseCol2", solidglass_noise_col2),
+    ("SolidglassBumpMapAssetNoiseSize", solidglass_noise_size),
+    ("SolidglassBumpMapAssetNoiseType", solidglass_noise_type),
     ("StoneBrdf0DegreeRefl", stone_brdf_0_degree_refl),
     ("StoneBumpMapAmountSpider", bump_amount),
     ("StoneBumpMapPropertyNameSpider", stone_bump_property_name),

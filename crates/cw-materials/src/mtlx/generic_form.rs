@@ -226,6 +226,15 @@ impl Inputs<'_, '_> {
         }
     }
 
+    /// A number read straight from a property of the appearance, not through the rules.
+    #[must_use]
+    pub fn property_float(&self, property: &str) -> Option<f64> {
+        Props::new(self.source)
+            .measured(property)
+            .ok()
+            .map(|m| m.value)
+    }
+
     /// The texture connected to a property of the appearance, when there is one.
     #[must_use]
     pub fn linked(&self, property: &str) -> Option<Asset> {
@@ -1010,6 +1019,55 @@ mod tests {
         );
     }
 
+    fn solid_glass(transmittance: &str, bump: &str) -> Asset {
+        let mut a = Asset::new("SolidGlassSchema", "Pane");
+        let mut put = |id: &str, ty: ValueType, v: &str| a.push(Property::new(id, ty, None, v));
+        put(
+            "solidglass_transmittance",
+            ValueType::Integer,
+            transmittance,
+        );
+        put("solidglass_glossiness", ValueType::Double, "0.3");
+        put("solidglass_bump_enable", ValueType::Integer, bump);
+        a
+    }
+
+    #[test]
+    fn a_solid_glass_appearance_gets_its_generic_form() {
+        let form = generic_form(&solid_glass("3", "1"), &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        // Expected value computed independently with the same precision steps.
+        assert_eq!(
+            g.measured("generic_glossiness").unwrap().value,
+            0.730_000_019_073_486_3
+        );
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(
+            d.double3_channels().unwrap(),
+            [
+                0x3fd7_7ced_9168_72b0,
+                0x3fe0_72b0_20c4_9ba6,
+                0x3fe4_d4fd_f3b6_45a2
+            ]
+            .map(f64::from_bits)
+        );
+        // A custom transmittance (6) declines: the rule constant stays.
+        let form = generic_form(&solid_glass("6", "0"), &none).unwrap();
+        let d = form.generic.get("generic_diffuse");
+        assert!(d.is_none_or(|d| {
+            d.double3_channels()
+                != Some(
+                    [
+                        0x3fd7_7ced_9168_72b0,
+                        0x3fe0_72b0_20c4_9ba6,
+                        0x3fe4_d4fd_f3b6_45a2,
+                    ]
+                    .map(f64::from_bits),
+                )
+        }));
+    }
+
     #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
@@ -1022,6 +1080,7 @@ mod tests {
         assert!(has_generic_form("HardwoodSchema"));
         assert!(has_generic_form("WaterSchema"));
         assert!(has_generic_form("MetallicPaintSchema"));
+        assert!(has_generic_form("SolidGlassSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }
