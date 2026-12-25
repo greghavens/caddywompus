@@ -1,0 +1,57 @@
+root root
+const masonrycmu_diffuse_image_fade float 1.
+const masonrycmu_reflectivity_at_90deg float 0.5
+const masonrycmu_is_metal boolean false
+const masonrycmu_transparency float 0.0
+const masonrycmu_transparency_image_fade float 0.0
+const masonrycmu_refraction_index float 1.4
+const masonrycmu_refraction_translucency_weight float 0.5
+const masonrycmu_cutout_opacity float 1.0
+const masonrycmu_backface_cull boolean false
+const masonrycmu_self_illum_luminance float 0.0
+const masonrycmu_self_illum_color_temperature float 0.0
+const masonrycmu_refraction_glossy_samples integer 1
+op brdf_0_degree_refl MasonryCMUBrdf0DegreeRefl
+  in interface masonrycmu_type type
+  in interface masonrycmu_application application
+op refl_gloss MasonryCMUReflGloss
+  in interface masonrycmu_type type
+  in constant masonrycmu_application application
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface masonrycmu_roundcorners_on round_corners_on
+  in interface masonrycmu_roundcorners_radius round_corners_radius
+bind root shader
+  map interface masonrycmu_color_by_object color_by_object
+  map interface masonrycmu_color generic_diffuse
+  map constant masonrycmu_diffuse_image_fade generic_diffuse_image_fade
+  map operator brdf_0_degree_refl generic_reflectivity_at_0deg
+  map constant masonrycmu_reflectivity_at_90deg generic_reflectivity_at_90deg
+  map operator refl_gloss generic_glossiness
+  map constant masonrycmu_is_metal generic_is_metal
+  map constant masonrycmu_transparency generic_transparency
+  map constant masonrycmu_transparency_image_fade generic_transparency_image_fade
+  map constant masonrycmu_refraction_index generic_refraction_index
+  map constant masonrycmu_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant masonrycmu_cutout_opacity generic_cutout_opacity
+  map constant masonrycmu_backface_cull generic_backface_cull
+  map constant masonrycmu_self_illum_luminance generic_self_illum_luminance
+  map constant masonrycmu_self_illum_color_temperature generic_self_illum_color_temperature
+  map interface masonrycmu_pattern_height generic_bump_amount
+  map interface masonrycmu_pattern_map generic_bump_map
+  map interface reflection_glossy_samples generic_reflection_glossy_samples
+  map constant masonrycmu_refraction_glossy_samples generic_refraction_glossy_samples
+  map interface masonrycmu_ao_on generic_ao_on
+  map interface masonrycmu_ao_samples generic_ao_samples
+  map interface masonrycmu_ao_distance generic_ao_distance
+  map interface masonrycmu_ao_details generic_ao_details
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface masonrycmu_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface masonrycmu_refl_depth generic_refl_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface masonrycmu_roundcorners_on round_corners_on
+  in interface masonrycmu_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

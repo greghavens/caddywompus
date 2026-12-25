@@ -1,0 +1,533 @@
+//! The Generic form of an appearance of another class.
+//!
+//! Each appearance class carries rules (`data/generic_forms/<Class>.rules`) that build a
+//! Generic appearance from it: constants, operators (small functions of the appearance's
+//! properties) and binding tables that write Generic properties. The rules are evaluated
+//! the way the reference does it:
+//!
+//! - a binding writes its destination from a source property (value and connection), a
+//!   constant, an operator, or a nested binding table;
+//! - an operator whose inputs cannot all be read, or which declines, leaves its destination
+//!   unchanged; an operator the rules name but no function implements is reported and also
+//!   leaves the destination unchanged;
+//! - a nested binding table either names a property of the appearance whose value and
+//!   connection are copied (`property_name`), or a texture class to create
+//!   (`asset_name`), filled by another table (`bindings_name`) from the appearance or from
+//!   the texture connected to `bindings_source_name`.
+//!
+//! Properties the appearance does not store are read with their schema defaults, as the
+//! reference appearance always holds every property of its schema.
+
+use std::collections::BTreeMap;
+
+use super::convert::TextureResolver;
+use super::props::Props;
+use crate::model::{Asset, Property, ValueType};
+
+/// A value moved by the rules.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    /// A boolean.
+    Bool(bool),
+    /// An integer.
+    Int(i64),
+    /// A number.
+    Float(f64),
+    /// A colour.
+    Color([f64; 3]),
+    /// A text.
+    Text(String),
+}
+
+/// Where a mapping takes its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Interface,
+    Constant,
+    Operator,
+    Bindings,
+}
+
+#[derive(Debug, Clone)]
+struct Map {
+    kind: Kind,
+    source: String,
+    destination: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Rules {
+    root: String,
+    constants: BTreeMap<String, Option<Value>>,
+    operators: BTreeMap<String, (String, Vec<Map>)>,
+    bindings: BTreeMap<String, Vec<Map>>,
+}
+
+macro_rules! rule_files {
+    ($($class:literal),* $(,)?) => {
+        &[$(($class, include_str!(concat!("../../data/generic_forms/", $class, ".rules")))),*]
+    };
+}
+
+const RULE_FILES: &[(&str, &str)] = rule_files!(
+    "Ceramic",
+    "Concrete",
+    "DecalAppearance",
+    "Glazing",
+    "Hardwood",
+    "MasonryCMU",
+    "MetallicPaint",
+    "Metal",
+    "Mirror",
+    "PlasticVinyl",
+    "PrismGlazing",
+    "PrismLayered",
+    "PrismMetal",
+    "PrismOpaque",
+    "PrismTransparent",
+    "PrismWood",
+    "SolidGlass",
+    "Stone",
+    "WallPaint",
+    "Water",
+);
+
+fn parse_constant(ty: &str, text: &str) -> Option<Value> {
+    match ty {
+        "float" => text.trim().parse().ok().map(Value::Float),
+        "integer" => text.trim().parse().ok().map(Value::Int),
+        "boolean" => match text.trim() {
+            "true" | "1" => Some(Value::Bool(true)),
+            "false" | "0" => Some(Value::Bool(false)),
+            _ => None,
+        },
+        "string" => Some(Value::Text(text.to_string())),
+        "color" => {
+            let v: Vec<f64> = text
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            (v.len() >= 3).then(|| Value::Color([v[0], v[1], v[2]]))
+        }
+        _ => None,
+    }
+}
+
+fn parse_rules(text: &str) -> Rules {
+    let mut r = Rules::default();
+    let mut current: Option<(bool, String)> = None;
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["root", name] => r.root = (*name).to_string(),
+            ["const", name, ty, rest @ ..] => {
+                r.constants
+                    .insert((*name).to_string(), parse_constant(ty, &rest.join(" ")));
+            }
+            ["op", name, function] => {
+                r.operators
+                    .insert((*name).to_string(), ((*function).to_string(), Vec::new()));
+                current = Some((true, (*name).to_string()));
+            }
+            ["bind", name, _target] => {
+                r.bindings.insert((*name).to_string(), Vec::new());
+                current = Some((false, (*name).to_string()));
+            }
+            ["in" | "map", kind, source, destination] => {
+                let kind = match *kind {
+                    "interface" => Kind::Interface,
+                    "constant" => Kind::Constant,
+                    "operator" => Kind::Operator,
+                    _ => Kind::Bindings,
+                };
+                let m = Map {
+                    kind,
+                    source: (*source).to_string(),
+                    destination: (*destination).to_string(),
+                };
+                match &current {
+                    Some((true, n)) => r.operators.get_mut(n).expect("declared").1.push(m),
+                    Some((false, n)) => r.bindings.get_mut(n).expect("declared").push(m),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// The class name of an asset without its `Schema` suffix.
+fn class_name(asset: &Asset) -> &str {
+    asset.class.strip_suffix("Schema").unwrap_or(&asset.class)
+}
+
+/// Whether the Generic form of a class can be evaluated: the class has rules and every
+/// operator they name is implemented here (or is one the reference does not implement).
+#[must_use]
+pub fn has_generic_form(class: &str) -> bool {
+    let c = class.strip_suffix("Schema").unwrap_or(class);
+    RULE_FILES
+        .iter()
+        .find(|(n, _)| *n == c)
+        .is_some_and(|(_, text)| {
+            parse_rules(text).operators.values().all(|(function, _)| {
+                super::generic_ops::lookup(function).is_some()
+                    || super::generic_ops::NOT_IMPLEMENTED.contains(&function.as_str())
+            })
+        })
+}
+
+/// The inputs of one operator call.
+#[allow(missing_debug_implementations)]
+pub struct Inputs<'e, 'a> {
+    eval: &'e Evaluator<'a>,
+    source: &'e Asset,
+    maps: &'e [Map],
+    depth: usize,
+}
+
+impl Inputs<'_, '_> {
+    /// The value of an input, when it can be read.
+    #[must_use]
+    pub fn value(&self, input: &str) -> Option<Value> {
+        let m = self.maps.iter().find(|m| m.destination == input)?;
+        self.eval.read(self.source, m, self.depth)
+    }
+
+    /// An integer input.
+    #[must_use]
+    pub fn int(&self, input: &str) -> Option<i64> {
+        match self.value(input)? {
+            Value::Int(i) => Some(i),
+            Value::Bool(b) => Some(i64::from(b)),
+            _ => None,
+        }
+    }
+
+    /// A number input.
+    #[must_use]
+    pub fn float(&self, input: &str) -> Option<f64> {
+        match self.value(input)? {
+            Value::Float(f) => Some(f),
+            #[allow(clippy::cast_precision_loss)]
+            Value::Int(i) => Some(i as f64),
+            _ => None,
+        }
+    }
+
+    /// A boolean input.
+    #[must_use]
+    pub fn boolean(&self, input: &str) -> Option<bool> {
+        match self.value(input)? {
+            Value::Bool(b) => Some(b),
+            Value::Int(i) => Some(i != 0),
+            _ => None,
+        }
+    }
+
+    /// The name of the appearance property mapped to an input.
+    #[must_use]
+    pub fn source_name(&self, input: &str) -> Option<&str> {
+        self.maps
+            .iter()
+            .find(|m| m.destination == input && m.kind == Kind::Interface)
+            .map(|m| m.source.as_str())
+    }
+}
+
+/// An operator: the value it gives, or `None` when it declines.
+pub type Operator = fn(&Inputs<'_, '_>) -> Option<Value>;
+
+struct Evaluator<'a> {
+    rules: Rules,
+    resolve: &'a TextureResolver<'a>,
+    created: std::cell::RefCell<Vec<Asset>>,
+    messages: std::cell::RefCell<Vec<String>>,
+}
+
+const MAX_DEPTH: usize = 32;
+
+fn property_value(source: &Asset, id: &str) -> Option<Value> {
+    let p = Props::new(source);
+    if let Some(stored) = p.plain(id) {
+        return Some(match stored.value_type {
+            ValueType::Boolean => Value::Bool(p.boolean(id).ok()?),
+            ValueType::Integer => Value::Int(p.integer(id).ok()?),
+            ValueType::Float | ValueType::Double => Value::Float(p.measured(id).ok()?.value),
+            ValueType::Vec4f | ValueType::Double3 => Value::Color(p.color(id).ok()?.map(f64::from)),
+            _ => Value::Text(stored.value.clone()),
+        });
+    }
+    let d = p.decl(id)?;
+    Some(match d.kind.as_str() {
+        "Boolean" => Value::Bool(p.boolean(id).ok()?),
+        "Integer" => Value::Int(p.integer(id).ok()?),
+        "Float" | "Double" | "Distance" => Value::Float(p.measured(id).ok()?.value),
+        "Color" => Value::Color(p.color(id).ok()?.map(f64::from)),
+        _ => Value::Text(p.text(id).ok()?),
+    })
+}
+
+fn to_property(id: &str, v: &Value) -> Property {
+    let (ty, text) = match v {
+        Value::Bool(b) => (ValueType::Boolean, b.to_string()),
+        Value::Int(i) => (ValueType::Integer, i.to_string()),
+        Value::Float(f) => (ValueType::Double, format!("{f:?}")),
+        Value::Color(c) => (
+            ValueType::Double3,
+            format!("{:?} {:?} {:?}", c[0], c[1], c[2]),
+        ),
+        Value::Text(t) => (ValueType::String, t.clone()),
+    };
+    Property::new(id, ty, None, text)
+}
+
+fn set_plain(target: &mut Asset, id: &str, v: &Value) {
+    target
+        .properties
+        .retain(|p| !(p.id == id && p.value_type != ValueType::Link));
+    target.push(to_property(id, v));
+}
+
+fn set_link(target: &mut Asset, id: &str, link: Option<Property>) {
+    target
+        .properties
+        .retain(|p| !(p.id == id && p.value_type == ValueType::Link));
+    if let Some(mut l) = link {
+        l.id = id.to_string();
+        target.push(l);
+    }
+}
+
+impl Evaluator<'_> {
+    fn read(&self, source: &Asset, m: &Map, depth: usize) -> Option<Value> {
+        match m.kind {
+            Kind::Interface => property_value(source, &m.source),
+            Kind::Constant => self.rules.constants.get(&m.source).cloned().flatten(),
+            Kind::Operator => self.call(source, &m.source, depth + 1),
+            Kind::Bindings => {
+                self.messages
+                    .borrow_mut()
+                    .push("a binding table cannot be referenced from an operator".into());
+                None
+            }
+        }
+    }
+
+    fn call(&self, source: &Asset, name: &str, depth: usize) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let (function, maps) = self.rules.operators.get(name)?;
+        let Some(f) = super::generic_ops::lookup(function) else {
+            if !super::generic_ops::NOT_IMPLEMENTED.contains(&function.as_str()) {
+                self.messages
+                    .borrow_mut()
+                    .push(format!("unsupported operator function: {function}"));
+            }
+            return None;
+        };
+        f(&Inputs {
+            eval: self,
+            source,
+            maps,
+            depth,
+        })
+    }
+
+    fn apply(&self, table: &str, source: &Asset, target: &mut Asset, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let Some(maps) = self.rules.bindings.get(table) else {
+            return;
+        };
+        for m in maps {
+            match m.kind {
+                Kind::Interface => {
+                    if let Some(v) = property_value(source, &m.source) {
+                        set_plain(target, &m.destination, &v);
+                    }
+                    set_link(
+                        target,
+                        &m.destination,
+                        Props::new(source).link(&m.source).cloned(),
+                    );
+                }
+                Kind::Constant | Kind::Operator => {
+                    if let Some(v) = self.read(source, m, depth) {
+                        set_plain(target, &m.destination, &v);
+                    }
+                }
+                Kind::Bindings => self.nested(&m.source, &m.destination, source, target, depth),
+            }
+        }
+    }
+
+    fn text_of(&self, maps: &[Map], key: &str, source: &Asset, depth: usize) -> Option<String> {
+        let m = maps.iter().find(|m| m.destination == key)?;
+        match self.read(source, m, depth)? {
+            Value::Text(t) if !t.is_empty() => Some(t),
+            _ => None,
+        }
+    }
+
+    fn nested(&self, table: &str, dest: &str, source: &Asset, target: &mut Asset, depth: usize) {
+        let Some(maps) = self.rules.bindings.get(table) else {
+            return;
+        };
+        if let Some(class) = self.text_of(maps, "asset_name", source, depth) {
+            let Some(fill) = self.text_of(maps, "bindings_name", source, depth) else {
+                return;
+            };
+            let inner_source = match self.text_of(maps, "bindings_source_name", source, depth) {
+                Some(p) => match Props::new(source).link(&p).and_then(|l| (self.resolve)(l)) {
+                    Some(a) => a,
+                    None => return,
+                },
+                None => source.clone(),
+            };
+            let name = format!("{}_{dest}_generic", source.name);
+            let mut created = Asset::new(format!("{class}Schema"), name.clone());
+            self.apply(&fill, &inner_source, &mut created, depth + 1);
+            self.created.borrow_mut().push(created);
+            set_link(
+                target,
+                dest,
+                Some(Property::new(
+                    dest,
+                    ValueType::Link,
+                    None,
+                    format!("#{name}"),
+                )),
+            );
+        } else if let Some(p) = self.text_of(maps, "property_name", source, depth) {
+            if let Some(v) = property_value(source, &p) {
+                set_plain(target, dest, &v);
+            }
+            set_link(target, dest, Props::new(source).link(&p).cloned());
+        }
+    }
+}
+
+/// The Generic form of an appearance.
+#[derive(Debug, Clone)]
+pub struct GenericForm {
+    /// The Generic appearance.
+    pub generic: Asset,
+    /// Texture assets the rules created; the Generic appearance links them by name.
+    pub created: Vec<Asset>,
+    /// What could not be evaluated.
+    pub messages: Vec<String>,
+}
+
+/// Evaluates the Generic form of an appearance (see [`has_generic_form`]). A Generic
+/// appearance is returned as it is.
+#[must_use]
+pub fn generic_form(asset: &Asset, resolve: &TextureResolver<'_>) -> Option<GenericForm> {
+    if asset.class == "GenericSchema" {
+        return Some(GenericForm {
+            generic: asset.clone(),
+            created: Vec::new(),
+            messages: Vec::new(),
+        });
+    }
+    if !has_generic_form(&asset.class) {
+        return None;
+    }
+    let text = RULE_FILES.iter().find(|(n, _)| *n == class_name(asset))?.1;
+    let eval = Evaluator {
+        rules: parse_rules(text),
+        resolve,
+        created: std::cell::RefCell::new(Vec::new()),
+        messages: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut generic = Asset::new("GenericSchema", asset.name.clone());
+    let root = eval.rules.root.clone();
+    eval.apply(&root, asset, &mut generic, 0);
+    Some(GenericForm {
+        generic,
+        created: eval.created.into_inner(),
+        messages: eval.messages.into_inner(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_rule_file_parses_with_a_root_table() {
+        for (class, text) in RULE_FILES {
+            let r = parse_rules(text);
+            assert!(
+                r.bindings.contains_key(&r.root) || r.bindings.is_empty(),
+                "{class}"
+            );
+        }
+    }
+
+    fn none(_: &Property) -> Option<Asset> {
+        None
+    }
+
+    #[test]
+    fn a_ceramic_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("CeramicSchema", "Tile");
+        a.push(Property::new("ceramic_type", ValueType::Integer, None, "1"));
+        a.push(Property::new(
+            "ceramic_application",
+            ValueType::Integer,
+            None,
+            "2",
+        ));
+        a.push(Property::new(
+            "ceramic_color",
+            ValueType::Double3,
+            None,
+            "0.2 0.4 0.6",
+        ));
+        a.push(Property::new(
+            "ceramic_pattern",
+            ValueType::Integer,
+            None,
+            "0",
+        ));
+        a.push(Property::new(
+            "ceramic_bump_amount",
+            ValueType::Double,
+            None,
+            "0.3",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.03f32));
+        assert_eq!(num("generic_reflectivity_at_90deg"), f64::from(0.3f32));
+        assert_eq!(num("generic_glossiness"), f64::from(0.25f32));
+        assert_eq!(num("generic_bump_amount"), f64::from(0.3f32));
+        assert_eq!(num("generic_refraction_index"), 1.4);
+        assert_eq!(g.color("generic_diffuse").unwrap(), [0.2, 0.4, 0.6]);
+        assert!(!g.boolean("generic_is_metal").unwrap());
+        // The reference does not implement the round-corner radius operator.
+        assert!(form.generic.get("generic_roundcorners_radius").is_none());
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+    }
+
+    #[test]
+    fn an_out_of_table_input_leaves_the_destination_unchanged() {
+        let mut a = Asset::new("CeramicSchema", "Odd");
+        a.push(Property::new("ceramic_type", ValueType::Integer, None, "5"));
+        let form = generic_form(&a, &none).unwrap();
+        assert!(form.generic.get("generic_reflectivity_at_0deg").is_none());
+    }
+
+    #[test]
+    fn classes_with_unported_operators_have_no_form_yet() {
+        assert!(has_generic_form("CeramicSchema"));
+        assert!(has_generic_form("PrismWoodSchema"));
+        assert!(!has_generic_form("MetalSchema"));
+        assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
+    }
+}

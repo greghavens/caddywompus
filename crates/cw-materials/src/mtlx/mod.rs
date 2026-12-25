@@ -6,6 +6,8 @@ pub mod convert;
 pub mod document;
 mod files;
 pub mod from_api;
+pub mod generic_form;
+pub mod generic_ops;
 pub mod library;
 pub mod props;
 pub mod stdsurf;

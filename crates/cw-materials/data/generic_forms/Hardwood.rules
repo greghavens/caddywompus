@@ -1,0 +1,66 @@
+root root
+const hardwood_color_by_object boolean false
+const hardwood_is_metal boolean false
+const hardwood_transparency float 0.0
+const hardwood_transparency_image_fade float 1.
+const hardwood_refraction_index float 1.4
+const hardwood_refraction_translucency_weight float .5
+const hardwood_cutout_opacity float 1.0
+const hardwood_backface_cull boolean false
+const hardwood_self_illum_luminance float 0.0
+const hardwood_self_illum_color_temperature float 0.0
+const hardwood_refraction_glossy_samples integer 1
+op brdf_0_degree_refl HardwoodBrdf0DegreeRefl
+  in interface hardwood_finish finish
+op brdf_90_degree_refl HardwoodBrdf90DegreeRefl
+  in interface hardwood_finish finish
+op glossiness HardwoodGlossiness
+  in interface hardwood_finish finish
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface hardwood_roundcorners_on round_corners_on
+  in interface hardwood_roundcorners_radius round_corners_radius
+op generic_diffuse_BOF HardwoodGenericDiffuse
+  in interface hardwood_tint_enabled tint_enabled
+  in interface hardwood_tint_color tint_color
+op diffuse_image_fade_BOF HardwoodGenericDiffuseImageFade
+  in interface hardwood_tint_enabled tint_enabled
+bind root shader
+  map constant hardwood_color_by_object color_by_object
+  map interface hardwood_color generic_diffuse
+  map operator generic_diffuse_BOF generic_diffuse
+  map operator diffuse_image_fade_BOF generic_diffuse_image_fade
+  map operator brdf_0_degree_refl generic_reflectivity_at_0deg
+  map operator brdf_90_degree_refl generic_reflectivity_at_90deg
+  map operator glossiness generic_glossiness
+  map constant hardwood_is_metal generic_is_metal
+  map constant hardwood_transparency generic_transparency
+  map constant hardwood_transparency_image_fade generic_transparency_image_fade
+  map constant hardwood_refraction_index generic_refraction_index
+  map constant hardwood_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant hardwood_cutout_opacity generic_cutout_opacity
+  map constant hardwood_backface_cull generic_backface_cull
+  map constant hardwood_self_illum_luminance generic_self_illum_luminance
+  map constant hardwood_self_illum_color_temperature generic_self_illum_color_temperature
+  map interface hardwood_imperfections_amount generic_bump_amount
+  map bindings bump_map_asset generic_bump_map
+  map interface reflection_glossy_samples generic_reflection_glossy_samples
+  map constant hardwood_refraction_glossy_samples generic_refraction_glossy_samples
+  map interface hardwood_ao_on generic_ao_on
+  map interface hardwood_ao_samples generic_ao_samples
+  map interface hardwood_ao_distance generic_ao_distance
+  map interface hardwood_ao_details generic_ao_details
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface hardwood_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface hardwood_refl_depth generic_refl_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op bump_map HardwoodBumpMap
+  in interface hardwood_imperfections imperfections
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map property_name
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface hardwood_roundcorners_on round_corners_on
+  in interface hardwood_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

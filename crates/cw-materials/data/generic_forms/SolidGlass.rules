@@ -1,0 +1,75 @@
+root root
+const solidglass_diffuse color None
+const solidglass_diffuse_image_fade float 1.
+const solidglass_is_metal boolean false
+const solidglass_transparency float 0.85
+const solidglass_transparency_image_fade float 1.
+const solidglass_refraction_translucency_weight float 0.5
+const solidglass_cutout_opacity float 1.
+const solidglass_backface_cull boolean false
+const solidglass_self_illum_luminance float 0.0
+const solidglass_self_illum_color_temperature float 0.0
+const solidglass_bump_map_asset_name string Noise
+const solidglass_bump_map_asset_bindings string bump_map_asset_noise
+op diffuse_color SolidDiffuseColor
+  in interface solidglass_transmittance transmittance
+op solidglass_glossiness SolidGlossiness
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface solidglass_roundcorners_on round_corners_on
+  in interface solidglass_roundcorners_radius round_corners_radius
+bind root shader
+  map interface solidglass_color_by_object color_by_object
+  map interface solidglass_transmittance_custom_color generic_diffuse
+  map operator diffuse_color generic_diffuse
+  map constant solidglass_diffuse_image_fade generic_diffuse_image_fade
+  map interface solidglass_reflectance generic_reflectivity_at_0deg
+  map interface solidglass_reflectance generic_reflectivity_at_90deg
+  map operator solidglass_glossiness generic_glossiness
+  map constant solidglass_is_metal generic_is_metal
+  map constant solidglass_transparency generic_transparency
+  map constant solidglass_transparency_image_fade generic_transparency_image_fade
+  map interface solidglass_refr_ior generic_refraction_index
+  map constant solidglass_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant solidglass_cutout_opacity generic_cutout_opacity
+  map constant solidglass_backface_cull generic_backface_cull
+  map constant solidglass_self_illum_luminance generic_self_illum_luminance
+  map constant solidglass_self_illum_color_temperature generic_self_illum_color_temperature
+  map interface solidglass_bump_amount generic_bump_amount
+  map interface solidglass_bump_map generic_bump_map
+  map bindings bump_map_asset generic_bump_map
+  map interface reflection_glossy_samples generic_reflection_glossy_samples
+  map interface refraction_glossy_samples generic_refraction_glossy_samples
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface solidglass_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface solidglass_refl_depth generic_refl_depth
+  map interface solidglass_refr_depth generic_refr_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op bump_map_asset_name SolidglassBumpMapAssetName
+  in interface solidglass_bump_enable type
+  in constant solidglass_bump_map_asset_name asset_name
+op bump_map_asset_bindings SolidglassBumpMapAssetBindings
+  in interface solidglass_bump_enable type
+  in constant solidglass_bump_map_asset_bindings bindings_name
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map_asset_name asset_name
+  map operator bump_map_asset_bindings bindings_name
+op bump_map_asset_noiseSize SolidglassBumpMapAssetNoiseSize
+  in interface solidglass_bump_enable type
+op bump_map_asset_noiseCol1 SolidglassBumpMapAssetNoiseCol1
+  in interface solidglass_bump_enable type
+op bump_map_asset_noiseCol2 SolidglassBumpMapAssetNoiseCol2
+  in interface solidglass_bump_enable type
+op bump_map_asset_noiseType SolidglassBumpMapAssetNoiseType
+  in interface solidglass_bump_enable type
+bind bump_map_asset_noise bump_map_asset_noise_instance
+  map operator bump_map_asset_noiseSize noise_Size
+  map operator bump_map_asset_noiseCol1 noise_Color1
+  map operator bump_map_asset_noiseCol2 noise_Color2
+  map operator bump_map_asset_noiseType noise_Type
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface solidglass_roundcorners_on round_corners_on
+  in interface solidglass_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

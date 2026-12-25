@@ -23,7 +23,7 @@ use super::document::{Document, ElemId};
 use super::props::Props;
 use super::value::format_float;
 use super::{MtlxError, Result};
-use crate::model::Asset;
+use crate::model::{Asset, Property};
 
 /// The glossiness-to-roughness table (21 entries, one per 0.05 of `1 - glossiness`).
 const ROUGHNESS_TABLE: [f32; 21] = [
@@ -980,16 +980,23 @@ pub fn translate(
     asset: &Asset,
     resolve: &TextureResolver<'_>,
 ) -> Result<(Conversion, Vec<BakedImage>)> {
-    if asset.class != "GenericSchema" {
+    let Some(form) = super::generic_form::generic_form(asset, resolve) else {
         return Err(MtlxError::Exception(format!(
             "the Generic form of {} is not available",
             asset.class
         )));
-    }
-    let mut s = read_generic(asset, resolve, options.roughness_mode)?;
+    };
+    let combined = |p: &Property| {
+        p.link_target()
+            .and_then(|(_, name)| form.created.iter().find(|a| a.name == name).cloned())
+            .or_else(|| resolve(p))
+    };
+    let mut s = read_generic(&form.generic, &combined, options.roughness_mode)?;
     adjust_for_class(asset, &mut s)?;
     linearise_colours(&mut s, options.colour_mode);
-    write(options, asset, &s)
+    let (mut c, baked) = write(options, asset, &s)?;
+    c.messages.extend(form.messages);
+    Ok((c, baked))
 }
 
 /// Writes a surface as a `standard_surface` document.
@@ -1413,6 +1420,14 @@ mod tests {
         assert!(text.contains(
             "name=\"base_color\" type=\"color3\" nodegraph=\"hardWoodTint_nodegraph\" output=\"tint_color_result\""
         ));
+    }
+
+    #[test]
+    fn a_ceramic_appearance_converts_through_its_generic_form() {
+        let mut a = Asset::new("CeramicSchema", "Tile");
+        a.push(prop("ceramic_color", ValueType::Double3, "0.2 0.4 0.6"));
+        let (c, _) = translate(&ConverterOptions::default(), &a, &none).unwrap();
+        assert!(c.document.write(false).contains("standard_surface"));
     }
 
     #[test]

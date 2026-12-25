@@ -223,6 +223,28 @@ impl<'a> Props<'a> {
         }
     }
 
+    /// An integer: the stored value, or the declared default (a choice identifier given as
+    /// the default is turned into its value).
+    ///
+    /// # Errors
+    /// The property does not exist or is not an integer.
+    pub fn integer(&self, id: &str) -> Result<i64> {
+        if let Some(p) = self.plain(id) {
+            return p.value.trim().parse().map_err(|_| invalid());
+        }
+        let d = self.decl(id).ok_or_else(invalid)?;
+        let v = d.attr("val").unwrap_or_default().trim();
+        if let Ok(n) = v.parse() {
+            return Ok(n);
+        }
+        d.children
+            .iter()
+            .find(|c| c.name == "ChoiceValue" && c.attr("id") == Some(v))
+            .and_then(|c| c.attr("val"))
+            .and_then(|x| x.trim().parse().ok())
+            .ok_or_else(invalid)
+    }
+
     /// A text value.
     ///
     /// # Errors

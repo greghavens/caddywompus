@@ -1,0 +1,108 @@
+root root
+const concrete_diffuse_image_fade float 1.
+const concrete_is_metal boolean false
+const concrete_transparency float 0.0
+const concrete_transparency_image_fade float 0.0
+const concrete_refraction_index float 1.4
+const concrete_refraction_translucency_weight float .5
+const concrete_cutout_opacity float 1.0
+const concrete_backface_cull boolean false
+const concrete_self_illum_luminance float 0.0
+const concrete_self_illum_color_temperature float 0.0
+const concrete_glossiness_asset_name string Noise
+const concrete_glossiness_asset_bindings string glossiness_asset_noise
+op brdf_0_degree_refl ConcreteBrdf0DegreeRefl
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op brdf_90_degree_refl ConcreteBrdf90DegreeRefl
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op bump_amount ConcreteBumpAmount
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface concrete_roundcorners_on round_corners_on
+  in interface concrete_roundcorners_radius round_corners_radius
+bind root shader
+  map interface concrete_color_by_object color_by_object
+  map interface concrete_color generic_diffuse
+  map constant concrete_diffuse_image_fade generic_diffuse_image_fade
+  map operator brdf_0_degree_refl generic_reflectivity_at_0deg
+  map operator brdf_90_degree_refl generic_reflectivity_at_90deg
+  map bindings glossiness_asset generic_glossiness
+  map constant concrete_is_metal generic_is_metal
+  map constant concrete_transparency generic_transparency
+  map constant concrete_transparency_image_fade generic_transparency_image_fade
+  map constant concrete_refraction_index generic_refraction_index
+  map constant concrete_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant concrete_cutout_opacity generic_cutout_opacity
+  map constant concrete_backface_cull generic_backface_cull
+  map constant concrete_self_illum_luminance generic_self_illum_luminance
+  map constant concrete_self_illum_color_temperature generic_self_illum_color_temperature
+  map operator bump_amount generic_bump_amount
+  map bindings bump_map_asset generic_bump_map
+  map interface concrete_ao_on generic_ao_on
+  map interface concrete_ao_samples generic_ao_samples
+  map interface concrete_ao_distance generic_ao_distance
+  map interface concrete_ao_details generic_ao_details
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface concrete_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface concrete_refl_depth generic_refl_depth
+  map interface reflection_glossy_samples generic_reflection_glossy_samples
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op glossiness_asset_name ConcreteGlossinessAssetName
+  in constant concrete_glossiness_asset_name asset_name
+op glossiness_asset_bindings ConcreteGlossinessAssetBindings
+  in constant concrete_glossiness_asset_bindings bindings_name
+bind glossiness_asset glossiness_asset_instance
+  map operator glossiness_asset_name asset_name
+  map operator glossiness_asset_bindings bindings_name
+op refl_gloss_noiseSize ConcreteReflGlossNoiseSize
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op refl_gloss_noiseCol1 ConcreteReflGlossNoiseCol1
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op refl_gloss_noiseCol2 ConcreteReflGlossNoiseCol2
+  in interface concrete_finish finish
+  in interface concrete_sealant application
+op noiseglossy_tiling ConcreteNoiseGlossyTiling
+bind glossiness_asset_noise glossiness_asset_noise_instance
+  map operator refl_gloss_noiseSize noise_Size
+  map operator refl_gloss_noiseCol1 noise_Color1
+  map operator refl_gloss_noiseCol2 noise_Color2
+  map operator noiseglossy_tiling noise_Tiling
+op bump_map_asset_name ConcreteBumpMapAssetName
+  in interface concrete_finish finish
+op bump_map_asset_bindings ConcreteBumpMapAssetBindings
+  in interface concrete_finish finish
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map_asset_name asset_name
+  map operator bump_map_asset_bindings bindings_name
+op bump_map_asset_unifiedbitmap_Bitmap ConcreteBumpMapAssetUnifiedbitmapBitmap
+  in interface concrete_finish finish
+op bump_map_asset_unifiedbitmap_RealWorldScaleX ConcreteBumpMapAssetUnifiedbitmapRealWorldScaleX
+  in interface concrete_finish finish
+op bump_map_asset_unifiedbitmap_RealWorldScaleY ConcreteBumpMapAssetUnifiedbitmapRealWorldScaleY
+  in interface concrete_finish finish
+bind bump_map_asset_unifiedbitmap bump_map_asset_unifiedbitmap_instance
+  map operator bump_map_asset_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator bump_map_asset_unifiedbitmap_RealWorldScaleX unifiedbitmap_RealWorldScaleX
+  map operator bump_map_asset_unifiedbitmap_RealWorldScaleY unifiedbitmap_RealWorldScaleY
+op bump_map_asset_noise_Size ConcreteBumpMapAssetNoiseSize
+  in interface concrete_finish finish
+op bump_map_asset_noise_Color1 ConcreteBumpMapAssetNoiseColor1
+  in interface concrete_finish finish
+op bump_map_asset_noise_Color2 ConcreteBumpMapAssetNoiseColor2
+  in interface concrete_finish finish
+bind bump_map_asset_noise bump_map_asset_noise_instance
+  map operator bump_map_asset_noise_Size noise_Size
+  map operator bump_map_asset_noise_Color1 noise_Color1
+  map operator bump_map_asset_noise_Color2 noise_Color2
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface concrete_roundcorners_on round_corners_on
+  in interface concrete_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

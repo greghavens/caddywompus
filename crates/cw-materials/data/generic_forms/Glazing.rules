@@ -1,0 +1,48 @@
+root root
+const glazing_diffuse_image_fade float 1.
+const glazing_reflectivity_at_90deg float 1.0
+const glazing_glossiness float 1.0
+const glazing_is_metal boolean false
+const glazing_transparency float 0.5
+const glazing_transparency_image_fade float 1.
+const glazing_refraction_index float 1.
+const glazing_refraction_translucency_weight float 0.0
+const glazing_cutout_opacity float 1.0
+const glazing_backface_cull boolean false
+const glazing_self_illum_luminance float 0.0
+const glazing_self_illum_color_temperature float 0.0
+const glazing_reflection_glossy_samples integer 1
+const glazing_refraction_glossy_samples integer 1
+op brdf_0_degree_refl GlazingBrdf0DegreeRefl
+  in interface glazing_reflectance reflectance
+op refr_color GlazingRefrColor
+  in interface glazing_no_levels no_levels
+  in interface glazing_transmittance_color transmittance_color
+  in interface glazing_transmittance_map transmittance_map
+bind root shader
+  map interface glazing_color_by_object color_by_object
+  map operator refr_color generic_diffuse
+  map constant glazing_diffuse_image_fade generic_diffuse_image_fade
+  map operator brdf_0_degree_refl generic_reflectivity_at_0deg
+  map constant glazing_reflectivity_at_90deg generic_reflectivity_at_90deg
+  map constant glazing_glossiness generic_glossiness
+  map constant glazing_is_metal generic_is_metal
+  map constant glazing_transparency generic_transparency
+  map constant glazing_transparency_image_fade generic_transparency_image_fade
+  map constant glazing_refraction_index generic_refraction_index
+  map constant glazing_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant glazing_cutout_opacity generic_cutout_opacity
+  map constant glazing_backface_cull generic_backface_cull
+  map constant glazing_self_illum_luminance generic_self_illum_luminance
+  map constant glazing_self_illum_color_temperature generic_self_illum_color_temperature
+  map constant glazing_reflection_glossy_samples generic_reflection_glossy_samples
+  map constant glazing_refraction_glossy_samples generic_refraction_glossy_samples
+  map interface glazing_refl_depth generic_refl_depth
+  map interface glazing_refr_depth generic_refr_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op transmittance_map_property_name GlazingTransmittanceMapSpider
+  in interface glazing_transmittance_color transmittance_color
+  in interface glazing_transmittance_map transmittance_map
+bind transmittance_map transmittance_map
+  map operator transmittance_map_property_name property_name
