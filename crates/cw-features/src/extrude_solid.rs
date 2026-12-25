@@ -20,7 +20,7 @@ use cw_topology::{EdgeId, FaceId, Topology};
 use crate::brep_build::BodyBuilder;
 use crate::csg::{CsgOp, csg, faces_polygons, polygons_to_solid};
 use crate::error::FeatureError;
-use crate::polyhedral::{PlanarFace, ShellSpec, build_topology, face_loops, newell};
+use crate::polyhedral::{PlanarFace, ShellSpec, build_topology_with_edges, face_loops, newell};
 
 /// The distance under which a side sweeps nothing (cm).
 pub(crate) const NO_TOOL: f64 = 1e-6;
@@ -90,12 +90,15 @@ fn failed(what: &'static str) -> FeatureError {
 pub(crate) fn build_single(section: &Section, tool: &SideTool) -> Result<Built, FeatureError> {
     match section {
         Section::Polygon { points } => {
-            let faces = polygon_tool_faces(points, tool)?;
-            let topology = build_topology(&[ShellSpec {
-                faces,
-                closed: true,
-                void: false,
-            }])?;
+            let (faces, edges) = polygon_tool(points, tool)?;
+            let topology = build_topology_with_edges(
+                &[ShellSpec {
+                    faces,
+                    closed: true,
+                    void: false,
+                }],
+                &edges,
+            )?;
             let (start, end) = cap_planes(section, tool, None)?;
             planar_built(topology, &start, &end)
         }
@@ -260,8 +263,64 @@ fn reversed(points: &[Point3]) -> Vec<Point3> {
     points.iter().rev().copied().collect()
 }
 
+/// A straight edge from its first point to its second.
+type Segment = (Point3, Point3);
+
+/// The order the kernel makes the side faces of a swept profile of `m` edges in: from
+/// the last-but-one edge back to the first, then the last.
+fn sweep_side_order(m: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..m.saturating_sub(1)).rev().collect();
+    order.push(m - 1);
+    order
+}
+
+/// A cap face with its plane centred on the loop's box in the plane's own frame.
+fn cap(points: Vec<Point3>) -> Result<PlanarFace, FeatureError> {
+    let face = planar(vec![points.clone()])?;
+    let plane = Plane::create(points[0], face.normal).map_err(|_| failed("a cap plane failed"))?;
+    let (u, v) = (plane.u_direction(), plane.v_direction());
+    let (mut lo, mut hi) = (
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for p in &points {
+        let d = *p - points[0];
+        let (a, b) = (d.dot(u), d.dot(v));
+        lo = (lo.0.min(a), lo.1.min(b));
+        hi = (hi.0.max(a), hi.1.max(b));
+    }
+    let origin = points[0] + u * (0.5 * (lo.0 + hi.0)) + v * (0.5 * (lo.1 + hi.1));
+    Ok(face.with_frame(origin, u))
+}
+
+/// The edges of a plain polygon tool in the order and direction the kernel makes them:
+/// side by side (in [`sweep_side_order`]), the bottom edge along the profile, the
+/// rising edge at its end, the top edge along the profile and the rising edge at its
+/// start.
+fn sweep_edges(so: &[Point3], eo: &[Point3]) -> Vec<Segment> {
+    let m = so.len();
+    let mut out = Vec::with_capacity(4 * m);
+    for i in sweep_side_order(m) {
+        let j = (i + 1) % m;
+        out.push((so[i], so[j]));
+        out.push((so[j], eo[j]));
+        out.push((eo[i], eo[j]));
+        out.push((so[i], eo[i]));
+    }
+    out
+}
+
 /// The planar faces of one polygon tool (outward loops).
 fn polygon_tool_faces(points: &[Point3], tool: &SideTool) -> Result<Vec<PlanarFace>, FeatureError> {
+    Ok(polygon_tool(points, tool)?.0)
+}
+
+/// The planar faces of one polygon tool (outward loops), and for a solid tool the edges
+/// in the order and direction the kernel makes them (empty for a thin one).
+fn polygon_tool(
+    points: &[Point3],
+    tool: &SideTool,
+) -> Result<(Vec<PlanarFace>, Vec<Segment>), FeatureError> {
     if points.len() < 3 {
         return Err(failed("polygon profile with fewer than three points"));
     }
@@ -284,14 +343,26 @@ fn polygon_tool_faces(points: &[Point3], tool: &SideTool) -> Result<Vec<PlanarFa
     }
     let m = base.len();
     let mut faces = Vec::with_capacity(2 * m + 2);
+    let mut edges = Vec::new();
     match inner_w {
         None => {
-            faces.push(planar(vec![reversed(&so)])?);
-            faces.push(planar(vec![eo.clone()])?);
-            for i in 0..m {
+            // The order the kernel sweeps a profile in: the sides from the profile's
+            // last-but-one edge back round to its last, each from its bottom edge, then
+            // the far cap and the profile-side cap, each from the last side's edge.
+            for i in sweep_side_order(m) {
                 let j = (i + 1) % m;
-                faces.push(planar(vec![vec![so[i], so[j], eo[j], eo[i]]])?);
+                let u = (so[j] - so[i])
+                    .try_normalized()
+                    .ok_or(failed("a profile edge has no length"))?;
+                faces.push(planar(vec![vec![so[i], so[j], eo[j], eo[i]]])?.with_frame(so[i], u));
             }
+            let mut end: Vec<Point3> = vec![eo[m - 1]];
+            end.extend_from_slice(&eo[..m - 1]);
+            faces.push(cap(end)?);
+            let mut start: Vec<Point3> = vec![so[0]];
+            start.extend(so[1..].iter().rev());
+            faces.push(cap(start)?);
+            edges = sweep_edges(&so, &eo);
         }
         Some(w) => {
             let si = ring(&base, &miter, tool, w, false)?;
@@ -308,7 +379,7 @@ fn polygon_tool_faces(points: &[Point3], tool: &SideTool) -> Result<Vec<PlanarFa
             }
         }
     }
-    Ok(faces)
+    Ok((faces, edges))
 }
 
 /// The start and end cap planes of the result: a single tool starts on the
@@ -549,26 +620,38 @@ fn circle_single(center: Point3, radius: f64, tool: &SideTool) -> Result<Built, 
     let shell = b.shell(true, false)?;
     let mut areas = Vec::new();
     let start_rim = Rim::circle(center, tool.dir, outer);
-    let so = start_rim.edge(&mut b)?;
-    let eo = outer_end.edge(&mut b)?;
+    // A solid tool is made in the kernel's order: the far rim first, the side with the
+    // far rim's loop first, then the far cap and the profile-side cap.
+    let (so, eo) = if inner.is_none() {
+        let eo = outer_end.edge(&mut b)?;
+        (start_rim.edge(&mut b)?, eo)
+    } else {
+        let so = start_rim.edge(&mut b)?;
+        (so, outer_end.edge(&mut b)?)
+    };
     // Each loop keeps the face on its left about the outward normal: the start rim
     // runs anticlockwise about the travel on the side, the end rim back the other way.
+    let side_loops = if inner.is_none() {
+        [vec![(eo, false)], vec![(so, true)]]
+    } else {
+        [vec![(so, true)], vec![(eo, false)]]
+    };
     let side = b.face(
         shell,
         side_surface(center, tool.dir, outer, tool.taper)?,
-        &[vec![(so, true)], vec![(eo, false)]],
+        &side_loops,
     )?;
     areas.push((side, lateral_area(outer, h, tool.taper, &outer_end)));
     let mut side_faces = vec![side];
     let mut volume = rim_volume(outer, h, tool.taper, &outer_end);
     let (start, end) = match inner {
         None => {
-            let start = b.face(shell, plane_face(center, -tool.dir)?, &[vec![(so, false)]])?;
             let end = b.face(
                 shell,
                 plane_face(outer_end.center, outer_end.normal)?,
                 &[vec![(eo, true)]],
             )?;
+            let start = b.face(shell, plane_face(center, -tool.dir)?, &[vec![(so, false)]])?;
             areas.push((start, start_rim.area()));
             areas.push((end, outer_end.area()));
             (start, end)
