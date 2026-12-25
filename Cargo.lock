@@ -2204,6 +2204,7 @@ dependencies = [
  "cw-brep",
  "cw-expr",
  "cw-geom",
+ "cw-law",
  "cw-math",
  "cw-nurbs",
  "cw-topology",

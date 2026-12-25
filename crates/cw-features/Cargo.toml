@@ -17,6 +17,9 @@ cw-nurbs = { path = "../cw-nurbs" }
 # are temporary B-Rep bodies, and the scale compute applies its matrix through
 # the frozen `transform` operation on a transient copy.
 cw-brep = { path = "../cw-brep" }
+# The kernel's cubic approximation of a curve on a surface (the rounded corners of a tangent
+# or perpendicular extend).
+cw-law = { path = "../cw-law" }
 
 [dev-dependencies]
 cw-math = { path = "../cw-math" }

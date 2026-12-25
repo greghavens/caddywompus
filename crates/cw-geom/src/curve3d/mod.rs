@@ -4,11 +4,13 @@ pub(crate) mod circular;
 mod elliptical;
 mod line;
 mod polyline;
+mod projected;
 
 pub use circular::{ARC3D_OVERLOAD_MESSAGE, Arc3D, Circle3D};
 pub use elliptical::{Ellipse3D, EllipticalArc3D};
 pub use line::{InfiniteLine3D, Line3D};
 pub use polyline::Polyline3D;
+pub use projected::ProjectedCurve3D;
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::NurbsCurve3;
@@ -42,6 +44,9 @@ pub enum Curve3D {
     Polyline(Polyline3D),
     /// A NURBS curve.
     Nurbs(NurbsCurve3),
+    /// A curve projected onto a sphere, evaluated exactly and read as a NURBS curve through
+    /// its approximation (the API's type is `NurbsCurve3D`).
+    Projected(Box<ProjectedCurve3D>),
 }
 
 impl Curve3D {
@@ -56,7 +61,7 @@ impl Curve3D {
             Curve3D::Ellipse(c) => c.curve_type(),
             Curve3D::EllipticalArc(c) => c.curve_type(),
             Curve3D::Polyline(c) => c.curve_type(),
-            Curve3D::Nurbs(_) => Curve3DType::NurbsCurve3D,
+            Curve3D::Nurbs(_) | Curve3D::Projected(_) => Curve3DType::NurbsCurve3D,
         }
     }
 
@@ -79,6 +84,10 @@ impl Curve3D {
                 c.transform_by(matrix);
                 Ok(())
             }
+            Curve3D::Projected(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
         }
     }
 
@@ -98,6 +107,7 @@ impl Curve3D {
             Curve3D::EllipticalArc(c) => c.as_nurbs_curve(),
             Curve3D::Polyline(c) => c.as_nurbs_curve(),
             Curve3D::Nurbs(c) => Ok(c.clone()),
+            Curve3D::Projected(c) => Ok(c.approximation().clone()),
         }
     }
 }
@@ -114,7 +124,8 @@ dispatch_curve_evaluator!(
         Ellipse,
         EllipticalArc,
         Polyline,
-        Nurbs
+        Nurbs,
+        Projected
     ]
 );
 
@@ -129,3 +140,10 @@ from_variant!(
     Polyline(Polyline3D),
     Nurbs(NurbsCurve3)
 );
+
+impl From<ProjectedCurve3D> for Curve3D {
+    #[inline]
+    fn from(c: ProjectedCurve3D) -> Self {
+        Curve3D::Projected(Box::new(c))
+    }
+}

@@ -2555,7 +2555,6 @@ mod extend {
     }
 
     #[test]
-    #[ignore = "the reference rounds each corner with the kernel's cubic fit of the arc (area 0.785528 per quarter, against the exact arc's pi/4); that fit is not ported yet"]
     fn tangent_on_every_edge_rounds_the_corners() {
         let comp = extend(Tangent, 1.0, true, false);
         check_sheet(
@@ -2679,7 +2678,6 @@ mod extend {
     }
 
     #[test]
-    #[ignore = "the reference rounds the outer corner with the kernel's cubic fit of the arc; that fit is not ported yet"]
     fn perpendicular_out_of_an_open_box_rounds_the_corner() {
         let comp = extend_box(&[0, 1], 0.3, Perpendicular, true).unwrap();
         check_sheet(

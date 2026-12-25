@@ -20,7 +20,7 @@ use crate::registry::Class;
 const CUSTOM_CUR_FROM: i32 = 2_200_000;
 
 /// The approximation settings of `intcurve::custom_cur` (through `int_cur::build_approx`).
-const CUSTOM_CUR: Settings = Settings {
+pub(crate) const CUSTOM_CUR: Settings = Settings {
     allow_kinks: false,
     keep_on_hull_failure: false,
     reduce_tolerance: false,

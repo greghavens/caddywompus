@@ -710,7 +710,7 @@ fn strip_in_plane(
         let convex = t_out.dot(w_in) > 0.0;
         if convex {
             let axis = if turn >= 0.0 { normal } else { -normal };
-            corner_arcs[k] = Some(arc_curve(
+            corner_arcs[k] = Some(rounded_corner(
                 vertex,
                 axis,
                 vertex + w_out * distance,
@@ -966,4 +966,66 @@ fn perpendicular(
     let mut all: Vec<&BRepBody> = vec![body];
     all.extend(walls.iter());
     crate::surface_ops::sew(&all, SEW_TOL)
+}
+
+/// The kernel's rounded corner about `center` from `a` to `b`, turning about `axis`: the
+/// projection onto the sphere about the corner through `a` of the cubic between the moved
+/// edges, which the kernel holds as a line in the sphere's parameters (and evaluates as
+/// such) with its cubic approximation.
+///
+/// - **Sphere:** centred on the corner, its radius `|center − a|`, its zero direction
+///   `(center − a)/radius` and its pole `axis`.
+/// - **Parameter-space line:** from the sphere's parameters of `a` to those of `b`, over
+///   `[0, |b − a|]`.
+/// - **Curve:** the kernel's cubic approximation of that curve on the sphere to `1e-3`.
+fn rounded_corner(
+    center: Point3,
+    axis: Vector3,
+    a: Point3,
+    b: Point3,
+) -> Result<Curve3D, FeatureError> {
+    use cw_geom::kernel::spline_curve::Bs3;
+    use cw_geom::kernel::surface::KernelSurface;
+    let bad = || failed("a rounded corner cannot be built");
+    let axis = axis
+        .try_normalized()
+        .ok_or(failed("an arc axis has no direction"))?;
+    let d = [center.x - a.x, center.y - a.y, center.z - a.z];
+    let radius = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if radius <= 0.0 {
+        return Err(failed("an arc has no radius"));
+    }
+    let zero_dir = Vector3::new(d[0] / radius, d[1] / radius, d[2] / radius);
+    let sphere = KernelSurface::Sphere {
+        centre: [center.x, center.y, center.z],
+        radius,
+        uv_oridir: [zero_dir.x, zero_dir.y, zero_dir.z],
+        pole_dir: [axis.x, axis.y, axis.z],
+        reverse_v: false,
+    };
+    let p0 = sphere.param([a.x, a.y, a.z], None);
+    let p1 = sphere.param([b.x, b.y, b.z], None);
+    let c = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let chord = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    let line = Bs3 {
+        degree: 1,
+        knots: vec![0.0, 0.0, chord, chord],
+        points: vec![[p0[0], p0[1], 0.0], [p1[0], p1[1], 0.0]],
+        weights: None,
+        periodic: false,
+    };
+    let (bs, fit_err) = cw_law::parcur::ParCurve::new(sphere, line.clone())
+        .approximate(1e-3)
+        .map_err(|_| bad())?
+        .ok_or_else(bad)?;
+    let pts: Vec<Point3> = bs
+        .points
+        .iter()
+        .map(|p| Point3::new(p[0], p[1], p[2]))
+        .collect();
+    let approx = cw_nurbs::NurbsCurve::create_non_rational(&pts, bs.degree, &bs.knots, false)
+        .map_err(|_| bad())?;
+    Ok(Curve3D::Projected(Box::new(
+        cw_geom::ProjectedCurve3D::new(center, radius, zero_dir, axis, line, approx, fit_err),
+    )))
 }

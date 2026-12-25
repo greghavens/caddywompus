@@ -33,6 +33,7 @@ mod multicur;
 mod ndiff;
 mod nmin;
 mod nroot;
+pub mod parcur;
 pub mod parse;
 mod poly;
 pub mod problem;
