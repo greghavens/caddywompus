@@ -2387,6 +2387,7 @@ dependencies = [
  "cw-drawing",
  "cw-features",
  "cw-geom",
+ "cw-materials",
  "cw-math",
  "cw-mesh",
  "cw-nurbs",
