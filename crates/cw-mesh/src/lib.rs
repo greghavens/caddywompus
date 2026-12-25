@@ -7,7 +7,8 @@
 //! - [`error`]: the error model (codes 2/3) of the mesh layer;
 //! - [`enums`]: the §3.2 enumerations with their exact API-boundary ordinals;
 //! - [`mesh_data`]: `TriangleMesh`, `TriangleMeshList`, `PolygonMesh`,
-//!   `TextureImage` and the §9.2 tessellation calculator;
+//!   `TextureImage` (the §9.2 calculator is the B-Rep crate's, re-exported);
+//! - [`parameters`]: the design parameter table the features fill (names, roles, expressions);
 //! - [`hull`]: the §9.5 `convexHull` 3-D hull kernel (GeometricTools
 //!   `ConvexHull3`/`ConvexHull2` port);
 //! - [`body`]: `MeshBody`, `MeshBodyList` and `MeshBodies` (§3.1, §3.3);
@@ -36,10 +37,13 @@ pub mod features;
 pub mod hull;
 pub mod mesh_data;
 pub(crate) mod octree;
+pub mod parameters;
 pub mod query;
 pub mod readers;
 
 pub use body::{DisplayOverride, MeshBodies, MeshBody, MeshBodyList};
+/// The triangle mesh calculator: faceting belongs to the B-Rep layer.
+pub use cw_brep::facet::TriangleMeshCalculator;
 pub use enums::{
     MeshCombineAlgorithmTypes, MeshCombineOperationTypes, MeshConvertAccuracyTypes,
     MeshConvertMethodTypes, MeshConvertOperationTypes, MeshConvertResolutionTypes,
@@ -50,21 +54,21 @@ pub use enums::{
 };
 pub use error::{GenericErrorCode, MeshError};
 pub use features::{
-    ConvertEntitlements, DesignMode, FaceGroup, FaceGroups, MeshCombineFaceGroupsFeature,
-    MeshCombineFaceGroupsFeatureInput, MeshCombineFaceGroupsFeatures, MeshCombineFeature,
-    MeshCombineFeatureInput, MeshCombineFeatures, MeshConvertFeature, MeshConvertFeatureInput,
-    MeshConvertFeatures, MeshGenerateFaceGroupsFeature, MeshGenerateFaceGroupsFeatureInput,
-    MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeature, MeshPlaneCutFeatureInput,
-    MeshPlaneCutFeatures, MeshReduceFeature, MeshReduceFeatureInput, MeshReduceFeatures,
-    MeshRemeshFeature, MeshRemeshFeatureInput, MeshRemeshFeatures, MeshRemoveFeature,
-    MeshRemoveFeatureInput, MeshRemoveFeatures, MeshRepairFeature, MeshRepairFeatureInput,
-    MeshRepairFeatures, MeshReverseNormalFeature, MeshReverseNormalFeatureInput,
-    MeshReverseNormalFeatures, MeshSelection, MeshSeparateFeature, MeshSeparateFeatureInput,
-    MeshSeparateFeatures, MeshShellFeature, MeshShellFeatureInput, MeshShellFeatures,
-    MeshSmoothFeature, MeshSmoothFeatureInput, MeshSmoothFeatures, MeshTimeline, ModelParameter,
-    PlaneCutPlane, TessellateFeature, TessellateFeatureInput, TessellateFeatures, ValueInput,
+    ComputeFailure, ConvertEntitlements, DesignMode, FaceGroup, FaceGroups,
+    MeshCombineFaceGroupsFeature, MeshCombineFaceGroupsFeatureInput, MeshCombineFaceGroupsFeatures,
+    MeshCombineFeature, MeshCombineFeatureInput, MeshCombineFeatures, MeshConvertFeature,
+    MeshConvertFeatureInput, MeshConvertFeatures, MeshGenerateFaceGroupsFeature,
+    MeshGenerateFaceGroupsFeatureInput, MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeature,
+    MeshPlaneCutFeatureInput, MeshPlaneCutFeatures, MeshReduceFeature, MeshReduceFeatureInput,
+    MeshReduceFeatures, MeshRemeshFeature, MeshRemeshFeatureInput, MeshRemeshFeatures,
+    MeshRemoveFeature, MeshRemoveFeatureInput, MeshRemoveFeatures, MeshRepairFeature,
+    MeshRepairFeatureInput, MeshRepairFeatures, MeshReverseNormalFeature,
+    MeshReverseNormalFeatureInput, MeshReverseNormalFeatures, MeshSelection, MeshSeparateFeature,
+    MeshSeparateFeatureInput, MeshSeparateFeatures, MeshShellFeature, MeshShellFeatureInput,
+    MeshShellFeatures, MeshSmoothFeature, MeshSmoothFeatureInput, MeshSmoothFeatures, MeshTimeline,
+    ModelParameter, PlaneCutPlane, TessellateFeature, TessellateFeatureInput, TessellateFeatures,
+    ValueInput,
 };
-pub use mesh_data::{
-    PolygonMesh, TextureImage, TriangleMesh, TriangleMeshCalculator, TriangleMeshList,
-};
+pub use mesh_data::{PolygonMesh, TextureImage, TriangleMesh, TriangleMeshList};
+pub use parameters::{ParameterTable, ParameterUnit};
 pub use readers::{ImportFormat, add_mesh_file};

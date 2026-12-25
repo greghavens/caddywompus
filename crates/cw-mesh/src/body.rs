@@ -21,6 +21,13 @@ use crate::mesh_data::{PolygonFace, PolygonMesh, TriangleMesh, TriangleMeshList}
 use crate::query;
 use crate::readers::{ImportFormat, add_mesh_file};
 
+/// The text of a refused mesh file name or extension (code 3).
+pub const UNSUPPORTED_FORMAT: &str = "Unsupport file format";
+
+/// The text of every failed mesh import (code 2).
+pub const IMPORT_FAILED: &str =
+    "InternalValidationError : insertProcessor.execute(pInsertRequest.get())";
+
 /// A mesh body (§3.1, §7.3).
 ///
 /// The settled members modelled here: `name` (get/set, the browser name),
@@ -488,6 +495,10 @@ impl MeshBodies {
     ///    **if the count did not grow, the call fails (code 2)**;
     /// 6. any import failure returns null (encoded here as code 2).
     ///
+    /// The failure texts are fixed: `Unsupport file format` for a refused
+    /// filename or extension, and [`IMPORT_FAILED`] for every import failure
+    /// (a missing or unreadable file, content the reader refuses, no body).
+    ///
     /// Parametric design: the call itself makes a fresh mesh-type base feature
     /// to hold the result (the caller does no startEdit/finishEdit bracketing);
     /// `base_or_form_feature` does not place the bodies in that feature — it is
@@ -503,23 +514,19 @@ impl MeshBodies {
         units: i32,
         base_or_form_feature: Option<&str>,
     ) -> Result<Vec<MeshBody>, MeshError> {
-        let filename = filename.ok_or_else(|| MeshError::validation("filename"))?;
-        let format = format_from_extension(filename).ok_or_else(|| {
-            MeshError::validation_message(format!(
-                "unsupported mesh file extension for `{filename}`"
-            ))
-        })?;
+        let filename = filename.ok_or_else(|| MeshError::validation_message(UNSUPPORTED_FORMAT))?;
+        let format = format_from_extension(filename)
+            .ok_or_else(|| MeshError::validation_message(UNSUPPORTED_FORMAT))?;
         self.last_units = Some(units);
         // Step 3: the mm-per-file-unit factor for this import.
         let mm_per_unit = MeshUnits::millimetres_per_unit_from_raw(units);
         let before = self.list.count();
-        let bodies = add_mesh_file(filename, format, mm_per_unit)?;
+        let bodies = add_mesh_file(filename, format, mm_per_unit)
+            .map_err(|_| MeshError::internal(IMPORT_FAILED))?;
         // Step 5: the result list is the bodies appended by this call; if the
         // count did not grow, the call fails (code 2).
         if bodies.is_empty() {
-            return Err(MeshError::internal(
-                "MeshBodies.add: the body count did not grow (import produced no body)",
-            ));
+            return Err(MeshError::internal(IMPORT_FAILED));
         }
         let mut produced = Vec::with_capacity(bodies.len());
         for mut body in bodies {
@@ -698,7 +705,7 @@ mod tests {
             .add(Some("does-not-exist.ply"), 0, None)
             .expect_err("bad extension");
         assert_eq!(err.code(), ErrorCode::BadApiCallError);
-        assert!(err.message().contains("extension"));
+        assert_eq!(err.message(), UNSUPPORTED_FORMAT);
     }
 
     /// §7.1 step 3: the raw units ordinal is recorded; the factor table lives in
