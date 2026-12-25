@@ -66,6 +66,7 @@ pub mod selection;
 pub mod sim;
 pub mod sim_model;
 pub mod spun_profile;
+pub mod stock;
 pub mod strategy;
 pub mod template;
 pub mod tool;
