@@ -1,0 +1,61 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <cw:layered name="CarbonFiberPlain_material_shader" type="surfaceshader">
+    <input name="surface_albedo" type="color3" value="1, 1, 1" colorspace="rec709_display" />
+    <input name="surface_roughness" type="float" value="0.0774597" />
+    <input name="surface_anisotropy" type="float" value="0" />
+    <input name="surface_rotation" type="float" value="0" />
+    <input name="layered_f0" type="float" value="0.0602702" />
+    <input name="layered_roughness" type="float" value="0.447214" />
+    <input name="layered_anisotropy" type="float" value="0.95" />
+    <input name="layered_rotation" type="float" output="layered_rotation_output" nodegraph="CarbonFiberPlain_material_inputGraph" />
+    <input name="layered_diffuse" type="color3" value="0.0998528, 0.0998528, 0.0998528" colorspace="rec709_display" />
+    <input name="layered_bottom_f0" type="color3" output="layered_bottom_f0_output" nodegraph="CarbonFiberPlain_material_inputGraph" />
+    <input name="layered_fraction" type="float" value="0.15" />
+    <input name="layered_fraction_invert" type="boolean" value="true" />
+    <input name="layered_normal" type="vector3" output="layered_normal_output" nodegraph="CarbonFiberPlain_material_inputGraph" />
+  </cw:layered>
+  <surfacematerial name="CarbonFiberPlain_material" type="material" uiname="CarbonFiberPlain">
+    <input name="surfaceshader" type="surfaceshader" nodename="CarbonFiberPlain_material_shader" />
+  </surfacematerial>
+  <nodegraph name="CarbonFiberPlain_material_inputGraph">
+    <cw:bitmap name="layered_rotation" type="float">
+      <input name="file" type="filename" value="C:/textures/CarbonFiberPlain_material/carbon_fiber_plain_anisdir.png" colorspace="lin_rec709" />
+      <input name="realworld_offset" type="vector2" value="0, 0" unit="inch" unittype="distance" />
+      <input name="realworld_scale" type="vector2" value="0.33, 0.33" unit="inch" unittype="distance" />
+      <input name="uv_offset" type="vector2" value="0, 0" />
+      <input name="uv_scale" type="vector2" value="1, 1" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="periodic" />
+      <input name="rotation_angle" type="float" value="0" />
+      <input name="rgbamount" type="float" value="1" />
+      <input name="invert" type="boolean" value="false" />
+    </cw:bitmap>
+    <output name="layered_rotation_output" type="float" nodename="layered_rotation" />
+    <cw:bitmap name="layered_bottom_f0" type="color3">
+      <input name="file" type="filename" value="C:/textures/CarbonFiberPlain_material/carbon_fiber_plain_spec.png" colorspace="srgb_texture" />
+      <input name="realworld_offset" type="vector2" value="0, 0" unit="inch" unittype="distance" />
+      <input name="realworld_scale" type="vector2" value="0.33, 0.33" unit="inch" unittype="distance" />
+      <input name="uv_offset" type="vector2" value="0, 0" />
+      <input name="uv_scale" type="vector2" value="1, 1" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="periodic" />
+      <input name="rotation_angle" type="float" value="0" />
+      <input name="rgbamount" type="float" value="1" />
+      <input name="invert" type="boolean" value="false" />
+    </cw:bitmap>
+    <output name="layered_bottom_f0_output" type="color3" nodename="layered_bottom_f0" />
+    <cw:normal_map name="layered_normal" type="vector3">
+      <input name="file" type="filename" value="C:/textures/CarbonFiberPlain_material/carbon_fiber_plain_norm.png" colorspace="lin_rec709" />
+      <input name="realworld_offset" type="vector2" value="0, 0" unit="inch" unittype="distance" />
+      <input name="realworld_scale" type="vector2" value="0.33, 0.33" unit="inch" unittype="distance" />
+      <input name="uv_offset" type="vector2" value="0, 0" />
+      <input name="uv_scale" type="vector2" value="1, 1" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="periodic" />
+      <input name="rotation_angle" type="float" value="0" />
+      <input name="normal_scale" type="float" value="1" />
+    </cw:normal_map>
+    <output name="layered_normal_output" type="vector3" nodename="layered_normal" />
+  </nodegraph>
+</materialx>

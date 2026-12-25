@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <cw:metal name="AluminumAnodizedGlossyBlue_material_shader" type="surfaceshader">
+    <input name="metal_f0" type="color3" value="0.34919, 0.583831, 0.854306" colorspace="rec709_display" />
+    <input name="surface_albedo" type="color3" value="1, 1, 1" colorspace="rec709_display" />
+    <input name="surface_roughness" type="float" value="0.122474" />
+    <input name="surface_anisotropy" type="float" value="0" />
+    <input name="surface_rotation" type="float" value="0" />
+  </cw:metal>
+  <surfacematerial name="AluminumAnodizedGlossyBlue_material" type="material" uiname="AluminumAnodizedGlossyBlue">
+    <input name="surfaceshader" type="surfaceshader" nodename="AluminumAnodizedGlossyBlue_material_shader" />
+  </surfacematerial>
+</materialx>
