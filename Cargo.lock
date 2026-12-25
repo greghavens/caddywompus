@@ -2338,8 +2338,11 @@ name = "cw-simulation"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cw-brep",
  "cw-expr",
+ "cw-geom",
  "cw-math",
+ "cw-topology",
  "cw-units",
  "cw-zip",
 ]

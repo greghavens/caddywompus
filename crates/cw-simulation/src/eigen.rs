@@ -1,5 +1,5 @@
-//! Eigenvalue analyses on four-node tetrahedra: natural frequencies and
-//! linear buckling.
+//! Eigenvalue analyses on four-node or ten-node tetrahedra: natural
+//! frequencies and linear buckling.
 //!
 //! Both are the generalised symmetric problem `B·x = μ·A·x` with `A`
 //! positive definite, solved for the largest `μ` by subspace iteration:
@@ -243,19 +243,21 @@ pub struct ModalResult {
     pub shapes: Vec<Vec<[f64; 3]>>,
 }
 
-/// The lumped mass of each dof: a quarter of each element's mass at each
-/// of its nodes, on all three components.
-fn lumped_mass(mesh: &TetMesh, materials: &[Elastic], volumes: &[f64]) -> Vec<f64> {
+/// The lumped mass of each dof, on all three components: each element's
+/// mass shared out by [`fem::lumped_weights`] (a quarter per corner of a
+/// four-node element; the scaled consistent diagonal of a ten-node one).
+fn lumped_mass(mesh: &TetMesh, materials: &[Elastic]) -> Result<Vec<f64>, FemError> {
     let mut m = vec![0.0; 3 * mesh.nodes.len()];
-    for (e, tet) in mesh.tets.iter().enumerate() {
-        let w = materials[mesh.material[e]].density * volumes[e] / 4.0;
-        for &n in tet {
+    for e in 0..mesh.tets.len() {
+        let el = fem::element(mesh, e)?;
+        let rho = materials[mesh.material[e]].density;
+        for (&n, w) in el.nodes.iter().zip(fem::lumped_weights(&el)) {
             for a in 0..3 {
-                m[3 * n + a] += w;
+                m[3 * n + a] += rho * w;
             }
         }
     }
-    m
+    Ok(m)
 }
 
 fn mul_rows(rows: &[BTreeMap<usize, f64>], x: &[f64]) -> Vec<f64> {
@@ -292,7 +294,7 @@ pub fn solve_modes(
     }
     let assembly = fem::assemble(mesh, materials, &case.blocks)?;
     let ndof = 3 * mesh.nodes.len();
-    let mut mass = lumped_mass(mesh, materials, &assembly.volumes);
+    let mut mass = lumped_mass(mesh, materials)?;
     for &(n, m) in &case.masses {
         if n < mesh.nodes.len() && m.is_finite() && m > 0.0 {
             for a in 0..3 {
@@ -357,39 +359,47 @@ pub fn solve_modes(
     })
 }
 
-/// The geometric stiffness rows of a stress state (one Voigt stress per
-/// element), with the rows and columns of prescribed dofs left out.
+/// The geometric stiffness rows of a stress state, with the rows and
+/// columns of prescribed dofs left out. `stress[e]` holds element `e`'s
+/// stress at each of its integration points, or a single stress that holds
+/// at all of them.
 fn geometric_rows(
     mesh: &TetMesh,
-    stress: &[[f64; 6]],
+    stress: &[Vec<[f64; 6]>],
     prescribed: &dyn Fn(usize) -> bool,
-) -> Vec<BTreeMap<usize, f64>> {
+) -> Result<Vec<BTreeMap<usize, f64>>, FemError> {
     let mut rows = vec![BTreeMap::new(); 3 * mesh.nodes.len()];
-    for (e, tet) in mesh.tets.iter().enumerate() {
-        let (g, vol) = fem::gradients(tet.map(|i| mesh.nodes[i]));
-        let s = stress[e];
-        let st = [[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]];
-        for a in 0..4 {
-            for b in 0..4 {
-                let mut v = 0.0;
-                for i in 0..3 {
-                    for j in 0..3 {
-                        v += g[a][i] * st[i][j] * g[b][j];
+    for e in 0..mesh.tets.len() {
+        let el = fem::element(mesh, e)?;
+        let Some(es) = stress.get(e) else {
+            continue;
+        };
+        for (pi, p) in el.points.iter().enumerate() {
+            let Some(s) = es.get(if es.len() == 1 { 0 } else { pi }) else {
+                continue;
+            };
+            let st = [[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]];
+            for (a, ga) in p.grad.iter().enumerate() {
+                for (b, gb) in p.grad.iter().enumerate() {
+                    let mut v = 0.0;
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            v += ga[i] * st[i][j] * gb[j];
+                        }
                     }
-                }
-                let v = v * vol;
-                for k in 0..3 {
-                    let (da, db) = (3 * tet[a] + k, 3 * tet[b] + k);
-                    if !prescribed(da) && !prescribed(db) {
-                        *rows[da].entry(db).or_insert(0.0) += v;
+                    let v = v * p.w;
+                    for k in 0..3 {
+                        let (da, db) = (3 * el.nodes[a] + k, 3 * el.nodes[b] + k);
+                        if !prescribed(da) && !prescribed(db) {
+                            *rows[da].entry(db).or_insert(0.0) += v;
+                        }
                     }
                 }
             }
         }
     }
-    rows
+    Ok(rows)
 }
-
 /// The buckling modes of one analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BucklingResult {
@@ -400,7 +410,9 @@ pub struct BucklingResult {
 }
 
 /// The lowest `count` positive buckling load multipliers of the static
-/// stress state `stress` (one per element) under the supports, ties and
+/// stress state `stress` (per element: one stress per integration point, or
+/// one for the whole element; see [`crate::fem::StaticResult::point_stress`])
+/// under the supports, ties and
 /// blocks of `case`.
 ///
 /// # Errors
@@ -410,7 +422,7 @@ pub fn solve_buckling(
     mesh: &TetMesh,
     materials: &[Elastic],
     case: &StaticCase,
-    stress: &[[f64; 6]],
+    stress: &[Vec<[f64; 6]>],
     count: usize,
 ) -> Result<BucklingResult, FemError> {
     if mesh.tets.is_empty() {
@@ -421,7 +433,7 @@ pub fn solve_buckling(
     let k_rows = assembly.rows;
     let system = ConstrainedSystem::new(k_rows.clone(), case, mesh.nodes.len());
     let prescribed = |i: usize| system.is_prescribed(i);
-    let g_rows = geometric_rows(mesh, stress, &prescribed);
+    let g_rows = geometric_rows(mesh, stress, &prescribed)?;
     let count = count.min(ndof);
     if count == 0 {
         return Ok(BucklingResult {
@@ -538,13 +550,7 @@ mod tests {
         // The second axial mode is three times the first.
         assert!((r.frequencies[1] / r.frequencies[0] - 3.0).abs() < 0.05);
         // Mass-normalised.
-        let mass = lumped_mass(
-            &mesh,
-            &[STEEL],
-            &(0..mesh.tets.len())
-                .map(|e| mesh.volume(e))
-                .collect::<Vec<_>>(),
-        );
+        let mass = lumped_mass(&mesh, &[STEEL]).unwrap();
         let m: f64 = r.shapes[0]
             .iter()
             .enumerate()
@@ -606,8 +612,8 @@ mod tests {
     fn geometric_stiffness_energy_of_a_rotation() {
         let mesh = box_mesh([1.0, 1.0, 1.0], [2, 2, 2]);
         let sigma = 1000.0;
-        let stress = vec![[sigma, 0.0, 0.0, 0.0, 0.0, 0.0]; mesh.tets.len()];
-        let rows = geometric_rows(&mesh, &stress, &|_| false);
+        let stress = vec![vec![[sigma, 0.0, 0.0, 0.0, 0.0, 0.0]]; mesh.tets.len()];
+        let rows = geometric_rows(&mesh, &stress, &|_| false).unwrap();
         let theta = 1e-3;
         let u: Vec<f64> = mesh
             .nodes
@@ -642,7 +648,7 @@ mod tests {
             }
             // A uniform compressive stress −P/A in every element, the
             // state of an end-loaded column away from the ends.
-            let stress = vec![[-p / (b * b), 0.0, 0.0, 0.0, 0.0, 0.0]; mesh.tets.len()];
+            let stress = vec![vec![[-p / (b * b), 0.0, 0.0, 0.0, 0.0, 0.0]]; mesh.tets.len()];
             solve_buckling(&mesh, &[STEEL], &case, &stress, 1)
                 .unwrap()
                 .load_factors[0]
@@ -652,5 +658,62 @@ mod tests {
         assert!(coarse > euler && fine > euler, "{coarse} {fine} {euler}");
         assert!(fine < coarse, "{fine} {coarse}");
         assert!(fine < 3.0 * euler, "{fine} {euler}");
+    }
+
+    /// Quadratic tetrahedra: the first axial mode of the fixed–free bar of
+    /// [`axial_mode_of_a_fixed_free_bar`] on a mesh a quarter as long.
+    #[test]
+    fn quadratic_axial_mode_of_a_fixed_free_bar() {
+        let l = 10.0;
+        let mesh = box_mesh([l, 0.5, 0.5], [10, 1, 1]).to_quadratic();
+        let mut case = StaticCase::default();
+        for (n, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0.0 {
+                case.fixed.insert((n, 0), 0.0);
+            }
+            case.fixed.insert((n, 1), 0.0);
+            case.fixed.insert((n, 2), 0.0);
+        }
+        let r = solve_modes(&mesh, &[STEEL], &case, 2).unwrap();
+        let nu = STEEL.poisson_ratio;
+        let modulus = STEEL.youngs_modulus * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        let exact = (modulus / STEEL.density).sqrt() / (4.0 * l);
+        assert!(
+            (r.frequencies[0] - exact).abs() < 0.01 * exact,
+            "{} {exact}",
+            r.frequencies[0]
+        );
+        assert!((r.frequencies[1] / r.frequencies[0] - 3.0).abs() < 0.05);
+        // The lumped mass carries the whole body.
+        let mass = lumped_mass(&mesh, &[STEEL]).unwrap();
+        let total: f64 = mass.iter().step_by(3).sum();
+        assert!((total - STEEL.density * l * 0.25).abs() < 1e-9 * total);
+    }
+
+    /// Quadratic tetrahedra bend without locking: the fixed–free column's
+    /// first multiplier comes within a few percent of Euler's on a coarse
+    /// mesh, with the prestress given at every integration point.
+    #[test]
+    fn quadratic_column_buckling_matches_euler() {
+        let (l, b): (f64, f64) = (10.0, 0.5);
+        let p = 1.0e3;
+        let euler = std::f64::consts::PI.powi(2) * STEEL.youngs_modulus * b.powi(4)
+            / 12.0
+            / (4.0 * l * l * p);
+        let mesh = box_mesh([l, b, b], [20, 1, 1]).to_quadratic();
+        let mut case = StaticCase::default();
+        for (n, q) in mesh.nodes.iter().enumerate() {
+            if q[0] == 0.0 {
+                for a in 0..3 {
+                    case.fixed.insert((n, a), 0.0);
+                }
+            }
+        }
+        let points = crate::tet10::element_rule().len();
+        let stress = vec![vec![[-p / (b * b), 0.0, 0.0, 0.0, 0.0, 0.0]; points]; mesh.tets.len()];
+        let f = solve_buckling(&mesh, &[STEEL], &case, &stress, 1)
+            .unwrap()
+            .load_factors[0];
+        assert!((f - euler).abs() < 0.03 * euler, "{f} {euler}");
     }
 }

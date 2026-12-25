@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::fem::{TetMesh, orient};
+use crate::fem::{TetMesh, face_points, orient};
 
 /// A closed triangulated body: vertices, triangles and the face tag of each
 /// triangle.
@@ -35,40 +35,52 @@ pub struct BodyMesh {
 }
 
 impl BodyMesh {
-    /// The nodes on the boundary triangles tagged `face`.
+    /// The nodes on the boundary triangles tagged `face`, edge nodes
+    /// included when the mesh is quadratic.
     #[must_use]
     pub fn nodes_of_face(&self, face: u32) -> BTreeSet<usize> {
+        let edges = self.mesh.edge_map();
         self.boundary
             .iter()
             .filter(|(_, f)| *f == face)
-            .flat_map(|(t, _)| t.iter().copied())
+            .flat_map(|(t, _)| TetMesh::face_nodes(*t, &edges))
             .collect()
     }
 
-    /// The consistent nodal forces of a uniform traction `t` (force per
-    /// area) over the triangles tagged `face`.
+    /// The consistent nodal forces `∫ Nᵢ t dA` of a uniform traction `t`
+    /// (force per area) over the faces tagged `face` (three-node, or six-node
+    /// on a quadratic mesh).
     #[must_use]
     pub fn traction_loads(&self, face: u32, t: [f64; 3]) -> Vec<(usize, [f64; 3])> {
+        let edges = self.mesh.edge_map();
         let mut out = Vec::new();
         for (tri, f) in &self.boundary {
             if *f != face {
                 continue;
             }
-            let a = triangle_area(tri.map(|n| self.mesh.nodes[n]));
-            for &n in tri {
-                out.push((n, t.map(|c| c * a / 3.0)));
+            let nodes = TetMesh::face_nodes(*tri, &edges);
+            for p in face_points(&self.mesh.nodes, &nodes) {
+                for (&n, ni) in nodes.iter().zip(&p.n) {
+                    out.push((n, t.map(|c| c * p.w * ni)));
+                }
             }
         }
         out
     }
 
-    /// The total area of the triangles tagged `face`.
+    /// The total area of the faces tagged `face`.
     #[must_use]
     pub fn face_area(&self, face: u32) -> f64 {
+        let edges = self.mesh.edge_map();
         self.boundary
             .iter()
             .filter(|(_, f)| *f == face)
-            .map(|(t, _)| triangle_area(t.map(|n| self.mesh.nodes[n])))
+            .map(|(t, _)| {
+                face_points(&self.mesh.nodes, &TetMesh::face_nodes(*t, &edges))
+                    .iter()
+                    .map(|p| p.w)
+                    .sum::<f64>()
+            })
             .sum()
     }
 
@@ -87,6 +99,86 @@ impl BodyMesh {
         }
         let l = dot(n, n).sqrt();
         if l > 0.0 { n.map(|c| c / l) } else { n }
+    }
+}
+
+impl BodyMesh {
+    /// The quadratic form of the mesh: one node on every edge
+    /// ([`TetMesh::to_quadratic`]). With `curved`, each edge node on the
+    /// boundary is moved onto `surface`: onto the face its boundary triangles
+    /// are tagged with, or, for an edge between two faces, onto their common
+    /// edge by projecting onto each face in turn. A move that would leave an
+    /// element around the node without a positive Jacobian at an integration
+    /// point or a node is undone, leaving that edge straight. The boundary
+    /// triangles keep their corners.
+    #[must_use]
+    pub fn to_quadratic(&self, surface: &Surface, curved: bool) -> Self {
+        let mut mesh = self.mesh.to_quadratic();
+        if curved {
+            let edges = mesh.edge_map();
+            let mut faces_of_edge: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();
+            for (tri, f) in &self.boundary {
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let (p, q) = (tri[i], tri[j]);
+                    let list = faces_of_edge.entry((p.min(q), p.max(q))).or_default();
+                    if !list.contains(f) {
+                        list.push(*f);
+                    }
+                }
+            }
+            let mut elements_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (e, m) in mesh.mids.iter().enumerate() {
+                for &n in m {
+                    elements_of.entry(n).or_default().push(e);
+                }
+            }
+            for (key, faces) in &faces_of_edge {
+                let Some(&n) = edges.get(key) else {
+                    continue;
+                };
+                let old = mesh.nodes[n];
+                let mut p = old;
+                let rounds = if faces.len() == 1 { 1 } else { 4 };
+                for _ in 0..rounds {
+                    for &f in faces {
+                        p = surface.nearest_on_face(p, f);
+                    }
+                }
+                mesh.nodes[n] = p;
+                let valid = elements_of.get(&n).is_none_or(|es| {
+                    es.iter().all(|&e| {
+                        let nodes = mesh.element_nodes(e);
+                        let mut x = [[0.0; 3]; 10];
+                        for (k, &i) in nodes.iter().enumerate() {
+                            x[k] = mesh.nodes[i];
+                        }
+                        crate::tet10::element_rule()
+                            .iter()
+                            .map(|(xi, _)| *xi)
+                            .chain(crate::tet10::NODE_COORDS)
+                            .all(|xi| crate::tet10::evaluate(&x, xi).is_some())
+                    })
+                });
+                if !valid {
+                    mesh.nodes[n] = old;
+                }
+            }
+        }
+        Self {
+            mesh,
+            boundary: self.boundary.clone(),
+        }
+    }
+
+    /// The nodes of every boundary triangle, edge nodes included when the
+    /// mesh is quadratic.
+    #[must_use]
+    pub fn boundary_nodes(&self) -> BTreeSet<usize> {
+        let edges = self.mesh.edge_map();
+        self.boundary
+            .iter()
+            .flat_map(|(t, _)| TetMesh::face_nodes(*t, &edges))
+            .collect()
     }
 }
 
@@ -141,6 +233,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// The area of the triangle `p`.
+#[cfg(test)]
 pub(crate) fn triangle_area(p: [[f64; 3]; 3]) -> f64 {
     let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
     dot(c, c).sqrt() / 2.0
@@ -349,6 +442,7 @@ pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
         material: vec![0; tets.len()],
         nodes,
         tets,
+        mids: Vec::new(),
     };
     orient(&mut mesh);
     let boundary = boundary_faces(&mesh);

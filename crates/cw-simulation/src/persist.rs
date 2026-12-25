@@ -73,8 +73,10 @@ use crate::values::{AxisMaskDefinition, OptionalDouble};
 /// The magic header every stream starts with.
 const MAGIC: [u8; 5] = *b"CWSIM";
 /// The format version the writer produces. Version 2 adds each override
-/// material's Poisson's ratio, thermal conductivity and thermal expansion.
-const FORMAT_VERSION: u32 = 2;
+/// material's Poisson's ratio, thermal conductivity and thermal expansion;
+/// version 3 adds its specific heat and each study's transient thermal
+/// settings.
+const FORMAT_VERSION: u32 = 3;
 /// The oldest format version the reader accepts; a version-1 override
 /// material gets the default Poisson's ratio, conductivity and expansion.
 const OLDEST_FORMAT_VERSION: u32 = 1;
@@ -485,6 +487,27 @@ fn encode_study(w: &mut Writer, s: &Study) {
             }
         }
     }
+
+    // The transient thermal settings: present only on a transient thermal
+    // study.
+    match &s.transient {
+        None => w.boolean(false),
+        Some(t) => {
+            w.boolean(true);
+            w.f64(t.initial_temperature);
+            w.f64(t.end_time);
+            w.f64(t.output_interval);
+            w.i32(t.output_count);
+            w.i32(t.output_interval_type.raw());
+            match t.heat_conductance {
+                None => w.boolean(false),
+                Some(v) => {
+                    w.boolean(true);
+                    w.f64(v);
+                }
+            }
+        }
+    }
 }
 
 fn encode_load_cases(w: &mut Writer, lcs: &LoadCases, study_type: StudyTypes) {
@@ -704,6 +727,7 @@ fn encode_material_assignments(w: &mut Writer, ma: &MaterialAssignments) {
                 w.f64(m.poisson_ratio);
                 w.f64(m.thermal_conductivity);
                 w.f64(m.thermal_expansion);
+                w.f64(m.specific_heat);
             }
         }
         w.i32(item.safety_factor_type.api_value());
@@ -886,6 +910,19 @@ fn decode_study(r: &mut Reader) -> Result<Study, SimError> {
         None
     };
 
+    let transient = if r.version >= 3 && r.boolean()? {
+        Some(crate::transient::ThermalTransientGeneralSettings {
+            initial_temperature: r.f64()?,
+            end_time: r.f64()?,
+            output_interval: r.f64()?,
+            output_count: r.i32()?,
+            output_interval_type: crate::transient::OutputIntervalType::from_raw(r.i32()?),
+            heat_conductance: if r.boolean()? { Some(r.f64()?) } else { None },
+        })
+    } else {
+        None
+    };
+
     // A mesh job that was running is not a persisted state (§24).
     let mesh_state = if mesh_state == StudyMeshStates::MeshingMeshState {
         StudyMeshStates::NoMeshState
@@ -917,6 +954,7 @@ fn decode_study(r: &mut Reader) -> Result<Study, SimError> {
         material_assignments,
         safety_factor_thresholds,
         connectors,
+        transient,
         // The result mesh database starts fresh (§24: the mesh DB is not
         // persisted).
         mesh_db: MeshDb::new(),
@@ -1247,6 +1285,11 @@ fn decode_material_assignments(
                 } else {
                     crate::materials::DEFAULT_THERMAL_EXPANSION
                 },
+                specific_heat: if r.version >= 3 {
+                    r.f64()?
+                } else {
+                    crate::materials::DEFAULT_SPECIFIC_HEAT
+                },
             })
         } else {
             None
@@ -1488,7 +1531,8 @@ mod tests {
         )
         .with_poisson_ratio(0.27)
         .with_thermal_conductivity(4300.0)
-        .with_thermal_expansion(1.7e-5);
+        .with_thermal_expansion(1.7e-5)
+        .with_specific_heat(3.9e6);
         let assignment = material_assignments
             .items_mut()
             .iter_mut()
@@ -1641,6 +1685,7 @@ mod tests {
         assert_eq!(m.poisson_ratio(), 0.27);
         assert_eq!(m.thermal_conductivity(), 4300.0);
         assert_eq!(m.thermal_expansion(), 1.7e-5);
+        assert_eq!(m.specific_heat(), 3.9e6);
 
         // The bolt connector.
         let conn = s.connectors.as_ref().unwrap();
@@ -1702,6 +1747,35 @@ mod tests {
         let sims = rich_document();
         let bytes = save(&sims);
         let loaded = load(&bytes).unwrap();
+        assert_eq!(save(&loaded), bytes);
+    }
+
+    /// A transient thermal study keeps its kind, its settings and its
+    /// default name through the round-trip.
+    #[test]
+    fn transient_thermal_study_round_trips() {
+        let mut sims = rich_document();
+        Studies::model(MODEL)
+            .add_thermal_transient("", &mut sims)
+            .unwrap();
+        {
+            let t = sims.studies[1].thermal_transient_settings_mut().unwrap();
+            t.set_end_time(42.0);
+            t.set_output_count(7);
+            t.set_output_interval_type(crate::transient::OutputIntervalType::TotalNumber);
+            t.set_heat_conductance(Some(12.5));
+        }
+        let bytes = save(&sims);
+        let loaded = load(&bytes).unwrap();
+        let s = &loaded.studies[1];
+        assert!(s.is_thermal_transient());
+        assert_eq!(s.study_type(), StudyTypes::UnknownStudyType);
+        assert_eq!(s.name(), sims.studies[1].name());
+        assert_eq!(
+            s.thermal_transient_settings(),
+            sims.studies[1].thermal_transient_settings()
+        );
+        assert!(!loaded.studies[0].is_thermal_transient());
         assert_eq!(save(&loaded), bytes);
     }
 
@@ -1839,7 +1913,7 @@ mod tests {
 
         // Wrong version.
         let mut bad = bytes.clone();
-        bad[5..9].copy_from_slice(&3u32.to_le_bytes());
+        bad[5..9].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(load(&bad).unwrap_err().code(), ErrorCode::Unexpected);
 
         // An enum value the enum does not hold: a hand-built stream whose
