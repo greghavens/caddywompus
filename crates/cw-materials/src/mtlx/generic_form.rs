@@ -524,9 +524,130 @@ mod tests {
     }
 
     #[test]
+    fn a_glazing_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("GlazingSchema", "Glass");
+        a.push(Property::new(
+            "glazing_no_levels",
+            ValueType::Integer,
+            None,
+            "2",
+        ));
+        a.push(Property::new(
+            "glazing_transmittance_color",
+            ValueType::Integer,
+            None,
+            "3",
+        ));
+        a.push(Property::new(
+            "glazing_reflectance",
+            ValueType::Double,
+            None,
+            "0",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        let g = Props::new(&form.generic);
+        let tint = [0.367f64, 0.514, 0.651].map(|c| (c as f32).powf(0.5));
+        assert_eq!(g.color("generic_diffuse").unwrap(), tint);
+        // Zero reflectance becomes 1e-4; a grey normalises to (almost) itself.
+        let r = f64::from(1e-4f32);
+        let (kr, kg, kb) = (f64::from(0.265f32), f64::from(0.67f32), f64::from(0.065f32));
+        let expect = ((r * kg + r * kr) + r * kb) / ((kr + kg) + kb);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            expect
+        );
+        assert_eq!(g.measured("generic_transparency").unwrap().value, 0.5);
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+    }
+
+    #[test]
+    fn a_glazing_index_past_the_tints_leaves_the_diffuse_unchanged() {
+        let mut a = Asset::new("GlazingSchema", "Odd");
+        a.push(Property::new(
+            "glazing_no_levels",
+            ValueType::Integer,
+            None,
+            "1",
+        ));
+        a.push(Property::new(
+            "glazing_transmittance_color",
+            ValueType::Integer,
+            None,
+            "7",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        assert!(form.generic.get("generic_diffuse").is_none());
+    }
+
+    #[test]
+    fn a_masonry_cmu_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("MasonryCMUSchema", "Block");
+        a.push(Property::new(
+            "masonrycmu_type",
+            ValueType::Integer,
+            None,
+            "1",
+        ));
+        a.push(Property::new(
+            "masonrycmu_application",
+            ValueType::Integer,
+            None,
+            "0",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        let g = Props::new(&form.generic);
+        assert_eq!(
+            g.measured("generic_reflectivity_at_0deg").unwrap().value,
+            f64::from(0.08f32)
+        );
+        // The glossiness function is not implemented by the reference.
+        assert!(form.generic.get("generic_glossiness").is_none());
+    }
+
+    /// `powf` as the reference's C runtime computes it, recorded on that runtime.
+    #[test]
+    fn powf_matches_the_reference_runtime() {
+        let cases: &[(u32, u32, u32)] = &[
+            (0x3f5ba5e3, 0x3f800000, 0x3f5ba5e3),
+            (0x3f610625, 0x3e800000, 0x3f77e0a7),
+            (0x3f4c0831, 0x3e124925, 0x3f77d5c0),
+            (0x3ee6e979, 0x3dcccccd, 0x3f6c67d0),
+            (0x3ef1a9fc, 0x3d9d89d9, 0x3f71a261),
+            (0x3f039581, 0x3d800000, 0x3f7591e6),
+            (0x3f49ba5e, 0x3f000000, 0x3f633fe4),
+            (0x3f153f7d, 0x3e4ccccd, 0x3f65d001),
+            (0x3eef1aa0, 0x3e000000, 0x3f68c20b),
+            (0x3f7c891b, 0x40031534, 0x3f78f45f),
+            (0x3f06ce04, 0x40334187, 0x3e29e2f5),
+            (0x3d30f873, 0x40083b26, 0x3aa35895),
+            (0x3d9ea98c, 0x3c783e10, 0x3f7644ba),
+            (0x3ec0f48e, 0x3d800000, 0x3f70da4f),
+            (0x3f44cba0, 0x3f6d14bc, 0x3f48a872),
+            (0x3e3d96ad, 0x3f6fc42e, 0x3e52fd5d),
+            (0x3f5541da, 0x3fea6926, 0x3f3735bb),
+            (0x3f245a52, 0x40394e9a, 0x3e8de89b),
+            (0x3e01ecf8, 0x3fe42143, 0x3ccebab6),
+            (0x3f508c34, 0x3bbfa030, 0x3f7fb17a),
+            (0x3f49fdac, 0x3bd0b6a0, 0x3f7f9d2a),
+            (0x3e9e72e7, 0x3c20a0a1, 0x3f7d12b9),
+            (0x3eab44bf, 0x3f00de67, 0x3f138349),
+            (0x3ead563d, 0x3c3e82fa, 0x3f7ccbd0),
+        ];
+        for &(x, y, z) in cases {
+            assert_eq!(
+                f32::from_bits(x).powf(f32::from_bits(y)).to_bits(),
+                z,
+                "{x:08x} {y:08x}"
+            );
+        }
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
+        assert!(has_generic_form("GlazingSchema"));
+        assert!(has_generic_form("MasonryCMUSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

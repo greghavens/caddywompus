@@ -59,6 +59,77 @@ fn round_corners_radius_map(i: &Inputs<'_, '_>) -> Option<Value> {
     Some(Value::Text(i.source_name("round_corners_radius")?.into()))
 }
 
+fn masonry_cmu_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_type_application(i, &[[0.06, 0.1, 0.0], [0.08, 0.1, 0.0]])
+}
+
+/// Luminance weights of the reference's colour luminance (single-precision constants).
+const LUM_R: f32 = 0.265;
+const LUM_G: f32 = 0.67;
+const LUM_B: f32 = 0.065;
+
+/// The luminance of a colour divided by that of the colour scaled to a maximum channel of
+/// one, with the reference's operation order (the max follows SSE `maxsd`).
+fn normalized_luminance(r: f64, g: f64, b: f64) -> f64 {
+    let (kr, kg, kb) = (f64::from(LUM_R), f64::from(LUM_G), f64::from(LUM_B));
+    let gr = if g > r { g } else { r };
+    let m = if b > gr { b } else { gr };
+    let num = (g * kg + r * kr) + b * kb;
+    let den = ((r / m) * kr + (g / m) * kg) + (b / m) * kb;
+    num / den
+}
+
+/// The reflectance rounded to single precision (zero becomes 1e-4), as a grey colour, through
+/// the normalised luminance.
+#[allow(clippy::cast_possible_truncation)]
+fn glazing_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    let mut r = i.float("reflectance")? as f32;
+    if r == 0.0 {
+        r = 1e-4;
+    }
+    let c = f64::from(r);
+    Some(Value::Float(normalized_luminance(c, c, c)))
+}
+
+/// The glazing tints, by `transmittance_color` 0 to 5.
+const GLAZING_TINTS: [[f64; 3]; 6] = [
+    [0.858, 0.893, 0.879],
+    [0.676, 0.797, 0.737],
+    [0.451, 0.449, 0.472],
+    [0.367, 0.514, 0.651],
+    [0.654, 0.788, 0.772],
+    [0.583, 0.516, 0.467],
+];
+
+/// The refraction colour: a tint raised to `1 / no_levels` in single precision, or the
+/// custom `transmittance_map` colour for index 6. Other indices succeed without writing,
+/// which leaves the destination unchanged.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn glazing_refr_color(i: &Inputs<'_, '_>) -> Option<Value> {
+    let levels = i.int("no_levels")? as i32;
+    let index = i.int("transmittance_color")? as i32;
+    match index {
+        0..=5 => {
+            let e = (1.0 / f64::from(levels as f32)) as f32;
+            let t = GLAZING_TINTS[usize::try_from(index).ok()?];
+            Some(Value::Color(t.map(|c| f64::from((c as f32).powf(e)))))
+        }
+        6 => match i.value("transmittance_map")? {
+            Value::Color(c) => Some(Value::Color(c)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The property mapped to `transmittance_map`, when the custom colour (index 6) is chosen.
+fn glazing_transmittance_map(i: &Inputs<'_, '_>) -> Option<Value> {
+    if i.int("transmittance_color")? != 6 {
+        return None;
+    }
+    Some(Value::Text(i.source_name("transmittance_map")?.into()))
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", ceramic_bump_amount),
     (
@@ -68,6 +139,10 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicReflGloss", ceramic_refl_gloss),
     ("CeramicReflectivityAt0Deg", ceramic_reflectivity_at_0deg),
     ("CeramicReflectivityAt90Deg", ceramic_reflectivity_at_90deg),
+    ("GlazingBrdf0DegreeRefl", glazing_brdf_0_degree_refl),
+    ("GlazingRefrColor", glazing_refr_color),
+    ("GlazingTransmittanceMapSpider", glazing_transmittance_map),
+    ("MasonryCMUBrdf0DegreeRefl", masonry_cmu_brdf_0_degree_refl),
     ("RoundCornersRadiusMapSpider", round_corners_radius_map),
 ];
 
