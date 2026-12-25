@@ -70,6 +70,17 @@ impl RecordVectors {
         }
     }
 
+    /// Drops the split between the two axes: every span is read along `v`
+    /// and no knot is marked (the kernel's reset of a record's split before
+    /// a non-tensor fill).
+    pub(crate) fn collapse(&mut self) {
+        let mut all = std::mem::take(&mut self.u);
+        all.append(&mut self.v);
+        self.v = all;
+        self.u_marks = 0;
+        self.v_marks = 0;
+    }
+
     /// Whether there are no spans at all.
     pub(crate) fn is_empty(&self) -> bool {
         self.u.is_empty() && self.v.is_empty()

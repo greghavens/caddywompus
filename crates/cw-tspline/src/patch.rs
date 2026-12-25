@@ -3187,3 +3187,6 @@ impl PatchMesh {
         all
     }
 }
+
+#[path = "subdivide.rs"]
+pub(crate) mod subdivide;

@@ -1737,6 +1737,46 @@ mod tests {
         tsm::write_tsm(&tsm::encode_cage(&cage, &before))
     }
 
+    /// Inserts beside the edge from `a` to `b` of a recorded box and returns
+    /// the description afterwards.
+    fn box_insertion(before: &str, a: [f64; 3], b: [f64; 3], distance: f64) -> String {
+        let before = tsm::read_tsm(before).unwrap();
+        let mut cage = tsm::decode_cage(&before).unwrap();
+        let at = |cage: &Cage, p: [f64; 3]| {
+            cage.vertices()
+                .find(|v| v.position().distance_to(Point3::new(p[0], p[1], p[2])) < 1e-9)
+                .unwrap()
+                .id()
+                .index()
+        };
+        let chain = [cage.find_edge(at(&cage, a), at(&cage, b)).unwrap()];
+        insert_edges(
+            &mut cage,
+            &chain,
+            FormEdgeInsertionSide::Single,
+            distance,
+            true,
+        )
+        .unwrap();
+        tsm::write_tsm(&tsm::encode_cage(&cage, &before))
+    }
+
+    /// Exact insertion beside one edge of a two-by-two box refines the
+    /// surface round its extraordinary corners as expected.
+    #[test]
+    fn exact_insertion_on_a_box_matches_the_expected_text() {
+        let ours = box_insertion(
+            include_str!("../tests/data/box2.tsm"),
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            0.5,
+        );
+        let (missing, extra) =
+            line_differences(include_str!("../tests/data/box2-one-edge-exact.tsm"), &ours);
+        assert_eq!(missing, Vec::<String>::new());
+        assert_eq!(extra, Vec::<String>::new());
+    }
+
     /// Simple insertion beside one edge matches the expected description
     /// line for line; only the surface's edit counter differs.
     #[test]
