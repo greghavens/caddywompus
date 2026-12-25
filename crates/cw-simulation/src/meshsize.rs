@@ -343,7 +343,8 @@ mod tests {
     fn recorded_block_mesh() {
         // The reference meshed a 10 x 2 x 1 block (solid, fraction 0.1) into a
         // grid of 11 x 3 x 2 = 66 nodes and 120 tetrahedra, and logged the
-        // body's thin ratio as 0.746.
+        // body's thin ratio as 0.746. It meshed it as an extrusion, so only
+        // the size and the per-edge counts are compared here.
         let b = block(10.0, 2.0, 1.0);
         let body = SizedBody {
             brep: &b,

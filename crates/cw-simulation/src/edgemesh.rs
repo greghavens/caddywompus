@@ -469,4 +469,35 @@ mod tests {
         let none = fillet_deviation_limit(&edge, 1.0, &ts, &[&torus], &[false]).unwrap();
         assert_eq!(none, -1.0);
     }
+
+    #[test]
+    fn recorded_filleted_cube_edges() {
+        // The reference meshed a 4 cm cube with 0.5 cm fillets on two
+        // perpendicular edges at size 0.4 (4 x 0.1) through the general
+        // mesher: its straight edges and fillet tangent lines got 10 equal
+        // segments, each 90 degree fillet arc 2 segments of 45 degrees.
+        let p = params(0.4);
+        let line = Curve3D::Line(
+            Line3D::create(Point3::new(0.0, 0.0, 3.5), Point3::new(4.0, 0.0, 3.5)).unwrap(),
+        );
+        let r = line.parameter_range();
+        let ts = discretise_edge(&line, r.start, r.end, &p, 0, |_| Ok(-1.0)).unwrap();
+        assert_eq!(ts.len(), 11);
+        let arc = Curve3D::Arc(
+            Arc3D::create_by_center(
+                Point3::new(0.0, 0.5, 3.5),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector3::new(0.0, -1.0, 0.0),
+                0.5,
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            )
+            .unwrap(),
+        );
+        let r = arc.parameter_range();
+        let ts = discretise_edge(&arc, r.start, r.end, &p, 0, |_| Ok(-1.0)).unwrap();
+        assert_eq!(ts.len(), 3);
+        let mid = (ts[0] + ts[2]) / 2.0;
+        assert!((ts[1] - mid).abs() < 1e-12);
+    }
 }
