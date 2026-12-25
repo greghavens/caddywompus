@@ -853,6 +853,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hardwood_appearance_gets_its_generic_form() {
+        let mut a = Asset::new("HardwoodSchema", "Oak");
+        a.push(Property::new(
+            "hardwood_finish",
+            ValueType::Integer,
+            None,
+            "3",
+        ));
+        a.push(Property::new(
+            "hardwood_tint_enabled",
+            ValueType::Boolean,
+            None,
+            "true",
+        ));
+        a.push(Property::new(
+            "hardwood_tint_color",
+            ValueType::Double3,
+            None,
+            "0.25 0.5 0.75",
+        ));
+        let form = generic_form(&a, &none).unwrap();
+        assert!(form.messages.is_empty(), "{:?}", form.messages);
+        let g = Props::new(&form.generic);
+        let num = |id: &str| g.measured(id).unwrap().value;
+        assert_eq!(num("generic_reflectivity_at_0deg"), f64::from(0.0125f32));
+        assert_eq!(num("generic_reflectivity_at_90deg"), f64::from(0.06f32));
+        assert_eq!(num("generic_glossiness"), f64::from(0.275f32));
+        assert_eq!(num("generic_diffuse_image_fade"), 0.5);
+        let d = form.generic.get("generic_diffuse").unwrap();
+        assert_eq!(d.double3_channels().unwrap(), [0.25, 0.5, 0.75]);
+    }
+
+    #[test]
     fn classes_with_unported_operators_have_no_form_yet() {
         assert!(has_generic_form("CeramicSchema"));
         assert!(has_generic_form("PrismWoodSchema"));
@@ -861,6 +894,7 @@ mod tests {
         assert!(has_generic_form("StoneSchema"));
         assert!(has_generic_form("PrismOpaqueSchema"));
         assert!(has_generic_form("PrismMetalSchema"));
+        assert!(has_generic_form("HardwoodSchema"));
         assert!(!has_generic_form("MetalSchema"));
         assert!(generic_form(&Asset::new("MetalSchema", "Steel"), &none).is_none());
     }

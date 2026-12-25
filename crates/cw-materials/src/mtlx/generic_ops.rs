@@ -274,6 +274,48 @@ fn prism_metal_diffuse_map(i: &Inputs<'_, '_>) -> Option<Value> {
     Some(Value::Text(i.source_name(input)?.into()))
 }
 
+/// A lookup by the hardwood `finish`, 0 to 3.
+fn by_finish(i: &Inputs<'_, '_>, table: &[f32; 4]) -> Option<Value> {
+    f(*table.get(usize::try_from(i.int("finish")?).ok()?)?)
+}
+
+fn hardwood_brdf_0_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish(i, &[0.1, 0.15, 0.15, 0.0125])
+}
+
+fn hardwood_brdf_90_degree_refl(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish(i, &[0.7, 1.0, 1.0, 0.06])
+}
+
+fn hardwood_glossiness(i: &Inputs<'_, '_>) -> Option<Value> {
+    by_finish(i, &[0.7, 0.55, 0.375, 0.275])
+}
+
+/// The tint colour when the tint is on; otherwise the destination is left unchanged.
+fn hardwood_generic_diffuse(i: &Inputs<'_, '_>) -> Option<Value> {
+    if !i.boolean("tint_enabled")? {
+        return None;
+    }
+    match i.value("tint_color")? {
+        Value::Color(c) => Some(Value::Color(c)),
+        _ => None,
+    }
+}
+
+/// 0.5 with the tint on, else 1.
+fn hardwood_generic_diffuse_image_fade(i: &Inputs<'_, '_>) -> Option<Value> {
+    f(if i.boolean("tint_enabled")? { 0.5 } else { 1.0 })
+}
+
+/// The property holding the bump texture, by imperfections (1 or 2).
+fn hardwood_bump_map(i: &Inputs<'_, '_>) -> Option<Value> {
+    match i.int("imperfections")? {
+        1 => text("hardwood_color"),
+        2 => text("hardwood_imperfections_shader"),
+        _ => None,
+    }
+}
+
 const OPERATORS: &[(&str, Operator)] = &[
     ("CeramicBumpMapAmountSpider", bump_amount),
     (
@@ -286,6 +328,15 @@ const OPERATORS: &[(&str, Operator)] = &[
     ("GlazingBrdf0DegreeRefl", glazing_brdf_0_degree_refl),
     ("GlazingRefrColor", glazing_refr_color),
     ("GlazingTransmittanceMapSpider", glazing_transmittance_map),
+    ("HardwoodBrdf0DegreeRefl", hardwood_brdf_0_degree_refl),
+    ("HardwoodBrdf90DegreeRefl", hardwood_brdf_90_degree_refl),
+    ("HardwoodBumpMap", hardwood_bump_map),
+    ("HardwoodGenericDiffuse", hardwood_generic_diffuse),
+    (
+        "HardwoodGenericDiffuseImageFade",
+        hardwood_generic_diffuse_image_fade,
+    ),
+    ("HardwoodGlossiness", hardwood_glossiness),
     ("MasonryCMUBrdf0DegreeRefl", masonry_cmu_brdf_0_degree_refl),
     ("PrismCommonBumpAmount", prism_bump_amount),
     ("PrismCommonBumpMapAssetName", prism_bump_map_asset_name),
