@@ -9,7 +9,7 @@ use cw_math::{Point2, Point3};
 
 use super::boundary::RESNOR;
 use super::flip::flip_triangles;
-use super::mesh::{DELETED, ON_BOX, OUTSIDE, UseId, UseSet, VISITED};
+use super::mesh::{BIT25, DELETED, ON_BOX, OUTSIDE, UseId, UseSet, VISITED};
 use super::seam::join;
 
 /// The marker the boundary smoothing sets on a vertex it has collected.
@@ -148,8 +148,10 @@ pub fn is_interior(mesh: &UseSet, u: UseId) -> bool {
 }
 
 /// The loops within `depth` steps of the boundary: first every inside loop at a vertex
-/// with an outside use off the parameter box, then their neighbours across an edge, and so on. In the order
-/// first reached.
+/// with an outside use off the parameter box, and every inside loop with an edge that is
+/// not a grid line and has no outside side, then their neighbours across an edge, and so
+/// on. In the order first reached. (The kernel starts from the second kind only when a
+/// kernel option allows it; the render's meshes show that it does.)
 pub fn loops_near_boundary(mesh: &UseSet, depth: usize) -> Vec<UseId> {
     let mut level = vec![0usize; mesh.uses.len()];
     let mut out = Vec::new();
@@ -180,7 +182,16 @@ pub fn loops_near_boundary(mesh: &UseSet, depth: usize) -> Vec<UseId> {
     }
     for id in 0..mesh.uses.len() {
         let f = mesh.get(id).flags;
-        if f & DELETED != 0 || f & OUTSIDE == 0 || f & ON_BOX != 0 {
+        if f & DELETED != 0 {
+            continue;
+        }
+        if f & OUTSIDE == 0 || f & ON_BOX != 0 {
+            // An inside edge that is not a grid line (a loop's own edge, or a piece of a
+            // split grid line that lost the flag) starts the flood too.
+            let across = mesh.get(mesh.get(id).next).mate;
+            if f & OUTSIDE == 0 && mesh.get(across).flags & OUTSIDE == 0 && f & BIT25 == 0 {
+                reach(mesh, id, 1, depth, &mut level, &mut out);
+            }
             continue;
         }
         for v in vertex(mesh, id) {

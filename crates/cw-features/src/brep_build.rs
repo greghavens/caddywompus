@@ -285,18 +285,20 @@ pub(crate) fn arc_curve_full(
         .map_err(|_| failed("a built circle edge failed"))
 }
 
-/// A full circle about `center` and `axis` with its start point.
+/// A full circle about `center` and `axis` with its start point: half a turn from the
+/// circle's reference direction, where the reference modeller's full circles start
+/// (their parameters run from −π to π; an extruded circle's vertex lies there).
 pub(crate) fn circle_curve(
     center: Point3,
     axis: Vector3,
     radius: f64,
 ) -> Result<(Curve3D, Point3), FeatureError> {
     let circle = Circle3D::create_by_center(center, axis, radius)
-        .map_err(|_| failed("a built circle edge failed"))?;
+        .map_err(|_| failed("a built circle edge failed"))?
+        .with_range_start(-std::f64::consts::PI);
     let curve = Curve3D::Circle(circle);
-    let range = curve.parameter_range();
     let start = curve
-        .point_at(range.start)
+        .point_at(curve.parameter_range().start)
         .map_err(|_| failed("a built circle does not evaluate"))?;
     Ok((curve, start))
 }

@@ -442,10 +442,11 @@ fn lay_lines(mesh: &mut UseSet, runs: &[Run], g: &GridLadder) {
 /// first direction's lines are laid across the face's loops, then each later direction's
 /// lines across every strip of more than two uses the earlier lines made. Before each
 /// direction's lines are laid, the edges they cross are split, for the first direction
-/// only when `merged` (the face's loops were merged first) or `single_node` is set.
-/// Interior edges are split only with `single_node` (the working face's single-node
-/// flag); boundary edges on the first direction only when `merged`. Nothing is done when
-/// the face's loops enclose a negative area.
+/// only when `merged` (the face's loops were merged first) or `single_node` (the working
+/// face's single-node flag) is set. Edges between two inside uses are split on the first
+/// direction only when `merged` and always on later ones; edges touching the outside
+/// only with `single_node`. Nothing is done when the face's loops enclose a negative
+/// area.
 pub fn build_grids(
     wf: &mut WorkingFace<'_>,
     ladders: &[GridLadder],
@@ -461,14 +462,14 @@ pub fn build_grids(
         return;
     }
     if merged || single_node {
-        split_runs(wf, &rs, first, single_node, merged);
+        split_runs(wf, &rs, first, merged, single_node);
     }
     lay_lines(&mut wf.mesh, &rs, first);
     for g in &ladders[1..] {
         for f in wf.mesh.loops() {
             if wf.mesh.ring(f).len() > 2 {
                 let (rs, _) = runs(&wf.mesh, &[f], g);
-                split_runs(wf, &rs, g, single_node, true);
+                split_runs(wf, &rs, g, true, single_node);
                 lay_lines(&mut wf.mesh, &rs, g);
             }
         }

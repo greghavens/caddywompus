@@ -388,16 +388,17 @@ fn split_falling(
 
 /// Splits the face's boundary at every grid line it crosses, the grid directions taken in
 /// the order given. The loops are read once, before any split; a direction is skipped
-/// when its lines span nothing or the loops enclose a negative area. `inside` says
-/// whether an edge between two inside uses may be split too (boundary edges always may).
-pub fn split_on_grid(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], inside: bool) {
+/// when its lines span nothing or the loops enclose a negative area. `outside` says
+/// whether an edge touching the outside may be split (edges between two inside uses
+/// always may).
+pub fn split_on_grid(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], outside: bool) {
     let loops = wf.mesh.loops();
     for g in ladders {
         let (runs, ok) = runs(&wf.mesh, &loops, g);
         if !ok || g.is_degenerate() {
             continue;
         }
-        split_runs(wf, &runs, g, inside, true);
+        split_runs(wf, &runs, g, true, outside);
     }
 }
 
@@ -429,11 +430,12 @@ pub(crate) fn split_runs(
 /// The faceter's boundary update for a face with a grid: nothing when the refinement asks
 /// for no grid, or when a face that grids to its edges is a plane, or a cone or cylinder
 /// with no singular side, with no edge length, no fewest lines and no grid aspect ratio;
-/// otherwise the boundary is split on the grid (see [`split_on_grid`]). `inside` is the
-/// negation of the working face's node flag (set when the faceter's node options or its
-/// node count say a single node). With that flag set on a spline face the kernel
-/// also steps through its grid lookup alongside the split; that lookup is not modelled.
-pub fn update_boundary(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], inside: bool) {
+/// otherwise the boundary is split on the grid (see [`split_on_grid`]). `outside`, whether
+/// edges touching the outside are split, is the negation of the working face's node flag
+/// (set when the faceter's node options or its node count say a single node). With that
+/// flag set on a spline face the kernel also steps through its grid lookup alongside the
+/// split; that lookup is not modelled.
+pub fn update_boundary(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], outside: bool) {
     let r = wf.refinement;
     if r.grid_mode() == 0 {
         return;
@@ -451,5 +453,5 @@ pub fn update_boundary(wf: &mut WorkingFace<'_>, ladders: &[GridLadder], inside:
             return;
         }
     }
-    split_on_grid(wf, ladders, inside);
+    split_on_grid(wf, ladders, outside);
 }

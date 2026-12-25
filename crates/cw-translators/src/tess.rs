@@ -142,9 +142,8 @@ fn stroke_edge(body: &BRepBody, id: EdgeId, s: &FacetSettings) -> Result<Vec<Poi
     if let Some(period) = curve.period() {
         let closed = p0.distance_to(p1) <= 1e-9 || edge.start == edge.end;
         if closed {
-            let r = curve.parameter_range();
-            t0 = r.start;
-            t1 = r.start + period;
+            // A closed edge runs once round from its vertex.
+            t1 = t0 + period;
         } else if t1 <= t0 {
             t1 += period;
         }

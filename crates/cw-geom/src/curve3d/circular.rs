@@ -286,7 +286,7 @@ impl Circle3D {
 
     /// The same circle with its parameter range starting at `start`.
     #[inline]
-    pub(crate) fn with_range_start(mut self, start: f64) -> Self {
+    pub fn with_range_start(mut self, start: f64) -> Self {
         self.start = start;
         self
     }

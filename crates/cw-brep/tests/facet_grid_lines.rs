@@ -90,14 +90,16 @@ fn box_faces_get_their_full_grids() {
     assert_eq!(2 * cells, 1584);
 }
 
-/// Without the single-node flag the second direction cannot split the strips' sides the
-/// first direction drew, so its lines are not laid: the face stays in strips.
+/// The second direction always splits the strips' sides the first direction drew (the
+/// single-node flag only decides whether it also splits boundary edges), so the face
+/// gets the same full grid without the flag, as the render meshes it.
 #[test]
-fn without_single_node_the_face_stays_in_strips() {
+fn without_single_node_the_face_still_gets_its_full_grid() {
     let s = plane();
     let mut wf = gridded(&s, 4.0, 3.0, 15, 12, false);
     let sizes = loop_sizes(&mut wf);
-    assert_eq!(sizes.len(), 15, "{sizes:?}");
+    assert_eq!(sizes.len(), 180, "{sizes:?}");
+    assert!(sizes.iter().all(|&n| n == 4), "{sizes:?}");
 }
 
 /// The grid points of every loop, in units of `step`.
@@ -162,4 +164,34 @@ fn l_shape_drops_the_half_line_below_its_inside_corner() {
         .filter(|&(i, j)| (i <= 7 || j <= 7) && !have.contains(&(i, j)))
         .collect();
     assert_eq!(missing, (1..=6).map(|j| (7, j)).collect::<Vec<_>>());
+}
+
+/// The render meshes the L without the single-node flag: the boundary is split by the
+/// boundary update and only the inside edges by the grid building. The L comes out the
+/// same: all 176 grid points with the lines of constant v first, 170 with the lines of
+/// constant u first, as the recorded render mesh's two faces have.
+#[test]
+fn l_shape_comes_out_the_same_with_the_render_flags() {
+    let s = plane();
+    let corners = [
+        (0.0, 0.0),
+        (4.0, 0.0),
+        (4.0, 2.0),
+        (2.0, 2.0),
+        (2.0, 4.0),
+        (0.0, 4.0),
+    ];
+    let u = equal(Direction::U, 14, 0.0, 4.0);
+    let v = equal(Direction::V, 14, 0.0, 4.0);
+    let step = 4.0 / 14.0;
+    let mut got = Vec::new();
+    for grid in [[v.clone(), u.clone()], [u.clone(), v.clone()]] {
+        let mut wf = face(&s, &corners);
+        split_on_grid(&mut wf, &grid, true);
+        build_grids(&mut wf, &grid, false, false);
+        let sizes = loop_sizes(&mut wf);
+        let triangles: usize = sizes.iter().map(|n| n - 2).sum();
+        got.push((sizes.len(), triangles, grid_points(&mut wf, step).len()));
+    }
+    assert_eq!(got, [(147, 294, 176), (140, 282, 170)]);
 }
