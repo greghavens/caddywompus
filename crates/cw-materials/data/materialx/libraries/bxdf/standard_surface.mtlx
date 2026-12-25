@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <materialx version="1.39">
   <!--
-    Autodesk Standard Surface node definition.
+    Standard Surface node definition.
   -->
   <nodedef name="ND_standard_surface_surfaceshader" node="standard_surface" nodegroup="pbr" version="1.0.1" isdefaultversion="true" inherit="ND_standard_surface_surfaceshader_100"
-           doc="Autodesk standard surface shader">
+           doc="Standard surface shader">
     <input name="base" type="float" value="1.0" uimin="0.0" uimax="1.0" uiname="Base" uifolder="Base"
            doc="Multiplier on the intensity of the diffuse reflection." />
     <input name="base_color" type="color3" value="0.8, 0.8, 0.8" uimin="0,0,0" uimax="1,1,1" uiname="Base Color" uifolder="Base"
@@ -12,7 +12,7 @@
   </nodedef>
 
   <nodedef name="ND_standard_surface_surfaceshader_100" node="standard_surface" nodegroup="pbr" version="1.0.0"
-           doc="Autodesk standard surface shader">
+           doc="Standard surface shader">
     <input name="base" type="float" value="0.8" uimin="0.0" uimax="1.0" uiname="Base" uifolder="Base"
            doc="Multiplier on the intensity of the diffuse reflection." />
     <input name="base_color" type="color3" value="1.0, 1.0, 1.0" uimin="0,0,0" uimax="1,1,1" uiname="Base Color" uifolder="Base"
@@ -108,7 +108,7 @@
   <implementation name="IMPL_standard_surface_surfaceshader_100" nodedef="ND_standard_surface_surfaceshader_100" nodegraph="NG_standard_surface_surfaceshader_100" />
 
   <!--
-    Autodesk Standard Surface nodegraph implementation.
+    Standard Surface nodegraph implementation.
   -->
   <nodegraph name="NG_standard_surface_surfaceshader_100">
 
