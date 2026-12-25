@@ -2421,7 +2421,7 @@ mod draft {
         );
         let id = DraftFeatures::new(&comp).item(0).unwrap().id();
         let angle_two = comp.feature(id).unwrap().parameters()[1];
-        let units = *comp.document_units();
+        let units = comp.document_units().clone();
         comp.set_parameter_expression(angle_two, "5 deg", &units)
             .unwrap();
         let b = bodies(&comp);
