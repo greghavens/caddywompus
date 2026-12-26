@@ -254,6 +254,11 @@ pub(super) fn plan(
         {
             sections::round(*a, *r, *b, *s, solid)?
         }
+        [Section::Circle(a, n, r), Section::Circle(b, m, s)]
+            if n.cross(*m).length() < 1e-8 && (*b - *a).dot(*n).abs() > 1e-7 =>
+        {
+            circular_patch(*n, (*a, *r), None, (*b, *s), solid)?
+        }
         [Section::Circle(a, n, r), Section::Point(b)]
         | [Section::Point(b), Section::Circle(a, n, r)]
             if axial(*a, *b, *n) =>
@@ -312,12 +317,11 @@ pub(super) fn plan(
             Section::Circle(a, n, r),
             Section::Circle(m, k, t),
             Section::Circle(b, l, s),
-        ] if axial(*a, *b, *n)
-            && axial(*a, *m, *k)
-            && axial(*a, *b, *l)
-            && (*m - *a).cross(*b - *a).length() < 1e-7 =>
+        ] if n.cross(*k).length() < 1e-8
+            && n.cross(*l).length() < 1e-8
+            && (*m - *a).dot(*n) * (*b - *m).dot(*n) > 1e-14 =>
         {
-            circular_patch([*a, *m, *b], [*r, *t, *s], solid)?
+            circular_patch(*n, (*a, *r), Some((*m, *t)), (*b, *s), solid)?
         }
         _ => return Ok(None),
     };
@@ -372,19 +376,34 @@ fn patches(rings: &[Vec<Point3>], solid: bool) -> Result<BRepBody, FeatureError>
 }
 
 fn circular_patch(
-    centers: [Point3; 3],
-    radii: [f64; 3],
+    normal: Vector3,
+    (a, r): (Point3, f64),
+    middle: Option<(Point3, f64)>,
+    (b, s): (Point3, f64),
     solid: bool,
 ) -> Result<BRepBody, FeatureError> {
-    let [a, _, b] = centers;
-    let axis = (b - a).try_normalized().ok_or(INVALID)?;
+    let axis = if (b - a).dot(normal) < 0. {
+        -normal
+    } else {
+        normal
+    };
     let out = axis.arbitrary_perpendicular().normalized();
-    let [p, m, q] = std::array::from_fn(|i| centers[i] + out * radii[i]);
-    let points = [p, control(p, m, q), q];
-    let surface = crate::revolve::quadratic_revolution(a, axis, points)?;
+    let (p, q) = (a + out * r, b + out * s);
+    let mut centers = vec![a];
+    let mut points = vec![p];
+    let knots = if let Some((m, t)) = middle {
+        centers.push(control(a, m, b));
+        points.push(control(p, m + out * t, q));
+        &QUADRATIC[..]
+    } else {
+        &LINE[..]
+    };
+    centers.push(b);
+    points.push(q);
+    let surface = crate::revolve::round_loft_surface(&centers, axis, &points, knots)?;
     let mut builder = BodyBuilder::new()?;
     let shell = builder.shell(solid, false)?;
-    let seam = sections::rail(&mut builder, &points, 2, &QUADRATIC)?;
+    let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
     let lo = builder.circle_through(a, axis, p)?;
     let hi = builder.circle_through(b, axis, q)?;
     builder.face(

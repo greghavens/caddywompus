@@ -3457,6 +3457,21 @@ mod loft_compute {
     }
 
     #[test]
+    fn offset_parallel_circles_preserve_section_area() {
+        for sign in [-1., 1.] {
+            let center = Point3::new(1., 0., 2. * sign);
+            let top = ProfileGeometry {
+                origin: center,
+                normal: -Vector3::Z,
+                shape: ProfileShape::Circle { center, radius: 1. },
+            };
+            let c = loft(vec![circle(0., 1.), top], true, false);
+            // Side area is the integral of sqrt(4 + cos(t)^2) over a full turn.
+            check_patch(&bodies(&c)[0].1, 2. * PI, 19.60151975031029, [3, 3, 2]);
+        }
+    }
+
+    #[test]
     fn three_round_sections() {
         let c = loft(
             vec![circle(0., 1.), circle(1., 2.), circle(2., 1.)],

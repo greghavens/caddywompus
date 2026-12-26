@@ -1255,6 +1255,21 @@ fn revolution_surface(
     from: f64,
     to: f64,
 ) -> Result<Surface, FeatureError> {
+    circular_rows(curve, axis.direction, from, to, |_, q| {
+        let (h, _) = axial_radius(axis, q);
+        axis.origin + axis.direction * h
+    })
+}
+
+// Each control row sweeps a rational circular arc about its own centre.
+// A shared axis gives a revolution, translated axes give a round loft.
+fn circular_rows(
+    curve: &ProfileCurve,
+    direction: Vector3,
+    from: f64,
+    to: f64,
+    center: impl Fn(usize, Point3) -> Point3,
+) -> Result<Surface, FeatureError> {
     use crate::brep_build::rotate_about;
     let sweep = to - from;
     let arcs = ((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
@@ -1265,22 +1280,13 @@ fn revolution_surface(
     let mut points = vec![Point3::new(0.0, 0.0, 0.0); count_u * count_v];
     let mut weights = vec![0.0; count_u * count_v];
     for (j, (q, wq)) in curve.points.iter().zip(&curve.weights).enumerate() {
-        let (h, _) = axial_radius(axis, *q);
-        let o = axis.origin + axis.direction * h;
+        let o = center(j, *q);
         for i in 0..count_u {
             let k = i / 2;
             let (p, w) = if i % 2 == 0 {
-                (
-                    rotate_about(*q, axis.origin, axis.direction, from + delta * k as f64),
-                    1.0,
-                )
+                (rotate_about(*q, o, direction, from + delta * k as f64), 1.0)
             } else {
-                let mid = rotate_about(
-                    *q,
-                    axis.origin,
-                    axis.direction,
-                    from + delta * (k as f64 + 0.5),
-                );
+                let mid = rotate_about(*q, o, direction, from + delta * (k as f64 + 0.5));
                 (o + (mid - o) * (1.0 / wm), wm)
             };
             points[i * count_v + j] = p;
@@ -1727,24 +1733,22 @@ fn build_swept(
     Ok(Some(b.finish()?))
 }
 
-/// Turn a quadratic meridian into an exact rational surface of revolution.
-pub(crate) fn quadratic_revolution(
-    origin: Point3,
+/// Circular cross-sections along a linear or quadratic centre curve.
+pub(crate) fn round_loft_surface(
+    centers: &[Point3],
     direction: Vector3,
-    points: [Point3; 3],
+    points: &[Point3],
+    knots: &[f64],
 ) -> Result<Surface, FeatureError> {
     let curve = ProfileCurve {
-        degree: 2,
+        degree: points.len() - 1,
         points: points.to_vec(),
-        weights: vec![1.; 3],
-        knots: vec![0., 0., 0., 1., 1., 1.],
+        weights: vec![1.; points.len()],
+        knots: knots.to_vec(),
     };
-    revolution_surface(
-        &curve,
-        &AxisLine { origin, direction },
-        0.,
-        std::f64::consts::TAU,
-    )
+    circular_rows(&curve, direction, 0., std::f64::consts::TAU, |j, _| {
+        centers[j]
+    })
 }
 
 /// A perpendicular sweep along a circular arc is a revolution of the section.
