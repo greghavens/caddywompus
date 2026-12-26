@@ -290,6 +290,58 @@ impl Stack {
     }
 }
 
+/// A part's extrusion paths at one layer index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartLayer {
+    /// Model index in the source build.
+    pub part: usize,
+    /// Build plane, in units of layer height.
+    pub layer: i64,
+    /// Perimeters and fill paths in cm.
+    pub paths: ToolpathGroup,
+}
+impl super::slice::Build {
+    /// Generate the filament paths, printing entire parts sequentially or interleaving
+    /// their layers by height. A single profile applies to all parts.
+    pub fn filament_paths(
+        &self,
+        profiles: &[Settings],
+        sequential: bool,
+    ) -> Result<Vec<PartLayer>, Error> {
+        if profiles.is_empty() {
+            return Err(Error::MissingSettings);
+        }
+        if self.0.is_empty() {
+            return Err(Error::MissingSlices);
+        }
+        if profiles.len() != 1 && profiles.len() != self.0.len() {
+            return Err(Error::Interface(16));
+        }
+        let mut layers = Vec::new();
+        for (part, (_, stack)) in self.0.iter().enumerate() {
+            if stack.height != self.0[0].1.height {
+                return Err(Error::Spacing);
+            }
+            let settings = profiles.get(part).unwrap_or(&profiles[0]);
+            for (i, paths) in Stack::try_from(stack)?
+                .calculate(Some(settings))?
+                .into_iter()
+                .enumerate()
+            {
+                layers.push(PartLayer {
+                    part,
+                    layer: i64::from(stack.first) + i as i64,
+                    paths,
+                });
+            }
+        }
+        if !sequential {
+            layers.sort_by_key(|l| l.layer)
+        }
+        Ok(layers)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +414,36 @@ mod tests {
         assert!(pts.windows(2).all(|p| p[0].z < p[1].z));
         stack.add_polyline(0, Some(&other)).unwrap();
         assert_eq!(stack.calculate(Some(&settings())), Err(Error::Vase));
+    }
+    #[test]
+    fn layered_and_sequential_builds() {
+        use crate::{
+            additive::slice::{Build, BuildSettings},
+            model::InMemoryModel,
+        };
+        use cw_math::Point3;
+        let mut model = InMemoryModel::new();
+        let a = model.add_box_body("a", Point3::new(0., 0., 0.), Point3::new(1., 1., 0.2));
+        let b = model.add_box_body("b", Point3::new(3., 0., 0.), Point3::new(4., 1., 0.2));
+        let build = Build::generate(
+            &[a, b],
+            &model,
+            BuildSettings {
+                height: 1.,
+                hatch: None,
+            },
+        )
+        .unwrap();
+        let order = |sequential| {
+            let layers = build.filament_paths(&[settings()], sequential).unwrap();
+            assert!(layers.iter().all(|l| !l.paths.toolpaths.is_empty()));
+            layers.iter().map(|l| (l.part, l.layer)).collect::<Vec<_>>()
+        };
+        assert_eq!(order(false), [(0, 1), (1, 1), (0, 2), (1, 2)]);
+        assert_eq!(order(true), [(0, 1), (0, 2), (1, 1), (1, 2)]);
+        assert_eq!(
+            build.filament_paths(&[settings(); 3], false),
+            Err(Error::Interface(16))
+        );
     }
 }
