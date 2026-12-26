@@ -136,7 +136,7 @@ const PALETTE: [u32; 32] = [
 ];
 
 /// The palette entry layer `number` takes by default.
-fn palette_index(number: usize) -> usize {
+pub(crate) fn palette_index(number: usize) -> usize {
     match number {
         1 | 39 | 41 | 94 => 4,
         2..=5 => number + 14,
