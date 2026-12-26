@@ -3683,13 +3683,9 @@ fn combine_target_base_feature_and_new_component() {
         .unwrap();
     assert_eq!(feature.is_new_component(), Some(true));
 }
-/// CF-76: the loft family has no compute seam — `LoftFeatures::add` records
-/// the settled state but the compute layer models no loft;
-/// the handle-only state cannot resolve the
-/// sections to geometry.
+/// CF-76: coincident loft sections have no volume result. Resolved examples are in compute_reference.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn loft_has_no_compute() {
+fn coincident_loft_sections_have_no_volume_result() {
     use cw_features::loft::{LoftFeatures, LoftSectionEntity};
 
     let mut comp = Component::new();
@@ -3708,16 +3704,13 @@ fn loft_has_no_compute() {
     comp.roll_to(id).unwrap();
     assert!(
         comp.computed(id).is_none(),
-        "the compute layer models no loft"
+        "coincident sections enclose no loft volume"
     );
 }
 
-/// CF-77: sweep and pipe have no compute seam — creation records the path and
-/// profile state but the compute layer models neither family;
-/// the handle-only path carries no geometry.
+/// CF-77: unresolved paths leave sweep and pipe without geometry. Resolved examples are in compute_reference.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn sweep_and_pipe_have_no_compute() {
+fn unresolved_paths_leave_sweep_and_pipe_without_geometry() {
     use cw_features::loft::{Path, PathEntity};
     use cw_features::pipe::PipeFeatures;
     use cw_features::sweep::SweepFeatureInput;
@@ -3734,7 +3727,7 @@ fn sweep_and_pipe_have_no_compute() {
     comp.roll_to(sweep_id).unwrap();
     assert!(
         comp.computed(sweep_id).is_none(),
-        "the compute layer models no sweep"
+        "an unresolved path has no sweep geometry"
     );
     // Pipe: the path-only input.
     let mut pipe_input =
@@ -3743,7 +3736,7 @@ fn sweep_and_pipe_have_no_compute() {
     comp.roll_to(pipe_id).unwrap();
     assert!(
         comp.computed(pipe_id).is_none(),
-        "the compute layer models no pipe"
+        "an unresolved path has no pipe geometry"
     );
 }
 
@@ -9351,14 +9344,9 @@ fn draft_emboss_extend_have_no_compute() {
     assert_eq!(after.end_faces, before.end_faces);
 }
 
-/// CF-216: mirror, move and path-pattern have no compute seam — the transform
-/// request values are settled and modelled, but the entity geometry the
-/// kernels (move faces, local-ops move, pattern) apply them to
-/// is handle-only; the path-pattern path evaluation (M-Z §22.1) needs resolved
-/// Path geometry the handle layer does not carry.
+/// CF-216: unresolved sources leave transform features without geometry. Resolved examples are in compute_reference.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn mirror_move_path_pattern_have_no_compute() {
+fn unresolved_sources_leave_transform_features_without_geometry() {
     use cw_features::{
         MirrorEntity, MirrorFeatures, MirrorPlane, MoveEntity, MoveFeatures, MoveTransform,
         PathPatternEntity, PathPatternFeatures, PatternDistanceType, add_mirror, add_move,
@@ -9397,7 +9385,7 @@ fn mirror_move_path_pattern_have_no_compute() {
         comp.roll_to(id).unwrap();
         assert!(
             comp.computed(id).is_none(),
-            "the compute layer models no mirror/move/path-pattern"
+            "the unregistered sources have no geometry to transform"
         );
     }
 }
