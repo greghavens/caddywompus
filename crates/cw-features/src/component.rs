@@ -3078,6 +3078,53 @@ impl Component {
         self.computed[idx] = Some(result);
     }
 
+    pub(crate) fn clear_body_result(&mut self, id: FeatureId) {
+        self.result_bodies.remove(&id);
+        self.new_component_results.remove(&id);
+        if let Some(slot) = self.computed.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+    }
+
+    /// Section builders emit the walls first, followed by any caps.
+    pub(crate) fn record_section_faces(
+        &mut self,
+        id: FeatureId,
+        operation: crate::extrude::FeatureOperations,
+        start: bool,
+        end: bool,
+    ) {
+        use crate::extrude::FeatureOperations::{
+            NewBodyFeatureOperation, NewComponentFeatureOperation,
+        };
+        if !matches!(
+            operation,
+            NewBodyFeatureOperation | NewComponentFeatureOperation
+        ) {
+            return;
+        }
+        let Some(Some(computed)) = self.computed.get_mut(id.index() as usize) else {
+            return;
+        };
+        let Some(topo) = &computed.topology else {
+            return;
+        };
+        let mut faces: Vec<_> = topo
+            .parts()
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, _)| cw_topology::FaceId::new(i as u32))
+            .collect();
+        if end {
+            computed.end_faces = faces.pop().into_iter().collect();
+        }
+        if start {
+            computed.start_faces = faces.pop().into_iter().collect();
+        }
+        computed.side_faces = faces;
+    }
+
     fn unique_owner(
         &self,
         holds: impl Fn(&cw_brep::BRepBody) -> bool,

@@ -1014,9 +1014,8 @@ fn path_sides(comp: &Component, profile: Option<&SweepProfile>, path: &Path) -> 
 // ---------------------------------------------------------------------------
 
 /// The feature-side sweep handle (§12.1): the RW members through their gated
-/// setters, the four numeric members as read-only ModelParameter handles, the
-/// faces collections empty (geometry outputs the model carries no geometry
-/// for).
+/// setters, the four numeric members as read-only ModelParameter handles, and
+/// the computed section faces.
 #[derive(Clone, Copy, Debug)]
 pub struct SweepFeature<'a> {
     comp: &'a Component,
@@ -1194,23 +1193,29 @@ impl<'a> SweepFeature<'a> {
         self.comp.param(pid)
     }
 
-    /// `startFaces()` (§12.1): a geometry output — empty (the model carries no
-    /// geometry).
+    /// The start faces of the computed section.
     #[must_use]
     pub fn start_faces(&self) -> Vec<FaceId> {
-        Vec::new()
+        self.comp
+            .computed(self.feature)
+            .map(|c| c.start_faces.clone())
+            .unwrap_or_default()
     }
-
-    /// `endFaces()` (§12.1): a geometry output — empty.
+    /// The end faces of the computed section.
     #[must_use]
     pub fn end_faces(&self) -> Vec<FaceId> {
-        Vec::new()
+        self.comp
+            .computed(self.feature)
+            .map(|c| c.end_faces.clone())
+            .unwrap_or_default()
     }
-
-    /// `sideFaces()` (§12.1): a geometry output — empty.
+    /// The side faces of the computed section.
     #[must_use]
     pub fn side_faces(&self) -> Vec<FaceId> {
-        Vec::new()
+        self.comp
+            .computed(self.feature)
+            .map(|c| c.side_faces.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -1714,8 +1719,24 @@ fn create_sweep(
         comp.set_feature_inputs(id, inputs);
     }
     crate::body_ops::apply_planned(comp, id, planned)?;
+    record_faces(comp, id, input.operation);
 
     Ok(id)
+}
+
+fn record_faces(comp: &mut Component, id: FeatureId, operation: FeatureOperations) {
+    let capped =
+        comp.computed(id)
+            .and_then(|r| r.topology.as_ref())
+            .is_some_and(|t| {
+                let parts = t.parts();
+                parts.shells.iter().all(|s| s.closed)
+                    && parts.faces.len() >= 3
+                    && parts.faces.iter().rev().take(2).all(|f| {
+                        matches!(f.surface, cw_geom::Surface::Plane(_)) && !f.loops.is_empty()
+                    })
+            });
+    comp.record_section_faces(id, operation, capped, capped);
 }
 
 pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
@@ -1750,6 +1771,9 @@ pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
         };
         compute::plan(comp, inputs, &input)
     });
+    if let Some(op) = comp.sweep_state(id).map(SweepState::operation) {
+        record_faces(comp, id, op);
+    }
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {

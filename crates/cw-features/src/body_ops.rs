@@ -504,10 +504,9 @@ pub(crate) fn recompute_with(
         return;
     };
     inputs.restore(comp, feature);
-    match plan(comp, &inputs) {
-        Ok(planned) => {
-            let _ = apply_planned(comp, feature, planned);
-        }
+    comp.clear_body_result(feature);
+    match plan(comp, &inputs).and_then(|outcome| apply_planned(comp, feature, outcome)) {
+        Ok(()) => {}
         Err(err) => {
             comp.set_result_bodies(feature, Vec::new());
             if let Some(f) = comp.feature_mut(feature) {

@@ -2957,7 +2957,11 @@ mod sweep_compute {
         let up = Curve3D::Line(Line3D::create(Point3::ORIGIN, turn).unwrap());
         let mut c = sweep(vec![up.clone()]);
         check(&bodies(&c)[0].1, true, 3., 14., [6, 12, 8]);
-        let id = SweepFeatures::new(&c).item(0).unwrap().id();
+        let sweep_feature = SweepFeatures::new(&c).item(0).unwrap();
+        assert_eq!(sweep_feature.start_faces().len(), 1);
+        assert_eq!(sweep_feature.end_faces().len(), 1);
+        assert_eq!(sweep_feature.side_faces().len(), 4);
+        let id = sweep_feature.id();
         let param = c.sweep_state(id).unwrap().along_distance();
         let units = c.document_units().clone();
         c.set_parameter_expression(param, "0.5", &units).unwrap();

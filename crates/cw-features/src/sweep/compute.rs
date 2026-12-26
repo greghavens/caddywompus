@@ -179,8 +179,13 @@ pub(super) fn plan(
             if closed && crate::polyhedral::newell(&points).dot(u) < 0. {
                 points.reverse();
             }
-            let first = points.iter().map(|p| *p + shift).collect();
-            let rings = stations(&path, from, to, first)?;
+            let first: Vec<Point3> = points.iter().map(|p| *p + shift).collect();
+            let rings = if path.segments.len() == 1 {
+                let last = first.iter().map(|p| *p + u * (to - from)).collect();
+                vec![first, last]
+            } else {
+                stations(&path, from, to, first)?
+            };
             finish(sections::polygon(&rings, closed, solid)?)
         }
         Some(ProfileShape::Circle { center, radius })
