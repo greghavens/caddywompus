@@ -46,6 +46,7 @@
 // "Pipe1", "Pipe2", …. `setThickness` returns Result (the gate fails with
 // code 3) where the API returns bool.
 
+mod compute;
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -864,6 +865,9 @@ fn create_pipe(
     // (code 3).
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = compute::plan(comp, &inputs, input)?;
+
     // The four parameters in PIPE_ROLES order. The path fractions are
     // unitless and written as generated from their values: AgainstDistance is
     // distanceOne; AlongDistance is distanceOne too on an open path, and on a
@@ -904,7 +908,9 @@ fn create_pipe(
     if comp.is_parametric_component() {
         let state = PipeState::new(input, &param_ids);
         comp.set_pipe_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
 
     Ok(id)
 }
@@ -915,10 +921,37 @@ fn section_unit() -> cw_units::ComplexUnit {
     cw_units::UnitContext::for_system(cw_units::UnitSystem::MillimeterGram).length
 }
 
+pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.pipe_state(id) else {
+            return Ok(None);
+        };
+        let read = |p| {
+            comp.params()
+                .value(p, comp.document_units())
+                .map(ValueInput::Real)
+        };
+        let input = PipeFeatureInput {
+            operation: state.operation,
+            path: state.path.clone(),
+            section_type: state.section_type,
+            is_hollow: state.is_hollow,
+            participant_bodies: state.participant_bodies.clone(),
+            section_size: read(state.section_size)?,
+            section_thickness: read(state.section_thickness)?,
+            distance_one: read(state.against_distance)?,
+            distance_two: read(state.along_distance)?,
+            ..PipeFeatureInput::default()
+        };
+        compute::plan(comp, inputs, &input)
+    });
+}
+
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    recompute(comp, id);
 }
 
 // ---------------------------------------------------------------------------
