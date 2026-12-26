@@ -312,3 +312,101 @@ impl Configuration {
         Ok(PostedSheet { output: dest, log })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn temp() -> Workspace {
+        let p = std::env::temp_dir().join(format!("cw sheet {}", uuid::Uuid::new_v4()));
+        fs::create_dir(&p).unwrap();
+        Workspace(p)
+    }
+    fn sheet() -> ResultSheet {
+        ResultSheet {
+            label: "Nest.1".into(),
+            packaging: String::new(),
+            lower: (0., 0., 0.),
+            upper: (100., 100., 1.),
+            thickness: 1.,
+            stack: 1,
+            quantity: 1,
+            costs: Default::default(),
+            items: vec![],
+            result_file: "[[[0,0],[1,0],[1,1]]]".into(),
+            working_model: None,
+        }
+    }
+    fn config() -> Value {
+        json!({"Label":"Test","OutputFileExtension":".nc","TemplateDir":"templates","DefaultOutputDir":"result","Parameters":[
+ {"Id":"@speed","Type":"Integer","DefaultValue":100},
+ {"Id":"@tool","Type":"Enumeration","EnumerationType":"String","Options":[{"Value":"X"},{"Value":"Y"}],"Value":"Y"},
+ {"Id":"@length","Type":"Double","OutputUnit":"in","Magnitude":"Length","DefaultValue":25.4}],
+ "Actions":[
+ {"Type":"StringReplace","File":"header","RegexRules":[{"Regex":"F[0-9]+","Parameter":"@speed"}]},
+ {"Type":"Exec","Executable":"test","WorkingDir":"working-dir","Arguments":"input-file-name output-file-name @tool","EnvironmentVars":["LEN=@length"]},
+ {"Type":"StringReplace","File":"output-file-name","RegexRules":[{"Regex":"PART","Parameter":"sheet-name"}]}]})
+    }
+    #[test]
+    fn replacement_and_execution() {
+        let dir = temp();
+        let path = dir.0.join("config.json");
+        fs::create_dir(dir.0.join("templates")).unwrap();
+        let header = dir.0.join("templates/header");
+        fs::write(&header, "F20").unwrap();
+        fs::write(&path, config().to_string()).unwrap();
+        let mut c = Configuration::load(&path).unwrap();
+        c.set("@speed", json!(120)).unwrap();
+        assert!(c.set("@tool", json!("Z")).is_err());
+        let output = c
+            .post_sheet(&sheet(), None, |inv| {
+                assert_eq!(inv.arguments, "Nest_1.MSI Nest_1.nc Y");
+                assert!((inv.environment["LEN"].parse::<f64>().unwrap() - 1.).abs() < 1e-12);
+                assert_eq!(
+                    fs::read_to_string(inv.directory.join("header")).unwrap(),
+                    "120"
+                );
+                assert_eq!(
+                    fs::read_to_string(inv.directory.join("Nest_1.MSI")).unwrap(),
+                    sheet().result_file
+                );
+                assert!(inv.directory.join("workdir.DIR").exists());
+                fs::write(inv.directory.join("Nest_1.nc"), "PART").unwrap();
+                Ok("ok".into())
+            })
+            .unwrap();
+        assert_eq!(output.log, "ok");
+        assert_eq!(fs::read_to_string(output.output).unwrap(), "Nest_1");
+        assert_eq!(fs::read_to_string(header).unwrap(), "F20");
+        assert_eq!(fs::read_dir(dir.0.join("result")).unwrap().count(), 1);
+    }
+    #[test]
+    fn reject_invalid_and_stale_output() {
+        let mut j = config();
+        j["Parameters"][2]["OutputUnit"] = json!("deg");
+        assert!(Configuration::parse(&j.to_string()).is_err());
+        let dir = temp();
+        let file = dir.0.join("Nest_1.nc");
+        fs::write(&file, "previous").unwrap();
+        let c=Configuration::parse(r#"{"Label":"test","OutputFileExtension":"nc","Parameters":[],"Actions":[{"Type":"Exec","Executable":"test"}]}"#).unwrap();
+        assert!(
+            c.post_sheet(&sheet(), Some(&dir.0), |_| Ok(String::new()))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "previous");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn local_host_handles_spaces_without_a_shell() {
+        let dir = temp();
+        let c=Configuration::parse(r#"{"Label":"copy","OutputFileExtension":"out","Parameters":[],"Actions":[{"Type":"Exec","Executable":"/bin/cp","Arguments":"\"input-file-path\" \"output-file-path\""}]}"#).unwrap();
+        let posted = c
+            .post_sheet(&sheet(), Some(&dir.0), Invocation::execute)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(posted.output).unwrap(),
+            sheet().result_file
+        );
+    }
+}
