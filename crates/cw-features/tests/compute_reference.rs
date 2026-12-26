@@ -3098,6 +3098,16 @@ mod loft_compute {
         );
     }
 
+    // Spline face areas use adaptive boundary quadrature. Its requested
+    // accuracy is 0.01, while the volume integrator runs at higher precision.
+    #[track_caller]
+    fn check_patch(m: &BodyMeasure, volume: f64, area: f64, counts: [usize; 3]) {
+        assert!(m.is_solid);
+        assert!((m.volume - volume).abs() < TOL * volume, "{m:?}");
+        assert!((m.area - area).abs() < 1e-4 * area, "{m:?}");
+        assert_eq!([m.faces, m.edges, m.vertices], counts);
+    }
+
     #[test]
     fn three_round_sections() {
         let c = loft(
@@ -3105,9 +3115,8 @@ mod loft_compute {
             true,
             false,
         );
-        check(
+        check_patch(
             &bodies(&c)[0].1,
-            true,
             18.011797880582,
             35.833614330708,
             [3, 3, 2],
@@ -3121,9 +3130,8 @@ mod loft_compute {
             true,
             false,
         );
-        check(
+        check_patch(
             &bodies(&c)[0].1,
-            true,
             22.933333333333,
             45.624773783694,
             [6, 12, 8],
@@ -3141,9 +3149,8 @@ mod loft_compute {
             closed: true,
         };
         let c = loft(vec![square(0., 0., 1.), top], true, false);
-        check(
+        check_patch(
             &bodies(&c)[0].1,
-            true,
             7.218951416497,
             23.593997865498,
             [6, 12, 8],
