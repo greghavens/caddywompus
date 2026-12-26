@@ -12,6 +12,7 @@ pub mod print_setting_library;
 pub mod script;
 pub mod slice;
 pub mod support;
+pub mod warp;
 
 use cw_math::{BoundingBox3, Point3};
 
