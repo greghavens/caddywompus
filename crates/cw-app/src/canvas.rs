@@ -1482,6 +1482,7 @@ impl Shell {
                 rect,
                 selected,
                 overlay: Some(overlay),
+                graphics: doc.graphics_instances(),
                 background: env.background,
                 edge: model_edge,
                 colors: (0..count).map(color).collect(),

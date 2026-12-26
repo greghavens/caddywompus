@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, Pos2};
 use std::rc::Rc;
 
 pub(crate) struct Capture {
+    pub graphics: crate::custom_graphics::GraphicsInstances,
     pub overlay: Option<crate::canvas::Overlay>,
     pub meshes: Rc<BodyMeshes>,
     pub scene: SceneOrientation,
@@ -81,6 +82,8 @@ impl GraphicsView for Capture {
                 self.edge,
                 &|i| self.colors.get(i).copied().flatten(),
             );
+            self.graphics
+                .paint(ui.painter(), &self.camera, rect, Pos2::ZERO, self.edge);
             if let Some(overlay) = &self.overlay {
                 overlay.paint(
                     ui.painter(),
@@ -93,7 +96,7 @@ impl GraphicsView for Capture {
                 );
             }
         });
-        // Body painting uses only vertex colors, with no texture uploads.
+        // Text samples the font atlas directly. No GPU uploads are needed.
         frame.textures_delta.clear();
         // Supersample the opaque body triangles and strokes. Averaging
         // premultiplied samples keeps the transparent silhouette clean.
@@ -106,12 +109,18 @@ impl GraphicsView for Capture {
             self.background
         };
         let mut pixels = vec![clear; w * h];
+        let mut atlas = None;
         for clipped in ctx.tessellate(frame.shapes, frame.pixels_per_point) {
             if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
                 for ids in mesh.indices.as_chunks::<3>().0 {
                     let v = ids.map(|i| mesh.vertices[i as usize]);
                     let points = v.map(|p| p.pos * scale as f32);
-                    fill(&mut pixels, w, points, v[0].color);
+                    let texture = if v.iter().any(|p| p.uv != egui::epaint::WHITE_UV) {
+                        Some(&*atlas.get_or_insert_with(|| ctx.fonts(|f| f.image())))
+                    } else {
+                        None
+                    };
+                    fill(&mut pixels, w, points, v, texture);
                 }
             }
         }
@@ -140,7 +149,13 @@ impl GraphicsView for Capture {
 
 // Intersect each pixel-center scan line with the two crossing sides.
 // Half-open intervals let adjacent triangles share their common boundary.
-fn fill(pixels: &mut [Color32], width: usize, points: [Pos2; 3], color: Color32) {
+fn fill(
+    pixels: &mut [Color32],
+    width: usize,
+    points: [Pos2; 3],
+    vertices: [egui::epaint::Vertex; 3],
+    texture: Option<&egui::ColorImage>,
+) {
     if points.iter().any(|p| !p.is_finite()) {
         return;
     }
@@ -161,12 +176,39 @@ fn fill(pixels: &mut [Color32], width: usize, points: [Pos2; 3], color: Color32)
         let lo = start(left.min(right)).min(width);
         let hi = start(left.max(right)).min(width);
         let span = &mut pixels[row * width + lo..row * width + hi];
-        if color.a() == 255 {
-            span.fill(color)
-        } else {
-            for pixel in span {
-                *pixel = pixel.blend(color);
+        let color = vertices[0].color;
+        if texture.is_none() && vertices.iter().all(|v| v.color == color) {
+            if color.a() == 255 {
+                span.fill(color)
+            } else {
+                for pixel in span {
+                    *pixel = pixel.blend(color)
+                }
             }
+            continue;
+        }
+        let [o, u, v] = points;
+        let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+        let det = cross(u - o, v - o);
+        if det == 0. {
+            continue;
+        }
+        for (i, pixel) in span.iter_mut().enumerate() {
+            let d = egui::pos2((lo + i) as f32 + 0.5, y) - o;
+            let f = cross(d, v - o) / det;
+            let g = cross(u - o, d) / det;
+            let weights = [1. - f - g, f, g];
+            let mix =
+                |values: [f32; 3]| weights.iter().zip(values).map(|(w, v)| w * v).sum::<f32>();
+            let alpha = texture.map_or(1., |atlas| {
+                let [width, height] = atlas.resolution;
+                let x = (mix(vertices.map(|v| v.uv.x)) * width as f32) as usize;
+                let y = (mix(vertices.map(|v| v.uv.y)) * height as f32) as usize;
+                f32::from(atlas.pixels[y.min(height - 1) * width + x.min(width - 1)].a()) / 255.
+            });
+            let [r, g, b, a] = [0, 1, 2, 3]
+                .map(|k| (mix(vertices.map(|v| f32::from(v.color[k]))) * alpha).round() as u8);
+            *pixel = pixel.blend(Color32::from_rgba_premultiplied(r, g, b, a));
         }
     }
 }
@@ -194,6 +236,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = Capture {
+            graphics: Default::default(),
             overlay: None,
             meshes: Rc::new(meshes),
             scene,

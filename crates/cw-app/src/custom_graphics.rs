@@ -10,6 +10,7 @@ use cw_render::graphics::{
     ColorEffect, CustomGraphicsCoordinates, CustomGraphicsGroups, Drawable, EntityAttributes,
 };
 use eframe::egui::{self, Color32, Pos2, Stroke};
+use std::rc::Rc;
 
 impl OpenDocument {
     /// Transient graphics for this component, shared by its visible occurrences.
@@ -20,10 +21,9 @@ impl OpenDocument {
         self.design()
             .component_name(component)
             .map_err(|e| cw_render::ApiError::bad_call(e.to_string()))?;
-        Ok(self
-            .graphics
-            .entry(component)
-            .or_insert_with(|| CustomGraphicsGroups::new(None)))
+        let tree = self.graphics.entry(component).or_default();
+        Rc::get_mut(tree)
+            .ok_or_else(|| cw_render::ApiError::bad_call("graphics are being displayed"))
     }
 
     pub(crate) fn paint_graphics(
@@ -34,20 +34,19 @@ impl OpenDocument {
         origin: Pos2,
         base: Color32,
     ) {
+        self.graphics_instances()
+            .paint(painter, camera, rect, origin, base);
+    }
+
+    pub(crate) fn graphics_instances(&self) -> GraphicsInstances {
+        let mut instances = Vec::new();
         if self.graphics.is_empty() {
-            return;
+            return GraphicsInstances(instances);
         }
-        let view = View {
-            camera,
-            rect,
-            origin,
-            base,
-        };
-        let mut draw = Vec::new();
         let d = self.design();
         let root = d.root_component_key();
         if let Some(tree) = self.graphics.get(&root) {
-            view.collect(tree, Matrix4::IDENTITY, &mut draw);
+            instances.push((Rc::clone(tree), Matrix4::IDENTITY));
         }
         if self.graphics.keys().any(|k| *k != root) {
             for path in d.component_all_occurrences(root).unwrap_or_default() {
@@ -57,9 +56,35 @@ impl OpenDocument {
                     && let Ok(t) = d.occurrence_transform2(&path)
                     && let Ok(m) = Matrix4::from_array(&t)
                 {
-                    view.collect(tree, m, &mut draw);
+                    instances.push((Rc::clone(tree), m));
                 }
             }
+        }
+        GraphicsInstances(instances)
+    }
+}
+
+/// Occurrences share their component's graphics for the duration of one frame.
+#[derive(Default)]
+pub(crate) struct GraphicsInstances(Vec<(Rc<CustomGraphicsGroups>, Matrix4)>);
+impl GraphicsInstances {
+    pub(crate) fn paint(
+        &self,
+        painter: &egui::Painter,
+        camera: &Camera,
+        rect: ViewRect,
+        origin: Pos2,
+        base: Color32,
+    ) {
+        let view = View {
+            camera,
+            rect,
+            origin,
+            base,
+        };
+        let mut draw = Vec::new();
+        for (tree, m) in &self.0 {
+            view.collect(tree, *m, &mut draw);
         }
         draw.sort_by_key(|item| item.style.priority);
         for item in draw {

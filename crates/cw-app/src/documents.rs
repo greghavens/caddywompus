@@ -123,7 +123,7 @@ pub struct OpenDocument {
     pub workspace: String,
     pub(crate) graphics: std::collections::BTreeMap<
         cw_design::types::ComponentKey,
-        cw_render::graphics::CustomGraphicsGroups,
+        std::rc::Rc<cw_render::graphics::CustomGraphicsGroups>,
     >,
     /// Scene settings, environments and lights for this design.
     pub render: cw_render::render::RenderManager,
