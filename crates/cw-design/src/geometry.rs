@@ -668,6 +668,8 @@ pub enum BodyOperation {
 /// The geometric inputs of a feature entry, besides its parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FeatureGeometry {
+    /// A base feature holding one imported solid in the local B-Rep exchange format.
+    ImportedBody(Vec<u8>),
     /// An extrude of a sketch profile.
     Extrude {
         /// The sketch entry index.
@@ -1067,6 +1069,11 @@ pub(crate) fn build_bodies<'a>(
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
         match f.geometry {
+            FeatureGeometry::ImportedBody(bytes) => {
+                if let Ok(imported) = cw_brep::bodies_from_bytes(bytes) {
+                    bodies.extend(imported);
+                }
+            }
             FeatureGeometry::Extrude {
                 sketch: s,
                 profile,
@@ -1678,7 +1685,7 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
 }
 
 /// Whether two bodies' boxes overlap (touching counts).
-fn boxes_meet(a: &BRepBody, b: &BRepBody) -> bool {
+pub(crate) fn boxes_meet(a: &BRepBody, b: &BRepBody) -> bool {
     let (a, b) = (a.bounding_box(), b.bounding_box());
     const TOL: f64 = 1e-7;
     a.min.x <= b.max.x + TOL

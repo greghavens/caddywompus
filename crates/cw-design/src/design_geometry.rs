@@ -643,6 +643,21 @@ impl Design {
         })
     }
 
+    /// Freeze the supplied transient body into a base feature of the active component.
+    pub fn add_imported_body(&mut self, body: &BRepBody) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let bytes = cw_brep::bodies_to_bytes(std::slice::from_ref(body))
+                .map_err(|e| DesignError::bad_call(e.to_string()))?;
+            self.add_feature_with_geometry(
+                FeatureClass::BaseFeature,
+                &[],
+                &[],
+                FeatureGeometry::ImportedBody(bytes),
+            )
+        })
+    }
+
     /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
     /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
     /// step.
@@ -906,5 +921,32 @@ impl Design {
             .map(|e| e.index)
             .ok_or_else(|| DesignError::internal("the feature was not added"))?;
         Ok(self.state.entry_key(index))
+    }
+}
+
+#[cfg(test)]
+mod imported_body_tests {
+    use super::*;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+    #[test]
+    fn imported_body_follows_marker_and_archive() {
+        let mut design = Design::new_parametric();
+        let bbox =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2., 3., 4.)
+                .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&bbox).unwrap();
+        let feature = design.add_imported_body(&body).unwrap();
+        assert_eq!(design.feature_bodies(feature).unwrap().len(), 1);
+        assert_eq!(design.solid_bodies()[0].bounding_box(), body.bounding_box());
+        design.set_marker_position(0).unwrap();
+        assert!(design.solid_bodies().is_empty());
+        design.set_marker_position(1).unwrap();
+        let data = crate::document::export_f3d_bytes(&design).unwrap();
+        let restored = crate::document::import_f3d_bytes(&data).unwrap();
+        assert_eq!(
+            restored.solid_bodies()[0].bounding_box(),
+            body.bounding_box()
+        );
     }
 }

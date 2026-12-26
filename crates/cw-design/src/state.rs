@@ -973,6 +973,9 @@ impl State {
                     .filter(|e| matches!(e.data, EntryData::Feature { .. }))
                     .map(|e| e.index)
                     .ok_or_else(|| DesignError::internal("geometry without a new feature"))?;
+                if matches!(geometry, crate::geometry::FeatureGeometry::ImportedBody(_)) {
+                    self.held_bodies.insert(index, 1);
+                }
                 self.feature_geometry.insert(index, geometry.clone());
             }
             Op::AddSketchDimension {
