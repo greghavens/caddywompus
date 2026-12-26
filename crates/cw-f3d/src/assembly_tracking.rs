@@ -17,7 +17,8 @@
 //!    identifier, which is dropped when it takes the identifier of the design object it tracks:
 //!    that id is used but nothing is saved under it. Component instances the walk does not
 //!    reach follow, in their root's order.
-//! 4. Change data with zero GUIDs for the tracked entities still without any: the sketches and
+//! 4. In a document stored in an older format than 2707's own, change data with zero GUIDs
+//!    for the tracked entities still without any: the sketches and
 //!    construction geometries (joint origins included) the segment's set-up visits, the
 //!    tracking instances, then the tracking components with their component's revision GUID.
 //!    2707 visits these through sets ordered by address, so their order varies between its runs;
@@ -35,6 +36,7 @@ use crate::asset_migrate::{MigratedPart, MigratedRecord, MigratedRecords};
 use crate::creation::{CreatedObject, fresh_record};
 use crate::design::Design;
 use crate::error::{F3dError, Result};
+use crate::manifest::FORMAT_CONSTANT_2707;
 use crate::members::{Encoding, Object, Value, schema};
 use crate::migrate::{Field, fresh_part};
 use crate::prefix::{Place, Reference};
@@ -69,7 +71,7 @@ const MANAGED: &str = "CB844AB6-240D-4fc9-9C9F-3679DC896D6F";
 const BODY: &str = "D3937028-C20C-4E65-B010-94AD418A5C20";
 const SKETCH: &str = "44A64366-4BD3-4B24-881A-F94C206E8F2D";
 const WORK_GEOMETRY: &str = "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40";
-const COMPONENT_BASE: &str = "EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA";
+pub(crate) const COMPONENT_BASE: &str = "EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA";
 const COMPONENT_INSTANCE: &str = "D4CBC599-0FFB-4d32-BF14-A7F0AFA25013";
 const COMPONENT_INSTANCES: &str = "21F379C8-CAFD-4985-B461-767673A4C502";
 
@@ -109,6 +111,7 @@ const ROOT_ID: Field = Field::Slot(0);
 const ROOTED: Field = Field::Slot(1);
 const TABLE_ENTRIES: Field = Field::Slot(0);
 const TABLE_ASSET_REVISION: Field = Field::Slot(1);
+const TABLE_REVISION: Field = Field::Slot(2);
 const TABLE_CHANGE_REVISIONS: Field = Field::Slot(5);
 const DATA_REVISIONS: Field = Field::Slot(0);
 const DATA_IDENTIFIER: Field = Field::Slot(0);
@@ -133,7 +136,7 @@ const SKETCH_IDENTIFIER: Field = Field::Slot(21);
 const GEOMETRY_IDENTIFIER: Field = Field::Slot(8);
 const GEOMETRY_IS_ORIGIN: Field = Field::Slot(1);
 const BASE_INSTANCES: Field = Field::Slot(4);
-const BASE_REVISION: Field = Field::Slot(5);
+pub(crate) const BASE_REVISION: Field = Field::Slot(5);
 const BASE_NAME: Field = Field::Slot(6);
 const BASE_TRACKING: Field = Field::Slot(10);
 const INSTANCE_TARGET_COMPONENT: Field = Field::Slot(2);
@@ -143,7 +146,10 @@ const INSTANCES_TRACKING: Field = Field::Slot(0);
 /// Create the assembly-tracking segment, with id `segment_id`, for the design segment `design`
 /// whose migrated records are `records`, in a sub-asset whose manifest records
 /// `manifest_revision` and version id `asset_revision`; the design objects get their references
-/// to the tracking objects.
+/// to the tracking objects. The segment takes the sub-asset's next segment id: the manifest's
+/// [`counter2`](crate::manifest::SubAssetManifest::counter2) in the 2707 grammar, its
+/// [`counter`](crate::manifest::SubAssetManifest::counter) in the old one, which stores that
+/// value there alone.
 ///
 /// # Errors
 ///
@@ -239,43 +245,61 @@ pub fn create_assembly_tracking(
         }
     }
 
-    // 4. the entries of the entities still without one
-    let mut visited = Vec::new();
-    for (id, m) in records.iter_mut() {
-        if let Some(p) = m.part_mut(WORK_GEOMETRY) {
-            if matches!(p.get(GEOMETRY_IS_ORIGIN), Some(Value::Bool(o)) if *o != 0) {
-                continue;
+    // 4. the entries of the entities still without one: made as each entity is set up, when
+    // the table already exists then, which is only so in a document stored in an older format
+    // than the current one, whose loading runs the asset's initialisation (which creates the
+    // table) first
+    if manifest_revision < FORMAT_CONSTANT_2707 {
+        let mut visited = Vec::new();
+        for (id, m) in records.iter_mut() {
+            if let Some(p) = m.part_mut(WORK_GEOMETRY) {
+                if matches!(p.get(GEOMETRY_IS_ORIGIN), Some(Value::Bool(o)) if *o != 0) {
+                    continue;
+                }
+                if wide(p.get(GEOMETRY_IDENTIFIER)).is_empty() {
+                    p.set(
+                        GEOMETRY_IDENTIFIER,
+                        Value::Wide(identifier_of(design_segment, *id).into()),
+                    )?;
+                }
+                visited.push((wide(p.get(GEOMETRY_IDENTIFIER)), GEOMETRY_CHANGES));
+            } else if let Some(p) = m.part(SKETCH) {
+                visited.push((wide(p.get(SKETCH_IDENTIFIER)), SKETCH_CHANGES));
             }
-            if wide(p.get(GEOMETRY_IDENTIFIER)).is_empty() {
-                p.set(
-                    GEOMETRY_IDENTIFIER,
-                    Value::Wide(identifier_of(design_segment, *id).into()),
-                )?;
+        }
+        for (identifier, changes) in visited {
+            if !identifier.is_empty() && !b.entries.contains_key(&identifier) {
+                b.data(&identifier, changes, NIL)?;
             }
-            visited.push((wide(p.get(GEOMETRY_IDENTIFIER)), GEOMETRY_CHANGES));
-        } else if let Some(p) = m.part(SKETCH) {
-            visited.push((wide(p.get(SKETCH_IDENTIFIER)), SKETCH_CHANGES));
         }
-    }
-    for (identifier, changes) in visited {
-        if !identifier.is_empty() && !b.entries.contains_key(&identifier) {
-            b.data(&identifier, changes, NIL)?;
+        for (design_id, _) in walk.instances.clone() {
+            let identifier = identifier_of(design_segment, design_id);
+            if !b.entries.contains_key(&identifier) {
+                b.data(&identifier, ASSEMBLY_CHANGES, NIL)?;
+            }
         }
-    }
-    for (design_id, _) in walk.instances.clone() {
-        let identifier = identifier_of(design_segment, design_id);
-        if !b.entries.contains_key(&identifier) {
-            b.data(&identifier, ASSEMBLY_CHANGES, NIL)?;
+        let mut changed = false;
+        for (design_id, _) in walk.components.clone() {
+            let identifier = identifier_of(design_segment, design_id);
+            let revision = records
+                .get(&design_id)
+                .and_then(|m| m.part(COMPONENT_BASE))
+                .map_or_else(|| NIL.to_owned(), |p| uuid(p.get(BASE_REVISION)));
+            if !b.entries.contains_key(&identifier) {
+                let stored = design
+                    .record_by_id(design_id)
+                    .ok_or_else(|| invalid(format!("missing component {design_id}")))?;
+                let previous = stored_revision(design, &stored, manifest_revision)?;
+                let data = b.data(&identifier, ASSEMBLY_CHANGES, &previous)?;
+                if previous != revision {
+                    // The unaffected entries retain the pre-migration revision.
+                    stamp_changes(b.get(data)?, CHANGE_DATA, DATA_REVISIONS, &previous)?;
+                    changed = true;
+                }
+            }
         }
-    }
-    for (design_id, _) in walk.components.clone() {
-        let identifier = identifier_of(design_segment, design_id);
-        let revision = records
-            .get(&design_id)
-            .and_then(|m| m.part(COMPONENT_BASE))
-            .map_or_else(|| NIL.to_owned(), |p| uuid(p.get(BASE_REVISION)));
-        if !b.entries.contains_key(&identifier) {
-            b.data(&identifier, ASSEMBLY_CHANGES, &revision)?;
+        if changed {
+            stamp_changes(b.get(table_id)?, TABLE, TABLE_CHANGE_REVISIONS, NIL)?;
         }
     }
 
@@ -726,7 +750,7 @@ impl Builder {
     }
 }
 
-/// The revision GUID a body or sketch stored: its one GUID member, zero when its stored version
+/// The revision GUID a body, sketch or component stored: its one GUID member, zero when its stored version
 /// has none.
 fn stored_revision(
     design: &Design<'_>,
@@ -741,7 +765,10 @@ fn stored_revision(
         .chain(t.section.iter().flat_map(|s| s.2.iter()))
     {
         let e = &types[p.type_index as usize];
-        if e.id.as_bytes() != BODY.as_bytes() && e.id.as_bytes() != SKETCH.as_bytes() {
+        if ![BODY, SKETCH, COMPONENT_BASE]
+            .iter()
+            .any(|t| t.as_bytes() == e.id.as_bytes())
+        {
             continue;
         }
         let Some(layout) = schema(e.id.as_bytes()).and_then(|s| s.layout(e.version)) else {
@@ -754,6 +781,36 @@ fn stored_revision(
         }
     }
     Ok(NIL.to_owned())
+}
+
+/// Adding the default assembly context stamps properties and structure independently.
+/// The table also records its last change (structure) as its overall revision.
+fn stamp_changes(
+    record: &mut MigratedRecord,
+    kind: &str,
+    field: Field,
+    previous: &str,
+) -> Result<()> {
+    let structure = crate::migrators::random_uuid();
+    let values = ASSEMBLY_CHANGES
+        .iter()
+        .map(|&change| {
+            let stamp = match change {
+                "Properties" => crate::migrators::random_uuid(),
+                "StructureChange" => structure.clone(),
+                _ => previous.to_owned(),
+            };
+            Value::Pair(
+                Box::new(Value::Narrow(change.into())),
+                Box::new(Value::Uuid(stamp.into())),
+            )
+        })
+        .collect();
+    set_part(record, kind, field, Value::Seq(values))?;
+    if kind == TABLE {
+        set_part(record, TABLE, TABLE_REVISION, Value::Uuid(structure.into()))?;
+    }
+    Ok(())
 }
 
 /// A map from each of `changes` to `revision`.

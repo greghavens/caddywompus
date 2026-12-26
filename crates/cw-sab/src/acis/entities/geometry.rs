@@ -13,17 +13,6 @@ use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
 use super::{failed, invalid, unsupported};
 use crate::acis::Result;
 
-/// The corners of the box around a closed surface with no edges (a whole sphere or
-/// torus); nothing for other surfaces.
-pub fn closed_surface_extent(s: &Surface) -> Vec<Point3> {
-    let (o, r) = match s {
-        Surface::Sphere(sp) => (sp.origin(), sp.radius()),
-        Surface::Torus(tr) => (tr.origin(), tr.major_radius() + tr.minor_radius()),
-        _ => return Vec::new(),
-    };
-    vec![o - Vector3::new(r, r, r), o + Vector3::new(r, r, r)]
-}
-
 /// The curve of an edge from `p0` to `p1` running along `curve` (an unbounded or full
 /// curve trimmed to its vertices; the kernel wants the curve's parameter range to start
 /// at the start vertex and end at the end vertex). `closed` marks an edge that starts and
@@ -173,7 +162,9 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
                 // before it.
                 let a = n.extract(t0, range.end).map_err(fail)?;
                 let b = n.extract(range.start, t0).map_err(fail)?;
-                return Ok(Curve3D::Nurbs(join(&a, &b)?));
+                return Ok(Curve3D::Nurbs(
+                    join(&a, &b)?.with_kernel_periodic(n.is_kernel_periodic()),
+                ));
             }
             let t1 = curve
                 .parameter_at_point(p1)
@@ -229,14 +220,17 @@ fn join(a: &cw_geom::NurbsCurve3, b: &cw_geom::NurbsCurve3) -> Result<cw_geom::N
     }
 }
 
-/// The surface with the opposite normal, covering at least `points`.
+/// The surface with the opposite normal, covering at least `points`. A plane keeps its
+/// second direction and turns its first: the parameters the kernel itself works a
+/// reversed face in (its first parameter negated), so the face meshes as the kernel
+/// meshes it.
 ///
 /// # Errors
 /// A surface with no reversed form.
 pub fn reversed_surface(surface: &Surface, points: &[Point3]) -> Result<Surface> {
     match surface {
         Surface::Plane(p) => Ok(Surface::Plane(
-            Plane::create_using_directions(p.origin(), p.v_direction(), p.u_direction())
+            Plane::create_using_directions(p.origin(), -p.u_direction(), p.v_direction())
                 .map_err(|e| failed(format!("plane: {e}")))?,
         )),
         Surface::Nurbs(n) => Ok(Surface::Nurbs(transpose(n)?)),

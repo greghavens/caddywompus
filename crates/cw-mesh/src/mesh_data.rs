@@ -1,6 +1,6 @@
 //! The tessellation data model (§9): [`TriangleMesh`] (§9.3), [`TriangleMeshList`]
-//! (§9.4), [`PolygonMesh`] (§9.5), [`TextureImage`] (§9.6, hidden) and the
-//! [`TriangleMeshCalculator`] (§9.2).
+//! (§9.4), [`PolygonMesh`] (§9.5) and [`TextureImage`] (§9.6, hidden). The
+//! triangle mesh calculator of §9.2 is the B-Rep crate's, re-exported at the crate root.
 //!
 //! Coordinates are stored as `f32` (Fusion's mesh width — §7.1 `addByTriangleMeshData` narrows coordinates to 32-bit floats
 //! before storing, and the API exposes widened `double` views of the same
@@ -355,6 +355,14 @@ pub struct PolygonMesh {
     triangle_face_group_temp_ids: Vec<i32>,
     /// Per-node wall thickness, cm (§9.5 `wallThickness`).
     wall_thickness: Vec<f32>,
+    /// For an imported mesh: the node positions in the file's units and the
+    /// file-unit-to-cm scale. Normals are computed from these positions and then
+    /// divided by the scale, as the product keeps the file's geometry under a
+    /// scaling transform.
+    source: Option<(Vec<[f32; 3]>, f64)>,
+    /// Each face's material key (empty: no materials). Corners of faces with
+    /// different materials never share a display node.
+    face_materials: Vec<i32>,
 }
 
 impl PolygonMesh {
@@ -404,51 +412,60 @@ impl PolygonMesh {
     }
 
     /// The per-node normals (§9.5 `normalVectorsAsFloat`): exactly one per
-    /// node, derived from the stored geometry. Each face contributes its
-    /// area-weighted normal (the Newell vector of its corners, which follows
-    /// the winding) to every node it uses; each node's sum is normalised and
-    /// narrowed to `f32`. A node no face uses, or whose contributions cancel,
-    /// gets the zero vector. Faces with an out-of-range index are skipped.
+    /// node, derived from the stored geometry: the area-weighted sum of the unit
+    /// normals of the triangles using the node (see [`triangle_normal`]), in
+    /// triangle order, normalised and narrowed to `f32`. A node no triangle uses,
+    /// or whose sum is no longer than 1e-12, gets the zero vector.
     #[must_use]
     pub fn normal_vectors_as_float(&self) -> Vec<[f32; 3]> {
+        let triangles = self.triangles();
+        let normals = self.triangle_normals(&triangles);
         let mut sums = vec![[0.0_f64; 3]; self.nodes.len()];
-        let node = |i: i32| -> Option<[f64; 3]> {
-            let n = self.nodes.get(usize::try_from(i).ok()?)?;
-            Some([f64::from(n[0]), f64::from(n[1]), f64::from(n[2])])
-        };
-        for face in &self.faces {
-            let indices = face.indices();
-            let Some(corners) = indices.iter().map(|&i| node(i)).collect::<Option<Vec<_>>>() else {
-                continue;
-            };
-            let mut area = [0.0_f64; 3];
-            for (k, p) in corners.iter().enumerate() {
-                let q = corners[(k + 1) % corners.len()];
-                area[0] += p[1] * q[2] - p[2] * q[1];
-                area[1] += p[2] * q[0] - p[0] * q[2];
-                area[2] += p[0] * q[1] - p[1] * q[0];
-            }
-            for &i in indices {
-                let sum = &mut sums[i as usize];
-                for axis in 0..3 {
-                    sum[axis] += 0.5 * area[axis];
+        for (t, (n, area)) in triangles.iter().zip(&normals) {
+            for &v in t {
+                if let Some(sum) = usize::try_from(v).ok().and_then(|v| sums.get_mut(v)) {
+                    for axis in 0..3 {
+                        sum[axis] += area * n[axis];
+                    }
                 }
             }
         }
+        let scale = self.normal_geometry().1;
         sums.iter()
-            .map(|v| {
-                let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                if length > 0.0 && length.is_finite() {
-                    [
-                        (v[0] / length) as f32,
-                        (v[1] / length) as f32,
-                        (v[2] / length) as f32,
-                    ]
-                } else {
-                    [0.0, 0.0, 0.0]
-                }
+            .map(|v| scaled(normalised_f32(*v), scale))
+            .collect()
+    }
+
+    /// Every face as triangles, in face order: a triangle as it is, a quad as
+    /// `(a, b, c)`, `(a, c, d)`, an n-gon as the fan around its first node.
+    #[must_use]
+    pub fn triangles(&self) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
+        for face in &self.faces {
+            let i = face.indices();
+            for k in 1..i.len().saturating_sub(1) {
+                out.push([i[0], i[k], i[k + 1]]);
+            }
+        }
+        out
+    }
+
+    /// Each triangle's unit normal and area ([`triangle_normal`]); a triangle
+    /// with an out-of-range index gets the zero normal and zero area.
+    fn triangle_normals(&self, triangles: &[[i32; 3]]) -> Vec<([f64; 3], f64)> {
+        triangles
+            .iter()
+            .map(|t| match self.corners(*t) {
+                Some([a, b, c]) => triangle_normal(a, b, c),
+                None => ([0.0; 3], 0.0),
             })
             .collect()
+    }
+
+    fn corners(&self, t: [i32; 3]) -> Option<[[f32; 3]; 3]> {
+        let nodes = self.normal_geometry().0;
+        let node = |i: i32| usize::try_from(i).ok().and_then(|i| nodes.get(i)).copied();
+        Some([node(t[0])?, node(t[1])?, node(t[2])?])
     }
 
     /// The per-node normals as vectors (§9.5 `normalVectors`, `Vector3D[k]`).
@@ -460,13 +477,12 @@ impl PolygonMesh {
             .collect()
     }
 
-    /// The triangle count (§9.5 `triangleCount`).
+    /// The triangle count (§9.5 `triangleCount`): the triangles of
+    /// [`triangle_node_indices`](Self::triangle_node_indices), so quads and n-gons
+    /// count with the triangles of their fans.
     #[must_use]
     pub fn triangle_count(&self) -> usize {
-        self.faces
-            .iter()
-            .filter(|f| matches!(f, PolygonFace::Triangle(_)))
-            .count()
+        self.triangles().len()
     }
 
     /// The quad count (§9.5 `quadCount`).
@@ -488,17 +504,12 @@ impl PolygonMesh {
             .count()
     }
 
-    /// The triangle connectivity, `int[3·triangleCount]` (§9.5
-    /// `triangleNodeIndices`).
+    /// The triangle connectivity (§9.5 `triangleNodeIndices`): every face as
+    /// triangles ([`triangles`](Self::triangles)), so a quad appears here as its
+    /// two triangles as well as in [`quad_node_indices`](Self::quad_node_indices).
     #[must_use]
     pub fn triangle_node_indices(&self) -> Vec<i32> {
-        let mut out = Vec::new();
-        for face in &self.faces {
-            if let PolygonFace::Triangle(t) = face {
-                out.extend_from_slice(t);
-            }
-        }
-        out
+        self.triangles().into_iter().flatten().collect()
     }
 
     /// The quad connectivity, `int[4·quadCount]` (§9.5 `quadNodeIndices`).
@@ -605,38 +616,278 @@ impl PolygonMesh {
     pub fn reverse_triangles_in_groups(&mut self, temp_ids: &[i32]) -> &Self {
         let mut ordinal = 0;
         for face in &mut self.faces {
-            if let PolygonFace::Triangle(_) = face {
-                if self
-                    .triangle_face_group_temp_ids
-                    .get(ordinal)
+            let count = face.sides().saturating_sub(2);
+            let selected = (ordinal..ordinal + count).any(|k| {
+                self.triangle_face_group_temp_ids
+                    .get(k)
                     .is_some_and(|id| temp_ids.contains(id))
-                {
-                    face.reverse();
-                }
-                ordinal += 1;
+            });
+            if selected {
+                face.reverse();
             }
+            ordinal += count;
         }
         self
     }
 
-    /// The display form of this mesh (§9.3 `TriangleMesh`): the same nodes in
-    /// the same order with their derived normals, the triangles as stored,
-    /// and each quad or n-gon split into a fan of triangles around its first
-    /// node, in face order.
+    /// Records the file-unit positions of an imported mesh and the scale from
+    /// file units to cm (see [`normal_vectors_as_float`](Self::normal_vectors_as_float)).
+    pub fn set_import_source(&mut self, nodes: Vec<[f32; 3]>, cm_per_unit: f64) -> &Self {
+        self.source = Some((nodes, cm_per_unit));
+        self
+    }
+
+    /// Records each face's material key (see
+    /// [`to_triangle_mesh`](Self::to_triangle_mesh)).
+    pub fn set_face_materials(&mut self, materials: Vec<i32>) -> &Self {
+        self.face_materials = materials;
+        self
+    }
+
+    /// The positions normals are computed from, and the factor the normals are
+    /// multiplied by afterwards.
+    fn normal_geometry(&self) -> (&[[f32; 3]], Option<f64>) {
+        match &self.source {
+            Some((nodes, scale)) if nodes.len() == self.nodes.len() => (nodes, Some(1.0 / scale)),
+            _ => (&self.nodes, None),
+        }
+    }
+
+    /// The display form of this mesh (§9.3 `TriangleMesh`).
+    ///
+    /// It starts with every node, in order, carrying its node normal. The
+    /// triangles ([`triangles`](Self::triangles)) are then visited in order and
+    /// each corner gets its *corner normal*: the node normal, unless the node lies
+    /// on a hard edge (see below), in which case the normal of the corner's wedge.
+    /// The first corner seen at a node takes the node's own entry (its normal
+    /// becomes the corner normal); a later corner reuses an entry of that node
+    /// with exactly the same normal, or appends a copy of the node with its own
+    /// normal. The display mesh carries no texture coordinates.
+    ///
+    /// An edge is hard when exactly two triangles share it and either both run
+    /// along it in the same direction, or their normals (unnormalised cross
+    /// products, neither degenerate) meet at more than 45 degrees. Around a node
+    /// with a hard edge, the triangles joined through edges at the node that are
+    /// not hard form wedges; a wedge's normal is the area-weighted sum of its
+    /// triangles' unit normals, normalised.
     #[must_use]
     pub fn to_triangle_mesh(&self) -> TriangleMesh {
+        let triangles = self.triangles();
+        let normals = self.triangle_normals(&triangles);
+        let node_normals = self.normal_vectors_as_float();
+        let corner_normals = self.corner_normals(&triangles, &normals, &node_normals);
         let mut out = TriangleMesh::new();
-        for &node in &self.nodes {
-            out.add_node(node);
+        out.nodes = self.nodes.clone();
+        out.normals = node_normals.clone();
+        let materials = self.triangle_materials();
+        let mut entry_material: Vec<i32> = vec![-1; self.nodes.len()];
+        let mut entries: Vec<Vec<i32>> = vec![Vec::new(); self.nodes.len()];
+        let mut indices = Vec::with_capacity(triangles.len() * 3);
+        for ((t, corner), &material) in triangles.iter().zip(&corner_normals).zip(&materials) {
+            for (&v, &normal) in t.iter().zip(corner) {
+                let Some(list) = usize::try_from(v).ok().and_then(|v| entries.get_mut(v)) else {
+                    indices.push(v);
+                    continue;
+                };
+                let found = list.iter().copied().find(|&e| {
+                    let have = out.normals[e as usize];
+                    have[0] == normal[0]
+                        && have[1] == normal[1]
+                        && have[2] == normal[2]
+                        && entry_material[e as usize] == material
+                });
+                let entry = match (list.is_empty(), found) {
+                    (true, _) => {
+                        out.normals[v as usize] = normal;
+                        entry_material[v as usize] = material;
+                        list.push(v);
+                        v
+                    }
+                    (false, Some(e)) => e,
+                    (false, None) => {
+                        let e = out.nodes.len() as i32;
+                        out.nodes.push(self.nodes[v as usize]);
+                        out.normals.push(normal);
+                        entry_material.push(material);
+                        list.push(e);
+                        e
+                    }
+                };
+                indices.push(entry);
+            }
         }
-        out.normals = self.normal_vectors_as_float();
-        for face in &self.faces {
-            let indices = face.indices();
-            for k in 1..indices.len().saturating_sub(1) {
-                out.add_triangle(indices[0], indices[k], indices[k + 1]);
+        out.node_indices = indices;
+        out
+    }
+
+    /// Each triangle's material key (-1 without materials).
+    fn triangle_materials(&self) -> Vec<i32> {
+        let mut out = Vec::new();
+        for (k, face) in self.faces.iter().enumerate() {
+            let material = self.face_materials.get(k).copied().unwrap_or(-1);
+            out.extend(std::iter::repeat_n(
+                material,
+                face.sides().saturating_sub(2),
+            ));
+        }
+        out
+    }
+
+    /// The corner normals of every triangle (see
+    /// [`to_triangle_mesh`](Self::to_triangle_mesh)).
+    fn corner_normals(
+        &self,
+        triangles: &[[i32; 3]],
+        normals: &[([f64; 3], f64)],
+        node_normals: &[[f32; 3]],
+    ) -> Vec<[[f32; 3]; 3]> {
+        let node_count = self.nodes.len();
+        let mut around: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+        for (k, t) in triangles.iter().enumerate() {
+            for &v in t {
+                if let Some(list) = usize::try_from(v).ok().and_then(|v| around.get_mut(v))
+                    && list.last() != Some(&k)
+                {
+                    list.push(k);
+                }
+            }
+        }
+        let mut out: Vec<[[f32; 3]; 3]> = triangles
+            .iter()
+            .map(|t| {
+                t.map(|v| {
+                    usize::try_from(v)
+                        .ok()
+                        .and_then(|v| node_normals.get(v))
+                        .copied()
+                        .unwrap_or([0.0; 3])
+                })
+            })
+            .collect();
+        let cos = (45.0_f32 * (std::f32::consts::PI / 180.0)).cos();
+        for (v, tris) in around.iter().enumerate() {
+            let v = v as i32;
+            // The edges at v: the other node and the triangles sharing the edge.
+            let mut edges: Vec<(i32, Vec<usize>)> = Vec::new();
+            for &k in tris {
+                for &w in &triangles[k] {
+                    if w == v {
+                        continue;
+                    }
+                    match edges.iter_mut().find(|(o, _)| *o == w) {
+                        Some((_, list)) => list.push(k),
+                        None => edges.push((w, vec![k])),
+                    }
+                }
+            }
+            let hard: Vec<bool> = edges
+                .iter()
+                .map(|(w, list)| self.is_hard_edge(triangles, v, *w, list, cos))
+                .collect();
+            if !hard.contains(&true) {
+                continue;
+            }
+            // Wedges: union of the triangles joined through edges that are not hard.
+            let mut parent: Vec<usize> = (0..tris.len()).collect();
+            fn find(parent: &mut [usize], mut i: usize) -> usize {
+                while parent[i] != i {
+                    parent[i] = parent[parent[i]];
+                    i = parent[i];
+                }
+                i
+            }
+            for ((_, list), &is_hard) in edges.iter().zip(&hard) {
+                if is_hard {
+                    continue;
+                }
+                let slots: Vec<usize> = list
+                    .iter()
+                    .filter_map(|k| tris.iter().position(|t| t == k))
+                    .collect();
+                for pair in slots.windows(2) {
+                    let (a, b) = (find(&mut parent, pair[0]), find(&mut parent, pair[1]));
+                    if a != b {
+                        parent[b.max(a)] = a.min(b);
+                    }
+                }
+            }
+            let roots: Vec<usize> = (0..tris.len()).map(|i| find(&mut parent, i)).collect();
+            for (i, &root) in roots.iter().enumerate() {
+                if root != i {
+                    continue;
+                }
+                let mut sum = [0.0_f64; 3];
+                for (j, &r) in roots.iter().enumerate() {
+                    if r == root {
+                        let (n, area) = normals[tris[j]];
+                        for axis in 0..3 {
+                            sum[axis] += area * n[axis];
+                        }
+                    }
+                }
+                let normal = scaled(normalised_f32(sum), self.normal_geometry().1);
+                for (j, &r) in roots.iter().enumerate() {
+                    if r == root {
+                        let k = tris[j];
+                        for (c, &w) in triangles[k].iter().enumerate() {
+                            if w == v {
+                                out[k][c] = normal;
+                            }
+                        }
+                    }
+                }
             }
         }
         out
+    }
+
+    /// Whether the edge `v`–`w`, shared by the triangles `list`, is hard (see
+    /// [`to_triangle_mesh`](Self::to_triangle_mesh)).
+    fn is_hard_edge(
+        &self,
+        triangles: &[[i32; 3]],
+        v: i32,
+        w: i32,
+        list: &[usize],
+        cos: f32,
+    ) -> bool {
+        let [t1, t2] = list else {
+            return false;
+        };
+        let runs = |t: &[i32; 3], a: i32, b: i32| {
+            (t[0] == a && t[1] == b) || (t[1] == a && t[2] == b) || (t[2] == a && t[0] == b)
+        };
+        let (a, b) = (v, w);
+        let forward1 = runs(&triangles[*t1], a, b);
+        let forward2 = runs(&triangles[*t2], a, b);
+        if forward1 == forward2 {
+            return true;
+        }
+        // Orient the edge as the first triangle runs along it.
+        let (a, b) = if forward1 { (a, b) } else { (b, a) };
+        let other = |t: &[i32; 3]| t.iter().copied().find(|&x| x != a && x != b);
+        let (Some(o1), Some(o2)) = (other(&triangles[*t1]), other(&triangles[*t2])) else {
+            return false;
+        };
+        let nodes = self.normal_geometry().0;
+        let node = |i: i32| usize::try_from(i).ok().and_then(|i| nodes.get(i)).copied();
+        let (Some(pa), Some(pb), Some(p1), Some(p2)) = (node(a), node(b), node(o1), node(o2))
+        else {
+            return false;
+        };
+        let (n1, ok1) = edge_normal(pa, pb, p1);
+        let (n2, ok2) = edge_normal(pb, pa, p2);
+        if !(ok1 && ok2) {
+            return false;
+        }
+        let dot = n1[1] * n2[1] + n1[0] * n2[0] + n1[2] * n2[2];
+        let c = f64::from(cos);
+        let smooth = dot >= 0.0
+            && c * c
+                <= (dot * dot)
+                    / ((n1[1] * n1[1] + n1[0] * n1[0] + n1[2] * n1[2])
+                        * (n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]));
+        !smooth
     }
 
     /// The signed-distance comparison against another mesh (§9.5
@@ -988,166 +1239,82 @@ impl TextureImage {
     }
 }
 
-/// The tessellation calculator (§9.2 `TriangleMeshCalculator`).
-///
-/// Settled rules encoded here:
-///
-/// - `set_quality(level)`: `surfaceTolerance = d / 2^L` where *d* is the
-///   bounding-box diagonal of the **owning B-Rep body** (cm) — the body's box is
-///   used even when the manager came from a face, lump or shell. Any integer
-///   **8..=15 inclusive** is accepted (9, 10, 12 and 14 work although they are
-///   not enum members); anything else is code 3. Only
-///   `surfaceTolerance` changes: the other settings keep their values.
-/// - `surfaceTolerance`: any value ≥ 0 stored, including +∞; a negative value
-///   and NaN are code 3 (the test is "0 ≤ value").
-/// - `maxSideLength` / `maxAspectRatio`: **share one value** (parity
-///   quirk) — setting either changes what both getters return. A setter accepts a
-///   value only when its **absolute value is greater than 1e-6**; otherwise code
-///   3 (NaN fails the test and is refused; ±∞ are accepted). So 0 cannot be
-///   restored through the setter, and negative values with magnitude above
-///   1e-6 are accepted. Default 0 (no limit).
-/// - `maxNormalDeviation`: any value ≥ 0 (including +∞); negative values and NaN
-///   are code 3. Default 0 (no limit).
-#[derive(Clone, Debug, Default)]
-pub struct TriangleMeshCalculator {
-    quality_level: Option<i32>,
-    /// The shared `maxSideLength` / `maxAspectRatio` value, cm / unitless.
-    shared_limit: f64,
-    surface_tolerance: Option<f64>,
-    max_normal_deviation: f64,
+/// A triangle's unit normal and area, as the mesh kernel computes them in
+/// double precision from the single-precision corners: with `e1 = b - a` and
+/// `e2 = c - a`, the area is half the square root of
+/// `|e1|²|e2|² - (e1·e2)²`, and the normal is the cross product of the two
+/// edges each scaled to unit length, then normalised; a normal shorter than
+/// `f32::EPSILON` (or not finite) is the zero vector.
+#[must_use]
+pub fn triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> ([f64; 3], f64) {
+    let [ax, ay, az] = a.map(f64::from);
+    let [bx, by, bz] = b.map(f64::from);
+    let [cx, cy, cz] = c.map(f64::from);
+    let (e1x, e1y, e1z) = (bx - ax, by - ay, bz - az);
+    let (e2x, e2y, e2z) = (cx - ax, cy - ay, cz - az);
+    let l1 = e1z * e1z + e1y * e1y + e1x * e1x;
+    let l2 = e2z * e2z + e2y * e2y + e2x * e2x;
+    let d = e2y * e1y + e2x * e1x + e2z * e1z;
+    let area = (l1 * l2 - d * d).sqrt() * 0.5;
+    let i1 = 1.0 / l1.sqrt();
+    let i2 = 1.0 / l2.sqrt();
+    let nx = i2 * e2z * i1 * e1y - i2 * e2y * i1 * e1z;
+    let ny = i2 * e2x * i1 * e1z - i2 * e2z * i1 * e1x;
+    let nz = i2 * e2y * i1 * e1x - i2 * e2x * i1 * e1y;
+    let len = (ny * ny + nx * nx + nz * nz).sqrt();
+    if !len.is_finite() || len < f64::from(f32::EPSILON) {
+        return ([0.0; 3], area);
+    }
+    let inv = 1.0 / len;
+    ([inv * nx, inv * ny, inv * nz], area)
 }
 
-impl TriangleMeshCalculator {
-    /// A calculator with default settings.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// The edge test's triangle normal: the cross product of `b - a` and `c - a`,
+/// and whether it is not degenerate (its squared length relative to the
+/// edges' is at least 1e-12).
+#[allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    reason = "a NaN ratio counts as degenerate"
+)]
+fn edge_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> ([f64; 3], bool) {
+    let [ax, ay, az] = a.map(f64::from);
+    let [bx, by, bz] = b.map(f64::from);
+    let [cx, cy, cz] = c.map(f64::from);
+    let (e1x, e1y, e1z) = (bx - ax, by - ay, bz - az);
+    let (e2x, e2y, e2z) = (cx - ax, cy - ay, cz - az);
+    let nx = e2z * e1y - e1z * e2y;
+    let ny = e2x * e1z - e1x * e2z;
+    let nz = e1x * e2y - e2x * e1y;
+    let ratio = (ny * ny + nx * nx + nz * nz)
+        / ((e1x * e1x + e1y * e1y + e1z * e1z) * (e2x * e2x + e2y * e2y + e2z * e2z));
+    ([nx, ny, nz], !(ratio < 1e-12))
+}
 
-    /// Sets the quality level (§9.2 `setQuality`): the return is `bool` — false
-    /// for a level outside 8..=15, which surfaces as code 3.
-    #[must_use]
-    pub fn set_quality(&mut self, level: i32) -> bool {
-        if (8..=15).contains(&level) {
-            self.quality_level = Some(level);
-            true
-        } else {
-            false
-        }
+/// `n` multiplied by `scale` (when given) in double precision, narrowed to `f32`.
+fn scaled(n: [f32; 3], scale: Option<f64>) -> [f32; 3] {
+    match scale {
+        Some(s) => n.map(|c| (f64::from(c) * s) as f32),
+        None => n,
     }
+}
 
-    /// The current quality level, or `None` when unset.
-    #[must_use]
-    pub fn quality_level(&self) -> Option<i32> {
-        self.quality_level
+/// `v` normalised (zero when no longer than 1e-12, or not a number), narrowed
+/// to `f32`.
+#[allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    reason = "a NaN length gives the zero vector"
+)]
+fn normalised_f32(v: [f64; 3]) -> [f32; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !(len > 1e-12) {
+        return [0.0; 3];
     }
-
-    /// The surface tolerance the quality level implies for a bounding-box
-    /// diagonal *d*: `d / 2^L` (§9.2), or `None` when the level is unset.
-    #[must_use]
-    pub fn quality_tolerance(&self, bbox_diagonal: f64) -> Option<f64> {
-        let level = self.quality_level?;
-        Some(bbox_diagonal / 2f64.powi(level))
-    }
-
-    /// Sets the surface tolerance, cm (§9.2): any value ≥ 0 stored, including
-    /// +∞; a negative value and NaN are code 3.
-    ///
-    /// # Errors
-    /// Code 3 when the value is negative or NaN.
-    pub fn set_surface_tolerance(&mut self, value: f64) -> Result<(), MeshError> {
-        if value >= 0.0 {
-            self.surface_tolerance = Some(value);
-            Ok(())
-        } else {
-            Err(MeshError::validation("surfaceTolerance"))
-        }
-    }
-
-    /// The surface tolerance, cm (§9.2), or `None` when unset. A fresh
-    /// calculator leaves this unset: Fusion's default is indeterminate
-    /// — so
-    /// `None` ("never set") is the faithful encoding (UNCERTAIN.md item 7).
-    #[must_use]
-    pub fn surface_tolerance(&self) -> Option<f64> {
-        self.surface_tolerance
-    }
-
-    /// Sets the shared `maxSideLength` value, cm (§9.2): accepted only when the
-    /// absolute value is greater than 1e-6; otherwise code 3. NaN fails the test
-    /// and is refused; ±∞ are accepted.
-    ///
-    /// # Errors
-    /// Code 3 when `|value| <= 1e-6` (including 0 and NaN).
-    pub fn set_max_side_length(&mut self, value: f64) -> Result<(), MeshError> {
-        if value.abs() > 1e-6 {
-            self.shared_limit = value;
-            Ok(())
-        } else {
-            Err(MeshError::validation("maxSideLength"))
-        }
-    }
-
-    /// Sets the shared `maxAspectRatio` value (§9.2): same acceptance rule as
-    /// `maxSideLength` (both read the same value).
-    ///
-    /// # Errors
-    /// Code 3 when `|value| <= 1e-6` (including 0 and NaN).
-    pub fn set_max_aspect_ratio(&mut self, value: f64) -> Result<(), MeshError> {
-        if value.abs() > 1e-6 {
-            self.shared_limit = value;
-            Ok(())
-        } else {
-            Err(MeshError::validation("maxAspectRatio"))
-        }
-    }
-
-    /// The shared `maxSideLength` / `maxAspectRatio` value (§9.2), cm /
-    /// unitless. Default 0 (no limit); both getters read this one value (parity
-    /// quirk), and 0 cannot be written back through the setters.
-    #[must_use]
-    pub const fn shared_limit(&self) -> f64 {
-        self.shared_limit
-    }
-
-    /// Sets the maximum normal deviation, radians (§9.2): any value ≥ 0
-    /// (including +∞); negative values and NaN are code 3.
-    ///
-    /// # Errors
-    /// Code 3 when the value is negative or NaN.
-    pub fn set_max_normal_deviation(&mut self, value: f64) -> Result<(), MeshError> {
-        if value >= 0.0 {
-            self.max_normal_deviation = value;
-            Ok(())
-        } else {
-            Err(MeshError::validation("maxNormalDeviation"))
-        }
-    }
-
-    /// The maximum normal deviation, radians (§9.2). Default 0 (no limit).
-    #[must_use]
-    pub const fn max_normal_deviation(&self) -> f64 {
-        self.max_normal_deviation
-    }
-
-    /// Computes a new mesh (§9.2 `calculate`): null on failure; does not change
-    /// the display meshes.
-    ///
-    /// Fusion requires at least one face to mesh (internal error
-    /// otherwise) and runs its triangle mesher (not reproduced in this
-    /// lane) with the settled
-    /// configuration values. This lane has no faceter
-    /// and no parent `MeshManager` (§9.1 is scene-geometry integration), so the
-    /// call fails with the internal error Fusion reports for "no face
-    /// to mesh"; the mesher itself is a known gap (section 14 parity caveat).
-    ///
-    /// # Errors
-    /// Code 2: no face to mesh (the faceter is not reproduced in this lane).
-    pub fn calculate(&self) -> Result<TriangleMesh, MeshError> {
-        Err(MeshError::internal(
-            "calculate: no face to mesh (faceter not reproduced, section 14)",
-        ))
-    }
+    let inv = 1.0 / len;
+    [
+        (inv * v[0]) as f32,
+        (inv * v[1]) as f32,
+        (inv * v[2]) as f32,
+    ]
 }
 
 #[cfg(test)]
@@ -1234,10 +1401,18 @@ mod tests {
         mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
         mesh.add_face(PolygonFace::Quad([3, 4, 5, 6]));
         mesh.add_face(PolygonFace::Ngon(vec![0, 1, 2, 3, 4, 5, 6, 7]));
-        assert_eq!(mesh.triangle_count(), 1);
+        // triangleCount counts the triangles of triangleNodeIndices (1 + 2 + 6), as the
+        // reference reports for imported quads and n-gons.
+        assert_eq!(mesh.triangle_count(), 9);
         assert_eq!(mesh.quad_count(), 1);
         assert_eq!(mesh.polygon_count(), 1);
-        assert_eq!(mesh.triangle_node_indices(), &[0, 1, 2]);
+        // Every face as triangles: the quad as two, the octagon as a fan of six.
+        assert_eq!(
+            mesh.triangle_node_indices(),
+            &[
+                0, 1, 2, 3, 4, 5, 3, 5, 6, 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7
+            ]
+        );
         assert_eq!(mesh.quad_node_indices(), &[3, 4, 5, 6]);
         assert_eq!(mesh.node_count_per_polygon(), &[8]);
         assert_eq!(mesh.polygon_node_indices().len(), 8);
@@ -1361,84 +1536,6 @@ mod tests {
     fn convex_hull_no_vertices() {
         let mesh = PolygonMesh::new();
         let err = mesh.convex_hull(None).expect_err("no vertices");
-        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
-    }
-
-    /// §9.2: quality level accepted only for 8..=15.
-    #[test]
-    fn quality_level_range() {
-        let mut calc = TriangleMeshCalculator::new();
-        assert!(calc.set_quality(8));
-        assert!(calc.set_quality(9));
-        assert!(calc.set_quality(12));
-        assert!(calc.set_quality(15));
-        assert!(!calc.set_quality(7));
-        assert!(!calc.set_quality(16));
-        assert!(!calc.set_quality(-1));
-        assert_eq!(calc.quality_level(), Some(15));
-    }
-
-    /// §9.2: surfaceTolerance = d / 2^L.
-    #[test]
-    fn quality_tolerance_formula() {
-        let mut calc = TriangleMeshCalculator::new();
-        assert!(calc.set_quality(8));
-        let tol = calc.quality_tolerance(256.0).expect("level set");
-        assert!((tol - 256.0 / 256.0).abs() < 1e-12);
-    }
-
-    /// §9.2: surfaceTolerance setter — ≥ 0 stored (including +∞); negative and
-    /// NaN are code 3.
-    #[test]
-    fn surface_tolerance_setter() {
-        let mut calc = TriangleMeshCalculator::new();
-        assert!(calc.set_surface_tolerance(0.0).is_ok());
-        assert!(calc.set_surface_tolerance(f64::INFINITY).is_ok());
-        assert!(calc.set_surface_tolerance(-0.1).is_err());
-        assert!(calc.set_surface_tolerance(f64::NAN).is_err());
-        assert_eq!(calc.surface_tolerance(), Some(f64::INFINITY));
-    }
-
-    /// §9.2 parity quirk: maxSideLength and maxAspectRatio share one value;
-    /// accepted only when |value| > 1e-6.
-    #[test]
-    fn shared_limit_quirk() {
-        let mut calc = TriangleMeshCalculator::new();
-        assert_eq!(calc.shared_limit(), 0.0); // default 0 (no limit)
-        assert!(calc.set_max_side_length(1.5).is_ok());
-        assert_eq!(calc.shared_limit(), 1.5);
-        // The aspect-ratio setter changes the SAME value.
-        assert!(calc.set_max_aspect_ratio(7.0).is_ok());
-        assert_eq!(calc.shared_limit(), 7.0);
-        // |value| <= 1e-6 refused (0 cannot be restored through the setter).
-        assert!(calc.set_max_side_length(0.0).is_err());
-        assert!(calc.set_max_side_length(1e-6).is_err());
-        assert!(calc.set_max_side_length(-2.0).is_ok()); // magnitude > 1e-6
-        assert!(calc.set_max_aspect_ratio(f64::NAN).is_err());
-        assert!(calc.set_max_side_length(f64::INFINITY).is_ok()); // ±∞ accepted
-        assert_eq!(calc.shared_limit(), f64::INFINITY);
-        // A refused setter leaves the value unchanged.
-        assert!(calc.set_max_side_length(0.0).is_err());
-        assert_eq!(calc.shared_limit(), f64::INFINITY);
-    }
-
-    /// §9.2: maxNormalDeviation — ≥ 0 (including +∞); negative and NaN code 3.
-    #[test]
-    fn max_normal_deviation_setter() {
-        let mut calc = TriangleMeshCalculator::new();
-        assert_eq!(calc.max_normal_deviation(), 0.0);
-        assert!(calc.set_max_normal_deviation(0.5).is_ok());
-        assert!(calc.set_max_normal_deviation(f64::INFINITY).is_ok());
-        assert!(calc.set_max_normal_deviation(-1.0).is_err());
-        assert!(calc.set_max_normal_deviation(f64::NAN).is_err());
-        assert_eq!(calc.max_normal_deviation(), f64::INFINITY);
-    }
-
-    /// §9.2: calculate fails with code 2 (faceter not reproduced in this lane).
-    #[test]
-    fn calculate_known_gap() {
-        let calc = TriangleMeshCalculator::new();
-        let err = calc.calculate().expect_err("no faceter");
         assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
     }
 }

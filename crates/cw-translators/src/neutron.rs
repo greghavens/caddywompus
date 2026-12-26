@@ -15,7 +15,7 @@ use cw_geom::Curve3D;
 use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
 use cw_topology::Topology;
 
-use crate::atf::extension::ExtensionIdSet;
+use crate::atf::extension::{ExtensionData, ExtensionIdSet};
 use crate::atf::model::{
     AtfData, AtfMesh, AtfNode, Camera, FileProperties, NodeId, ObjectKind, RenderStyle, Rgba,
     Universe, mul,
@@ -25,6 +25,9 @@ use crate::atf::processor::{
 };
 use crate::atf::settings::TessellationSettings;
 use crate::error::{Result, TranslatorError};
+use crate::ext::physical_material::{
+    PHYSICAL_MATERIAL_TYPE_ID, PhysicalMaterialDefinition, PhysicalMaterialExtensionData2,
+};
 use crate::tess;
 use crate::units::AtfUnit;
 
@@ -59,6 +62,8 @@ pub struct DesignBody {
     pub appearance: Option<Rgba>,
     /// The physical material name, when one is assigned.
     pub material: Option<String>,
+    /// The body's physical material definition (its own, or its component's), when known.
+    pub physical_material: Option<PhysicalMaterialDefinition>,
     /// User attributes as (name, value) pairs.
     pub attributes: Vec<(String, String)>,
     /// The session-temporary id.
@@ -78,6 +83,7 @@ impl DesignBody {
             flagged_for_export: false,
             appearance: None,
             material: None,
+            physical_material: None,
             attributes: Vec::new(),
             temp_id: 0,
         }
@@ -185,6 +191,8 @@ pub struct DesignComponent {
     pub views: Vec<DesignView>,
     /// Child occurrences.
     pub occurrences: Vec<DesignOccurrence>,
+    /// The component's physical material definition, when it has one.
+    pub physical_material: Option<PhysicalMaterialDefinition>,
 }
 
 impl DesignComponent {
@@ -545,6 +553,8 @@ pub struct NeutronProducer<'a> {
     design: &'a LocalDesign,
     options: NeutronProducerOptions,
     tessellation: TessellationSettings,
+    /// The extension ids the consumer accepts.
+    accepted: ExtensionIdSet,
 }
 
 impl<'a> NeutronProducer<'a> {
@@ -560,6 +570,7 @@ impl<'a> NeutronProducer<'a> {
             design,
             options,
             tessellation,
+            accepted: ExtensionIdSet::new(),
         }
     }
 
@@ -567,6 +578,16 @@ impl<'a> NeutronProducer<'a> {
     #[must_use]
     pub fn options(&self) -> &NeutronProducerOptions {
         &self.options
+    }
+
+    /// Attaches the physical-material extension data of a component's material to its
+    /// part or assembly node, when the consumer accepts it.
+    fn attach_material(&self, u: &mut Universe, id: NodeId, m: &PhysicalMaterialDefinition) {
+        if self.accepted.contains(PHYSICAL_MATERIAL_TYPE_ID) {
+            u.node_mut(id)
+                .extensions
+                .push(PhysicalMaterialExtensionData2::from_definition(m).to_content());
+        }
     }
 
     fn body_node(&self, body: &DesignBody, events: &mut EventManager) -> Result<Option<AtfNode>> {
@@ -637,6 +658,13 @@ impl<'a> NeutronProducer<'a> {
                         }),
                     ));
                     node.style = Some(style);
+                }
+                if let Some(m) = &b.physical_material
+                    && c.physical_material.as_ref().is_none_or(|cm| cm.id != m.id)
+                    && self.accepted.contains(PHYSICAL_MATERIAL_TYPE_ID)
+                {
+                    node.extensions
+                        .push(PhysicalMaterialExtensionData2::from_definition(m).to_content());
                 }
                 if let Some(m) = &b.material {
                     let mat = u.add(AtfNode::new(
@@ -748,6 +776,9 @@ impl<'a> NeutronProducer<'a> {
             self.place_children(u, asm, index, &occs, memo, stack, events)?;
             asm
         };
+        if let Some(m) = &c.physical_material {
+            self.attach_material(u, id, m);
+        }
         memo.insert(index, id);
         Ok(id)
     }
@@ -777,6 +808,9 @@ impl<'a> NeutronProducer<'a> {
                 },
             ));
             self.fill_part(u, part, c, events)?;
+            if let Some(m) = &c.physical_material {
+                self.attach_material(u, part, m);
+            }
             u.add_child(
                 asm,
                 AtfNode::new(
@@ -880,6 +914,11 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
 }
 
 impl Producer for NeutronProducer<'_> {
+    fn startup(&mut self, accepted: &ExtensionIdSet) -> Result<()> {
+        self.accepted = accepted.clone();
+        Ok(())
+    }
+
     fn load_universe(&mut self, events: &mut EventManager) -> Result<Universe> {
         if self.design.components.is_empty() {
             return Err(TranslatorError::invalid("the design has no root component"));
@@ -1547,6 +1586,53 @@ mod tests {
     fn produce(d: &LocalDesign, o: NeutronProducerOptions) -> Universe {
         let mut p = NeutronProducer::new(d, o, TessellationSettings::mesh_export_defaults());
         p.load_universe(&mut EventManager::default()).unwrap()
+    }
+
+    #[test]
+    fn physical_material_extension_on_parts_and_differing_bodies() {
+        let steel = PhysicalMaterialDefinition {
+            id: "steel".into(),
+            name: "Steel".into(),
+            density: 0.00785,
+            ..PhysicalMaterialDefinition::default()
+        };
+        let brass = PhysicalMaterialDefinition {
+            id: "brass".into(),
+            name: "Brass".into(),
+            density: 0.0085,
+            ..PhysicalMaterialDefinition::default()
+        };
+        let mut d = sample();
+        d.components[1].physical_material = Some(steel.clone());
+        d.components[1].bodies[0].physical_material = Some(steel);
+        d.components[1].bodies[1].physical_material = Some(brass);
+        let names = |u: &Universe| -> Vec<(String, String)> {
+            u.nodes()
+                .iter()
+                .filter_map(|n| {
+                    let c = n.extension(PHYSICAL_MATERIAL_TYPE_ID)?;
+                    let m = PhysicalMaterialExtensionData2::from_content(c).ok()?;
+                    Some((n.name.clone(), m.material_name().to_string()))
+                })
+                .collect()
+        };
+        // Not requested: nothing attached.
+        assert!(names(&produce(&d, NeutronProducerOptions::default())).is_empty());
+        let mut p = NeutronProducer::new(
+            &d,
+            NeutronProducerOptions::default(),
+            TessellationSettings::mesh_export_defaults(),
+        );
+        let accepted: ExtensionIdSet = [PHYSICAL_MATERIAL_TYPE_ID].into_iter().collect();
+        p.startup(&accepted).unwrap();
+        let u = p.load_universe(&mut EventManager::default()).unwrap();
+        assert_eq!(
+            names(&u),
+            [
+                ("Bracket".to_string(), "Steel".to_string()),
+                ("Body2".to_string(), "Brass".to_string())
+            ]
+        );
     }
 
     #[test]

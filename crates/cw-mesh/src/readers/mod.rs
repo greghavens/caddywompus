@@ -65,7 +65,12 @@ pub fn add_mesh_file(
         // STL always produces exactly one body.
         ImportFormat::Stl => stl::read(&bytes, cm_per_unit),
         // A multi-object OBJ can produce several bodies.
-        ImportFormat::Obj => obj::read(&bytes, cm_per_unit),
+        ImportFormat::Obj => {
+            // A file without groups gives one body named after the file, extension
+            // included.
+            let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+            obj::read(&bytes, name, cm_per_unit)
+        }
         // 3MF declares its own units: the `units` argument is not used.
         ImportFormat::Tmf => tmf::read(&bytes),
     }

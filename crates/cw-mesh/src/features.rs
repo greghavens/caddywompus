@@ -9,8 +9,8 @@
 //! - `createInput` returns defaults or an error (code 3) for invalid arguments;
 //! - `add` returns the feature in a parametric design and **null in direct
 //!   modeling** even on success ([`DesignMode`]); `MeshRemoveFeatures.add` is
-//!   the exception: parametric-only, returning one feature per input body in
-//!   input order (direct mode: UNCERTAIN.md item 20);
+//!   the exception: parametric-only (code 3 in direct modeling), returning one
+//!   feature per input body in input order;
 //! - every setter on the 14 existing-feature classes calls the marker gate
 //!   first: code 3 unless the timeline marker sits at or before the
 //!   feature (`isRolledBack`; adjacency not tested), and code 3 when that
@@ -46,7 +46,7 @@
 // features on one thread, never across threads.
 #![allow(clippy::arc_with_non_send_sync)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::sync::Arc;
 
 use cw_brep::{BRepBody, BoundingBox3D};
@@ -61,6 +61,8 @@ use crate::enums::{
     MeshRepairRebuildTypes, MeshRepairTypes, MeshSeparateTypes, TessellateRefinementTypes,
 };
 use crate::error::MeshError;
+pub use crate::parameters::ModelParameter;
+use crate::parameters::{ParameterRequest, ParameterTable, ParameterUnit};
 
 // ---------------------------------------------------------------------------
 // §7.5 FaceGroup and FaceGroups
@@ -278,6 +280,7 @@ struct TimelineEntry {
 pub struct MeshTimeline {
     entries: RefCell<Vec<TimelineEntry>>,
     marker: Cell<Option<usize>>,
+    parameters: RefCell<ParameterTable>,
 }
 
 impl Default for MeshTimeline {
@@ -288,7 +291,9 @@ impl Default for MeshTimeline {
 
 impl PartialEq for MeshTimeline {
     fn eq(&self, other: &Self) -> bool {
-        self.marker.get() == other.marker.get() && *self.entries.borrow() == *other.entries.borrow()
+        self.marker.get() == other.marker.get()
+            && *self.entries.borrow() == *other.entries.borrow()
+            && *self.parameters.borrow() == *other.parameters.borrow()
     }
 }
 
@@ -299,7 +304,47 @@ impl MeshTimeline {
         Self {
             entries: RefCell::new(Vec::new()),
             marker: Cell::new(None),
+            parameters: RefCell::new(ParameterTable::new()),
         }
+    }
+
+    /// The design's parameter table: the parameters the features of this timeline created.
+    #[must_use]
+    pub fn parameters(&self) -> Ref<'_, ParameterTable> {
+        self.parameters.borrow()
+    }
+
+    /// Sets the design's length unit, in which later length parameters are written.
+    ///
+    /// # Errors
+    /// The text when it is not a length unit.
+    pub fn set_length_unit(&self, unit: &str) -> Result<(), String> {
+        self.parameters.borrow_mut().set_length_unit(unit)
+    }
+
+    /// The parameters `requests` would create, without adding them.
+    fn prepare_parameters(&self, requests: &[ParameterRequest]) -> Vec<ModelParameter> {
+        self.parameters.borrow().prepare(requests)
+    }
+
+    /// Adds a feature: its parameters (made by [`prepare_parameters`](Self::prepare_parameters)
+    /// on the current state) and its entry. Returns the entry index.
+    fn add_feature(&self, name: impl Into<String>, parameters: &[ModelParameter]) -> usize {
+        self.parameters.borrow_mut().commit(parameters);
+        self.push_feature(name)
+    }
+
+    /// How many entries are named `prefix` followed by a number.
+    fn count_named(&self, prefix: &str) -> usize {
+        self.entries
+            .borrow()
+            .iter()
+            .filter(|e| {
+                e.name
+                    .strip_prefix(prefix)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .count()
     }
 
     /// Appends an entry and returns its index.
@@ -415,37 +460,81 @@ fn unset_value_input(property: &str) -> MeshError {
     ))
 }
 
-/// A numeric parameter on an existing feature (§8.1 item 7): it appears in the
-/// design's parameter table and is persisted and editable. The name is the
-/// property identifier — except Reduce's three, whose names are settled as
-/// `maxdev`, `proportion` and `facecount` (§8.7).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelParameter {
-    name: String,
-    value: f64,
+/// A range check a feature's computation makes on its parameters before it runs. A failed
+/// check fails `add` with code 3 and leaves nothing behind: no timeline entry, no parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComputeFailure {
+    /// Convert's face number is outside 10..=5000.
+    ConvertFaceNumber,
+    /// Generate Face Groups' minimum face group size is outside [0, 1].
+    FaceGroupSize,
+    /// Generate Face Groups' angle threshold is outside [0, π/2].
+    FaceGroupAngle,
+    /// Generate Face Groups' boundary tolerance is outside [1e-8, 0.01] cm.
+    FaceGroupBoundaryTolerance,
+    /// Tessellate's normal deviation is outside [1.0001, 41.0001].
+    TessellateNormalDeviation,
+    /// Tessellate's aspect ratio is outside [1.0001, 21.5001].
+    TessellateAspectRatio,
+    /// Shell's thickness is below 1e-6 cm.
+    ShellThickness,
 }
 
-impl ModelParameter {
-    /// A parameter with the given name and value.
+impl ComputeFailure {
+    /// The failure's code.
     #[must_use]
-    pub fn new(name: impl Into<String>, value: f64) -> Self {
-        Self {
-            name: name.into(),
-            value,
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ConvertFaceNumber => "MESH_OOB_CONVERT_FACENUMBER",
+            Self::FaceGroupSize => "MESH_OOB_GENERATEFACEGRP_SEGMENTAREA",
+            Self::FaceGroupAngle => "MESH_OOB_GENERATEFACEGRP_OPENINGANGLE",
+            Self::FaceGroupBoundaryTolerance => "MESH_OOB_GENERATEFACEGRP_SEGMENTTOLERANCE",
+            Self::TessellateNormalDeviation => "MESH_OOB_TESSELLATE_NORMAL_TOL",
+            Self::TessellateAspectRatio => "MESH_OOB_TESSELLATE_GRID_RATIO",
+            Self::ShellThickness => "MESH_OOB_HOLLOW_INSIDETHICKNESS",
         }
     }
 
-    /// The parameter name (the identifier in the design's parameter table).
+    /// The failure's text.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::ConvertFaceNumber => {
+                "Face Number value is out of range. The valid range is from 10 to 5000"
+            }
+            Self::FaceGroupSize => {
+                "Minimum Face Group Size is out of range. The valid range is from 0 to 1"
+            }
+            Self::FaceGroupAngle => {
+                "Angle threshold is out of range. The valid range is from 0 deg to 90 deg"
+            }
+            Self::FaceGroupBoundaryTolerance => {
+                "Boundary tolerance is out of range. The valid range is from 1e-08 cm to 0.01 cm"
+            }
+            Self::TessellateNormalDeviation => {
+                "Normal deviation is out of range. The valid range is from 1.0001 to 41.0001"
+            }
+            Self::TessellateAspectRatio => {
+                "Aspect ratio is out of range. The valid range is from 1.0001 to 21.5001"
+            }
+            Self::ShellThickness => "Thickness is too small. The minimum value is 1e-06 cm",
+        }
     }
+}
 
-    /// The parameter value.
-    #[must_use]
-    pub fn value(&self) -> f64 {
-        self.value
-    }
+/// The error of a feature whose computation refused its parameters: code 3,
+/// `<feature name> / Compute Failed // <code> - <text>`.
+fn compute_failed(feature_name: &str, failure: ComputeFailure) -> MeshError {
+    MeshError::validation_message(format!(
+        "{feature_name} / Compute Failed // {} - {}",
+        failure.code(),
+        failure.text()
+    ))
+}
+
+/// The value of the parameter at `index` of a prepared set.
+fn prepared(parameters: &[ModelParameter], index: usize) -> f64 {
+    parameters.get(index).map_or(0.0, ModelParameter::value)
 }
 
 /// The selection of the mesh-selection features (§8.1): a [`MeshBody`] or an
@@ -794,9 +883,16 @@ impl MeshCombineFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -1024,9 +1120,16 @@ impl MeshCombineFaceGroupsFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -1290,8 +1393,8 @@ impl MeshConvertFeatureInput {
 
 /// The existing `MeshConvertFeature` (§8.4). **Derives from `Feature`
 /// directly** (not `MeshFeature`). rw: `inputBodies`, method, resolution,
-/// accuracy, `isPreprocessHoles`; ro: `numberOfFaces` (a `ModelParameter`);
-/// `meshConvertOperationType` is input only and absent here.
+/// accuracy, `isPreprocessHoles`; ro: `numberOfFaces`, which reads null: Convert creates
+/// no parameters. `meshConvertOperationType` is input only and absent here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshConvertFeature {
     timeline: Arc<MeshTimeline>,
@@ -1301,7 +1404,6 @@ pub struct MeshConvertFeature {
     resolution_type: MeshConvertResolutionTypes,
     accuracy_type: MeshConvertAccuracyTypes,
     is_preprocess_holes: bool,
-    number_of_faces: Option<ModelParameter>,
 }
 
 impl MeshConvertFeature {
@@ -1318,11 +1420,6 @@ impl MeshConvertFeature {
             resolution_type: input.resolution_type,
             accuracy_type: input.accuracy_type,
             is_preprocess_holes: input.is_preprocess_holes,
-            // The ModelParameter exists only when the input carried a value;
-            // the add-path value for an unset input is UNCERTAIN.md item 15.
-            number_of_faces: input
-                .number_of_faces
-                .map(|v| ModelParameter::new("numberOfFaces", v.value())),
         }
     }
 
@@ -1405,11 +1502,11 @@ impl MeshConvertFeature {
         Ok(())
     }
 
-    /// `numberOfFaces` (**read-only**, a `ModelParameter`): `None` when the
-    /// input left it unset (UNCERTAIN.md item 15).
+    /// `numberOfFaces` (**read-only**): always null, set on the input or not — Convert
+    /// creates no parameters.
     #[must_use]
     pub fn number_of_faces(&self) -> Option<&ModelParameter> {
-        self.number_of_faces.as_ref()
+        None
     }
 }
 
@@ -1427,9 +1524,16 @@ impl MeshConvertFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -1507,9 +1611,18 @@ impl MeshConvertFeatures {
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
+        // As a base feature the conversion goes into a new "Base Feature<n>" timeline
+        // entry and no convert feature is made (recorded: returns null, count 0).
+        if input.operation_type == MeshConvertOperationTypes::BaseFeature {
+            self.timeline.push_feature(format!(
+                "Base Feature{}",
+                self.timeline.count_named("Base Feature") + 1
+            ));
+            return Ok(None);
+        }
         let index = self
             .timeline
-            .push_feature(format!("MeshConvert{}", self.entries.len() + 1));
+            .push_feature(format!("Convert Mesh{}", self.entries.len() + 1));
         self.entries.push(MeshConvertFeature::from_input(
             &self.timeline,
             index,
@@ -1524,12 +1637,10 @@ impl MeshConvertFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshGenerateFaceGroupsFeatureInput` (§8.5). All three `ValueInput`
-/// properties start **unset** (§8.1 item 9); the documented defaults (0.436 rad,
-/// 0.02 of total area, 0.001) are at most the values the `add` path uses when
-/// the property is unset — never readable from a fresh input. The ranges
-/// ([0, π/2], [0, 1], [0, 0.01]) are documented in the API; the setter makes no
-/// range check, and what `add` does with an out-of-range value is
-/// UNCERTAIN.md item 14. `boundaryTolerance`'s unit (cm or relative) is UNCERTAIN.md item 17.
+/// properties start **unset** (§8.1 item 9): their getters fail until set. `add` uses
+/// 25 deg, 0.001 cm and 0.02 for the unset ones. The setters make no range check; `add`
+/// fails (code 3) when the written value is outside [0, 1] (size), [0, π/2] (angle) or
+/// [1e-8, 0.01] cm (boundary tolerance), checked in that order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshGenerateFaceGroupsFeatureInput {
     mesh: MeshBody,
@@ -1629,17 +1740,71 @@ impl MeshGenerateFaceGroupsFeatureInput {
 }
 
 /// The existing `MeshGenerateFaceGroupsFeature` (§8.5). rw: `mesh`, method
-/// type; ro: the three parameters as `ModelParameter`s (`None` when the input
-/// left them unset). The result replaces the body's face groups.
+/// type; ro: the three parameters `Angle Threshold`, `Boundary Tolerance` and
+/// `Minimum Face Group Size`, always created. The result replaces the body's face groups.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshGenerateFaceGroupsFeature {
     timeline: Arc<MeshTimeline>,
     index: usize,
     mesh: MeshBody,
     method_type: MeshGenerateFaceGroupsMethodTypes,
-    angle_threshold: Option<ModelParameter>,
-    minimum_face_group_size: Option<ModelParameter>,
-    boundary_tolerance: Option<ModelParameter>,
+    angle_threshold: ModelParameter,
+    boundary_tolerance: ModelParameter,
+    minimum_face_group_size: ModelParameter,
+}
+
+/// The default angle threshold: 25 degrees.
+const DEFAULT_ANGLE_THRESHOLD_DEGREES: f64 = 25.0;
+/// The default boundary tolerance, cm.
+const DEFAULT_BOUNDARY_TOLERANCE: f64 = 0.001;
+/// The default minimum face group size, a fraction of the total area.
+const DEFAULT_MINIMUM_FACE_GROUP_SIZE: f64 = 0.02;
+/// Slack of the face-group range checks.
+const FACE_GROUP_RANGE_SLACK: f64 = 1e-8;
+
+impl MeshGenerateFaceGroupsFeatureInput {
+    /// The parameters `add` creates: angle threshold, boundary tolerance, minimum size.
+    fn parameter_requests(&self) -> [ParameterRequest; 3] {
+        [
+            ParameterRequest::new(
+                "Angle Threshold",
+                ParameterUnit::Angle,
+                self.angle_threshold.map_or(
+                    DEFAULT_ANGLE_THRESHOLD_DEGREES.to_radians(),
+                    ValueInput::value,
+                ),
+            ),
+            ParameterRequest::new(
+                "Boundary Tolerance",
+                ParameterUnit::Length,
+                self.boundary_tolerance
+                    .map_or(DEFAULT_BOUNDARY_TOLERANCE, ValueInput::value),
+            ),
+            ParameterRequest::new(
+                "Minimum Face Group Size",
+                ParameterUnit::Unitless,
+                self.minimum_face_group_size
+                    .map_or(DEFAULT_MINIMUM_FACE_GROUP_SIZE, ValueInput::value),
+            ),
+        ]
+    }
+}
+
+/// The face-group range checks on the written parameter values, in the order they run.
+fn check_face_group_parameters(parameters: &[ModelParameter]) -> Option<ComputeFailure> {
+    let angle = prepared(parameters, 0);
+    let tolerance = prepared(parameters, 1);
+    let size = prepared(parameters, 2);
+    if size < 0.0 || size - 1.0 > FACE_GROUP_RANGE_SLACK {
+        return Some(ComputeFailure::FaceGroupSize);
+    }
+    if angle < 0.0 || angle > std::f64::consts::FRAC_PI_2 {
+        return Some(ComputeFailure::FaceGroupAngle);
+    }
+    if tolerance < FACE_GROUP_RANGE_SLACK || tolerance - 0.01 > FACE_GROUP_RANGE_SLACK {
+        return Some(ComputeFailure::FaceGroupBoundaryTolerance);
+    }
+    None
 }
 
 impl MeshGenerateFaceGroupsFeature {
@@ -1647,21 +1812,17 @@ impl MeshGenerateFaceGroupsFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshGenerateFaceGroupsFeatureInput,
+        parameters: [ModelParameter; 3],
     ) -> Self {
+        let [angle_threshold, boundary_tolerance, minimum_face_group_size] = parameters;
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
             method_type: input.method_type,
-            angle_threshold: input
-                .angle_threshold
-                .map(|v| ModelParameter::new("angleThreshold", v.value())),
-            minimum_face_group_size: input
-                .minimum_face_group_size
-                .map(|v| ModelParameter::new("minimumFaceGroupSize", v.value())),
-            boundary_tolerance: input
-                .boundary_tolerance
-                .map(|v| ModelParameter::new("boundaryTolerance", v.value())),
+            angle_threshold,
+            boundary_tolerance,
+            minimum_face_group_size,
         }
     }
 
@@ -1700,23 +1861,22 @@ impl MeshGenerateFaceGroupsFeature {
         Ok(())
     }
 
-    /// `angleThreshold` (read-only `ModelParameter`; `None` when unset on the
-    /// input).
+    /// `angleThreshold` (read-only `ModelParameter`, role `Angle Threshold`).
     #[must_use]
-    pub fn angle_threshold(&self) -> Option<&ModelParameter> {
-        self.angle_threshold.as_ref()
+    pub fn angle_threshold(&self) -> &ModelParameter {
+        &self.angle_threshold
     }
 
-    /// `minimumFaceGroupSize` (read-only `ModelParameter`).
+    /// `minimumFaceGroupSize` (read-only `ModelParameter`, role `Minimum Face Group Size`).
     #[must_use]
-    pub fn minimum_face_group_size(&self) -> Option<&ModelParameter> {
-        self.minimum_face_group_size.as_ref()
+    pub fn minimum_face_group_size(&self) -> &ModelParameter {
+        &self.minimum_face_group_size
     }
 
-    /// `boundaryTolerance` (read-only `ModelParameter`).
+    /// `boundaryTolerance` (read-only `ModelParameter`, role `Boundary Tolerance`).
     #[must_use]
-    pub fn boundary_tolerance(&self) -> Option<&ModelParameter> {
-        self.boundary_tolerance.as_ref()
+    pub fn boundary_tolerance(&self) -> &ModelParameter {
+        &self.boundary_tolerance
     }
 }
 
@@ -1732,9 +1892,16 @@ impl MeshGenerateFaceGroupsFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -1801,22 +1968,32 @@ impl MeshGenerateFaceGroupsFeatures {
         Ok(MeshGenerateFaceGroupsFeatureInput::new(mesh))
     }
 
-    /// §8.1 items 3/10 `add`: null input code 3; null in direct modeling.
+    /// §8.1 items 3/10 `add`: null input code 3; a parameter out of range code 3
+    /// (nothing is added); null in direct modeling.
     pub fn add(
         &mut self,
         input: Option<MeshGenerateFaceGroupsFeatureInput>,
     ) -> Result<Option<&mut MeshGenerateFaceGroupsFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
+        let name = format!("GenerateFaceGroups{}", self.entries.len() + 1);
+        let parameters = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests());
+        if let Some(failure) = check_face_group_parameters(&parameters) {
+            return Err(compute_failed(&name, failure));
+        }
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
-        let index = self
-            .timeline
-            .push_feature(format!("MeshGenerateFaceGroups{}", self.entries.len() + 1));
+        let index = self.timeline.add_feature(name, &parameters);
+        let parameters: [ModelParameter; 3] = parameters
+            .try_into()
+            .map_err(|_| MeshError::internal("three face-group parameters"))?;
         self.entries.push(MeshGenerateFaceGroupsFeature::from_input(
             &self.timeline,
             index,
             &input,
+            parameters,
         ));
         Ok(self.entries.last_mut())
     }
@@ -2020,9 +2197,16 @@ impl MeshPlaneCutFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -2117,14 +2301,9 @@ impl MeshPlaneCutFeatures {
 // ---------------------------------------------------------------------------
 
 /// The `MeshReduceFeatureInput` (§8.7). The three `ValueInput` properties
-/// start **unset**; the documented defaults are at most add-path values
-/// (UNCERTAIN.md item 19 — the defaults of `proportion` and `facecount` are not even
-/// documented). `meshReduceMethodType` is forced to adaptive when the target
-/// is MaximumDeviation — what `add` does with that is UNCERTAIN.md item 14.
-///
-/// The parameter identifiers are settled: `maximumDeviation` is created as
-/// **`maxdev`**, the other two as `proportion` and **`facecount`** (the
-/// lowercase identifier spelling of §8.7).
+/// start **unset**: their getters fail until set. `add` always creates the three
+/// parameters `Proportion`, `Tolerance` and `Face Count`, but only the one the target
+/// type uses keeps its value: the other two are 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshReduceFeatureInput {
     mesh: MeshBody,
@@ -2236,8 +2415,7 @@ impl MeshReduceFeatureInput {
 
 /// The existing `MeshReduceFeature` (§8.7). rw: `mesh` (getter readable from
 /// any marker position), method type, target type; ro: the three quantities as
-/// `ModelParameter`s named `maxdev`, `proportion` and `facecount` (`None`
-/// when the input left them unset).
+/// `ModelParameter`s, always present.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshReduceFeature {
     timeline: Arc<MeshTimeline>,
@@ -2245,9 +2423,43 @@ pub struct MeshReduceFeature {
     mesh: MeshBody,
     method_type: MeshReduceMethodTypes,
     target_type: MeshReduceTargetTypes,
-    maximum_deviation: Option<ModelParameter>,
-    proportion: Option<ModelParameter>,
-    facecount: Option<ModelParameter>,
+    proportion: ModelParameter,
+    maximum_deviation: ModelParameter,
+    facecount: ModelParameter,
+}
+
+impl MeshReduceFeatureInput {
+    /// The parameters `add` creates: proportion, tolerance and face count, each 0 unless
+    /// the target type uses it.
+    fn parameter_requests(&self) -> [ParameterRequest; 3] {
+        let kept = |target: MeshReduceTargetTypes, value: Option<ValueInput>| {
+            if self.target_type == target {
+                value.map_or(0.0, ValueInput::value)
+            } else {
+                0.0
+            }
+        };
+        [
+            ParameterRequest::new(
+                "Proportion",
+                ParameterUnit::Unitless,
+                kept(MeshReduceTargetTypes::Proportion, self.proportion),
+            ),
+            ParameterRequest::new(
+                "Tolerance",
+                ParameterUnit::Length,
+                kept(
+                    MeshReduceTargetTypes::MaximumDeviation,
+                    self.maximum_deviation,
+                ),
+            ),
+            ParameterRequest::new(
+                "Face Count",
+                ParameterUnit::Unitless,
+                kept(MeshReduceTargetTypes::FaceCount, self.facecount),
+            ),
+        ]
+    }
 }
 
 impl MeshReduceFeature {
@@ -2255,24 +2467,18 @@ impl MeshReduceFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshReduceFeatureInput,
+        parameters: [ModelParameter; 3],
     ) -> Self {
+        let [proportion, maximum_deviation, facecount] = parameters;
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
             method_type: input.method_type,
             target_type: input.target_type,
-            // §8.7: adding the feature creates the model parameters named
-            // `maxdev`, `proportion` and `facecount`.
-            maximum_deviation: input
-                .maximum_deviation
-                .map(|v| ModelParameter::new("maxdev", v.value())),
-            proportion: input
-                .proportion
-                .map(|v| ModelParameter::new("proportion", v.value())),
-            facecount: input
-                .facecount
-                .map(|v| ModelParameter::new("facecount", v.value())),
+            proportion,
+            maximum_deviation,
+            facecount,
         }
     }
 
@@ -2323,22 +2529,22 @@ impl MeshReduceFeature {
         Ok(())
     }
 
-    /// `maximumDeviation` (read-only `ModelParameter`, named `maxdev`).
+    /// `maximumDeviation` (read-only `ModelParameter`, role `Tolerance`).
     #[must_use]
-    pub fn maximum_deviation(&self) -> Option<&ModelParameter> {
-        self.maximum_deviation.as_ref()
+    pub fn maximum_deviation(&self) -> &ModelParameter {
+        &self.maximum_deviation
     }
 
-    /// `proportion` (read-only `ModelParameter`).
+    /// `proportion` (read-only `ModelParameter`, role `Proportion`).
     #[must_use]
-    pub fn proportion(&self) -> Option<&ModelParameter> {
-        self.proportion.as_ref()
+    pub fn proportion(&self) -> &ModelParameter {
+        &self.proportion
     }
 
-    /// `facecount` (read-only `ModelParameter`, lowercase identifier §8.7).
+    /// `facecount` (read-only `ModelParameter`, role `Face Count`).
     #[must_use]
-    pub fn facecount(&self) -> Option<&ModelParameter> {
-        self.facecount.as_ref()
+    pub fn facecount(&self) -> &ModelParameter {
+        &self.facecount
     }
 }
 
@@ -2354,9 +2560,16 @@ impl MeshReduceFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -2429,14 +2642,28 @@ impl MeshReduceFeatures {
         input: Option<MeshReduceFeatureInput>,
     ) -> Result<Option<&mut MeshReduceFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
+        // A face-count target needs a face count (recorded: code 2 naming `facecount_`).
+        if input.target_type == MeshReduceTargetTypes::FaceCount && input.facecount.is_none() {
+            return Err(MeshError::internal("InternalValidationError : facecount_"));
+        }
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
+        let parameters = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests());
         let index = self
             .timeline
-            .push_feature(format!("MeshReduce{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshReduceFeature::from_input(&self.timeline, index, &input));
+            .add_feature(format!("MeshReduce{}", self.entries.len() + 1), &parameters);
+        let parameters: [ModelParameter; 3] = parameters
+            .try_into()
+            .map_err(|_| MeshError::internal("3 reduce parameters"))?;
+        self.entries.push(MeshReduceFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            parameters,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -2598,11 +2825,46 @@ pub struct MeshRemeshFeature {
     mesh: MeshBody,
     method_type: MeshRemeshMethodTypes,
     target_type: MeshRemeshTargetTypes,
+    shape_preservation: ModelParameter,
     density: Option<ModelParameter>,
-    shape_preservation: Option<ModelParameter>,
     edge_length: Option<ModelParameter>,
     is_preserve_sharp_edges_enabled: bool,
     is_preserve_boundaries_enabled: bool,
+}
+
+/// The shape preservation `add` uses when the input left it unset.
+const DEFAULT_REMESH_SHAPE_PRESERVATION: f64 = 0.5;
+/// The density `add` uses when the input left it unset.
+const DEFAULT_REMESH_DENSITY: f64 = 0.25;
+/// The edge length `add` uses when the input left it unset, cm.
+const DEFAULT_REMESH_EDGE_LENGTH: f64 = 0.5;
+
+impl MeshRemeshFeatureInput {
+    /// The parameters `add` creates: the shape preservation, then the density or the edge
+    /// length, whichever the target type uses.
+    fn parameter_requests(&self) -> [ParameterRequest; 2] {
+        let shape = ParameterRequest::new(
+            "Shape Preservation",
+            ParameterUnit::Unitless,
+            self.shape_preservation
+                .map_or(DEFAULT_REMESH_SHAPE_PRESERVATION, ValueInput::value),
+        );
+        let target = match self.target_type {
+            MeshRemeshTargetTypes::Density => ParameterRequest::new(
+                "Density",
+                ParameterUnit::Unitless,
+                self.density
+                    .map_or(DEFAULT_REMESH_DENSITY, ValueInput::value),
+            ),
+            MeshRemeshTargetTypes::EdgeLength => ParameterRequest::new(
+                "Edge Length",
+                ParameterUnit::Length,
+                self.edge_length
+                    .map_or(DEFAULT_REMESH_EDGE_LENGTH, ValueInput::value),
+            ),
+        };
+        [shape, target]
+    }
 }
 
 impl MeshRemeshFeature {
@@ -2610,22 +2872,22 @@ impl MeshRemeshFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshRemeshFeatureInput,
+        parameters: [ModelParameter; 2],
     ) -> Self {
+        let [shape_preservation, target] = parameters;
+        let (density, edge_length) = match input.target_type {
+            MeshRemeshTargetTypes::Density => (Some(target), None),
+            MeshRemeshTargetTypes::EdgeLength => (None, Some(target)),
+        };
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
             method_type: input.method_type,
             target_type: input.target_type,
-            density: input
-                .density
-                .map(|v| ModelParameter::new("density", v.value())),
-            shape_preservation: input
-                .shape_preservation
-                .map(|v| ModelParameter::new("shapePreservation", v.value())),
-            edge_length: input
-                .edge_length
-                .map(|v| ModelParameter::new("edgeLength", v.value())),
+            shape_preservation,
+            density,
+            edge_length,
             is_preserve_sharp_edges_enabled: input.is_preserve_sharp_edges_enabled,
             is_preserve_boundaries_enabled: input.is_preserve_boundaries_enabled,
         }
@@ -2704,19 +2966,20 @@ impl MeshRemeshFeature {
         Ok(())
     }
 
-    /// `density` (read-only `ModelParameter`).
+    /// `density` (read-only `ModelParameter`, role `Density`): `None` when the target
+    /// type is the edge length.
     #[must_use]
     pub fn density(&self) -> Option<&ModelParameter> {
         self.density.as_ref()
     }
 
-    /// `shapePreservation` (read-only `ModelParameter`).
+    /// `shapePreservation` (read-only `ModelParameter`, role `Shape Preservation`).
     #[must_use]
-    pub fn shape_preservation(&self) -> Option<&ModelParameter> {
-        self.shape_preservation.as_ref()
+    pub fn shape_preservation(&self) -> &ModelParameter {
+        &self.shape_preservation
     }
 
-    /// `edgeLength` (read-only `ModelParameter`).
+    /// `edgeLength` (read-only `ModelParameter`): `None` when the target type is the density.
     #[must_use]
     pub fn edge_length(&self) -> Option<&ModelParameter> {
         self.edge_length.as_ref()
@@ -2735,9 +2998,16 @@ impl MeshRemeshFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -2813,11 +3083,21 @@ impl MeshRemeshFeatures {
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
+        let parameters = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests());
         let index = self
             .timeline
-            .push_feature(format!("MeshRemesh{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshRemeshFeature::from_input(&self.timeline, index, &input));
+            .add_feature(format!("MeshRemesh{}", self.entries.len() + 1), &parameters);
+        let parameters: [ModelParameter; 2] = parameters
+            .try_into()
+            .map_err(|_| MeshError::internal("2 remesh parameters"))?;
+        self.entries.push(MeshRemeshFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            parameters,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -2912,9 +3192,7 @@ impl MeshRemoveFeature {
 
 /// The `MeshRemoveFeatures` collection (§8.11): **parametric only** — `add`
 /// returns an **array** with one feature per input body, in input order.
-/// What `add` produces in a direct-modeling design is UNCERTAIN.md item 20
-/// (narrowed); modelled here as an empty array. The feature computation is not
-/// reproduced, so its code 2 failure path has no trigger.
+/// In a direct-modeling design `add` fails with code 3 and removes nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRemoveFeatures {
     design_mode: DesignMode,
@@ -2926,9 +3204,16 @@ impl MeshRemoveFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -3001,9 +3286,11 @@ impl MeshRemoveFeatures {
     ) -> Result<&[MeshRemoveFeature], MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
         if self.design_mode == DesignMode::Direct {
-            // UNCERTAIN.md item 20 (narrowed): the direct-modeling result is not
-            // confirmed; modelled as no features.
-            return Ok(&[]);
+            // Removal is a timeline feature only: direct modeling refuses it and
+            // keeps the bodies.
+            return Err(MeshError::validation_message(
+                "Mesh remove only available in parametric mode",
+            ));
         }
         let base = self.entries.len();
         for i in 0..input.input_bodies.len() {
@@ -3024,10 +3311,9 @@ impl MeshRemoveFeatures {
 
 /// The `MeshRepairFeatureInput` (§8.9). The two `ValueInput` properties start
 /// **unset**. The settled non-zero default: `meshRepairType` defaults to
-/// `StitchAndRemoveMeshRepairType` (=1, §8.1 item 9); the documented defaults of
-/// `density` (128) and `offset` (0) are at most add-path values. Ranges:
-/// density [8, 256] (Rebuild only), offset — Rebuild + Accurate only; not
-/// checked at set time (§8.1 item 9).
+/// `StitchAndRemoveMeshRepairType` (=1, §8.1 item 9); `add` uses density 128 and
+/// offset 0 cm for the unset values. Ranges: density [8, 256] (Rebuild only),
+/// offset — Rebuild + Accurate only; not checked at set time (§8.1 item 9).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshRepairFeatureInput {
     mesh: MeshBody,
@@ -3132,8 +3418,32 @@ pub struct MeshRepairFeature {
     mesh: MeshBody,
     repair_type: MeshRepairTypes,
     rebuild_type: MeshRepairRebuildTypes,
-    density: Option<ModelParameter>,
-    offset: Option<ModelParameter>,
+    density: ModelParameter,
+    offset: ModelParameter,
+}
+
+/// The rebuild density `add` uses when the input left it unset.
+const DEFAULT_REPAIR_DENSITY: f64 = 128.0;
+/// The rebuild offset `add` uses when the input left it unset, cm.
+const DEFAULT_REPAIR_OFFSET: f64 = 0.0;
+
+impl MeshRepairFeatureInput {
+    /// The parameters `add` creates: density, then offset.
+    fn parameter_requests(&self) -> [ParameterRequest; 2] {
+        [
+            ParameterRequest::new(
+                "Density",
+                ParameterUnit::Unitless,
+                self.density
+                    .map_or(DEFAULT_REPAIR_DENSITY, ValueInput::value),
+            ),
+            ParameterRequest::new(
+                "Offset",
+                ParameterUnit::Length,
+                self.offset.map_or(DEFAULT_REPAIR_OFFSET, ValueInput::value),
+            ),
+        ]
+    }
 }
 
 impl MeshRepairFeature {
@@ -3141,19 +3451,17 @@ impl MeshRepairFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshRepairFeatureInput,
+        parameters: [ModelParameter; 2],
     ) -> Self {
+        let [density, offset] = parameters;
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
             repair_type: input.repair_type,
             rebuild_type: input.rebuild_type,
-            density: input
-                .density
-                .map(|v| ModelParameter::new("density", v.value())),
-            offset: input
-                .offset
-                .map(|v| ModelParameter::new("offset", v.value())),
+            density,
+            offset,
         }
     }
 
@@ -3204,16 +3512,16 @@ impl MeshRepairFeature {
         Ok(())
     }
 
-    /// `density` (read-only `ModelParameter`).
+    /// `density` (read-only `ModelParameter`, role `Density`).
     #[must_use]
-    pub fn density(&self) -> Option<&ModelParameter> {
-        self.density.as_ref()
+    pub fn density(&self) -> &ModelParameter {
+        &self.density
     }
 
-    /// `offset` (read-only `ModelParameter`).
+    /// `offset` (read-only `ModelParameter`, role `Offset`).
     #[must_use]
-    pub fn offset(&self) -> Option<&ModelParameter> {
-        self.offset.as_ref()
+    pub fn offset(&self) -> &ModelParameter {
+        &self.offset
     }
 }
 
@@ -3229,9 +3537,16 @@ impl MeshRepairFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -3307,11 +3622,21 @@ impl MeshRepairFeatures {
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
+        let parameters = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests());
         let index = self
             .timeline
-            .push_feature(format!("MeshRepair{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshRepairFeature::from_input(&self.timeline, index, &input));
+            .add_feature(format!("MeshRepair{}", self.entries.len() + 1), &parameters);
+        let parameters: [ModelParameter; 2] = parameters
+            .try_into()
+            .map_err(|_| MeshError::internal("two repair parameters"))?;
+        self.entries.push(MeshRepairFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            parameters,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -3473,9 +3798,16 @@ impl MeshReverseNormalFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
             direct_results: Vec::new(),
         }
@@ -3775,9 +4107,16 @@ impl MeshSeparateFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -3875,11 +4214,9 @@ impl MeshSeparateFeatures {
 // §8.13 MeshShellFeature / Input / Features
 // ---------------------------------------------------------------------------
 
-/// The `MeshShellFeatureInput` (§8.13). `thickness` starts **unset**; the
-/// documented default 0.2 (unit not given — cm assumed from the internal-unit
-/// rule, confirm through the `ModelParameter` unit) is at most an add-path
-/// value. Whether the shell grows inward or outward, and whether negative
-/// values are accepted, is UNCERTAIN.md item 21.
+/// The `MeshShellFeatureInput` (§8.13). `thickness` (cm) starts **unset**: its getter
+/// fails until set, and `add` uses 0.2 cm then. The setter makes no range check; `add`
+/// fails (code 3) when the written thickness is below 1e-6 cm (negative values included).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshShellFeatureInput {
     mesh: MeshBody,
@@ -3936,7 +4273,22 @@ pub struct MeshShellFeature {
     timeline: Arc<MeshTimeline>,
     index: usize,
     mesh: MeshBody,
-    thickness: Option<ModelParameter>,
+    thickness: ModelParameter,
+}
+
+/// The thickness `add` uses when the input left it unset, cm.
+const DEFAULT_SHELL_THICKNESS: f64 = 0.2;
+
+impl MeshShellFeatureInput {
+    /// The parameter `add` creates: the thickness.
+    fn parameter_requests(&self) -> [ParameterRequest; 1] {
+        [ParameterRequest::new(
+            "Thickness",
+            ParameterUnit::Length,
+            self.thickness
+                .map_or(DEFAULT_SHELL_THICKNESS, ValueInput::value),
+        )]
+    }
 }
 
 impl MeshShellFeature {
@@ -3944,14 +4296,13 @@ impl MeshShellFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshShellFeatureInput,
+        thickness: ModelParameter,
     ) -> Self {
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
-            thickness: input
-                .thickness
-                .map(|v| ModelParameter::new("thickness", v.value())),
+            thickness,
         }
     }
 
@@ -3976,10 +4327,10 @@ impl MeshShellFeature {
         Ok(())
     }
 
-    /// `thickness` (read-only `ModelParameter`).
+    /// `thickness` (read-only `ModelParameter`, role `Thickness`).
     #[must_use]
-    pub fn thickness(&self) -> Option<&ModelParameter> {
-        self.thickness.as_ref()
+    pub fn thickness(&self) -> &ModelParameter {
+        &self.thickness
     }
 }
 
@@ -3995,9 +4346,16 @@ impl MeshShellFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -4067,14 +4425,28 @@ impl MeshShellFeatures {
         input: Option<MeshShellFeatureInput>,
     ) -> Result<Option<&mut MeshShellFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
+        let name = format!("MeshShell{}", self.entries.len() + 1);
+        let [thickness] = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests())
+            .try_into()
+            .map_err(|_| MeshError::internal("one shell parameter"))?;
+        // The limit is 1e-6 held in single precision.
+        if thickness.value() < f64::from(1e-6_f32) {
+            return Err(compute_failed(&name, ComputeFailure::ShellThickness));
+        }
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
         let index = self
             .timeline
-            .push_feature(format!("MeshShell{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshShellFeature::from_input(&self.timeline, index, &input));
+            .add_feature(name, std::slice::from_ref(&thickness));
+        self.entries.push(MeshShellFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            thickness,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -4083,9 +4455,8 @@ impl MeshShellFeatures {
 // §8.14 MeshSmoothFeature / Input / Features
 // ---------------------------------------------------------------------------
 
-/// The `MeshSmoothFeatureInput` (§8.14). `smoothness` starts **unset**; the
-/// documented default 0.02 (unitless in [0, 1], higher values smooth more) is at
-/// most an add-path value.
+/// The `MeshSmoothFeatureInput` (§8.14). `smoothness` (unitless, higher values smooth
+/// more) starts **unset**: its getter fails until set, and `add` uses 0.02 then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshSmoothFeatureInput {
     mesh: MeshBody,
@@ -4142,7 +4513,22 @@ pub struct MeshSmoothFeature {
     timeline: Arc<MeshTimeline>,
     index: usize,
     mesh: MeshBody,
-    smoothness: Option<ModelParameter>,
+    smoothness: ModelParameter,
+}
+
+/// The smoothness `add` uses when the input left it unset.
+const DEFAULT_SMOOTHNESS: f64 = 0.02;
+
+impl MeshSmoothFeatureInput {
+    /// The parameter `add` creates: the smoothness.
+    fn parameter_requests(&self) -> [ParameterRequest; 1] {
+        [ParameterRequest::new(
+            "Smoothness",
+            ParameterUnit::Unitless,
+            self.smoothness
+                .map_or(DEFAULT_SMOOTHNESS, ValueInput::value),
+        )]
+    }
 }
 
 impl MeshSmoothFeature {
@@ -4150,14 +4536,13 @@ impl MeshSmoothFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &MeshSmoothFeatureInput,
+        smoothness: ModelParameter,
     ) -> Self {
         Self {
             timeline: Arc::clone(timeline),
             index,
             mesh: input.mesh.clone(),
-            smoothness: input
-                .smoothness
-                .map(|v| ModelParameter::new("smoothness", v.value())),
+            smoothness,
         }
     }
 
@@ -4184,8 +4569,8 @@ impl MeshSmoothFeature {
 
     /// `smoothness` (read-only `ModelParameter`).
     #[must_use]
-    pub fn smoothness(&self) -> Option<&ModelParameter> {
-        self.smoothness.as_ref()
+    pub fn smoothness(&self) -> &ModelParameter {
+        &self.smoothness
     }
 }
 
@@ -4201,9 +4586,16 @@ impl MeshSmoothFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -4279,11 +4671,21 @@ impl MeshSmoothFeatures {
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
-        let index = self
+        let [smoothness] = self
             .timeline
-            .push_feature(format!("MeshSmooth{}", self.entries.len() + 1));
-        self.entries
-            .push(MeshSmoothFeature::from_input(&self.timeline, index, &input));
+            .prepare_parameters(&input.parameter_requests())
+            .try_into()
+            .map_err(|_| MeshError::internal("one smooth parameter"))?;
+        let index = self.timeline.add_feature(
+            format!("MeshSmooth{}", self.entries.len() + 1),
+            std::slice::from_ref(&smoothness),
+        );
+        self.entries.push(MeshSmoothFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            smoothness,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -4298,9 +4700,13 @@ impl MeshSmoothFeatures {
 /// setter accepts 0..=3, otherwise code 3. `createQuads` defaults false.
 ///
 /// The four Custom `ValueInput` setters reject only null; all four start **unset** and
-/// their getters fail with code 2 (§8.1 item 9). The values `add` uses when
-/// unset are UNCERTAIN.md item 22, and the High/Medium/Low presets map to concrete
-/// deviation values that must be measured (UNCERTAIN.md item 23).
+/// their getters fail with code 2 (§8.1 item 9). `add` always creates four parameters:
+/// `Surface Deviation`, `Normal Deviation`, `Maximum Edge Length` and `Aspect Ratio`.
+/// A preset writes its own values (High 0.0001 cm and 10, Medium 0.0004 cm and 15,
+/// Low 0.0009 cm and 30; the maximum edge length is the diagonal of the bodies' box,
+/// the aspect ratio 21.5); the feature then reads as Custom. `add` fails (code 3) when
+/// the written normal deviation is outside [1.0001, 41.0001] or the aspect ratio outside
+/// [1.0001, 21.5001].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TessellateFeatureInput {
     input_bodies: Vec<BRepBody>,
@@ -4443,7 +4849,7 @@ impl TessellateFeatureInput {
 }
 
 /// The existing `TessellateFeature` (§8.15). rw: `inputBodies` (getter readable from
-/// any marker position), refinement type, `createQuads`; ro: the four Custom
+/// any marker position), refinement type (Custom once added), `createQuads`; ro: the four
 /// quantities as `ModelParameter`s.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TessellateFeature {
@@ -4451,11 +4857,81 @@ pub struct TessellateFeature {
     index: usize,
     input_bodies: Vec<BRepBody>,
     refinement_type: TessellateRefinementTypes,
-    surface_deviation: Option<ModelParameter>,
-    normal_deviation: Option<ModelParameter>,
-    maximum_edge_length: Option<ModelParameter>,
-    aspect_ratio: Option<ModelParameter>,
+    surface_deviation: ModelParameter,
+    normal_deviation: ModelParameter,
+    maximum_edge_length: ModelParameter,
+    aspect_ratio: ModelParameter,
     create_quads: bool,
+}
+
+/// The aspect ratio a preset writes.
+const PRESET_ASPECT_RATIO: f64 = 21.5;
+/// The normal deviation range of a tessellation, held in single precision.
+const NORMAL_DEVIATION_RANGE: (f64, f64) = (1.000_090_016_593_933, 41.000_109_182_128_91);
+/// The aspect ratio range of a tessellation, held in single precision.
+const ASPECT_RATIO_RANGE: (f64, f64) = (1.000_090_016_593_933, 21.500_109_182_128_906);
+
+impl TessellateFeatureInput {
+    /// The surface deviation (cm) and normal deviation a preset writes; `None` for Custom.
+    fn preset(&self) -> Option<(f64, f64)> {
+        match self.refinement_type {
+            TessellateRefinementTypes::High => Some((0.0001, 10.0)),
+            TessellateRefinementTypes::Medium => Some((0.0004, 15.0)),
+            TessellateRefinementTypes::Low => Some((0.0009, 30.0)),
+            TessellateRefinementTypes::Custom => None,
+        }
+    }
+
+    /// The diagonal of the box around every input body, cm (0 when there is none).
+    fn bodies_diagonal(&self) -> f64 {
+        let mut extent = cw_math::BoundingBox3::EMPTY;
+        for body in &self.input_bodies {
+            let b = body.bounding_box();
+            if !b.is_empty() {
+                extent.combine(&b);
+            }
+        }
+        if extent.is_empty() {
+            0.0
+        } else {
+            extent.size().length()
+        }
+    }
+
+    /// The parameters `add` creates: surface deviation, normal deviation, maximum edge
+    /// length and aspect ratio.
+    fn parameter_requests(&self) -> [ParameterRequest; 4] {
+        let (surface, normal, edge, aspect) = match self.preset() {
+            Some((surface, normal)) => {
+                (surface, normal, self.bodies_diagonal(), PRESET_ASPECT_RATIO)
+            }
+            None => (
+                self.surface_deviation.map_or(0.0, ValueInput::value),
+                self.normal_deviation.map_or(0.0, ValueInput::value),
+                self.maximum_edge_length.map_or(0.0, ValueInput::value),
+                self.aspect_ratio.map_or(0.0, ValueInput::value),
+            ),
+        };
+        [
+            ParameterRequest::new("Surface Deviation", ParameterUnit::Length, surface),
+            ParameterRequest::new("Normal Deviation", ParameterUnit::Unitless, normal),
+            ParameterRequest::new("Maximum Edge Length", ParameterUnit::Length, edge),
+            ParameterRequest::new("Aspect Ratio", ParameterUnit::Unitless, aspect),
+        ]
+    }
+}
+
+/// The tessellation range checks on the written parameter values, in the order they run.
+fn check_tessellate_parameters(parameters: &[ModelParameter]) -> Option<ComputeFailure> {
+    let normal = prepared(parameters, 1);
+    let aspect = prepared(parameters, 3);
+    if normal > NORMAL_DEVIATION_RANGE.1 || normal < NORMAL_DEVIATION_RANGE.0 {
+        return Some(ComputeFailure::TessellateNormalDeviation);
+    }
+    if aspect > ASPECT_RATIO_RANGE.1 || aspect < ASPECT_RATIO_RANGE.0 {
+        return Some(ComputeFailure::TessellateAspectRatio);
+    }
+    None
 }
 
 impl TessellateFeature {
@@ -4463,24 +4939,24 @@ impl TessellateFeature {
         timeline: &Arc<MeshTimeline>,
         index: usize,
         input: &TessellateFeatureInput,
+        parameters: [ModelParameter; 4],
     ) -> Self {
+        let [
+            surface_deviation,
+            normal_deviation,
+            maximum_edge_length,
+            aspect_ratio,
+        ] = parameters;
         Self {
             timeline: Arc::clone(timeline),
             index,
             input_bodies: input.input_bodies.clone(),
-            refinement_type: input.refinement_type,
-            surface_deviation: input
-                .surface_deviation
-                .map(|v| ModelParameter::new("surfaceDeviation", v.value())),
-            normal_deviation: input
-                .normal_deviation
-                .map(|v| ModelParameter::new("normalDeviation", v.value())),
-            maximum_edge_length: input
-                .maximum_edge_length
-                .map(|v| ModelParameter::new("maximumEdgeLength", v.value())),
-            aspect_ratio: input
-                .aspect_ratio
-                .map(|v| ModelParameter::new("aspectRatio", v.value())),
+            // A preset is written out as its values: the feature reads as Custom.
+            refinement_type: TessellateRefinementTypes::Custom,
+            surface_deviation,
+            normal_deviation,
+            maximum_edge_length,
+            aspect_ratio,
             create_quads: input.create_quads,
         }
     }
@@ -4538,28 +5014,40 @@ impl TessellateFeature {
         Ok(())
     }
 
-    /// `surfaceDeviation` (read-only `ModelParameter`).
+    /// `surfaceDeviation` (read-only `ModelParameter`, role `Surface Deviation`).
     #[must_use]
-    pub fn surface_deviation(&self) -> Option<&ModelParameter> {
-        self.surface_deviation.as_ref()
+    pub fn surface_deviation(&self) -> &ModelParameter {
+        &self.surface_deviation
     }
 
-    /// `normalDeviation` (read-only `ModelParameter`).
+    /// `normalDeviation` (read-only `ModelParameter`, role `Normal Deviation`).
     #[must_use]
-    pub fn normal_deviation(&self) -> Option<&ModelParameter> {
-        self.normal_deviation.as_ref()
+    pub fn normal_deviation(&self) -> &ModelParameter {
+        &self.normal_deviation
     }
 
-    /// `maximumEdgeLength` (read-only `ModelParameter`).
+    /// `maximumEdgeLength`: returns the **surface deviation** parameter, as the
+    /// reference does; the `Maximum Edge Length` parameter itself is
+    /// [`maximum_edge_length_parameter`](Self::maximum_edge_length_parameter).
     #[must_use]
-    pub fn maximum_edge_length(&self) -> Option<&ModelParameter> {
-        self.maximum_edge_length.as_ref()
+    #[allow(
+        clippy::misnamed_getters,
+        reason = "the reference returns this parameter"
+    )]
+    pub fn maximum_edge_length(&self) -> &ModelParameter {
+        &self.surface_deviation
     }
 
-    /// `aspectRatio` (read-only `ModelParameter`).
+    /// The `Maximum Edge Length` parameter the feature created.
     #[must_use]
-    pub fn aspect_ratio(&self) -> Option<&ModelParameter> {
-        self.aspect_ratio.as_ref()
+    pub fn maximum_edge_length_parameter(&self) -> &ModelParameter {
+        &self.maximum_edge_length
+    }
+
+    /// `aspectRatio` (read-only `ModelParameter`, role `Aspect Ratio`).
+    #[must_use]
+    pub fn aspect_ratio(&self) -> &ModelParameter {
+        &self.aspect_ratio
     }
 }
 
@@ -4575,9 +5063,16 @@ impl TessellateFeatures {
     /// A collection for the given design mode.
     #[must_use]
     pub fn new(design_mode: DesignMode) -> Self {
+        Self::with_timeline(design_mode, Arc::new(MeshTimeline::new()))
+    }
+
+    /// A collection on a design's timeline: the collections built on one timeline share its
+    /// entries and its parameter table.
+    #[must_use]
+    pub fn with_timeline(design_mode: DesignMode, timeline: Arc<MeshTimeline>) -> Self {
         Self {
             design_mode,
-            timeline: Arc::new(MeshTimeline::new()),
+            timeline,
             entries: Vec::new(),
         }
     }
@@ -4649,14 +5144,40 @@ impl TessellateFeatures {
         input: Option<TessellateFeatureInput>,
     ) -> Result<Option<&mut TessellateFeature>, MeshError> {
         let input = input.ok_or_else(|| MeshError::validation("input"))?;
+        // Custom refinement needs its two deviations (recorded: code 2 naming the first
+        // missing one).
+        if input.refinement_type == TessellateRefinementTypes::Custom {
+            if input.surface_deviation.is_none() {
+                return Err(MeshError::internal(
+                    "InternalValidationError : surfaceDeviation_",
+                ));
+            }
+            if input.normal_deviation.is_none() {
+                return Err(MeshError::internal(
+                    "InternalValidationError : normalDeviation_",
+                ));
+            }
+        }
+        let name = format!("MeshTessellate{}", self.entries.len() + 1);
+        let parameters = self
+            .timeline
+            .prepare_parameters(&input.parameter_requests());
+        if let Some(failure) = check_tessellate_parameters(&parameters) {
+            return Err(compute_failed(&name, failure));
+        }
         if self.design_mode == DesignMode::Direct {
             return Ok(None);
         }
-        let index = self
-            .timeline
-            .push_feature(format!("Tessellate{}", self.entries.len() + 1));
-        self.entries
-            .push(TessellateFeature::from_input(&self.timeline, index, &input));
+        let index = self.timeline.add_feature(name, &parameters);
+        let parameters: [ModelParameter; 4] = parameters
+            .try_into()
+            .map_err(|_| MeshError::internal("four tessellate parameters"))?;
+        self.entries.push(TessellateFeature::from_input(
+            &self.timeline,
+            index,
+            &input,
+            parameters,
+        ));
         Ok(self.entries.last_mut())
     }
 }
@@ -5041,11 +5562,16 @@ mod tests {
     }
 
     #[test]
-    fn remove_direct_empty_and_null_input() {
+    fn remove_direct_fails_and_null_input() {
         let mut direct = MeshRemoveFeatures::new(DesignMode::Direct);
         let input = direct.create_input(vec![body("a")]).unwrap();
-        // UNCERTAIN.md item 20 (narrowed): modelled as an empty array.
-        assert!(direct.add(Some(input)).unwrap().is_empty());
+        let err = direct.add(Some(input)).unwrap_err();
+        assert_code(&err, ErrorCode::BadApiCallError);
+        assert_eq!(
+            err.message(),
+            "Mesh remove only available in parametric mode"
+        );
+        assert_eq!(direct.count(), 0);
 
         let mut coll = MeshRemoveFeatures::new(DesignMode::Parametric);
         assert_code(&coll.add(None).unwrap_err(), ErrorCode::BadApiCallError);
@@ -5077,16 +5603,11 @@ mod tests {
             .unwrap();
         assert_eq!(input.number_of_faces(), Some(12.0));
 
-        let feature = coll.add(Some(input)).unwrap().unwrap();
-        // The feature exposes it as a read-only ModelParameter.
-        let parameter = feature.number_of_faces().unwrap();
-        assert_eq!(parameter.name(), "numberOfFaces");
-        assert_eq!(parameter.value(), 12.0);
-
-        // An unset input leaves the ModelParameter None (UNCERTAIN.md item 15).
-        let input = coll.create_input(vec![body("a")]).unwrap();
+        // Convert creates no parameters: the feature's numberOfFaces reads null even
+        // though the input carried a value.
         let feature = coll.add(Some(input)).unwrap().unwrap();
         assert!(feature.number_of_faces().is_none());
+        assert_eq!(coll.timeline().parameters().count(), 0);
     }
 
     #[test]

@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<materialx version="1.38">
+  <implementation name="IM_backface_util_genmdl" nodedef="cw:ND_backface_util" sourcecode="color(1, 1, 1)" target="genmdl" />
+</materialx>

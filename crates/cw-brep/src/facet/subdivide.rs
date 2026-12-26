@@ -13,7 +13,7 @@
 //! same test, until the two walks meet.
 
 use super::discontinuity::{discontinuities, is_spline};
-use super::edge::EdgeFacetSettings;
+use super::edge::{EdgeFacetSettings, evaluate_curve};
 use cw_geom::Curve3D;
 use cw_math::Point3;
 use cw_math::eval::{CurveEvaluator, EvalError};
@@ -81,7 +81,7 @@ impl Sample {
 /// # Errors
 /// An evaluation failure.
 pub fn sample(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
-    let d = curve.evaluate(t, 1)?;
+    let d = evaluate_curve(curve, t, 1)?;
     let v = [d.d1.x, d.d1.y, d.d1.z];
     Ok(Sample {
         point: [d.point.x, d.point.y, d.point.z],
@@ -92,7 +92,7 @@ pub fn sample(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
 }
 
 fn position(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
-    let p = curve.evaluate(t, 0)?.point;
+    let p = evaluate_curve(curve, t, 0)?.point;
     Ok(Sample {
         point: [p.x, p.y, p.z],
         t,
@@ -112,6 +112,10 @@ pub struct EdgeContext {
     /// Whether a face's refinement contributed parameters (this drops the depth
     /// reduction).
     pub face_parameters: bool,
+    /// The curve's discontinuities as its stored body records them, in place of those
+    /// found from the curve: an intersection curve keeps its own, which the spline
+    /// standing for it need not show.
+    pub discontinuities: Option<Vec<super::discontinuity::Discontinuity>>,
 }
 
 impl EdgeContext {
@@ -122,6 +126,7 @@ impl EdgeContext {
             coedge_count: 2,
             forced: Vec::new(),
             face_parameters: false,
+            discontinuities: None,
         }
     }
 }
@@ -519,7 +524,10 @@ pub fn subdivide_edge(
         max_levels += 2;
     }
     let min_levels = min_raw + 3;
-    let all = discontinuities(curve);
+    let all = ctx
+        .discontinuities
+        .clone()
+        .unwrap_or_else(|| discontinuities(curve));
     let spline = is_spline(curve);
     let mut reduction = if spline && !all.is_empty() { 2 } else { 0 };
     match ctx.coedge_count {

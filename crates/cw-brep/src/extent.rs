@@ -35,9 +35,13 @@ const NURBS_GRID: usize = 24;
 /// Samples per coedge when mapping a loop into the surface's parameter plane.
 const LOOP_SAMPLES: usize = 48;
 
-/// The exact extent of a body, its reversed faces taken into account.
+/// The exact extent of a body, its reversed faces taken into account: those the body
+/// marks reversed and those its topology marks reversed.
 pub(crate) fn body_extent(body: &BRepBody) -> BoundingBox3 {
-    topology_extent(body.topology(), &|f| body.slot_is_param_reversed(f))
+    let topo = body.topology();
+    topology_extent(topo, &|f| {
+        body.slot_is_param_reversed(f) || topo.face(f).is_some_and(|face| face.reversed)
+    })
 }
 
 /// The exact extent of every vertex, edge and face of `topo`; the empty box for a
@@ -343,10 +347,15 @@ impl<'a> FaceRegion<'a> {
                     }
                     continue;
                 };
-                let range = curve.parameter_range();
+                // The part of the curve the edge uses, run the way the co-edge
+                // goes: along the curve when its sense and the edge's agree.
+                let Some(range) = edge.parameter_range() else {
+                    continue;
+                };
+                let along = coedge.forward != edge.reversed;
                 for k in 0..LOOP_SAMPLES {
                     let f = k as f64 / LOOP_SAMPLES as f64;
-                    let f = if coedge.forward { f } else { 1.0 - f };
+                    let f = if along { f } else { 1.0 - f };
                     let t = range.start + (range.end - range.start) * f;
                     if let Ok(der) = curve.evaluate(t, 0) {
                         pts3.push(der.point);
@@ -555,6 +564,16 @@ fn winding_number(points: &[Point2], q: Point2) -> i32 {
         }
     }
     w
+}
+
+impl BRepBody {
+    /// The exact axis-aligned extent of the body's geometry, computed afresh
+    /// (the stored [`BRepBody::bounding_box`] is the extent an operation last
+    /// recorded).
+    #[must_use]
+    pub fn exact_extent(&self) -> BoundingBox3 {
+        body_extent(self)
+    }
 }
 
 #[cfg(test)]

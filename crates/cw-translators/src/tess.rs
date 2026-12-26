@@ -142,9 +142,8 @@ fn stroke_edge(body: &BRepBody, id: EdgeId, s: &FacetSettings) -> Result<Vec<Poi
     if let Some(period) = curve.period() {
         let closed = p0.distance_to(p1) <= 1e-9 || edge.start == edge.end;
         if closed {
-            let r = curve.parameter_range();
-            t0 = r.start;
-            t1 = r.start + period;
+            // A closed edge runs once round from its vertex.
+            t1 = t0 + period;
         } else if t1 <= t0 {
             t1 += period;
         }
@@ -1330,7 +1329,11 @@ fn tessellate_face(
                     m.insert(xyz, remap[i]);
                 }
                 mesh.positions.push(xyz);
-                mesh.normals.push(r.normals[i]);
+                mesh.normals.push(if f.reversed {
+                    -r.normals[i]
+                } else {
+                    r.normals[i]
+                });
             }
         }
         let mut tri = t.map(|i| remap[i]);
@@ -1338,8 +1341,9 @@ fn tessellate_face(
             // A sliver across the seam, closed by the merge.
             continue;
         }
-        if !right_handed {
-            // Counter-clockwise in the parameter plane is clockwise about the normal.
+        if right_handed == f.reversed {
+            // Counter-clockwise in the parameter plane is clockwise about the normal, and
+            // a reversed face runs against its surface's normal.
             tri.swap(1, 2);
         }
         // Drop triangles with two corners at one point (pole fans). A flat triangle

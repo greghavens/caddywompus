@@ -545,6 +545,10 @@ pub static DEFAULTS: &[TypeDefaults] = &[
         fields: &[(F::Slot(0), I::I32(-1)), (F::Slot(7), I::Bool(1))],
     },
     TypeDefaults {
+        id: "1E650EA7-07C5-4111-B639-7DEE3A659799",
+        fields: &[(F::Slot(0), I::Bool(1)), (F::Slot(1), I::Bool(1))],
+    },
+    TypeDefaults {
         id: "1eb4dc19-42bc-477b-960e-427089308f47",
         fields: &[(F::Slot(0), I::Object(&[(F::Name("matrix"), I::Flag(1))]))],
     },
@@ -1151,6 +1155,10 @@ pub static DEFAULTS: &[TypeDefaults] = &[
                 (F::Slot(5), I::F32(1065353216)),
             ]),
         )],
+    },
+    TypeDefaults {
+        id: "3978701C-58EC-401A-8D24-A6FF4103DC24",
+        fields: &[(F::Slot(1), I::Bool(1)), (F::Slot(2), I::Bool(1))],
     },
     TypeDefaults {
         id: "3A218162-55F3-492E-93A4-390F8A56FBEA",

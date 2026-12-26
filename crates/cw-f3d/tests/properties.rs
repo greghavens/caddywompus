@@ -112,6 +112,7 @@ prop_compose! {
             base_asset_type: texts[1].clone(),
             flag,
             sub_type: texts[2].clone(),
+            physical_change_guid: None,
             dependencies: deps
                 .into_iter()
                 .map(|(kind, asset_id, version_id, flag, value)| Dependency {

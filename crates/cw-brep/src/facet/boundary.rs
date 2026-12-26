@@ -47,6 +47,9 @@ pub struct BoundaryCoedge<'a> {
 pub struct WorkingFace<'a> {
     /// The face's surface.
     pub surface: &'a Surface,
+    /// The exact parameterization of a rolling-ball blend whose surface is its fitted
+    /// spline: boundary points take their parameters from it, as the kernel's do.
+    pub blend: Option<&'a cw_geom::blend::RollingBall>,
     /// +1, or −1 when the parameters are flipped along u (a left-handed surface or a
     /// reversed face, not both).
     pub sense: i32,
@@ -106,6 +109,7 @@ impl<'a> WorkingFace<'a> {
         let vr = surface.v_range();
         let mut wf = Self {
             surface,
+            blend: None,
             sense,
             uv_box: UvBox {
                 empty: true,
@@ -160,12 +164,24 @@ impl<'a> WorkingFace<'a> {
         self.forward(uv)
     }
 
-    /// The working parameters of a point on the surface.
+    /// The working parameters of a point on the surface. A spline surface takes its
+    /// closest point: an edge on it (a loft's profile, say) may lie off the surface by up
+    /// to the fit tolerance.
     pub fn uv_of(&self, p: Point3) -> Point2 {
-        let uv = self
-            .surface
-            .parameter_at_point(p)
-            .unwrap_or(Point2::new(0.0, 0.0));
+        let uv = match self.surface {
+            Surface::Nurbs(n) => {
+                let near = n.closest_parameters(p);
+                // A rolling-ball blend's points take their true parameters, which run
+                // past the fitted spline's range by its fit error near the blend's edges.
+                let r = self
+                    .blend
+                    .and_then(|b| b.parameters(p, Some(near)))
+                    .unwrap_or(near);
+                Some(r)
+            }
+            s => s.parameter_at_point(p).ok(),
+        }
+        .unwrap_or(Point2::new(0.0, 0.0));
         self.forward(adjust_periodic(self, uv))
     }
 

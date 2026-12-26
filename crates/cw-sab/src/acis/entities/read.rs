@@ -4,12 +4,13 @@
 
 use std::collections::HashMap;
 
+use cw_geom::blend::RollingBall;
 use cw_geom::{
     Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder,
     InfiniteLine3D, Line3D, NurbsCurve3, NurbsSurface, NurbsSurfaceProperties, Plane, Sphere,
     Surface, Torus,
 };
-use cw_math::eval::SurfaceEvaluator;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Point3, Vector3};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
@@ -17,6 +18,7 @@ use super::geometry::trim_curve;
 use crate::acis::layout::{self, Version};
 use crate::acis::model::{Cursor, Decoded, RawRecord, Tok, bad};
 use crate::acis::{AcisError, Result};
+use crate::header::{FUSION_UNITS, HISTORY_FLAG, history_units};
 
 /// A placement applied to everything a body holds: its transform record and the file's
 /// unit, as `p ↦ ((p·A)·s + t)·u`.
@@ -83,6 +85,8 @@ struct FaceSurface {
     surface: Surface,
     /// The record's own normal direction at a point near it.
     normal: Box<dyn Fn(Point3) -> Option<Vector3>>,
+    /// The exact parameterization of a rolling-ball blend's fitted spline.
+    blend: Option<RollingBall>,
 }
 
 impl<'a> Reader<'a> {
@@ -145,7 +149,16 @@ impl<'a> Reader<'a> {
     }
 
     fn place(&self, transform: i64) -> Result<Place> {
-        let u = self.d.header.units / 10.0;
+        let h = &self.d.header;
+        // A body saved with its modelling history carries the writing kernel's version
+        // where the units go; its model unit is the centimetre like any other stored body.
+        let version_in_units =
+            h.flags & HISTORY_FLAG != 0 && h.units == history_units(h.kernel.as_bytes());
+        let u = if version_in_units {
+            FUSION_UNITS / 10.0
+        } else {
+            h.units / 10.0
+        };
         let mut p = Place {
             rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             t: [0.0; 3],
@@ -264,7 +277,7 @@ struct Build<'r, 'a> {
     edges: HashMap<i64, (usize, bool)>,
 }
 
-impl Build<'_, '_> {
+impl<'a> Build<'_, 'a> {
     fn subshell_faces(&mut self, p: i64, out: &mut Vec<XFace>, depth: usize) -> Result<()> {
         if p < 0 {
             return Ok(());
@@ -367,6 +380,7 @@ impl Build<'_, '_> {
                 surface: fs.surface,
                 same_sense: reversed == flip,
                 loops,
+                blend: fs.blend,
             },
         ))
     }
@@ -398,13 +412,17 @@ impl Build<'_, '_> {
         }
         let (_, mut c) = self.rd.entity(p, "edge")?;
         let sv = c.ptr()?;
-        if self.rd.v.has_edge_params() {
-            c.real()?;
-        }
+        let start_param = if self.rd.v.has_edge_params() {
+            Some(c.real()?)
+        } else {
+            None
+        };
         let ev = c.ptr()?;
-        if self.rd.v.has_edge_params() {
-            c.real()?;
-        }
+        let end_param = if self.rd.v.has_edge_params() {
+            Some(c.real()?)
+        } else {
+            None
+        };
         let _coedge = c.ptr()?;
         let curve = c.ptr()?;
         let reversed = c.logical("forward", "reversed")?;
@@ -418,13 +436,28 @@ impl Build<'_, '_> {
                 start: s,
                 end: e,
                 degenerate: true,
+                params: None,
+                discontinuities: None,
             });
             (self.x.edges.len() - 1, true)
         } else {
+            let discontinuities = self.stored_discontinuities(curve);
             let (curve, exact) = self.curve(curve)?;
             // The exchange edge runs along its curve.
             let (a, b) = if reversed { (e, s) } else { (s, e) };
             let (p0, p1) = (self.x.vertices[a], self.x.vertices[b]);
+            // A closed edge round a whole circle keeps the stored parameters: its range
+            // starts at the edge's start parameter when the vertex lies there.
+            let curve = match (&curve, start_param) {
+                (Curve3D::Circle(k), Some(t)) if a == b => {
+                    let moved = k.with_range_start(t);
+                    let on = moved
+                        .evaluate(t, 0)
+                        .is_ok_and(|d| d.point.distance_to(p0) <= 1e-12 * k.radius().max(1.0));
+                    if on { Curve3D::Circle(moved) } else { curve }
+                }
+                _ => curve,
+            };
             let mut trimmed = trim_curve(&curve, p0, p1, a == b)?;
             if !exact {
                 snap_ends(&mut trimmed, p0, p1)?;
@@ -434,11 +467,46 @@ impl Build<'_, '_> {
                 start: a,
                 end: b,
                 degenerate: false,
+                // The stored parameters run in the edge's own sense, from `sv` to `ev`.
+                params: start_param
+                    .zip(end_param)
+                    .map(|(t0, t1)| if reversed { (t1, t0) } else { (t0, t1) }),
+                discontinuities,
             });
             (self.x.edges.len() - 1, !reversed)
         };
         self.edges.insert(p, out);
         Ok(out)
+    }
+
+    /// The discontinuities an intersection curve record stores (parameter and order, 1 to
+    /// 3, in the parameters of the curve [`Build::curve`] reads); `None` for any other
+    /// curve, or a record whose data does not read as an intersection curve's.
+    fn stored_discontinuities(&self, p: i64) -> Option<Vec<(f64, u8)>> {
+        let r = self.rd.rec(p).ok()?;
+        if r.name != "intcurve-curve" {
+            return None;
+        }
+        let (_, mut c) = self.rd.entity(p, "curve").ok()?;
+        let reversed = c.logical("forward", "reversed").ok()?;
+        c.open().ok()?;
+        let mut sub = self.rd.block(&mut c, &r.name).ok()?;
+        let (n, _) = self.spline_curve(&mut sub, &r.name).ok()?;
+        let range = n.parameter_range();
+        let stored = int_cur_discontinuities(&mut sub, self.rd.v).ok()?;
+        // A reversed curve is read reversed: its parameters run the other way.
+        Some(
+            stored
+                .into_iter()
+                .map(|(t, o)| {
+                    if reversed {
+                        (range.start + range.end - t, o)
+                    } else {
+                        (t, o)
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// The kernel curve of a curve record and whether it is exact (not a fitted
@@ -464,7 +532,12 @@ impl Build<'_, '_> {
                 let ratio = c.real()?;
                 let a = pl.length(major.length());
                 let curve = if (ratio - 1.0).abs() <= 1e-12 {
-                    Curve3D::Circle(Circle3D::create_by_center(center, normal, a).map_err(geom)?)
+                    // The stored major axis is the circle's parameter origin.
+                    Curve3D::Circle(
+                        Circle3D::create_with_reference(center, normal, major, a)
+                            .or_else(|_| Circle3D::create_by_center(center, normal, a))
+                            .map_err(geom)?,
+                    )
                 } else if ratio < 1.0 {
                     Curve3D::Ellipse(
                         Ellipse3D::create(center, normal, major.normalized(), a, a * ratio)
@@ -503,8 +576,13 @@ impl Build<'_, '_> {
                 &format!("subtype {class} stores no full B-spline approximation"),
             ));
         }
-        let n = bs3_curve(&layout::read_bs3_curve(sub)?)?;
-        Ok((self.place_curve(&n)?, exact))
+        let b = layout::read_bs3_curve(sub)?;
+        let n = bs3_curve(&b)?;
+        // A curve stored periodic is held as stored and wraps its parameter.
+        Ok((
+            self.place_curve(&n)?.with_kernel_periodic(b.closure == 2),
+            exact,
+        ))
     }
 
     fn place_curve(&self, n: &NurbsCurve3) -> Result<NurbsCurve3> {
@@ -523,10 +601,16 @@ impl Build<'_, '_> {
     /// The kernel surface of a surface record.
     fn surface(&self, p: i64) -> Result<FaceSurface> {
         let r = self.rd.rec(p)?;
-        let geom = |e: cw_geom::GeomError| bad(format!("{}: {e}", r.name));
         let (_, mut c) = self.rd.entity(p, "surface")?;
+        self.surface_body(&r.name, &mut c)
+    }
+
+    /// The kernel surface of a surface definition of kind `name` (a record name such as
+    /// `cone-surface`), read from `c`.
+    fn surface_body(&self, name: &str, c: &mut Cursor<'a>) -> Result<FaceSurface> {
+        let geom = |e: cw_geom::GeomError| bad(format!("{name}: {e}"));
         let pl = self.place;
-        match r.name.as_str() {
+        match name {
             "plane-surface" => {
                 let o = pl.point(c.vec3()?);
                 let n = pl.dir(c.vec3()?).normalized();
@@ -539,6 +623,7 @@ impl Build<'_, '_> {
                 let v = n.cross(u);
                 let s = Plane::create_using_directions(o, u, v).map_err(geom)?;
                 Ok(FaceSurface {
+                    blend: None,
                     surface: Surface::Plane(s),
                     normal: Box::new(move |_| Some(n)),
                 })
@@ -557,7 +642,11 @@ impl Build<'_, '_> {
                 let cone = super::geometry::ConeSense::new(sine, cosine);
                 let surface = if sine.abs() <= 1e-15 {
                     if (ratio - 1.0).abs() <= 1e-12 {
-                        Surface::Cylinder(Cylinder::create(center, axis, a).map_err(geom)?)
+                        // v = 0 on the stored major axis: the faceter lays its lines round
+                        // the axis from there.
+                        let mut cyl = Cylinder::create(center, axis, a).map_err(geom)?;
+                        cyl.set_reference_direction(x).map_err(geom)?;
+                        Surface::Cylinder(cyl)
                     } else {
                         let (dir, big, small) = major_minor(axis, x, a, ratio);
                         Surface::EllipticalCylinder(
@@ -568,7 +657,9 @@ impl Build<'_, '_> {
                 } else {
                     let (kaxis, half) = cone.kernel_axis_and_half_angle(axis);
                     if (ratio - 1.0).abs() <= 1e-12 {
-                        Surface::Cone(Cone::create(center, kaxis, a, half).map_err(geom)?)
+                        let mut cone = Cone::create(center, kaxis, a, half).map_err(geom)?;
+                        cone.set_reference_direction(x).map_err(geom)?;
+                        Surface::Cone(cone)
                     } else {
                         let (dir, big, small) = major_minor(axis, x, a, ratio);
                         Surface::EllipticalCone(
@@ -578,6 +669,7 @@ impl Build<'_, '_> {
                     }
                 };
                 Ok(FaceSurface {
+                    blend: None,
                     surface,
                     normal: Box::new(move |q| cone.normal(center, axis, q)),
                 })
@@ -585,9 +677,20 @@ impl Build<'_, '_> {
             "sphere-surface" => {
                 let center = pl.point(c.vec3()?);
                 let radius = c.real()?;
-                let s = Sphere::create(center, pl.length(radius.abs())).map_err(geom)?;
+                // The direction of zero longitude, then the pole: the faceter lays its
+                // latitude and longitude lines on these axes.
+                let reference = pl.dir(c.vec3()?);
+                let pole = pl.dir(c.vec3()?);
+                let mut reversed = c.logical("forward_v", "reverse_v")?;
+                if pl.mirrors() {
+                    reversed = !reversed;
+                }
+                let s =
+                    Sphere::with_axes(center, pl.length(radius.abs()), pole, reference, reversed)
+                        .map_err(geom)?;
                 let sign = if radius < 0.0 { -1.0 } else { 1.0 };
                 Ok(FaceSurface {
+                    blend: None,
                     surface: Surface::Sphere(s),
                     normal: Box::new(move |q| {
                         let d = q - center;
@@ -600,11 +703,25 @@ impl Build<'_, '_> {
                 let axis = pl.dir(c.vec3()?).normalized();
                 let big = c.real()?;
                 let small = c.real()?;
-                let s = Torus::create(center, axis, pl.length(big.abs()), pl.length(small.abs()))
-                    .map_err(geom)?;
+                // The direction of v = 0: the faceter lays its lines round the axis from it.
+                let reference = pl.dir(c.vec3()?);
+                let mut reversed = c.logical("forward_v", "reverse_v")?;
+                if pl.mirrors() {
+                    reversed = !reversed;
+                }
+                let s = Torus::with_reference(
+                    center,
+                    axis,
+                    pl.length(big.abs()),
+                    pl.length(small.abs()),
+                    reference,
+                    reversed,
+                )
+                .map_err(geom)?;
                 let big_l = pl.length(big.abs());
                 let sign = if small < 0.0 { -1.0 } else { 1.0 };
                 Ok(FaceSurface {
+                    blend: None,
                     surface: Surface::Torus(s),
                     normal: Box::new(move |q| {
                         let d = q - center;
@@ -622,25 +739,91 @@ impl Build<'_, '_> {
             "spline-surface" => {
                 let reversed = c.logical("forward", "reversed")?;
                 c.open()?;
-                let mut sub = self.rd.block(&mut c, &r.name)?;
+                let mut sub = self.rd.block(c, name)?;
                 let class = sub.ident()?.to_string();
+                let start = sub.clone();
                 if !find_bs3(&mut sub) {
                     return Err(refused(
-                        &r.name,
+                        name,
                         &format!("subtype {class} stores no full B-spline approximation"),
                     ));
                 }
-                let n = bs3_surface(&layout::read_bs3_surface(&mut sub)?)?;
+                let mut blend = if class == "rb_blend_spl_sur" {
+                    self.rolling_ball(&mut start.clone())
+                } else {
+                    None
+                };
+                let data = layout::read_bs3_surface(&mut sub)?;
+                if let Some(b) = blend.as_mut() {
+                    b.v_periodic = data.closure[1] == 2;
+                }
+                let n = bs3_surface(&data)?;
                 let n = self.place_surface(&n)?;
                 let sign = if reversed { -1.0 } else { 1.0 };
                 let probe = Surface::Nurbs(n.clone());
                 Ok(FaceSurface {
+                    blend,
                     surface: Surface::Nurbs(n),
                     normal: Box::new(move |q| probe.normal_at_point(q).ok().map(|v| v * sign)),
                 })
             }
             other => Err(refused(other, "this surface kind is not supported")),
         }
+    }
+
+    /// The supports, radii and spine of a rolling-ball blend's block, read from just
+    /// after its class name; `None` when any part is missing or of a kind not read.
+    fn rolling_ball(&self, c: &mut Cursor<'a>) -> Option<RollingBall> {
+        let mut supports = Vec::new();
+        let mut spine = None;
+        while let Some(t) = c.peek() {
+            match t {
+                Tok::Str(s) if s == "blend_support_surface" && supports.len() < 2 => {
+                    c.skip();
+                    let kind = c.ident().ok()?.to_string();
+                    let fs = self.surface_body(&format!("{kind}-surface"), c).ok()?;
+                    supports.push(fs.surface);
+                }
+                Tok::Ident(s) | Tok::Word(s) if s == "intcurve" && supports.len() == 2 => {
+                    c.skip();
+                    if c.logical("forward", "reversed").ok()? {
+                        // A reversed spine runs against its own parameters.
+                        return None;
+                    }
+                    c.open().ok()?;
+                    let mut sub = self.rd.block(c, "rb_blend_spl_sur").ok()?;
+                    let (n, _) = self.spline_curve(&mut sub, "rb_blend_spl_sur").ok()?;
+                    let safe = int_cur_safe_range(&mut sub, self.rd.v).ok()?;
+                    spine = Some((n, safe));
+                    break;
+                }
+                Tok::Close => return None,
+                _ => c.skip(),
+            }
+        }
+        let (spine, spine_safe_range) = spine?;
+        // The blend's radii follow the spine's block, after its two side flags.
+        let mut radii = [0.0; 2];
+        let mut k = 0;
+        while k < 2 {
+            match c.peek()? {
+                Tok::Real(_) | Tok::Word(_) if c.clone().real().is_ok() => {
+                    radii[k] = self.place.length(c.real().ok()?.abs());
+                    k += 1;
+                }
+                Tok::Bool(_) | Tok::Word(_) => c.skip(),
+                _ => return None,
+            }
+        }
+        let supports: [Surface; 2] = supports.try_into().ok()?;
+        Some(RollingBall {
+            supports,
+            radii,
+            spine,
+            spine_safe_range,
+            // Set from the fitted surface's own closure once it is read.
+            v_periodic: false,
+        })
     }
 
     fn place_surface(&self, n: &NurbsSurface) -> Result<NurbsSurface> {
@@ -700,6 +883,113 @@ fn whole_surface_point(s: &Surface) -> Option<Point3> {
     }
 }
 
+/// The tail of an intersection curve's data after its approximation: the fit tolerance,
+/// the two surfaces and two parameter curves it lies on, its range, and its stored
+/// discontinuities, three counted lists of parameters (first, second and third order).
+fn int_cur_discontinuities(c: &mut Cursor<'_>, v: Version) -> Result<Vec<(f64, u8)>> {
+    // Discontinuity lists are stored from version 3.0, the range from version 1.7.
+    if v.0 < 300 {
+        return Err(bad("intersection curve data older than version 3.0"));
+    }
+    c.real()?;
+    skip_surface(c)?;
+    skip_surface(c)?;
+    layout::skip_bs2_curve(c)?;
+    layout::skip_bs2_curve(c)?;
+    skip_interval(c)?;
+    let mut out = Vec::new();
+    for order in 1..=3u8 {
+        let n = c.int()?;
+        for _ in 0..n {
+            out.push((c.real()?, order));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(out)
+}
+
+/// The stored safe range of intersection curve data, read from just after its
+/// approximation: each end `None` when unbounded.
+fn int_cur_safe_range(c: &mut Cursor<'_>, v: Version) -> Result<(Option<f64>, Option<f64>)> {
+    // The range is stored from version 1.7.
+    if v.0 < 107 {
+        return Ok((None, None));
+    }
+    c.real()?;
+    skip_surface(c)?;
+    skip_surface(c)?;
+    layout::skip_bs2_curve(c)?;
+    layout::skip_bs2_curve(c)?;
+    let mut end = || -> Result<Option<f64>> {
+        Ok(if c.logical("I", "F")? {
+            Some(c.real()?)
+        } else {
+            None
+        })
+    };
+    let lo = end()?;
+    let hi = end()?;
+    Ok((lo, hi))
+}
+
+/// Skips a range: each end `I` (unbounded) or `F` and its value.
+fn skip_interval(c: &mut Cursor<'_>) -> Result<()> {
+    for _ in 0..2 {
+        if c.logical("I", "F")? {
+            c.real()?;
+        }
+    }
+    Ok(())
+}
+
+/// Skips a surface held inside other data: its kind, its fields and, for any surface but
+/// none, its u and v ranges.
+fn skip_surface(c: &mut Cursor<'_>) -> Result<()> {
+    match c.ident()? {
+        "null_surface" => return Ok(()),
+        "plane" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "cone" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.real()?;
+            skip_interval(c)?;
+            c.real()?;
+            c.real()?;
+            c.real()?;
+            c.logical("forward", "reversed")?;
+        }
+        "sphere" => {
+            c.vec3()?;
+            c.real()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "torus" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.real()?;
+            c.real()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "spline" => {
+            c.logical("forward", "reversed")?;
+            c.open()?;
+            c.close_block()?;
+        }
+        other => return Err(bad(format!("surface kind {other} inside curve data"))),
+    }
+    skip_interval(c)?;
+    skip_interval(c)
+}
+
 /// Moves the cursor to the first full B-spline description at the top level of a
 /// subtype block (the save level word or value, then `nubs` or `nurbs`), leaving it on
 /// the B-spline kind. False when the block has none before it closes.
@@ -743,7 +1033,10 @@ fn snap_ends(curve: &mut Curve3D, p0: Point3, p1: Point3) -> Result<()> {
         Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), &w, false),
         None => NurbsCurve3::create_non_rational(&pts, n.degree(), n.knots(), false),
     };
-    *n = r.map_err(|e| bad(format!("fitted edge curve: {e}")))?;
+    let periodic = n.is_kernel_periodic();
+    *n = r
+        .map_err(|e| bad(format!("fitted edge curve: {e}")))?
+        .with_kernel_periodic(periodic);
     Ok(())
 }
 
@@ -783,6 +1076,77 @@ fn bs3_surface(b: &layout::Bs3Surface) -> Result<NurbsSurface> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text stream holding one `spline-surface` record of a rolling-ball blend: a ball of
+    /// radius 1 rolled between the planes z = 0 and x = 0, its spine the line x = z = 1
+    /// parameterized by y over [0, 10] and stored with `spine_closure`, its spine curve
+    /// `spine_sense`, its fitted surface the bilinear patch between the contact lines.
+    fn rolling_ball_text(spine_sense: &str, spine_closure: &str) -> String {
+        let floor = "plane 0 0 0 0 0 1 1 0 0 forward_v I I I I";
+        let wall = "plane 0 0 0 1 0 0 0 1 0 forward_v I I I I";
+        format!(
+            "700 0 1 0\n4 test 4 test 4 test\n10 1e-06 1e-10\n\
+             spline-surface $-1 -1 $-1 forward {{ rb_blend_spl_sur \
+             @21 blend_support_surface {floor} @21 blend_support_surface {wall} \
+             intcurve {spine_sense} {{ off_int_cur full nubs 1 {spine_closure} 2 0 1 10 1 \
+             1 0 1 1 10 1 0.001 {floor} {wall} nullbs nullbs F 0 F 10 }} F F 1 -1 \
+             full nubs 1 1 open open none none 2 2 0 1 1 1 0 1 10 1 \
+             1 0 0 0 0 1 1 10 0 0 10 1 }} I I I I #\nEnd-of-ACIS-data "
+        )
+    }
+
+    /// The blend read from a stream made by [`rolling_ball_text`].
+    fn read_rolling_ball(text: &str) -> Option<RollingBall> {
+        let d = crate::acis::text::decode(text.as_bytes()).expect("decode");
+        let rd = Reader::new(&d);
+        let b = Build {
+            rd: &rd,
+            place: Place {
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                t: [0.0; 3],
+                s: 1.0,
+                u: 1.0,
+            },
+            x: XBody::default(),
+            vertices: HashMap::new(),
+            edges: HashMap::new(),
+        };
+        b.surface(0).expect("surface").blend
+    }
+
+    /// A rolling-ball blend's spline surface keeps its supports, radii, spine and the
+    /// spine's safe range, and points on it take the blend's own parameters.
+    #[test]
+    fn rolling_ball_blend_is_read_with_its_exact_parameterization() {
+        let b = read_rolling_ball(&rolling_ball_text("forward", "open")).expect("blend");
+        assert!(matches!(b.supports, [Surface::Plane(_), Surface::Plane(_)]));
+        assert_eq!(b.radii, [1.0, 1.0]);
+        assert_eq!(b.spine_safe_range, (Some(0.0), Some(10.0)));
+        assert!(!b.v_periodic);
+        assert!(!b.spine.is_kernel_periodic());
+        let at = |t: f64| b.spine.evaluate(t, 0).expect("spine").point;
+        assert!((at(0.0) - Point3::new(1.0, 0.0, 1.0)).length() < 1e-12);
+        assert!((at(10.0) - Point3::new(1.0, 10.0, 1.0)).length() < 1e-12);
+        // Halfway round the quarter arc at y = 4.
+        let h = std::f64::consts::FRAC_PI_4;
+        let p = Point3::new(1.0 - h.sin(), 4.0, 1.0 - h.cos());
+        let uv = b
+            .parameters(p, Some(cw_math::Point2::new(0.5, 4.2)))
+            .expect("parameters");
+        assert!(
+            (uv.x - 0.5).abs() < 1e-9 && (uv.y - 4.0).abs() < 1e-9,
+            "{uv:?}"
+        );
+    }
+
+    /// A spine stored periodic is read as one; a spine running against its parameters is
+    /// not read, and the face keeps only its fitted surface.
+    #[test]
+    fn rolling_ball_spine_closure_and_sense_are_honoured() {
+        let b = read_rolling_ball(&rolling_ball_text("forward", "periodic")).expect("blend");
+        assert!(b.spine.is_kernel_periodic());
+        assert!(read_rolling_ball(&rolling_ball_text("reversed", "open")).is_none());
+    }
 
     /// A surface data block's singularity (`low`, `high`) is kept on the surface.
     #[test]

@@ -53,7 +53,7 @@ pub(crate) fn run_study_precheck(
     registry: &EntityRegistry,
 ) -> (PrecheckStates, Vec<PrecheckMessage>) {
     let mut out = Messages::default();
-    match study.study_type() {
+    match study.setup_type() {
         StudyTypes::LinearStaticStressStudyType | StudyTypes::StructuralBucklingStudyType => {
             refinement_rule(study, &mut out);
             run_structural(study, registry, Variant::Static, &mut out);
@@ -116,6 +116,8 @@ impl Messages {
 
 /// The rule ids, one per rule.
 pub mod rules {
+    /// A transient thermal general setting outside its limits.
+    pub const TRANSIENT_SETTING_RANGE: &str = "transient-setting-range";
     /// More than one load case with adaptive mesh refinement on.
     pub const REFINEMENT_WITH_LOAD_CASES: &str = "refinement-with-several-load-cases";
     /// A bolt without exactly one head location.
@@ -198,7 +200,7 @@ pub mod rules {
 
 /// The text that names the load case, empty on study types with one load case.
 fn case_suffix(study: &Study, lc: &LoadCase) -> String {
-    if supports_multiple_load_cases(study.study_type()) {
+    if supports_multiple_load_cases(study.setup_type()) {
         format!(" in load case \"{}\"", lc.name())
     } else {
         String::new()
@@ -210,7 +212,7 @@ fn case_suffix(study: &Study, lc: &LoadCase) -> String {
 /// Adaptive refinement refines against one load case: with refinement on and
 /// more than one unsuppressed load case the study cannot be solved.
 fn refinement_rule(study: &Study, out: &mut Messages) {
-    if !supports_multiple_load_cases(study.study_type()) {
+    if !supports_multiple_load_cases(study.setup_type()) {
         return;
     }
     let active_cases = study
@@ -284,6 +286,16 @@ fn run_structural(study: &Study, registry: &EntityRegistry, variant: Variant, ou
 /// thermal load, bonded contacts beside connectors, and a way for heat to
 /// leave the model.
 fn run_thermal(study: &Study, registry: &EntityRegistry, out: &mut Messages) {
+    // A transient thermal study's general settings must be within their
+    // limits (the settings report an unhealthy status otherwise).
+    if let Some(settings) = study.thermal_transient_settings() {
+        for name in settings.out_of_range() {
+            out.error(
+                rules::TRANSIENT_SETTING_RANGE,
+                format!("The transient setting {name} is outside its limits."),
+            );
+        }
+    }
     let cases: Vec<&LoadCase> = study
         .load_cases()
         .items()
@@ -759,7 +771,7 @@ fn validate_loads(
     let mut no_gravity_flag = !has_gravity && point_mass_needs_gravity;
 
     // Point masses.
-    if supports_point_masses(study.study_type()) {
+    if supports_point_masses(study.setup_type()) {
         let masses = study
             .point_masses()
             .into_iter()
@@ -1110,7 +1122,7 @@ fn validate_dof(
         .filter(|&(&f, &r)| f == 0 && r > 0)
         .count();
 
-    let rigid_body_modes = supports_remove_rigid_body_modes(study.study_type())
+    let rigid_body_modes = supports_remove_rigid_body_modes(study.setup_type())
         && study.settings().general.remove_rigid_body_modes();
     let hard = match variant {
         Variant::Static | Variant::ThermalStress => !rigid_body_modes,

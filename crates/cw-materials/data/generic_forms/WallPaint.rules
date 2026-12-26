@@ -1,0 +1,91 @@
+root root
+const wallpaint_diffuse_image_fade float 1.
+const wallpaint_is_metal boolean false
+const wallpaint_transparency float 0.
+const wallpaint_transparency_image_fade float 1.
+const wallpaint_refraction_index float 1.4
+const wallpaint_refraction_translucency_weight float .5
+const wallpaint_cutout_opacity float 1.
+const wallpaint_backface_cull boolean false
+const wallpaint_self_illum_luminance float 0
+const wallpaint_self_illum_color_temperature float 0.0
+const wallpaint_refraction_glossy_samples integer 1
+op Refl_0_deg WallPaintRefl0Deg
+  in interface wallpaint_finish finish
+  in interface wallpaint_application application
+op Refl_90_deg WallPaintRefl90Deg
+  in interface wallpaint_finish finish
+  in interface wallpaint_application application
+op refl_gloss WallPaintReflGloss
+  in interface wallpaint_finish finish
+  in interface wallpaint_application application
+op bump_amount WallPaintBumpAmount
+  in interface wallpaint_application application
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface wallpaint_roundcorners_on round_corners_on
+  in interface wallpaint_roundcorners_radius round_corners_radius
+bind root shader
+  map interface wallpaint_color_by_object color_by_object
+  map interface wallpaint_color generic_diffuse
+  map constant wallpaint_diffuse_image_fade generic_diffuse_image_fade
+  map operator Refl_0_deg generic_reflectivity_at_0deg
+  map operator Refl_90_deg generic_reflectivity_at_90deg
+  map operator refl_gloss generic_glossiness
+  map constant wallpaint_is_metal generic_is_metal
+  map constant wallpaint_transparency generic_transparency
+  map constant wallpaint_transparency_image_fade generic_transparency_image_fade
+  map constant wallpaint_refraction_index generic_refraction_index
+  map constant wallpaint_refraction_translucency_weight generic_refraction_translucency_weight
+  map constant wallpaint_cutout_opacity generic_cutout_opacity
+  map constant wallpaint_backface_cull generic_backface_cull
+  map constant wallpaint_self_illum_luminance generic_self_illum_luminance
+  map constant wallpaint_self_illum_color_temperature generic_self_illum_color_temperature
+  map operator bump_amount generic_bump_amount
+  map bindings bump_map_asset generic_bump_map
+  map interface wallpaint_reflection_glossy_samples generic_reflection_glossy_samples
+  map constant wallpaint_refraction_glossy_samples generic_refraction_glossy_samples
+  map interface wallpaint_ao_on generic_ao_on
+  map interface wallpaint_ao_samples generic_ao_samples
+  map interface wallpaint_ao_distance generic_ao_distance
+  map interface wallpaint_ao_details generic_ao_details
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface wallpaint_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface wallpaint_refl_depth generic_refl_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op bump_map_asset_name WallpaintBumpMapAssetName
+  in interface wallpaint_application application
+op bump_map_asset_bindings WallpaintBumpMapAssetBindings
+  in interface wallpaint_application application
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map_asset_name asset_name
+  map operator bump_map_asset_bindings bindings_name
+op bump_map_asset_speckle_Color1 WallpaintBumpMapAssetSpeckleColor1
+  in interface wallpaint_application application
+op bump_map_asset_speckle_Color2 WallpaintBumpMapAssetSpeckleColor2
+  in interface wallpaint_application application
+op bump_map_asset_speckle_Size WallpaintBumpMapAssetSpeckleSize
+  in interface wallpaint_application application
+bind bump_map_asset_speckle bump_map_asset_speckle_instance
+  map operator bump_map_asset_speckle_Color1 speckle_Color1
+  map operator bump_map_asset_speckle_Color2 speckle_Color2
+  map operator bump_map_asset_speckle_Size speckle_Size
+op bump_map_asset_unifiedbitmap_Bitmap WallpaintBumpMapAssetUnifiedbitmapBitmap
+  in interface wallpaint_application application
+op bump_map_asset_unifiedbitmap_WAngle WallpaintBumpMapAssetUnifiedbitmapWAngle
+  in interface wallpaint_application application
+op bump_map_asset_unifiedbitmap_RealWorldScaleX WallpaintBumpMapAssetUnifiedbitmapRealWorldScaleX
+  in interface wallpaint_application application
+op bump_map_asset_unifiedbitmap_RealWorldScaleY WallpaintBumpMapAssetUnifiedbitmapRealWorldScaleY
+  in interface wallpaint_application application
+bind bump_map_asset_unifiedbitmap bump_map_asset_unifiedbitmap_instance
+  map operator bump_map_asset_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator bump_map_asset_unifiedbitmap_WAngle unifiedbitmap_WAngle
+  map operator bump_map_asset_unifiedbitmap_RealWorldScaleX unifiedbitmap_RealWorldScaleX
+  map operator bump_map_asset_unifiedbitmap_RealWorldScaleY unifiedbitmap_RealWorldScaleY
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface wallpaint_roundcorners_on round_corners_on
+  in interface wallpaint_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

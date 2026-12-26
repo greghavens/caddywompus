@@ -153,6 +153,9 @@ fn create_surface_delete_face(
     comp: &mut Component,
     faces: &[FaceId],
 ) -> Result<FeatureId, FeatureError> {
+    // The faces are taken off as part of the creation.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = crate::surface_ops::plan_surface_delete(&inputs, faces);
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::SurfaceDeleteFace, &[])
     } else {
@@ -166,7 +169,9 @@ fn create_surface_delete_face(
         let mut state = SurfaceDeleteFaceState::new(faces);
         state.set_param_ids(param_ids);
         comp.set_surface_delete_face_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
 }
 
@@ -226,8 +231,11 @@ impl<'a> SurfaceDeleteFaceFeature<'a> {
             let faces = faces.ok_or(FeatureError::NullArgument("deletedFaces"))?;
             comp.rollback_state(feature).check()?;
             if let Some(s) = comp.surface_delete_face_state_mut(feature) {
-                s.set_deleted_faces(faces);
+                s.set_deleted_faces(faces.clone());
             }
+            crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+                Ok(crate::surface_ops::plan_surface_delete(inputs, &faces))
+            });
             Ok(true)
         })();
         if let Err(err) = &result {

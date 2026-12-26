@@ -23,6 +23,13 @@ pub struct XEdge {
     pub end: usize,
     /// A zero-length pole edge (the curve is a stand-in).
     pub degenerate: bool,
+    /// The parameters the stored edge gives its `start` and `end` vertex, when the
+    /// file records them.
+    pub params: Option<(f64, f64)>,
+    /// The discontinuities the stored curve records (parameter and order, 1 to 3), when it
+    /// records them: an intersection curve's own, which its fitted approximation's knots
+    /// need not show.
+    pub discontinuities: Option<Vec<(f64, u8)>>,
 }
 
 /// One use of an edge in a loop.
@@ -43,6 +50,9 @@ pub struct XFace {
     pub same_sense: bool,
     /// The loops, outer first; each runs with the face on its left.
     pub loops: Vec<Vec<XCoedge>>,
+    /// The exact parameterization of a rolling-ball blend whose surface is its fitted
+    /// spline, when the face was read from a stored body that records one.
+    pub blend: Option<cw_geom::blend::RollingBall>,
 }
 
 /// A shell.

@@ -199,6 +199,78 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     Ok(())
 }
 
+/// Mirrors a body in the plane through `origin` with unit-normalised
+/// `normal`. Every point maps to its mirror image, and the body keeps its
+/// sense: a face whose normal pointed out of the material still does, and
+/// every face keeps its `isParamReversed` flag. A plane's U direction is the
+/// mirrored U and its V direction the mirrored V reversed, so its normal is
+/// the mirrored normal; the other surfaces carry the reflection in their
+/// frames and keep reporting the mirrored normal. Every loop runs the other
+/// way (a mirror turns the order of a loop around), and a plane face's
+/// parameter-space curves are dropped, to be mapped from the edges.
+///
+/// # Errors
+/// An internal error (code 2) for a zero normal, or a surface or curve that
+/// refuses the reflection.
+pub fn mirror_body(body: &mut BRepBody, origin: Point3, normal: Vector3) -> Result<(), BRepError> {
+    let len = normal.length();
+    if len.is_nan() || len <= 1e-12 {
+        return Err(BRepError::internal("the mirror plane has no normal"));
+    }
+    let n = normal / len;
+    let d = 2.0 * (origin - Point3::ORIGIN).dot(n);
+    let mut m = [[0.0; 4]; 4];
+    let nn = [n.x, n.y, n.z];
+    for (i, row) in m.iter_mut().take(3).enumerate() {
+        for (j, cell) in row.iter_mut().take(3).enumerate() {
+            *cell = if i == j { 1.0 } else { 0.0 } - 2.0 * nn[i] * nn[j];
+        }
+        row[3] = d * nn[i];
+    }
+    m[3][3] = 1.0;
+    let matrix = Matrix4::from_rows(m);
+    let mut parts = body.topology().parts().clone();
+    for vertex in &mut parts.vertices {
+        vertex.point = vertex.point.transformed(&matrix);
+    }
+    for edge in &mut parts.edges {
+        if let Some(curve) = &mut edge.curve {
+            curve.transform_by(&matrix)?;
+        }
+    }
+    let mut plane_faces = Vec::new();
+    for (slot, face) in parts.faces.iter_mut().enumerate() {
+        if let Surface::Plane(plane) = &face.surface {
+            let o = plane.origin().transformed(&matrix);
+            let u = matrix.transform_vector(plane.u_direction());
+            let v = -matrix.transform_vector(plane.v_direction());
+            face.surface = Surface::Plane(
+                Plane::create_using_directions(o, u, v)
+                    .map_err(|_| BRepError::internal("the mirrored plane is degenerate"))?,
+            );
+            plane_faces.push(slot);
+        } else {
+            face.surface.transform_by(&matrix)?;
+        }
+    }
+    for coedge in &mut parts.coedges {
+        if let cw_topology::CoEdgeOwner::Loop(l) = coedge.owner
+            && let Some(lp) = parts.loops.get(l.index() as usize)
+            && plane_faces.contains(&(lp.face.index() as usize))
+        {
+            coedge.pcurve = None;
+        }
+    }
+    let mut topo = Topology::from_parts(parts);
+    for l in 0..topo.parts().loops.len() {
+        cw_topology::repair::reverse_loop(&mut topo, LoopId::new(l as u32));
+    }
+    *body.topology_mut() = Topology::from_parts(topo.parts().clone());
+    let extent = crate::extent::body_extent(body);
+    body.set_bounding_box(extent);
+    Ok(())
+}
+
 /// The temporary solid box of §8 `createBox`. The faces are added in the recorded order
 /// (+height, −height, −width, −length, +width, +length) and every edge is referenced by
 /// exactly the two faces it bounds, so the single shell is closed and the body is a
@@ -2563,8 +2635,9 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
         }
     }
 
-    // A shell is closed when every edge incident to its faces is used by
-    // exactly two faces (here: two face uses).
+    // A shell is closed when every edge incident to its faces is used by an
+    // even number of face uses, at least two: two at a manifold edge, four
+    // where two pieces of the solid meet along the edge.
     let mut closed: Vec<bool> = Vec::with_capacity(comp_faces.len());
     for members in &comp_faces {
         let mut ok = true;
@@ -2574,7 +2647,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                 for &(edge, _) in segs {
                     if seen.insert(edge) {
                         let users = edge_users.get(&edge).map_or(0, Vec::len);
-                        if users != 2 {
+                        if users < 2 || !users.is_multiple_of(2) {
                             ok = false;
                         }
                     }

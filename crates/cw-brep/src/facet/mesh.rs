@@ -26,6 +26,9 @@ pub const BIT23: u32 = 0x800000;
 pub const SEAM_SIDE: u32 = 0x1000000;
 /// Copied to new uses like [`ON_BOX`].
 pub const BIT25: u32 = 0x2000000;
+/// The kernel's scratch mark: a use already reached by a vertex walk, or an edge waiting
+/// in a queue. Passes that use it clear it on the live uses first.
+pub const MARK: u32 = 0x4000000;
 /// A use that starts at a singular point of the surface (a pole).
 pub const SINGULAR: u32 = 0x20000000;
 /// A deleted use.
@@ -88,6 +91,12 @@ pub struct UseSet {
     pub uses: Vec<Use>,
     /// Uses that start at vertices, in the order recorded.
     pub vertex_uses: Vec<UseId>,
+    /// Whether model positions are kept up to date through the flips: set once the
+    /// edges with no model length have been flagged (see
+    /// [`mark_short_edges`](super::degenerate::mark_short_edges)). A flip then takes each
+    /// moved use's position from another use of its new vertex
+    /// ([`refresh_from_vertex`](super::degenerate::refresh_from_vertex)).
+    pub positions_kept: bool,
 }
 
 impl UseSet {
@@ -179,6 +188,28 @@ impl UseSet {
             }
         }
         (a, b)
+    }
+
+    /// The use before `u` around its loop.
+    pub fn prev(&self, u: UseId) -> UseId {
+        self.uses[self.uses[self.uses[u].mate].next].mate
+    }
+
+    /// The kernel's copy of a point onto a use: the parameters, the outside and singular
+    /// flags, the link when the source has one, and the sweep-seam flag; the position goes
+    /// stale.
+    pub fn copy_point(&mut self, to: UseId, from: UseId) {
+        let src = self.uses[from].clone();
+        let d = &mut self.uses[to];
+        d.uv = src.uv;
+        d.flags = (d.flags & !OUTSIDE) | (src.flags & OUTSIDE);
+        if src.link != Link::None {
+            d.link = src.link;
+        }
+        d.flags = (d.flags & !SINGULAR) | (src.flags & SINGULAR);
+        d.flags = (d.flags & !SWEEP_SEAM) | (src.flags & SWEEP_SEAM);
+        d.position_stale = true;
+        d.state2 = false;
     }
 
     /// Records a vertex use (only uses flagged [`AT_VERTEX`] are recorded).

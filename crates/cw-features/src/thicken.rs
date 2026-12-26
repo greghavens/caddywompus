@@ -571,7 +571,7 @@ fn create_thicken(
     check_thicken_faces(comp, &input.input_faces)?;
     let thickness = evaluate_thickness(comp, input.thickness.as_ref())?;
     if thickness == 0.0 {
-        return Err(FeatureError::InvalidArgument("invalid input thickness"));
+        return Err(FeatureError::RequestFailed("invalid input thickness"));
     }
     if input.input_faces.is_empty() {
         // No face group: a cut or intersect finds no target body and the
@@ -581,6 +581,19 @@ fn create_thicken(
             _ => FeatureError::InternalValidation("the thicken created no feature"),
         });
     }
+    // The thickening runs as part of the creation: a failure leaves no
+    // feature behind.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan_thicken(
+        &inputs,
+        &input.input_faces,
+        thickness,
+        input.is_symmetric,
+        input.operation,
+        input.is_chain_selection,
+        input.thicken_type,
+        &comp.next_feature_name(FeatureClass::Thicken),
+    )?;
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Thicken, THICKEN_ROLES)
     } else {
@@ -597,7 +610,9 @@ fn create_thicken(
         let mut state = ThickenState::new(input);
         state.set_param_ids(param_ids);
         comp.set_thicken_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
 }
 
@@ -626,12 +641,142 @@ fn check_thicken_faces(comp: &Component, faces: &[FaceId]) -> Result<(), Feature
         if let Some((_, body)) = comp.face_owner(*face)
             && crate::topology_query::is_solid(body.topology())
         {
-            return Err(FeatureError::InvalidArgument(
-                "an input face cannot be from a solid body",
+            return Err(FeatureError::RequestFailed(
+                "input face cannot be from solid body",
             ));
         }
     }
     Ok(())
+}
+
+/// The faces a surface utility works on: the given faces, grown by every
+/// face tangent-connected to them when chaining is on, grouped by the
+/// captured body holding them.
+pub(crate) fn chained_faces_by_owner(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+    chain: bool,
+) -> Vec<(cw_topology::BodyId, Vec<FaceId>)> {
+    let mut groups = crate::surface_ops::faces_by_owner(inputs, faces);
+    if chain {
+        for (owner, list) in &mut groups {
+            let Some(body) = inputs.body(*owner) else {
+                continue;
+            };
+            let handles = body.faces();
+            let slots: Vec<FaceId> = list.iter().filter_map(|f| body.face_slot(*f)).collect();
+            let grown = crate::topology_query::tangent_chain(body.topology(), &slots);
+            *list = grown
+                .into_iter()
+                .filter_map(|slot| {
+                    handles
+                        .iter()
+                        .copied()
+                        .find(|h| body.face_slot(*h) == Some(slot))
+                })
+                .collect();
+        }
+    }
+    groups
+}
+
+/// The thicken compute: every connected group of the faces is made into a
+/// sheet and thickened into a solid, `thickness` along the face normal
+/// (opposite for a negative value) or twice the thickness to each side when
+/// symmetric; each solid is applied with the operation. The result lists
+/// the new and changed bodies, then the bodies the faces came from. `None`
+/// when no face resolves.
+///
+/// # Errors
+/// Code 3 for a thickening the faces cannot take (an offset that
+/// collapses); code 2 for faces the compute cannot follow, a rounded
+/// thicken, or a Boolean the kernel cannot make.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_thicken(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+    thickness: f64,
+    is_symmetric: bool,
+    operation: i32,
+    is_chain_selection: bool,
+    thicken_type: ThickenTypes,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let groups = chained_faces_by_owner(inputs, faces, is_chain_selection);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    if thicken_type == ThickenTypes::RoundedThickenType {
+        return Err(FeatureError::InternalValidation(
+            "a rounded thicken is not computed",
+        ));
+    }
+    let operation = FeatureOperations::from_api_value(operation)
+        .ok_or(FeatureError::InvalidArgument("operation"))?;
+    let (lo, hi) = if is_symmetric {
+        (-2.0 * thickness.abs(), 2.0 * thickness.abs())
+    } else if thickness > 0.0 {
+        (0.0, thickness)
+    } else {
+        (thickness, 0.0)
+    };
+    let mut work = crate::copy_ops::Work::new(inputs);
+    let mut sources = Vec::new();
+    for (owner, list) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        for group in crate::body_ops::connected_face_groups(body, &list) {
+            let sheet = crate::body_ops::keep_faces(body, &group, true);
+            let solid = crate::offset_ops::thicken_sheet(&sheet, lo, hi)
+                .map_err(|e| crate::direct_edit::tweak_failure(e, name))?;
+            work.apply(&solid, operation, &[])?;
+        }
+        sources.push(owner);
+    }
+    Ok(Some(work.outcome(&sources)))
+}
+
+/// The thickness a thicken feature's parameter holds, in cm.
+fn current_thickness(comp: &Component, feature: FeatureId) -> Option<f64> {
+    let state = comp.thicken_state(feature)?;
+    state
+        .param_ids
+        .first()
+        .and_then(|id| comp.params().value(*id, comp.document_units()).ok())
+        .or_else(|| match state.thickness.as_ref()? {
+            ValueInput::Real(v) => Some(*v),
+            ValueInput::Expression(_) => None,
+        })
+}
+
+/// Recomputes a thicken feature after an edit, from the inputs it read.
+pub(crate) fn recompute_thicken(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.thicken_state(feature).cloned() else {
+        return;
+    };
+    let Some(thickness) = current_thickness(comp, feature) else {
+        return;
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+        if thickness == 0.0 {
+            return Err(FeatureError::RequestFailed("invalid input thickness"));
+        }
+        plan_thicken(
+            inputs,
+            &state.input_faces,
+            thickness,
+            state.is_symmetric,
+            state.operation,
+            state.is_chain_selection,
+            state.thicken_type,
+            &name,
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -763,6 +908,7 @@ impl<'a> ThickenFeature<'a> {
         if let Some(s) = comp.thicken_state_mut(feature) {
             s.set_input_entities(faces, is_chain_selection);
         }
+        recompute_thicken(comp, feature);
         Ok(true)
     }
 
@@ -788,6 +934,7 @@ impl<'a> ThickenFeature<'a> {
         if let Some(s) = comp.thicken_state_mut(feature) {
             s.set_input_faces(faces);
         }
+        recompute_thicken(comp, feature);
         Ok(())
     }
 
@@ -805,6 +952,7 @@ impl<'a> ThickenFeature<'a> {
         if let Some(s) = comp.thicken_state_mut(feature) {
             s.set_is_symmetric(symmetric);
         }
+        recompute_thicken(comp, feature);
         Ok(())
     }
 
@@ -840,6 +988,7 @@ impl<'a> ThickenFeature<'a> {
             if let Some(s) = comp.thicken_state_mut(feature) {
                 s.set_operation(value);
             }
+            recompute_thicken(comp, feature);
             Ok(())
         })();
         if let Err(err) = &result {
@@ -882,6 +1031,7 @@ impl<'a> ThickenFeature<'a> {
         if let Some(s) = comp.thicken_state_mut(feature) {
             s.set_thicken_type(thicken_type);
         }
+        recompute_thicken(comp, feature);
         Ok(())
     }
 }

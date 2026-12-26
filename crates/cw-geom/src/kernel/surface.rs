@@ -1072,12 +1072,12 @@ impl<'a> KernelSurface<'a> {
                 if *reverse_v {
                     w = neg(w);
                 }
-                let (mut su, mut cu) = (uv[0].sin(), uv[0].cos());
+                let (mut su, mut cu) = (cw_math::libm::sin(uv[0]), cw_math::libm::cos(uv[0]));
                 if *radius < 0.0 {
                     su = -su;
                     cu = -cu;
                 }
-                let (sv, cv) = (uv[1].sin(), uv[1].cos());
+                let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
                 Some(normalise([
                     (sv * w[0] + cv * o[0]) * cu + z[0] * su,
                     (sv * w[1] + cv * o[1]) * cu + z[1] * su,
@@ -1281,8 +1281,8 @@ impl<'a> KernelSurface<'a> {
                 uv_oridir,
                 reverse_v,
             } => {
-                let (su, cu) = (uv[0].sin(), uv[0].cos());
-                let (sv, cv) = (uv[1].sin(), uv[1].cos());
+                let (su, cu) = (cw_math::libm::sin(uv[0]), cw_math::libm::cos(uv[0]));
+                let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
                 let o = super::cvec::normalise(*uv_oridir);
                 let mut w = [
                     o[2] * n[1] - o[1] * n[2],
@@ -1597,7 +1597,7 @@ fn ellipse_point(c: V, n: V, m: V, ratio: f64, t: f64) -> V {
         (m[0] * n[2] - n[0] * m[2]) * ratio,
         (n[0] * m[1] - m[0] * n[1]) * ratio,
     ];
-    let (st, ct) = (t.sin(), t.cos());
+    let (st, ct) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
     [
         m[0] * ct + c[0] + w[0] * st,
         m[1] * ct + c[1] + w[1] * st,
@@ -1677,7 +1677,7 @@ impl RootFunction for TrigSolver {
         self.epsilon
     }
     fn fval(&mut self, t: f64, _side: i32) -> Option<Fval> {
-        let (s, c) = (t.sin(), t.cos());
+        let (s, c) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
         let asc = self.a * s * c;
         let bc = self.b * s - self.c * c;
         Some(Fval::new(
@@ -1724,7 +1724,7 @@ fn elliptic_cone_relax(c: V, n: V, m: V, ratio: f64, sine: f64, cosine: f64, pos
     let mut out = [0.0; 3];
     let mut best = NULL_VALUE;
     for r in roots {
-        let (s, co) = (r.at.t.sin(), r.at.t.cos());
+        let (s, co) = (cw_math::libm::sin(r.at.t), cw_math::libm::cos(r.at.t));
         let k = (co * x + s * y + k0) / (co * l2 * co + s * lm2 * s + h2);
         let hh = (k - 1.0) * h;
         let p = [
@@ -1754,7 +1754,7 @@ fn ellipse_eval(c: V, n: V, m: V, ratio: f64, t: f64) -> [V; 3] {
         (m[0] * n[2] - n[0] * m[2]) * ratio,
         (n[0] * m[1] - m[0] * n[1]) * ratio,
     ];
-    let (st, ct) = (t.sin(), t.cos());
+    let (st, ct) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
     let ws = [w[0] * st, w[1] * st, w[2] * st];
     [
         [
@@ -2088,7 +2088,7 @@ fn torus_point_perp(
             n[0] * o[1] - o[0] * n[1],
         ]);
         let gv = guess_v(g);
-        let (s, cs) = (gv.sin(), gv.cos());
+        let (s, cs) = (cw_math::libm::sin(gv), cw_math::libm::cos(gv));
         ring = [
             o[0] * cs + w[0] * s,
             o[1] * cs + w[1] * s,
@@ -2147,7 +2147,7 @@ fn torus_point_perp(
         }
     }
     if recompute {
-        let (s, cs) = (a.sin(), a.cos());
+        let (s, cs) = (cw_math::libm::sin(a), cw_math::libm::cos(a));
         dd = [
             rh[0] * cs + s * n[0],
             s * n[1] + rh[1] * cs,
@@ -2214,7 +2214,7 @@ fn cone_eval(
     uv: [f64; 2],
     nd: usize,
 ) -> (SurfaceDerivs, usize) {
-    let (sv, cv) = (uv[1].sin(), uv[1].cos());
+    let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
     let minor = [
         (n[1] * m[2] - n[2] * m[1]) * ratio,
         (n[2] * m[0] - n[0] * m[2]) * ratio,
@@ -2345,9 +2345,9 @@ fn sphere_eval(
     if reverse_v {
         w = neg(w);
     }
-    let (sv, cv) = (uv[1].sin(), uv[1].cos());
-    let su = uv[0].sin() * radius.abs();
-    let cu = uv[0].cos() * radius.abs();
+    let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
+    let su = cw_math::libm::sin(uv[0]) * radius.abs();
+    let cu = cw_math::libm::cos(uv[0]) * radius.abs();
     let e = [
         cv * ori[0] + w[0] * sv,
         cv * ori[1] + w[1] * sv,
@@ -2387,7 +2387,7 @@ fn torus_eval(
     uv: [f64; 2],
     nd: usize,
 ) -> (SurfaceDerivs, usize) {
-    let (sv, cv) = (uv[1].sin(), uv[1].cos());
+    let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
     let ori = super::cvec::normalise(ori);
     let mut w = [
         ori[2] * n[1] - ori[1] * n[2],
@@ -2397,8 +2397,8 @@ fn torus_eval(
     if reverse_v {
         w = neg(w);
     }
-    let su = uv[0].sin() * minor.abs();
-    let cu = uv[0].cos() * minor.abs();
+    let su = cw_math::libm::sin(uv[0]) * minor.abs();
+    let cu = cw_math::libm::cos(uv[0]) * minor.abs();
     let e = [
         w[0] * sv + ori[0] * cv,
         w[1] * sv + ori[1] * cv,

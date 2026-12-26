@@ -53,6 +53,7 @@
 //!     base_asset_type: "Neutron3DAssetType".into(),
 //!     flag: 0,
 //!     sub_type: Default::default(),
+//!     physical_change_guid: None,
 //!     dependencies: Vec::new(),
 //!     counter: 1,
 //!     extended: None,
@@ -107,12 +108,14 @@ pub mod members;
 pub mod meta;
 pub mod migrate;
 pub mod migrators;
+pub mod paramesh;
 pub mod prefix;
 pub mod preview;
 pub mod properties;
 pub mod recipe;
 pub mod registry;
 pub mod schema;
+mod setup_defaults;
 pub mod typed;
 
 pub use blob::{BlobKind, BlobName, BlobReference};

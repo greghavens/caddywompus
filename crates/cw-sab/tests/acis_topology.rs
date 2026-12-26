@@ -27,6 +27,8 @@ fn lines(vertices: Vec<Point3>, edges: &[(usize, usize)]) -> XBody {
             start: a,
             end: b,
             degenerate: false,
+            params: None,
+            discontinuities: None,
         })
         .collect();
     XBody {
@@ -50,6 +52,7 @@ fn sheet(x: &mut XBody, faces: Vec<Vec<Vec<XCoedge>>>) {
                 surface: plane(),
                 same_sense: true,
                 loops,
+                blend: None,
             })
             .collect(),
         closed: false,
@@ -159,6 +162,40 @@ fn a_hole_listed_first_is_put_after_the_outer_loop() {
     let loops = b.topology.face_loops(cw_topology::FaceId::new(0));
     let c = b.topology.loop_coedges(loops[0])[0];
     assert_eq!(b.topology.coedge(c).unwrap().edge.index(), 0);
+    // The faceter still walks them hole first, as the file lists them.
+    let f = b.topology.face(cw_topology::FaceId::new(0)).unwrap();
+    assert_eq!(f.facet_loops(), vec![loops[1], loops[0]]);
+}
+
+/// Loops the file already lists outer first record no separate order.
+#[test]
+fn an_outer_loop_listed_first_records_no_order() {
+    let mut v = square();
+    v.extend([p(1.0, 1.0), p(1.0, 3.0), p(3.0, 3.0), p(3.0, 1.0)]);
+    let mut x = lines(
+        v,
+        &[
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+        ],
+    );
+    sheet(
+        &mut x,
+        vec![vec![
+            run(&[(0, true), (1, true), (2, true), (3, true)]),
+            run(&[(4, true), (5, true), (6, true), (7, true)]),
+        ]],
+    );
+    let b = to_topology(&x).expect("builds");
+    let f = b.topology.face(cw_topology::FaceId::new(0)).unwrap();
+    assert!(f.stored_loop_order.is_empty());
+    assert_eq!(f.facet_loops(), f.loops);
 }
 
 #[test]
@@ -289,9 +326,9 @@ fn an_ellipse_is_fitted_to_vertices_off_it() {
     assert!(curve.evaluate(r.end, 0).unwrap().point.distance_to(p1) <= 1e-12);
 }
 
-/// A cone whose material is inside it (a drill point): the kernel takes the reversed
-/// surface as a spline, which states no apex, so the tip's pole loop is left out; the
-/// tip vertex, a little off the apex in the file, is moved onto it.
+/// A cone whose material is inside it (a drill point) stays a cone, its face marked
+/// reversed, and keeps the tip's pole loop as a forward cone does; the tip vertex, a
+/// little off the apex in the file, is moved onto it.
 #[test]
 fn a_reversed_cone_with_its_tip_builds() {
     let cone = cw_geom::Cone::create(
@@ -320,12 +357,16 @@ fn a_reversed_cone_with_its_tip_builds() {
                 start: 0,
                 end: 0,
                 degenerate: true,
+                params: None,
+                discontinuities: None,
             },
             XEdge {
                 curve: rim_curve,
                 start: 1,
                 end: 1,
                 degenerate: false,
+                params: None,
+                discontinuities: None,
             },
         ],
         lumps: vec![vec![XShell {
@@ -334,6 +375,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                     surface: Surface::Cone(cone),
                     same_sense: false,
                     loops: vec![run(&[(0, true)]), run(&[(1, true)])],
+                    blend: None,
                 },
                 XFace {
                     surface: Surface::Plane(
@@ -344,6 +386,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                     // +z normal.
                     same_sense: false,
                     loops: vec![run(&[(1, false)])],
+                    blend: None,
                 },
             ],
             closed: false,
@@ -351,7 +394,10 @@ fn a_reversed_cone_with_its_tip_builds() {
     };
     let b = to_topology(&x).expect("builds");
     assert_eq!(b.topology.parts().vertices[0].point, apex);
-    assert_eq!(b.topology.face_loops(cw_topology::FaceId::new(0)).len(), 1);
+    let f = b.topology.face(cw_topology::FaceId::new(0)).expect("face");
+    assert!(matches!(f.surface, Surface::Cone(_)));
+    assert!(f.reversed);
+    assert_eq!(b.topology.face_loops(cw_topology::FaceId::new(0)).len(), 2);
 }
 
 /// A cone record with a negative cosine narrows along its axis: the slope is
@@ -367,4 +413,31 @@ fn a_negative_cosine_cone_narrows_along_its_axis() {
     assert!((half - std::f64::consts::FRAC_PI_6).abs() < 1e-12, "{half}");
     let (_, half) = ConeSense::new(-0.5, c).kernel_axis_and_half_angle(axis);
     assert!((half + std::f64::consts::FRAC_PI_6).abs() < 1e-12, "{half}");
+}
+
+/// The parameters a stored edge gives its vertices are kept on the built edge (the faceter
+/// numbers a straight edge's points by them) and written back out with it.
+#[test]
+fn stored_edge_parameters_are_kept() {
+    let mut x = lines(square(), &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    x.edges[0].params = Some((0.0, 1.0));
+    x.edges[1].params = Some((4.0, 0.0));
+    sheet(
+        &mut x,
+        vec![vec![run(&[(0, true), (1, true), (2, true), (3, true)])]],
+    );
+    let b = to_topology(&x).expect("builds");
+    let stored: Vec<Option<(f64, f64)>> = b
+        .topology
+        .parts()
+        .edges
+        .iter()
+        .map(|e| e.stored_parameters)
+        .collect();
+    assert_eq!(stored, vec![Some((0.0, 1.0)), Some((4.0, 0.0)), None, None]);
+    let back =
+        cw_sab::acis::entities::topology::from_topology(&b.topology, b.body).expect("writes");
+    let mut params: Vec<Option<(f64, f64)>> = back.edges.iter().map(|e| e.params).collect();
+    params.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(params, vec![None, None, Some((0.0, 1.0)), Some((4.0, 0.0))]);
 }

@@ -112,8 +112,10 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         surface: surface.clone(),
                         shell: ShellId::new(*shell),
                         loops: loop_ids.iter().map(|l| LoopId::new(*l)).collect(),
+                        stored_loop_order: Vec::new(),
                         reversed: false,
                         sides: cw_topology::FaceSides::Sheet,
+                        stored_blend: None,
                     })
                     .collect();
                 let shells: Vec<Shell> = raw_shells
@@ -152,6 +154,8 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                             range: None,
                             coedge: None,
                             convexity: cw_topology::convexity::EdgeConvexity::Unknown,
+                            stored_parameters: None,
+                            stored_discontinuities: None,
                         })
                         .collect(),
                     coedges,
@@ -275,8 +279,10 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             surface: common::unit_z_plane(),
             shell: ShellId::new(0),
             loops: vec![LoopId::new(0)],
+            stored_loop_order: Vec::new(),
             reversed: false,
             sides: cw_topology::FaceSides::Sheet,
+            stored_blend: None,
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0)],
@@ -303,6 +309,8 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             range: None,
             coedge: None,
             convexity: cw_topology::convexity::EdgeConvexity::Unknown,
+            stored_parameters: None,
+            stored_discontinuities: None,
         }],
         coedges: vec![
             CoEdge::in_loop_of(EdgeId::new(0), LoopId::new(0), true),

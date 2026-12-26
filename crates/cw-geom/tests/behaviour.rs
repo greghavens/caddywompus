@@ -1277,3 +1277,119 @@ fn polyline_intersections_follow_the_segments() {
         "{h:?}"
     );
 }
+
+/// A sphere on its own axes: zero latitude and longitude on the reference direction, the
+/// pole at latitude π/2, and longitude π/2 towards `pole × reference` (or the other way
+/// with the longitude reversed). The reference direction is made perpendicular to the pole.
+#[test]
+fn sphere_on_its_own_axes() {
+    let o = p3(1.0, -2.0, 0.5);
+    let s3 = 3.0_f64.sqrt();
+    let reference = v3(-1.0, -1.0, 1.0) * (1.0 / s3);
+    let pole = v3(1.0, -2.0, -1.0) * (1.0 / 6.0_f64.sqrt());
+    let at = |s: &Sphere, u: f64, v: f64| s.evaluate(p2(u, v), 0).unwrap().point;
+    let close = |a: Point3, b: Point3| a.distance_to(b) < 1e-12;
+    for reversed in [false, true] {
+        // A reference direction leaning towards the pole is straightened.
+        let s = Sphere::with_axes(o, 2.0, pole * 3.0, reference + pole * 0.25, reversed).unwrap();
+        assert!((s.reference_direction() - reference).length() < 1e-12);
+        assert!((s.pole() - pole).length() < 1e-12);
+        assert_eq!(s.longitude_reversed(), reversed);
+        assert!(close(at(&s, 0.0, 0.0), o + reference * 2.0));
+        assert!(close(at(&s, FRAC_PI_2, 0.7), o + pole * 2.0));
+        let side = if reversed {
+            reference.cross(pole)
+        } else {
+            pole.cross(reference)
+        };
+        assert!(close(at(&s, 0.0, FRAC_PI_2), o + side * 2.0));
+        // Parameters come back from their points, and the normal points outwards.
+        for (u, v) in [(0.3, -2.0), (-1.1, 0.4), (0.9, 3.0)] {
+            let q = at(&s, u, v);
+            let back = s.parameter_at_point(q).unwrap();
+            assert!(
+                (back.x - u).abs() < 1e-12 && (back.y - v).abs() < 1e-12,
+                "{back:?}"
+            );
+            let n = s.normal_at_parameter(p2(u, v)).unwrap();
+            assert!((n - (q - o) * 0.5).length() < 1e-12);
+        }
+    }
+    internal(Sphere::with_axes(o, 1.0, Vector3::ZERO, reference, false).unwrap_err());
+    internal(Sphere::with_axes(o, 1.0, pole, pole * 2.0, false).unwrap_err());
+    internal(Sphere::with_axes(o, -1.0, pole, reference, false).unwrap_err());
+}
+
+/// A torus with its own reference direction: `v = 0` on it, `v = π/2` towards
+/// `axis × reference` (or the other way with the longitude reversed). The reference
+/// direction is made perpendicular to the axis.
+#[test]
+fn torus_with_its_own_reference_direction() {
+    let o = p3(0.5, 1.0, -2.0);
+    let axis = v3(0.0, 0.6, 0.8);
+    let reference = v3(1.0, 0.0, 0.0);
+    let at = |t: &Torus, u: f64, v: f64| t.evaluate(p2(u, v), 0).unwrap().point;
+    for reversed in [false, true] {
+        let t = Torus::with_reference(o, axis * 2.0, 1.1, 0.4, reference + axis * 0.3, reversed)
+            .unwrap();
+        assert!((t.reference_direction() - reference).length() < 1e-12);
+        assert_eq!(t.longitude_reversed(), reversed);
+        // The outer equator at v = 0 lies on the reference direction.
+        assert!(at(&t, 0.0, 0.0).distance_to(o + reference * 1.5) < 1e-12);
+        let side = if reversed {
+            reference.cross(axis)
+        } else {
+            axis.cross(reference)
+        };
+        assert!(at(&t, 0.0, FRAC_PI_2).distance_to(o + side * 1.5) < 1e-12);
+        // The top of the tube lies along the axis.
+        assert!(at(&t, FRAC_PI_2, 0.0).distance_to(o + reference * 1.1 + axis * 0.4) < 1e-12);
+        for (u, v) in [(0.3, -2.0), (-1.1, 0.4), (2.5, 3.0)] {
+            let back = t.parameter_at_point(at(&t, u, v)).unwrap();
+            assert!(
+                (back.x - u).abs() < 1e-12 && (back.y - v).abs() < 1e-12,
+                "{back:?}"
+            );
+        }
+    }
+    internal(Torus::with_reference(o, axis, 1.1, 0.4, axis, false).unwrap_err());
+    internal(Torus::with_reference(o, Vector3::ZERO, 1.1, 0.4, reference, false).unwrap_err());
+}
+
+/// Setting a cylinder's or cone's reference direction moves its parameters, not its
+/// points: `v = 0` lands on the reference (made perpendicular to the axis), `v` runs
+/// towards `axis × reference`, and every point keeps its distance from the axis.
+#[test]
+fn cylinder_and_cone_reference_direction() {
+    let o = p3(1.0, 2.0, -1.0);
+    let axis = v3(0.0, 0.6, 0.8);
+    let reference = v3(1.0, 0.0, 0.0);
+    let mut cyl = Cylinder::create(o, axis, 1.5).unwrap();
+    let mut cone = Cone::create(o, axis, 1.5, 0.3).unwrap();
+    let before = (cyl, cone);
+    cyl.set_reference_direction(reference + axis * 0.4).unwrap();
+    cone.set_reference_direction(reference + axis * 0.4)
+        .unwrap();
+    for (s, old) in [
+        (
+            &cyl as &dyn SurfaceEvaluator,
+            &before.0 as &dyn SurfaceEvaluator,
+        ),
+        (&cone, &before.1),
+    ] {
+        let p = s.evaluate(p2(0.0, 0.0), 0).unwrap().point;
+        assert!(p.distance_to(o + reference * 1.5) < 1e-12, "{p:?}");
+        let q = s.evaluate(p2(0.0, FRAC_PI_2), 0).unwrap().point;
+        assert!(
+            q.distance_to(o + axis.cross(reference) * 1.5) < 1e-12,
+            "{q:?}"
+        );
+        // The same surface: a point of the new parameters lies on the old surface.
+        let r = s.evaluate(p2(0.7, 2.2), 0).unwrap().point;
+        let back = old.parameter_at_point(r).unwrap();
+        assert!(old.evaluate(back, 0).unwrap().point.distance_to(r) < 1e-12);
+    }
+    assert_eq!(cyl.reference_direction(), reference);
+    internal(cyl.set_reference_direction(axis).unwrap_err());
+    assert_eq!(cyl.reference_direction(), reference);
+}

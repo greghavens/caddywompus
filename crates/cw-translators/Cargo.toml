@@ -25,6 +25,8 @@ cw-sketch = { path = "../cw-sketch" }
 cw-units = { path = "../cw-units" }
 # ZIP containers: 3MF packages and the preview extractor.
 cw-zip = { path = "../cw-zip" }
+# Material extension data: the physical-material record, appearance assets and MaterialX documents.
+cw-materials = { path = "../cw-materials" }
 # PNG zlib streams and the .pc3 plotter configuration stream; stock zlib, as cw-zip pins it.
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 crc32fast = "1.5.0"

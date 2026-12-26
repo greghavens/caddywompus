@@ -9,31 +9,36 @@
 //! 1. The migrations of the loaded objects, in id order: a component stored before version 14
 //!    gets its sketch custom groups, one stored before version 15 its construction-geometry
 //!    custom groups, and a design component stored before its current version each of its
-//!    collections that is missing. (A component stored before version 10, whose migration
-//!    creates more, and collections other than the annotations are reported as unsupported.)
+//!    collections that is missing. A component stored before version 8 first gets the object
+//!    of the member version 8 added, and one stored before version 9 that of the member
+//!    version 9 added, with the object it owns.
 //! 2. The segment's migrators, once its objects have: in a segment whose sheet metal rules are
 //!    stored before version 8, which held their K-factor, each rule gets a linear unfold method
 //!    with that K-factor, listed by the segment's sheet metal data root (which is created after
 //!    the first method when missing).
 //! 3. The migrations that run once the whole asset has loaded: a thread feature stored before
-//!    version 3 without its length and offset parameters gets them, each with its double
-//!    parameter and update data (one that already holds them keeps them). They need the design
+//!    version 3 gets those of its offset and length parameters it lacks, each with its double
+//!    parameter and update data (one that already holds both keeps them). They need the design
 //!    model, so their ids are reserved ([`Reservation`]) for the design crate to fill.
 //! 4. The segment's special serializers, each when the segment has no root of its name: the
 //!    scene serializer, the component post office, and for a design asset of the default
 //!    subtype the design configuration table and rule serializer triggers.
-//! 5. The segment's set-up: the annotation settings and named lights of the document settings
-//!    when missing, and the root component's arrangements container when missing. (Missing
-//!    named views, render setting or visual analyses, which it would also create, are reported
-//!    as unsupported.)
+//! 5. The segment's set-up, each when missing: the document settings' named views (the four
+//!    default views, each with its camera), render setting (with the four objects it owns),
+//!    annotation settings, then the visual analyses root, the document settings' named lights,
+//!    and the root component's arrangements container.
 //! 6. The design configuration manager's table container, the replacement references the table
 //!    container creates once it is created, and the rules data. Their contents go to the
 //!    triggers' blob parts, not to the bulk stream ([`Unsaved`]).
 //! 7. The document migrators the document's module versions call for: in a document whose
 //!    ParaMesh module version is below [`PARA_MESH_MIGRATOR_VERSION`] (or missing), the
 //!    migrator of the legacy mesh bodies takes one id, without an object, unless the segment's
-//!    highest-id object is a document transactor entity ([`Creation::skipped`]). (A segment
-//!    with legacy mesh bodies, which it converts, is reported as unsupported.)
+//!    highest-id object is a document transactor entity ([`Creation::skipped`]). When legacy bodies exist,
+//!    they become ParaMesh bodies with separate geometry blobs and replacement base features.
+//! 8. The default context of each assembly contexts collection made in step 1, which the
+//!    collection lists.
+
+mod legacy;
 
 use std::collections::BTreeMap;
 
@@ -45,6 +50,7 @@ use crate::meta::NEXT_ID_REVISION;
 use crate::migrate::{Field, fresh_part};
 use crate::prefix::{Place, Reference};
 use crate::registry::registered_type;
+use crate::setup_defaults as sd;
 
 /// An object created in the segment.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +70,12 @@ pub enum Purpose {
     /// in this order, the parameter, the double parameter that owns it, and its update data;
     /// the offset's first, then the length's.
     ThreadParameters,
+    /// The offset parameter alone, of a thread feature stored before version 3 that holds its
+    /// length parameter: the parameter, its double parameter and its update data.
+    ThreadOffset,
+    /// The length parameter alone, of a thread feature stored before version 3 that holds its
+    /// offset parameter, as [`Purpose::ThreadOffset`].
+    ThreadLength,
 }
 
 /// Ids reserved for objects the design crate builds.
@@ -179,7 +191,7 @@ const RULE_TRIGGER: &str = "3185B924-6C84-4804-BE77-9105B09209DA";
 const TABLE_CONTAINER: &str = "41499235-0535-489a-a07a-3b5859cf7d0e";
 const REPLACEMENT_REFS: &str = "8F4825E8-10CD-4BC6-9377-AB3602BA2A3E";
 const DOC_TRANSACTOR: &str = "60927A6B-07AB-4179-8E13-EB27A0F2D138";
-const LEGACY_MESH_BODY: &str = "A8D4060F-FDFA-4149-B877-5D651339221E";
+pub(crate) const LEGACY_MESH_BODY: &str = "A8D4060F-FDFA-4149-B877-5D651339221E";
 const RULES_DATA: &str = "8BDA44B4-9199-4F35-BC15-8E147C50095D";
 
 /// A sheet metal rule, a value type: stored before [`RULE_UNFOLD_METHOD_VERSION`] it holds its
@@ -200,6 +212,23 @@ const DATA_ROOT_UNFOLD_METHODS: Field = Field::Slot(1);
 
 /// The component's members: its sketch and construction-geometry custom groups, its sketches
 /// and its construction geometries.
+/// The assembly contexts collection of a design component, its default context, and the
+/// list base type that holds the collection's items.
+const ASSEMBLY_CONTEXTS: &str = "7E84430B-74C7-4B67-92D0-4131A0B79109";
+const ASSEMBLY_CONTEXT: &str = "074F9459-89C2-4B7D-8AB4-DCE67AE944FE";
+/// The member that marks the collection's default context.
+const ASSEMBLY_CONTEXT_DEFAULT: Field = Field::Slot(8);
+const MANAGED_LIST: &str = "834C9DEF-4C39-4587-A08D-A5BD1267B7B4";
+const MANAGED_LIST_ITEMS: Field = Field::Slot(0);
+/// The object a component stored before version 8 gets in the member that version added.
+const COMPONENT_V8_MEMBER: &str = "30DCFC57-8E13-405B-9295-5CF74AC1FB39";
+const COMPONENT_V8_SLOT: Field = Field::Slot(22);
+/// The object a component stored before version 9 gets in the member that version added, and
+/// the object that one owns in its slot 3.
+const COMPONENT_V9_MEMBER: &str = "B0556F58-EE09-46A7-B18F-E296F48E5B13";
+const COMPONENT_V9_SLOT: Field = Field::Slot(23);
+const COMPONENT_V9_CHILD: &str = "E276745D-D84E-40D5-88BC-8C94DD4ACCDF";
+const COMPONENT_V9_CHILD_SLOT: Field = Field::Slot(3);
 const COMPONENT_SKETCH_GROUPS: Field = Field::Slot(25);
 const COMPONENT_WORK_GEOMETRY_GROUPS: Field = Field::Slot(26);
 const COMPONENT_SKETCHES: Field = Field::Slot(10);
@@ -209,8 +238,7 @@ const SKETCHES_CUSTOM_GROUPS: Field = Field::Slot(4);
 const WORK_GEOMETRIES_CUSTOM_GROUPS: Field = Field::Slot(6);
 /// A managed entity's parent.
 const PARENT: Field = Field::Slot(0);
-/// The document settings' named views and render setting, created when missing with contents
-/// this crate does not build.
+/// The document settings' named views and render setting, created when missing.
 const SETTINGS_NAMED_VIEWS: Field = Field::Slot(25);
 const SETTINGS_RENDER: Field = Field::Slot(34);
 /// The root name of the visual analyses, created when missing.
@@ -245,7 +273,7 @@ const DESIGN_COMPONENT_COLLECTIONS: &[(Field, &str)] = &[
     // deformers
     (Field::Slot(14), "1E650EA7-07C5-4111-B639-7DEE3A659799"),
     // assembly contexts
-    (Field::Slot(21), "7E84430B-74C7-4B67-92D0-4131A0B79109"),
+    (Field::Slot(21), ASSEMBLY_CONTEXTS),
 ];
 
 /// Run the creations on the migrated records of `design`, in a sub-asset whose manifest records
@@ -286,15 +314,35 @@ pub fn create_after_load(
     for id in ids {
         let Some(r) = records.get(&id) else { continue };
         if let Some(c) = r.part(COMPONENT).filter(|p| p.from < 15) {
-            if c.from < 10 {
-                return Err(unsupported(format!(
-                    "component {id} stored at version {}",
-                    c.from
-                )));
-            }
-            let sketches = c.from < 14;
+            let from = c.from;
+            let sketches = from < 14;
             let sketches_of = target(c.get(COMPONENT_SKETCHES));
             let geometries_of = target(c.get(COMPONENT_WORK_GEOMETRIES));
+            // the members version 8 and version 9 added, each a new object the component
+            // owns, made before the custom groups
+            if from < 8 {
+                let o = take();
+                out.created.push(managed(o, COMPONENT_V8_MEMBER, id)?);
+                set(records, id, COMPONENT, COMPONENT_V8_SLOT, strong_to(o))?;
+            }
+            if from < 9 {
+                let o = take();
+                let child = take();
+                let mut owner = managed(o, COMPONENT_V9_MEMBER, id)?;
+                set_part(
+                    &mut owner.record,
+                    COMPONENT_V9_MEMBER,
+                    COMPONENT_V9_CHILD_SLOT,
+                    strong_to(child),
+                )?;
+                out.created.push(owner);
+                out.created.push(CreatedObject {
+                    id: child,
+                    root_name: None,
+                    record: fresh_record(COMPONENT_V9_CHILD)?,
+                });
+                set(records, id, COMPONENT, COMPONENT_V9_SLOT, strong_to(o))?;
+            }
             if sketches {
                 let g = take();
                 out.created.push(managed(g, SKETCH_CUSTOM_GROUPS, id)?);
@@ -341,14 +389,31 @@ pub fn create_after_load(
                 if !missing {
                     continue;
                 }
-                if type_id != "AD3F9695-7FDF-4708-AE05-B21309CDE969" {
-                    return Err(unsupported(format!(
-                        "design component {id} without its collection of type {type_id}"
-                    )));
-                }
                 let o = take();
-                out.created.push(managed(o, type_id, id)?);
+                // a collection that is a managed entity is parented to the component; the
+                // others are plain objects
+                let created = if derives_from(type_id, MANAGED_ENTITY) {
+                    managed(o, type_id, id)?
+                } else {
+                    CreatedObject {
+                        id: o,
+                        root_name: None,
+                        record: fresh_record(type_id)?,
+                    }
+                };
+                out.created.push(created);
                 set(records, id, DESIGN_COMPONENT, field, strong_to(o))?;
+                if type_id == ASSEMBLY_CONTEXTS {
+                    // Creating the default context changes the component revision.
+                    use crate::assembly_tracking::{BASE_REVISION, COMPONENT_BASE};
+                    set(
+                        records,
+                        id,
+                        COMPONENT_BASE,
+                        BASE_REVISION,
+                        Value::Uuid(crate::migrators::random_uuid().into()),
+                    )?;
+                }
             }
         }
     }
@@ -369,24 +434,21 @@ pub fn create_after_load(
         if records[&id].part(THREAD).is_some_and(|p| p.from < 3) {
             // a thread that already holds its parameters keeps them
             let missing = [THREAD_OFFSET, THREAD_LENGTH].map(|f| is_null(records, id, THREAD, f));
-            match missing {
+            let (purpose, count) = match missing {
                 [false, false] => continue,
-                [true, true] => {}
-                _ => {
-                    return Err(unsupported(format!(
-                        "thread {id} stored at an older version with one of its two parameters"
-                    )));
-                }
-            }
+                [true, true] => (Purpose::ThreadParameters, 6),
+                [true, false] => (Purpose::ThreadOffset, 3),
+                [false, true] => (Purpose::ThreadLength, 3),
+            };
             let first = take();
-            for _ in 1..6 {
+            for _ in 1..count {
                 take();
             }
             out.reservations.push(Reservation {
-                purpose: Purpose::ThreadParameters,
+                purpose,
                 owner_id: id,
                 first_id: first,
-                count: 6,
+                count,
             });
         }
     }
@@ -448,15 +510,63 @@ pub fn create_after_load(
         .find(|(_, r)| r.part(SETTINGS).is_some())
         .map(|(id, _)| *id);
     if let Some(s) = settings {
-        for (field, what) in [
-            (SETTINGS_NAMED_VIEWS, "named views"),
-            (SETTINGS_RENDER, "render setting"),
-        ] {
-            if is_null(records, s, SETTINGS, field) {
-                return Err(unsupported(format!(
-                    "document settings {s} without its {what}"
-                )));
+        if is_null(records, s, SETTINGS, SETTINGS_NAMED_VIEWS) {
+            // the collection, then each default view's camera and view
+            let list = take();
+            let mut collection = fresh_record(sd::NAMED_VIEWS)?;
+            let mut made = Vec::new();
+            let mut items = Vec::new();
+            for (name, eye, up) in sd::DEFAULT_VIEWS {
+                let camera = take();
+                let view = take();
+                made.push(CreatedObject {
+                    id: camera,
+                    root_name: None,
+                    record: with_values(
+                        fresh_record(sd::CAMERA)?,
+                        sd::CAMERA,
+                        sd::camera(eye, up),
+                    )?,
+                });
+                let mut v = managed(view, sd::NAMED_VIEW, list)?;
+                v.record = with_values(v.record, sd::NAMED_VIEW, sd::named_view(name, camera))?;
+                made.push(v);
+                items.push(strong_to(view));
             }
+            set_part(
+                &mut collection,
+                MANAGED_LIST,
+                MANAGED_LIST_ITEMS,
+                Value::Seq(items),
+            )?;
+            out.created.push(CreatedObject {
+                id: list,
+                root_name: None,
+                record: collection,
+            });
+            out.created.extend(made);
+            set(records, s, SETTINGS, SETTINGS_NAMED_VIEWS, strong_to(list))?;
+        }
+        if is_null(records, s, SETTINGS, SETTINGS_RENDER) {
+            let id = take();
+            let children = [take(), take(), take(), take()];
+            out.created.push(CreatedObject {
+                id,
+                root_name: None,
+                record: with_values(
+                    fresh_record(sd::RENDER_SETTING)?,
+                    sd::RENDER_SETTING,
+                    sd::render_setting(children),
+                )?,
+            });
+            for c in children {
+                out.created.push(CreatedObject {
+                    id: c,
+                    root_name: None,
+                    record: fresh_record(sd::RENDER_SETTING_PART)?,
+                });
+            }
+            set(records, s, SETTINGS, SETTINGS_RENDER, strong_to(id))?;
         }
         if is_null(records, s, SETTINGS, SETTINGS_PMI) {
             let id = take();
@@ -468,9 +578,17 @@ pub fn create_after_load(
             set(records, s, SETTINGS, SETTINGS_PMI, strong_to(id))?;
         }
         if !roots.contains_key(VISUAL_ANALYSES.as_bytes()) {
-            return Err(unsupported(
-                "a segment without its visual analyses".to_owned(),
-            ));
+            let id = take();
+            out.created.push(CreatedObject {
+                id,
+                root_name: Some(VISUAL_ANALYSES),
+                record: with_values(
+                    fresh_record(sd::VISUAL_ANALYSES_ROOT)?,
+                    sd::VISUAL_ANALYSES_ROOT,
+                    sd::visual_analyses(),
+                )?,
+            });
+            roots.insert(VISUAL_ANALYSES.as_bytes().to_vec(), id);
         }
         if is_null(records, s, SETTINGS, SETTINGS_LIGHTS) {
             let id = take();
@@ -536,16 +654,39 @@ pub fn create_after_load(
         .para_mesh_version
         .is_none_or(|v| v < PARA_MESH_MIGRATOR_VERSION)
     {
-        if let Some(r) = design.records().find(|r| {
-            design
-                .type_of(r.id())
-                .is_some_and(|t| t.id.as_bytes() == LEGACY_MESH_BODY.as_bytes())
-        }) {
-            return Err(unsupported(format!("legacy mesh body {}", r.id())));
-        }
-        if highest_object_type(design, records, &out).as_deref() != Some(DOC_TRANSACTOR) {
+        if records.values().any(|r| r.part(LEGACY_MESH_BODY).is_some()) {
+            legacy::convert(records, &mut take, &mut out)?;
+        } else if highest_object_type(design, records, &out).as_deref() != Some(DOC_TRANSACTOR) {
             out.skipped.push(take());
         }
+    }
+
+    // 8. an assembly contexts collection created in step 1 gets its default context last,
+    // which it lists
+    let contexts: Vec<usize> = out
+        .created
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.record.part(ASSEMBLY_CONTEXTS).is_some())
+        .map(|(i, _)| i)
+        .collect();
+    for i in contexts {
+        let c = take();
+        set_part(
+            &mut out.created[i].record,
+            MANAGED_LIST,
+            MANAGED_LIST_ITEMS,
+            Value::Seq(vec![strong_to(c)]),
+        )?;
+        let collection = out.created[i].id;
+        let mut context = managed(c, ASSEMBLY_CONTEXT, collection)?;
+        set_part(
+            &mut context.record,
+            ASSEMBLY_CONTEXT,
+            ASSEMBLY_CONTEXT_DEFAULT,
+            Value::Bool(1),
+        )?;
+        out.created.push(context);
     }
     out.next_object_id = next;
     Ok(out)
@@ -851,12 +992,18 @@ fn highest_object_type(
         .and_then(|(_, t)| t)
 }
 
-fn unsupported(what: String) -> F3dError {
-    F3dError::invalid(
-        "creation",
-        None,
-        format!("{what}: the objects its migration creates are not supported"),
-    )
+/// Whether type `type_id` is `ancestor` or derives from it.
+fn derives_from(type_id: &str, ancestor: &str) -> bool {
+    let mut t = type_id;
+    loop {
+        if t.eq_ignore_ascii_case(ancestor) {
+            return true;
+        }
+        match registered_type(t.as_bytes()) {
+            Some(reg) if !reg.parent.is_empty() && reg.id != ENTITY_ROOT => t = reg.parent,
+            _ => return false,
+        }
+    }
 }
 
 /// A new object of type `type_id`: each type of its chain with its constructor members.
@@ -965,6 +1112,30 @@ fn set_part(r: &mut MigratedRecord, type_id: &str, f: Field, v: Value) -> Result
     })?;
     p.values[k] = v;
     Ok(())
+}
+
+/// `r` with the values of its part `type_id` replaced by `values`, which must be as many as
+/// the part's current layout has.
+fn with_values(mut r: MigratedRecord, type_id: &str, values: Vec<Value>) -> Result<MigratedRecord> {
+    let p = r
+        .parts
+        .iter_mut()
+        .find(|p| p.type_id == type_id)
+        .ok_or_else(|| F3dError::invalid("creation", None, format!("no part {type_id}")))?;
+    if p.values.len() != values.len() {
+        return Err(F3dError::invalid(
+            "creation",
+            None,
+            format!(
+                "{type_id} v{} has {} members, not {}",
+                p.version,
+                p.values.len(),
+                values.len()
+            ),
+        ));
+    }
+    p.values = values;
+    Ok(r)
 }
 
 fn set(records: &mut MigratedRecords, id: u64, type_id: &str, f: Field, v: Value) -> Result<()> {

@@ -7,7 +7,7 @@ use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
-use super::geometry::{closed_surface_extent, reversed_surface};
+use super::geometry::reversed_surface;
 use super::senses::loop_senses;
 use super::{failed, invalid};
 use crate::acis::Result;
@@ -69,6 +69,8 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                     start: s0,
                                     end: s1,
                                     degenerate: e.is_degenerate(),
+                                    params: e.stored_parameters,
+                                    discontinuities: e.stored_discontinuities.clone(),
                                 });
                                 emap.insert(co.edge, x.edges.len() - 1);
                                 x.edges.len() - 1
@@ -89,8 +91,9 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                 }
                 faces.push(XFace {
                     surface: f.surface.clone(),
-                    same_sense: true,
+                    same_sense: !f.reversed,
                     loops,
+                    blend: f.stored_blend.as_deref().cloned(),
                 });
             }
             shells.push(XShell {
@@ -126,9 +129,8 @@ pub struct Built {
     pub topology: Topology,
     /// The body.
     pub body: BodyId,
-    /// Points the body reaches: its vertices, samples of its edges and the extent of
-    /// its edgeless closed faces (a box around them bounds every edge and vertex, and
-    /// the whole spheres and tori).
+    /// Points the body reaches: its vertices and samples of its edges (a box around them
+    /// bounds every edge and vertex; curved faces can bulge past it).
     pub points: Vec<Point3>,
 }
 
@@ -165,7 +167,10 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
         } else {
             t.add_edge(e.curve.clone(), a, b)
         };
-        eids.push(id.map_err(topo_err)?);
+        let id = id.map_err(topo_err)?;
+        t.parts_mut().edges[id.index() as usize].stored_parameters = e.params;
+        t.parts_mut().edges[id.index() as usize].stored_discontinuities = e.discontinuities.clone();
+        eids.push(id);
     }
     let mut points: Vec<Point3> = x.vertices.clone();
     for lump in &x.lumps {
@@ -174,13 +179,17 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
             let sh = t.add_shell(l, shell.closed).map_err(topo_err)?;
             for face in &shell.faces {
                 let fp = x.face_points(face);
-                let surface = if face.same_sense {
-                    face.surface.clone()
+                // A reversed plane is stored as the plane with the opposite normal, in the
+                // parameters the kernel works a reversed face in; any other reversed
+                // surface keeps its own form and the face is marked reversed.
+                let (surface, reversed) = if face.same_sense {
+                    (face.surface.clone(), false)
+                } else if matches!(face.surface, Surface::Plane(_)) {
+                    (reversed_surface(&face.surface, &fp)?, false)
                 } else {
-                    reversed_surface(&face.surface, &fp)?
+                    (face.surface.clone(), true)
                 };
                 points.extend(fp);
-                points.extend(closed_surface_extent(&face.surface));
                 let loops = if super::senses::period_u(&face.surface).is_none()
                     && super::senses::period_v(&face.surface).is_none()
                 {
@@ -205,6 +214,11 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                 };
                 let order = outer_first(x, &loops, &surface);
                 let f = t.add_face(surface, sh).map_err(topo_err)?;
+                if reversed {
+                    t.parts_mut().faces[f.index() as usize].reversed = true;
+                }
+                t.parts_mut().faces[f.index() as usize].stored_blend =
+                    face.blend.clone().map(Box::new);
                 for lp in order.iter().map(|&k| &loops[k]) {
                     let lid = t.add_loop(f).map_err(topo_err)?;
                     for c in lp {
@@ -213,6 +227,15 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                             .ok_or_else(|| invalid("coedge edge index out of range"))?;
                         t.add_coedge(e, lid, c.forward).map_err(topo_err)?;
                     }
+                }
+                // The faceter walks the loops in the file's order, as the kernel that
+                // wrote it does.
+                if order.iter().enumerate().any(|(k, &j)| k != j) {
+                    let mut stored = vec![0u32; order.len()];
+                    for (k, &j) in order.iter().enumerate() {
+                        stored[j] = k as u32;
+                    }
+                    t.parts_mut().faces[f.index() as usize].stored_loop_order = stored;
                 }
             }
         }

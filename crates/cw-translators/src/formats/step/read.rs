@@ -1693,6 +1693,231 @@ fn attach_validation(u: &mut Universe, rd: &Reader<'_>, links: &Links<'_>) {
     }
 }
 
+/// The SI prefixes in schema order (exa 0 … atto 15).
+const SI_PREFIXES: [&str; 16] = [
+    "EXA", "PETA", "TERA", "GIGA", "MEGA", "KILO", "HECTO", "DECA", "DECI", "CENTI", "MILLI",
+    "MICRO", "NANO", "PICO", "FEMTO", "ATTO",
+];
+
+/// The `UnitTypeEnum` code of a named unit, as the physical-material reading classifies
+/// it: SI metres and grams by prefix, the radian, and conversion-based units by their
+/// factor; 0 for anything else. An SI metre with a prefix from exa to mega is read as the
+/// metre, with a warning.
+fn named_unit_code(ex: &Exchange, unit: u64, events: &mut EventManager) -> i32 {
+    use crate::ext::physical_material as pm;
+    if let Some(si) = ex.record(unit, "SI_UNIT") {
+        let prefix = si
+            .params
+            .first()
+            .and_then(Param::as_enum)
+            .and_then(|p| SI_PREFIXES.iter().position(|x| *x == p));
+        return match si.params.get(1).and_then(Param::as_enum) {
+            Some("METRE") => {
+                if matches!(prefix, Some(0..=4)) {
+                    events.warning(
+                        "File units changed to Meters as the specified unit is too large.",
+                    );
+                }
+                pm::si_length_code(prefix)
+            }
+            Some("GRAM") => pm::si_mass_code(prefix),
+            Some("RADIAN") => 34,
+            _ => 0,
+        };
+    }
+    let Some(c) = ex.record(unit, "CONVERSION_BASED_UNIT") else {
+        return 0;
+    };
+    let Some(mr) = c
+        .params
+        .get(1)
+        .and_then(Param::as_ref)
+        .and_then(|m| ex.get(m))
+        .and_then(|recs| recs.iter().find(|r| r.name.ends_with("MEASURE_WITH_UNIT")))
+    else {
+        return 0;
+    };
+    let value = mr.params.first().and_then(Param::as_f64).unwrap_or(0.0);
+    let base = match mr.params.get(1).and_then(Param::as_ref) {
+        Some(b) if ex.record(b, "SI_UNIT").is_some() => named_unit_code(ex, b, events),
+        _ => 0,
+    };
+    if base == 34 {
+        if (value - std::f64::consts::PI / 180.0).abs() <= 0.001 {
+            35
+        } else if (value - 1.0).abs() <= 0.001 {
+            34
+        } else {
+            0
+        }
+    } else if (36..=42).contains(&base) {
+        pm::conversion_mass_code(base, value)
+    } else {
+        pm::conversion_length_code(base, value)
+    }
+}
+
+/// Whether a named unit counts as a length in a derived unit: an SI length unit, or a
+/// conversion-based unit whose factor is a length measure.
+fn is_length_unit(ex: &Exchange, unit: u64) -> bool {
+    if ex.record(unit, "SI_UNIT").is_some() {
+        return ex.is(unit, "LENGTH_UNIT");
+    }
+    ex.record(unit, "CONVERSION_BASED_UNIT")
+        .and_then(|c| c.params.get(1).and_then(Param::as_ref))
+        .is_some_and(|m| ex.is(m, "LENGTH_MEASURE_WITH_UNIT"))
+}
+
+/// The unit text of a derived unit for the physical-material record: the name of the last
+/// non-length element, `/`, then the volume name of the last length element (exponents
+/// are not read). `None` when the unit is not a derived unit.
+fn derived_unit_text(ex: &Exchange, unit: u64, events: &mut EventManager) -> Option<String> {
+    use crate::ext::physical_material as pm;
+    let d = ex.record(unit, "DERIVED_UNIT")?;
+    let mut mass = "";
+    let mut length = "";
+    for e in d
+        .params
+        .first()
+        .and_then(Param::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Param::as_ref)
+    {
+        let Some(u) = ex
+            .record(e, "DERIVED_UNIT_ELEMENT")
+            .and_then(|el| el.params.first())
+            .and_then(Param::as_ref)
+        else {
+            continue;
+        };
+        let code = named_unit_code(ex, u, events);
+        let text = match pm::volume_name(code) {
+            "" => pm::mass_name(code),
+            v => v,
+        };
+        if is_length_unit(ex, u) {
+            length = text;
+        } else {
+            mass = text;
+        }
+    }
+    Some(format!("{mass}/{length}"))
+}
+
+/// The physical-material records of the product definitions: (name, density value,
+/// density unit). Every property definition representation contributes through the first
+/// item of its representation: a descriptive item with a non-empty description sets the
+/// name; a measure item with a positive ratio value and a derived unit sets the property.
+/// Then every make-from usage option gives the relating definition the name of the related
+/// product and, when the related definition has a record, its property.
+fn physical_records(
+    ex: &Exchange,
+    products: &HashMap<u64, ProductInfo>,
+    events: &mut EventManager,
+) -> HashMap<u64, (String, f64, String)> {
+    let mut out: HashMap<u64, (String, f64, String)> = HashMap::new();
+    let mut pdrs = ex.all("PROPERTY_DEFINITION_REPRESENTATION");
+    pdrs.extend(ex.all("SHAPE_DEFINITION_REPRESENTATION"));
+    pdrs.sort_unstable();
+    for pdr in pdrs {
+        let Some(r) = ex.get(pdr).and_then(|recs| {
+            recs.iter()
+                .find(|r| r.name.ends_with("DEFINITION_REPRESENTATION"))
+        }) else {
+            continue;
+        };
+        let (Some(def), Some(rep)) = (
+            r.params.first().and_then(Param::as_ref),
+            r.params.get(1).and_then(Param::as_ref),
+        ) else {
+            continue;
+        };
+        let Some(&item) = rep_items(ex, rep).first() else {
+            continue;
+        };
+        let Some(pd) = ex
+            .get(def)
+            .and_then(|recs| recs.first())
+            .filter(|d| {
+                matches!(
+                    d.name.as_str(),
+                    "PROPERTY_DEFINITION" | "PRODUCT_DEFINITION_SHAPE"
+                )
+            })
+            .and_then(|d| d.params.get(2))
+            .and_then(Param::as_ref)
+            .filter(|pd| products.contains_key(pd))
+        else {
+            continue;
+        };
+        if let Some(dri) = ex.record(item, "DESCRIPTIVE_REPRESENTATION_ITEM") {
+            let text = dri
+                .params
+                .get(1)
+                .and_then(Param::as_str)
+                .unwrap_or_default();
+            if !text.is_empty() {
+                out.entry(pd)
+                    .or_insert_with(|| (String::new(), 0.0, String::new()))
+                    .0 = text.to_string();
+            }
+        } else if let Some(mri) = ex.record(item, "MEASURE_REPRESENTATION_ITEM") {
+            let value = match mri.params.get(1) {
+                Some(Param::Typed(t, v)) if t == "POSITIVE_RATIO_MEASURE" => v.as_f64(),
+                _ => None,
+            };
+            let unit = mri
+                .params
+                .get(2)
+                .and_then(Param::as_ref)
+                .and_then(|u| derived_unit_text(ex, u, events));
+            if let (Some(v), Some(u)) = (value, unit) {
+                let e = out
+                    .entry(pd)
+                    .or_insert_with(|| (String::new(), 0.0, String::new()));
+                e.1 = v;
+                e.2 = u;
+            }
+        }
+    }
+    for mfuo in ex.all("MAKE_FROM_USAGE_OPTION") {
+        let Some(r) = ex.record(mfuo, "MAKE_FROM_USAGE_OPTION") else {
+            continue;
+        };
+        let (Some(relating), Some(related)) = (
+            r.params.get(3).and_then(Param::as_ref),
+            r.params.get(4).and_then(Param::as_ref),
+        ) else {
+            continue;
+        };
+        if !products.contains_key(&relating) || !products.contains_key(&related) {
+            continue;
+        }
+        let name = ex
+            .record(related, "PRODUCT_DEFINITION")
+            .and_then(|p| p.params.get(2).and_then(Param::as_ref))
+            .and_then(|f| ex.get(f).and_then(|recs| recs.first()))
+            .and_then(|f| f.params.get(2).and_then(Param::as_ref))
+            .and_then(|p| ex.record(p, "PRODUCT"))
+            .and_then(|p| p.params.get(1).and_then(Param::as_str))
+            .map(str::to_string);
+        if let Some(n) = name {
+            out.entry(relating)
+                .or_insert_with(|| (String::new(), 0.0, String::new()))
+                .0 = n;
+        }
+        if let Some((_, v, u)) = out.get(&related).cloned() {
+            let e = out
+                .entry(relating)
+                .or_insert_with(|| (String::new(), 0.0, String::new()));
+            e.1 = v;
+            e.2 = u;
+        }
+    }
+    out
+}
+
 /// The name of a length, area, volume or mass unit (`millimetre`, `square inch`,
 /// `kilogram`); `None` for derived units and unknown forms.
 fn unit_name(ex: &Exchange, unit: u64) -> Option<String> {
@@ -1942,6 +2167,9 @@ pub struct ReadOptions {
     /// Read semantic PMI into the semantic extension data of each part (on when the
     /// consumer accepts it and constructive geometry is wanted).
     pub semantic_pmi: bool,
+    /// Attach the physical-material extension data to each part with a material record
+    /// (on when the consumer accepts its type id).
+    pub physical_material: bool,
 }
 
 /// Reads a STEP file into a universe with the default options.
@@ -2232,6 +2460,7 @@ pub fn read_with_options(
         /// Face entity -> (body persistent id, face sub-entity id).
         faces: HashMap<u64, (String, String)>,
         key: &'s str,
+        physical: &'s HashMap<u64, (String, f64, String)>,
         parts: HashMap<u64, NodeId>,
     }
     /// The style node of a colour, made once per name and colour.
@@ -2471,6 +2700,20 @@ pub fn read_with_options(
             ));
             u.node_mut(body_parent).material = Some(m);
         }
+        if let Some((mname, value, unit)) = st.physical.get(&pd) {
+            use crate::atf::extension::ExtensionData;
+            use crate::ext::physical_material::PhysicalMaterialExtensionData2;
+            let mut d = PhysicalMaterialExtensionData2::new();
+            d.set_material_name(mname.clone());
+            d.set_material_property(
+                cw_materials::physical::prop::DENSITY,
+                cw_materials::physical::PhysicalMaterialProperty {
+                    value: *value,
+                    unit: unit.clone(),
+                },
+            );
+            u.node_mut(body_parent).extensions.push(d.to_content());
+        }
         for it in items {
             let Some(n) = item_node(u, st, it, events) else {
                 continue;
@@ -2497,6 +2740,11 @@ pub fn read_with_options(
         }
         Ok(node)
     }
+    let physical = if options.physical_material {
+        physical_records(&ex, &products, events)
+    } else {
+        HashMap::new()
+    };
     let mut st = State {
         rd: &rd,
         ex: &ex,
@@ -2511,6 +2759,7 @@ pub fn read_with_options(
         parts: HashMap::new(),
         faces: HashMap::new(),
         key: name,
+        physical: &physical,
     };
     let root = u.root();
     match roots.as_slice() {
@@ -2706,13 +2955,20 @@ mod tests {
                 },
             ),
         );
-        let mat = u.add(AtfNode::new(
-            "Steel",
-            AtfData::Material(Material {
-                density: Some(7850.0),
-            }),
-        ));
-        u.node_mut(part).material = Some(mat);
+        {
+            use crate::atf::extension::ExtensionData;
+            use crate::ext::physical_material::{
+                PhysicalMaterialDefinition, PhysicalMaterialExtensionData2,
+            };
+            let def = PhysicalMaterialDefinition {
+                id: "steel".into(),
+                name: "Steel".into(),
+                density: 0.00785,
+                ..PhysicalMaterialDefinition::default()
+            };
+            let content = PhysicalMaterialExtensionData2::from_definition(&def).to_content();
+            u.node_mut(part).extensions.push(content);
+        }
         for (k, x) in [3.0, -4.0].into_iter().enumerate() {
             let mut t = Matrix4::IDENTITY;
             t.m[0][3] = x;
@@ -2779,6 +3035,30 @@ mod tests {
         assert!(
             matches!(mat, Some((ref n, AtfData::Material(Material { density: Some(d) }))) if n == "Steel" && (*d - 7850.0).abs() < 1e-9)
         );
+        assert!(text.contains("DERIVED_UNIT_ELEMENT("));
+        assert!(text.contains("'density measure',POSITIVE_RATIO_MEASURE(7849.999999999999),"));
+        // With the extension accepted, the part carries the record: name, then the
+        // density with the unit text of the derived unit.
+        let options = ReadOptions {
+            physical_material: true,
+            ..ReadOptions::default()
+        };
+        let back = read_with_options(text.as_bytes(), "a", &options, &mut ev).unwrap();
+        use crate::atf::extension::ExtensionData as _;
+        use crate::ext::physical_material::{
+            PHYSICAL_MATERIAL_TYPE_ID, PhysicalMaterialExtensionData2,
+        };
+        let rec = back
+            .nodes()
+            .iter()
+            .find_map(|n| n.extension(PHYSICAL_MATERIAL_TYPE_ID))
+            .map(|c| PhysicalMaterialExtensionData2::from_content(c).unwrap())
+            .unwrap();
+        assert_eq!(rec.material_name(), "Steel");
+        let (p, specified) = rec.material_property(0);
+        assert!((p.value - 7850.0).abs() < 1e-9);
+        assert_eq!((p.unit.as_str(), specified), ("kg/m^3", true));
+        assert_eq!(rec.0.properties.len(), 1);
     }
 
     #[test]
@@ -3315,6 +3595,7 @@ END-ISO-10303-21;
             validation_properties: true,
             user_defined_attributes: false,
             semantic_pmi: false,
+            physical_material: false,
         };
         let base = std::str::from_utf8(VALIDATION_FIXTURE).unwrap();
         let read_text = |t: &str| {
@@ -3400,6 +3681,7 @@ END-ISO-10303-21;
             validation_properties: true,
             user_defined_attributes: true,
             semantic_pmi: false,
+            physical_material: false,
         };
         let u = read_with_options(text, "f", &options, &mut ev).unwrap();
         let find = |name: &str, part: bool| {

@@ -9,8 +9,8 @@
 //! assembly-tracking and browser segments) or by the session that saved it (the view, the
 //! document's name), and some are never initialised by the reference, which saves whatever its
 //! memory held; [`AFTER_LOAD`], [`SESSION`], [`MODEL`] and [`UNINITIALISED`] list them. The test
-//! fails when any other member differs, and also when a listed member no longer differs, so the
-//! list only ever shrinks.
+//! fails when any other member differs, and when a pending migration matches across all
+//! documents that exercise it.
 
 mod common;
 
@@ -89,6 +89,86 @@ const OPTIONS: Options = Options {
     para_mesh_version: None,
 };
 
+// A mesh re-save assigns fresh geometry and local material identifiers and
+// measures rebuild time. Check these before comparing all remaining members.
+#[derive(Default)]
+struct MeshSave {
+    materials: BTreeMap<String, String>,
+    geometries: BTreeSet<String>,
+}
+
+impl MeshSave {
+    fn normalize(&mut self, t: &str, a: &mut [Value], b: &[Value], c: &Creation) {
+        use cw_f3d::meta::canonical_uuid;
+        match t {
+            "A8338A26-5436-433C-8BAC-C3CF024AD595" => {
+                let Value::Narrow(uuid) = &a[4] else {
+                    panic!("missing geometry UUID")
+                };
+                let uuid = canonical_uuid(&uuid.to_string()).unwrap();
+                assert!(self.geometries.insert(uuid.clone()));
+                let property = format!("fusion_uuid\x1a${uuid}");
+                assert_eq!(
+                    c.blobs
+                        .iter()
+                        .filter(|blob| blob
+                            .data
+                            .windows(property.len())
+                            .any(|w| w == property.as_bytes()))
+                        .count(),
+                    1
+                );
+                a[4].clone_from(&b[4]);
+            }
+            "EA90DA22-556C-4C61-89BB-20C2681B7A9D" => {
+                if let (Value::Object(x), Value::Object(y)) = (&mut a[18], &b[18]) {
+                    for ((key, v), (_, w)) in x.members.iter_mut().zip(&y.members) {
+                        if *key == "asset_reference" && v != w {
+                            let (Value::Wide(old), Value::Wide(new)) = (&*v, w) else {
+                                panic!("invalid material reference")
+                            };
+                            let old = canonical_uuid(&old.to_string()).unwrap();
+                            let new = canonical_uuid(&new.to_string()).unwrap();
+                            assert_eq!(
+                                self.materials.entry(old).or_insert_with(|| new.clone()),
+                                &new
+                            );
+                            assert_eq!(
+                                self.materials.values().collect::<BTreeSet<_>>().len(),
+                                self.materials.len()
+                            );
+                            v.clone_from(w);
+                        }
+                    }
+                }
+            }
+            "E8BDB9D4-2E39-405C-B05E-E2206AD3F125" => {
+                assert!(
+                    matches!(a[1],Value::F64(n) if f64::from_bits(n).is_finite() && f64::from_bits(n)>=0.)
+                );
+                a[1].clone_from(&b[1]);
+            }
+            "6CCF41D5-40BE-48ED-A834-18F3EAED6C57" => {
+                let stamp = a[5].clone();
+                assert!(matches!(stamp, Value::U64(1..)));
+                let owner = a[4].clone();
+                if let Value::Seq(inputs) = &mut a[3] {
+                    for input in inputs {
+                        if let Value::Pair(k, v) = input
+                            && **k == owner
+                        {
+                            assert_eq!(**v, stamp);
+                            **v = b[5].clone();
+                        }
+                    }
+                }
+                a[5].clone_from(&b[5]);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The objects created after load are the reference re-save's, with the same ids, roots and
 /// members, except the triggers' random blob part names; the reserved ids hold no object of ours
 /// and the reference's next object id is the creation's.
@@ -102,6 +182,8 @@ fn check_created(
 ) {
     const TRIGGER: &str = "130A0711-4E92-4FCD-AADE-B9C82238BB27";
     let name = original.display();
+    let mut mesh = MeshSave::default();
+    let has_mesh = c.blobs.iter().any(|b| b.name.ends_with(".paramesh"));
     for o in &c.created {
         let Some(sr) = sdz.record_by_id(ids.get(&o.id).copied().unwrap_or(o.id)) else {
             failures.push(format!(
@@ -126,7 +208,7 @@ fn check_created(
                 )
             })
             .collect();
-        let ours: Vec<(String, Vec<_>)> = o
+        let mut ours: Vec<(String, Vec<_>)> = o
             .record
             .parts
             .iter()
@@ -139,7 +221,10 @@ fn check_created(
             failures.push(format!("{name}: object {} has other type parts", o.id));
             continue;
         }
-        for ((t, a), (_, b)) in ours.iter().zip(&theirs) {
+        for ((t, a), (_, b)) in ours.iter_mut().zip(&theirs) {
+            if has_mesh {
+                mesh.normalize(t, a, b, c);
+            }
             if t == TRIGGER {
                 continue;
             }
@@ -199,14 +284,21 @@ fn component_objects(c: &Creation, sdz: &Design<'_>, srev: u32) -> BTreeMap<u64,
         Some((parts.first()?.0.clone(), format!("{owner:?}")))
     };
     let created: BTreeSet<u64> = c.created.iter().map(|o| o.id).collect();
-    let theirs: BTreeMap<(String, String), u64> = created
-        .iter()
-        .filter_map(|&id| {
-            let (_, parts) = parts_of(sdz, srev, id)?;
-            let parts: Vec<_> = parts.iter().map(|(t, v)| (t.clone(), v)).collect();
-            Some((key(&parts)?, id))
-        })
-        .collect();
+    // objects of one type with one owner (the default named views, for example) are not
+    // told apart by the key, and keep their ids
+    let mut theirs: BTreeMap<(String, String), Option<u64>> = BTreeMap::new();
+    for &id in &created {
+        let Some((_, parts)) = parts_of(sdz, srev, id) else {
+            continue;
+        };
+        let parts: Vec<_> = parts.iter().map(|(t, v)| (t.clone(), v)).collect();
+        if let Some(k) = key(&parts) {
+            theirs
+                .entry(k)
+                .and_modify(|e| *e = None)
+                .or_insert(Some(id));
+        }
+    }
     c.created
         .iter()
         .filter_map(|o| {
@@ -217,7 +309,7 @@ fn component_objects(c: &Creation, sdz: &Design<'_>, srev: u32) -> BTreeMap<u64,
                 .map(|p| (p.type_id.clone(), &p.values))
                 .collect();
             let k = key(&parts)?;
-            Some((o.id, *theirs.get(&k)?))
+            Some((o.id, (*theirs.get(&k)?)?))
         })
         .filter(|(a, b)| a != b)
         .collect()
@@ -369,11 +461,75 @@ fn identifier(parts: &[(String, Vec<Value>)]) -> String {
         .unwrap_or_default()
 }
 
+const COMPONENT_BASE: &str = "EAF14CD0-75FD-4770-9C01-ABF1A66C2BCA";
+const CONTEXTS: &str = "7E84430B-74C7-4B67-92D0-4131A0B79109";
+
+fn fresh_stamp(value: &Value, previous: &Value) -> String {
+    let Value::Uuid(id) = value else {
+        panic!("missing revision")
+    };
+    let id = cw_f3d::meta::canonical_uuid(&id.to_string()).unwrap();
+    assert_eq!(id.as_bytes()[14], b'4');
+    assert_ne!(value, previous);
+    id
+}
+
+/// Check the independent stamps and the table's shared structure revision before
+/// replacing only those generated values for comparison across sessions.
+fn normalize_stamps(objects: &mut Objects, changed: &BTreeMap<String, Value>) {
+    if changed.is_empty() {
+        return;
+    }
+    let nil = Value::Uuid("00000000-0000-0000-0000-000000000000".into());
+    let mut seen = BTreeSet::new();
+    for (_, parts) in objects.values_mut() {
+        let table = parts[0].0 == "8EF12734-4D22-4F6A-8A80-1462E6B40A13";
+        let previous = if table {
+            &nil
+        } else if parts[0].0 == CHANGE_DATA {
+            let Some(old) = changed.get(&identifier(parts)) else {
+                continue;
+            };
+            old
+        } else {
+            continue;
+        };
+        let fields = &mut parts[0].1;
+        let mut structure = None;
+        let Value::Seq(entries) = fields.last_mut().unwrap() else {
+            panic!("missing revisions")
+        };
+        for entry in entries {
+            let Value::Pair(key, value) = entry else {
+                panic!("missing change pair")
+            };
+            let Value::Narrow(key) = &**key else {
+                panic!("missing change name")
+            };
+            if key == "Properties" || key == "StructureChange" {
+                assert!(seen.insert(fresh_stamp(value, previous)));
+                if key == "StructureChange" {
+                    structure = Some((**value).clone());
+                }
+                **value = previous.clone();
+            } else {
+                assert_eq!(&**value, previous);
+            }
+        }
+        if table {
+            assert_eq!(fields[2], structure.unwrap());
+            fields[2] = nil.clone();
+        }
+    }
+    assert_eq!(seen.len(), 2 * (1 + changed.len()));
+}
+
 /// The assembly-tracking segment is the reference re-save's: the same objects under the same ids
 /// and roots, the same change data under the same identifiers, nothing saved under the dropped
 /// ids, and the same next object id.
 fn check_tracking(
     t: &TrackingSegment,
+    changed: &BTreeMap<String, Value>,
     ssa: &cw_f3d::document::SubAsset<'_, '_>,
     srev: u32,
     failures: &mut Vec<String>,
@@ -391,7 +547,7 @@ fn check_tracking(
         ));
         return;
     };
-    let ours: Objects = t
+    let mut ours: Objects = t
         .objects
         .iter()
         .map(|o| {
@@ -408,10 +564,12 @@ fn check_tracking(
             )
         })
         .collect();
-    let theirs: Objects = sdz
+    let mut theirs: Objects = sdz
         .records()
         .filter_map(|r| parts_of(sdz, srev, r.id()).map(|p| (r.id(), p)))
         .collect();
+    normalize_stamps(&mut ours, changed);
+    normalize_stamps(&mut theirs, changed);
     let names = |m: &Objects| -> BTreeMap<u64, String> {
         m.iter()
             .filter(|(_, (_, p))| p.first().is_some_and(|(t, _)| t == CHANGE_DATA))
@@ -561,6 +719,10 @@ fn migrated_records_match_the_reference_resave() {
             para_mesh_version: o.manifest().unwrap().modules.get("ParaMesh"),
             ..OPTIONS
         };
+        let before: BTreeMap<_, _> = migrated
+            .iter()
+            .filter_map(|(&id, m)| Some((id, m.part(COMPONENT_BASE)?.values[10].clone())))
+            .collect();
         let creation = match create_after_load(odz, orev, &mut migrated, &options) {
             Ok(c) => c,
             Err(e) => {
@@ -568,23 +730,62 @@ fn migrated_records_match_the_reference_resave() {
                 continue;
             }
         };
+        for blob in creation
+            .blobs
+            .iter()
+            .filter(|b| b.name.ends_with(".paramesh"))
+        {
+            let mesh = cw_f3d::paramesh::ParaMesh::parse(&blob.data).unwrap();
+            assert!(
+                ssa.blobs()
+                    .iter()
+                    .any(|part| part.kind == cw_f3d::BlobKind::ParaMesh
+                        && ssa.para_mesh(part).unwrap() == mesh),
+                "unmatched geometry in {}",
+                original.display()
+            );
+        }
+        let mut changed = BTreeMap::new();
+        for c in creation
+            .created
+            .iter()
+            .filter(|c| c.record.part(CONTEXTS).is_some())
+        {
+            let Value::Passive(Reference::Object { id, .. }) =
+                &c.record.part(MANAGED_ENTITY).unwrap().values[0]
+            else {
+                panic!("missing contexts owner")
+            };
+            let key = cw_f3d::asset_migrate::assembly_tracking_identifier(
+                odz.meta().header.segment_id,
+                *id,
+            );
+            changed.insert(key, before[id].clone());
+        }
         let ids = component_objects(&creation, sdz, srev);
         check_created(&creation, sdz, srev, &ids, &mut failures, original);
         let manifest = osa.manifest().unwrap();
-        let tracking = match create_assembly_tracking(
-            odz,
-            orev,
-            &mut migrated,
-            manifest.counter,
-            &manifest.version_id.to_string(),
-        ) {
-            Ok(t) => t,
-            Err(e) => {
-                failures.push(format!("{}: {e}", original.display()));
-                continue;
-            }
-        };
-        check_tracking(&tracking, &ssa, srev, &mut failures, original);
+        // the tracking segment is made only for a design that has none
+        let tracked = manifest
+            .segments
+            .iter()
+            .any(|s| s.segment_type == cw_f3d::manifest::ACT_SEGMENT);
+        if !tracked {
+            let tracking = match create_assembly_tracking(
+                odz,
+                orev,
+                &mut migrated,
+                manifest.counter2.unwrap_or(manifest.counter),
+                &manifest.version_id.to_string(),
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    failures.push(format!("{}: {e}", original.display()));
+                    continue;
+                }
+            };
+            check_tracking(&tracking, &changed, &ssa, srev, &mut failures, original);
+        }
         let reserved: BTreeSet<u64> = creation
             .reservations
             .iter()
@@ -644,7 +845,19 @@ fn migrated_records_match_the_reference_resave() {
                             theirs.clone()
                         };
                     let unordered = ADDRESS_ORDERED.contains(&(id.as_str(), i));
-                    if ours == *theirs
+                    if id == COMPONENT_BASE
+                        && i == 10
+                        && changed.contains_key(
+                            &cw_f3d::asset_migrate::assembly_tracking_identifier(
+                                odz.meta().header.segment_id,
+                                r.id(),
+                            ),
+                        )
+                    {
+                        fresh_stamp(&ours, &before[&r.id()]);
+                        fresh_stamp(theirs, &before[&r.id()]);
+                        e.0 += 1;
+                    } else if ours == *theirs
                         || ours == without(theirs, &reserved)
                         || (unordered && same_entries(&ours, theirs))
                     {
@@ -661,13 +874,17 @@ fn migrated_records_match_the_reference_resave() {
         .filter(|(_, (_, bad))| *bad > 0)
         .map(|(k, _)| k.clone())
         .collect();
+    let key = |(t, i): &(&str, usize)| ((*t).to_owned(), *i);
     let listed: BTreeSet<(String, usize)> = AFTER_LOAD
         .iter()
         .chain(SESSION)
         .chain(MODEL)
         .chain(UNINITIALISED)
-        .map(|(t, i)| ((*t).to_owned(), *i))
+        .map(key)
         .collect();
+    // members the saving session sets, or leaves as its memory held, can match by chance in a
+    // small set of documents; only the migrations still to be carried out must keep differing
+    let owed: BTreeSet<(String, usize)> = AFTER_LOAD.iter().chain(MODEL).map(key).collect();
     for k in differing.difference(&listed) {
         let (ok, bad) = stats[k];
         failures.push(format!(
@@ -677,9 +894,12 @@ fn migrated_records_match_the_reference_resave() {
             ok + bad
         ));
     }
-    for k in listed.difference(&differing) {
+    for k in owed
+        .difference(&differing)
+        .filter(|k| stats.contains_key(*k))
+    {
         failures.push(format!(
-            "{} member {} now matches: remove it from its list (AFTER_LOAD, SESSION, MODEL or UNINITIALISED)",
+            "{} member {} now matches: remove it from its list (AFTER_LOAD or MODEL)",
             k.0, k.1
         ));
     }

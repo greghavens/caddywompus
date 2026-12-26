@@ -9,9 +9,15 @@ rust-version.workspace = true
 # Expression language and units engine behind SimUnitsManager (evaluateExpression and friends).
 # Local wall-clock time for the solve-details timestamp label.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+# B-Rep bodies: the CAD faces and edges the local mesher meshes.
+cw-brep = { path = "../cw-brep" }
 cw-expr = { path = "../cw-expr" }
+# Surface and curve evaluation of the CAD faces and edges.
+cw-geom = { path = "../cw-geom" }
 # Vector and matrix math for the mouldability engine.
 cw-math = { path = "../cw-math" }
+# Face, edge and vertex handles of the B-Rep bodies.
+cw-topology = { path = "../cw-topology" }
 # Force units, unit systems and the API failure value used by the units manager.
 cw-units = { path = "../cw-units" }
 # ZIP container for the blobs zip, the simulation package and solver archives.

@@ -16,7 +16,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use cw_brep::BRepBody;
 use cw_geom::{Curve3D, Plane, Surface};
 use cw_math::eval::CurveEvaluator;
-use cw_math::{BoundingBox3, Point3, Vector3};
+use cw_math::{Point3, Vector3};
 use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
 use cw_topology::{EdgeId, FaceId, Topology, VertexId};
 
@@ -312,7 +312,6 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
                     reversed_surface(&face.surface, &fp)?
                 };
                 points.extend(fp);
-                points.extend(closed_surface_extent(&face.surface));
                 let f = t.add_face(surface, sh).map_err(topo_err)?;
                 for lp in &face.loops {
                     let lid = t.add_loop(f).map_err(topo_err)?;
@@ -404,54 +403,19 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
     Ok(finish_body(t, &points))
 }
 
-/// A kernel body from a topology holding one body, with its bounding box: the box of
-/// `points` (vertices, edge samples and the extent of edgeless closed faces), grown to
-/// hold a coarse facet of the curved faces that bulge past their edges.
+/// A kernel body from a topology holding one body, with its bounding box: the exact
+/// extent of its geometry (curved faces that bulge past their edges included), together
+/// with `points` (vertices and edge samples).
 #[must_use]
 pub fn finish_body(t: Topology, points: &[Point3]) -> BRepBody {
     let mut out = BRepBody::new_empty();
     *out.topology_mut() = t;
-    let mut bb = BoundingBox3::EMPTY;
+    let mut bb = out.exact_extent();
     for p in points {
         bb.expand(*p);
     }
     out.set_bounding_box(bb);
-    // Curved faces bulge past their edges: when a coarse facet (a fiftieth of the edge
-    // box's diagonal) reaches outside the box, the extent takes it in, grown by that chord
-    // so it still holds the surface. Planar bodies keep the box of their vertices.
-    const COARSE: f64 = 0.02;
-    let coarse = crate::atf::settings::TessellationSettings {
-        surface_tolerance: COARSE,
-        surface_tolerance_relative: true,
-        ..crate::atf::settings::TessellationSettings::default()
-    };
-    let diagonal = bb.min.distance_to(bb.max);
-    if let Ok(mesh) = crate::tess::tessellate_body(&out, &coarse)
-        && let Some(mb) = mesh.bounding_box()
-        && !(bb.contains(mb.min) && bb.contains(mb.max))
-    {
-        let grow = if diagonal.is_finite() {
-            COARSE * diagonal
-        } else {
-            0.0
-        };
-        let g = Vector3::new(grow, grow, grow);
-        bb.expand(mb.min - g);
-        bb.expand(mb.max + g);
-        out.set_bounding_box(bb);
-    }
     out
-}
-
-/// The corners of the box around a closed surface with no edges (a whole sphere or
-/// torus); nothing for other surfaces.
-fn closed_surface_extent(s: &Surface) -> Vec<Point3> {
-    let (o, r) = match s {
-        Surface::Sphere(sp) => (sp.origin(), sp.radius()),
-        Surface::Torus(tr) => (tr.origin(), tr.major_radius() + tr.minor_radius()),
-        _ => return Vec::new(),
-    };
-    vec![o - Vector3::new(r, r, r), o + Vector3::new(r, r, r)]
 }
 
 /// The curve of an edge from `p0` to `p1` running along `curve` (an unbounded or full

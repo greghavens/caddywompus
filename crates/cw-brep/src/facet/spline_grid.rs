@@ -12,6 +12,7 @@ use cw_math::Point2;
 use cw_math::eval::SurfaceEvaluator;
 use cw_nurbs::{Direction, NurbsSurface};
 
+use super::cell_grid::{CellGridOptions, cell_grid};
 use super::stdsort;
 
 const RESNOR: f64 = 1e-10;
@@ -1286,6 +1287,11 @@ pub struct SplineFaceSettings {
     pub max_edge_length: f64,
     /// The refinement's minimum edge length.
     pub min_edge_length: f64,
+    /// Lay the lines by refining a grid of surface points ([`cell_grid`]), as the
+    /// render's faceting does, instead of from Bezier patch counts.
+    pub refine_points: bool,
+    /// The volume of the body's box (used when `refine_points` is set).
+    pub body_volume: f64,
 }
 
 /// A spline face's grid: the lines in each direction and the parameter scalings the
@@ -1334,7 +1340,28 @@ pub fn spline_face_grid(
         max_lines: s.max_grid_lines as i32,
         min_spacing: 1e-10,
     };
-    let g = make_facet_grid(surface, ru, rv, &o);
+    let g = if s.refine_points {
+        let c = cell_grid(
+            surface,
+            ru,
+            rv,
+            &CellGridOptions {
+                surface_tolerance: s.surface_tolerance,
+                max_edge_length: s.max_edge_length,
+                normal_tolerance: o.normal_tolerance,
+                max_lines: s.max_grid_lines,
+                body_volume: s.body_volume,
+            },
+        )?;
+        SplineGrid {
+            u: c.u,
+            v: c.v,
+            scale_u: c.scale_u,
+            scale_v: c.scale_v,
+        }
+    } else {
+        make_facet_grid(surface, ru, rv, &o)
+    };
     if g.u.is_empty() || g.v.is_empty() {
         return None;
     }
@@ -1483,6 +1510,8 @@ mod tests {
             max_grid_lines: 512.0,
             max_edge_length: 0.0,
             min_edge_length: 0.0,
+            refine_points: false,
+            body_volume: 0.0,
         };
         let g = spline_face_grid(&s, (0.0, 1.0), (0.0, 1.0), true, false, &set).expect("grid");
         assert_eq!(g.u, vec![-1.0, -0.0]);

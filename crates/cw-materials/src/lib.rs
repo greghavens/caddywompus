@@ -31,6 +31,7 @@ pub mod localization;
 pub mod matlib;
 pub mod migrator;
 pub mod model;
+pub mod mtlx;
 pub mod native;
 pub mod package_meta;
 pub mod physical;

@@ -46,6 +46,8 @@ pub enum BlobKind {
     /// `.dsgcfgrule`): a JSON object recording the document's design configuration. Every
     /// part of the corpus is the empty object `{}`.
     DesignConfiguration,
+    /// Indexed triangle geometry stored in a `.paramesh` member.
+    ParaMesh,
     /// Any other member of a `*.BlobParts` folder.
     Other,
 }
@@ -60,6 +62,7 @@ impl BlobKind {
         }
         let ext = file_name.rsplit_once('.').map_or("", |(_, e)| e);
         Some(match (folder, ext) {
+            ("ParaMeshGeometry.BlobParts", "paramesh") => Self::ParaMesh,
             (BREPS_FOLDER, "smb") => Self::Body,
             (BREPS_FOLDER, "smbh") => Self::BodyHistory,
             (PROTEIN_FOLDER, "protein") => Self::Protein,

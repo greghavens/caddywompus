@@ -721,3 +721,38 @@ fn kernel_operations_keep_the_geometry() {
         assert!(c.split_at(r.start).is_err() && c.split_at(r.end).is_err());
     }
 }
+
+/// A curve a kernel file stores periodic is held clamped as stored: its period is its
+/// range's length, a parameter outside the range evaluates where it lands after whole
+/// periods, and reversing it keeps it so. Unmarked, the same curve extrapolates.
+#[test]
+fn kernel_periodic_curve_wraps_its_parameter() {
+    let square = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ];
+    let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let plain = NurbsCurve3::create_non_rational(&square, 1, &knots, false).unwrap();
+    assert!(!plain.is_kernel_periodic());
+    assert_eq!(plain.period(), None);
+    let mut c = plain.clone().with_kernel_periodic(true);
+    assert!(c.is_kernel_periodic());
+    assert_eq!(c.period(), Some(4.0));
+    let at = |c: &NurbsCurve3, t: f64| {
+        let [p, ..] = c.eval_at(t, 0);
+        p3(p[0], p[1], p[2])
+    };
+    for t in [0.5, 1.25, 2.0, 3.75] {
+        assert!(dist(at(&c, t + 4.0), at(&c, t)) < 1e-12, "{t} + period");
+        assert!(dist(at(&c, t - 8.0), at(&c, t)) < 1e-12, "{t} - 2 periods");
+    }
+    // Past the end, the unmarked curve runs on along its last span.
+    assert!(dist(at(&plain, 4.5), p3(0.0, 0.5, 0.0)) > 0.4);
+    assert!(dist(at(&c, 4.5), p3(0.5, 0.0, 0.0)) < 1e-12);
+    c.reverse();
+    assert!(c.is_kernel_periodic());
+    assert_eq!(c.period(), Some(4.0));
+}

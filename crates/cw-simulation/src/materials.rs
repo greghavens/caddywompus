@@ -87,6 +87,9 @@ pub struct Material {
     /// The thermal expansion coefficient, 1/K; the local thermal stress
     /// solve uses it.
     pub(crate) thermal_expansion: f64,
+    /// The specific heat, cm²/(s²·K); the local transient thermal solve
+    /// uses it.
+    pub(crate) specific_heat: f64,
 }
 
 /// The Poisson's ratio a material gets when none is given.
@@ -99,6 +102,10 @@ pub const DEFAULT_THERMAL_CONDUCTIVITY: f64 = 5000.0;
 /// The thermal expansion coefficient a material gets when none is given,
 /// 1/K (a carbon steel).
 pub const DEFAULT_THERMAL_EXPANSION: f64 = 1.2e-5;
+
+/// The specific heat a material gets when none is given, in cm²/(s²·K)
+/// (460 J/(kg·K), a carbon steel).
+pub const DEFAULT_SPECIFIC_HEAT: f64 = 4.6e6;
 
 impl Material {
     /// A material with the given identity and values; the validity rules are
@@ -124,6 +131,7 @@ impl Material {
             poisson_ratio: DEFAULT_POISSON_RATIO,
             thermal_conductivity: DEFAULT_THERMAL_CONDUCTIVITY,
             thermal_expansion: DEFAULT_THERMAL_EXPANSION,
+            specific_heat: DEFAULT_SPECIFIC_HEAT,
         }
     }
 
@@ -164,6 +172,19 @@ impl Material {
     #[must_use]
     pub const fn thermal_expansion(&self) -> f64 {
         self.thermal_expansion
+    }
+
+    /// This material with specific heat `c`, cm²/(s²·K).
+    #[must_use]
+    pub const fn with_specific_heat(mut self, c: f64) -> Self {
+        self.specific_heat = c;
+        self
+    }
+
+    /// The specific heat, cm²/(s²·K).
+    #[must_use]
+    pub const fn specific_heat(&self) -> f64 {
+        self.specific_heat
     }
 
     /// The material name; readable back verbatim after an assignment.

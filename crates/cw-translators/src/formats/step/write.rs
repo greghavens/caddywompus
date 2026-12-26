@@ -14,6 +14,9 @@ use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfMesh, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::Result;
+use crate::ext::physical_material::{
+    PHYSICAL_MATERIAL_TYPE_ID, PhysicalMaterialExtensionData2, mass_code, split_unit, volume_code,
+};
 use crate::formats::exchange::{XBody, XEdge, XFace, face_walk, from_body, surface_as_nurbs};
 use crate::options::{StepConsumerOptions, StepProtocol};
 use crate::units::AtfUnit;
@@ -101,6 +104,8 @@ fn length_unit(w: &mut Writer, unit: AtfUnit) -> u64 {
         AtfUnit::Meter => si(w, "$"),
         AtfUnit::Inch => conv(w, "INCH", 25.4),
         AtfUnit::Foot => conv(w, "FOOT", 304.8),
+        AtfUnit::Yard => conv(w, "YARD", 914.4),
+        AtfUnit::Mile => conv(w, "MILE", 1_609_344.0),
         _ => si(w, ".CENTI."),
     }
 }
@@ -126,6 +131,9 @@ struct Out<'a> {
     scale: f64,
     unit: AtfUnit,
     ctx: u64,
+    /// Units made once and found again by name (the context length unit and the
+    /// material units).
+    named_units: HashMap<String, u64>,
     events: &'a mut EventManager,
 }
 
@@ -1026,56 +1034,153 @@ fn product(o: &mut Out<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<Product> {
                 .warning(format!("the PMI of {} is unreadable: {e}", node.name)),
         }
     }
-    // Material: the name and the density as property definitions.
-    if let Some(mid) = node.material
-        && let AtfData::Material(m) = &c.u.node(mid).data
+    // Material: the physical-material extension data of the part, as the material name and
+    // the density property definitions.
+    if let Some(content) = node.extension(PHYSICAL_MATERIAL_TYPE_ID)
+        && let Ok(m) = PhysicalMaterialExtensionData2::from_content(content)
     {
-        let mname = string(&c.u.node(mid).name);
-        let pdm = o.w.add(format!(
-            "PROPERTY_DEFINITION('material property','material name',{})",
-            r(pd)
-        ));
-        let dri =
-            o.w.add(format!("DESCRIPTIVE_REPRESENTATION_ITEM({mname},{mname})"));
-        let rep = o.w.add(format!(
-            "REPRESENTATION('material name',({}),{})",
-            r(dri),
-            r(ctx)
-        ));
-        o.w.add(format!(
-            "PROPERTY_DEFINITION_REPRESENTATION({},{})",
-            r(pdm),
-            r(rep)
-        ));
-        if let Some(d) = m.density {
-            let kg = o.w.add("(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.))");
-            let metre = o.w.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))");
-            let e1 = o.w.add(format!("DERIVED_UNIT_ELEMENT({},1.)", r(kg)));
-            let e2 = o.w.add(format!("DERIVED_UNIT_ELEMENT({},-3.)", r(metre)));
-            let du = o.w.add(format!("DERIVED_UNIT(({},{}))", r(e1), r(e2)));
-            let pdd = o.w.add(format!(
-                "PROPERTY_DEFINITION('material property','density of part',{})",
-                r(pd)
-            ));
-            let mri = o.w.add(format!(
-                "MEASURE_REPRESENTATION_ITEM('density measure',POSITIVE_RATIO_MEASURE({}),{})",
-                real(d),
-                r(du)
-            ));
-            let rep =
-                o.w.add(format!("REPRESENTATION('density',({}),{})", r(mri), r(ctx)));
-            o.w.add(format!(
-                "PROPERTY_DEFINITION_REPRESENTATION({},{})",
-                r(pdd),
-                r(rep)
-            ));
-        }
+        material(o, &m, pd);
     }
     o.w.set(
         sr,
         format!("SHAPE_REPRESENTATION({name},{},{})", refs(&items), r(ctx)),
     );
     Ok(me)
+}
+
+/// The name a length unit is found again by.
+fn unit_key(unit: AtfUnit) -> &'static str {
+    match unit {
+        AtfUnit::Meter => "meter",
+        AtfUnit::Millimeter => "millimeter",
+        AtfUnit::Inch => "inch",
+        AtfUnit::Foot => "foot",
+        AtfUnit::Yard => "yard",
+        AtfUnit::Mile => "mile",
+        _ => "centimeter",
+    }
+}
+
+/// The length unit of a volume code: metre, millimetre, inch, foot, yard and mile;
+/// everything else (the centimetre, the mil, no unit) is the centimetre. A unit already
+/// made under the same name is reused.
+fn volume_length_unit(o: &mut Out<'_>, code: i32) -> u64 {
+    let unit = match code {
+        11 => AtfUnit::Meter,
+        14 => AtfUnit::Millimeter,
+        28 => AtfUnit::Inch,
+        31 => AtfUnit::Foot,
+        32 => AtfUnit::Yard,
+        33 => AtfUnit::Mile,
+        _ => AtfUnit::Centimeter,
+    };
+    let key = unit_key(unit);
+    if let Some(&id) = o.named_units.get(key) {
+        return id;
+    }
+    let id = length_unit(&mut o.w, unit);
+    o.named_units.insert(key.to_string(), id);
+    id
+}
+
+/// The mass unit of a mass code: the kilogram as an SI unit, the others as conversion-based
+/// units of the kilogram (made once per name); `None` for an unknown code.
+fn mass_unit(o: &mut Out<'_>, code: i32) -> Option<u64> {
+    let (name, kg) = match code {
+        36 => ("milligram", 1e-6),
+        37 => ("gram", 0.001),
+        38 => return Some(o.w.add("(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.))")),
+        39 => ("tonne", 1000.0),
+        40 => ("pound", 0.453_592_37),
+        41 => ("ounce", 0.028_349_523_125),
+        42 => ("slug", 14.593_903),
+        43 => ("ton", 907.184_74),
+        _ => return None,
+    };
+    if let Some(&id) = o.named_units.get(name) {
+        return Some(id);
+    }
+    let mwu = o.w.add("");
+    let base = o.w.add("(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.KILO.,.GRAM.))");
+    o.w.set(
+        mwu,
+        format!(
+            "MASS_MEASURE_WITH_UNIT(MASS_MEASURE({}),{})",
+            real(kg),
+            r(base)
+        ),
+    );
+    let id = o.w.add("");
+    let dims = o.w.add("DIMENSIONAL_EXPONENTS(0.,1.,0.,0.,0.,0.,0.)");
+    o.w.set(
+        id,
+        format!(
+            "(CONVERSION_BASED_UNIT({},{})MASS_UNIT()NAMED_UNIT({}))",
+            string(name),
+            r(mwu),
+            r(dims)
+        ),
+    );
+    o.named_units.insert(name.to_string(), id);
+    Some(id)
+}
+
+/// The material property definitions of a part: the material name (its descriptive item
+/// is filled only for a non-empty name) and the density of the part from property 0 (the
+/// default value 0 when absent), in the derived unit its unit string names: the mass unit
+/// to the power 1 and the length unit to the power −3, each only when known.
+fn material(o: &mut Out<'_>, m: &PhysicalMaterialExtensionData2, pd: u64) {
+    let ctx = o.ctx;
+    let pdm = o.w.add(format!(
+        "PROPERTY_DEFINITION('material property','material name',{})",
+        r(pd)
+    ));
+    let dri = if m.material_name().is_empty() {
+        o.w.add("DESCRIPTIVE_REPRESENTATION_ITEM($,$)")
+    } else {
+        let n = string(m.material_name());
+        o.w.add(format!("DESCRIPTIVE_REPRESENTATION_ITEM({n},{n})"))
+    };
+    let rep = o.w.add(format!(
+        "REPRESENTATION('material name',({}),{})",
+        r(dri),
+        r(ctx)
+    ));
+    o.w.add(format!(
+        "PROPERTY_DEFINITION_REPRESENTATION({},{})",
+        r(pdm),
+        r(rep)
+    ));
+    let (density, _) = m.material_property(cw_materials::physical::prop::DENSITY);
+    let pdd = o.w.add(format!(
+        "PROPERTY_DEFINITION('material property','density of part',{})",
+        r(pd)
+    ));
+    let mri = o.w.add("");
+    let du = o.w.add("");
+    let (mass, volume) = split_unit(&density.unit);
+    let mut elements = Vec::new();
+    if let Some(mu) = mass_unit(o, mass_code(mass)) {
+        elements.push(o.w.add(format!("DERIVED_UNIT_ELEMENT({},1.)", r(mu))));
+    }
+    let lu = volume_length_unit(o, volume_code(volume));
+    elements.push(o.w.add(format!("DERIVED_UNIT_ELEMENT({},-3.)", r(lu))));
+    o.w.set(du, format!("DERIVED_UNIT({})", refs(&elements)));
+    o.w.set(
+        mri,
+        format!(
+            "MEASURE_REPRESENTATION_ITEM('density measure',POSITIVE_RATIO_MEASURE({}),{})",
+            real(density.value),
+            r(du)
+        ),
+    );
+    let rep =
+        o.w.add(format!("REPRESENTATION('density',({}),{})", r(mri), r(ctx)));
+    o.w.add(format!(
+        "PROPERTY_DEFINITION_REPRESENTATION({},{})",
+        r(pdd),
+        r(rep)
+    ));
 }
 
 /// The header entities of a file.
@@ -1150,6 +1255,7 @@ pub fn write_admitted(
         scale: AtfUnit::Centimeter.factor_to(unit),
         unit,
         ctx: 0,
+        named_units: HashMap::new(),
         events,
     };
     let (schema_name, year) = protocol_definition(protocol);
@@ -1171,6 +1277,7 @@ pub fn write_admitted(
         r(app)
     ));
     let len = length_unit(&mut o.w, o.unit);
+    o.named_units.insert(unit_key(o.unit).to_string(), len);
     let ang =
         o.w.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
     let sol =
