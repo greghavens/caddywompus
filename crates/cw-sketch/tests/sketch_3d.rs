@@ -219,3 +219,52 @@ fn free_points_project_between_planes() {
         assert!(q.geometry().distance_to(after) < 1e-9);
     }
 }
+
+#[test]
+fn projected_dimensions_scale_a_spatial_segment() {
+    use cw_sketch::DimensionOrientations::{Horizontal, Vertical};
+    for (orientation, size) in [(Horizontal, 2.), (Vertical, 4.)] {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(1., 2., 2.)))
+            .unwrap();
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(line) else {
+            panic!()
+        };
+        let ids = c.point_refs();
+        let dim = s
+            .add_distance_dimension(ids[0], ids[1], orientation, p(0., -1., 0.), true)
+            .unwrap();
+        s.set_dimension_value(dim.id(), size).unwrap();
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(line) else {
+            panic!()
+        };
+        let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+            panic!()
+        };
+        assert!(l.end().distance_to(p(2., 4., 4.)) < 1e-9);
+    }
+}
+
+#[test]
+fn spatial_offset_follows_the_common_normal() {
+    let mut s = sketch();
+    let a = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(3., 0., 0.)))
+        .unwrap();
+    let b = s
+        .add_line_by_two_points(raw(p(0., 1., 2.)), raw(p(3., 1., 2.)))
+        .unwrap();
+    let dim = s.add_offset_dimension(a, b, p(1., 1., 0.), true).unwrap();
+    assert!((dim.value() - 5_f64.sqrt()).abs() < 1e-9);
+    s.set_dimension_value(dim.id(), 4.).unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(b) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+        panic!()
+    };
+    let y = 4. / 5_f64.sqrt();
+    assert!(l.start().distance_to(p(0., y, 2. * y)) < 1e-9);
+    assert!(l.end().distance_to(p(3., y, 2. * y)) < 1e-9);
+}

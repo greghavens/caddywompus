@@ -721,21 +721,39 @@ impl Sketch {
                 let p2 = self
                     .planned_point(&plan, *entity_two)
                     .ok_or(not_drivable.clone())?;
-                let to = match orientation {
-                    DimensionOrientations::Aligned => {
-                        let d = p2 - p1;
-                        if d.length() <= SOLVE_TOL {
-                            return Err(not_drivable);
+                // A projected size of a spatial segment scales the whole
+                // segment along its current direction.
+                let delta = p2 - p1;
+                let projected = match orientation {
+                    DimensionOrientations::Horizontal => delta.x.abs(),
+                    DimensionOrientations::Vertical => delta.y.abs(),
+                    DimensionOrientations::Aligned => delta.length(),
+                };
+                let spatial_segment = !crate::entity::line_is_in_sketch_plane(p1, p2)
+                    && self.iter().any(|e| {
+                        matches!(e,SketchEntity::Curve(c)
+                        if matches!(c.curve,CurveGeometry::Line(_))
+                        && c.point_refs.contains(entity_one) && c.point_refs.contains(entity_two))
+                    });
+                let to = if spatial_segment && projected > SOLVE_TOL {
+                    p1 + delta * (value / projected)
+                } else {
+                    match orientation {
+                        DimensionOrientations::Aligned => {
+                            let d = p2 - p1;
+                            if d.length() <= SOLVE_TOL {
+                                return Err(not_drivable);
+                            }
+                            p1 + d.normalized() * value
                         }
-                        p1 + d.normalized() * value
-                    }
-                    DimensionOrientations::Horizontal => {
-                        let s = if p2.x < p1.x { -1.0 } else { 1.0 };
-                        Point3::new(p1.x + s * value, p2.y, p2.z)
-                    }
-                    DimensionOrientations::Vertical => {
-                        let s = if p2.y < p1.y { -1.0 } else { 1.0 };
-                        Point3::new(p2.x, p1.y + s * value, p2.z)
+                        DimensionOrientations::Horizontal => {
+                            let s = if p2.x < p1.x { -1.0 } else { 1.0 };
+                            Point3::new(p1.x + s * value, p2.y, p2.z)
+                        }
+                        DimensionOrientations::Vertical => {
+                            let s = if p2.y < p1.y { -1.0 } else { 1.0 };
+                            Point3::new(p2.x, p1.y + s * value, p2.z)
+                        }
                     }
                 };
                 self.plan_point(&mut plan, *entity_two, to)?;
@@ -748,18 +766,27 @@ impl Sketch {
                 } else {
                     value
                 };
-                let n = perp(l.direction());
-                let side_of = |p: Point3| {
-                    let signed = (p - l.start()).dot(n);
-                    (signed, if signed < 0.0 { -1.0 } else { 1.0 })
+                // The offset lies on the shortest vector from the line to
+                // the point or parallel line, including the out-of-plane component.
+                let axis = l.direction().normalized();
+                let shift_to_offset = |p: Point3| {
+                    let v = p - l.start();
+                    let normal = v - axis * v.dot(axis);
+                    let distance = normal.length();
+                    if distance > SOLVE_TOL {
+                        normal * (wanted / distance - 1.)
+                    } else if axis.cross(Vector3::Z).length() > SOLVE_TOL {
+                        perp(axis) * wanted
+                    } else {
+                        Vector3::X * wanted
+                    }
                 };
                 match plan.current(self, *entity_two).cloned() {
                     Some(SketchEntity::Point(p)) => {
-                        let (signed, side) = side_of(p.point);
                         self.plan_point(
                             &mut plan,
                             *entity_two,
-                            p.point + n * (side * wanted - signed),
+                            p.point + shift_to_offset(p.point),
                         )?;
                     }
                     Some(SketchEntity::Curve(c)) => {
@@ -771,8 +798,7 @@ impl Sketch {
                         // then moves across to the distance.
                         let turned = line_along(&o, aligned(l.direction().normalized(), &o));
                         let mid = turned.start() + turned.direction() * 0.5;
-                        let (signed, side) = side_of(mid);
-                        let shift = n * (side * wanted - signed);
+                        let shift = shift_to_offset(mid);
                         self.plan_reshape(
                             &mut plan,
                             *entity_two,
