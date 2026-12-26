@@ -28,6 +28,8 @@
 mod auth;
 use auth::auth;
 mod compiler;
+mod crypto;
+use crypto::crypto;
 mod files;
 mod secrets;
 use secrets::secret;
@@ -58,6 +60,8 @@ use crate::typescript::{
 const PRELUDE: &str = concat!(
     "((...args)=>{(",
     include_str!("web.js"),
+    ")(args[0]);(",
+    include_str!("crypto.js"),
     ")(args[0]);return (",
     include_str!("prelude.js"),
     ")(...args);})"
@@ -1184,6 +1188,7 @@ impl JavaScriptProgram {
             "file" => native_file,
             "secret" => secret,
             "auth" => auth,
+            "crypto" => crypto,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,
