@@ -239,3 +239,136 @@ pub fn transfer(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ext::physical_material::PhysicalMaterialDefinition,
+        neutron::{DesignBody, DesignComponent, DesignOccurrence},
+    };
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Matrix4, Point3, Vector3};
+    #[derive(Default)]
+    struct Host {
+        checks: usize,
+        busy_at: usize,
+        imported: Option<PathBuf>,
+    }
+    impl Receiver for Host {
+        fn available(&self, _: Product) -> bool {
+            true
+        }
+        fn ready(&mut self, _: Option<u32>) -> Result<bool, Failure> {
+            self.checks += 1;
+            Ok(self.checks != self.busy_at)
+        }
+        fn set_application_path(&mut self, _: &Path) -> Result<bool, Failure> {
+            Ok(true)
+        }
+        fn product_information(&mut self, _: [&str; 3], _: Option<u32>) -> Result<bool, Failure> {
+            Ok(false)
+        }
+        fn import(
+            &mut self,
+            p: Product,
+            doc: &Path,
+            geometry: &Path,
+            materials: Option<&str>,
+        ) -> Result<bool, Failure> {
+            assert_eq!(doc.with_extension("smt"), geometry);
+            let data = fs::read_to_string(geometry).unwrap();
+            assert!(data.contains("FUSION_OCCURRENCE_PATH @6 Part:1"));
+            let decoded = acis::read_bodies(data.as_bytes()).unwrap();
+            assert!((decoded[0].bounding_box().min.x - 9.).abs() < 1e-8);
+            if p == Product::Cfd {
+                assert!(materials.unwrap().contains("A&amp;B"));
+            } else {
+                assert!(materials.is_none())
+            }
+            self.imported = Some(geometry.to_owned());
+            Ok(true)
+        }
+    }
+    fn scene() -> LocalDesign {
+        let mut d = LocalDesign::new("test");
+        let mut part = DesignComponent::new("Part");
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0., 0., 0.),
+            Vector3::X,
+            Vector3::Y,
+            2.,
+            2.,
+            2.,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        part.bodies
+            .push(DesignBody::new("block", BodyGeometry::Brep(Box::new(body))));
+        part.physical_material = Some(PhysicalMaterialDefinition {
+            id: "A&B".into(),
+            density: 1.,
+            ..Default::default()
+        });
+        let component = d.add_component(part);
+        d.root_mut().occurrences.push(DesignOccurrence {
+            name: "Part:1".into(),
+            component,
+            transform: Matrix4::from_translation(Vector3::new(10., 0., 0.)),
+            visible: true,
+            is_external: false,
+        });
+        d
+    }
+    #[test]
+    fn receiver_recheck_and_temporary_snapshot() {
+        let d = scene();
+        for product in [Product::Cfd, Product::Adviser, Product::Insight] {
+            let mut host = Host::default();
+            transfer(
+                &d,
+                Path::new(""),
+                product,
+                Some(Path::new("app")),
+                [""; 3],
+                &mut host,
+            )
+            .unwrap();
+            assert_eq!(host.checks, 2);
+            assert!(!host.imported.unwrap().parent().unwrap().exists());
+            assert!(d.components[1].bodies[0].attributes.is_empty());
+        }
+        let path = std::env::temp_dir()
+            .join(uuid::Uuid::new_v4().to_string())
+            .with_extension("f3d");
+        let mut host = Host {
+            busy_at: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            transfer(&d, &path, Product::Cfd, None, [""; 3], &mut host),
+            Err(Failure::BusyAfterSave)
+        );
+        let smt = path.with_extension("smt");
+        assert!(!smt.exists());
+        fs::write(&smt, "prior").unwrap();
+        assert_eq!(
+            transfer(&d, &path, Product::Cfd, None, [""; 3], &mut host),
+            Err(Failure::Save)
+        );
+        assert_eq!(fs::read_to_string(&smt).unwrap(), "prior");
+        fs::remove_file(smt).unwrap();
+    }
+    #[test]
+    fn version_keys_and_stable_ties() {
+        let found = ["CFDv27", "CFD2027"].map(|key| Installation {
+            key: key.into(),
+            year: 2027,
+            directory: "sim".into(),
+        });
+        assert_eq!(cfd_installation(&found, "CFDv27"), Some(found[0].clone()));
+        assert!(cfd_installation(&found, "CFD27").is_none());
+        assert_eq!(latest_molding(&found, 2023), Some(&found[1]));
+        assert_eq!(latest_molding(&found, 2028), None);
+    }
+}
