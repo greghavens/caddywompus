@@ -3240,3 +3240,105 @@ mod boundary_fill_compute {
         assert!(bodies(&c).is_empty());
     }
 }
+
+mod untrim_compute {
+    use super::*;
+    use cw_features::body_ops::{boolean, keep_faces};
+    use cw_features::{
+        UntrimFeature, UntrimFeatures, UntrimLoopTypes as Kind, ValueInput, add_untrim,
+    };
+    use cw_geom::Surface;
+    use std::f64::consts::PI;
+
+    fn holed_sheet() -> BRepBody {
+        let cut = boolean(
+            &std_box(),
+            &cylinder(0., 0., 1., -1., 3.),
+            cw_brep::BooleanType::Difference,
+        )
+        .unwrap()
+        .unwrap();
+        let face = cut
+            .faces()
+            .into_iter()
+            .find(|id| {
+                let f = cut.face(*id).unwrap();
+                matches!(f.surface, Surface::Plane(_)) && f.loops.len() == 2
+            })
+            .unwrap();
+        keep_faces(&cut, &[face], true)
+    }
+
+    #[test]
+    fn internal_external_and_all() {
+        for (kind, area, count) in [
+            (Kind::AllLoops, 25., 4),
+            (Kind::ExternalLoops, 25. - PI, 5),
+            (Kind::InternalLoops, 16., 4),
+        ] {
+            let mut c = Component::new();
+            let sheet = holed_sheet();
+            let face = sheet.faces()[0];
+            c.register_body_geometry(BodyId::new(0), sheet);
+            let input = UntrimFeatures::create_input_from_faces(
+                &c,
+                vec![face],
+                kind,
+                Some(ValueInput::Real(0.5)),
+            )
+            .unwrap();
+            let id = add_untrim(&mut c, &input).unwrap();
+            check(&bodies(&c)[0].1, false, 0., area, [1, count, count]);
+            let param = c.untrim_state(id).unwrap().extension_distance();
+            let units = c.document_units().clone();
+            c.set_parameter_expression(param, "0 cm", &units).unwrap();
+            check(
+                &bodies(&c)[0].1,
+                false,
+                0.,
+                if count == 4 { 16. } else { 16. - PI },
+                [1, count, count],
+            );
+        }
+    }
+
+    #[test]
+    fn select_hole_explicitly() {
+        let mut c = Component::new();
+        let sheet = holed_sheet();
+        let face = sheet.faces()[0];
+        let hole = sheet
+            .loops()
+            .into_iter()
+            .find(|id| !cw_topology::loops::loop_is_outer(sheet.topology(), *id))
+            .unwrap();
+        c.register_body_geometry(BodyId::new(0), sheet);
+        let input = UntrimFeatures::create_input_from_loops(&c, vec![hole], None).unwrap();
+        let id = add_untrim(&mut c, &input).unwrap();
+        check(&bodies(&c)[0].1, false, 0., 16., [1, 4, 4]);
+        c.roll_to(id).unwrap();
+        UntrimFeature::redefine_loops_from_faces(&mut c, id, &[face], Kind::ExternalLoops).unwrap();
+        check(&bodies(&c)[0].1, false, 0., 16. - PI, [1, 5, 5]);
+    }
+
+    #[test]
+    fn cylinder_extends_at_both_ends() {
+        let mut c = Component::new();
+        let body = cylinder(0., 0., 1., 0., 2.);
+        let side = body
+            .faces()
+            .into_iter()
+            .find(|f| matches!(body.face(*f).unwrap().surface, Surface::Cylinder(_)))
+            .unwrap();
+        c.register_body_geometry(BodyId::new(0), keep_faces(&body, &[side], true));
+        let input = UntrimFeatures::create_input_from_faces(
+            &c,
+            vec![side],
+            Kind::AllLoops,
+            Some(ValueInput::Real(0.5)),
+        )
+        .unwrap();
+        add_untrim(&mut c, &input).unwrap();
+        check(&bodies(&c)[0].1, false, 0., 6. * PI, [1, 2, 2]);
+    }
+}

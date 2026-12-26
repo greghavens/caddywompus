@@ -9661,13 +9661,9 @@ fn delete_face_computes() {
     assert_eq!(comp.iter_creation_order().count(), 0);
 }
 
-/// CF-220: unstitch and untrim have no compute seam — untrim computes through
-/// the parametric untrim request with a patch-hole operation (the entry point
-/// the dispatch names); the loops are stored as edge references
-/// and the handle-only state cannot supply geometry.
+/// CF-220: Unresolved face handles have no sheet geometry to update.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unstitch_untrim_have_no_compute() {
+fn unstitch_untrim_unresolved_faces() {
     use cw_features::{UnstitchEntity, UntrimFeatures, UntrimLoopTypes, add_unstitch, add_untrim};
     use cw_topology::FaceId;
 
@@ -9687,7 +9683,7 @@ fn unstitch_untrim_have_no_compute() {
         comp.roll_to(id).unwrap();
         assert!(
             comp.computed(id).is_none(),
-            "the compute layer models no unstitch/untrim"
+            "unregistered faces have no surface geometry"
         );
     }
 }
