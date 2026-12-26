@@ -203,16 +203,37 @@ impl Configuration {
         &self,
         sheet: &ResultSheet,
         output: Option<&Path>,
+        host: impl FnMut(&Invocation) -> Result<String, String>,
+    ) -> Result<PostedSheet, String> {
+        self.stage(&sheet.label, sheet.result_file.as_bytes(), output, host)
+    }
+
+    /// Stage an unformatted part stream for a processor requiring binary MSI.
+    pub fn post_msi(
+        &self,
+        label: &str,
+        parts: &[msi::Part],
+        output: Option<&Path>,
+        host: impl FnMut(&Invocation) -> Result<String, String>,
+    ) -> Result<PostedSheet, String> {
+        self.stage(label, &msi::Part::write(parts)?, output, host)
+    }
+
+    fn stage(
+        &self,
+        label: &str,
+        contents: &[u8],
+        output: Option<&Path>,
         mut host: impl FnMut(&Invocation) -> Result<String, String>,
     ) -> Result<PostedSheet, String> {
-        if sheet.result_file.is_empty() {
+        if contents.is_empty() {
             return Err("empty nest result".into());
         }
         let folder = output.unwrap_or(&self.default_output_dir);
         if folder.as_os_str().is_empty() {
             return Err("no output directory".into());
         }
-        let name = sanitize_sheet_label(&sheet.label).replace('.', "_");
+        let name = sanitize_sheet_label(label).replace('.', "_");
         if name.is_empty() {
             return Err("missing sheet name".into());
         }
@@ -238,7 +259,7 @@ impl Configuration {
         {
             return Err("output conflicts with a working file".into());
         }
-        fs::write(&input, &sheet.result_file).map_err(reason)?;
+        fs::write(&input, contents).map_err(reason)?;
         let dir = work.0.to_string_lossy().to_string();
         fs::write(work.0.join("workdir.DIR"), format!("{dir}\n1\n{dir}\n")).map_err(reason)?;
         let log_path = work.0.join(format!("{name}.log"));
@@ -408,5 +429,21 @@ mod tests {
             fs::read_to_string(posted.output).unwrap(),
             sheet().result_file
         );
+    }
+
+    #[test]
+    fn binary_input_is_not_transcoded() {
+        let dir = temp();
+        let c = Configuration::parse(&config().to_string()).unwrap();
+        let parts = [msi::example()];
+        let mut c = c;
+        c.template_dir = PathBuf::new();
+        let out = c.post_msi("Nest.1", &parts, Some(&dir.0), |inv| {
+            let bytes = fs::read(inv.directory.join("Nest_1.MSI")).unwrap();
+            assert_eq!(msi::Part::read(&bytes)?, parts);
+            fs::write(inv.directory.join("Nest_1.nc"), "PART").unwrap();
+            Ok(String::new())
+        });
+        assert!(out.is_ok(), "{out:?}");
     }
 }
