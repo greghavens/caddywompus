@@ -1,4 +1,5 @@
 //! Script handles retain design keys, never a borrowed document or a lock.
+mod attributes;
 use super::*;
 use cw_design::{
     Design, DesignResult,
@@ -7,6 +8,8 @@ use cw_design::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
+    Attributes(attributes::Owner),
+    Attribute(cw_design::attributes::AttributeKey),
     Document,
     Design,
     Components,
@@ -23,6 +26,8 @@ use Target as T;
 impl Target {
     fn class(self) -> &'static str {
         match self {
+            T::Attributes(_) => "cw::core::Attributes",
+            T::Attribute(_) => "cw::core::Attribute",
             T::Document => "cw::core::Document",
             T::Design => "cw::fusion::Design",
             T::Components => "cw::fusion::Components",
@@ -53,6 +58,8 @@ impl ApiObject for Handle {
     fn is_valid(&self) -> bool {
         access(Some(self.0), |d| {
             Ok(match self.1 {
+                T::Attributes(owner) => d.attributes(&owner.into()).is_ok(),
+                T::Attribute(key) => d.attribute_value(key).is_ok(),
                 T::Component(key) | T::Bodies(key) => d.component_name(key).is_ok(),
                 T::Body(key) => d.body_name(key).is_ok(),
                 T::Entry(key) => d.entry_name(key).is_ok(),
@@ -356,6 +363,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
     ];
+    attributes::install(&mut classes);
     classes.extend(parameters());
     classes
 }
