@@ -3484,3 +3484,75 @@ mod emboss_compute {
         check(&bodies(&c)[0].1, true, 32.2, 65.2, [16, 36, 24]);
     }
 }
+
+#[test]
+fn cylindrical_emboss_preserves_developed_length() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{EmbossFeatures, ValueInput, add_emboss};
+    use std::f64::consts::{FRAC_PI_2, PI};
+    for (depth, h, v, rot) in [
+        (0.2, 0., 0., 0.),
+        (-0.2, 0., 0., 0.),
+        (0.2, 0.5, 0., 0.),
+        (0.2, 0., 0.5, 0.),
+        (0.2, 0., 0., FRAC_PI_2),
+    ] {
+        let mut c = Component::new();
+        let body = cylinder(0., 0., 2., 0., 3.);
+        let side = body
+            .faces()
+            .into_iter()
+            .find(|f| {
+                matches!(
+                    body.face(*f).unwrap().surface,
+                    cw_geom::Surface::Cylinder(_)
+                )
+            })
+            .unwrap();
+        c.register_body_geometry(BodyId::new(0), body);
+        let points = [(-0.5, 1.), (0.5, 1.), (0.5, 2.), (-0.5, 2.)]
+            .map(|(x, z)| Point3::new(x, 0., z))
+            .to_vec();
+        let p = c.add_profile(ProfileGeometry {
+            origin: Point3::ORIGIN,
+            normal: Vector3::Y,
+            shape: ProfileShape::Polygon {
+                points,
+                closed: true,
+            },
+        });
+        let mut input =
+            EmbossFeatures::create_input(&c, vec![p], vec![side], ValueInput::Real(depth)).unwrap();
+        input
+            .set_horizontal_distance(Some(ValueInput::Real(h)))
+            .unwrap();
+        input
+            .set_vertical_distance(Some(ValueInput::Real(v)))
+            .unwrap();
+        input
+            .set_rotation_angle(Some(ValueInput::Real(rot)))
+            .unwrap();
+        let id = add_emboss(&mut c, &input).unwrap();
+        let f = c.feature(id).unwrap();
+        assert!(c.computed(id).is_some(), "{}", f.error_or_warning_message());
+        check(
+            &bodies(&c)[0].1,
+            true,
+            12. * PI + depth + 0.01,
+            20. * PI + if depth > 0. { 0.92 } else { 0.68 },
+            [8, 14, 10],
+        );
+        let angle: f64 = (h + 0.5) / 2.;
+        let expected = Point3::new(
+            (2. + depth) * angle.sin(),
+            (2. + depth) * angle.cos(),
+            2. - v,
+        );
+        let b = c.body_geometry(BodyId::new(0)).unwrap();
+        assert!(
+            b.vertices()
+                .iter()
+                .any(|v| (b.vertex(*v).unwrap().point - expected).length() < TOL)
+        );
+    }
+}
