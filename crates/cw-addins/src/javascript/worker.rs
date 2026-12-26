@@ -149,7 +149,8 @@ fn run(
             let tick = Duration::from_millis(10);
             match commands.recv_timeout(state.timers.delay().unwrap_or(tick).min(tick)) {
                 Ok(message) => {
-                    v8::scope!(let inner,scope);
+                    let parent: &mut v8::PinScope = scope;
+                    v8::scope!(let inner,parent);
                     let value = message.value(inner);
                     if notify.call(inner, receiver, &[value]).is_none() {
                         break;
