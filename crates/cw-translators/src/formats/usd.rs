@@ -406,14 +406,7 @@ fn mesh_prim(name: String, specifier: Specifier, mesh: &AtfMesh, scale: f64) -> 
 /// The material of one render style: a `UsdPreviewSurface` shader named `Main` (index of
 /// refraction 1.5, clear-coat roughness 0.1, the diffuse colour, the opacity when the
 /// colour is not opaque) and, for a textured style, a `UsdUVTexture` reading `st`.
-fn material_prim(
-    name: &str,
-    path: &str,
-    original: &RenderStyle,
-    surface: Option<&Surface>,
-) -> Prim {
-    let fallback = Surface::from(original);
-    let surface = surface.unwrap_or(&fallback);
+fn material_prim(name: &str, path: &str, surface: &Surface) -> Prim {
     let mut m = Prim::def("Material", name);
     m.attributes.push(Attribute::connected(
         "outputs:surface",
@@ -597,6 +590,15 @@ fn usd_matrix(m: &Matrix4, scale: f64) -> [[f64; 4]; 4] {
 /// `RGBMaterial_R_G_B_A` for an unnamed style.
 #[must_use]
 pub fn build_stage(u: &Universe, items: &[MeshItem], stem: &str, unit: AtfUnit) -> Layer {
+    stage(u, items, stem, unit, |_, _, _| {})
+}
+fn stage(
+    u: &Universe,
+    items: &[MeshItem],
+    stem: &str,
+    unit: AtfUnit,
+    mut prepare: impl FnMut(NodeId, &RenderStyle, &mut Surface),
+) -> Layer {
     let scale = super::mesh::cm_to(unit);
     let root_name = prim_name(stem);
     let mut root = Prim::def("Xform", root_name.clone());
@@ -622,11 +624,13 @@ pub fn build_stage(u: &Universe, items: &[MeshItem], stem: &str, unit: AtfUnit) 
         };
         let name = root_names.take(&base);
         let path = format!("/{root_name}/{name}");
-        let surface = u
+        let mut surface = u
             .node(id)
             .extension(materialx::TYPE_ID)
-            .and_then(|e| Surface::read(&e.data).ok());
-        material_prims.push(material_prim(&name, &path, style, surface.as_ref()));
+            .and_then(|e| Surface::read(&e.data).ok())
+            .unwrap_or_else(|| Surface::from(style));
+        prepare(id, style, &mut surface);
+        material_prims.push(material_prim(&name, &path, &surface));
         materials.push((id, path));
     }
     let binding = |p: &mut Prim, it: &MeshItem| {
@@ -900,6 +904,89 @@ impl UsdConsumer {
     }
 }
 
+/// Reuse identical sources and make member names unique before writing the shader paths.
+#[derive(Default)]
+struct PackageTextures {
+    sources: std::collections::BTreeMap<(String, bool), String>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+fn bake_normal(bytes: &[u8]) -> Result<Vec<u8>> {
+    use super::raster::{Raster, decode, encode_png};
+    use cw_materials::mtlx::bake::{FloatImage, normal_from_height};
+    let raster = decode(bytes)?;
+    let height = FloatImage {
+        width: raster.width,
+        height: raster.height,
+        channels: 1,
+        data: raster
+            .rgba
+            .chunks_exact(4)
+            .map(|p| f32::from(p[0]) / 255.)
+            .collect(),
+    };
+    let normal = normal_from_height(&height, 0., [1.; 2], [1.; 2]);
+    let mut rgba = Vec::with_capacity(raster.rgba.len());
+    for rgb in normal.data.chunks_exact(3) {
+        rgba.extend(rgb.iter().map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
+        rgba.push(255);
+    }
+    Ok(encode_png(&Raster { rgba, ..raster }))
+}
+impl PackageTextures {
+    fn prepare(
+        &mut self,
+        surface: &mut Surface,
+        allowed: impl Fn(&str) -> bool,
+        events: &mut EventManager,
+    ) {
+        for (channel, mut tex) in std::mem::take(&mut surface.textures) {
+            let bump = channel == Channel::Bump;
+            let source = (tex.file.clone(), bump);
+            if !allowed(&tex.file) {
+                events.warning(format!("undeclared texture {}", tex.file));
+                continue;
+            }
+            if let Some(name) = self.sources.get(&source) {
+                tex.file.clone_from(name);
+            } else {
+                let data = match std::fs::read(&tex.file) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        events.warning(format!("texture {} could not be read: {e}", tex.file));
+                        continue;
+                    }
+                };
+                let mut member = texture_member(&tex.file);
+                let data = if bump {
+                    member.push_str("_normal.png");
+                    match bake_normal(&data) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            events.warning(format!("bump texture {}: {e}", tex.file));
+                            continue;
+                        }
+                    }
+                } else {
+                    data
+                };
+                let base = member.clone();
+                let mut n = 1;
+                while self.files.iter().any(|(k, _)| k == &member) {
+                    member = format!("textures/{n}_{}", &base["textures/".len()..]);
+                    n += 1;
+                }
+                self.files.push((member.clone(), data));
+                self.sources.insert(source, member.clone());
+                tex.file = member;
+            }
+            surface
+                .textures
+                .insert(if bump { Channel::Normal } else { channel }, tex);
+        }
+    }
+}
+
 impl Consumer for UsdConsumer {
     fn supported_extensions(&self) -> crate::atf::ExtensionIdSet {
         [materialx::TYPE_ID].into_iter().collect()
@@ -927,51 +1014,27 @@ impl Consumer for UsdConsumer {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model".into());
-        let layer = build_stage(u, &items, &stem, self.unit(u));
-        let bytes = match format_for(&self.path)? {
+        let format = format_for(&self.path)?;
+        let mut textures = PackageTextures::default();
+        let layer = stage(u, &items, &stem, self.unit(u), |id, style, surface| {
+            if format == UsdFormat::Usdz {
+                let extension = u.node(id).extension(materialx::TYPE_ID);
+                textures.prepare(
+                    surface,
+                    |file| {
+                        style.texture.as_deref() == Some(file)
+                            || extension
+                                .is_some_and(|e| e.file_references.iter().any(|r| r == file))
+                    },
+                    events,
+                );
+            }
+        });
+        let bytes = match format {
             UsdFormat::Usdz => {
-                // The root layer of a package is binary.
                 let root = format!("{stem}.usdc");
-                let mut members: Vec<(String, Vec<u8>)> =
-                    vec![(root, super::usdc::write_usdc(&layer))];
-                // The texture files of the styles in use travel inside the package.
-                let mut seen = Vec::new();
-                for it in &items {
-                    let Some((_, style)) = item_style(u, it) else {
-                        continue;
-                    };
-                    let content = it
-                        .style
-                        .and_then(|id| u.node(id).extension(materialx::TYPE_ID));
-                    let mapped = content.and_then(|e| Surface::read(&e.data).ok());
-                    // XML alone cannot authorize reading files into an archive.
-                    let paths = if let (Some(ext), Some(surface)) = (content, mapped.as_ref()) {
-                        surface
-                            .textures
-                            .iter()
-                            .filter(|(channel, _)| **channel != Channel::Bump)
-                            .map(|(_, t)| &t.file)
-                            .filter(|f| {
-                                ext.file_references.contains(f)
-                                    || style.texture.as_ref() == Some(*f)
-                            })
-                            .collect::<Vec<_>>()
-                    } else {
-                        style.texture.iter().collect()
-                    };
-                    for tex in paths {
-                        if seen.contains(tex) {
-                            continue;
-                        }
-                        seen.push(tex.clone());
-                        match std::fs::read(tex) {
-                            Ok(data) => members.push((texture_member(tex), data)),
-                            Err(e) => {
-                                events.warning(format!("texture {tex} could not be read: {e}"))
-                            }
-                        }
-                    }
-                }
+                let mut members = vec![(root, super::usdc::write_usdc(&layer))];
+                members.extend(textures.files);
                 let refs: Vec<(&str, &[u8])> = members
                     .iter()
                     .map(|(n, d)| (n.as_str(), d.as_slice()))
