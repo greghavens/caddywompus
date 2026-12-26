@@ -75,10 +75,12 @@ pub(super) fn plan(
     if !taper.is_finite() || taper.abs() >= std::f64::consts::FRAC_PI_2 {
         return Err(INVALID);
     }
-    if value(&input.twist_angle, "rad")? != 0.
-        || (taper != 0.
-            && !matches!(path.segments.as_slice(),[s] if matches!(s.curve,Curve3D::Line(_))))
-    {
+    let twist = value(&input.twist_angle, "rad")?;
+    if !twist.is_finite() {
+        return Err(INVALID);
+    }
+    let shaped = taper != 0. || twist != 0.;
+    if shaped && !matches!(path.segments.as_slice(),[s] if matches!(s.curve,Curve3D::Line(_))) {
         return Ok(None);
     }
     let one = value(&input.distance_one, "")?;
@@ -139,7 +141,7 @@ pub(super) fn plan(
     if to - from <= 1e-9 {
         return Err(INVALID);
     }
-    if taper != 0. && (dot.abs() < 1. - 1e-9 || (station - from > 1e-9 && to - station > 1e-9)) {
+    if shaped && (dot.abs() < 1. - 1e-9 || (station - from > 1e-9 && to - station > 1e-9)) {
         return Ok(None);
     }
     let offset = |s: f64| (s - station).abs() * taper.tan();
@@ -149,7 +151,7 @@ pub(super) fn plan(
             if closed && crate::polyhedral::newell(&points).dot(u) < 0. {
                 points.reverse();
             }
-            if taper != 0. {
+            if shaped {
                 if !closed {
                     return Ok(None);
                 }
@@ -165,7 +167,20 @@ pub(super) fn plan(
                     }
                     Ok(result)
                 };
-                return finish(sections::polygon(&[ring(from)?, ring(to)?], true, solid)?);
+                let first = ring(from)?;
+                let last = ring(to)?;
+                if twist != 0. {
+                    let start_angle = if station - from > 1e-9 { -twist } else { 0. };
+                    return finish(twisted(
+                        &first,
+                        &last,
+                        a + u * from,
+                        u,
+                        (start_angle, twist),
+                        solid,
+                    )?);
+                }
+                return finish(sections::polygon(&[first, last], true, solid)?);
             }
             let first: Vec<Point3> = points.iter().map(|p| *p + shift).collect();
             let rings = if path.segments.len() == 1 {
@@ -179,6 +194,9 @@ pub(super) fn plan(
         Some(ProfileShape::Circle { center, radius })
             if path.segments.len() == 1 && dot.abs() > 1. - 1e-9 =>
         {
+            if twist != 0. && (center - a).cross(u).length() > 1e-8 {
+                return Ok(None);
+            }
             let start = center + shift;
             if taper != 0. {
                 let r = radius + offset(from);
@@ -205,4 +223,52 @@ pub(super) fn plan(
         }
         _ => Ok(None),
     }
+}
+
+/// Each span turns by at most a quarter turn. Multiplying the angular
+/// Bernstein polynomial by a linear taper adds one degree. Neighbouring
+/// spans share their end control and form a single edge per corner.
+fn twisted(
+    first: &[Point3],
+    last: &[Point3],
+    origin: Point3,
+    axis: cw_math::Vector3,
+    angles: (f64, f64),
+    solid: bool,
+) -> Result<cw_brep::BRepBody, FeatureError> {
+    const DEG: usize = 13;
+    let (start, turn) = angles;
+    let count = (turn.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize;
+    if count == 0 || count > 4096 {
+        return Err(INVALID);
+    }
+    let angle = turn / count as f64;
+    let mut knots = vec![0.; DEG + 1];
+    for i in 1..count {
+        knots.extend([i as f64 / count as f64; DEG]);
+    }
+    knots.extend([1.; DEG + 1]);
+    let mut controls = Vec::new();
+    for (&a, &b) in first.iter().zip(last) {
+        let mut rail = Vec::new();
+        for span in 0..count {
+            let mid = start + (span as f64 + 0.5) * angle;
+            let arc = |i: usize| {
+                let p = a + (b - a) * (i as f64 / count as f64);
+                let v = crate::brep_build::rotate_about(p, origin, axis, mid) - origin;
+                sections::angular_controls(v, axis, angle)
+            };
+            let lo = arc(span);
+            let hi = arc(span + 1);
+            for k in usize::from(span != 0)..=DEG {
+                let t = k as f64 / DEG as f64;
+                rail.push(origin + lo[k.min(DEG - 1)] * (1. - t) + hi[k.saturating_sub(1)] * t);
+            }
+        }
+        rail[0] = crate::brep_build::rotate_about(a, origin, axis, start);
+        *rail.last_mut().ok_or(INVALID)? =
+            crate::brep_build::rotate_about(b, origin, axis, start + turn);
+        controls.push(rail);
+    }
+    sections::skin(&controls, DEG, &knots, solid)
 }

@@ -3066,6 +3066,21 @@ mod sweep_compute {
         c
     }
     #[test]
+    fn twisted_square() {
+        let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
+        let mut c = sweep(vec![line]);
+        let id = SweepFeatures::new(&c).item(0).unwrap().id();
+        let twist = c.sweep_state(id).unwrap().twist_angle();
+        let units = c.document_units().clone();
+        c.set_parameter_expression(twist, "90 deg", &units).unwrap();
+        let m = bodies(&c)[0].1;
+        assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
+        assert!(m.is_solid && (m.volume - 3.).abs() < 1e-6, "{m:?}");
+        let k = std::f64::consts::FRAC_PI_2 / 3.;
+        let area = 2. + 6. * ((1. + k * k * 0.25).sqrt() + 2. * (0.5 * k).asinh() / k);
+        assert!((m.area - area).abs() < area * 1e-4, "{m:?} {area}");
+    }
+    #[test]
     fn tapered_sections() {
         use std::f64::consts::PI;
         let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
