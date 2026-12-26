@@ -199,6 +199,120 @@ impl ParallelGroove {
     }
 }
 
+/// A tapered clip with a through window. The side rails and top rail bound the catch.
+#[derive(Clone, Copy, Debug)]
+pub struct Clip {
+    pub length: f64,
+    pub width: f64,
+    pub wall_thickness: f64,
+    pub top_thickness: f64,
+    pub window_length: f64,
+    pub side_rail: f64,
+    pub top_rail: f64,
+}
+
+impl Clip {
+    pub fn tool(self, f: SnapFrame) -> Result<BRepBody, FeatureError> {
+        positive(&[
+            self.length,
+            self.width,
+            self.wall_thickness,
+            self.window_length,
+            self.side_rail,
+            self.top_rail,
+        ])?;
+        nonnegative(&[self.top_thickness])?;
+        let far = self.length - self.top_rail;
+        let near = far - self.window_length;
+        let opening = self.width - 2. * self.side_rail;
+        positive(&[near, opening])?;
+        let mut profile = vec![(0., 0.), (self.length, 0.)];
+        if self.top_thickness > kernel::resabs() {
+            profile.push((self.length, self.top_thickness));
+        }
+        profile.push((0., self.wall_thickness));
+        let blank = f.prism(&profile, self.width)?;
+        let y = self.wall_thickness.max(self.top_thickness) + kernel::resabs() * 10.;
+        let window = f.prism(&[(near, -y), (far, -y), (far, y), (near, y)], opening)?;
+        combine(&blank, &window, CsgOp::Subtract)
+    }
+}
+
+/// A catch with an inclined retention face, a flat tip and optional end ribs.
+#[derive(Clone, Copy, Debug)]
+pub struct Catch {
+    pub depth: f64,
+    pub tip: f64,
+    pub angle: f64,
+    pub width: f64,
+    pub rib_thickness: Option<f64>,
+}
+
+impl Catch {
+    pub fn tool(self, f: SnapFrame) -> Result<BRepBody, FeatureError> {
+        positive(&[self.depth, self.width])?;
+        nonnegative(&[self.tip])?;
+        let tol = kernel::resnor();
+        if !(tol..=PI / 2. - tol).contains(&self.angle) {
+            return Err(Fail("invalid catch angle"));
+        }
+        let rise = self.depth;
+        let run = rise / self.angle.tan();
+        let mut profile = vec![(0., 0.), (run + self.tip, 0.), (run + self.tip, rise)];
+        if self.tip > kernel::resabs() {
+            profile.push((run, rise));
+        }
+        let mut body = f.prism(&profile, self.width)?;
+        if let Some(t) = self.rib_thickness {
+            positive(&[t])?;
+            if t * 2. >= self.width {
+                return Err(Fail("catch ribs overlap"));
+            }
+            for sign in [-1., 1.] {
+                let rib_frame = SnapFrame {
+                    origin: f.origin + f.across * (sign * (self.width - t) / 2.),
+                    ..f
+                };
+                let rib = rib_frame.prism(&[(0., 0.), (run, rise), (0., rise)], t)?;
+                body = combine(&body, &rib, CsgOp::Union)?;
+            }
+        }
+        Ok(body)
+    }
+}
+
+/// A transverse slot with an optional ramp at the entry edge.
+#[derive(Clone, Copy, Debug)]
+pub struct PerpendicularGroove {
+    pub length: f64,
+    pub width: f64,
+    pub hook_clearance: f64,
+    pub ramp_size: f64,
+    pub ramp_angle: f64,
+}
+
+impl PerpendicularGroove {
+    pub fn tool(self, f: SnapFrame, hook_depth: f64) -> Result<BRepBody, FeatureError> {
+        positive(&[self.length, self.width, hook_depth])?;
+        nonnegative(&[self.hook_clearance, self.ramp_size, self.ramp_angle])?;
+        let depth = hook_depth + self.hook_clearance;
+        let rise = self.ramp_size * self.ramp_angle.tan();
+        if !rise.is_finite() || rise > depth || rise < 0. || self.ramp_angle >= PI / 2. {
+            return Err(Fail("ramp exceeds groove depth"));
+        }
+        let mut profile = vec![(0., 0.), (self.length, 0.), (self.length, depth)];
+        if rise > kernel::resabs() {
+            profile.push((-self.ramp_size, depth));
+            if depth - rise > kernel::resabs() {
+                profile.push((0., depth - rise));
+            }
+        } else {
+            profile.push((0., depth));
+        }
+        f.prism(&profile, self.width)
+    }
+}
+
 /// Join a hook or cut its receiving pocket on a planar part.
 pub fn apply(body: &BRepBody, tool: &BRepBody, cut: bool) -> Result<BRepBody, FeatureError> {
     let op = if cut { CsgOp::Subtract } else { CsgOp::Union };
@@ -235,6 +349,70 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn clip_and_catch() {
+        let (f, _, _) = fixture();
+        let clip = Clip {
+            length: 3.,
+            width: 2.,
+            wall_thickness: 0.4,
+            top_thickness: 0.2,
+            window_length: 1.,
+            side_rail: 0.25,
+            top_rail: 1.,
+        };
+        let part = clip.tool(f).unwrap();
+        assert!((part.volume(1e-6).unwrap() - 1.35).abs() < 1e-6);
+        let catch = Catch {
+            depth: 0.5,
+            tip: 0.1,
+            angle: PI / 4.,
+            width: 1.,
+            rib_thickness: Some(0.1),
+        };
+        let part = catch.tool(f).unwrap();
+        assert!((part.volume(1e-6).unwrap() - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn attach_and_cut() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        let (f, b, h) = fixture();
+        let target = TemporaryBRepManager::get()
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::new(-0.5, 0., 0.),
+                    Vector3::X,
+                    Vector3::Y,
+                    1.,
+                    4.,
+                    4.,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let part = apply(&target, &b.tool(f, h).unwrap(), false).unwrap();
+        assert!((part.volume(1e-6).unwrap() - 17.42).abs() < 1e-6);
+        let slot = PerpendicularGroove {
+            length: 0.5,
+            width: 1.,
+            hook_clearance: 0.1,
+            ramp_size: 0.2,
+            ramp_angle: PI / 4.,
+        };
+        let cut = slot
+            .tool(
+                SnapFrame {
+                    origin: Point3::new(-0.5, 0., 0.),
+                    ..f
+                },
+                0.4,
+            )
+            .unwrap();
+        let part = apply(&target, &cut, true).unwrap();
+        assert!((part.volume(1e-6).unwrap() - 15.73).abs() < 1e-6);
+    }
+
     #[test]
     fn beam_and_hook_volumes() {
         let (f, mut b, h) = fixture();
