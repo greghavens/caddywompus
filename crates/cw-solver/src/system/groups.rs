@@ -1054,6 +1054,36 @@ mod tests {
     const CELLS: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
     #[test]
+    fn driven_width_and_free_height_share_one_grid() {
+        let mut s = four_points();
+        let mut second = RigidBody::new(5, 0., 0., 0.);
+        second.set_grounded(true);
+        s.add_body(second);
+        s.set_grounded(1, true).unwrap();
+        let third = s.body_mut(3).unwrap();
+        third.x = 1.;
+        third.y = 6.;
+        third.set_grounded(true);
+        let (v, _) = s.equations_mut().create_variable("width", 2.);
+        s.equations_mut().add_equation("width = 3").unwrap();
+        s.add_rectangular_point_pattern(
+            &grid_members(),
+            (0, Local::dir(1., 0.)),
+            (5, Local::dir(0., 1.)),
+            [2., 3.],
+            &CELLS,
+            true,
+            [Some(DimVar::Host(v)), None],
+        )
+        .unwrap();
+        s.solve().unwrap();
+        for (i, y) in [(2, 1.), (4, 6.)] {
+            let p = world(&s, i);
+            assert!((p.0 - 4.).abs() < 1e-6 && (p.1 - y).abs() < 1e-6, "{p:?}");
+        }
+    }
+
+    #[test]
     fn free_grid_steps_follow_two_fixed_oblique_spans() {
         let mut s = four_points();
         let mut second = RigidBody::new(5, 0., 0., 0.);
