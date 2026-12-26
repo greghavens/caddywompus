@@ -206,7 +206,7 @@ impl Execution<'_, '_> {
             .and_then(|m| m.inputs.iter().find(|p| p.name == name));
         let many = spec
             .and_then(|s| s.max_count)
-            .is_some_and(|n| n < 0 || n > 1);
+            .is_some_and(|n| !(0..=1).contains(&n));
         let mut values = vec![];
         for wire in self.run.wires(&self.node.id) {
             if wire.control() || wire.target_handle != name {
