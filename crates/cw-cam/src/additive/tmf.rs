@@ -388,8 +388,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
         let entry = |name| archive.read(archive.by_name(name).unwrap()).unwrap();
-        assert_eq!(entry("Metadata/thumbnail.png"), thumb);
-        let xml = String::from_utf8(entry("3D/3dmodel.model")).unwrap();
+        assert_eq!(entry("Metadata/thumbnail.png").as_ref(), thumb);
+        let xml = String::from_utf8(entry("3D/3dmodel.model").into_owned()).unwrap();
         for event in xml::reader::EventReader::from_str(&xml) {
             event.unwrap();
         }
