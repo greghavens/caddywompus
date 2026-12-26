@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 #[test]
 fn prompt_keeps_accepted_bindings_and_emits_results() {
+    cw_addins::dispatch::install_schema(cw_addins::core_api::core_schema());
     let processor = TextCommandProcessor::new();
     let events = Rc::new(RefCell::new(Vec::new()));
     let output = events.clone();
