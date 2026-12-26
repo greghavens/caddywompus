@@ -344,8 +344,41 @@ impl ConstraintSystem {
             .iter()
             .map(|(h, c)| (h.id, c.clone(), h.sense))
             .collect();
-        for (id, c, sense) in items {
-            self.prepare_one(id, &c, sense);
+        // Each endpoint visits its own edges. An earlier visit can lower a
+        // piece's precedence, which its owner picks up on the next visit.
+        // Keep edge and attachment order for ties.
+        let indices: std::collections::HashMap<_, _> = items
+            .iter()
+            .enumerate()
+            .map(|(k, (id, _, _))| (*id, k))
+            .collect();
+        let mut visited = vec![false; items.len()];
+        let links = self.links();
+        for body in 0..self.bodies.len() {
+            let mut order: Vec<_> = links
+                .edges(body)
+                .iter()
+                .flat_map(|(_, ks)| ks)
+                .filter_map(|&k| {
+                    let l = &links.all[k];
+                    if l.piece {
+                        return None;
+                    }
+                    indices.get(&l.owner?).copied()
+                })
+                .collect();
+            order.sort_by_key(|&k| self.precedence_of(items[k].0, &items[k].1));
+            for k in order {
+                let (id, c, sense) = &items[k];
+                self.prepare_one(*id, c, *sense);
+                visited[k] = true;
+            }
+        }
+        // Single-body constraints and unresolved compounds have no edge.
+        for ((id, c, sense), seen) in items.into_iter().zip(visited) {
+            if !seen {
+                self.prepare_one(id, &c, sense);
+            }
         }
     }
 

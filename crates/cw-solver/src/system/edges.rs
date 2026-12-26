@@ -924,6 +924,9 @@ mod tests {
         mirror(&mut s, 0.0);
         s.initialize();
         assert!(edges_of(&s, 1).iter().any(|(o, _)| o == "H"));
+        for body in [1, 2] {
+            assert_eq!(edges_of(&s, body)[0], e("4", &[(0x51, 4), (0x49, 4)]));
+        }
     }
 
     #[test]
@@ -956,6 +959,12 @@ mod tests {
             },
         );
         s.initialize();
+        for body in [1, 2] {
+            assert_eq!(
+                edges_of(&s, body)[1],
+                e("3", &[(0x51, 6), (0x4a, 3), (0x49, 6)])
+            );
+        }
         let fixed = |s: &ConstraintSystem, x: f64| {
             let links = s.links();
             let pieces: Vec<_> = links
