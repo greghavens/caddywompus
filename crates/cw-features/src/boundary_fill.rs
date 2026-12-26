@@ -672,12 +672,13 @@ impl<'a> BoundaryFillFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         comp.check_body_inputs(&tool_bodies(&tools))?;
-        // Restore removed tools before regenerating their arrangement.
-        if let Some(inputs) = comp.feature_inputs(feature).cloned() {
-            inputs.restore(comp, feature);
-            comp.clear_body_result(feature);
-        }
-        let cells = compute_cells(comp, &tools).unwrap_or_default();
+        // Resolve removed tools from the snapshot without changing live
+        // bodies until the new arrangement has succeeded.
+        let cells = if tools.is_empty() {
+            Vec::new()
+        } else {
+            arrangement(comp, &tools, comp.feature_inputs(feature))?
+        };
         if let Some(state) = comp.boundary_fill_state_mut(feature) {
             state.set_tools(tools);
             state.cells = cells;
@@ -955,7 +956,20 @@ pub(crate) fn compute_cells(
     comp: &Component,
     tools: &[BoundaryFillTool],
 ) -> Result<Vec<BRepCell>, FeatureError> {
-    if let Some(cells) = curved_cells(comp, tools)? {
+    arrangement(comp, tools, None)
+}
+
+fn arrangement(
+    comp: &Component,
+    tools: &[BoundaryFillTool],
+    inputs: Option<&crate::body_ops::InputSnapshot>,
+) -> Result<Vec<BRepCell>, FeatureError> {
+    let geometry = |id| {
+        inputs
+            .and_then(|i| i.body(id))
+            .or_else(|| comp.body_geometry(id))
+    };
+    if let Some(cells) = curved_cells(&geometry, tools)? {
         return Ok(cells);
     }
     let mut solids: Vec<(BoundaryFillTool, Vec<Polygon>)> = Vec::new();
@@ -964,8 +978,7 @@ pub(crate) fn compute_cells(
     for tool in tools {
         match tool {
             BoundaryFillTool::BRepBody(id) => {
-                let polygons = comp
-                    .body_geometry(*id)
+                let polygons = geometry(*id)
                     .and_then(|body| body_polygons(body.topology(), body.body_id()).ok())
                     .filter(|polygons| !polygons.is_empty());
                 match polygons {
@@ -1156,8 +1169,8 @@ fn check_selected_cells(cells: &[BRepCell]) -> Result<(), FeatureError> {
 
 /// Keep curved boundaries analytic when the kernel supports the pair.
 /// The two exclusive regions precede the common one in selection order.
-fn curved_cells(
-    comp: &Component,
+fn curved_cells<'a>(
+    geometry: &impl Fn(BodyId) -> Option<&'a cw_brep::BRepBody>,
     tools: &[BoundaryFillTool],
 ) -> Result<Option<Vec<BRepCell>>, FeatureError> {
     use crate::body_ops::{boolean, is_solid_body, lumps};
@@ -1167,7 +1180,7 @@ fn curved_cells(
         let BoundaryFillTool::BRepBody(id) = tool else {
             return Ok(None);
         };
-        let Some(body) = comp.body_geometry(*id) else {
+        let Some(body) = geometry(*id) else {
             return Ok(None);
         };
         if !is_solid_body(body) {
