@@ -957,6 +957,17 @@ impl Strategy {
     /// # Errors
     /// Code 3 for an empty or unknown name.
     pub fn from_name(name: &str) -> CamResult<Strategy> {
+        // The exchange strategy exists on imported operations only.
+        if name == "cldToolpath" {
+            return Ok(s(
+                "cldToolpath",
+                "cldToolpath",
+                None,
+                "Imported Toolpath",
+                Family::MultiAxis,
+                f::MILLING | f::SUPPRESSIBLE | f::TOOLPATH,
+            ));
+        }
         if name.is_empty() {
             return Err(CamError::bad_call("a strategy name is required"));
         }

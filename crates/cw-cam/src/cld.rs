@@ -12,6 +12,7 @@
 //!
 //! Parsing keeps every record so a parsed file writes back byte for byte.
 
+mod exchange;
 use std::fmt::Write as _;
 
 use crate::error::{CamError, CamResult};
