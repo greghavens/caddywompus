@@ -650,14 +650,23 @@ impl<'a> NeutronProducer<'a> {
         for b in &c.bodies {
             if let Some(mut node) = self.body_node(b, events)? {
                 if let Some(color) = b.appearance {
-                    let style = u.add(AtfNode::new(
+                    let style = RenderStyle {
+                        color,
+                        texture: None,
+                    };
+                    let mut appearance = AtfNode::new(
                         format!("{} appearance", b.name),
-                        AtfData::RenderStyle(RenderStyle {
-                            color,
-                            texture: None,
-                        }),
-                    ));
-                    node.style = Some(style);
+                        AtfData::RenderStyle(style.clone()),
+                    );
+                    if self.options.output_materialx_extension_data
+                        && self.accepted.contains(crate::atf::materialx::TYPE_ID)
+                    {
+                        let content = crate::atf::materialx::Surface::from(&style)
+                            .content()
+                            .map_err(|e| TranslatorError::failed(e.to_string()))?;
+                        appearance.extensions.push(content);
+                    }
+                    node.style = Some(u.add(appearance));
                 }
                 if let Some(m) = &b.physical_material
                     && c.physical_material.as_ref().is_none_or(|cm| cm.id != m.id)
@@ -1586,6 +1595,38 @@ mod tests {
     fn produce(d: &LocalDesign, o: NeutronProducerOptions) -> Universe {
         let mut p = NeutronProducer::new(d, o, TessellationSettings::mesh_export_defaults());
         p.load_universe(&mut EventManager::default()).unwrap()
+    }
+
+    #[test]
+    fn materialx_requires_the_option_and_consumer_support() {
+        use crate::atf::materialx::{Surface, TYPE_ID};
+        let mut d = sample();
+        let color = Rgba {
+            r: 128,
+            g: 54,
+            b: 25,
+            a: 99,
+        };
+        d.components[1].bodies[0].appearance = Some(color);
+        for (enabled, accepted) in [(false, true), (true, false), (true, true)] {
+            let options = NeutronProducerOptions {
+                output_materialx_extension_data: enabled,
+                ..Default::default()
+            };
+            let mut producer =
+                NeutronProducer::new(&d, options, TessellationSettings::mesh_export_defaults());
+            if accepted {
+                producer.startup(&[TYPE_ID].into_iter().collect()).unwrap();
+            }
+            let u = producer
+                .load_universe(&mut EventManager::default())
+                .unwrap();
+            let extension = u.nodes().iter().find_map(|n| n.extension(TYPE_ID));
+            assert_eq!(extension.is_some(), enabled && accepted);
+            if let Some(extension) = extension {
+                assert_eq!(Surface::read(&extension.data).unwrap().style().color, color);
+            }
+        }
     }
 
     #[test]

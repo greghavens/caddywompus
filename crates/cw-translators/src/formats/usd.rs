@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use cw_math::Matrix4;
 
 use super::mesh::{MeshCollector, MeshItem};
+use crate::atf::materialx::{self, Address, Channel, Surface};
 use crate::atf::model::{AtfData, AtfMesh, NodeId, RenderStyle, Universe};
 use crate::atf::processor::{ConsumeContext, Consumer, ConsumptionReturn, EventManager};
 use crate::error::{FileErrorCode, Result, TranslatorError};
@@ -399,7 +400,15 @@ fn mesh_prim(name: String, specifier: Specifier, mesh: &AtfMesh, scale: f64) -> 
 /// The material of one render style: a `UsdPreviewSurface` shader named `Main` (index of
 /// refraction 1.5, clear-coat roughness 0.1, the diffuse colour, the opacity when the
 /// colour is not opaque) and, for a textured style, a `UsdUVTexture` reading `st`.
-fn material_prim(name: &str, path: &str, style: &RenderStyle) -> Prim {
+fn material_prim(
+    name: &str,
+    path: &str,
+    original: &RenderStyle,
+    surface: Option<&Surface>,
+) -> Prim {
+    let converted = surface.map(Surface::style);
+    let style = converted.as_ref().unwrap_or(original);
+
     let mut m = Prim::def("Material", name);
     m.attributes.push(Attribute::connected(
         "outputs:surface",
@@ -434,6 +443,24 @@ fn material_prim(name: &str, path: &str, style: &RenderStyle) -> Prim {
         sh.attributes
             .push(Attribute::new("inputs:opacity", Value::Float(a as f32)));
     }
+    if let Some(surface) = surface {
+        if let Some(gloss) = surface.glossiness {
+            sh.attributes
+                .push(Attribute::new("inputs:roughness", Value::Float(1. - gloss)));
+        }
+        if surface.emission != [0.; 3] {
+            sh.attributes.push(Attribute::new(
+                "inputs:emissiveColor",
+                Value::Color3f(surface.emission),
+            ));
+        }
+        if surface.specular != 0. {
+            sh.attributes.push(Attribute::new(
+                "inputs:specularColor",
+                Value::Color3f(surface.specular_color.map(|c| c * surface.specular)),
+            ));
+        }
+    }
     sh.attributes
         .push(Attribute::declared("outputs:surface", "token"));
     m.children.push(sh);
@@ -452,14 +479,19 @@ fn material_prim(name: &str, path: &str, style: &RenderStyle) -> Prim {
             "float2",
             format!("{path}/PrimvarReader.outputs:result"),
         ));
-        t.attributes.push(Attribute::new(
-            "inputs:wrapS",
-            Value::Token("repeat".into()),
-        ));
-        t.attributes.push(Attribute::new(
-            "inputs:wrapT",
-            Value::Token("repeat".into()),
-        ));
+        let tex = surface.and_then(|s| s.textures.get(&Channel::Diffuse));
+        for (name, mode) in [
+            ("inputs:wrapS", tex.map(|t| t.u)),
+            ("inputs:wrapT", tex.map(|t| t.v)),
+        ] {
+            let token = match mode.unwrap_or_default() {
+                Address::Periodic => "repeat",
+                Address::Mirror => "mirror",
+                Address::Clamp => "clamp",
+            };
+            t.attributes
+                .push(Attribute::new(name, Value::Token(token.into())));
+        }
         t.attributes
             .push(Attribute::declared("outputs:rgb", "float3"));
         m.children.push(t);
@@ -546,7 +578,11 @@ pub fn build_stage(u: &Universe, items: &[MeshItem], stem: &str, unit: AtfUnit) 
         };
         let name = root_names.take(&base);
         let path = format!("/{root_name}/{name}");
-        material_prims.push(material_prim(&name, &path, style));
+        let surface = u
+            .node(id)
+            .extension(materialx::TYPE_ID)
+            .and_then(|e| Surface::read(&e.data).ok());
+        material_prims.push(material_prim(&name, &path, style, surface.as_ref()));
         materials.push((id, path));
     }
     let binding = |p: &mut Prim, it: &MeshItem| {
@@ -819,6 +855,10 @@ impl UsdConsumer {
 }
 
 impl Consumer for UsdConsumer {
+    fn supported_extensions(&self) -> crate::atf::ExtensionIdSet {
+        [materialx::TYPE_ID].into_iter().collect()
+    }
+
     fn begin_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
         self.collector.items.clear();
         Ok(())
@@ -991,6 +1031,37 @@ mod tests {
             ProcessorOptions::default(),
         );
         assert!(proc.process());
+    }
+
+    #[test]
+    fn stage_uses_materialx_surface_when_available() {
+        let mut u = Universe::new("model", Some(AtfUnit::Centimeter), false);
+        let id = style(&mut u, "Red", 255);
+        let mut surface = Surface::from(&RenderStyle {
+            color: Rgba::rgb(0, 255, 0),
+            texture: None,
+        });
+        surface.glossiness = Some(0.75);
+        surface.emission = [1., 0., 0.];
+        u.node_mut(id).extensions.push(surface.content().unwrap());
+        let mut body = AtfNode::new("body", AtfData::PolygonMesh(tri()));
+        body.style = Some(id);
+        u.add_child(u.root(), body);
+        let dir = std::env::temp_dir().join(format!("cw-usd-mtlx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.usda");
+        run(u.clone(), &path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("inputs:diffuseColor = (0, 1, 0)"));
+        assert!(text.contains("inputs:roughness = 0.25"));
+        assert!(text.contains("inputs:emissiveColor = (1, 0, 0)"));
+        u.node_mut(id).extensions[0].data.clear();
+        run(u, &path);
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("inputs:diffuseColor = (1, 0, 0)")
+        );
     }
 
     #[test]
