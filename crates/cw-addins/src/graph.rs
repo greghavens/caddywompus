@@ -29,6 +29,9 @@ pub struct Node {
     pub kind: String,
     #[serde(default)]
     pub properties: Values,
+    #[serde(default)]
+    pub specialization: Value,
+    pub subgraph: Option<Box<Graph>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -99,6 +102,55 @@ fn assign(keys: &[String], value: Option<Value>) -> Values {
     outputs
 }
 
+/// Completed nodes and a suspended subgraph, if any.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    outputs: BTreeMap<String, Values>,
+    path: Vec<Frame>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Frame {
+    node_id: String,
+    index: usize,
+    loop_results: Vec<Values>,
+    state: State,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suspension {
+    pub node_id: String,
+    pub inputs: Values,
+    pub state: State,
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Done(Values),
+    Suspended(Suspension),
+}
+
+impl Suspension {
+    pub fn resume(
+        mut self,
+        graph: &Graph,
+        registry: &Registry,
+        node_id: &str,
+        results: Result<Values>,
+    ) -> Result<Outcome> {
+        if node_id != self.node_id {
+            return Err(format!("unexpected resume for {node_id}"));
+        }
+        let results = results.map_err(|e| format!("foreign subgraph {node_id} failed: {e}"))?;
+        let mut state = &mut self.state;
+        while let Some(frame) = state.path.first_mut() {
+            state = &mut frame.state;
+        }
+        state.outputs.insert(node_id.to_owned(), results);
+        graph.execute(registry, &Values::new(), Some(self.state))
+    }
+}
+
 #[derive(Debug)]
 struct Run<'g> {
     graph: &'g Graph,
@@ -107,6 +159,8 @@ struct Run<'g> {
     incoming: BTreeMap<&'g str, Vec<&'g Edge>>,
     cache: BTreeMap<String, Values>,
     pending: BTreeSet<String>,
+    path: Vec<Frame>,
+    suspend: Option<Suspension>,
 }
 
 #[derive(Debug)]
@@ -208,6 +262,85 @@ impl<'g> Run<'g> {
     fn wires(&self, id: &str) -> Vec<&'g Edge> {
         self.incoming.get(id).cloned().unwrap_or_default()
     }
+    fn nested(&mut self, node: &Node, graph: &Graph, mut inputs: Values) -> Result<Values> {
+        let spec = &node.specialization;
+        let kind = spec.as_str().unwrap_or_default();
+        let each = kind.eq_ignore_ascii_case("foreach")
+            || spec.get("forEach").is_some()
+            || spec.get("foreach").is_some();
+        let repeat = kind.eq_ignore_ascii_case("while") || spec.get("while").is_some();
+        let limit = if repeat {
+            inputs
+                .remove("MaxIterations")
+                .and_then(|v| v.as_f64())
+                .filter(|v| *v > 0.)
+                .unwrap_or(10000.)
+        } else {
+            1.
+        };
+        let items = if each {
+            Some(
+                inputs
+                    .remove("Items")
+                    .filter(Value::is_array)
+                    .ok_or("missing Items array")?,
+            )
+        } else {
+            None
+        };
+        let mut index = 0;
+        let mut results = vec![];
+        let mut saved = None;
+        if self.path.first().is_some_and(|f| f.node_id == node.id) {
+            let frame = self.path.remove(0);
+            index = frame.index;
+            results = frame.loop_results;
+            saved = Some(frame.state);
+        }
+        loop {
+            if let Some(items) = &items {
+                let Some(item) = items.get(index) else { break };
+                inputs.insert("Item".into(), item.clone());
+            } else if index as f64 >= limit {
+                break;
+            }
+            if each || repeat {
+                inputs.insert("Index".into(), Value::from(index));
+                inputs.insert(
+                    "LoopResults".into(),
+                    serde_json::to_value(&results).map_err(|e| e.to_string())?,
+                );
+            }
+            match graph.execute(self.registry, &inputs, saved.take())? {
+                Outcome::Suspended(mut request) => {
+                    self.path.push(Frame {
+                        node_id: node.id.clone(),
+                        index,
+                        loop_results: results,
+                        state: std::mem::take(&mut request.state),
+                    });
+                    self.suspend = Some(request);
+                    return Err("suspended".into());
+                }
+                Outcome::Done(values) => {
+                    if !each && !repeat {
+                        return Ok(values);
+                    }
+                    let stop = repeat && values.get("Continue") == Some(&Value::Bool(false));
+                    results.push(values);
+                    if stop {
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+        }
+        Ok(Values::from([(
+            "LoopResults".into(),
+            serde_json::to_value(results).map_err(|e| e.to_string())?,
+        )]))
+    }
+
     fn ensure(&mut self, id: &str) -> Result<()> {
         if self.cache.contains_key(id) {
             return Ok(());
@@ -233,6 +366,17 @@ impl<'g> Run<'g> {
         };
         let outputs = if node.kind == "graphOutputs" {
             ctx.collect()?
+        } else if node.specialization.get("product").is_some() {
+            let inputs = ctx.collect()?;
+            self.suspend = Some(Suspension {
+                node_id: id.into(),
+                inputs,
+                state: State::default(),
+            });
+            return Err("suspended".into());
+        } else if let Some(child) = &node.subgraph {
+            let inputs = ctx.collect()?;
+            self.nested(node, child, inputs)?
         } else {
             let module = module.ok_or_else(|| format!("unknown node type {}", node.kind))?;
             match module.handler {
@@ -252,12 +396,28 @@ impl<'g> Run<'g> {
 impl Graph {
     /// Evaluate requested terminals in order, falling back to graph outputs and sinks.
     pub fn run(&self, registry: &Registry, inputs: &Values) -> Result<Values> {
+        match self.execute(registry, inputs, None)? {
+            Outcome::Done(outputs) => Ok(outputs),
+            Outcome::Suspended(request) => Err(format!("suspended at {}", request.node_id)),
+        }
+    }
+
+    pub fn execute(
+        &self,
+        registry: &Registry,
+        inputs: &Values,
+        saved: Option<State>,
+    ) -> Result<Outcome> {
+        let fresh = saved.is_none();
+        let State { outputs, path } = saved.unwrap_or_default();
         let mut run = Run {
             graph: self,
             registry,
             nodes: BTreeMap::new(),
             incoming: BTreeMap::new(),
-            cache: BTreeMap::new(),
+            cache: outputs,
+            path,
+            suspend: None,
             pending: BTreeSet::new(),
         };
         let mut sources = BTreeSet::new();
@@ -265,7 +425,7 @@ impl Graph {
             if run.nodes.insert(&node.id, node).is_some() {
                 return Err(format!("duplicate node {}", node.id));
             }
-            if node.kind == "graphInputs" {
+            if fresh && node.kind == "graphInputs" {
                 run.cache.insert(node.id.clone(), inputs.clone());
             }
         }
@@ -284,9 +444,17 @@ impl Graph {
         }
         let mut values = Values::new();
         for id in terminals {
-            run.ensure(id)?;
+            let result = run.ensure(id);
+            if let Some(mut request) = run.suspend.take() {
+                request.state = State {
+                    outputs: run.cache,
+                    path: run.path,
+                };
+                return Ok(Outcome::Suspended(request));
+            }
+            result?;
             values.extend(run.cache[id].clone());
         }
-        Ok(values)
+        Ok(Outcome::Done(values))
     }
 }
