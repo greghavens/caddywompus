@@ -76,6 +76,7 @@ fn own_len(e: &Entity) -> Option<usize> {
     Some(match e.kind {
         100 => 7,
         102 | 402 => 1 + int(0)?,
+        212 => int(0)?.checked_mul(12)?.checked_add(1)?,
         104 => 11,
         106 => {
             let n = int(1)?;
@@ -150,7 +151,7 @@ fn properties(e: &Entity, count: usize) -> Vec<usize> {
     let na = usize::try_from(e.int(n).unwrap_or(0)).unwrap_or(0);
     let at = n + 1 + na;
     let np = usize::try_from(e.int(at).unwrap_or(0)).unwrap_or(0);
-    (0..np)
+    (0..np.min(e.params.len().saturating_sub(at + 1)))
         .filter_map(|k| resolve(e.p(at + 1 + k), count))
         .collect()
 }
@@ -1460,8 +1461,8 @@ fn subfigure(
         _ => r.name_of(def),
     };
     let count = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
-    if count > e.params.len().saturating_sub(1) {
-        return Err(bad("invalid group member count"));
+    if count > e.params.len().saturating_sub(3) {
+        return Err(bad("invalid subfigure member count"));
     }
     let members: Vec<usize> = (0..count).filter_map(|k| r.g.ptr(e, 3 + k)).collect();
     let nested = members.iter().any(|&m| f.entities[m].kind == 408);
