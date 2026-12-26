@@ -1,6 +1,6 @@
 //! Synchronous nesting requests. Prepare the document, compute into a snapshot,
 //! then publish all targeted nests in one undoable transaction.
-use super::model::*;
+use super::{model::*, shape};
 use cw_render::arrange::rectnest::{RectPart, RectSheet, nest_sheets};
 use std::{collections::BTreeMap, time::Instant};
 
@@ -275,32 +275,62 @@ impl NestingAsset {
                 (1, cost.map_or(0., |v| v.cost)),
                 (4, cost.map_or(0., |v| v.remnant_value)),
             ]);
-            for layout in nest_sheets(&mut parts, &spec) {
+            let non_rectangular = parts.iter().any(|p| {
+                let [x, y, u, v] = p.bbox;
+                ((x - u) * (y - v) - p.area).abs() > 1e-5 * p.area
+            });
+            let layouts = if prop("nestAlgorithm") != 1. && non_rectangular {
+                shape::pack(&mut parts, &sources, p, frame, gap, corner)?
+            } else {
+                nest_sheets(&mut parts, &spec)
+                    .into_iter()
+                    .map(|layout| {
+                        let placements = layout
+                            .placements
+                            .into_iter()
+                            .map(|placed| {
+                                let part = &parts[placed.part];
+                                let [x1, y1, x0, y0] = part.bbox.map(f64::from);
+                                let (xmin, xmax, ymin, ymax) = if placed.turned {
+                                    (y0, y1, -x1, -x0)
+                                } else {
+                                    (x0, x1, y0, y1)
+                                };
+                                let mut x = f64::from(placed.x) + gap * 0.5;
+                                let mut y = f64::from(placed.y) + gap * 0.5;
+                                if corner & 1 != 0 {
+                                    x = p.length - x - xmin - xmax
+                                }
+                                if corner & 2 != 0 {
+                                    y = p.width - y - ymin - ymax
+                                }
+                                shape::Placement {
+                                    part: placed.part,
+                                    x,
+                                    y,
+                                    angle: if placed.turned {
+                                        -std::f64::consts::FRAC_PI_2
+                                    } else {
+                                        0.
+                                    },
+                                }
+                            })
+                            .collect();
+                        shape::Layout {
+                            placements,
+                            repeats: layout.repeats,
+                        }
+                    })
+                    .collect()
+            };
+            for layout in layouts {
                 let mut items = Vec::new();
                 for placed in layout.placements {
                     let part = &parts[placed.part];
-                    let [x1, y1, x0, y0] = part.bbox.map(f64::from);
-                    let (xmin, xmax, ymin, ymax) = if placed.turned {
-                        (y0, y1, -x1, -x0)
-                    } else {
-                        (x0, x1, y0, y1)
-                    };
-                    let mut x = f64::from(placed.x) + gap * 0.5;
-                    let mut y = f64::from(placed.y) + gap * 0.5;
-                    if corner & 1 != 0 {
-                        x = p.length - x - xmin - xmax
-                    }
-                    if corner & 2 != 0 {
-                        y = p.width - y - ymin - ymax
-                    }
                     items.push(PlacedItem {
                         url: sources[placed.part].url.clone(),
-                        position: (x, y, 0.),
-                        angle: if placed.turned {
-                            -std::f64::consts::FRAC_PI_2
-                        } else {
-                            0.
-                        },
+                        position: (placed.x, placed.y, 0.),
+                        angle: placed.angle,
                         mirrored: false,
                     });
                     nested_area += f64::from(part.area) * f64::from(layout.repeats);
@@ -541,5 +571,24 @@ mod tests {
         let before = a.studies.clone();
         assert!(a.generate_nest(0, 0).result(&a).is_none());
         assert_eq!(a.studies, before);
+    }
+    #[test]
+    fn two_triangles_share_an_envelope() {
+        let mut a = asset();
+        a.manufacture_ready = true;
+        a.sources[0].outline = vec![(0., 0.), (20., 0.), (0., 10.)];
+        a.materials[0].nesting.as_mut().unwrap().item_separation = 0.;
+        let f = a.generate_study(0);
+        let s = &f.result(&a).unwrap().nests[0].sheets[0];
+        assert_eq!(s.items.len(), 2);
+        assert_eq!(s.quantity, 2);
+        assert_eq!(s.items[1].angle, -std::f64::consts::PI);
+        a.materials[0].nesting.as_mut().unwrap().item_separation = 1.;
+        assert_eq!(
+            a.generate_nest(0, 0).result(&a).unwrap().nests[0].sheets[0]
+                .items
+                .len(),
+            1
+        );
     }
 }

@@ -5,3 +5,4 @@
 pub mod dxf;
 pub mod generate;
 pub mod model;
+mod shape;
