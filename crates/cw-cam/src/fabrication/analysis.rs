@@ -198,10 +198,14 @@ impl Ply {
                     angle_status: angle_limits.classify(angle)?,
                 });
                 let (x, y) = (a.dot(direction), b.dot(direction));
+                let u = (a + v * 0.5).dot(across);
+                if !u.is_finite() || !x.is_finite() || !y.is_finite() {
+                    return Err(CamError::bad_call("nonfinite tow projection"));
+                }
                 intervals.push(Interval {
                     location,
                     region: course.region,
-                    u: (a + b).dot(across) * 0.5,
+                    u,
                     lo: x.min(y),
                     hi: x.max(y),
                 });
@@ -215,24 +219,31 @@ impl Ply {
             rows.push(&rest[..n]);
             rest = &rest[n..];
         }
-        for pair in rows.windows(2) {
-            if pair[0][0].region != pair[1][0].region {
-                continue;
+        let mut measure = |a: &Interval, b: &Interval| -> CamResult<()> {
+            let span = a.hi.min(b.hi) - a.lo.max(b.lo);
+            if span > 1e-10 {
+                let gap = b.u - a.u - width;
+                report.gaps.push(GapResult {
+                    left: a.location,
+                    right: b.location,
+                    span,
+                    gap,
+                    status: gap_limits.classify(gap)?,
+                });
             }
-            for a in pair[0] {
-                for b in pair[1] {
-                    let span = a.hi.min(b.hi) - a.lo.max(b.lo);
-                    if span <= 1e-10 {
-                        continue;
+            Ok(())
+        };
+        for (i, row) in rows.iter().enumerate() {
+            for (j, a) in row.iter().enumerate() {
+                // Disjoint portions of a trimmed row do not conflict, but
+                // placing material twice on the same span is a full overlap.
+                for b in &row[j + 1..] {
+                    measure(a, b)?;
+                }
+                if let Some(next) = rows.get(i + 1).filter(|r| r[0].region == a.region) {
+                    for b in *next {
+                        measure(a, b)?;
                     }
-                    let gap = b.u - a.u - width;
-                    report.gaps.push(GapResult {
-                        left: a.location,
-                        right: b.location,
-                        span,
-                        gap,
-                        status: gap_limits.classify(gap)?,
-                    });
                 }
             }
         }
@@ -299,6 +310,19 @@ mod tests {
         assert_eq!(report.gaps[0].status, Severity::Fail);
         assert_eq!(report.gaps[1].span, 1.);
         assert_eq!(report.gaps[1].status, Severity::Warning);
+        let repeated = ply.analyze_courses(
+            &[row(0., 0., 5.), row(3., 0., 1.)],
+            1.,
+            0.,
+            Thresholds {
+                warning: 1.,
+                limit: 2.,
+            },
+            limits,
+        )?;
+        assert_eq!(repeated.gaps[0].gap, -1.);
+        assert_eq!(repeated.gaps[0].span, 2.);
+        assert_eq!(repeated.gaps[0].status, Severity::Fail);
         Ok(())
     }
 }
