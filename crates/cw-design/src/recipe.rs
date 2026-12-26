@@ -300,3 +300,115 @@ pub fn rebuild(recipe: &[u8], source: &[BRepBody]) -> DesignResult<Design> {
     builder.design.activate_root_component()?;
     Ok(builder.design)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::FeatureGeometry;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+    use serde_json::json;
+
+    fn block(x: f64, size: f64) -> BRepBody {
+        let bounds = OrientedBoundingBox3D::create(
+            Point3::new(x, 0., 0.),
+            Vector3::X,
+            Vector3::Y,
+            size,
+            size,
+            size,
+        )
+        .unwrap();
+        TemporaryBRepManager::get().create_box(&bounds).unwrap()
+    }
+    fn recipe(roots: serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({"features":[
+            {"id":"left","type":"importedBody","data":{"index":0,"color":[0,0,1,1]}},
+            {"id":"right","type":"importedBody","data":{"index":1}},
+            {"id":"hole","type":"importedBody","data":{"index":2}},
+            {"id":"one","type":"group","data":{"isMulticolor":false,"color":[1,0.5,0,0.75],"solids":["left"],"holes":["hole"]}},
+            {"id":"two","type":"group","data":{"isMulticolor":true,"solids":["right"],"holes":["hole"]}},
+            {"id":"pair","type":"group","data":{"isMulticolor":true,"solids":["one","two"]}}
+        ],"recipe":roots})).unwrap()
+    }
+    fn combines(design: &Design) -> Vec<(BodyOperation, bool)> {
+        design
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match design.feature_geometry(entry).ok()? {
+                Some(FeatureGeometry::ImportedCombine {
+                    operation,
+                    keep_tools,
+                    ..
+                }) => Some((operation, keep_tools)),
+                _ => None,
+            })
+            .collect()
+    }
+    #[test]
+    fn shared_tool_is_consumed_on_last_root_and_replayed() {
+        let bodies = [block(0., 4.), block(0., 6.), block(0., 2.)];
+        let data = recipe(json!([[], ["one", 42], ["two"]]));
+        let mut zip = cw_zip::ArchiveBuilder::new();
+        zip.add_file("first.smb", b"ignored").unwrap();
+        zip.add_file(
+            "part.smb.copy.smb",
+            &cw_brep::bodies_to_bytes(&bodies).unwrap(),
+        )
+        .unwrap();
+        zip.add_file("recipe.json", &data).unwrap();
+        zip.add_file("extra/other.json", b"ignored").unwrap();
+        let archive = zip.to_vec(Default::default()).unwrap();
+        let imported = import_zip(&archive).unwrap();
+        assert_eq!(imported.name, "part.copy");
+        let d = imported.design;
+        assert_eq!(d.all_components().len(), 3);
+        assert_eq!(
+            combines(&d),
+            [(BodyOperation::Cut, true), (BodyOperation::Cut, false)]
+        );
+        let copy =
+            crate::document::import_f3d_bytes(&crate::document::export_f3d_bytes(&d).unwrap())
+                .unwrap();
+        for design in [&d, &copy] {
+            let solids = design.solid_bodies();
+            assert_eq!(solids.len(), 2);
+            for (body, expected) in solids.iter().zip([56., 208.]) {
+                let volume = body.volume(1e-6).unwrap();
+                assert!((volume - expected).abs() < 1e-6, "{volume}");
+            }
+            let component = design.solid_body_components()[0];
+            let keys = design.component_bodies(component).unwrap();
+            assert_eq!(keys.len(), 1);
+            assert_eq!(
+                design
+                    .appearance(&AppearanceOwner::Body(keys[0].source(), 0))
+                    .unwrap()
+                    .as_deref(),
+                Some("#ff7f00bf")
+            );
+        }
+    }
+    #[test]
+    fn repeated_group_retains_tool_and_disjoint_solids_skip_join() {
+        let bodies = [block(0., 4.), block(12., 4.), block(0., 2.)];
+        let design = rebuild(&recipe(json!([["one"], ["one"]])), &bodies).unwrap();
+        assert_eq!(combines(&design), [(BodyOperation::Cut, true)]);
+        assert_eq!(design.solid_bodies().len(), 2);
+        let design = rebuild(&recipe(json!([["pair"]])), &bodies).unwrap();
+        assert_eq!(
+            combines(&design),
+            [(BodyOperation::Cut, true), (BodyOperation::Cut, false)]
+        );
+        assert_eq!(design.solid_bodies().len(), 2);
+    }
+    #[test]
+    fn joining_overlaps_and_rejecting_cycles() {
+        let source=br#"{"features":[{"id":"a","type":"importedBody","data":{"index":0}},{"id":"b","type":"importedBody","data":{"index":1}},{"id":"g","type":"group","data":{"solids":["a","b"],"isMulticolor":true}}],"recipe":[["g"]]}"#;
+        let d = rebuild(source, &[block(0., 2.), block(1., 2.)]).unwrap();
+        assert_eq!(combines(&d), [(BodyOperation::Join, false)]);
+        assert_eq!(d.solid_bodies().len(), 1);
+        assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - 12.).abs() < 1e-6);
+        assert!(rebuild(br#"{"features":[{"id":"g","type":"group","data":{"solids":["g"],"isMulticolor":true}}],"recipe":[["g"]]}"#,&[]).is_err());
+    }
+}
