@@ -1873,7 +1873,6 @@ fn curved_prism(
     let (xa, ya) = (vec3(plane.x_axis), vec3(plane.y_axis));
     let at = |p: [f64; 2], h: f64| vec3(plane.to_world(p)) + n * h;
     let dir = |v: [f64; 2]| xa * v[0] + ya * v[1];
-    let up = |normal_up: bool| if normal_up { n } else { n * -1.0 };
     let def = BRepBodyDefinition::create();
     let starts: Vec<[f64; 2]> = spans.iter().map(ProfileSpan::start).collect();
     let vb: Vec<_> = starts

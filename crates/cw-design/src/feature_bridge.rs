@@ -258,6 +258,22 @@ mod tests {
                 let expected = 0.5 * PI * minor * 3. * angle.abs();
                 assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
             }
+
+            let hollow = SketchProfile {
+                outer: ProfileLoop::Circle {
+                    center: [3., 0.],
+                    radius: 2.,
+                },
+                voids: vec![profile.outer],
+            };
+            for angle in [PI, 2. * PI] {
+                let body =
+                    revolve_body(&SketchPlane::XY, &hollow, [0.; 3], [0., 1., 0.], angle).unwrap();
+                assert!(body.validate().is_empty(), "{:?}", body.validate());
+                let volume = body.volume(1e-6).unwrap();
+                let expected = PI * (4. - 0.5 * minor) * 3. * angle;
+                assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
+            }
         }
     }
 
