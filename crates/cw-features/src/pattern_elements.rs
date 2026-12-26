@@ -156,6 +156,11 @@ impl SpanRotation {
 }
 
 #[derive(Clone, Debug)]
+enum SpanPlacement {
+    Circular(SpanRotation),
+    Path(Box<crate::path_pattern::PathPlacement>),
+}
+#[derive(Clone, Debug)]
 enum ElementsRepr {
     /// An explicitly materialized element list, in list order.
     List(Vec<PatternElement>),
@@ -165,7 +170,7 @@ enum ElementsRepr {
         parent: FeatureId,
         count: u64,
         suppressed: Vec<u64>,
-        rotation: Option<SpanRotation>,
+        placement: Option<SpanPlacement>,
     },
     /// A rectangular grid with its quantity history.
     Grid(GridElements),
@@ -329,7 +334,7 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed: suppressed_element_ids,
-                rotation: None,
+                placement: None,
             },
         }
     }
@@ -348,9 +353,16 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed: suppressed_element_ids,
-                rotation: Some(rotation),
+                placement: Some(SpanPlacement::Circular(rotation)),
             },
         }
+    }
+
+    pub(crate) fn with_path(mut self, path: crate::path_pattern::PathPlacement) -> Self {
+        if let ElementsRepr::Span { placement, .. } = &mut self.repr {
+            *placement = Some(SpanPlacement::Path(Box::new(path)));
+        }
+        self
     }
 
     /// `item(index)`: the element at this index, or `None` when out of range.
@@ -362,12 +374,17 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
-                rotation,
+                placement,
             } => {
                 if index >= span_count(*count) {
                     None
                 } else {
-                    Some(span_element(*parent, index as u64, suppressed, *rotation))
+                    Some(span_element(
+                        *parent,
+                        index as u64,
+                        suppressed,
+                        placement.as_ref(),
+                    ))
                 }
             }
             ElementsRepr::Grid(grid) => grid.item(index as u64),
@@ -394,12 +411,12 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
-                rotation,
+                placement,
             } => PatternElementsIter {
                 kind: IterKind::Span {
                     parent: *parent,
                     suppressed,
-                    rotation: *rotation,
+                    placement: placement.as_ref(),
                     next: 0,
                     end: *count,
                 },
@@ -423,10 +440,10 @@ impl PatternElements {
                 parent,
                 count,
                 suppressed,
-                rotation,
+                placement,
             } => {
                 if id < *count {
-                    Some(span_element(*parent, id, suppressed, *rotation))
+                    Some(span_element(*parent, id, suppressed, placement.as_ref()))
                 } else {
                     None
                 }
@@ -447,12 +464,22 @@ fn span_element(
     parent: FeatureId,
     id: u64,
     suppressed: &[u64],
-    rotation: Option<SpanRotation>,
+    placement: Option<&SpanPlacement>,
 ) -> PatternElement {
     let mut element = PatternElement::new(id, parent, String::new());
     element.is_suppressed = suppressed.contains(&id);
-    match rotation {
-        Some(rotation) if id != 0 => element.with_placement(rotation.placement(id)),
+    if id == 0 {
+        return element;
+    }
+    match placement {
+        Some(SpanPlacement::Path(path)) => {
+            if let Some(matrix) = path.placement(id) {
+                element.with_placement(matrix)
+            } else {
+                element
+            }
+        }
+        Some(SpanPlacement::Circular(rotation)) => element.with_placement(rotation.placement(id)),
         _ => element,
     }
 }
@@ -469,7 +496,7 @@ enum IterKind<'a> {
     Span {
         parent: FeatureId,
         suppressed: &'a [u64],
-        rotation: Option<SpanRotation>,
+        placement: Option<&'a SpanPlacement>,
         next: u64,
         end: u64,
     },
@@ -489,7 +516,7 @@ impl Iterator for PatternElementsIter<'_> {
             IterKind::Span {
                 parent,
                 suppressed,
-                rotation,
+                placement,
                 next,
                 end,
             } => {
@@ -498,7 +525,7 @@ impl Iterator for PatternElementsIter<'_> {
                 } else {
                     let id = *next;
                     *next += 1;
-                    Some(span_element(*parent, id, suppressed, *rotation))
+                    Some(span_element(*parent, id, suppressed, *placement))
                 }
             }
             IterKind::Grid { grid, next, end } => {

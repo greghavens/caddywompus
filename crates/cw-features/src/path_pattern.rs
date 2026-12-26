@@ -488,6 +488,77 @@ pub struct PathPatternState {
     param_ids: Vec<crate::parameter::ParamId>,
 }
 
+/// A lazy placement rule shared by the element view and the body compute.
+#[derive(Clone, Debug)]
+pub(crate) struct PathPlacement {
+    path: crate::path_eval::PathEval,
+    start: f64,
+    seed: (cw_math::Point3, cw_math::Vector3),
+    pivot: Option<cw_math::Point3>,
+    step: f64,
+    symmetric: bool,
+}
+impl PathPlacement {
+    fn new(comp: &Component, state: &PathPatternState) -> Option<Self> {
+        let path = crate::path_eval::PathEval::new(comp, &state.path)?;
+        let start = state.start_point * path.total;
+        let seed = path.at(start)?;
+        // Distance is a station measured from the selected end of the path.
+        let mut step = if state.is_flip_direction {
+            path.total - state.distance
+        } else {
+            state.distance
+        } - start;
+        if state.pattern_distance_type == PatternDistanceType::ExtentPatternDistanceType {
+            let intervals = if state.is_symmetric {
+                state.quantity / 2
+            } else {
+                state.quantity - 1
+            };
+            step /= intervals.max(1) as f64;
+        }
+        let pivot = state.is_orientation_along_path.then(|| {
+            state
+                .input_entities
+                .iter()
+                .find_map(|entity| match entity {
+                    PathPatternEntity::BRepBody(id) => {
+                        comp.body_geometry(*id).map(|b| b.bounding_box().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(seed.0)
+        });
+        Some(Self {
+            path,
+            start,
+            seed,
+            pivot,
+            step,
+            symmetric: state.is_symmetric,
+        })
+    }
+
+    pub(crate) fn placement(&self, id: u64) -> Option<cw_math::Matrix4> {
+        use cw_math::Matrix4;
+        let index = if !self.symmetric {
+            id as f64
+        } else if id.is_multiple_of(2) {
+            (id / 2) as f64
+        } else {
+            -(id.div_ceil(2) as f64)
+        };
+        let (point, tangent) = self.path.at(self.start + index * self.step)?;
+        let delta = point - self.seed.0;
+        let Some(pivot) = self.pivot else {
+            return Some(Matrix4::from_translation(delta));
+        };
+        let mut m = Matrix4::rotate_to(self.seed.1, tangent, None).ok()?;
+        m.set_translation(delta + (pivot - m.transform_point(pivot)));
+        Some(m)
+    }
+}
+
 impl PathPatternState {
     /// The state from an input and the settled request values.
     pub(crate) fn new(input: &PathPatternFeatureInput, quantity: i64, distance: f64) -> Self {
@@ -1095,11 +1166,16 @@ impl<'a> PathPatternFeature<'a> {
     #[must_use]
     pub fn pattern_elements(&self) -> Option<PatternElements> {
         let state = self.state()?;
-        Some(PatternElements::span(
+        let elements = PatternElements::span(
             self.feature,
             state.quantity.max(0) as u64,
             state.suppressed_element_ids.clone(),
-        ))
+        );
+        Some(if let Some(path) = PathPlacement::new(self.comp, state) {
+            elements.with_path(path)
+        } else {
+            elements
+        })
     }
 
     /// `resultFeatures -> ObjectCollection`: null for a parametric pattern. A
