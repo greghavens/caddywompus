@@ -765,6 +765,7 @@ mod tests {
         assert!(front.iter().all(|q| q.x >= -1e-12));
         let restored = merge_split(out, top, made[0], false);
         let m = measure(&restored).unwrap();
+        assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
         assert!(
             m.is_solid
                 && m.faces == 6
