@@ -109,7 +109,10 @@ fn sections(file: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
         .collect();
     let crc = word(&h, 104)?;
     h[104..].fill(0);
-    if !h.starts_with(b"AcFssFcAJMB") || crc32fast::hash(&h) != crc {
+    if length(&h, 52)?.checked_add(108)? > file.len()
+        || !h.starts_with(b"AcFssFcAJMB")
+        || crc32fast::hash(&h) != crc
+    {
         return None;
     }
     let map = system(file.get(256..)?.get(length(&h, 84)?..)?, 0x41630e3b)?;
