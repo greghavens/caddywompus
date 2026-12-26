@@ -43,7 +43,7 @@ impl Jog {
     }
 
     /// Insert both bends as one timeline operation.
-    pub fn add(self, timeline: &Timeline) -> Result<TimelineObject, SheetMetalError> {
+    pub fn add_to(self, timeline: &Timeline) -> Result<TimelineObject, SheetMetalError> {
         timeline.add_step(Rc::new(self))
     }
 }
@@ -154,7 +154,7 @@ mod tests {
             let before = bounds(&timeline);
             jog.angle = angle;
             jog.offset = offset;
-            let node = jog.add(&timeline).expect("jog");
+            let node = jog.add_to(&timeline).expect("jog");
             let after = bounds(&timeline);
             assert!((after[2] - offset.min(0.)).abs() < 1e-9, "{after:?}");
             assert!((after[5] - 0.25 - offset.max(0.)).abs() < 1e-9, "{after:?}");
@@ -186,7 +186,7 @@ mod tests {
                     radius: Some(radius),
                     ..jog.clone()
                 }
-                .add(&timeline)
+                .add_to(&timeline)
                 .is_err()
             );
             assert_eq!(bounds(&timeline), before);
