@@ -713,6 +713,14 @@ impl ComputeStep for CornerStep {
                 failures.insert(at, kind_failure);
             }
         }
+        if failures.is_empty()
+            && data.closure_type == CornerClosureTypes::TwoBend
+            && data.alignment == CornerClosureAlignmentTypes::SymmetricGap
+            && data.two_bend_shape == TwoBendReliefShapes::TrimToBend
+            && let (Some(a), Some(b)) = (data.dominant_edge, data.submissive_edge)
+        {
+            return geometry::close_corner(bodies, a, b, data.gap);
+        }
         match failures.as_slice() {
             [] => Ok(()),
             [only] => Err(SheetMetalError::Compute(only)),
@@ -1979,6 +1987,39 @@ mod tests {
                 failure::CORNER_NOT_ANALYSED,
                 failure::CORNER_SQUARE_RELIEF_TANGENT,
             ]))
+        );
+    }
+
+    #[test]
+    fn symmetric_gap_changes_the_solid_and_rolls_back() {
+        let (timeline, mut features) = flanged_corner();
+        let initial = crate::testing::body(&timeline).volume();
+        let (a, b) = corner_edges(&timeline);
+        let input = features
+            .create_corner_closure_feature_input(Some(a), Some(b))
+            .unwrap();
+        let feature = features.add(input).unwrap();
+        let body = crate::testing::body(&timeline);
+        assert!(
+            (body.volume() - 23.4111119687).abs() < 1e-8,
+            "{}",
+            body.volume()
+        );
+        assert_eq!(body.vertices().len(), 28);
+        assert!(feature.timeline_object().roll_to(true));
+        assert_eq!(crate::testing::body(&timeline).volume(), initial);
+        feature.set_gap(Some(real(0.1))).unwrap();
+        assert!(feature.timeline_object().roll_to(false));
+        let body = crate::testing::body(&timeline);
+        assert!(
+            (body.volume() - 23.4906614816).abs() < 1e-8,
+            "{}",
+            body.volume()
+        );
+        crate::testing::edge(
+            &timeline,
+            [10.1792893219, 6.25, -1.75],
+            [10.1792893219, 6.25, -0.25],
         );
     }
 }

@@ -3112,6 +3112,47 @@ pub(crate) fn classify_corner(
     Ok(CornerClosureTypes::Undefined)
 }
 
+/// Close perpendicular flange sides at their inner faces. At a symmetric
+/// corner the clearance runs along the diagonal between the two inner
+/// edges. Keep the ends of the cylindrical bends at the original width.
+pub(crate) fn close_corner(
+    bodies: &mut crate::timeline::BodySet,
+    first: EdgeRef,
+    second: EdgeRef,
+    gap: f64,
+) -> Result<(), SheetMetalError> {
+    let mut body = bodies
+        .take_copy(first.body())
+        .ok_or(SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?;
+    let a = panel_edge(&body, first)?;
+    let b = panel_edge(&body, second)?;
+    let point =
+        |e: &PanelEdge, w: f64, depth: f64| v3a(body.model_point(e.piece, e.point(e.s0, depth), w));
+    let outward = |e: &PanelEdge| point(e, 0., -1.) - point(e, 0., 0.);
+    let (u, v) = (outward(&a), outward(&b));
+    if u.dot(v).abs() > 1e-7
+        || !parallel(
+            edge_direction(&body, first)
+                .ok_or(SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?,
+            edge_direction(&body, second)
+                .ok_or(SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?,
+        )
+    {
+        return Ok(());
+    }
+    let reach = |e: &PanelEdge, other: &PanelEdge, axis: Vector3| {
+        let distance = |w| (point(other, w, 0.) - point(e, 0., 0.)).dot(axis);
+        distance(0.).min(distance(body.thickness)) - gap * std::f64::consts::FRAC_1_SQRT_2
+    };
+    let (da, db) = (reach(&a, &b, u), reach(&b, &a, v));
+    for (edge, extension) in [(&a, da), (&b, db)] {
+        if extension.abs() > EPS {
+            cut_back(&mut body, edge, edge.s0, edge.s1, -extension)?;
+        }
+    }
+    bodies.replace(body)
+}
+
 // ---------------------------------------------------------------------------
 // Lofted flange (§7)
 // ---------------------------------------------------------------------------
