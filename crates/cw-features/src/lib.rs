@@ -112,6 +112,7 @@ pub mod split;
 pub(crate) mod split_compute;
 pub mod stitch;
 pub mod surface_delete_face;
+mod sections;
 pub(crate) mod surface_ops;
 pub mod sweep;
 pub mod thicken;

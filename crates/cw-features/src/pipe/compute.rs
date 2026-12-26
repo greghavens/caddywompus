@@ -1,11 +1,10 @@
 //! Circular sections on straight and constant-curvature paths.
 use super::{
-    Component, FRACTION_SUM_TOL, FeatureError, FeatureOperations, PipeFeatureInput,
-    PipeSectionTypes, ValueInput,
+    Component, FRACTION_SUM_TOL, FeatureError, PipeFeatureInput, PipeSectionTypes, ValueInput,
 };
 use crate::body_ops::{BodyOutcome, InputSnapshot};
 use crate::brep_build::BodyBuilder;
-use crate::copy_ops::Work;
+
 use crate::path_eval::PathEval;
 use cw_brep::BRepBody;
 use cw_geom::{Curve3D, Cylinder, Plane, Surface, Torus};
@@ -124,9 +123,5 @@ pub(super) fn plan(
         }
     }
     let body = BRepBody::from_built_topology(builder.finish()?);
-    let mut work = Work::new(inputs);
-    work.apply(&body, input.operation, &input.participant_bodies)?;
-    let mut outcome = work.outcome(&[]);
-    outcome.new_component = input.operation == FeatureOperations::NewComponentFeatureOperation;
-    Ok(Some(outcome))
+    crate::sections::outcome(inputs, &body, input.operation, &input.participant_bodies).map(Some)
 }

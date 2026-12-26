@@ -1594,6 +1594,34 @@ fn build_swept(
     Ok(Some(b.finish()?))
 }
 
+/// A perpendicular sweep along a circular arc is a revolution of the section.
+pub(crate) fn arc_sweep(
+    comp: &Component,
+    items: &[RevolveProfileItem],
+    origin: Point3,
+    direction: Vector3,
+    angle: f64,
+    solid: bool,
+) -> Result<Option<cw_brep::BRepBody>, FeatureError> {
+    let Some(regions) = items
+        .iter()
+        .map(|item| resolve_region(comp, *item))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let axis = AxisLine { origin, direction };
+    Ok(build_swept(
+        &regions,
+        &axis,
+        0.,
+        angle,
+        (angle - std::f64::consts::TAU).abs() < 1e-8,
+        solid,
+    )?
+    .map(cw_brep::BRepBody::from_built_topology))
+}
+
 /// Rotates a vector about the unit axis `d`.
 fn rot_vec(v: Vector3, d: Vector3, angle: f64) -> Vector3 {
     let (s, c) = angle.sin_cos();
