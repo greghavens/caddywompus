@@ -3139,6 +3139,16 @@ mod loft_compute {
     }
 
     #[test]
+    fn round_to_square() {
+        let c = loft(vec![circle(0., 1.), square(2., 0., 1.)], true, false);
+        check_patch(
+            &bodies(&c)[0].1,
+            7.161905278812,
+            21.233303212714,
+            [6, 12, 8],
+        );
+    }
+    #[test]
     fn rotated_square() {
         let mut top = square(2., 0., 1.);
         let r = 2f64.sqrt();

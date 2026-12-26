@@ -148,6 +148,21 @@ pub(super) fn plan(
         {
             round(*a, *r, *b, 0., solid)?
         }
+        [Section::Circle(center, n, r), Section::Ring(ring)]
+        | [Section::Ring(ring), Section::Circle(center, n, r)]
+            if ring.len() >= 4
+                && newell(ring).normalized().cross(*n).length() < 1e-8
+                && (ring[0] - *center).dot(*n).abs() > 1e-8 =>
+        {
+            transition(
+                *center,
+                *n,
+                *r,
+                ring,
+                matches!(sections[0], Section::Circle(..)),
+                solid,
+            )?
+        }
         [Section::Ring(a), Section::Ring(b)] if a.len() == b.len() => {
             let mut rings = [a.clone(), b.clone()];
             align(&mut rings)?;
@@ -319,6 +334,111 @@ fn circular_patch(
         for (point, normal, edge, forward) in [(a, -axis, lo, false), (b, axis, hi, true)] {
             let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
             builder.face(shell, Surface::Plane(plane), &[vec![(edge, forward)]])?;
+        }
+    }
+    Ok(BRepBody::from_built_topology(builder.finish()?))
+}
+
+/// Match equal fractions of the circle's arc length and each polygon edge.
+/// The boundary edges remain exact arcs. The surface uses a polynomial
+/// representation of uniform angular motion so both rulings advance at
+/// constant speed. For a quarter turn the degree 18 Taylor remainder is
+/// below 5e-14 times the radius.
+fn transition(
+    center: Point3,
+    normal: Vector3,
+    radius: f64,
+    polygon: &[Point3],
+    circle_first: bool,
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties as Props};
+    const DEGREE: usize = 18;
+    let mut points = polygon.to_vec();
+    let n = points.len();
+    let mut axis = normal;
+    if (points[0] - center).dot(axis) < 0. {
+        axis = -axis;
+    }
+    if newell(&points).dot(axis) < 0. {
+        points.reverse();
+    }
+    let angle = std::f64::consts::TAU / n as f64;
+    let mut builder = BodyBuilder::new()?;
+    let shell = builder.shell(solid, false)?;
+    let mut circle = Vec::new();
+    let mut seams = Vec::new();
+    let first = points[0] - center;
+    let radial = (first - axis * first.dot(axis))
+        .try_normalized()
+        .ok_or(INVALID)?
+        * radius;
+    for (i, p) in points.iter().enumerate() {
+        let (s, c) = (angle * i as f64).sin_cos();
+        let q = center + radial * c + axis.cross(radial) * s;
+        circle.push(q);
+        seams.push(builder.line(q, *p)?);
+    }
+    let mut base = Vec::new();
+    let mut top = Vec::new();
+    let mut knots = vec![0.; DEGREE + 1];
+    knots.extend([1.; DEGREE + 1]);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let lo = builder.arc(center, axis, circle[i], circle[j])?;
+        let hi = builder.line(points[i], points[j])?;
+        base.push((lo, false));
+        top.push((hi, true));
+        let mut controls = Vec::new();
+        for k in 0..=DEGREE {
+            // Convert the power series to Bernstein coefficients. The
+            // coefficient of t^m at k is choose(k,m)/choose(degree,m).
+            let mut term = circle[i] - center;
+            let mut v = term;
+            for m in 1..=k {
+                term =
+                    axis.cross(term) * (angle * (k + 1 - m) as f64 / (m * (DEGREE + 1 - m)) as f64);
+                v = v + term;
+            }
+            controls.push(center + v);
+            controls.push(points[i] + (points[j] - points[i]) * (k as f64 / DEGREE as f64));
+        }
+        let patch = NurbsSurface::create(
+            DEGREE,
+            1,
+            DEGREE + 1,
+            2,
+            &controls,
+            &knots,
+            &LINE,
+            &[],
+            Props::OPEN,
+            Props::OPEN,
+        )
+        .map_err(|_| INVALID)?;
+        builder.face(
+            shell,
+            Surface::Nurbs(patch),
+            &[vec![
+                (lo, true),
+                (seams[j], true),
+                (hi, false),
+                (seams[i], false),
+            ]],
+        )?;
+    }
+    if solid {
+        base.reverse();
+        let mut caps = [(center, -axis, base), (points[0], axis, top)];
+        if !circle_first {
+            caps.reverse();
+        }
+        for (p, normal, edges) in caps {
+            builder.face(
+                shell,
+                Surface::Plane(cw_geom::Plane::create(p, normal).map_err(|_| INVALID)?),
+                &[edges],
+            )?;
         }
     }
     Ok(BRepBody::from_built_topology(builder.finish()?))
