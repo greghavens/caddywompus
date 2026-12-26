@@ -563,6 +563,7 @@ pub(crate) fn add_bend(
             start: at,
             extensions: [0.; 2],
             tear: [0.; 2],
+            weld_split: [0.; 2],
             along,
             across,
             length,

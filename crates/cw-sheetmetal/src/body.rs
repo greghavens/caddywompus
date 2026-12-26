@@ -351,6 +351,8 @@ pub(crate) struct Zone {
     pub(crate) extensions: [f64; 2],
     /// Distance across each flattened end where a tear meets its neighbour.
     pub(crate) tear: [f64; 2],
+    /// Angular position where a curved weld crosses the old panel end.
+    pub(crate) weld_split: [f64; 2],
     /// The width across: the bend allowance.
     pub(crate) width: f64,
     /// The signed bend angle (radians); positive folds toward `+w`.
@@ -378,46 +380,69 @@ impl Zone {
         ]
     }
     fn mean_length(&self) -> f64 {
-        if self.flattened {
-            return self.developed_length();
-        }
-        self.length + 0.5 * (self.extensions[0] + self.extensions[1])
+        self.integrated_length(self.flattened)
     }
     fn developed_length(&self) -> f64 {
+        self.integrated_length(true)
+    }
+    fn integrated_length(&self, flat: bool) -> f64 {
         let mut length = self.length;
         for i in 0..2 {
             let d = self.tear[i];
-            length += self.extensions[i]
-                * if d > EPS {
-                    1. - 0.5 * d / self.width
-                } else {
-                    0.5
-                };
+            let theta = self.angle.abs();
+            let factor = if self.weld_split[i] > 0. {
+                (1. - theta.cos()) / theta
+            } else if flat && d > EPS {
+                1. - 0.5 * d / self.width
+            } else {
+                0.5
+            };
+            length += self.extensions[i] * factor;
         }
         length
     }
     pub(crate) fn extension_at(&self, end: usize, fraction: f64) -> f64 {
         let d = self.tear[end];
         self.extensions[end]
-            * if d > EPS {
+            * if self.weld_split[end] > 0. {
+                (self.angle.abs() * fraction).sin()
+            } else if d > EPS {
                 (fraction * self.width / d).min(1.)
             } else {
                 fraction
             }
+    }
+    fn curved_end(&self, seg: Seg) -> Option<usize> {
+        let (u, v) = self.local(seg.start());
+        let (x, y) = self.local(seg.end());
+        let end = usize::from(v + y > self.length);
+        ((u - x).abs() > EPS && self.weld_split[end] > 0.).then_some(end)
     }
     /// The zone's boundary, counter-clockwise: start line, side, end line, side.
     pub(crate) fn boundary(&self) -> Vec<Seg> {
         let c = self.corners();
         // The two developed tear ends meet along their common diagonal.
         let mut outline = vec![c[0], c[1]];
-        if self.flattened && self.tear[1] > EPS {
+        if self.weld_split[1] > 0. {
+            let f = self.weld_split[1] / self.angle.abs();
+            outline.push(
+                c[1].add(self.along.scale(self.extension_at(1, f)))
+                    .add(self.across.scale(self.width * f)),
+            );
+        } else if self.flattened && self.tear[1] > EPS {
             outline.push(
                 c[1].add(self.along.scale(self.extensions[1]))
                     .add(self.across.scale(self.tear[1])),
             );
         }
         outline.extend([c[2], c[3]]);
-        if self.flattened && self.tear[0] > EPS {
+        if self.weld_split[0] > 0. {
+            let f = self.weld_split[0] / self.angle.abs();
+            outline.push(
+                c[0].sub(self.along.scale(self.extension_at(0, f)))
+                    .add(self.across.scale(self.width * f)),
+            );
+        } else if self.flattened && self.tear[0] > EPS {
             outline.push(
                 c[0].sub(self.along.scale(self.extensions[0]))
                     .add(self.across.scale(self.tear[0])),
@@ -1658,16 +1683,35 @@ impl Generator<'_> {
         let across = v3(frame.apply_vector([z.across.x, z.across.y, 0.]));
         let up = v3(frame.apply_vector([0., 0., z.angle.signum()]));
         let radius = z.rho(w, t);
+        let curved = z.curved_end(a.seg);
         for i in 0..=spans {
             let f = i as f64 / spans as f64;
             if i > 0 && i < spans {
                 knots.extend([f; 5]);
             }
-            let p = p3(self.world(a.piece, a.seg.at(f), w));
-            let (sin, cos) = (z.angle.abs() * u0 / z.width + sweep * f).sin_cos();
-            let velocity =
-                (across * cos + up * sin) * (radius * step) + along * ((v1 - v0) / spans as f64);
-            let acceleration = (up * cos - across * sin) * (radius * step * step);
+            let phi = z.angle.abs() * u0 / z.width + sweep * f;
+            let (sin, cos) = phi.sin_cos();
+            let mut p = p3(self.world(a.piece, a.seg.at(f), w));
+            let (ds, dds) = if let Some(end) = curved {
+                let sign = if end == 0 { -1. } else { 1. };
+                let amplitude = sign * z.extensions[end];
+                let at = if end == 0 { 0. } else { z.length };
+                p += along * (at + amplitude * sin - (v0 + (v1 - v0) * f));
+                (amplitude * cos * step, -amplitude * sin * step * step)
+            } else {
+                ((v1 - v0) / spans as f64, 0.)
+            };
+            let (velocity, acceleration) = if z.is_bent() {
+                (
+                    (across * cos + up * sin) * (radius * step) + along * ds,
+                    (up * cos - across * sin) * (radius * step * step) + along * dds,
+                )
+            } else {
+                (
+                    across * ((u1 - u0) / spans as f64) + along * ds,
+                    along * dds,
+                )
+            };
             if i > 0 {
                 points.extend([p - velocity * 0.4 + acceleration * 0.05, p - velocity * 0.2]);
             }
@@ -1701,7 +1745,7 @@ impl Generator<'_> {
             (Piece::Zone(z), Seg::Line { a: p, b: q }) => {
                 let (tp, sp) = z.local(p);
                 let (tq, sq) = z.local(q);
-                if !z.is_bent() || (tp - tq).abs() < EPS * 10.0 {
+                if (!z.is_bent() && z.curved_end(a.seg).is_none()) || (tp - tq).abs() < EPS * 10.0 {
                     // Along the bend line, or a flat zone: straight.
                     line(start, end)?
                 } else if (sp - sq).abs() < EPS * 10.0 {
@@ -2261,6 +2305,14 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
             // The weld leaves separate cut faces on the folded bend,
             // including at its straight end. Flattening removes the splits.
             let piece = |i: usize| &body.pieces[segs[outline[i]].piece];
+            if segs[outline[a]].piece == segs[outline[b]].piece
+                && matches!(
+                    (&surfaces[a].0, &surfaces[b].0),
+                    (Surface::Nurbs(_), Surface::Nurbs(_))
+                )
+            {
+                return true;
+            }
             let weld = |p: &Piece| matches!(p,Piece::Zone(z) if z.is_bent()&&z.extensions!=[0.;2]);
             !(weld(piece(a)) || weld(piece(b))) && same_side_surface(&surfaces[a], &surfaces[b])
         };
@@ -2385,12 +2437,23 @@ fn side_face_surface(
         return Ok((Surface::Cylinder(cyl), sweep < 0.0, None));
     }
     if let Piece::Zone(z) = &g.body.pieces[a.piece]
-        && z.is_bent()
+        && (z.is_bent() || z.curved_end(a.seg).is_some())
     {
         let (u, v) = z.local(a.seg.start());
         let (x, y) = z.local(a.seg.end());
         if (u - x).abs() > EPS * 10. && (v - y).abs() > EPS * 10. {
             use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Props};
+            let mut whole = a.clone();
+            if let Some(end) = z.curved_end(a.seg) {
+                let c = z.corners();
+                let (p, q) = (c[end], c[3 - end]);
+                whole.seg = if x > u {
+                    Seg::Line { a: p, b: q }
+                } else {
+                    Seg::Line { a: q, b: p }
+                };
+            }
+            let a = &whole;
             let (lo, knots) = g.bend_trim(a, z, 0.);
             let (hi, _) = g.bend_trim(a, z, t);
             let points: Vec<_> = lo.into_iter().zip(hi).flat_map(|(p, q)| [p, q]).collect();
@@ -2619,6 +2682,7 @@ mod tests {
             length: 10.0,
             extensions: [0.; 2],
             tear: [0.; 2],
+            weld_split: [0.; 2],
             width,
             angle: -PI / 2.0,
             radius: r,
