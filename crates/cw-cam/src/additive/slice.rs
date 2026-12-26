@@ -358,3 +358,66 @@ pub fn write_cli(
     }
     write!(out, "$$GEOMETRYEND\r\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DesignModel, InMemoryModel};
+    use cw_math::Point3;
+    fn block(lo: f64, hi: f64) -> Mesh {
+        let mut model = InMemoryModel::new();
+        let id = model.add_box_body("box", Point3::new(lo, lo, 0.), Point3::new(hi, hi, 1.3));
+        model.print_mesh(&id).unwrap().0
+    }
+    #[test]
+    fn plane_ties_and_residual_batch() {
+        let mut mesh = block(0., 1.);
+        let stack = slice(&mesh, 0.2, None).unwrap();
+        assert_eq!(stack.first, 1);
+        assert_eq!(stack.layers.len(), 65);
+        for l in &stack.layers {
+            assert_eq!(l.contours.len(), 1);
+            assert!(l.contours[0].closed);
+            assert!((l.contours[0].signed_area() - 100.).abs() < 1e-4);
+        }
+        let stack = slice(&mesh, 1., Some([-1., 14.])).unwrap();
+        assert!(stack.layers[0].contours.is_empty());
+        assert!(stack.layers[14].contours.is_empty());
+        assert!(!stack.layers[13].contours.is_empty());
+        mesh.faces.truncate(5);
+        let stack = slice(&mesh, 1., Some([0., 1.])).unwrap();
+        assert!(!stack.layers[0].contours[0].closed);
+        assert!(slice(&mesh, 0., None).is_err());
+        mesh.faces.push([0, 1, 99]);
+        assert!(slice(&mesh, 1., None).is_err());
+    }
+    #[test]
+    fn hole_hatching_and_merged_layer_records() {
+        let mut mesh = block(0., 1.);
+        let hole = block(0.2, 0.8);
+        mesh.nodes.extend(hole.nodes);
+        mesh.faces.extend(
+            hole.faces
+                .into_iter()
+                .map(|[a, b, c]| [a + 8, c + 8, b + 8]),
+        );
+        let mut a = slice(&mesh, 1., Some([0., 2.])).unwrap();
+        let l = &mut a.layers[1];
+        assert_eq!(l.contours.len(), 2);
+        assert!((l.contours.iter().map(Contour::signed_area).sum::<f32>() - 64.).abs() < 0.001);
+        l.hatch(1., 0.).unwrap();
+        assert_eq!(l.hatches.len(), 16);
+        let length: f32 = l.hatches.iter().map(|[a, b]| (b[0] - a[0]).abs()).sum();
+        assert!((length - 64.).abs() < 1e-4);
+        let b = slice(&block(0., 1.), 1., Some([1., 3.])).unwrap();
+        let mut bytes = Vec::new();
+        write_cli(&mut bytes, &[("ring", &a), ("", &b)]).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("$$LABEL/1,Part1\r\n"));
+        assert_eq!(text.matches("$$LAYER/").count(), 3);
+        assert!(text.contains("$$POLYLINE/0,0,"));
+        assert!(text.contains("$$POLYLINE/1,1,"));
+        assert!(text.contains("$$HATCHES/0,16,"));
+        assert!(text.ends_with("$$GEOMETRYEND\r\n"));
+    }
+}
