@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+kurbo = "0.13.2"
 cw-translators = { path = "../cw-translators" }
 cw-math = { path = "../cw-math" }
 tempfile = "3.27.0"

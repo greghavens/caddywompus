@@ -2197,6 +2197,7 @@ dependencies = [
  "cw-translators",
  "cw-zip",
  "fancy-regex",
+ "kurbo",
  "roxmltree",
  "rusqlite",
  "serde_json",
