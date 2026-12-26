@@ -74,6 +74,95 @@ pub struct HoleGroupActionMapping {
     pub modifications: Vec<HoleGroupsModification>,
 }
 
+impl HoleManagerOptions {
+    fn parameter_xml(&self) -> Element {
+        let mut table = Element::new("OptionsPars");
+        for (key, expression) in [
+            (
+                "templateLibraryLocation",
+                crate::params::quote(&self.template_library_location),
+            ),
+            ("machiningTypes", self.machining_types.to_string()),
+            (
+                "onlyIncludeTemplatesWithPriority",
+                self.only_include_templates_with_priority.to_string(),
+            ),
+            (
+                "displayTemplateColors",
+                self.display_template_colors.to_string(),
+            ),
+            (
+                "includePartialHoles",
+                self.include_partial_holes.to_string(),
+            ),
+            ("limitHoleDiameter", self.limit_hole_diameter.to_string()),
+            (
+                "maximumHoleDiameter",
+                format!("{}mm", self.maximum_hole_diameter),
+            ),
+        ] {
+            table
+                .children
+                .push(Element::new(&format!("holemanager_{key}")).attr("expression", expression));
+        }
+        table
+    }
+    fn read_parameters(table: &Element) -> Result<Self, ModificationError> {
+        use crate::expr::{Unit, eval::evaluate_str};
+        let mut opts = Self::default();
+        for param in &table.children {
+            let Some(name) = param
+                .get("name")
+                .unwrap_or(&param.name)
+                .strip_prefix("holemanager_")
+            else {
+                continue;
+            };
+            let field = |key| {
+                param
+                    .get(key)
+                    .or_else(|| param.find(key).map(|e| e.text.as_str()))
+            };
+            let Some(text) = field("expression")
+                .filter(|s| !s.is_empty())
+                .or_else(|| field("value"))
+            else {
+                continue;
+            };
+            let flag = || match text.trim() {
+                "1" => Ok(true),
+                "0" => Ok(false),
+                s => evaluate_str(s, None)
+                    .as_bool()
+                    .ok_or(ModificationError::Invalid),
+            };
+            match name {
+                "templateLibraryLocation" => {
+                    opts.template_library_location = evaluate_str(text, None)
+                        .as_str()
+                        .unwrap_or(text)
+                        .to_string()
+                }
+                "machiningTypes" => opts.machining_types = stoi(text)?,
+                "onlyIncludeTemplatesWithPriority" => {
+                    opts.only_include_templates_with_priority = flag()?
+                }
+                "displayTemplateColors" => opts.display_template_colors = flag()?,
+                "includePartialHoles" => opts.include_partial_holes = flag()?,
+                "limitHoleDiameter" => opts.limit_hole_diameter = flag()?,
+                "maximumHoleDiameter" => {
+                    opts.maximum_hole_diameter = evaluate_str(text, Some(Unit::Mm))
+                        .as_f64()
+                        .filter(|d| d.is_finite())
+                        .ok_or_else(|| ModificationError::Number(text.into()))?
+                }
+                _ => {}
+            }
+        }
+        Ok(opts)
+    }
+}
+
 impl HoleGroupActionMapping {
     /// `getMatchingGroupIndices`: the entries whose signature fits every hole of the group
     /// (turned round where needed), in order.
@@ -123,6 +212,9 @@ impl HoleGroupActionMapping {
             entries = entries.child(g);
         }
         root = root.child(entries);
+        if let Some(opts) = &self.options {
+            root = root.child(opts.parameter_xml());
+        }
         if self.model_selection == Some(ModelSelectionMode::SelectedModels)
             && !self.model_bodies.is_empty()
         {
@@ -184,6 +276,7 @@ impl HoleGroupActionMapping {
                         });
                     }
                 }
+                "OptionsPars" => m.options = Some(HoleManagerOptions::read_parameters(c)?),
                 "ModelBodies" => {
                     for b in c.find_all("Body") {
                         let r = match b.get("RefId") {
@@ -212,6 +305,40 @@ mod tests {
     use super::*;
     use crate::holes::modification::ModificationKind;
     use crate::holes::modification::tests::bore;
+
+    #[test]
+    fn persisted_options_keep_explicit_false_and_units() {
+        let opts = HoleManagerOptions {
+            template_library_location: "local://A & B/it's".into(),
+            machining_types: 5,
+            only_include_templates_with_priority: true,
+            display_template_colors: false,
+            include_partial_holes: true,
+            limit_hole_diameter: true,
+            maximum_hole_diameter: 8.35,
+        };
+        let mapping = HoleGroupActionMapping {
+            options: Some(opts.clone()),
+            ..Default::default()
+        };
+        let xml = mapping.to_xml().unwrap().to_document();
+        let read = |s| {
+            HoleGroupActionMapping::from_xml(&crate::xml::parse(s).unwrap())
+                .unwrap()
+                .options
+        };
+        assert_eq!(read(&xml), Some(opts));
+        assert_eq!(read("<HoleData/>"), None);
+        let partial=read(r#"<HoleData><OptionsPars><parameter name="holemanager_maximumHoleDiameter" expression="0.5in"/><holemanager_displayTemplateColors value="0"/></OptionsPars></HoleData>"#).unwrap();
+        assert_eq!(
+            partial,
+            HoleManagerOptions {
+                maximum_hole_diameter: 12.7,
+                display_template_colors: false,
+                ..Default::default()
+            }
+        );
+    }
 
     #[test]
     fn hole_data_round_trips_and_skips_groups_without_action() {
