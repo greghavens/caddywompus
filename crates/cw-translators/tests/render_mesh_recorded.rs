@@ -68,16 +68,21 @@ fn recorded(path: &Path) -> Vec<[Point3; 3]> {
         .collect()
 }
 
-/// The first stored body of a design, meshed with the render's settings at its level of
+/// The current body of a design, meshed with the render's settings at its level of
 /// detail: surface tolerance 1/8192 of the body's box diagonal, normal tolerance 30°,
 /// edges at most 5% of the diagonal and grid cells of aspect at most 25.
 fn meshed(path: &Path) -> Vec<[Point3; 3]> {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let zip = ZipArchive::new(&bytes).expect("a design archive");
-    let smb = zip
-        .entries()
-        .iter()
-        .find(|e| e.name().is_some_and(|n| n.ends_with(".smb")))
+    // A design with feature history keeps its current body in the history file's entity
+    // section; one without keeps it in the plain body file.
+    let named = |ext: &str| {
+        zip.entries()
+            .iter()
+            .find(|e| e.name().is_some_and(|n| n.ends_with(ext)))
+    };
+    let smb = named(".smbh")
+        .or_else(|| named(".smb"))
         .map(|e| zip.read(e).expect("readable").into_owned())
         .expect("a stored body");
     let bodies = acis::read_bodies(&smb).expect("the body reads");

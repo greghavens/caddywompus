@@ -16,7 +16,8 @@ use crate::util::similarity4;
 /// A sphere (Fusion's `Sphere`).
 ///
 /// `S(u, v) = origin + r·cos u·(cos v·X + sin v·Y) + r·sin u·Z` with `(X, Y, Z)` the world
-/// axes (see [`SPHERE_AXIS`](crate::conventions::SPHERE_AXIS)): `u` is the latitude in
+/// axes (see [`SPHERE_AXIS`](crate::conventions::SPHERE_AXIS)), or the sphere's own axes
+/// for one made with [`Sphere::with_axes`]: `u` is the latitude in
 /// `[−π/2, π/2]` with the poles as singular values, `v` the longitude in `[−π, π]`
 /// (periodic, seam opposite `X`). The normal points outward.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +36,61 @@ impl Sphere {
             return Err(GeomError::InternalValidation("radius must not be negative"));
         }
         Ok(Self::build(origin, radius))
+    }
+
+    /// Creates the sphere on its own axes: `pole` is the direction of latitude π/2 and
+    /// `reference` the direction of zero longitude (made perpendicular to the pole). With
+    /// `reversed_longitude` the longitude runs the other way round the pole, from the
+    /// reference direction towards `reference × pole` instead of `pole × reference`.
+    ///
+    /// # Errors
+    /// An internal validation error for a negative or NaN radius, a pole of zero length,
+    /// or a reference direction parallel to the pole.
+    pub fn with_axes(
+        origin: Point3,
+        radius: f64,
+        pole: Vector3,
+        reference: Vector3,
+        reversed_longitude: bool,
+    ) -> Result<Self, GeomError> {
+        if radius < 0.0 || radius.is_nan() {
+            return Err(GeomError::InternalValidation("radius must not be negative"));
+        }
+        let z = pole
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation("the pole must not be zero"))?;
+        let x = (reference - z * reference.dot(z)).try_normalized().ok_or(
+            GeomError::InternalValidation(
+                "the reference direction must not be parallel to the pole",
+            ),
+        )?;
+        let mut frame = Frame::from_axes(origin, z, x);
+        if reversed_longitude {
+            frame.y = -frame.y;
+        }
+        Ok(Self { frame, radius })
+    }
+
+    /// The direction of latitude π/2.
+    #[inline]
+    #[must_use]
+    pub fn pole(&self) -> Vector3 {
+        self.frame.z
+    }
+
+    /// The direction of zero latitude and zero longitude.
+    #[inline]
+    #[must_use]
+    pub fn reference_direction(&self) -> Vector3 {
+        self.frame.x
+    }
+
+    /// Whether the longitude runs from the reference direction towards
+    /// `reference × pole` (the other way round from [`Sphere::create`]'s spheres).
+    #[inline]
+    #[must_use]
+    pub fn longitude_reversed(&self) -> bool {
+        self.frame.z.cross(self.frame.x).dot(self.frame.y) < 0.0
     }
 
     fn build(origin: Point3, radius: f64) -> Self {

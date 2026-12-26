@@ -589,9 +589,13 @@ impl Records {
                     let (o, r) = s.get_data();
                     f.push(lit(pos(o)));
                     f.push(lit(Field::Real(r)));
-                    f.push(lit(dir(Vector3::new(1.0, 0.0, 0.0))));
-                    f.push(lit(dir(Vector3::new(0.0, 0.0, 1.0))));
-                    f.push(lit(Field::Bool(false, "forward_v", "reverse_v")));
+                    f.push(lit(dir(s.reference_direction())));
+                    f.push(lit(dir(s.pole())));
+                    f.push(lit(Field::Bool(
+                        s.longitude_reversed(),
+                        "forward_v",
+                        "reverse_v",
+                    )));
                     tail(&mut f);
                     (
                         "sphere-surface",

@@ -17,6 +17,7 @@ use super::geometry::trim_curve;
 use crate::acis::layout::{self, Version};
 use crate::acis::model::{Cursor, Decoded, RawRecord, Tok, bad};
 use crate::acis::{AcisError, Result};
+use crate::header::{FUSION_UNITS, HISTORY_FLAG, history_units};
 
 /// A placement applied to everything a body holds: its transform record and the file's
 /// unit, as `p ↦ ((p·A)·s + t)·u`.
@@ -145,7 +146,16 @@ impl<'a> Reader<'a> {
     }
 
     fn place(&self, transform: i64) -> Result<Place> {
-        let u = self.d.header.units / 10.0;
+        let h = &self.d.header;
+        // A body saved with its modelling history carries the writing kernel's version
+        // where the units go; its model unit is the centimetre like any other stored body.
+        let version_in_units =
+            h.flags & HISTORY_FLAG != 0 && h.units == history_units(h.kernel.as_bytes());
+        let u = if version_in_units {
+            FUSION_UNITS / 10.0
+        } else {
+            h.units / 10.0
+        };
         let mut p = Place {
             rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             t: [0.0; 3],
@@ -611,7 +621,17 @@ impl Build<'_, '_> {
             "sphere-surface" => {
                 let center = pl.point(c.vec3()?);
                 let radius = c.real()?;
-                let s = Sphere::create(center, pl.length(radius.abs())).map_err(geom)?;
+                // The direction of zero longitude, then the pole: the faceter lays its
+                // latitude and longitude lines on these axes.
+                let reference = pl.dir(c.vec3()?);
+                let pole = pl.dir(c.vec3()?);
+                let mut reversed = c.logical("forward_v", "reverse_v")?;
+                if pl.mirrors() {
+                    reversed = !reversed;
+                }
+                let s =
+                    Sphere::with_axes(center, pl.length(radius.abs()), pole, reference, reversed)
+                        .map_err(geom)?;
                 let sign = if radius < 0.0 { -1.0 } else { 1.0 };
                 Ok(FaceSurface {
                     surface: Surface::Sphere(s),

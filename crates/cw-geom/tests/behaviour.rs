@@ -1277,3 +1277,45 @@ fn polyline_intersections_follow_the_segments() {
         "{h:?}"
     );
 }
+
+/// A sphere on its own axes: zero latitude and longitude on the reference direction, the
+/// pole at latitude π/2, and longitude π/2 towards `pole × reference` (or the other way
+/// with the longitude reversed). The reference direction is made perpendicular to the pole.
+#[test]
+fn sphere_on_its_own_axes() {
+    let o = p3(1.0, -2.0, 0.5);
+    let s3 = 3.0_f64.sqrt();
+    let reference = v3(-1.0, -1.0, 1.0) * (1.0 / s3);
+    let pole = v3(1.0, -2.0, -1.0) * (1.0 / 6.0_f64.sqrt());
+    let at = |s: &Sphere, u: f64, v: f64| s.evaluate(p2(u, v), 0).unwrap().point;
+    let close = |a: Point3, b: Point3| a.distance_to(b) < 1e-12;
+    for reversed in [false, true] {
+        // A reference direction leaning towards the pole is straightened.
+        let s = Sphere::with_axes(o, 2.0, pole * 3.0, reference + pole * 0.25, reversed).unwrap();
+        assert!((s.reference_direction() - reference).length() < 1e-12);
+        assert!((s.pole() - pole).length() < 1e-12);
+        assert_eq!(s.longitude_reversed(), reversed);
+        assert!(close(at(&s, 0.0, 0.0), o + reference * 2.0));
+        assert!(close(at(&s, FRAC_PI_2, 0.7), o + pole * 2.0));
+        let side = if reversed {
+            reference.cross(pole)
+        } else {
+            pole.cross(reference)
+        };
+        assert!(close(at(&s, 0.0, FRAC_PI_2), o + side * 2.0));
+        // Parameters come back from their points, and the normal points outwards.
+        for (u, v) in [(0.3, -2.0), (-1.1, 0.4), (0.9, 3.0)] {
+            let q = at(&s, u, v);
+            let back = s.parameter_at_point(q).unwrap();
+            assert!(
+                (back.x - u).abs() < 1e-12 && (back.y - v).abs() < 1e-12,
+                "{back:?}"
+            );
+            let n = s.normal_at_parameter(p2(u, v)).unwrap();
+            assert!((n - (q - o) * 0.5).length() < 1e-12);
+        }
+    }
+    internal(Sphere::with_axes(o, 1.0, Vector3::ZERO, reference, false).unwrap_err());
+    internal(Sphere::with_axes(o, 1.0, pole, pole * 2.0, false).unwrap_err());
+    internal(Sphere::with_axes(o, -1.0, pole, reference, false).unwrap_err());
+}

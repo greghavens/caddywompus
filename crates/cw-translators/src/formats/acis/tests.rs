@@ -512,3 +512,74 @@ fn a_reversed_plane_turns_its_first_direction() {
     assert!((r.v_direction() - p.v_direction()).length() < 1e-15);
     assert!((r.normal() + p.normal()).length() < 1e-15);
 }
+
+/// A sphere turned off the world axes keeps its own axes through a save and a read, in text
+/// and binary: the faceter lays its latitude and longitude lines on them.
+#[test]
+fn a_sphere_keeps_its_axes() {
+    let mut body = TemporaryBRepManager::get()
+        .create_sphere(Point3::new(1.0, 2.0, -1.0), 0.5)
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(1.1, Vector3::new(1.0, -2.0, 0.5));
+    TemporaryBRepManager::get()
+        .transform(Some(&mut body), Some(turn))
+        .unwrap();
+    let axes = |b: &BRepBody| {
+        let topo = b.topology();
+        let spheres: Vec<(Vector3, Vector3, bool)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Sphere(s) => {
+                    Some((s.pole(), s.reference_direction(), s.longitude_reversed()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spheres.len(), 1);
+        spheres[0]
+    };
+    let (pole, reference, reversed) = axes(&body);
+    assert!(
+        (pole - Vector3::new(0.0, 0.0, 1.0)).length() > 0.1,
+        "{pole:?}"
+    );
+    assert!(!reversed);
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (p, r, rev) = axes(&back[0]);
+            assert!((p - pole).length() < 1e-12, "{version} {form}: {p:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
+            assert!(!rev, "{version} {form}");
+        }
+    }
+}
+
+/// A body saved with its modelling history carries the writing kernel's version where the
+/// units go (80 for kernel 232.8): it is read in centimetres like any other stored body. A
+/// history header with some other units value is still read in those units.
+#[test]
+fn a_history_header_does_not_rescale_the_body() {
+    let b = unit_box();
+    let t = sat_text(std::slice::from_ref(&b), &opts(232)).unwrap();
+    let units = "\n10 9.999999999999999547e-07";
+    assert!(t.starts_with("23200 0 2 2 ") && t.contains(units), "{t}");
+    let with = |flags: &str, value: &str| {
+        let s = t
+            .replacen("23200 0 2 2 ", &format!("23200 0 2 {flags} "), 1)
+            .replacen(units, &format!("\n{value} 9.999999999999999547e-07"), 1);
+        let back = read_bodies(s.as_bytes()).unwrap();
+        let bb = back[0].bounding_box();
+        (bb.min, bb.max)
+    };
+    let (min, max) = with("2", "10");
+    let (hmin, hmax) = with("3", "80");
+    assert!(hmin.distance_to(min) < 1e-12 && hmax.distance_to(max) < 1e-12);
+    let (smin, smax) = with("3", "20");
+    assert!(smin.distance_to(Point3::new(min.x * 2.0, min.y * 2.0, min.z * 2.0)) < 1e-12);
+    assert!(smax.distance_to(Point3::new(max.x * 2.0, max.y * 2.0, max.z * 2.0)) < 1e-12);
+}
