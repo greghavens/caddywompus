@@ -8,7 +8,7 @@
 //! motion since the previous placement), safety distances that turn near misses into
 //! proximity events, and an event list in pair order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Engine options of machine simulation (`mwSimulationOptions`).
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +214,7 @@ pub struct BoxPart {
 #[derive(Clone, Debug)]
 struct CheckedObject {
     parts: Vec<BoxPart>,
+    ignored: BTreeSet<i32>,
     offset: [f64; 3],
     previous_offset: [f64; 3],
     enabled: bool,
@@ -390,6 +391,7 @@ impl CollisionChecker {
             id,
             CheckedObject {
                 parts,
+                ignored: BTreeSet::new(),
                 offset: [0.0; 3],
                 previous_offset: [0.0; 3],
                 enabled: true,
@@ -412,6 +414,49 @@ impl CollisionChecker {
             .get_mut(&id)
             .map(|o| o.enabled = enabled)
             .is_some()
+    }
+
+    /// Replace the ignored component IDs on an aggregate object. Returns
+    /// false without changing the filter if any ID is unknown.
+    pub fn set_ignore_object_parts(&mut self, id: i32, components: &[i32]) -> bool {
+        let Some(o) = self.objects.get_mut(&id) else {
+            return false;
+        };
+        if components
+            .iter()
+            .any(|c| !o.parts.iter().any(|p| p.component_id == *c))
+        {
+            return false;
+        }
+        o.ignored = components.iter().copied().collect();
+        true
+    }
+
+    /// Apply one simultaneous placement change and check all enabled pairs.
+    /// Unlisted objects remain stationary throughout this step.
+    ///
+    /// # Errors
+    /// Unknown or repeated object IDs and nonfinite offsets leave the scene
+    /// and the previous event report unchanged.
+    pub fn simulate_motion(&mut self, positions: &[(i32, [f64; 3])]) -> crate::CamResult<bool> {
+        let mut seen = BTreeSet::new();
+        for &(id, offset) in positions {
+            if !seen.insert(id)
+                || !self.objects.contains_key(&id)
+                || !offset.iter().all(|x| x.is_finite())
+            {
+                return Err(crate::CamError::bad_call("invalid machine placement"));
+            }
+        }
+        for object in self.objects.values_mut() {
+            object.previous_offset = object.offset;
+        }
+        for &(id, offset) in positions {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.offset = offset;
+            }
+        }
+        Ok(self.check_collision(false))
     }
 
     /// Moves an object; the previous placement is kept for dynamic checks.
@@ -519,10 +564,18 @@ impl CollisionChecker {
         if !a.enabled || !b.enabled || !p.enabled {
             return;
         }
-        for pa in &a.parts {
+        for pa in a
+            .parts
+            .iter()
+            .filter(|p| !a.ignored.contains(&p.component_id))
+        {
             let mut best = f64::INFINITY;
             let mut witness = None;
-            for pb in &b.parts {
+            for pb in b
+                .parts
+                .iter()
+                .filter(|p| !b.ignored.contains(&p.component_id))
+            {
                 let (ao, bo) = if mode == 0 {
                     (a.offset, b.offset)
                 } else {
@@ -539,6 +592,9 @@ impl CollisionChecker {
                     best = distance;
                     witness = self.witness_points.then(|| overlap_centre(pa, ao, pb, bo));
                 }
+            }
+            if !best.is_finite() {
+                continue;
             }
             if best <= self.tolerance {
                 out.push(CollisionEvent::Collision {
@@ -832,5 +888,26 @@ mod tests {
             panic!("expected near miss")
         };
         assert!((left_margin - 2f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn motion_does_not_repeat_previous_sweeps_and_filters_both_objects() -> crate::CamResult<()> {
+        let mut c = CollisionChecker::new();
+        c.add_object(1, vec![cube(10, 0., 1.), cube(11, 0., 1.)]);
+        c.add_object(2, vec![cube(20, 0., 1.)]);
+        c.add_collision_pair(1, 2);
+        c.set_check_mode(1);
+        assert!(c.set_ignore_object_parts(1, &[11]));
+        assert!(!c.set_ignore_object_parts(1, &[9]));
+        assert!(c.simulate_motion(&[(2, [5., 0., 0.])])?);
+        assert_eq!(c.events().len(), 1);
+        assert!(c.simulate_motion(&[(2, [0.; 3]), (3, [0.; 3])]).is_err());
+        assert_eq!(c.events().len(), 1);
+        assert!(!c.simulate_motion(&[(1, [0.5, 0., 0.])])?);
+        assert!(c.set_ignore_object_parts(2, &[20]));
+        assert!(!c.simulate_motion(&[(2, [0.; 3])])?);
+        assert!(c.set_ignore_object_parts(2, &[]));
+        assert!(c.simulate_motion(&[])?);
+        Ok(())
     }
 }
