@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod session;
+
 pub type Values = BTreeMap<String, Value>;
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -71,7 +73,10 @@ pub struct Module {
 }
 
 #[derive(Debug, Default)]
-pub struct Registry(BTreeMap<String, Module>);
+pub struct Registry(
+    BTreeMap<String, Module>,
+    Option<std::cell::RefCell<session::Monitor>>,
+);
 impl Registry {
     pub fn register(&mut self, package: &str, kind: &str, module: Module) -> Result<()> {
         if kind.is_empty() {
@@ -356,6 +361,25 @@ impl<'g> Run<'g> {
         if self.cache.contains_key(id) {
             return Ok(());
         }
+        if let Some(observer) = &self.registry.1 {
+            observer.borrow_mut().checkpoint()?;
+        }
+        let start = std::time::Instant::now();
+        let result = self.compute(id);
+        if self.suspend.is_none()
+            && let Some(observer) = &self.registry.1
+        {
+            observer.borrow_mut().record(
+                id,
+                self.nodes.get(id).copied(),
+                start.elapsed(),
+                self.cache.get(id),
+                result.as_ref().err(),
+            );
+        }
+        result
+    }
+    fn compute(&mut self, id: &str) -> Result<()> {
         if self.pending.len() >= 128 || !self.pending.insert(id.into()) {
             return Err(format!("cyclic or excessively deep dependency at {id}"));
         }
