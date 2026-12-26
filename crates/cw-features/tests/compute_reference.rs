@@ -3378,3 +3378,109 @@ fn web_extends_to_the_wall_and_changes_direction() {
     WebFeature::set_to_next_extent(&mut c, id).unwrap();
     check_wall(&c, 1.);
 }
+
+mod emboss_compute {
+    use super::*;
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{EmbossFeatures, FeatureId, ValueInput, add_emboss};
+    use std::f64::consts::PI;
+    fn polygon(points: &[(f64, f64)]) -> ProfileShape {
+        ProfileShape::Polygon {
+            points: points
+                .iter()
+                .map(|(x, y)| Point3::new(*x, *y, 0.))
+                .collect(),
+            closed: true,
+        }
+    }
+    fn raised(shapes: Vec<ProfileShape>, depth: f64, rot: f64, h: f64) -> (Component, FeatureId) {
+        let mut c = Component::new();
+        let body = std_box();
+        let top = body
+            .faces()
+            .into_iter()
+            .find(|f| {
+                cw_features::body_ops::face_outer_polyline(&body, *f)
+                    .is_some_and(|p| p.iter().all(|q| q.z == 2.))
+            })
+            .unwrap();
+        c.register_body_geometry(BodyId::new(0), body);
+        let profiles = shapes
+            .into_iter()
+            .map(|shape| {
+                c.add_profile(ProfileGeometry {
+                    normal: Vector3::Z,
+                    origin: Point3::ORIGIN,
+                    shape,
+                })
+            })
+            .collect();
+        let mut input =
+            EmbossFeatures::create_input(&c, profiles, vec![top], ValueInput::Real(depth)).unwrap();
+        input
+            .set_rotation_angle(Some(ValueInput::Real(rot)))
+            .unwrap();
+        input
+            .set_horizontal_distance(Some(ValueInput::Real(h)))
+            .unwrap();
+        let id = add_emboss(&mut c, &input).unwrap();
+        (c, id)
+    }
+    #[test]
+    fn rotated_corner_and_depth_edits() {
+        let l = polygon(&[
+            (0., 0.),
+            (1., 0.),
+            (1., 0.25),
+            (0.25, 0.25),
+            (0.25, 1.),
+            (0., 1.),
+        ]);
+        let (mut c, id) = raised(vec![l], 0.2, PI * 0.5, 0.3);
+        check(&bodies(&c)[0].1, true, 32.0875, 64.8, [13, 30, 20]);
+        let body = c.body_geometry(BodyId::new(0)).unwrap();
+        assert!(
+            body.vertices()
+                .iter()
+                .any(
+                    |v| (body.vertex(*v).unwrap().point - Point3::new(1.3, 1., 2.2)).length() < TOL
+                )
+        );
+        let depth = c.feature(id).unwrap().parameters()[0];
+        let units = c.document_units().clone();
+        c.set_parameter_expression(depth, "0 cm", &units).unwrap();
+        check(&bodies(&c)[0].1, true, 32., 64., [6, 12, 8]);
+        assert!(!c.feature(id).unwrap().error_or_warning_message().is_empty());
+        c.set_parameter_expression(depth, "-0.2 cm", &units)
+            .unwrap();
+        check(&bodies(&c)[0].1, true, 31.9125, 64.8, [13, 30, 20]);
+    }
+    #[test]
+    fn round_profiles_above_and_below() {
+        for depth in [0.2, -0.2] {
+            let circle = ProfileShape::Circle {
+                center: Point3::new(0.5, 0.5, 0.),
+                radius: 0.3,
+            };
+            let (c, _) = raised(vec![circle], depth, 0., 0.);
+            check(
+                &bodies(&c)[0].1,
+                true,
+                32. + depth * 0.09 * PI,
+                64. + 0.12 * PI,
+                [8, 14, 10],
+            );
+        }
+    }
+    #[test]
+    fn clipped_multiple_and_through() {
+        let rect = polygon(&[(0., 0.), (1., 0.), (1., 0.5), (0., 0.5)]);
+        let (c, _) = raised(vec![rect.clone()], 0.2, 0., 1.5);
+        check(&bodies(&c)[0].1, true, 32.05, 64.4, [10, 24, 16]);
+        let (c, _) = raised(vec![rect.clone()], -3., 0., 0.);
+        check(&bodies(&c)[0].1, true, 31., 69., [10, 24, 16]);
+        let second = polygon(&[(-1.5, -1.5), (-1., -1.5), (-1., -0.5), (-1.5, -0.5)]);
+        let (c, _) = raised(vec![rect, second], 0.2, 0., 0.);
+        check(&bodies(&c)[0].1, true, 32.2, 65.2, [16, 36, 24]);
+    }
+}
