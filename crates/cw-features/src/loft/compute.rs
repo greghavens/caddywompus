@@ -196,36 +196,15 @@ fn control(a: Point3, m: Point3, b: Point3) -> Point3 {
 const LINE: [f64; 4] = [0., 0., 1., 1.];
 const QUADRATIC: [f64; 6] = [0., 0., 0., 1., 1., 1.];
 
-fn rail(builder: &mut BodyBuilder, points: &[Point3]) -> Result<cw_topology::EdgeId, FeatureError> {
-    use cw_geom::Curve3D;
-    match points {
-        [a, b] => builder.line(*a, *b),
-        [a, _, b] => {
-            let curve = cw_nurbs::NurbsCurve3::create_non_rational(points, 2, &QUADRATIC, false)
-                .map_err(|_| INVALID)?;
-            let start = builder.vertex(*a);
-            let end = builder.vertex(*b);
-            builder.edge(Curve3D::Nurbs(curve), start, end)
-        }
-        _ => Err(INVALID),
-    }
-}
-
-/// One tensor product patch per side, with the same rail edge on both
-/// adjoining faces. Two rings give ruled surfaces even for skew edges.
 fn patches(rings: &[Vec<Point3>], solid: bool) -> Result<BRepBody, FeatureError> {
-    use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties as Props};
     let a = &rings[0];
     let b = rings.last().ok_or(INVALID)?;
     let n = a.len();
-    let mut builder = BodyBuilder::new()?;
-    let shell = builder.shell(solid, false)?;
     let knots = if rings.len() == 3 {
         &QUADRATIC[..]
     } else {
         &LINE[..]
     };
-    let mut rails = Vec::new();
     let mut controls = Vec::new();
     for i in 0..n {
         let mut points = vec![a[i]];
@@ -233,51 +212,9 @@ fn patches(rings: &[Vec<Point3>], solid: bool) -> Result<BRepBody, FeatureError>
             points.push(control(a[i], rings[1][i], b[i]));
         }
         points.push(b[i]);
-        rails.push(rail(&mut builder, &points)?);
         controls.push(points);
     }
-    let mut first = Vec::new();
-    let mut last = Vec::new();
-    for i in 0..n {
-        let j = (i + 1) % n;
-        let points: Vec<_> = controls[i].iter().chain(&controls[j]).copied().collect();
-        let patch = NurbsSurface::create(
-            1,
-            rings.len() - 1,
-            2,
-            rings.len(),
-            &points,
-            &LINE,
-            knots,
-            &[],
-            Props::OPEN,
-            Props::OPEN,
-        )
-        .map_err(|_| INVALID)?;
-        let lo = builder.line(a[i], a[j])?;
-        let hi = builder.line(b[i], b[j])?;
-        builder.face(
-            shell,
-            Surface::Nurbs(patch),
-            &[vec![
-                (lo, true),
-                (rails[j], true),
-                (hi, false),
-                (rails[i], false),
-            ]],
-        )?;
-        first.push((lo, false));
-        last.push((hi, true));
-    }
-    if solid {
-        first.reverse();
-        for (ring, normal, edges) in [(a, -newell(a), first), (b, newell(b), last)] {
-            let plane =
-                cw_geom::Plane::create(ring[0], normal.normalized()).map_err(|_| INVALID)?;
-            builder.face(shell, Surface::Plane(plane), &[edges])?;
-        }
-    }
-    Ok(BRepBody::from_built_topology(builder.finish()?))
+    sections::skin(&controls, rings.len() - 1, knots, solid)
 }
 
 fn circular_patch(
@@ -293,7 +230,7 @@ fn circular_patch(
     let surface = crate::revolve::quadratic_revolution(a, axis, points)?;
     let mut builder = BodyBuilder::new()?;
     let shell = builder.shell(solid, false)?;
-    let seam = rail(&mut builder, &points)?;
+    let seam = sections::rail(&mut builder, &points, 2, &QUADRATIC)?;
     let lo = builder.circle_through(a, axis, p)?;
     let hi = builder.circle_through(b, axis, q)?;
     builder.face(
@@ -361,20 +298,8 @@ fn transition(
         base.push((lo, false));
         top.push((hi, true));
         let mut controls = Vec::new();
-        // Evaluate the centered Taylor series in Bernstein form by
-        // Horner recursion. Multiplication by (2t-1) elevates the degree
-        // by one with opposite signs for the left and right coefficients.
         let mid = ((circle[i] - center) + (circle[j] - center)).normalized() * radius;
-        let mut arc = [mid; DEGREE + 1];
-        for m in (1..=DEGREE).rev() {
-            let degree = DEGREE + 1 - m;
-            for k in (0..=degree).rev() {
-                let t = k as f64 / degree as f64;
-                let left = arc[k.saturating_sub(1)] * t;
-                let right = arc[k] * (1. - t);
-                arc[k] = mid + axis.cross(left - right) * (angle * 0.5 / m as f64);
-            }
-        }
+        let mut arc = sections::angular_controls(mid, axis, angle);
         arc[0] = circle[i] - center;
         arc[DEGREE] = circle[j] - center;
         for (k, v) in arc.into_iter().enumerate() {
