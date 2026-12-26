@@ -277,11 +277,69 @@ pub fn build(
     ))
 }
 
+/// Resolve a photometric point emitter in the same illuminance units as
+/// the environment. Integrate the spot's smoothstep in cosine space: the
+/// transition interval contributes half as much flux as its full cone.
+#[allow(clippy::cast_possible_truncation)]
+fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
+    use crate::enums::PhotometricIntensityUnit as Unit;
+    let p = r
+        .photometric
+        .as_ref()
+        .ok_or_else(|| crate::ApiError::internal("missing photometric record"))?;
+    if p.shape != 0 {
+        return Err(crate::ApiError::not_implemented("photometric area emitter"));
+    }
+    let [inner, outer] = r.spot_cone.map(|angle| (angle * 0.5).cos());
+    let angle = match p.distribution {
+        0 => 4. * PI,
+        1 => PI,
+        2 => PI * (2. - f64::from(inner) - f64::from(outer)),
+        _ => {
+            return Err(crate::ApiError::not_implemented(
+                "photometric web distribution",
+            ));
+        }
+    };
+    let candela = match Unit::from_value(p.intensity_unit) {
+        Some(Unit::Candela) => p.intensity,
+        Some(Unit::Lux) => p.intensity * p.extra[0].powi(2),
+        Some(Unit::Lumen) => p.intensity / angle,
+        Some(Unit::Watt) => p.intensity * p.extra[1] / angle,
+        None => return Err(crate::ApiError::bad_call("invalid photometric unit")),
+    };
+    // Inverse-square attenuation in the tracer uses centimeters.
+    let scale = (candela * 10000.) as f32;
+    if !scale.is_finite() {
+        return Err(crate::ApiError::bad_call("invalid photometric intensity"));
+    }
+    let intensity = color * V3::new(p.filter.r, p.filter.g, p.filter.b) * scale;
+    let position = v3(r.position);
+    let direction = v3v(r.direction).normalize();
+    Ok(match p.distribution {
+        1 => Light::Diffuse {
+            position,
+            direction,
+            intensity,
+        },
+        2 => Light::Spot {
+            position,
+            direction,
+            intensity,
+            cos_inner: inner,
+            cos_outer: outer,
+        },
+        _ => Light::Point {
+            position,
+            intensity,
+        },
+    })
+}
+
 /// The active point, spot and distant lights in a design's scene.
 ///
 /// # Errors
-/// Photometric emitters need their distribution and intensity units resolved
-/// before the tracer can sample them.
+/// Invalid light records and unsupported area or web distributions.
 pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
     use crate::enums::LightType;
     if !lights.is_light_bulb_on() {
@@ -312,11 +370,7 @@ pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
                     cos_inner: (0.5 * r.spot_cone[0]).cos(),
                     cos_outer: (0.5 * r.spot_cone[1]).cos(),
                 },
-                LightType::Photometric => {
-                    return Err(crate::ApiError::not_implemented(
-                        "photometric light distribution",
-                    ));
-                }
+                LightType::Photometric => photometric(r, intensity)?,
             })
         })
         .collect()
@@ -326,6 +380,35 @@ pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
 mod tests {
     use super::*;
     use crate::render::Lights;
+    #[test]
+    fn photometric_units_and_diffuse_falloff() {
+        use crate::enums::{PhotometricColorMode, PhotometricIntensityUnit as Unit};
+        let mut lights = Lights::new(true);
+        let id = lights
+            .add_photometric_light(Point3::ORIGIN, Vector3::Z)
+            .unwrap();
+        lights
+            .set_color_mode(id, PhotometricColorMode::Rgb)
+            .unwrap();
+        for (unit, value) in [
+            (Unit::Candela, 15.),
+            (Unit::Lux, 15.),
+            (Unit::Lumen, 60. * PI),
+            (Unit::Watt, 4. * PI),
+        ] {
+            lights.set_intensity_unit(id, unit).unwrap();
+            lights.set_intensity(id, value).unwrap();
+            let l = scene_lights(&lights).unwrap()[0];
+            let (_, _, energy) = l.sample(V3::new(0., 0., 100.)).unwrap();
+            assert!((energy.x - 15.).abs() < 1e-5);
+        }
+        lights.set_distribution(id, 1).unwrap();
+        let l = scene_lights(&lights).unwrap()[0];
+        assert!(l.sample(V3::new(0., 0., -100.)).is_none());
+        let (_, _, energy) = l.sample(V3::new(80., 0., 60.)).unwrap();
+        assert!((energy.x - 36.).abs() < 1e-4);
+    }
+
     #[test]
     fn active_lights_use_world_space_and_the_scene_switches() {
         let mut lights = Lights::new(true);

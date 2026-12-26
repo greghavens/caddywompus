@@ -318,6 +318,15 @@ pub enum Light {
         /// Radiant intensity.
         intensity: V3,
     },
+    /// A point with a cosine-weighted hemispherical distribution.
+    Diffuse {
+        /// Position.
+        position: V3,
+        /// Emitting normal.
+        direction: V3,
+        /// On-axis intensity.
+        intensity: V3,
+    },
     /// A spot: a point limited to a cone with a soft edge.
     Spot {
         /// Position.
@@ -357,6 +366,19 @@ impl Light {
                 }
                 let dist = dist2.sqrt();
                 Some((d / dist, dist, intensity / dist2))
+            }
+            Self::Diffuse {
+                position,
+                direction,
+                intensity,
+            } => {
+                let (wi, distance, energy) = Self::Point {
+                    position,
+                    intensity,
+                }
+                .sample(p)?;
+                let cosine = (-wi).dot(direction);
+                (cosine > 0.).then_some((wi, distance, energy * cosine))
             }
             Self::Spot {
                 position,
