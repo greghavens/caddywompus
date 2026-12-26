@@ -240,6 +240,14 @@ import {readFile, writeFile, rename, unlink, rmdir} from 'fs/promises';
 export async function run(){
     try { await cw.auth.authorize({grantType:"invalid"}); throw Error("accepted"); }
     catch (e) { if (typeof e !== "string") throw e; }
+    const options = {grantType:"pkce", clientId:"test", scopes:"read", openBrowser:false,
+        authorizationEndpoint:"https://login.example/auth", tokenEndpoint:"https://login.example/token"};
+    const pending = cw.auth.authorize(options);
+    try { await cw.auth.authorize(options); throw Error("concurrent flow"); }
+    catch (e) { if (e !== "Authorization already in progress") throw e; }
+    cw.auth.cancel();
+    try { await pending; throw Error("not canceled"); }
+    catch (e) { if (typeof e !== "string" || !e.includes("cancel")) throw e; }
     for (const op of [cw.secrets.get("blocked"), cw.secrets.set("blocked","x"), cw.secrets.delete("blocked")]) {
         try { await op; throw Error("unexpected access"); }
         catch (e) { if (e.message !== "Secret access denied") throw e; }
@@ -263,6 +271,11 @@ export async function run(){
 "#,
         )],
     );
+    std::fs::write(
+        files.join(cw_addins::permissions::POLICY_FILE),
+        r#"{"allowedHttpDomainPrefixes":["login.example"],"allowedHttpListenHosts":["127.0.0.1"]}"#,
+    )
+    .unwrap();
     let fs_script = scripts
         .add_existing(Some(&files.to_string_lossy()))
         .unwrap();

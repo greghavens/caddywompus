@@ -377,7 +377,7 @@ pub(super) fn auth(
             .map(|()| None),
         "cancel" => {
             state.auth.cancel();
-            return;
+            Ok(Some(json!(CANCEL)))
         }
         _ => state.auth.poll(),
     };

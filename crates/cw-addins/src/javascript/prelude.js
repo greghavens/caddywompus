@@ -204,8 +204,7 @@
     cancel() {
       if (!authPending) return;
       native.cancel(authPending.timer);
-      native.auth("cancel");
-      try { native.auth("poll"); } catch (error) { authPending.reject(error); }
+      authPending.reject(JSON.parse(native.auth("cancel")));
       authPending = undefined;
     }
   });
