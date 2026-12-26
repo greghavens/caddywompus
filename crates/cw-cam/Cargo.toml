@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cw-clipper = { path = "../cw-clipper" }
 cw-math = { path = "../cw-math" }
 # The design-side bodies a setup references: the B-Rep body adapter of `model` reads the
 # bounding box of a temporary `BRepBody` (the integration seam until the design crate lands).

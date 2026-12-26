@@ -1,0 +1,9 @@
+[package]
+name = "cw-clipper"
+description = "Integer polygon clipping and offsetting for electronics and manufacturing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

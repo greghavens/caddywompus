@@ -2120,6 +2120,7 @@ name = "cw-cam"
 version = "0.1.0"
 dependencies = [
  "cw-brep",
+ "cw-clipper",
  "cw-features",
  "cw-math",
  "cw-render",
@@ -2129,6 +2130,10 @@ dependencies = [
  "uuid",
  "xml-rs",
 ]
+
+[[package]]
+name = "cw-clipper"
+version = "0.1.0"
 
 [[package]]
 name = "cw-compute"
@@ -2183,6 +2188,7 @@ dependencies = [
 name = "cw-electronics"
 version = "0.1.0"
 dependencies = [
+ "cw-clipper",
  "cw-zip",
  "fancy-regex",
  "roxmltree",
