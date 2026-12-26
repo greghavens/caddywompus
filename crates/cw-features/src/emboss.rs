@@ -41,6 +41,7 @@
 use cw_topology::FaceId;
 
 mod compute;
+mod wrap;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;

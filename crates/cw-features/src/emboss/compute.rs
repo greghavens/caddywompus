@@ -70,6 +70,14 @@ pub(super) fn plan(
     let h = value(1, &state.horizontal_distance, "cm")?;
     let v = value(2, &state.vertical_distance, "cm")?;
     let angle = value(3, &state.rotation_angle, "rad")?;
+    if let cw_geom::Surface::Cylinder(cyl) = &target.surface {
+        return Ok(
+            super::wrap::wrap(c, body, state, cyl, [depth, h, v, angle])?.map(|b| BodyOutcome {
+                bodies: vec![(Some(owner), b)],
+                ..BodyOutcome::default()
+            }),
+        );
+    }
     let cw_geom::Surface::Plane(plane) = &target.surface else {
         return Ok(None);
     };
