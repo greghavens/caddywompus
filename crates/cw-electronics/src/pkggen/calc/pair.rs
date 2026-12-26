@@ -142,9 +142,11 @@ impl Calculator for Pair {
                     out.push(c.into())
                 }
                 if self.polarized() {
-                    let a =
-                        (w / 2. + ipc::SILK_CLEARANCE + s / 2.) * std::f64::consts::FRAC_1_SQRT_2;
-                    let b = a + 0.0375;
+                    // The rounded angle affects the last exported coordinate digit.
+                    let radius = w / 2. + ipc::SILK_CLEARANCE + s / 2.;
+                    let angle = 2.35619_f64;
+                    let a = -radius * angle.cos();
+                    let b = radius * angle.sin() + 0.0375;
                     out.push(Wire::new(-a - 0.0375, b, -a + 0.0375, b, s).into());
                     out.push(Wire::new(-a, b + 0.0375, -a, b - 0.0375, s).into());
                 }
