@@ -299,3 +299,117 @@ impl Emissions {
 }
 
 pub mod history;
+
+#[cfg(test)]
+mod tests {
+    use super::{history::*, *};
+    use crate::Design;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+
+    fn sample(mass: f64, time: &str) -> Lookup {
+        Lookup {
+            quantity: Quantity {
+                mass_in_kgs: mass,
+                material: Material::Steel,
+                manufacturing_type: Some("Subtractive".into()),
+                manufacturing_region: Some("Europe".into()),
+                manufacturing_process: Some(Process::CNCMilling),
+                bounding_box: Some(Stock::new([2., 3., 4.])),
+                final_volume_in_cm3: Some(24.),
+                custom_material: None,
+                billet_volume_ovr: None,
+                is_energy_recycled: false,
+            },
+            computed_fields: Computed {
+                billet_mass_in_kgs: Some(2.),
+            },
+            emissions: Emissions {
+                min_co2e_in_kgs: 13.,
+                max_co2e_in_kgs: 13.,
+                process_breakdowns: vec![Breakdown {
+                    manufacturing_process: Process::CNCMilling,
+                    material_emissions: 10.,
+                    processing_emissions: Some(2.),
+                    transportation_emissions: Some(1.),
+                }],
+            },
+            timestamp: time.into(),
+            was_overriden: "[]".into(),
+            body_fingerprint: None,
+        }
+    }
+    #[test]
+    fn measurements_follow_native_body_through_archive() {
+        let mut d = Design::new_parametric();
+        let bounds =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2., 3., 4.)
+                .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+        let feature = d.add_imported_body(&body).unwrap();
+        let key = d.feature_bodies(feature).unwrap()[0];
+        let sample1 = sample(1., "1970-01-01T00:00:01Z");
+        append(&mut d, key, &vec![sample1.clone(); 499], 2.).unwrap();
+        let n = migrate(
+            &mut d,
+            [
+                (key, sample(3., "1970-01-01T00:00:04Z")),
+                (key, sample1),
+                (key, sample(2., "1970-01-01T00:00:03Z")),
+            ],
+            5.,
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        let archive = crate::document::export_f3d_bytes(&d).unwrap();
+        let d = crate::document::import_f3d_bytes(&archive).unwrap();
+        let key = d.component_bodies(d.root_component_key()).unwrap()[0];
+        let rows = history(&d, key).unwrap();
+        assert_eq!(rows.len(), 501);
+        assert_eq!(rows[499].quantity.mass_in_kgs, 2.);
+        assert_eq!(rows[500].quantity.mass_in_kgs, 3.);
+        assert_eq!(
+            d.attributes(&crate::attributes::AttributeTarget::Body(key))
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    #[test]
+    fn stock_and_emissions() {
+        let stock = Stock::new([2.001, 3., 4.]);
+        assert_eq!(stock.volume(), 60.);
+        assert_eq!(stock.billet_mass(2., 24., None).unwrap(), 5.);
+        assert_eq!(stock.billet_mass(2., 24., Some(1.)).unwrap(), 2.);
+        assert!(stock.billet_mass(0., -1., None).is_err());
+        assert_eq!(
+            stock.turning('x').volume(),
+            std::f64::consts::PI * 6.25 * 3.
+        );
+        assert_eq!(stock.manual([3., 1., 1.], None, None).volume(), 36.);
+        assert_eq!(Material::identify("Steel, Stainless 304"), Material::Steel);
+        assert!(!Material::Steel.supports(Process::FFF));
+        assert!(Material::ABS.supports(Process::FFF));
+        let mut row = sample(1., "").emissions;
+        assert_eq!(
+            row.recycle(
+                Material::Steel,
+                Process::CNCMilling,
+                Waste::new(1., 2.).unwrap()
+            ),
+            Some(9.5)
+        );
+        row.custom_material(
+            &CustomMaterial {
+                id: 1,
+                name: "a".into(),
+                density: 2.,
+                co2e_per_kg: 1.,
+                most_resembling_material: Material::Steel,
+            },
+            500.,
+        );
+        assert_eq!(row.max_co2e_in_kgs, 4.);
+        assert_eq!(row.min_co2e_in_kgs, 4.);
+    }
+}
