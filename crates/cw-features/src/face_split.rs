@@ -729,6 +729,20 @@ mod tests {
             .unwrap()
     }
 
+    fn merge_split(out: BRepBody, keep: FaceId, drop: FaceId, chain: bool) -> BRepBody {
+        use crate::direct_edit::{MergeFacesFeatures, add_merge_faces};
+        let mut comp = crate::Component::new_direct();
+        let id = cw_topology::BodyId::new(0);
+        comp.register_body_geometry(id, out);
+        let faces = if chain { vec![keep] } else { vec![keep, drop] };
+        let input = MergeFacesFeatures::create_input(faces, chain).unwrap();
+        assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
+        let result = comp.body_geometry(id).unwrap();
+        assert!(result.face(keep).is_some() && result.face(drop).is_none());
+        assert!(result.validate().is_empty());
+        result.clone()
+    }
+
     #[test]
     fn the_top_splits_in_two_along_a_plane() {
         let body = std_box();
@@ -749,6 +763,14 @@ mod tests {
         assert!(kept.iter().all(|q| q.x <= 1e-12));
         let front = crate::body_ops::face_outer_polyline(&out, made[0]).unwrap();
         assert!(front.iter().all(|q| q.x >= -1e-12));
+        let restored = merge_split(out, top, made[0], false);
+        let m = measure(&restored).unwrap();
+        assert!(
+            m.is_solid
+                && m.faces == 6
+                && (m.volume - 32.).abs() < 1e-9
+                && (m.area - 64.).abs() < 1e-9
+        );
     }
 
     #[test]
@@ -802,6 +824,10 @@ mod tests {
         assert!((area(made[0]) - 2.0 * std::f64::consts::PI).abs() < 1e-9);
         let (_, hi) = crate::body_ops::extent(&crate::body_ops::keep_faces(&out, &[side], true));
         assert!((hi.z - 1.0).abs() < 1e-9);
+        let restored = merge_split(out, side, made[0], true);
+        let m = measure(&restored).unwrap();
+        assert_eq!([m.faces, m.edges, m.vertices], [3, 2, 2]);
+        assert!(m.is_solid && (m.volume - 2. * std::f64::consts::PI).abs() < 1e-9);
     }
 
     #[test]
@@ -833,6 +859,15 @@ mod tests {
         let area = |f: FaceId| out.face_evaluator(f).unwrap().area().unwrap();
         let half = 0.5 * (16.0 - std::f64::consts::PI * 0.25);
         assert!((area(top) - half).abs() < 1e-9 && (area(made[0]) - half).abs() < 1e-9);
+        let restored = merge_split(out, top, made[0], false);
+        assert_eq!(restored.face(top).unwrap().loops.len(), 2);
+        let m = measure(&restored).unwrap();
+        assert!(
+            m.is_solid
+                && m.faces == before.faces
+                && (m.volume - before.volume).abs() < 1e-9
+                && (m.area - before.area).abs() < 1e-9
+        );
     }
 
     #[test]

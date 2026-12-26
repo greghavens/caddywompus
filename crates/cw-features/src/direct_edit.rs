@@ -233,7 +233,20 @@ fn merge_face_set(comp: &Component, input: &MergeFacesFeatureInput) -> Vec<FaceI
         }
     }
     if input.is_chain_selection {
-        faces = crate::topology_query::tangent_chain(geometry.topology(), &faces);
+        let slots: Vec<_> = faces
+            .iter()
+            .filter_map(|f| geometry.face_slot(*f))
+            .collect();
+        let handles = geometry.faces();
+        faces = crate::topology_query::tangent_chain(geometry.topology(), &slots)
+            .into_iter()
+            .filter_map(|s| {
+                handles
+                    .iter()
+                    .copied()
+                    .find(|h| geometry.face_slot(*h) == Some(s))
+            })
+            .collect();
     }
     faces
 }
@@ -276,6 +289,28 @@ fn create_merge_faces(
         ));
     }
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
+    let mut faces = merge_face_set(comp, input);
+    if let Some((id, body)) = faces.first().and_then(|first| comp.face_owner(*first)) {
+        let mut result = body.clone();
+        let mut changed = false;
+        while let Some((&keep, rest)) = faces.split_first() {
+            if let Some((index, merged)) = rest
+                .iter()
+                .enumerate()
+                .find_map(|(i, &f)| result.merge_faces(keep, f).map(|body| (i, body)))
+            {
+                result = merged;
+                faces.remove(index + 1);
+                changed = true;
+            } else {
+                faces.remove(0);
+            }
+        }
+        if changed {
+            crate::body_ops::measure(&result)?;
+            comp.replace_body_geometry(id, result);
+        }
+    }
     Ok(true)
 }
 
