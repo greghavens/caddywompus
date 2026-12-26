@@ -1,0 +1,237 @@
+//! Setup-sheet posts use the compact NC stream, without solid stock, fixtures or part files.
+
+use crate::document::{CamDocument, ObjectId, ObjectKind};
+use crate::enums::{OperationStates, SetupSheetFormats};
+use crate::error::{CamError, CamResult};
+use crate::nci::{ArcKind, NciContext, NciRecord as Record, NciTool, NciWriter, tool::ToolCore};
+use crate::tool::Tool;
+use crate::toolpath::{MoveKind, Toolpath};
+use std::io;
+use std::path::{Path, PathBuf};
+
+fn sheet_tool(t: &Tool, rpm: f64) -> NciTool {
+    let g = &t.geometry;
+    let mut tool = NciTool::new(ToolCore {
+        unit: 1,
+        tool_type: t.tool_type.value() as u32,
+        number: t.number as u32,
+        cutter_diameter: g.cutter_diameter * 10.,
+        tip_diameter: g.tip_diameter * 10.,
+        corner_radius: g.corner_radius * 10.,
+        taper_angle: g.taper_angle,
+        flute_length: g.flute_length * 10.,
+        shoulder_length: g.shoulder_length * 10.,
+        shaft_diameter: g.shaft_diameter * 10.,
+        body_length: g.body_length * 10.,
+        thread_pitch: g.thread_pitch * 10.,
+        rpm,
+        clockwise: rpm >= 0.,
+        diameter_offset: t.diameter_offset as u32,
+        length_offset: t.length_offset as u32,
+        flutes: g.number_of_flutes,
+        ..Default::default()
+    });
+    tool.tool_id = t.number.to_string();
+    tool.strings.description.clone_from(&t.description);
+    tool.strings.comment.clone_from(&t.comment);
+    tool.strings.vendor.clone_from(&t.vendor);
+    tool.strings.product_id.clone_from(&t.product_id);
+    tool
+}
+
+fn text(w: &mut NciWriter, name: &str, value: &str) -> io::Result<()> {
+    w.write(&Record::ParamStr {
+        name: name.into(),
+        value: value.into(),
+        wide: !value.is_ascii(),
+    })
+}
+
+fn movements(w: &mut NciWriter, path: &Toolpath) -> io::Result<()> {
+    let mm = |point: [f64; 3]| point.map(|x| (x * 10.) as f32);
+    w.write(&Record::SpindleSpeed(path.spindle_speed as f32))?;
+    w.write(&Record::Rapid {
+        end: mm(path.start),
+        flags: 0,
+    })?;
+    let mut prev = path.start;
+    for m in &path.moves {
+        let end = mm(m.target);
+        let feed = m.feed as f32;
+        let flags = m.movement;
+        let record = match m.kind {
+            MoveKind::Rapid => Record::Rapid { end, flags },
+            MoveKind::Linear => Record::Linear { end, feed, flags },
+            MoveKind::Arc { center, clockwise } => {
+                let circle = prev[..2] == m.target[..2];
+                let kind = match (clockwise, circle) {
+                    (true, true) => ArcKind::CwCircle,
+                    (true, false) => ArcKind::CwArc,
+                    (false, true) => ArcKind::CcwCircle,
+                    (false, false) => ArcKind::CcwArc,
+                };
+                Record::Arc {
+                    kind,
+                    end,
+                    center: mm(center),
+                    normal: [0., 0., 1.],
+                    feed,
+                    flags,
+                }
+            }
+        };
+        w.write(&record)?;
+        prev = m.target;
+    }
+    Ok(())
+}
+
+/// A setup-sheet post run. Paths are local to the post host.
+pub struct SetupSheet<'a> {
+    /// Selected system post.
+    pub configuration: &'static str,
+    /// File required next to the post.
+    pub dependency: &'static str,
+    /// Output file.
+    pub output: PathBuf,
+    /// Program name and comment.
+    pub program: &'a str,
+    /// Program comment.
+    pub comment: &'a str,
+    /// Compact NC input in millimeters.
+    pub input: Vec<u8>,
+}
+
+/// The document host supplies the installed post engine and opens completed sheets.
+pub trait SetupSheetHost {
+    /// Return false when the post failed.
+    fn post(&mut self, sheet: &SetupSheet<'_>) -> CamResult<bool>;
+    /// Show a completed file in the document viewer.
+    fn open(&mut self, path: &Path) -> CamResult<()>;
+}
+
+impl CamDocument {
+    fn sheet_input(&self, ids: &[ObjectId]) -> CamResult<Vec<u8>> {
+        let mut writer = NciWriter::new();
+        let io_error = |e: io::Error| CamError::internal(e.to_string());
+        for &id in ids {
+            let op = self.object(id)?;
+            let Some(path) = self.toolpath(id) else {
+                continue;
+            };
+            let setup = self
+                .parent_setup(id)?
+                .ok_or_else(|| CamError::bad_call("operation has no setup"))?;
+            let write = |w: &mut NciWriter| -> io::Result<()> {
+                w.write(&Record::Context(NciContext {
+                    unit: 1,
+                    internal_id: id as u32,
+                    group_id: setup as u32,
+                    optional: op.is_optional,
+                    ..Default::default()
+                }))?;
+                if let Some(t) = &op.tool {
+                    w.write(&Record::Tool(Box::new(sheet_tool(t, path.spindle_speed))))?;
+                }
+                text(w, "operation-comment", &op.name)?;
+                text(w, "operation-strategy", &op.strategy)?;
+                text(w, "operation-notes", &op.notes)?;
+                w.write(&Record::Section)?;
+                movements(w, path)?;
+                w.write(&Record::SectionEnd)
+            };
+            text(&mut writer, "job-description", &self.object(setup)?.name).map_err(io_error)?;
+            write(&mut writer).map_err(io_error)?;
+        }
+        Ok(writer.into_bytes())
+    }
+
+    /// Expand the selection in order, suppress duplicates and post its valid paths.
+    ///
+    /// # Errors
+    /// Invalid inputs, inaccessible output directory, or a host error.
+    pub fn generate_setup_sheet(
+        &self,
+        ids: &[ObjectId],
+        format: SetupSheetFormats,
+        folder: &Path,
+        open_document: bool,
+        host: &mut dyn SetupSheetHost,
+    ) -> CamResult<bool> {
+        if ids.is_empty() || !folder.is_dir() {
+            return Err(CamError::bad_call(
+                "missing CAM objects or invalid setup sheet directory",
+            ));
+        }
+        let mut ops = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &id in ids {
+            let operations = if self.object(id)?.kind == ObjectKind::NcProgram {
+                self.nc_program_filtered_operations(id)?
+            } else {
+                self.expand(&[id])
+            };
+            for op in operations {
+                if seen.insert(op)
+                    && self.operation_state(op)? == OperationStates::IsValidOperationState
+                    && self.toolpath(op).is_some()
+                {
+                    ops.push(op);
+                }
+            }
+        }
+        let Some(&first) = ops.first() else {
+            return Ok(false);
+        };
+        let (configuration, dependency, ext) = match format {
+            SetupSheetFormats::HTMLFormat => ("setup-sheet.cps", "setup-sheet.css", "html"),
+            SetupSheetFormats::ExcelFormat if cfg!(windows) => (
+                "setup-sheet-excel-2007.cps",
+                "setup-sheet-excel-2007-template.xlsx",
+                "xlsx",
+            ),
+            SetupSheetFormats::ExcelFormat => return Ok(false),
+        };
+        let setup = self
+            .parent_setup(first)?
+            .ok_or_else(|| CamError::bad_call("operation has no setup"))?;
+        let params = &self.object(setup)?.parameters;
+        let program = params.text("job_programName", &[]).unwrap_or_default();
+        let comment = params.text("job_programComment", &[]).unwrap_or_default();
+        if program.is_empty()
+            || program.contains(['/', '\\', '\0', ':'])
+            || matches!(program.as_str(), "." | "..")
+        {
+            return Err(CamError::bad_call("invalid setup sheet filename"));
+        }
+        let sheet = SetupSheet {
+            configuration,
+            dependency,
+            output: folder.join(format!("{program}.{ext}")),
+            program: &program,
+            comment: &comment,
+            input: self.sheet_input(&ops)?,
+        };
+        if !host.post(&sheet)? {
+            return Ok(false);
+        }
+        if open_document {
+            host.open(&sheet.output)?;
+        }
+        Ok(true)
+    }
+
+    /// Run the setup-sheet post over every setup.
+    ///
+    /// # Errors
+    /// As for [`Self::generate_setup_sheet`].
+    pub fn generate_all_setup_sheets(
+        &self,
+        format: SetupSheetFormats,
+        folder: &Path,
+        open_document: bool,
+        host: &mut dyn SetupSheetHost,
+    ) -> CamResult<bool> {
+        self.generate_setup_sheet(&self.setups(), format, folder, open_document, host)
+    }
+}

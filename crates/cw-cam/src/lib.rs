@@ -63,6 +63,7 @@ pub mod pockets;
 pub mod post;
 pub mod sandvik;
 pub mod selection;
+pub mod setup_sheet;
 pub mod sim;
 pub mod sim_model;
 pub mod spun_profile;
