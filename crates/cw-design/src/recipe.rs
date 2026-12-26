@@ -351,11 +351,8 @@ mod tests {
         let data = recipe(json!([[], ["one", 42], ["two"]]));
         let mut zip = cw_zip::ArchiveBuilder::new();
         zip.add_file("first.smb", b"ignored").unwrap();
-        zip.add_file(
-            "part.smb.copy.smb",
-            &cw_brep::bodies_to_bytes(&bodies).unwrap(),
-        )
-        .unwrap();
+        let smb = cw_brep::bodies_to_bytes(&bodies).unwrap();
+        zip.add_file("part.smb.copy.smb", &smb).unwrap();
         zip.add_file("recipe.json", &data).unwrap();
         zip.add_file("extra/other.json", b"ignored").unwrap();
         let archive = zip.to_vec(Default::default()).unwrap();
