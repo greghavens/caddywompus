@@ -1,7 +1,6 @@
 //! Value and unit display for the parameter unit system.
 //!
-//! All writers append to a caller-provided `String`, so a reused buffer formats without heap
-//! allocation once it has grown.
+//! All writers append to a caller-provided `String`.
 
 use core::fmt::Write as _;
 
@@ -71,19 +70,19 @@ pub struct DisplaySettings {
 }
 
 impl Default for DisplaySettings {
-    /// The default preferences. The 0..9 precision range is confirmed,
-    /// but no default values are recorded anywhere, so these
-    /// values are the port's choice (UNCERTAIN.md item 9).
+    /// The default preferences: general precision 3, angular precision 1, minimum precision 2,
+    /// trailing zeros hidden, scientific notation on (3 decimals, above 99999.9999 or below
+    /// 0.0001), decimal degrees and lengths, abbreviations on, symbols off, units compressed.
     fn default() -> Self {
         Self {
             general_precision: 3,
             angular_precision: 1,
-            minimum_precision: 0,
-            hide_trailing_zeros: false,
+            minimum_precision: 2,
+            hide_trailing_zeros: true,
             hide_leading_zeros: false,
-            scientific_notation: false,
+            scientific_notation: true,
             scientific_precision: 3,
-            scientific_above_digits: 6,
+            scientific_above_digits: 5,
             scientific_below_digits: 4,
             decimal_point_is_full_stop: true,
             degree_display: DegreeDisplay::Decimal,
@@ -93,6 +92,13 @@ impl Default for DisplaySettings {
         }
     }
 }
+
+/// Magnitudes at or below this value are never shown in scientific notation (zero included).
+pub const SCIENTIFIC_FLOOR: f64 = 1e-10;
+
+/// Magnitudes at or above this value are always shown in scientific notation, whatever the
+/// preference: they do not fit the 32-bit whole part of the fixed-point layout.
+pub const FORCED_SCIENTIFIC: f64 = 2_147_483_646.0;
 
 /// Largest precision `formatValue` accepts; larger requests clamp to it.
 pub const MAX_PRECISION: u32 = 9;
@@ -151,6 +157,8 @@ pub const fn unit_display_symbol(unit: SimpleUnit) -> Option<&'static str> {
     match unit {
         SimpleUnit::Inch => Some("\""),
         SimpleUnit::Degree => Some("°"),
+        SimpleUnit::Dollar => Some("$"),
+        SimpleUnit::Micron => Some("µ"),
         _ => None,
     }
 }
@@ -312,22 +320,27 @@ pub fn format_value_in(
     let is_angle = unit.dimensions().is_angle();
     let prec = resolve_precision(opts, settings, is_angle);
 
-    // Non-finite values have no degree-minute-second or fractional form; they are written as
-    // plain numbers.
-    let finite = v.is_finite();
-    if finite
-        && simple == Some(SimpleUnit::Degree)
+    // The degree-minute-second, fractional and architectural layouts are chosen before the
+    // scientific-notation check, so every value (non-finite ones included) reaches them.
+    if simple == Some(SimpleUnit::Degree)
         && settings.degree_display == DegreeDisplay::MinutesAndSeconds
     {
         write_dms(out, v, prec, settings);
         return;
     }
-    if finite && matches!(simple, Some(SimpleUnit::Inch | SimpleUnit::Foot)) {
+    if matches!(simple, Some(SimpleUnit::Inch | SimpleUnit::Foot)) {
         match settings.length_display {
             FootAndInchDisplay::Decimal => {}
             FootAndInchDisplay::Fractional => {
-                write_fractional(out, v, prec.decimals);
-                append_units(out, unit, opts, settings);
+                write_fractional(out, v);
+                if opts.show_units {
+                    if simple == Some(SimpleUnit::Inch) {
+                        // The inch mark is attached, whatever the symbol preference.
+                        out.push('"');
+                    } else {
+                        append_units(out, unit, opts, settings);
+                    }
+                }
                 return;
             }
             FootAndInchDisplay::Architectural => {
@@ -336,7 +349,7 @@ pub fn format_value_in(
                 } else {
                     v
                 };
-                write_architectural(out, inches, prec.decimals);
+                write_architectural(out, inches, prec.keep_trailing);
                 return;
             }
         }
@@ -351,15 +364,15 @@ fn append_units(
     opts: &FormatOptions,
     settings: &DisplaySettings,
 ) {
-    if !opts.show_units || unit.is_unitless() {
+    if !opts.show_units || unit.dimensions() == crate::Dimensions::NONE {
         return;
     }
     let start = out.len();
     out.push_str(VALUE_UNIT_SEPARATOR);
     let text_start = out.len();
     write_unit_text(out, unit, settings);
-    if unit_text_is_attached(&out[text_start..]) {
-        out.replace_range(start..text_start, "");
+    if out.len() == text_start {
+        out.truncate(start);
     }
 }
 
@@ -456,52 +469,122 @@ fn resolve_precision(
     }
 }
 
-/// Whether a value is shown in scientific notation under the settings. The thresholds
-/// (more whole digits than the "above" setting, or a value below `10^-below`) are confirmed,
-/// but the scientific display layout was never recorded, so the
-/// `E+06` rendering below is the port's choice (UNCERTAIN.md item 11).
+/// Power-of-two denominator for an explicit precision. Value layouts use [`FRACTION_RESOLUTION`].
+#[inline]
+#[must_use]
+pub const fn fraction_denominator(precision: u32) -> u64 {
+    1u64 << if precision > MAX_PRECISION {
+        MAX_PRECISION
+    } else {
+        precision
+    }
+}
+
+/// Whether a value is shown in scientific notation under the settings: always for magnitudes
+/// of at least [`FORCED_SCIENTIFIC`] (infinities included); otherwise, with the preference on,
+/// for magnitudes above [`SCIENTIFIC_FLOOR`] that are strictly greater than the "above"
+/// threshold or strictly smaller than the "below" threshold.
 #[must_use]
 pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {
-    if !settings.scientific_notation || v == 0.0 || !v.is_finite() {
-        return false;
-    }
     let a = v.abs();
-    let whole_digits = if a >= 1.0 {
-        a.log10().floor() as i64 + 1
-    } else {
-        0
-    };
-    if whole_digits > i64::from(settings.scientific_above_digits) {
+    if a >= FORCED_SCIENTIFIC {
         return true;
     }
-    // Thresholds beyond the double range behave like the largest meaningful one.
-    let below = settings.scientific_below_digits.min(400) as i32;
-    a < 1.0 && a < 10f64.powi(-below)
+    settings.scientific_notation
+        && a > SCIENTIFIC_FLOOR
+        && (a > 10f64.powi(settings.scientific_above_digits.min(400) as i32) - 0.0001
+            || a < 10f64.powi(-(settings.scientific_below_digits.min(400) as i32)))
+}
+
+/// The rounding nudge added before a value is rounded to `decimals` places:
+/// `min(10^-decimals / 1000 + 2.22e-16, 1e-8)`.
+#[must_use]
+pub fn rounding_epsilon(decimals: u32) -> f64 {
+    let e = 1.0 / (10f64.powi(decimals as i32) * 1000.0) + 2.22e-16;
+    e.min(1e-8)
+}
+
+/// The fixed-point text of a NaN: the whole part reads as the most negative 32-bit integer,
+/// the fraction rounds up into it, and the fraction text is the tail of `nan`.
+fn write_nan(out: &mut String, decimals: u32) {
+    out.push_str("-2147483647");
+    if decimals > 0 {
+        out.push_str(".n");
+    }
+}
+
+/// Writes `v` like C `%.{p}E`: mantissa, `E`, exponent sign, at least two exponent digits;
+/// infinities as `INF` / `-INF`.
+fn write_scientific(out: &mut String, v: f64, p: usize) {
+    if v.is_infinite() {
+        out.push_str(if v < 0.0 { "-INF" } else { "INF" });
+        return;
+    }
+    let start = out.len();
+    let _ = write!(out, "{v:.p$e}");
+    if let Some(epos) = out[start..].find('e').map(|i| start + i) {
+        let exp: i32 = out[epos + 1..].parse().unwrap_or(0);
+        out.truncate(epos);
+        let _ = write!(
+            out,
+            "E{}{:02}",
+            if exp < 0 { '-' } else { '+' },
+            exp.unsigned_abs()
+        );
+    }
 }
 
 fn write_number(out: &mut String, v: f64, prec: Precision, settings: &DisplaySettings) {
-    let start = out.len();
     if uses_scientific(v, settings) {
-        let p = settings.scientific_precision.min(MAX_PRECISION) as usize;
-        let _ = write!(out, "{v:.p$e}");
-        // Rust writes `1.235e6`; rewrite the exponent as `E+06`.
-        if let Some(epos) = out[start..].find('e').map(|i| start + i) {
-            let exp: i32 = out[epos + 1..].parse().unwrap_or(0);
-            out.truncate(epos);
-            trim_fraction(out, start, prec.keep_trailing, prec.minimum.min(p as u32));
-            let _ = write!(
-                out,
-                "E{}{:02}",
-                if exp < 0 { '-' } else { '+' },
-                exp.unsigned_abs()
-            );
-        }
-    } else {
-        let d = prec.decimals as usize;
-        let _ = write!(out, "{v:.d$}");
-        trim_fraction(out, start, prec.keep_trailing, prec.minimum);
+        // The mantissa keeps its trailing zeros and always uses a full stop.
+        write_scientific(
+            out,
+            v,
+            settings.scientific_precision.min(MAX_PRECISION) as usize,
+        );
+        return;
     }
-    finish_number(out, start, settings);
+    let start = out.len();
+    if v.is_nan() {
+        write_nan(out, prec.decimals);
+    } else {
+        write_fixed(out, v, prec.decimals);
+        trim_fraction(out, start, prec.keep_trailing, prec.minimum);
+        if settings.hide_leading_zeros {
+            let i = start + usize::from(out[start..].starts_with('-'));
+            if out[i..].starts_with("0.") {
+                out.remove(i);
+            }
+        }
+    }
+    if !settings.decimal_point_is_full_stop
+        && let Some(dot) = out[start..].find('.').map(|i| start + i)
+    {
+        out.replace_range(dot..=dot, ",");
+    }
+}
+
+/// Fixed-point text with `decimals` places: the whole part is truncated, the fraction is
+/// rounded after adding [`rounding_epsilon`] and carries into the whole part when it rounds to
+/// one. A value that rounds to zero has no minus sign.
+fn write_fixed(out: &mut String, v: f64, decimals: u32) {
+    let d = decimals as usize;
+    let a = v.abs();
+    let mut whole = a.trunc();
+    let mut frac = String::new();
+    let _ = write!(frac, "{:.d$}", a - whole + rounding_epsilon(decimals));
+    if !frac.starts_with('0') {
+        whole += 1.0;
+    }
+    let digits = frac.get(2..).unwrap_or("");
+    if v < 0.0 && (whole != 0.0 || digits.bytes().any(|b| b != b'0')) {
+        out.push('-');
+    }
+    let _ = write!(out, "{whole:.0}");
+    if d > 0 {
+        out.push('.');
+        out.push_str(digits);
+    }
 }
 
 /// Hides trailing zeros down to `minimum` decimals (dropping the point when none remain).
@@ -523,103 +606,212 @@ fn trim_fraction(out: &mut String, start: usize, keep_trailing: bool, minimum: u
     out.truncate(end);
 }
 
-/// Drops a minus sign on a value that rounded to zero, applies the leading-zero and decimal
-/// point preferences.
-fn finish_number(out: &mut String, start: usize, settings: &DisplaySettings) {
-    let s = &out[start..];
-    if s.starts_with('-') && s[1..].bytes().all(|b| b == b'0' || b == b'.') {
-        out.remove(start);
-    }
-    if settings.hide_leading_zeros {
-        let neg = out[start..].starts_with('-');
-        let i = start + usize::from(neg);
-        if out[i..].starts_with("0.") {
-            out.remove(i);
-        }
-    }
-    if !settings.decimal_point_is_full_stop
-        && let Some(dot) = out[start..].find('.').map(|i| start + i)
-    {
-        out.replace_range(dot..=dot, ",");
-    }
-}
+/// Finest fraction of the fractional and architectural layouts: 1/128.
+pub const FRACTION_RESOLUTION: u64 = 128;
 
-/// Denominator of fractional displays for a precision: `2^precision`.
-#[inline]
+/// Splits a non-negative value into its whole part and a fraction `num/den` of the layouts:
+/// a remainder that rounds to a whole at 1/64 resolution carries into the whole part;
+/// otherwise the remainder is counted in 128ths, rounded up when twice the leftover plus 1/256
+/// reaches one, and reduced by powers of two (down to halves). `num` is 0 when there is no
+/// fraction.
 #[must_use]
-pub const fn fraction_denominator(precision: u32) -> u64 {
-    1u64 << if precision > MAX_PRECISION {
-        MAX_PRECISION
-    } else {
-        precision
+pub fn split_fraction(a: f64) -> (u64, u64, u64) {
+    let whole = a.floor();
+    let r = a - whole;
+    if (r * 64.0).round() >= 64.0 {
+        return (whole as u64 + 1, 0, 1);
+    }
+    let scaled = r * FRACTION_RESOLUTION as f64;
+    let mut num = scaled.floor() as u64;
+    if 2.0 * (scaled - num as f64) + 1.0 / 256.0 >= 1.0 {
+        num += 1;
+    }
+    let mut den = FRACTION_RESOLUTION;
+    if num == den {
+        return (whole as u64 + 1, 0, 1);
+    }
+    for _ in 0..6 {
+        if num == 0 || num % 2 != 0 {
+            break;
+        }
+        num /= 2;
+        den /= 2;
+    }
+    (whole as u64, num, den)
+}
+
+/// The whole part the layouts print for a value that has no integer form (an infinity or a
+/// NaN): the most negative 32-bit integer.
+const NON_FINITE_WHOLE: &str = "-2147483648";
+
+/// Appends ` num/den` (or `num/den` when nothing precedes it) when there is a fraction.
+fn push_fraction(out: &mut String, start: usize, n: u64, d: u64) {
+    if n != 0 {
+        if out.len() > start {
+            out.push(' ');
+        }
+        let _ = write!(out, "{n}/{d}");
     }
 }
 
-fn split_fraction(a: f64, den: u64) -> (u64, u64, u64) {
-    let s = a * den as f64;
-    let total = s.round().max(0.0) as u64;
-    let (whole, num) = (total / den, total % den);
-    if num == 0 {
-        return (whole, 0, 1);
-    }
-    let mut g = num;
-    let mut b = den;
-    while b != 0 {
-        (g, b) = (b, g % b);
-    }
-    (whole, num / g, den / g)
-}
-
-fn write_mixed(out: &mut String, whole: u64, num: u64, den: u64) {
-    if num == 0 {
-        let _ = write!(out, "{whole}");
-    } else if whole == 0 {
-        let _ = write!(out, "{num}/{den}");
-    } else {
-        let _ = write!(out, "{whole} {num}/{den}");
-    }
-}
-
-fn write_fractional(out: &mut String, v: f64, precision: u32) {
-    let (w, n, d) = split_fraction(v.abs(), fraction_denominator(precision));
-    if v < 0.0 && (w != 0 || n != 0) {
+/// The fractional layout: `[-][whole][ num/den]`, `0` when neither part is printed. A minus
+/// sign counts as printed text, so `-0.25` is `- 1/4`. Infinities and NaN print no number,
+/// only the sign of a negative infinity.
+fn write_fractional(out: &mut String, v: f64) {
+    let start = out.len();
+    if v < 0.0 {
         out.push('-');
     }
-    write_mixed(out, w, n, d);
+    if !v.is_finite() {
+        return;
+    }
+    let (w, n, d) = split_fraction(v.abs());
+    if w > 0 {
+        let _ = write!(out, "{w}");
+    }
+    push_fraction(out, start, n, d);
+    if w == 0 && n == 0 {
+        out.push('0');
+    }
 }
 
-fn write_architectural(out: &mut String, inches: f64, precision: u32) {
-    let den = fraction_denominator(precision);
-    let (w, n, d) = split_fraction(inches.abs(), den);
-    if inches < 0.0 && (w != 0 || n != 0) {
+/// The architectural layout of a length in inches: `[-]feet'` then, when the inches or a
+/// fraction are non-zero or trailing zeros are shown, `-[inches] num/den"`. The inch count is
+/// omitted when it is zero and trailing zeros are hidden.
+fn write_architectural(out: &mut String, inches: f64, keep_trailing: bool) {
+    if inches < 0.0 {
         out.push('-');
     }
-    let feet = w / 12;
-    let rest = w % 12;
-    let _ = write!(out, "{feet}' ");
-    write_mixed(out, rest, n, d);
+    if !inches.is_finite() {
+        // The feet and inch counts read as the most negative 32-bit integer; the fraction is
+        // empty, and a zero-free inch count is shown only with trailing zeros.
+        let _ = write!(out, "{NON_FINITE_WHOLE}'-");
+        if keep_trailing {
+            out.push_str(NON_FINITE_WHOLE);
+        }
+        out.push('"');
+        return;
+    }
+    let a = inches.abs();
+    let mut feet = (a / 12.0).floor() as u64;
+    let (mut ins, n, d) = split_fraction(a - feet as f64 * 12.0);
+    if ins >= 12 {
+        feet = feet.saturating_add(ins / 12);
+        ins %= 12;
+    }
+    let _ = write!(out, "{feet}'");
+    if ins == 0 && n == 0 && !keep_trailing {
+        return;
+    }
+    out.push('-');
+    if ins != 0 || keep_trailing {
+        let _ = write!(out, "{ins}");
+    }
+    if n != 0 {
+        let _ = write!(out, " {n}/{d}");
+    }
     out.push('"');
 }
 
+/// The degree mark of the degree-minute-second layout: the symbol, the abbreviation or the
+/// name, per the settings.
+fn degree_mark(settings: &DisplaySettings) -> &'static str {
+    let deg = SimpleUnit::Degree;
+    if settings.display_symbol {
+        unit_display_symbol(deg).unwrap_or(deg.abbreviation())
+    } else if settings.display_abbreviated {
+        deg.abbreviation()
+    } else {
+        deg.name()
+    }
+}
+
+/// The degree-minute-second layout at angular precision `p`: degrees with the degree mark,
+/// then minutes (`p >= 1`), then seconds (`p >= 2`) with `p - 2` decimals (`p >= 3`). Values
+/// are nudged by [`rounding_epsilon`] first; dropped seconds of 30 or more round the minutes
+/// up, dropped minutes of 30 or more round the degrees up, and full minutes and seconds carry.
 fn write_dms(out: &mut String, deg: f64, prec: Precision, settings: &DisplaySettings) {
-    let neg = deg < 0.0;
-    let a = deg.abs();
-    let scale = 10f64.powi(prec.decimals as i32);
+    let p = prec.decimals;
+    if !deg.is_finite() {
+        write_dms_non_finite(out, deg, p, settings);
+        return;
+    }
+    let x = deg + rounding_epsilon(p);
+    let a = x.abs();
     let mut d = a.floor();
-    let mut m = ((a - d) * 60.0).floor();
-    let mut s = ((a - d) * 60.0 - m) * 60.0;
-    if (s * scale).round() / scale >= 60.0 {
-        s = 0.0;
+    let minutes = (a - d) * 60.0;
+    let mut m = minutes.floor();
+    let s = (minutes - m) * 60.0;
+    let mut s_whole = s.floor();
+    let mut s_frac = String::new();
+    if p >= 3 {
+        let digits = (p - 2) as usize;
+        let _ = write!(s_frac, "{:.digits$}", s - s_whole);
+        if !s_frac.starts_with('0') {
+            s_whole += 1.0;
+        }
+        s_frac.replace_range(..1, "");
+    } else if p == 2 {
+        s_whole = (s + 0.5).floor();
+    } else if s >= 30.0 {
         m += 1.0;
+    }
+    if s_whole >= 60.0 {
+        s_whole -= 60.0;
+        m += 1.0;
+    }
+    if p == 0 && m >= 30.0 {
+        d += 1.0;
+        m = 0.0;
     }
     if m >= 60.0 {
         m -= 60.0;
         d += 1.0;
     }
-    if neg {
+    if x < 0.0 {
         out.push('-');
     }
-    let _ = write!(out, "{}° {}' ", d as u64, m as u64);
-    write_number(out, s, prec, settings);
-    out.push('"');
+    let _ = write!(out, "{d:.0}{}", degree_mark(settings));
+    if p >= 1 {
+        let _ = write!(out, " {m:.0}'");
+    }
+    if p >= 2 {
+        let _ = write!(out, " {s_whole:.0}");
+        if !s_frac.is_empty() {
+            let start = out.len();
+            out.push_str(&s_frac);
+            trim_fraction(out, start, prec.keep_trailing, 0);
+            if !settings.decimal_point_is_full_stop
+                && let Some(dot) = out[start..].find('.').map(|i| start + i)
+            {
+                out.replace_range(dot..=dot, ",");
+            }
+        }
+        out.push('"');
+    }
+}
+
+/// The degree-minute-second layout of an infinity or a NaN: every count reads as the most
+/// negative 32-bit integer; with seconds decimals, the seconds read one higher followed by the
+/// tail of the runtime's not-a-number text (`n` for a NaN, `an(ind)` for an infinity, whose
+/// parts subtract to an indefinite NaN).
+fn write_dms_non_finite(out: &mut String, deg: f64, p: u32, settings: &DisplaySettings) {
+    if deg < 0.0 {
+        out.push('-');
+    }
+    let _ = write!(out, "{NON_FINITE_WHOLE}{}", degree_mark(settings));
+    if p >= 1 {
+        let _ = write!(out, " {NON_FINITE_WHOLE}'");
+    }
+    if p == 2 {
+        let _ = write!(out, " {NON_FINITE_WHOLE}\"");
+    } else if p >= 3 {
+        let point = if settings.decimal_point_is_full_stop {
+            '.'
+        } else {
+            ','
+        };
+        let tail = if deg.is_nan() { "n" } else { "an(ind)" };
+        let _ = write!(out, " -2147483647{point}{tail}\"");
+    }
 }
