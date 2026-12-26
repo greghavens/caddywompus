@@ -4,4 +4,5 @@ pub mod builtins;
 pub mod consts;
 pub mod error;
 pub mod lexer;
+pub mod parser;
 pub mod types;

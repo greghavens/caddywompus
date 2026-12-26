@@ -455,3 +455,382 @@ impl Parser {
         Err(self.error("expression too long"))
     }
 }
+
+impl Parser {
+    fn variable_type(&mut self, b: Base) -> Result<Ty> {
+        if b == Base::Void {
+            return Err(self.error("void variable"));
+        }
+        if self.eat("[") {
+            self.expect("]")?;
+            Ok(Ty::array(b))
+        } else {
+            Ok(Ty::scalar(b))
+        }
+    }
+    fn declaration(&mut self, b: Base, numeric: bool) -> Result<Stmt> {
+        let pos = self.pos();
+        self.i += 1;
+        let mut name = self.name()?;
+        if self.eat("(") {
+            if self.scopes.len() != 1 {
+                return Err(self.error("nested function"));
+            }
+            let id = self.prog.functions.len() as u32;
+            self.bind(name.clone(), Binding::Func(id))?;
+            if name == "main" {
+                self.prog.main = Some(id)
+            }
+            self.scopes.push(BTreeMap::new());
+            let saved = std::mem::take(&mut self.slots);
+            let mut params = vec![];
+            if !self.eat(")") {
+                if !self.eat("void") {
+                    loop {
+                        let t = base(&self.name()?)
+                            .ok_or_else(|| self.error("expected parameter type"))?;
+                        let n = self.name()?;
+                        let ty = self.variable_type(t)?;
+                        self.variable(n, ty, false)?;
+                        params.push(ty);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                }
+                self.expect(")")?;
+            }
+            self.prog.functions.push(Function {
+                name,
+                ret: Ty::scalar(b),
+                params,
+                nslots: 0,
+                body: Rc::new(Stmt::Empty),
+                pos,
+            });
+            if self.word() != "{" {
+                return Err(self.error("expected function body"));
+            }
+            let body = Rc::new(self.statement()?);
+            let f = &mut self.prog.functions[id as usize];
+            f.body = body;
+            f.nslots = self.slots;
+            self.slots = saved;
+            self.scopes.pop();
+            return Ok(Stmt::Empty);
+        }
+        let mut list = vec![];
+        loop {
+            let ty = self.variable_type(b)?;
+            let var = self.variable(name, ty, numeric)?;
+            let init = if self.eat("=") {
+                Some(if self.eat("{") {
+                    Init::List(self.list("}")?)
+                } else {
+                    Init::Expr(self.expr(1)?)
+                })
+            } else {
+                None
+            };
+            list.push(Declarator {
+                var,
+                ty,
+                numeric,
+                init,
+            });
+            if !self.eat(",") {
+                break;
+            }
+            name = self.name()?
+        }
+        self.expect(";")?;
+        Ok(Stmt::Decl(list))
+    }
+    fn integer(&mut self) -> Result<i32> {
+        let neg = self.eat("-");
+        let value = match self.next() {
+            Tok::Int(i) => i,
+            Tok::Char(c) => i32::from(c),
+            Tok::Ident(s) => match self.lookup(&s) {
+                Some(Binding::Int(i)) => i,
+                _ => consts::int_const(&s).ok_or_else(|| self.error("expected constant"))?,
+            },
+            _ => return Err(self.error("expected integer")),
+        };
+        Ok(if neg { value.wrapping_neg() } else { value })
+    }
+    fn condition(&mut self) -> Result<Expr> {
+        self.expect("(")?;
+        let e = self.expr(0)?;
+        self.expect(")")?;
+        Ok(e)
+    }
+    fn body(&mut self) -> Result<Box<Stmt>> {
+        Ok(Box::new(self.statement()?))
+    }
+    fn statement(&mut self) -> Result<Stmt> {
+        if self.depth >= 48 {
+            return Err(self.error("excessive nesting"));
+        }
+        self.depth += 1;
+        let stmt = self.inner()?;
+        self.depth -= 1;
+        Ok(stmt)
+    }
+    fn inner(&mut self) -> Result<Stmt> {
+        let pos = self.pos();
+        if self.eat(";") {
+            return Ok(Stmt::Empty);
+        }
+        if self.eat("{") {
+            self.scopes.push(BTreeMap::new());
+            let mut statements = vec![];
+            while !self.eat("}") {
+                statements.push(self.statement()?)
+            }
+            self.scopes.pop();
+            return Ok(Stmt::Block(statements));
+        }
+        if self.eat("enum") {
+            self.expect("{")?;
+            let mut value = 0i32;
+            while !self.eat("}") {
+                let name = self.name()?;
+                if self.eat("=") {
+                    value = self.integer()?
+                }
+                self.bind(name, Binding::Int(value))?;
+                value = value.wrapping_add(1);
+                if !self.eat(",") {
+                    self.expect("}")?;
+                    break;
+                }
+            }
+            self.expect(";")?;
+            return Ok(Stmt::Empty);
+        }
+        let numeric = self.eat("numeric");
+        if let Some(b) = base(self.word())
+            && matches!(
+                self.tokens.get(self.i + 1).map(|t| &t.kind),
+                Some(Tok::Ident(_))
+            )
+        {
+            return self.declaration(b, numeric);
+        }
+        if self.eat("if") {
+            let cond = self.condition()?;
+            let yes = self.body()?;
+            let no = if self.eat("else") {
+                Some(self.body()?)
+            } else {
+                None
+            };
+            return Ok(Stmt::If(cond, yes, no));
+        }
+        if self.eat("while") {
+            return Ok(Stmt::While(self.condition()?, self.body()?));
+        }
+        if self.eat("do") {
+            let body = self.body()?;
+            self.expect("while")?;
+            let e = self.condition()?;
+            self.expect(";")?;
+            return Ok(Stmt::DoWhile(body, e));
+        }
+        if self.eat("for") {
+            self.scopes.push(BTreeMap::new());
+            self.expect("(")?;
+            let init = if self.eat(";") {
+                None
+            } else {
+                Some(self.body()?)
+            };
+            let cond = if self.eat(";") {
+                None
+            } else {
+                let e = self.expr(0)?;
+                self.expect(";")?;
+                Some(e)
+            };
+            let inc = if self.eat(")") {
+                None
+            } else {
+                let e = self.expr(0)?;
+                self.expect(")")?;
+                Some(e)
+            };
+            let body = self.body()?;
+            self.scopes.pop();
+            return Ok(Stmt::For {
+                init,
+                cond,
+                inc,
+                body,
+            });
+        }
+        if self.eat("switch") {
+            let expr = self.condition()?;
+            self.expect("{")?;
+            self.scopes.push(BTreeMap::new());
+            let mut body = Vec::new();
+            let mut cases = Vec::new();
+            let mut default = None;
+            while !self.eat("}") {
+                if self.eat("case") {
+                    let k = self.integer()?;
+                    if cases.iter().any(|&(i, _)| i == k) {
+                        return Err(self.error("duplicate case"));
+                    }
+                    cases.push((k, body.len()));
+                    self.expect(":")?
+                } else if self.eat("default") {
+                    if default.replace(body.len()).is_some() {
+                        return Err(self.error("duplicate default"));
+                    }
+                    self.expect(":")?
+                } else {
+                    body.push(self.statement()?)
+                }
+            }
+            self.scopes.pop();
+            return Ok(Stmt::Switch {
+                expr,
+                body,
+                cases,
+                default,
+            });
+        }
+        if self.eat("continue") {
+            self.expect(";")?;
+            return Ok(Stmt::Continue);
+        }
+        if self.eat("break") {
+            self.expect(";")?;
+            return Ok(Stmt::Break);
+        }
+        if self.eat("return") {
+            let e = if self.eat(";") {
+                None
+            } else {
+                let e = self.expr(0)?;
+                self.expect(";")?;
+                Some(e)
+            };
+            return Ok(Stmt::Return(e, pos));
+        }
+        if self.eat("output") {
+            self.expect("(")?;
+            let file = self.expr(1)?;
+            let mode = if self.eat(",") {
+                Some(self.expr(1)?)
+            } else {
+                None
+            };
+            self.expect(")")?;
+            return Ok(Stmt::Output {
+                file,
+                mode,
+                body: self.body()?,
+                pos,
+            });
+        }
+        let project = self.eat("project");
+        if project {
+            self.expect(".")?
+        }
+        if let Some(kind) = ContextKind::from_name(self.word())
+            && self
+                .tokens
+                .get(self.i + 1)
+                .is_some_and(|t| t.kind == Tok::Punct("("))
+        {
+            self.i += 2;
+            let name = self.name()?;
+            self.expect(")")?;
+            self.scopes.push(BTreeMap::new());
+            let var = self.variable(name, Ty::scalar(Base::Obj(kind.obj_type())), false)?;
+            let body = self.body()?;
+            self.scopes.pop();
+            return Ok(Stmt::Context {
+                kind,
+                project,
+                var,
+                body,
+                pos,
+            });
+        }
+        let obj = self.expr(0)?;
+        if self.eat(".")
+            && let Base::Obj(t) = obj.ty.base
+        {
+            let name = self.name()?;
+            let member = loop_member(t, &name).ok_or_else(|| self.error("expected loop member"))?;
+            self.expect("(")?;
+            let n = self.name()?;
+            let arg = if self.eat(",") {
+                Some(self.expr(1)?)
+            } else {
+                None
+            };
+            self.expect(")")?;
+            self.scopes.push(BTreeMap::new());
+            let var = self.variable(n, Ty::scalar(Base::Obj(member.elem)), false)?;
+            let body = self.body()?;
+            self.scopes.pop();
+            return Ok(Stmt::Loop {
+                obj,
+                member,
+                var,
+                arg,
+                body,
+                pos,
+            });
+        }
+        self.expect(";")?;
+        Ok(Stmt::Expr(obj))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bind_scopes_and_precedence() {
+        let p = parse(
+            "count",
+            br#"
+ enum { START=2, STEP };
+ int counter;
+ int add(int n){return n ? STEP + add(n-1) : START;}
+ for (int i=0;i<3;++i) {int counter=add(i);}
+ board(b) b.elements(e) printf("%s", e.name);
+ counter=3+5*4;
+ "#,
+        )
+        .unwrap();
+        assert_eq!(p.globals.len(), 1);
+        assert_eq!(p.functions[0].nslots, 1);
+        assert_eq!(p.top_slots, 4);
+        let Stmt::Expr(Expr {
+            kind: ExprKind::Assign(_, _, ref rhs),
+            ..
+        }) = p.top[5]
+        else {
+            panic!()
+        };
+        let ExprKind::Binary(BinOp::Add, _, ref b) = rhs.kind else {
+            panic!()
+        };
+        assert!(matches!(b.kind, ExprKind::Binary(BinOp::Mul, ..)));
+        assert!(parse("bad", b"int a; {int x;} a=x;").is_err());
+        assert!(parse("bad", b"int a = ;").is_err());
+    }
+    #[test]
+    fn includes_and_positions() {
+        let files = BTreeMap::from([("defs".into(), b"#require 6.1\nint a;".to_vec())]);
+        let p = parse_with_includes("root", b"#include \"defs\"\na=1;", &files).unwrap();
+        assert_eq!(p.require, Some(6.1));
+        assert_eq!(p.files, ["root", "defs"]);
+    }
+}
