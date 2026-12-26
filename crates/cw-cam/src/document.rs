@@ -2135,30 +2135,9 @@ impl CamDocument {
                     let mut data =
                         Build::generate(parts, model, settings).map_err(|e| e.message)?;
                     let setup = self.parent_setup(id).map_err(|e| e.message)?;
-                    let mut selected = Vec::new();
-                    for op in self
-                        .all_operations(setup)
-                        .into_iter()
-                        .take_while(|&op| op != id)
-                    {
-                        if self.is_effectively_suppressed(op) {
-                            continue;
-                        }
-                        let name = &self.objects[&op].strategy;
-                        if name == "delete_supports" {
-                            selected.clear();
-                        }
-                        if let Some(kind) = SupportKind::strategy(name) {
-                            if self.is_toolpath_valid(op) {
-                                selected.extend(self.objects[&op].supports.clone())
-                            } else {
-                                selected.extend(
-                                    self.calculate_supports(op, model, kind)
-                                        .map_err(|e| e.message)?,
-                                )
-                            }
-                        }
-                    }
+                    let selected = self
+                        .active_supports(setup, Some(id), model)
+                        .map_err(|e| e.message)?;
                     for (part, mesh) in selected {
                         data.add_mesh(part, &mesh, settings)
                             .map_err(|e| e.message)?;
@@ -2195,6 +2174,44 @@ impl CamDocument {
                 false
             }
         }
+    }
+
+    pub(crate) fn current_build(&self, id: ObjectId, model: &dyn DesignModel) -> Option<&Build> {
+        let build = self.additive_build(id)?;
+        (self.objects[&id].generated_revision == Some(model.revision())
+            && !self.is_effectively_suppressed(id))
+        .then_some(build)
+    }
+
+    pub(crate) fn active_supports(
+        &self,
+        setup: Option<ObjectId>,
+        before: Option<ObjectId>,
+        model: &dyn DesignModel,
+    ) -> CamResult<Vec<(EntityRef, Mesh)>> {
+        let mut selected = Vec::new();
+        for op in self
+            .all_operations(setup)
+            .into_iter()
+            .take_while(|&op| Some(op) != before)
+        {
+            if self.is_effectively_suppressed(op) {
+                continue;
+            }
+            let source = &self.objects[&op];
+            if source.strategy == "delete_supports" {
+                selected.clear()
+            }
+            if let Some(kind) = SupportKind::strategy(&source.strategy) {
+                if self.is_toolpath_valid(op) && source.generated_revision == Some(model.revision())
+                {
+                    selected.extend(source.supports.clone())
+                } else {
+                    selected.extend(self.calculate_supports(op, model, kind)?)
+                }
+            }
+        }
+        Ok(selected)
     }
 
     fn calculate_supports(
