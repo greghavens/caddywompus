@@ -289,12 +289,15 @@ impl Vm<'_> {
             B::CfgGet => self
                 .env
                 .config
-                .get(&first.text())
+                .get(first.text().trim_start_matches("ULP:"))
                 .map(Value::string)
                 .or_else(|| v.get(1).cloned())
                 .unwrap_or_else(|| Value::string("")),
             B::CfgSet => {
-                self.env.config.insert(first.text(), v[1].text());
+                self.env.config.insert(
+                    first.text().trim_start_matches("ULP:").to_owned(),
+                    v[1].text(),
+                );
                 Value::Void
             }
             B::Variant => Value::string(&self.env.variant),
@@ -309,7 +312,7 @@ impl Vm<'_> {
                 .copied()
                 .unwrap_or_default() as i32),
             B::Status => Value::Void,
-            _ => return Err(self.err(pos, format!("unsupported builtin {}", b.name()))),
+            _ => return self.io(b, v, refs, pos),
         })
     }
 }

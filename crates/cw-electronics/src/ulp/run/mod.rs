@@ -2,6 +2,7 @@
 //! are returned as data. The evaluator never invokes a command interpreter.
 mod format;
 mod functions;
+mod io;
 mod value;
 use super::{
     ast::*,
@@ -19,6 +20,8 @@ pub struct Environment {
     pub arguments: Vec<String>,
     /// Virtual input files.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// Modification times of virtual inputs, in Unix seconds.
+    pub modified: BTreeMap<String, i32>,
     /// String configuration entries.
     pub config: BTreeMap<String, String>,
     /// Active assembly variant.
@@ -61,6 +64,7 @@ struct Vm<'a> {
     steps: u64,
     depth: usize,
     exit: bool,
+    file_error: bool,
     argv: Value,
 }
 /// Evaluate source in the supplied environment.
@@ -90,6 +94,7 @@ pub fn run(name: &str, source: &[u8], env: &mut Environment) -> Result<Output> {
         target: None,
         depth: 0,
         exit: false,
+        file_error: false,
         argv,
     };
     let result = vm.block(&p.top).and_then(|flow| match flow {
