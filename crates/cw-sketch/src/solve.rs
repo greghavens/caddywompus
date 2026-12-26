@@ -476,11 +476,20 @@ impl Sketch {
                 )
             }
             GeometricConstraint::Concentric { first, second } => {
-                let a = centre_of(&self.planned_curve(plan, *first).ok_or(conflict())?.curve)
-                    .ok_or(conflict())?;
-                let b = centre_of(&self.planned_curve(plan, *second).ok_or(conflict())?.curve)
-                    .ok_or(conflict())?;
-                self.plan_curve_transform(plan, *second, &Matrix4::from_translation(a - b))
+                let one = self.planned_curve(plan, *first).ok_or(conflict())?;
+                let two = self.planned_curve(plan, *second).ok_or(conflict())?;
+                let a = centre_of(&one.curve).ok_or(conflict())?;
+                let b = centre_of(&two.curve).ok_or(conflict())?;
+                // Retain the spatial arc's defining points when a free
+                // circle can translate without changing the arc plane.
+                let preserve_arc = matches!(one.curve, CurveGeometry::Circle(_))
+                    && matches!(two.curve, CurveGeometry::Arc(_))
+                    && !two.is2d();
+                if !one.is_fixed && (two.is_fixed || preserve_arc) {
+                    self.plan_curve_transform(plan, *first, &Matrix4::from_translation(b - a))
+                } else {
+                    self.plan_curve_transform(plan, *second, &Matrix4::from_translation(a - b))
+                }
             }
             GeometricConstraint::Coincident { first, second } => {
                 let p = self.planned_point(plan, *first).ok_or(conflict())?;

@@ -376,3 +376,30 @@ fn angular_drive_preserves_a_vertical_shared_axis() {
     assert_eq!(l.start(), Point3::ORIGIN);
     assert!(l.end().distance_to(p(0., 2f64.sqrt(), 0.)) < 1e-9);
 }
+
+#[test]
+fn concentric_circle_moves_to_the_tilted_arc() {
+    let mut s = sketch();
+    let circle = s
+        .add_circle_by_center_radius(raw(Point3::ORIGIN), 2.)
+        .unwrap();
+    let arc = s
+        .add_three_point_arc(
+            PointArg::Raw(Point3::ORIGIN),
+            p(1., 1., 1.),
+            PointArg::Raw(p(2., 0., 0.)),
+        )
+        .unwrap();
+    let original = s.entity_by_id(arc).unwrap().clone();
+    s.add_concentric(Some(circle), Some(arc)).unwrap();
+    assert_eq!(s.entity_by_id(arc), Some(&original));
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(circle) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Circle(g) = c.geometry() else {
+        panic!()
+    };
+    assert!(g.center().distance_to(p(1., 0.25, 0.25)) < 1e-9);
+    assert_eq!(g.radius(), 2.);
+    assert_eq!(g.normal(), cw_math::Vector3::Z);
+}
