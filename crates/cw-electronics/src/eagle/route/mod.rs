@@ -1,0 +1,191 @@
+//! Local board routing in integer drawing units. Only complete routes are
+//! appended to the signal. Existing copper is preserved.
+mod search;
+mod space;
+use super::{
+    EagleFile,
+    number::{UNITS_PER_MM as SCALE, units_to_mm_text},
+    plot::{Point, mirror, n, named, rot, transform, xy},
+    xml::{Element as E, Node},
+};
+use crate::error::EcadError;
+use space::Space;
+type Coord = (i32, i32);
+type Result<T> = std::result::Result<T, EcadError>;
+fn err(text: &str) -> EcadError {
+    EcadError::caller(text)
+}
+fn units(x: f64) -> i32 {
+    (x * SCALE).round() as i32
+}
+fn mm((x, y): Coord) -> Point {
+    (x as f64 / SCALE, y as f64 / SCALE)
+}
+fn valid((x, y): Coord) -> bool {
+    [x, y]
+        .iter()
+        .all(|n| n.unsigned_abs() <= crate::units::COORD_LIMIT_U as u32)
+}
+
+/// Through via dimensions in mm.
+#[derive(Debug, Clone, Copy)]
+pub struct Via {
+    /// Finished drill diameter.
+    pub drill: f64,
+    /// Outer diameter.
+    pub diameter: f64,
+}
+/// Router parameters in mm.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Trace width.
+    pub width: f64,
+    /// Minimum space to other signals.
+    pub clearance: f64,
+    /// Search raster.
+    pub grid: f64,
+    /// Through vias allowed with these dimensions.
+    pub via: Option<Via>,
+}
+impl Options {
+    fn check(&self, board: &E) -> Result<()> {
+        let valid = |d: f64| d.is_finite() && (1..=crate::units::WIDTH_LIMIT_U).contains(&units(d));
+        if !valid(self.width)
+            || !valid(self.grid)
+            || !self.clearance.is_finite()
+            || self.clearance < 0.
+            || self.width < space::rule(board, "msWidth")
+        {
+            return Err(err("invalid width, clearance or grid"));
+        }
+        if let Some(v) = self.via
+            && (!valid(v.drill)
+                || !valid(v.diameter)
+                || units(v.diameter) <= units(v.drill)
+                || v.drill < space::rule(board, "msDrill"))
+        {
+            return Err(err("invalid via dimensions"));
+        }
+        Ok(())
+    }
+}
+/// A contact on a placed package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contact<'a> {
+    /// Reference designator.
+    pub element: &'a str,
+    /// Land name.
+    pub pad: &'a str,
+}
+#[derive(Debug, Clone, Copy)]
+struct Pin {
+    at: Coord,
+    layers: [u8; 2],
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Vertex {
+    at: Coord,
+    layer: u8,
+}
+
+fn pin(board: &E, signal: &E, c: Contact<'_>) -> Result<Pin> {
+    if !signal
+        .children_named("contactref")
+        .any(|r| r.attr("element") == Some(c.element) && r.attr("pad") == Some(c.pad))
+    {
+        return Err(err("contact is not on the requested signal"));
+    }
+    let item = named(board, "elements", Some(c.element)).ok_or_else(|| err("unknown element"))?;
+    let pad = named(board, "libraries", item.attr("library"))
+        .and_then(|l| named(l, "packages", item.attr("package")))
+        .and_then(|p| {
+            p.elements()
+                .find(|a| matches!(a.name.as_str(), "smd" | "pad") && a.attr("name") == Some(c.pad))
+        })
+        .ok_or_else(|| err("missing package contact"))?;
+    let (x, y) = transform(xy(pad), xy(item), rot(item), mirror(item));
+    let at = (units(x), units(y));
+    if !valid(at) {
+        return Err(err("pin coordinates out of range"));
+    }
+    let layers = if pad.name == "pad" {
+        [1, 16]
+    } else {
+        let l = n(pad, "layer") as u8;
+        if !matches!(l, 1 | 16) {
+            return Err(err("expected exterior SMD"));
+        }
+        [if mirror(item) { 17 - l } else { l }, 0]
+    };
+    Ok(Pin { at, layers })
+}
+fn wire(a: Coord, b: Coord, layer: u8, width: f64) -> E {
+    E::new("wire")
+        .with_attr("x1", units_to_mm_text(a.0))
+        .with_attr("y1", units_to_mm_text(a.1))
+        .with_attr("x2", units_to_mm_text(b.0))
+        .with_attr("y2", units_to_mm_text(b.1))
+        .with_attr("width", units_to_mm_text(units(width)))
+        .with_attr("layer", layer.to_string())
+}
+fn hole(p: Coord, v: Via) -> E {
+    E::new("via")
+        .with_attr("x", units_to_mm_text(p.0))
+        .with_attr("y", units_to_mm_text(p.1))
+        .with_attr("extent", "1-16")
+        .with_attr("drill", units_to_mm_text(units(v.drill)))
+        .with_attr("diameter", units_to_mm_text(units(v.diameter)))
+}
+fn write_path(signal: &mut E, path: &[Vertex], opt: &Options) -> Result<usize> {
+    let mut added = vec![];
+    let mut holes = Vec::new();
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.layer != b.layer {
+            let v = opt.via.ok_or_else(|| err("via not permitted"))?;
+            if holes
+                .iter()
+                .any(|p| space::separation(*p, *p, mm(a.at), mm(a.at)) < v.diameter + opt.clearance)
+            {
+                return Err(err("route requires overlapping vias"));
+            }
+            holes.push(mm(a.at));
+            added.push(Node::Element(hole(a.at, v)))
+        } else if a.at != b.at {
+            added.push(Node::Element(wire(a.at, b.at, a.layer, opt.width)))
+        }
+    }
+    let count = added.len();
+    signal.children.extend(added);
+    Ok(count)
+}
+impl EagleFile {
+    /// Route one connection between named contacts on the same signal.
+    /// Returns the number of new wires and vias.
+    pub fn quick_route(
+        &mut self,
+        name: &str,
+        from: Contact<'_>,
+        to: Contact<'_>,
+        opt: Options,
+    ) -> Result<usize> {
+        let board = self.board().ok_or_else(|| err("expected a board"))?;
+        opt.check(board)?;
+        let signal = named(board, "signals", Some(name)).ok_or_else(|| err("unknown signal"))?;
+        let (start, end) = (pin(board, signal, from)?, pin(board, signal, to)?);
+        if from == to {
+            return Ok(0);
+        }
+        let space = Space::new(board, signal, opt.clearance);
+        let path = search::search(start, end, &space, &opt)?;
+        let target = self
+            .drawing_mut()
+            .unwrap()
+            .path_mut(&["board", "signals"])
+            .unwrap()
+            .elements_mut()
+            .find(|s| s.attr("name") == Some(name))
+            .unwrap();
+        write_path(target, &path, &opt)
+    }
+}

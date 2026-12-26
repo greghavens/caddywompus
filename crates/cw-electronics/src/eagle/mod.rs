@@ -12,6 +12,7 @@ pub mod edb;
 pub mod export;
 pub mod number;
 pub mod pdf;
+pub mod route;
 pub(crate) mod plot;
 pub mod xml;
 
