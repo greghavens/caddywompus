@@ -162,6 +162,24 @@ impl FeaOperationInput {
         self.dependent_thermal_study.as_deref()
     }
 
+    /// Run a separately authored thermal study before this mechanical study.
+    /// Snapshot its deck. Both passes use the mechanical input's working directory.
+    pub fn link_dependent_thermal_input(&mut self, thermal: &Self) -> CamResult<()> {
+        if !self.deck_applied
+            || !thermal.deck_applied
+            || self.analysis_type != AdditiveFEAAnalysisType::Mechanical.value()
+            || thermal.analysis_type != AdditiveFEAAnalysisType::Thermal.value()
+            || thermal.generation_type != AdditiveFEAGenerationType::Result.value()
+        {
+            return Err(CamError::bad_call(
+                "expected mechanical and thermal studies",
+            ));
+        }
+        self.thermal_text = Some(thermal.text.clone());
+        self.dependent_thermal_study = Some(thermal.study_file_name.clone());
+        Ok(())
+    }
+
     /// The solver working directory.
     #[must_use]
     pub fn work_directory(&self) -> &Path {
@@ -302,6 +320,32 @@ impl FeaOperationInput {
             .work_directory
             .join(Path::new(&self.study_file_name).with_extension(extension));
         std::fs::read_to_string(path).unwrap_or_default()
+    }
+}
+
+impl super::print_setting_doc::PrintSetting {
+    /// Return the selected process parameter file or the embedded parameter data.
+    /// Treat the payload as opaque solver input.
+    pub fn base64_prm_data(&self) -> CamResult<String> {
+        let missing = || CamError::bad_call("no process parameter data in the print setting");
+        let bytes = if let Some(file) = &self.prm_file {
+            std::fs::read(file).map_err(|e| CamError::unexpected(e.to_string()))?
+        } else {
+            let text = self
+                .process_block
+                .as_ref()
+                .ok_or_else(missing)?
+                .get("base64prmdata");
+            let (data, valid) = decode_base64(text);
+            if !valid {
+                return Err(missing());
+            }
+            data
+        };
+        if bytes.is_empty() {
+            return Err(missing());
+        }
+        Ok(encode_base64(&bytes))
     }
 }
 
@@ -488,5 +532,27 @@ mod tests {
             ErrorCode::Unexpected
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn linked_inputs_and_opaque_parameters() {
+        let mut mech = FeaOperationInput::new();
+        let mut thermal = FeaOperationInput::new();
+        mech.apply_deck(Some(&deck("4"))).unwrap();
+        assert!(mech.link_dependent_thermal_input(&thermal).is_err());
+        thermal.apply_deck(Some(&deck("2"))).unwrap();
+        mech.link_dependent_thermal_input(&thermal).unwrap();
+        assert_eq!(mech.thermal_text(), Some(thermal.text()));
+        assert_eq!(
+            mech.dependent_thermal_study(),
+            Some(thermal.study_file_name())
+        );
+        assert!(thermal.link_dependent_thermal_input(&mech).is_err());
+        let xml = r#"<printsetting xmlns="http://example.org/xml/2019/printsetting"><name>Metal</name><technology>SLM</technology><SLM-Parameter><base64prmdata>AAEC</base64prmdata></SLM-Parameter></printsetting>"#;
+        let mut setting =
+            crate::additive::print_setting_doc::PrintSetting::from_xml(xml, None).unwrap();
+        assert_eq!(setting.base64_prm_data().unwrap(), "AAEC");
+        setting.process_block = None;
+        assert!(setting.base64_prm_data().is_err());
     }
 }
