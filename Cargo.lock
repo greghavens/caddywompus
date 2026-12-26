@@ -2340,6 +2340,7 @@ dependencies = [
 name = "cw-platform"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "serde_json",
  "tempfile",
  "url",
