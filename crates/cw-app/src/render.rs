@@ -61,8 +61,7 @@ impl OpenDocument {
                 let matrix = d.occurrence_transform2(&path).map_err(failure)?;
                 instances.push((
                     d.occurrence_component(&path).map_err(failure)?,
-                    Matrix4::from_array(&matrix)
-                        .ok_or_else(|| ApiError::internal("invalid occurrence placement"))?,
+                    Matrix4::from_array(&matrix).map_err(failure)?,
                     AppearanceOwner::Occurrence(path.indices().to_vec()),
                 ));
             }
