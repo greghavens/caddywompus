@@ -47,10 +47,8 @@ pub(crate) trait ApproxCurve {
     fn closed(&self) -> bool;
     /// Whether the curve also runs on smoothly through its ends.
     fn periodic(&self) -> bool;
-    /// The order of the curve's discontinuity at `t`; 0 where it is smooth.
-    fn discontinuous_at(&self, t: f64) -> i32;
-    /// The parameters at which the curve is not smooth, in order.
-    fn discontinuities(&self) -> Vec<f64>;
+    /// Sorted parameters at which a new piece must start.
+    fn discontinuities(&self, p: &mut dyn Problems) -> Result<Vec<f64>>;
     /// Whether the curve has points the kernel refuses (its hull test is then skipped).
     fn has_illegal_points(&self) -> bool;
 }
@@ -106,6 +104,7 @@ pub(crate) struct Segm<'a, C: ApproxCurve + ?Sized> {
     tol: f64,
     tol2: f64,
     pub(crate) knots: Vec<f64>,
+    breaks: Vec<f64>,
     settings: Settings,
     pub(crate) fail: Option<Failure>,
     maxerr: f64,
@@ -258,8 +257,8 @@ impl<'a, C: ApproxCurve + ?Sized> Segm<'a, C> {
         let (at, bt) = (self.nodes[a].t, self.nodes[b].t);
         if same_point(self.nodes[a].p, self.nodes[b].p, RESABS) {
             let kink = if bt - at > 1e-11 {
-                let a_kink = self.curve.discontinuous_at(at) == 0 && !(1e-11 > at - self.range.0);
-                let b_kink = self.curve.discontinuous_at(bt) == 0 && !(1e-11 > self.range.1 - bt);
+                let a_kink = !self.at_break(at) && !(1e-11 > at - self.range.0);
+                let b_kink = !self.at_break(bt) && !(1e-11 > self.range.1 - bt);
                 if a_kink || b_kink {
                     true
                 } else {
@@ -450,15 +449,20 @@ impl<'a, C: ApproxCurve + ?Sized> Segm<'a, C> {
         }
     }
 
+    fn at_break(&self, t: f64) -> bool {
+        let i = self.breaks.partition_point(|&v| v < t - RESNOR);
+        self.breaks.get(i).is_some_and(|&v| v <= t + RESNOR)
+    }
+
     /// The kernel's first split of the range: its ends, the curve's breaks inside it, and the
     /// midpoint of a closed curve approximated whole.
-    fn segment(&mut self, breaks: &[f64]) {
+    fn segment(&mut self) {
         let (lo, hi) = self.range;
         let (clo, chi) = self.curve.param_range();
         let whole = self.curve.closed() && (hi - lo) > (chi - clo) - RESNOR;
         self.knots.clear();
         self.knots.push(lo);
-        for &d in breaks {
+        for &d in &self.breaks {
             if d > hi - RESNOR {
                 break;
             }
@@ -584,6 +588,10 @@ impl<C: ApproxCurve + ?Sized> Segm<'_, C> {
             let b = self.nodes[hi].clone();
             if i == 1 {
                 points[0] = a.p;
+            } else if self.at_break(a.t) && !same_point(points[3 * i - 3], a.p, RESABS) {
+                // Adjacent cubics share a control point. Never bridge a jump in position.
+                self.set_fail(a.t, 2);
+                return Ok(None);
             }
             let c = (b.t - a.t) * (1.0 / 3.0);
             let ca = [c * a.d[0][0], c * a.d[0][1], c * a.d[0][2]];
@@ -650,7 +658,9 @@ pub(crate) fn find_pieces<'a, C: ApproxCurve + ?Sized>(
     if version < LAST_PIECE_RULE_FROM {
         settings.skip_chord_test = true;
     }
+    let breaks = curve.discontinuities(p)?;
     let mut s = Segm {
+        breaks,
         curve,
         p,
         finder: Finder::default(),
@@ -668,13 +678,7 @@ pub(crate) fn find_pieces<'a, C: ApproxCurve + ?Sized>(
         error: None,
         samples: Vec::new(),
     };
-    let breaks = curve.discontinuities();
-    if !breaks.is_empty() {
-        return Err(LawError::Unported(
-            "the first split of a curve with breaks inside its range",
-        ));
-    }
-    s.segment(&breaks);
+    s.segment();
     let mut ok = true;
     let mut i = 1usize;
     let mut hint: Option<usize> = None;
@@ -732,7 +736,7 @@ pub(crate) fn find_pieces<'a, C: ApproxCurve + ?Sized>(
             h = s.knots[i] - t;
             if s.knots[i] - RESNOR > t {
                 let n = s.knots.len();
-                if i != 0 && i != n - 1 && s.curve.discontinuous_at(s.knots[i]) == 0 {
+                if i != 0 && i != n - 1 && !s.at_break(s.knots[i]) {
                     s.knots[i] = t;
                 } else {
                     s.knots.insert(i, t);
@@ -775,9 +779,10 @@ pub(crate) fn make_approx<C: ApproxCurve + ?Sized>(
 ) -> Result<Approx> {
     let mut r = find_pieces(curve, p, range, tol, settings)?;
     let mut spline = None;
-    let mut fail = None;
+    let fail;
     if r.segm.fail.is_none() {
         spline = r.segm.build()?;
+        fail = r.segm.fail;
         if let Some((bs, form)) = &spline
             && !curve.has_illegal_points()
         {
@@ -789,7 +794,7 @@ pub(crate) fn make_approx<C: ApproxCurve + ?Sized>(
     } else {
         fail = r.segm.fail;
     }
-    let max_err = if r.ok {
+    let max_err = if r.ok && fail.is_none() {
         let mut e = r.segm.maxerr;
         if r.tol != tol {
             e += RESABS * 5.0;
@@ -828,12 +833,10 @@ impl ApproxCurve for crate::lawcur::LawCurve {
         self.form() == crate::lawcur::Form::Periodic
     }
 
-    fn discontinuous_at(&self, _t: f64) -> i32 {
-        0
-    }
-
-    fn discontinuities(&self) -> Vec<f64> {
-        Vec::new()
+    fn discontinuities(&self, p: &mut dyn Problems) -> Result<Vec<f64>> {
+        let (lo, hi) = self.range();
+        let points = crate::singular::singularities(p, self.law(), lo, hi)?;
+        Ok(points.at.into_iter().next().unwrap_or_default())
     }
 
     fn has_illegal_points(&self) -> bool {

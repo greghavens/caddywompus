@@ -42,7 +42,7 @@ pub struct LawFit {
     pub fitol: f64,
 }
 
-/// The kernel's `sg_curve_law` with no discontinuities: the curve of `law` over `[t0, t1]`
+/// The kernel's `sg_curve_law` with splits at known breaks: the curve of `law` over `[t0, t1]`
 /// (the law's simplified form, unless that strays `resabs` or more from it), fitted to `tol`
 /// (`resfit` below `1e-11`; no fit when negative).
 pub fn sg_curve_law(

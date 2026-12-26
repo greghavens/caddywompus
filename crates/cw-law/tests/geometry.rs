@@ -454,3 +454,28 @@ fn surface_perp_uses_the_spline_foot_and_respects_item_bounds() {
         "{uv:?}"
     );
 }
+
+#[test]
+fn fit_splits_at_a_corner_and_rejects_a_jump() {
+    let fit = |knots, values| {
+        let data = LawData::with_spline(1, 3, knots, values).unwrap();
+        let law = law_over("SPLINE_LAW(SPLINE_LAW1)", data);
+        cw_law::lawfit::sg_curve_law(&mut { Session::STOP }, &law, 0., 2., 1e-5).unwrap()
+    };
+    let corner = fit(
+        vec![0., 0., 0.7, 2., 2.],
+        vec![0., 0., 0., 1., 0., 0., 1., 1., 0.],
+    );
+    let (bs, _) = corner.fit.unwrap();
+    assert_eq!(&bs.knots[4..7], &[0.7; 3]);
+    assert_eq!(bs.points.len(), 7);
+    assert_eq!(bs.points[3], [1., 0., 0.]);
+    assert_eq!(bs.points[2][1], 0.);
+    assert_eq!(bs.points[4][0], 1.);
+    let jump = fit(
+        vec![0., 0., 0.7, 0.7, 2., 2.],
+        vec![0., 0., 0., 1., 0., 0., 2., 0., 0., 2., 1., 0.],
+    );
+    assert!(jump.fit.is_none());
+    assert_eq!(jump.fitol, -1.);
+}

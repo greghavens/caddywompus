@@ -73,12 +73,14 @@ impl ApproxCurve for ParCurve<'_> {
         false
     }
 
-    fn discontinuous_at(&self, _t: f64) -> i32 {
-        0
-    }
-
-    fn discontinuities(&self) -> Vec<f64> {
-        Vec::new()
+    fn discontinuities(&self, _p: &mut dyn Problems) -> Result<Vec<f64>> {
+        let degree = self.bs2.degree;
+        let inner = &self.bs2.knots[degree + 1..self.bs2.points.len()];
+        Ok(inner
+            .chunk_by(|a, b| a == b)
+            .filter(|group| (degree + 1).saturating_sub(group.len()) < 5)
+            .map(|group| group[0])
+            .collect())
     }
 
     fn has_illegal_points(&self) -> bool {
