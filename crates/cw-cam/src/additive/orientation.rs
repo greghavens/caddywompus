@@ -284,3 +284,94 @@ pub fn optimize(
         original,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::CamDocument,
+        enums::OperationTypes,
+        machine::{MachineDefinition, mch::tests::SAMPLE},
+        model::{DesignModel, InMemoryModel},
+    };
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::Vector3;
+    #[test]
+    fn ranked_placements_and_restore_in_document() {
+        let mut model = InMemoryModel::new();
+        let part = model.add_box_body("tower", Point3::new(5., 8., 2.), Point3::new(6., 10., 10.));
+        let initial = model.bounding_box(&part).unwrap();
+        let mut doc = CamDocument::new();
+        let mut setup = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        setup.machine = Some(
+            MachineDefinition::from_json_text(&SAMPLE.replace("milling", "additive")).unwrap(),
+        );
+        setup.models = vec![part.clone()];
+        let s = doc.add_setup(setup).unwrap();
+        let op = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("automatic_orientation").unwrap(),
+                &model,
+            )
+            .unwrap();
+        let other = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("additive_arrange").unwrap(),
+                &model,
+            )
+            .unwrap();
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let r = doc.orientation_results(op).unwrap();
+        let count = r.count();
+        assert_eq!(r.current(), r.initial());
+        assert!(r.initial().metrics.is_none());
+        let best = r.item(0).unwrap().metrics.unwrap();
+        assert_eq!(best.part_height, 1.);
+        assert_eq!(best.bounding_box_volume, 16.);
+        assert_eq!(best.center_of_gravity_height, 0.5);
+        assert_eq!(best.support_volume, 0.);
+        assert!(doc.is_toolpath_valid(other));
+        assert!(doc.select_orientation(op, count, &mut model).is_err());
+        doc.select_orientation(op, 0, &mut model).unwrap();
+        assert!(!doc.is_toolpath_valid(other));
+        let b = model.bounding_box(&part).unwrap();
+        assert_eq!(b.max.z, 1.);
+        assert_eq!(b.min.z, 0.);
+        doc.select_orientation(op, 0, &mut model).unwrap();
+        assert_eq!(model.bounding_box(&part), Some(b));
+        doc.select_orientation(op, count - 1, &mut model).unwrap();
+        assert_eq!(model.bounding_box(&part), Some(initial));
+    }
+    #[test]
+    fn lifted_brep_and_build_room_limits() {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(4., 3., 2.),
+            Vector3::new(1., 0., 0.),
+            Vector3::new(0., 1., 0.),
+            2.,
+            3.,
+            4.,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let mut model = InMemoryModel::new();
+        let part = model.add_brep_body("part", &body);
+        let (mesh, pose) = model.print_mesh(&part).unwrap();
+        let mut tray = Platform::generic_fff();
+        tray.origin = [1., 2., 3.];
+        let opts = OrientationSettings {
+            lift: 0.5,
+            weights: [0., 0., 0., 1., 0.],
+            ..Default::default()
+        };
+        let r = optimize(&mesh, pose, &tray, opts).unwrap();
+        let m = r.item(0).unwrap().metrics.unwrap();
+        assert!((m.support_area - 12.).abs() < 1e-8);
+        assert!((m.support_volume - 6.).abs() < 1e-8);
+        assert!((m.center_of_gravity_height - 1.5).abs() < 1e-8);
+        tray.size = [1.; 3];
+        assert!(optimize(&mesh, pose, &tray, opts).is_none());
+    }
+}
