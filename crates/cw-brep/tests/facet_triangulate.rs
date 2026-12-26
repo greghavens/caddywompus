@@ -491,3 +491,78 @@ fn a_flip_keeps_inside_positions_current() {
         assert_eq!(x.position, position(x.uv), "use {u}");
     }
 }
+
+/// A face with one outer loop and holes and no stored order is walked holes first and
+/// outer loop last, as stored bodies list such faces; a stored order is walked as
+/// stored, and a face with only an outer loop as it stands.
+#[test]
+fn holes_are_walked_before_the_outer_loop() {
+    use cw_brep::facet::face::facet_loop_order;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_topology::loops::{LoopType, loop_type};
+    let manager = TemporaryBRepManager::get();
+    let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 3.0, 4.0)
+        .expect("box");
+    let mut body = manager.create_box(&obb).expect("box body");
+    let tool = manager
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, -3.0),
+            0.5,
+            Point3::new(0.0, 0.0, 3.0),
+            0.5,
+        )
+        .expect("cylinder");
+    assert!(
+        manager
+            .boolean_operation(Some(&mut body), Some(&tool), 0)
+            .expect("cut")
+    );
+    let mut holed = 0;
+    for f in body.faces() {
+        let topo = body.topology();
+        let face = topo.face(f).expect("face");
+        let order = facet_loop_order(topo, f);
+        let kinds: Vec<LoopType> = face.loops.iter().map(|&l| loop_type(topo, l)).collect();
+        if kinds.contains(&LoopType::Hole) {
+            holed += 1;
+            assert_eq!(loop_type(topo, order[0]), LoopType::Hole);
+            assert_eq!(loop_type(topo, *order.last().unwrap()), LoopType::Outer);
+            let mut sorted = order.clone();
+            sorted.sort();
+            let mut all = face.loops.clone();
+            all.sort();
+            assert_eq!(sorted, all);
+        } else {
+            assert_eq!(order, face.loops);
+        }
+    }
+    assert_eq!(holed, 2);
+    // A stored order wins.
+    let f = body
+        .faces()
+        .into_iter()
+        .find(|&f| {
+            body.topology().face(f).unwrap().loops.len() == 2 && {
+                let t = body.topology();
+                t.face(f)
+                    .unwrap()
+                    .loops
+                    .iter()
+                    .any(|&l| loop_type(t, l) == LoopType::Hole)
+            }
+        })
+        .unwrap();
+    let outer_first: Vec<u32> = {
+        let t = body.topology();
+        let face = t.face(f).unwrap();
+        let k = face
+            .loops
+            .iter()
+            .position(|&l| loop_type(t, l) == LoopType::Outer)
+            .unwrap();
+        vec![u32::try_from(k).unwrap(), u32::try_from(1 - k).unwrap()]
+    };
+    body.topology_mut().parts_mut().faces[f.index() as usize].stored_loop_order = outer_first;
+    let t = body.topology();
+    assert_eq!(loop_type(t, facet_loop_order(t, f)[0]), LoopType::Outer);
+}

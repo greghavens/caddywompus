@@ -210,6 +210,42 @@ fn edge_points(
     Ok(out)
 }
 
+/// The order the faceter walks a face's loops in: the order a stored body listed them in
+/// when one is recorded; otherwise, for a face with one outer loop and holes, the holes
+/// as they stand and then the outer loop, as the kernel that writes stored bodies lists
+/// them (its order among several holes follows its own allocations and is not
+/// reproducible); any other face's loops as they stand.
+#[must_use]
+pub fn facet_loop_order(topo: &cw_topology::Topology, face: FaceId) -> Vec<cw_topology::LoopId> {
+    use cw_topology::loops::{LoopType, loop_type};
+    let Some(f) = topo.face(face) else {
+        return Vec::new();
+    };
+    if f.stored_loop_order.len() == f.loops.len() || f.loops.len() < 2 {
+        return f.facet_loops();
+    }
+    let kinds: Vec<LoopType> = f.loops.iter().map(|&l| loop_type(topo, l)).collect();
+    let outer = kinds.iter().filter(|k| **k == LoopType::Outer).count();
+    let holes = kinds.iter().filter(|k| **k == LoopType::Hole).count();
+    if outer != 1 || outer + holes != f.loops.len() {
+        return f.loops.clone();
+    }
+    let mut order: Vec<_> = f
+        .loops
+        .iter()
+        .zip(&kinds)
+        .filter(|(_, k)| **k == LoopType::Hole)
+        .map(|(l, _)| *l)
+        .collect();
+    order.extend(
+        f.loops
+            .iter()
+            .zip(&kinds)
+            .filter(|(_, k)| **k == LoopType::Outer)
+            .map(|(l, _)| *l),
+    );
+    order
+}
 /// The face's loops as the boundary walk reads them.
 fn boundary_loops<'a>(
     body: &'a BRepBody,
@@ -218,18 +254,19 @@ fn boundary_loops<'a>(
     edge_index: &HashMap<EdgeId, usize>,
 ) -> Result<Vec<Vec<BoundaryCoedge<'a>>>, FaceFacetError> {
     let topo = body.topology();
-    let f = topo.face(face).ok_or(FaceFacetError::Dangling)?;
+    topo.face(face).ok_or(FaceFacetError::Dangling)?;
     let mut loops = Vec::new();
     let mut index = 0;
     let mut edges_in_face: HashMap<EdgeId, Vec<usize>> = HashMap::new();
-    for (li, &l) in f.facet_loops().iter().enumerate() {
+    let order = facet_loop_order(topo, face);
+    for (li, &l) in order.iter().enumerate() {
         let lp = topo.loop_(l).ok_or(FaceFacetError::Dangling)?;
         for &c in &lp.coedges {
             let ce = topo.coedge(c).ok_or(FaceFacetError::Dangling)?;
             edges_in_face.entry(ce.edge).or_default().push(li);
         }
     }
-    for (li, &l) in f.facet_loops().iter().enumerate() {
+    for (li, &l) in order.iter().enumerate() {
         let lp = topo.loop_(l).ok_or(FaceFacetError::Dangling)?;
         let mut out = Vec::new();
         for &c in &lp.coedges {
