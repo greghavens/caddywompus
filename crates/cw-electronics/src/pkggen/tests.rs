@@ -96,6 +96,7 @@ fn calculators_match_recorded_outputs() {
     }
     eprintln!("oracle: {ok} match, {bad} differ, {skipped} without calculator");
     assert_eq!(bad, 0);
+    assert_eq!(skipped, 0);
 }
 
 #[test]
@@ -140,4 +141,56 @@ fn dual_inline_numbering_and_custom_drilling() {
     ui.set("horizontalPadCount", 5_i64);
     c.set_ui_input(ui);
     assert!(c.footprint().is_err());
+}
+
+#[test]
+fn exposed_pad_has_separate_paste_windows_and_is_excluded_from_pin_count() {
+    use super::footprint::Elem;
+    let mut ui = Record::new();
+    ui.set("horizontalPadCount", 8_i64);
+    ui.set("hasCustomFootprint", true);
+    ui.set("hasThermalPad", true);
+    ui.set("thermalPadSolderPasteOverride", true);
+    ui.set("thermalPadSolderPasteStencilRowCount", 2_i64);
+    ui.set("thermalPadSolderPasteStencilColCount", 3_i64);
+    ui.set("padShape", "Rectangle");
+    ui.set("silkscreenMappingTypeToBody", "Maximum");
+    for (k, v) in [
+        ("bodyLengthMax", 0.5),
+        ("bodyLengthMin", 0.48),
+        ("bodyWidthMax", 0.4),
+        ("bodyWidthMin", 0.38),
+        ("bodyHeightMax", 0.12),
+        ("verticalPinPitch", 0.1),
+        ("horizontalLeadToLeadSpanMin", 0.58),
+        ("horizontalLeadToLeadSpanMax", 0.62),
+        ("customPadLength", 0.12),
+        ("customPadWidth", 0.05),
+        ("customPadSpan1", 0.65),
+        ("thermalPadLength", 0.28),
+        ("thermalPadWidth", 0.24),
+        ("thermalPadSolderPasteStencilApertureLength", 0.07),
+        ("thermalPadSolderPasteStencilApertureWidth", 0.08),
+        ("thermalPadSolderPasteStencilApertureGapX", 0.02),
+        ("thermalPadSolderPasteStencilApertureGapY", 0.03),
+    ] {
+        ui.set(k, v)
+    }
+    let mut c = calculator("soic").unwrap();
+    c.set_ui_input(ui);
+    let elements = c.footprint().unwrap();
+    let Elem::Smd(center) = &elements[8] else {
+        panic!()
+    };
+    assert_eq!(center.name, "9");
+    assert_eq!(center.cream.as_deref(), Some("no"));
+    assert_eq!(center.thermals.as_deref(), Some("no"));
+    assert_eq!(
+        elements
+            .iter()
+            .filter(|e| matches!(e, Elem::Rect(_)))
+            .count(),
+        6
+    );
+    assert_eq!(c.metadata().unwrap().s("pins").unwrap(), "8");
 }
