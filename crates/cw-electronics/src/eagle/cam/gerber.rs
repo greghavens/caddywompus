@@ -3,6 +3,7 @@ use super::super::{
     dotnet::parse_length_mm,
     plot::{Plot, Shape, n},
 };
+mod pour;
 use super::*;
 use serde_json::json;
 use std::fmt::Write;
@@ -49,7 +50,7 @@ pub(super) fn job(board: &E, name: &str, plot: &Plot) -> Result<String> {
     let size = |n: f64| (n.max(0.) * 1000000.).round() / 1000000.;
     serde_json::to_string_pretty(&json!({"Header":{"CreationDate":timestamp(),"Part":"Single","GenerationSoftware":{"Application":"cw-electronics","Version":env!("CARGO_PKG_VERSION")}},"Overall":{"BoardThickness":size(thickness),"LayerNumber":layers,"Name":{"ProjectId":name},"Size":{"X":size(max.0-min.0),"Y":size(max.1-min.1)}}})).map_err(err)
 }
-fn shapes(board: &E, layer: usize) -> Plot {
+fn shapes(board: &E, layer: usize) -> Result<(Plot, crate::clipper::Paths)> {
     let mut copy = board.clone();
     let mask = matches!(layer, 29..=32);
     let paste = layer >= 31;
@@ -145,6 +146,11 @@ fn shapes(board: &E, layer: usize) -> Plot {
             }
         })
     }
+    let pours = if mask {
+        Vec::new()
+    } else {
+        pour::resolve(&mut copy, layer)?
+    };
     let mut plot = flatten(&copy, &copy, &copy);
     if mask {
         for (l, _) in &mut plot {
@@ -153,7 +159,7 @@ fn shapes(board: &E, layer: usize) -> Plot {
             }
         }
     }
-    plot
+    Ok((plot, pours))
 }
 struct Writer<'a> {
     format: &'a Format,
@@ -244,18 +250,9 @@ pub(super) fn render(
     }
     let primary = layers.first().copied().unwrap_or_default();
     let custom;
+    let mut pours = Vec::new();
     let plot = if matches!(primary,1..=16|29..=32) {
-        if primary <= 16
-            && board.child("signals").is_some_and(|list| {
-                list.elements().flat_map(E::elements).any(|e| {
-                    matches!(e.name.as_str(), "polygon" | "polygonshape")
-                        && n(e, "layer") as usize == primary
-                })
-            })
-        {
-            return Err(err("unresolved copper pour"));
-        }
-        custom = shapes(board, primary);
+        (custom, pours) = shapes(board, primary)?;
         &custom
     } else {
         plot
@@ -267,6 +264,7 @@ pub(super) fn render(
         active: 0,
         body: String::new(),
     };
+    pour::draw(&mut writer, pours);
     for (l, s) in plot {
         if layers.contains(l) {
             writer.draw(s)
