@@ -31,7 +31,7 @@ fn blocked(ip: IpAddr, rule: &str) -> bool {
     }
 }
 
-fn rules() -> Vec<String> {
+pub(super) fn rules() -> Vec<String> {
     let Some(file) = std::env::current_exe()
         .ok()
         .map(|p| p.with_file_name("TypeScriptFetchPolicy.json"))
@@ -51,10 +51,18 @@ fn rules() -> Vec<String> {
 }
 
 fn check(url: &Url, policy: &PermissionPolicy, rules: &[String]) -> Answer<()> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(INVALID);
+    }
+    check_destination(url, policy, rules)
+}
+
+pub(super) fn check_destination(
+    url: &Url,
+    policy: &PermissionPolicy,
+    rules: &[String],
+) -> Answer<()> {
+    if !url.username().is_empty() || url.password().is_some() {
         return Err(INVALID);
     }
     if policy.check_http_request(url.as_str()) != Ok(true) {
