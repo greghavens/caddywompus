@@ -1,6 +1,7 @@
 //! Evaluate a parsed ULP with in-memory files. Output paths and exit commands
 //! are returned as data. The evaluator never invokes a command interpreter.
 mod format;
+mod functions;
 mod value;
 use super::{
     ast::*,
@@ -12,7 +13,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use value::Value;
 
 /// Inputs exposed to a script.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Environment {
     /// Arguments after the program filename.
     pub arguments: Vec<String>,
@@ -55,6 +56,7 @@ struct Vm<'a> {
     out: Output,
     globals: Vec<Value>,
     frame: Vec<Value>,
+    numeric: std::collections::BTreeSet<u32>,
     target: Option<String>,
     steps: u64,
     depth: usize,
@@ -84,6 +86,7 @@ pub fn run(name: &str, source: &[u8], env: &mut Environment) -> Result<Output> {
             .map(|(ty, _)| Value::default_for(*ty))
             .collect(),
         frame: vec![Value::Void; p.top_slots as usize],
+        numeric: Default::default(),
         target: None,
         depth: 0,
         exit: false,
@@ -219,9 +222,11 @@ impl Vm<'_> {
         for (i, (arg, ty)) in args.into_iter().zip(&f.params).enumerate() {
             frame[i] = arg.cast(*ty)
         }
+        let numeric = std::mem::take(&mut self.numeric);
         std::mem::swap(&mut self.frame, &mut frame);
         let flow = self.execute(&f.body);
         self.frame = frame;
+        self.numeric = numeric;
         match flow? {
             Flow::Return(v) => Ok(v.cast(f.ret)),
             Flow::Next => Ok(Value::default_for(f.ret)),
@@ -347,6 +352,11 @@ impl Vm<'_> {
             }
             Decl(decls) => {
                 for d in decls {
+                    if d.numeric
+                        && let VarRef::Local(id) = d.var
+                    {
+                        self.numeric.insert(id);
+                    }
                     let v = match &d.init {
                         None => Value::default_for(d.ty),
                         Some(Init::Expr(e)) => self.eval(e)?.cast(d.ty),
@@ -454,10 +464,21 @@ impl Vm<'_> {
         Ok(Flow::Next)
     }
     fn builtin(&mut self, b: B, args: &[Expr], pos: Pos) -> Result<Value> {
-        let vals = args
-            .iter()
-            .map(|a| self.eval(a))
-            .collect::<Result<Vec<_>>>()?;
+        let forms = super::builtins::signature(b).2;
+        let mut refs = BTreeMap::new();
+        let mut vals = Vec::new();
+        for (index, a) in args.iter().enumerate() {
+            if matches!(
+                forms.get(index).or(forms.last()),
+                Some(super::builtins::ArgForm::Ref)
+            ) {
+                let slot = self.slot(a)?;
+                vals.push(self.read(&slot));
+                refs.insert(index, slot);
+            } else {
+                vals.push(self.eval(a)?)
+            }
+        }
         match b {
             B::Exit => {
                 self.exit = true;
@@ -474,8 +495,7 @@ impl Vm<'_> {
                     .map_err(|m| self.err(pos, m))?;
                 let count = bytes.len();
                 if i == 1 {
-                    let slot = self.slot(&args[0])?;
-                    self.write(&slot, Value::string(bytes));
+                    self.write(&refs[&0], Value::string(bytes));
                 } else {
                     let target = if let Some(n) = &self.target {
                         self.out.files.get_mut(n).unwrap()
@@ -490,7 +510,7 @@ impl Vm<'_> {
                 Ok(Value::Int(count as i32))
             }
             B::StrLen => Ok(Value::Int(vals[0].bytes().len() as i32)),
-            _ => Err(self.err(pos, format!("unsupported builtin {}", b.name()))),
+            _ => self.function(b, &vals, &refs, pos),
         }
     }
 }
