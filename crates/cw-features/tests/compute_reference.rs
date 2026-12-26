@@ -2858,7 +2858,8 @@ mod path_pattern {
 mod pipe_compute {
     use super::*;
     use cw_features::{
-        FeatureOperations, Path, PathEntity, PipeFeature, PipeFeatures, ValueInput, add_pipe,
+        Path, PathEntity, PipeFeature, PipeFeatures, ValueInput, add_pipe,
+        extrude::FeatureOperations,
     };
     use cw_geom::{Arc3D, Circle3D, Curve3D, Line3D};
     use std::f64::consts::{FRAC_PI_2, PI};
