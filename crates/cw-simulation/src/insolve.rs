@@ -863,6 +863,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
                     mesh_settings.max_aspect_ratio(),
                 )
                 .or_else(|| tetmesh::swept_mesh(&geometry.brep, &tess.surface, body_size))
+                .or_else(|| tetmesh::radial_mesh(&tess.surface, body_size))
             })
             .unwrap_or_else(|| tetmesh::mesh_body(&tess.surface, body_size))
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;

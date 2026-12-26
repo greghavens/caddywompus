@@ -676,12 +676,7 @@ pub(crate) fn swept_mesh(
             mesh.nodes.push(add(mesh.nodes[i], offset));
         }
         for tri in &section {
-            let [a, b, c] = tri.map(|i| i + layer * width);
-            mesh.tets.extend([
-                [a, b, c, c + width],
-                [a, b, b + width, c + width],
-                [a, a + width, b + width, c + width],
-            ]);
+            split_prism(&mut mesh.tets, tri.map(|i| i + layer * width), width);
         }
     }
     mesh.material.resize(mesh.tets.len(), 0);
@@ -691,6 +686,100 @@ pub(crate) fn swept_mesh(
     }
     let boundary = boundary_faces(&mesh);
     Some(Ok(tagged_mesh(mesh, boundary, surface)))
+}
+
+/// Fill a closed shell whose triangles are all visible from the box
+/// center. Keep its original faces and tags, including at sharp creases.
+/// A non-manifold edge, mixed winding or an occluded facet leaves the
+/// body to the general lattice mesher.
+pub(crate) fn radial_mesh(surface: &Surface, size: f64) -> Option<Result<BodyMesh, MeshError>> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &surface.vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let center = scale(add(lo, hi), 0.5);
+    let tol = sub(hi, lo).into_iter().fold(0., f64::max) * 1e-10;
+    let mut ids = BTreeMap::new();
+    let mut shell = Vec::new();
+    let mut triangles = Vec::new();
+    let mut edges = BTreeMap::new();
+    let mut sign = None;
+    let mut radius: f64 = 0.;
+    for (&t, &tag) in surface.triangles.iter().zip(&surface.face_of) {
+        let tri = t.map(|v| {
+            let p = sub(surface.vertices[v], center);
+            *ids.entry(p.map(|x| (x / tol).round() as i64))
+                .or_insert_with(|| {
+                    radius = radius.max(dot(p, p).sqrt());
+                    shell.push(p);
+                    shell.len() - 1
+                })
+        });
+        let [a, b, c] = tri.map(|i| shell[i]);
+        let n = cross(sub(b, a), sub(c, a));
+        let h = dot(n, a);
+        if h.abs() <= tol * dot(n, n).sqrt() || *sign.get_or_insert(h > 0.) != (h > 0.) {
+            return None;
+        }
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if edges.insert((u, v), ()).is_some() {
+                return None;
+            }
+        }
+        triangles.push((tri, tag));
+    }
+    if triangles.is_empty() || edges.keys().any(|&(i, j)| !edges.contains_key(&(j, i))) {
+        return None;
+    }
+    let layers = ((radius / size).round() as usize).max(1);
+    let width = shell.len();
+    if layers.saturating_mul(width) >= MAX_LATTICE_NODES {
+        return Some(Err(MeshError::TooManyNodes));
+    }
+    let mut mesh = TetMesh::default();
+    mesh.nodes.push(center);
+    for layer in 1..=layers {
+        let base = mesh.nodes.len();
+        mesh.nodes.extend(
+            shell
+                .iter()
+                .map(|&p| add(center, scale(p, layer as f64 / layers as f64))),
+        );
+        for &(mut tri, _) in &triangles {
+            tri.sort_unstable();
+            let [a, b, c] = tri.map(|v| v + base);
+            if layer == 1 {
+                mesh.tets.push([0, a, b, c]);
+            } else {
+                split_prism(&mut mesh.tets, [a - width, b - width, c - width], width);
+            }
+        }
+    }
+    let offset = mesh.nodes.len() - width;
+    let boundary = triangles
+        .into_iter()
+        .map(|(mut t, tag)| {
+            if sign == Some(false) {
+                t.swap(1, 2);
+            }
+            (t.map(|v| v + offset), tag)
+        })
+        .collect();
+    mesh.material.resize(mesh.tets.len(), 0);
+    orient(&mut mesh);
+    Some(Ok(BodyMesh { mesh, boundary }))
+}
+
+fn split_prism(tets: &mut Vec<[usize; 4]>, [a, b, c]: [usize; 3], width: usize) {
+    tets.extend([
+        [a, b, c, c + width],
+        [a, b, b + width, c + width],
+        [a, a + width, b + width, c + width],
+    ]);
 }
 
 fn split_cell(tets: &mut Vec<[usize; 4]>, ids: [usize; 8]) {
