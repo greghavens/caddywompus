@@ -343,6 +343,20 @@ export async function run(){
             }
             write!(stream, "HTTP/1.1 {reply}").unwrap();
         }
+        let (stream, _) = server.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        for expected in [
+            tungstenite::Message::text("hé"),
+            tungstenite::Message::binary(vec![2, 3]),
+        ] {
+            assert_eq!(ws.read().unwrap(), expected);
+            ws.send(expected).unwrap();
+        }
+        assert!(ws.read().unwrap().is_close());
+        ws.flush().unwrap();
     });
     let source=r#"
 const base = "http://ADDRESS";
@@ -353,6 +367,39 @@ if (response.bodyUsed || (await response.json()).a!==1 || !response.bodyUsed) th
 try { await response.text(); throw Error("reused"); } catch (e) { if (!(e instanceof TypeError)) throw e; }
 try { await fetch(base+"/blocked"); throw Error("allowed"); } catch (e) { if (!e.message.includes("denied")) throw e; }
 try { await fetch(base,{method:"GET",body:"x"}); throw Error("accepted"); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+await new Promise<void>((resolve,reject) => {
+    const socket = new WebSocket("ws://ADDRESS/echo");
+    let received = 0;
+    function expectClosed() {
+        try { socket.send("unexpected"); reject(Error("send accepted")); } catch {}
+    }
+    expectClosed();
+    socket.onerror = () => reject(Error("socket error"));
+    socket.onopen = () => {
+        if (socket.readyState !== WebSocket.OPEN) reject(Error("open"));
+        socket.send("hé");
+        socket.send(new Uint8Array([1,2,3,4]).subarray(1,3));
+        if (socket.bufferedAmount !== 5) reject(Error("buffered"));
+    };
+    const removed = () => reject(Error("listener"));
+    socket.addEventListener("message",removed);
+    socket.removeEventListener("message",removed);
+    socket.addEventListener("message",event => {
+        if (++received === 1) {
+            if (event.data !== "hé") reject(Error("text"));
+        } else {
+            if (!(event.data instanceof ArrayBuffer) || new Uint8Array(event.data).join()!=="2,3") reject(Error("bytes"));
+            socket.close(3001,"done");
+            expectClosed();
+        }
+    });
+    socket.onclose = event => {
+        expectClosed();
+        if (socket.readyState !== socket.CLOSED || !event.wasClean || event.code !== 3001 ||
+            event.reason !== "done" || received !== 2 || socket.bufferedAmount) reject(Error("close"));
+        resolve();
+    };
+});
 export function run() { cw.log("fetch checked"); }
 "#.replace("ADDRESS",&address.to_string());
     let network = write_program(
