@@ -137,3 +137,57 @@ pub fn compact(body: BRepBody) -> BRepBody {
     // indices. A sheet subset need not span the original solid's bounds.
     body.with_edited_topology(Topology::from_parts(parts))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+
+    #[test]
+    fn extracting_a_sheet_keeps_face_identity_and_refreshes_its_bounds() {
+        let bounds =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2., 4., 6.)
+                .unwrap();
+        let mut original = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+        let faces = original.faces();
+        let keep = faces[4];
+        for edge in &mut original.topology_mut().parts_mut().edges {
+            edge.tolerance = Some(0.0002);
+            edge.stored_parameters = Some((0., 1.));
+        }
+        for vertex in &mut original.topology_mut().parts_mut().vertices {
+            vertex.tolerance = Some(0.0003);
+        }
+        let sheet = keep_faces(&original, &[keep], true);
+        assert_eq!(sheet.faces(), [keep]);
+        assert!(sheet.face(faces[0]).is_none());
+        assert!(sheet.is_double_sided(keep));
+        assert_eq!(sheet.vertices().len(), 4);
+        assert_eq!(sheet.edges().len(), 4);
+        assert!(
+            sheet
+                .topology()
+                .parts()
+                .edges
+                .iter()
+                .all(|e| e.tolerance == Some(0.0002) && e.stored_parameters == Some((0., 1.)))
+        );
+        assert!(
+            sheet
+                .topology()
+                .parts()
+                .vertices
+                .iter()
+                .all(|v| v.tolerance == Some(0.0003))
+        );
+        let bb = sheet.bounding_box();
+        let size = bb.max - bb.min;
+        assert!(size.x.min(size.y).min(size.z).abs() < 1e-9);
+        assert_eq!(original.faces(), faces);
+        assert!(!original.is_double_sided(keep));
+        let again = keep_faces(&sheet, &[keep], true);
+        assert_eq!(again.faces(), [keep]);
+        assert_eq!(again.bounding_box(), bb);
+    }
+}
