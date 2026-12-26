@@ -222,7 +222,6 @@ impl BodyBuilder {
             })
             .collect();
         if !problems.is_empty() {
-            debug_assert!(problems.is_empty(), "{problems:?}");
             return Err(failed("the built body failed structural validity"));
         }
         Ok(self.topo)
