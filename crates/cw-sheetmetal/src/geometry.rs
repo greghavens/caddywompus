@@ -562,6 +562,7 @@ pub(crate) fn add_bend(
         zones.push(body.add_piece(Piece::Zone(Zone {
             start: at,
             extensions: [0.; 2],
+            tear: [0.; 2],
             along,
             across,
             length,
@@ -2269,8 +2270,8 @@ fn bend_flat_lines(zones: &[Zone]) -> (Vec<(P2, P2)>, Vec<(P2, P2)>, f64, f64) {
         let s = z.start.add(across.scale(at - offset(z)));
         let fraction = (at - offset(z)) / z.width;
         (
-            s.sub(along.scale(z.extensions[0] * fraction)),
-            s.add(along.scale(z.length + z.extensions[1] * fraction)),
+            s.sub(along.scale(z.extension_at(0, fraction))),
+            s.add(along.scale(z.length + z.extension_at(1, fraction))),
         )
     };
     let mut centre = Vec::new();
@@ -3338,7 +3339,7 @@ pub(crate) fn close_corner(
     second: EdgeRef,
     gap: f64,
     square: Option<f64>,
-    weld: bool,
+    relief: crate::enums::TwoBendReliefShapes,
 ) -> Result<(), SheetMetalError> {
     let mut body = bodies
         .take_copy(first.body())
@@ -3369,8 +3370,9 @@ pub(crate) fn close_corner(
             cut_back(&mut body, edge, edge.s0, edge.s1, -extension)?;
         }
     }
-    if weld {
-        for (side, extension) in [(a, da), (b, db)] {
+    use crate::enums::TwoBendReliefShapes::{LinearWeld, Tear};
+    if matches!(relief, Tear | LinearWeld) {
+        for (side, extension, across) in [(a, da, db), (b, db, da)] {
             let (index, z, at_start) = corner_zone(&body, side)
                 .ok_or(SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?;
             if z.length + extension <= EPS {
@@ -3379,7 +3381,14 @@ pub(crate) fn close_corner(
             let Piece::Zone(z) = &mut body.pieces[index] else {
                 unreachable!()
             };
-            z.extensions[usize::from(!at_start)] = extension;
+            let end = usize::from(!at_start);
+            z.extensions[end] = extension;
+            if relief == Tear && extension > EPS && across > EPS {
+                if across >= z.width - EPS {
+                    return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+                }
+                z.tear[end] = across;
+            }
         }
     }
     if let Some(size) = square {

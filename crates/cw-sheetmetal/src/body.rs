@@ -349,6 +349,8 @@ pub(crate) struct Zone {
     pub(crate) length: f64,
     /// Extensions at the two ends of the far bend line, in along-axis units.
     pub(crate) extensions: [f64; 2],
+    /// Distance across each flattened end where a tear meets its neighbour.
+    pub(crate) tear: [f64; 2],
     /// The width across: the bend allowance.
     pub(crate) width: f64,
     /// The signed bend angle (radians); positive folds toward `+w`.
@@ -376,12 +378,52 @@ impl Zone {
         ]
     }
     fn mean_length(&self) -> f64 {
+        if self.flattened {
+            return self.developed_length();
+        }
         self.length + 0.5 * (self.extensions[0] + self.extensions[1])
+    }
+    fn developed_length(&self) -> f64 {
+        let mut length = self.length;
+        for i in 0..2 {
+            let d = self.tear[i];
+            length += self.extensions[i]
+                * if d > EPS {
+                    1. - 0.5 * d / self.width
+                } else {
+                    0.5
+                };
+        }
+        length
+    }
+    pub(crate) fn extension_at(&self, end: usize, fraction: f64) -> f64 {
+        let d = self.tear[end];
+        self.extensions[end]
+            * if d > EPS {
+                (fraction * self.width / d).min(1.)
+            } else {
+                fraction
+            }
     }
     /// The zone's boundary, counter-clockwise: start line, side, end line, side.
     pub(crate) fn boundary(&self) -> Vec<Seg> {
         let c = self.corners();
-        let lp = polygon(&c);
+        // The two developed tear ends meet along their common diagonal.
+        let mut outline = vec![c[0], c[1]];
+        if self.flattened && self.tear[1] > EPS {
+            outline.push(
+                c[1].add(self.along.scale(self.extensions[1]))
+                    .add(self.across.scale(self.tear[1])),
+            );
+        }
+        outline.extend([c[2], c[3]]);
+        if self.flattened && self.tear[0] > EPS {
+            outline.push(
+                c[0].sub(self.along.scale(self.extensions[0]))
+                    .add(self.across.scale(self.tear[0])),
+            );
+        }
+        let lp = polygon(&outline);
         if loop_area(&lp) < 0.0 {
             reverse_loop(&lp)
         } else {
@@ -899,7 +941,7 @@ impl SheetBody {
             .iter()
             .map(|piece| match piece {
                 Piece::Panel(p) => p.area(),
-                Piece::Zone(z) => z.width * z.mean_length(),
+                Piece::Zone(z) => z.width * z.developed_length(),
             })
             .sum()
     }
@@ -2123,7 +2165,7 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
                 .map(|&m| match &body.pieces[m] {
                     Piece::Panel(p) => p.area(),
                     Piece::Zone(z) if z.is_bent() => z.angle.abs() * z.rho(w, t) * z.mean_length(),
-                    Piece::Zone(z) => z.width * z.mean_length(),
+                    Piece::Zone(z) => z.width * z.developed_length(),
                 })
                 .sum();
             g.faces.push(FaceInfo {
@@ -2576,6 +2618,7 @@ mod tests {
             across: P2::new(0.0, 1.0),
             length: 10.0,
             extensions: [0.; 2],
+            tear: [0.; 2],
             width,
             angle: -PI / 2.0,
             radius: r,
