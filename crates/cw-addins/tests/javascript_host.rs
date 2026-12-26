@@ -46,7 +46,13 @@ fn javascript_programs_run_against_the_class_table() {
         loaders,
     )));
     install_schema(core_schema());
-    install_session(HostSession::new(Rc::clone(&manager), "1.0.0"));
+    let session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    #[allow(clippy::arc_with_non_send_sync)]
+    let document = std::sync::Arc::new(std::sync::Mutex::new(cw_design::Document::new(
+        cw_design::Design::new_parametric(),
+    )));
+    *session.document.borrow_mut() = Some(document.clone());
+    install_session(session);
     let lines = Rc::new(RefCell::new(Vec::<String>::new()));
     let sink = Rc::clone(&lines);
     javascript::set_report(Some(Rc::new(move |text: &str| {
@@ -72,6 +78,11 @@ function attempt(f) {
 }
 export function run(context) {
     const app = core.Application.get();
+    const design = cw.fusion.Design.cast(app.activeProduct);
+    const width = design.userParameters.add('width',core.ValueInput.createByString('5 mm'),'mm','part');
+    width.expression = '12 mm';
+    record.design = [design.objectType, design.allComponents.count, design.rootComponent.bRepBodies.count,
+        design.timeline.markerPosition,design.allParameters.itemByName('width').value,design.userParameters.item(0).comment];
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -188,6 +199,17 @@ export function run(context) {
     )
     .unwrap();
     assert_eq!(record["awaited"], "ready");
+    assert_eq!(
+        record["design"],
+        serde_json::json!(["cw::fusion::Design", 1, 0, 0, 1.2, "part"])
+    );
+    {
+        let guard = document.lock().unwrap();
+        let d = guard.design();
+        let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
+        assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
+    }
+
     assert_eq!(record["badTimer"][0], "TypeError");
     assert_eq!(record["objectType"], "cw::core::Application");
     assert_eq!(record["sameDefault"], true);

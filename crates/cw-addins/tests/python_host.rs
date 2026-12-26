@@ -52,7 +52,13 @@ fn python_programs_run_against_the_class_table() {
         loaders,
     )));
     install_schema(core_schema());
-    install_session(HostSession::new(Rc::clone(&manager), "1.0.0"));
+    let session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    #[allow(clippy::arc_with_non_send_sync)]
+    let document = std::sync::Arc::new(std::sync::Mutex::new(cw_design::Document::new(
+        cw_design::Design::new_parametric(),
+    )));
+    *session.document.borrow_mut() = Some(document.clone());
+    install_session(session);
     let console = manager.borrow().console().clone();
     python::native::set_report(Some(Rc::new(move |text: &str| console.write(text))));
 
@@ -79,6 +85,11 @@ REC['ssl'] = os.environ.get('SSL_CERT_FILE')
 REC['stdout'] = type(sys.stdout).__name__
 REC['auto_initial'] = cw.autoTerminate()
 app = cw.core.Application.get()
+design = cw.fusion.Design.cast(app.activeProduct)
+width = design.userParameters.add('width',cw.core.ValueInput.createByString('5 mm'),'mm','part')
+width.expression = '12 mm'
+REC['design'] = [design.objectType, design.allComponents.count, design.rootComponent.bRepBodies.count,
+                 design.timeline.markerPosition,design.allParameters.itemByName('width').value,design.userParameters.item(0).comment]
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -142,6 +153,17 @@ def stop(context):
     assert!(script.run(true).unwrap());
     assert!(out.exists(), "{:?}", manager.borrow().console().lines());
     let rec = read_json(&out);
+    assert_eq!(
+        rec["design"],
+        serde_json::json!(["cw::fusion::Design", 1, 0, 0, 1.2, "part"])
+    );
+    {
+        let guard = document.lock().unwrap();
+        let d = guard.design();
+        let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
+        assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
+    }
+
     let entry = probe.join("Probe.py");
     assert_eq!(
         rec["name"],
