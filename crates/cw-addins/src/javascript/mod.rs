@@ -26,6 +26,8 @@
 //! that no stack trace is available.
 
 mod compiler;
+mod files;
+use files::native_file;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -111,6 +113,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    files: files::Files,
     output: Rc<compiler::Output>,
     entry: PathBuf,
     runtime: RefCell<Option<Rc<ProgramRuntime>>>,
@@ -1103,6 +1106,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                files: files::Files::new(entry.parent().unwrap_or(Path::new("."))),
                 output: Rc::new(compiler::compile(&entry)),
                 entry,
                 runtime: RefCell::new(None),
@@ -1140,6 +1144,7 @@ impl JavaScriptProgram {
 
         let native = v8::Object::new(scope);
         install_natives!(scope, native,
+            "file" => native_file,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,
