@@ -132,9 +132,30 @@ pub struct BoardWire {
     pub(crate) end: EcadPoint2D,
     pub(crate) width: i32,
     pub(crate) curve: f64,
+    pub(crate) cap_styles: crate::outline::CapStyles,
 }
 
 impl BoardWire {
+    /// End styles (round end and join, automatic caps for a new wire).
+    #[must_use]
+    pub fn cap_styles(&self) -> crate::outline::CapStyles {
+        self.cap_styles
+    }
+    /// Sets the end styles.
+    pub fn set_cap_styles(&mut self, styles: crate::outline::CapStyles) {
+        self.cap_styles = styles;
+    }
+    /// The wire as its outline needs it (its curve in millionths of a degree).
+    #[must_use]
+    pub fn shape(&self) -> crate::outline::WireShape {
+        crate::outline::WireShape {
+            start: (self.start.x(), self.start.y()),
+            end: (self.end.x(), self.end.y()),
+            width: self.width,
+            curve: crate::outline::round(self.curve * 1_000_000.0),
+            styles: self.cap_styles,
+        }
+    }
     /// The wire's id.
     #[must_use]
     pub fn id(&self) -> WireId {
@@ -193,12 +214,19 @@ pub struct Board {
     pub(crate) grid: Grid,
     pub(crate) classes: Classes,
     pub(crate) errors: Vec<Error>,
+    pub(crate) frames: Vec<crate::frame::Frame>,
     pub(crate) description: String,
     pub(crate) checked: bool,
     pub(crate) linked: bool,
     pub(crate) variant_defs: Vec<BoardVariantDef>,
     pub(crate) design_rules: DesignRules,
     pub(crate) stackup: LayerStackup,
+    pub(crate) copper: crate::copper::Copper,
+    pub(crate) rules: crate::rule::RuleSet,
+    pub(crate) class_width_rules: std::collections::BTreeMap<usize, i32>,
+    pub(crate) objects: crate::primitives::Drawing,
+    pub(crate) always_vector_font: bool,
+    pub(crate) linked_always_vector_font: bool,
 }
 
 /// Validates and stores an element name: upper case; not empty, no whitespace, `;`
@@ -230,12 +258,19 @@ impl Board {
             grid: Grid::new(DocumentKind::Board),
             classes: Classes::new(),
             errors: Vec::new(),
+            frames: Vec::new(),
             description: String::new(),
             checked: false,
             linked: false,
             variant_defs: Vec::new(),
             design_rules: DesignRules::new(),
             stackup: LayerStackup::default(),
+            copper: crate::copper::Copper::default(),
+            rules: crate::builtin::builtin_rule_set(),
+            class_width_rules: std::collections::BTreeMap::new(),
+            objects: crate::primitives::Drawing::new(crate::frame::FrameContainer::Board),
+            always_vector_font: false,
+            linked_always_vector_font: false,
         }
     }
 
@@ -349,6 +384,137 @@ impl Board {
     /// The design-rule parameters, mutably.
     pub fn design_rules_mut(&mut self) -> &mut DesignRules {
         &mut self.design_rules
+    }
+
+    /// The board's rules: the built-in rules a new board starts with, plus any
+    /// user rules.
+    #[must_use]
+    pub fn rules(&self) -> &crate::rule::RuleSet {
+        &self.rules
+    }
+
+    /// The board's rules, mutably.
+    pub fn rules_mut(&mut self) -> &mut crate::rule::RuleSet {
+        &mut self.rules
+    }
+
+    /// The board's own drawing objects (texts, rectangles, circles and the rest).
+    #[must_use]
+    pub fn objects(&self) -> &crate::primitives::Drawing {
+        &self.objects
+    }
+
+    /// Edits the board's own drawing objects against its layers.
+    pub fn edit_objects<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::primitives::Drawing, &Layers) -> R,
+    ) -> R {
+        f(&mut self.objects, &self.layers)
+    }
+
+    /// Whether the design always draws texts in the vector font (the drawing's
+    /// `alwaysvectorfont` setting).
+    #[must_use]
+    pub fn always_vector_font(&self) -> bool {
+        self.always_vector_font
+    }
+
+    /// Sets the drawing's `alwaysvectorfont` setting.
+    pub fn set_always_vector_font(&mut self, on: bool) {
+        self.always_vector_font = on;
+    }
+
+    /// Whether the linked schematic always draws texts in the vector font; a
+    /// linked design keeps it in step with the schematic.
+    #[must_use]
+    pub fn linked_always_vector_font(&self) -> bool {
+        self.linked_always_vector_font
+    }
+
+    /// The text mode the DRC reads at its start: 2 when the board itself always
+    /// uses the vector font, otherwise 1 when its linked schematic does, otherwise
+    /// 0. Any mode but 0 measures every text by its vector-font stroke.
+    #[must_use]
+    pub fn drc_text_mode(&self) -> u8 {
+        if self.always_vector_font {
+            2
+        } else {
+            u8::from(self.linked_always_vector_font)
+        }
+    }
+
+    /// A net class's minimum width as the original reads it: the main value of the
+    /// class's own Copper Width rule, 0 when it has none.
+    #[must_use]
+    pub fn class_width(&self, class: usize) -> i32 {
+        self.class_width_rules
+            .get(&class)
+            .and_then(|id| self.rules.by_id(*id))
+            .and_then(|r| r.value)
+            .unwrap_or(0)
+    }
+
+    /// Sets a net class's minimum width (`Class.width`), as the original keeps it:
+    /// as a user Copper Width rule scoped to the class.
+    ///
+    /// - A class with its rule: a width above 0 that differs becomes the rule's
+    ///   value (its priority cleared, the kind re-sorted); a width of 0 or less
+    ///   removes the rule.
+    /// - A class without one: a width above 0 makes a new unnamed rule scoped
+    ///   `class=N` with that value and no priority, appended to the kind and the
+    ///   kind re-sorted.
+    ///
+    /// Returns whether anything changed. The class's own width field follows.
+    pub fn set_class_width(&mut self, class: usize, width: i32) -> Result<bool, EcadError> {
+        self.classes.set_width(class, width.max(0))?;
+        let kind = crate::rule::RuleKind(7);
+        if let Some(&id) = self.class_width_rules.get(&class)
+            && self.rules.by_id(id).is_some()
+        {
+            if width > 0 {
+                let r = self.rules.by_id_mut(id).expect("present");
+                if r.value == Some(width) {
+                    return Ok(false);
+                }
+                r.value = Some(width);
+                r.priority = -1;
+                self.rules.resort(kind);
+                return Ok(true);
+            }
+            if self.rules.by_id(id).is_some_and(|r| r.builtin.is_none()) {
+                self.rules.remove_id(id);
+            }
+            self.class_width_rules.remove(&class);
+            return Ok(true);
+        }
+        if width < 1 {
+            return Ok(false);
+        }
+        let mut r = crate::rule::Rule::new(kind, kind.is_unary());
+        r.value = Some(width);
+        let mut term = crate::scope::Term::new(crate::scope::Predicate::CLASS, false);
+        term.value = crate::scope::ScopeValue::Int(i32::try_from(class).unwrap_or(i32::MAX));
+        r.scope1 = Some(vec![term]);
+        r.derive_class_options();
+        let id = r.id;
+        self.rules.push(r);
+        self.class_width_rules.insert(class, id);
+        self.rules.resort(kind);
+        Ok(true)
+    }
+
+    /// Sets a legacy design-rule parameter the way a rule file line does: the
+    /// parameter is kept, and the built-in rules holding it take its value
+    /// (`None` when no built-in rule holds it, otherwise whether every one did).
+    pub fn set_design_rule(&mut self, name: &str, value: &str) -> Option<bool> {
+        self.design_rules.set(name, value);
+        crate::legacy::set_rule_value_by_name(
+            &mut self.rules,
+            &mut self.design_rules,
+            name,
+            value,
+            0,
+        )
     }
 
     /// The detailed layer stack-up (empty when the rules give none).
@@ -686,6 +852,7 @@ impl Board {
             end,
             width,
             curve,
+            cap_styles: crate::outline::CapStyles::default(),
         };
         let id = w.id;
         self.wires.push(w);
@@ -857,6 +1024,19 @@ mod tests {
     }
 
     #[test]
+    fn board_wires_carry_end_styles_into_their_outline_shape() {
+        let mut b = Board::new("b.brd");
+        b.add_wire(21, p(0, 0), p(1000, 0), 40_000, 30.0).unwrap();
+        let w = &b.wires()[0];
+        assert_eq!(w.cap_styles(), crate::outline::CapStyles::default());
+        let s = w.shape();
+        assert_eq!(
+            (s.start, s.end, s.width, s.curve),
+            ((0, 0), (1000, 0), 40_000, 30_000_000)
+        );
+    }
+
+    #[test]
     fn wires_outline_and_layer_use() {
         let mut b = Board::new("b.brd");
         let mm = 320_000;
@@ -897,11 +1077,11 @@ mod tests {
     fn drc_results() {
         let mut b = Board::new("b.brd");
         b.set_drc_results(vec![Error {
-            code: "Clearance".into(),
+            code: 5,
             ..Error::default()
         }]);
         assert!(b.checked());
-        assert_eq!(b.errors()[0].code, "Clearance");
+        assert_eq!(b.errors()[0].code, 5);
         assert_eq!(
             b.errors()[0].state,
             crate::enums::ErrorStates::ActiveErrorState

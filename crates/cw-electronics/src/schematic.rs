@@ -17,7 +17,7 @@
 
 use crate::command::{CommandInterpreter, EcadCommandBatchResult, EcadCommandInput, execute_batch};
 use crate::document::{DocumentType, EcadDrawing};
-use crate::enums::{GateAddLevels, PinDirections, VerticalTextModes};
+use crate::enums::{GateAddLevels, PinDirections, PinLengths, VerticalTextModes};
 use crate::error::EcadError;
 use crate::ids::{InstanceId, ModuleId, PartId, PinId, SheetId, VariantDefId};
 use crate::layers::{Classes, DocumentKind, Error, Grid, Layers};
@@ -32,12 +32,6 @@ pub const XREF_LABEL_DEFAULT: &str = "%F%N/%S.%C%R";
 
 /// The default `xrefPart` format (§8.1; the part cross-reference format setting).
 pub const XREF_PART_DEFAULT: &str = "/%S.%C%R";
-
-/// The sheet limit of a schematic plus its modules (§8.2). The limit depends on the
-/// licence tier; caddywompus runs without cloud licensing and grants the highest tier,
-/// 999 sheets. Adding a sheet is allowed while the schematic sheets plus every module
-/// sheet plus the new one stay within the limit.
-pub const DEFAULT_SHEET_LIMIT: usize = 999;
 
 // ------------------------------------------------------------- id lookup --
 
@@ -94,6 +88,9 @@ pub struct PinSpec {
     pub pad_numbers: Vec<String>,
     /// The electrical direction (§4); `NC` pins cannot be connected (§9.1).
     pub direction: PinDirections,
+    /// The pin line length (§4 `PinLengths`); `addByPins` adds its enum value, in
+    /// internal units, to the escape distance beyond the connection point.
+    pub length: PinLengths,
 }
 
 /// One gate of a device set (§14.8 / §8.4): its add level and symbol pins.
@@ -105,6 +102,8 @@ pub struct GateSpec {
     pub add_level: GateAddLevels,
     /// The gate symbol's pins.
     pub pins: Vec<PinSpec>,
+    /// The frames drawn in the gate symbol, in symbol coordinates (§13.4).
+    pub frames: Vec<crate::frame::Frame>,
 }
 
 /// One technology of a device (§14.10) with the value it gives the part, if any.
@@ -372,19 +371,6 @@ impl Instance {
         false
     }
 
-    /// Frame column; frames are not modelled, so the instance lies outside every
-    /// frame (`?` in the API).
-    #[must_use]
-    pub fn column(&self) -> Option<String> {
-        None
-    }
-
-    /// Frame row (see [`column`](Self::column)).
-    #[must_use]
-    pub fn row(&self) -> Option<String> {
-        None
-    }
-
     /// Maps a symbol-local point through the instance transform: mirror (X negated)
     /// first, then the counter-clockwise rotation, then the translation.
     #[must_use]
@@ -394,26 +380,23 @@ impl Instance {
     }
 }
 
-/// Applies mirror (X negated) then a counter-clockwise rotation by a multiple of 90°.
+/// Applies a counter-clockwise rotation by a multiple of 90° about the origin, then
+/// the mirror (the rotated X negated).
 pub(crate) fn rotate_mirror(x: i32, y: i32, angle: f64, mirror: bool) -> (i32, i32) {
-    let x = if mirror { -x } else { x };
-    match angle as i32 {
+    let (rx, ry) = match angle as i32 {
         90 => (-y, x),
         180 => (-x, -y),
         270 => (y, -x),
         _ => (x, y),
-    }
+    };
+    (if mirror { -rx } else { rx }, ry)
 }
 
 /// Rotates a direction (degrees, multiple of 90) the same way [`rotate_mirror`] maps
-/// points.
+/// points: rotation first, then the mirror.
 pub(crate) fn rotate_direction(dir: i32, angle: f64, mirror: bool) -> i32 {
-    let d = if mirror {
-        (180 - dir).rem_euclid(360)
-    } else {
-        dir
-    };
-    (d + angle as i32).rem_euclid(360)
+    let d = (dir + angle as i32).rem_euclid(360);
+    if mirror { (180 - d).rem_euclid(360) } else { d }
 }
 
 /// A pin of a placed instance (§8.5).
@@ -508,7 +491,6 @@ pub struct Schematic {
     pub(crate) xref_part: String,
     pub(crate) always_vector_font: i32,
     pub(crate) vertical_text: VerticalTextModes,
-    pub(crate) sheet_limit: usize,
     pub(crate) linked: bool,
     pub(crate) sheets: Vec<Sheet>,
     pub(crate) parts: Vec<Part>,
@@ -532,6 +514,8 @@ pub struct Schematic {
     pub(crate) grid: Grid,
     pub(crate) classes: Classes,
     pub(crate) errors: Vec<Error>,
+    pub(crate) frames: Vec<crate::frame::SheetFrame>,
+    pub(crate) auto_junction: bool,
 }
 
 impl Schematic {
@@ -546,7 +530,6 @@ impl Schematic {
             xref_part: XREF_PART_DEFAULT.to_owned(),
             always_vector_font: 0,
             vertical_text: VerticalTextModes::UpVerticalTextMode,
-            sheet_limit: DEFAULT_SHEET_LIMIT,
             linked: false,
             sheets: Vec::new(),
             parts: Vec::new(),
@@ -570,6 +553,8 @@ impl Schematic {
             grid: Grid::new(DocumentKind::Schematic),
             classes: Classes::new(),
             errors: Vec::new(),
+            frames: Vec::new(),
+            auto_junction: true,
         };
         s.sheets
             .push(Sheet::new(None, String::new(), String::new()));
@@ -664,16 +649,23 @@ impl Schematic {
         self.vertical_text = mode;
     }
 
-    /// The sheet limit (schematic plus module sheets).
-    #[must_use]
-    pub fn sheet_limit(&self) -> usize {
-        self.sheet_limit
-    }
-
     /// Whether a board is linked (set by [`EcadDesign`](crate::document::EcadDesign)).
     #[must_use]
     pub fn linked(&self) -> bool {
         self.linked
+    }
+
+    /// The auto-junction preference (on by default): when on, routing adds a
+    /// junction dot where three or more connections of the routed net meet and
+    /// removes a dot at a path point left with two or fewer.
+    #[must_use]
+    pub fn auto_junction(&self) -> bool {
+        self.auto_junction
+    }
+
+    /// Turns the auto-junction preference on or off.
+    pub fn set_auto_junction(&mut self, on: bool) {
+        self.auto_junction = on;
     }
 
     /// The layer table.
@@ -776,22 +768,6 @@ impl Schematic {
         self.sheets_of(None).into_iter().find(|s| s.name == name)
     }
 
-    /// Every sheet of the design (schematic and module sheets).
-    pub(crate) fn total_sheet_count(&self) -> usize {
-        self.sheets.len()
-    }
-
-    /// Refuses when one more sheet would exceed the sheet limit.
-    pub(crate) fn check_sheet_room(&self) -> Result<(), EcadError> {
-        if self.total_sheet_count() + 1 > self.sheet_limit {
-            return Err(EcadError::caller(format!(
-                "the schematic and its modules already hold the maximum of {} sheets",
-                self.sheet_limit
-            )));
-        }
-        Ok(())
-    }
-
     /// `Sheets.add(name, description)` (§8.2): appends an empty sheet after the last
     /// one; its number is the new count. Any name is accepted.
     pub fn add_sheet(
@@ -799,7 +775,6 @@ impl Schematic {
         name: impl Into<String>,
         description: impl Into<String>,
     ) -> Result<SheetId, EcadError> {
-        self.check_sheet_room()?;
         let sheet = Sheet::new(None, name.into(), description.into());
         let id = sheet.id;
         self.sheets.push(sheet);
@@ -896,6 +871,7 @@ impl Schematic {
             self.remove_instance_objects(inst);
         }
         self.remove_parts_without_instances();
+        self.frames.retain(|f| f.sheet != id);
         let number = i32::try_from(number).unwrap_or(i32::MAX);
         self.errors.retain(|e| e.sheet != number);
         for e in &mut self.errors {
@@ -1579,6 +1555,7 @@ pub(crate) mod fixtures {
             outward,
             pad_numbers: vec![pad.to_owned()],
             direction: PinDirections::PasPinDirection,
+            length: PinLengths::PointPinLength,
         }
     }
 
@@ -1596,6 +1573,7 @@ pub(crate) mod fixtures {
             let two_pin = |name: &str| GateSpec {
                 name: name.to_owned(),
                 add_level: GateAddLevels::NextGateAddLevel,
+                frames: Vec::new(),
                 pins: vec![
                     pin("1", -1_625_600, 0, 180, "1"),
                     pin("2", 1_625_600, 0, 0, "2"),
@@ -1646,6 +1624,7 @@ pub(crate) mod fixtures {
                         GateSpec {
                             name: "P".into(),
                             add_level: GateAddLevels::MustGateAddLevel,
+                            frames: Vec::new(),
                             pins: vec![pin("VCC", 0, 812_800, 90, "14")],
                         },
                     ],
@@ -1675,6 +1654,7 @@ pub(crate) mod fixtures {
                     gates: vec![GateSpec {
                         name: "G$1".into(),
                         add_level: GateAddLevels::NextGateAddLevel,
+                        frames: Vec::new(),
                         pins: vec![PinSpec {
                             direction: PinDirections::SupPinDirection,
                             ..pin("GND", 0, 0, 90, "")
@@ -1696,6 +1676,7 @@ pub(crate) mod fixtures {
                         GateSpec {
                             name: "PWR".into(),
                             add_level: GateAddLevels::RequestGateAddLevel,
+                            frames: Vec::new(),
                             pins: vec![pin("V+", 0, 812_800, 90, "8")],
                         },
                     ],
@@ -1713,6 +1694,7 @@ pub(crate) mod fixtures {
                     gates: vec![GateSpec {
                         name: "G$1".into(),
                         add_level: GateAddLevels::NextGateAddLevel,
+                        frames: Vec::new(),
                         pins: vec![PinSpec {
                             direction: PinDirections::NCPinDirection,
                             ..pin("NC", 0, 0, 0, "1")
@@ -1754,7 +1736,6 @@ mod tests {
         assert_eq!(sch.sheets().len(), 1);
         assert_eq!(sch.xref_label(), "%F%N/%S.%C%R");
         assert_eq!(sch.xref_part(), "/%S.%C%R");
-        assert_eq!(sch.sheet_limit(), 999);
         assert_eq!(sch.vertical_text(), VerticalTextModes::UpVerticalTextMode);
     }
 
@@ -1772,15 +1753,6 @@ mod tests {
         assert_eq!(sch.sheet_number(s1), Some(1));
         sch.delete_sheet(s3).unwrap();
         assert!(sch.delete_sheet(s1).is_err(), "the only sheet stays");
-    }
-
-    #[test]
-    fn sheet_limit_counts_every_sheet() {
-        let mut sch = Schematic::new("a.sch");
-        sch.sheet_limit = 2;
-        sch.add_sheet("", "").unwrap();
-        assert!(sch.add_sheet("", "").is_err());
-        assert_eq!(sch.sheets().len(), 2);
     }
 
     #[test]
@@ -1931,6 +1903,25 @@ mod tests {
         assert!(sch.instance_pin_item(r, 2).is_err());
         assert_eq!(sch.instance_pin_by_number(r, "2").unwrap().name(), "2");
         assert!(sch.instance_pin_by_number(r, "3").is_none());
+    }
+
+    #[test]
+    fn placement_rotates_first_then_mirrors_x() {
+        // Rotation 90 then mirror: (x, y) -> (-y, x) -> (y, x).
+        assert_eq!(rotate_mirror(3, 1, 90.0, true), (1, 3));
+        assert_eq!(rotate_mirror(3, 1, 270.0, true), (-1, -3));
+        assert_eq!(rotate_mirror(3, 1, 180.0, true), (3, -1));
+        assert_eq!(rotate_mirror(3, 1, 0.0, true), (-3, 1));
+        assert_eq!(rotate_mirror(3, 1, 90.0, false), (-1, 3));
+        // Pin directions (pointing away from the symbol) follow the same order: a
+        // pin whose line runs towards +X escapes −X (180); mirrored at 0° it escapes
+        // +X, a vertical pin keeps its side, and mirrored at 90° the first pin
+        // escapes −Y.
+        assert_eq!(rotate_direction(180, 0.0, true), 0);
+        assert_eq!(rotate_direction(270, 0.0, true), 270);
+        assert_eq!(rotate_direction(180, 90.0, true), 270);
+        assert_eq!(rotate_direction(180, 90.0, false), 270);
+        assert_eq!(rotate_direction(0, 90.0, true), 90);
     }
 
     #[test]

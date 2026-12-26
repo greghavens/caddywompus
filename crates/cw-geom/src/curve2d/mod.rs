@@ -14,9 +14,8 @@ use cw_math::{Matrix3, Point2, Vector2};
 use cw_nurbs::NurbsCurve2;
 
 use crate::dispatch::dispatch_curve_evaluator;
-use crate::error::{GeomError, invalid};
+use crate::error::GeomError;
 use crate::types::Curve2DType;
-use crate::util::MATRIX_MESSAGE;
 
 /// Any 2D curve (Fusion's abstract `Curve2D`).
 ///
@@ -57,12 +56,12 @@ impl Curve2D {
         }
     }
 
-    /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
-    /// any matrix that keeps it valid).
+    /// Transforms the curve in place (see each type's `transform_by`). Every matrix is
+    /// accepted; a NURBS curve maps its control points, and keeps its definition when the
+    /// mapped curve would not be a valid NURBS curve (non-finite or invalid weights).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
-    /// unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         match self {
             Curve2D::Line(c) => c.transform_by(matrix),
@@ -71,11 +70,17 @@ impl Curve2D {
             Curve2D::Ellipse(c) => c.transform_by(matrix),
             Curve2D::EllipticalArc(c) => c.transform_by(matrix),
             Curve2D::Polyline(c) => c.transform_by(matrix),
-            Curve2D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Curve2D::Nurbs(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
         }
     }
 
-    /// The curve as a NURBS curve (Fusion's `asNurbsCurve`; a NURBS curve is copied).
+    /// The curve as a NURBS curve (Fusion's `asNurbsCurve`; a NURBS curve is copied). This is
+    /// the only conversion the transient curve types offer: the API has no projection, offset,
+    /// extension, trimming or approximation of these curves. Extracting, merging and reversing
+    /// NURBS curves are `cw-nurbs` operations.
     ///
     /// # Errors
     /// As the variant's `as_nurbs_curve`.

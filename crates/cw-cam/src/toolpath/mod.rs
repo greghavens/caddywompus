@@ -7,7 +7,10 @@
 //! production-grade toolpath kernels: the API observables (a toolpath exists, its moves, feeds,
 //! distances and times, validity) follow from them.
 
+pub mod cycle;
+pub mod face;
 pub mod generate;
+pub mod slicer;
 pub mod time;
 
 use cw_math::{BoundingBox3, Point3};

@@ -8,7 +8,7 @@ pub mod fixtures {
 
     #[must_use]
     pub fn line() -> Line3D {
-        Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))
+        Line3D::create_proper(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))
             .expect("valid fixture line")
     }
 }

@@ -32,5 +32,7 @@ pub mod host;
 pub mod image;
 pub mod pmi;
 pub mod render;
+pub mod scene_mesh;
+mod sort;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};

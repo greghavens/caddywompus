@@ -26,10 +26,11 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cw_c3d::Container;
 use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
+use cw_f3d::meta::BUILD_VERSION_2707;
 use cw_f3d::{
     BlobName, Design as F3dDesign, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties,
     RecordData, SaveOptions, Segment, SubAssetManifest, TypeEntry,
@@ -68,9 +69,6 @@ const PAYLOAD_ROOT: &str = "CaddywompusDesign";
 /// The build stamp of the current archive grammar: a fixed placeholder in the document
 /// manifest and every stream header.
 const EXPORT_BUILD_STAMP: u32 = 1234;
-/// The two words after the format constant of the current grammar, in the document
-/// manifest and the stream header (they encode the writing build).
-const FORMAT_WORDS: [u32; 2] = [38, 0x2A4C_0040];
 /// The trailing name of a document manifest written by an export.
 const EXPORT_TRAILING_NAME: &str = "NA_EXPORT";
 
@@ -152,6 +150,7 @@ fn kind_text(kind: EntryKind) -> String {
         EntryKind::Ground => "Ground".into(),
         EntryKind::Construction(k) => format!("Construction:{k:?}"),
         EntryKind::UserCoordinateSystem => "UserCoordinateSystem".into(),
+        EntryKind::Assembly(k) => format!("Assembly:{k:?}"),
     }
 }
 
@@ -408,27 +407,69 @@ impl Document {
         })
     }
 
-    /// Saves the design as a new version of its file.
+    /// Saves the design as a new version of its file. A document unchanged since it was
+    /// last saved or opened succeeds without writing a version or firing an event, and
+    /// returns the current version number.
     ///
     /// # Errors
-    /// Code 3 when the document has no file or the save fails.
+    /// Code 3 when the document was never saved (save as first), a saving handler
+    /// cancelled the save (the document stays dirty and no saved notice follows) or the
+    /// save fails.
     pub fn save(&mut self, message: &str) -> DesignResult<usize> {
         api(|| {
-            if self.container.is_none() {
+            let Some(c) = &self.container else {
                 return Err(DesignError::bad_call(
                     "the document has no file; use save as",
                 ));
+            };
+            if !self.is_dirty() {
+                return Ok(c
+                    .versions()
+                    .map_err(|e| c3d_error("cannot list the versions", &e))?
+                    .len());
+            }
+            if self.design.notify_saving(false) {
+                return Err(DesignError::bad_call("the save was cancelled"));
             }
             self.write(message)
         })
     }
 
-    /// Saves the design into a new file, which the document then uses.
+    /// Whether Save As keeps the configuration rules: one choice for the whole process,
+    /// off until set.
+    #[must_use]
+    pub fn include_config_rules() -> bool {
+        INCLUDE_CONFIG_RULES.load(Ordering::Relaxed)
+    }
+
+    /// Sets the Save As choice of keeping the configuration rules (it stays for the
+    /// process).
+    pub fn set_include_config_rules(include: bool) {
+        INCLUDE_CONFIG_RULES.store(include, Ordering::Relaxed);
+    }
+
+    /// Saves the design into a new file, which the document then uses. Unless
+    /// [`Document::include_config_rules`] is on, the configuration rules and their
+    /// statuses are dropped from the saved file and from the open design (the table
+    /// stays).
+    ///
+    /// The saving notice comes after the rules are dropped: a handler that cancels the
+    /// save leaves the document dirty, on its earlier file, without the dropped rules, and
+    /// no file is created.
     ///
     /// # Errors
-    /// Code 3 when the file exists or cannot be created.
+    /// Code 3 when the file exists or cannot be created, or a handler cancelled the save.
     pub fn save_as(&mut self, path: &Path, message: &str) -> DesignResult<usize> {
         api(|| {
+            if path.exists() {
+                return Err(DesignError::bad_call("the file already exists"));
+            }
+            if !Self::include_config_rules() {
+                self.design.drop_config_rules()?;
+            }
+            if self.design.notify_saving(true) {
+                return Err(DesignError::bad_call("the save was cancelled"));
+            }
             let container =
                 Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
             self.container = Some(container);
@@ -514,6 +555,9 @@ fn design_segment() -> Segment {
     }
 }
 
+/// The process-wide Save As choice of keeping configuration rules.
+static INCLUDE_CONFIG_RULES: AtomicBool = AtomicBool::new(false);
+
 /// A random GUID in the 8-4-4-4-12 layout (version 4, variant bits set).
 pub(crate) fn random_guid() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -580,7 +624,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
         vec!["FusionAssetName".into()],
     );
     manifest.format_constant = FORMAT_CONSTANT_2707;
-    manifest.format_words = Some(FORMAT_WORDS);
+    manifest.build_version = Some(BUILD_VERSION_2707);
     manifest.trailing_name = Some(EXPORT_TRAILING_NAME.into());
     doc.set_manifest(manifest);
     doc.set_properties(Properties::default());
@@ -596,6 +640,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
             base_asset_type: "Neutron3DAssetType".into(),
             flag: 0,
             sub_type: Default::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 0,
             extended: None,
@@ -618,7 +663,6 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
     }];
     let mut header = MetaHeader::design_2707(EXPORT_BUILD_STAMP);
     header.segment_name = DESIGN_SEGMENT_TYPE.into();
-    header.format_words = Some(FORMAT_WORDS);
     let segment = F3dDesign::build(header, types, &records, 1)
         .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
     doc.set_design(

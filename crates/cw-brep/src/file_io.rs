@@ -49,7 +49,7 @@ use cw_geom::{
     Plane, Polyline3D, Sphere, Surface, Torus,
 };
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_sab::{Header, Magic, SabFile, Str, Token, Writer};
+use cw_sab::{Header, Magic, Str, Token, Tokenizer, Writer};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
@@ -174,6 +174,27 @@ struct ReadHeader {
 /// extension outside the four fails naming `filename` before any file is created; a
 /// failed write fails naming `filename`. An existing file is overwritten.
 pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
+    let format = Format::of(path);
+    let bytes = encode_file(bodies, format)?;
+    fs::write(path, bytes).map_err(|_| unreadable())
+}
+
+/// The bytes of a `.smb` file holding `bodies`, for callers that keep bodies inside
+/// their own documents rather than in a file of their own. The rules are those of
+/// [`write_bodies`]: an empty list fails naming `bodies`, and a body seen through an
+/// occurrence is stored with its transform applied.
+pub fn bodies_to_bytes(bodies: &[BRepBody]) -> Result<Vec<u8>, BRepError> {
+    encode_file(bodies, Some(Format::Smb))
+}
+
+/// The bodies held in bytes made by [`bodies_to_bytes`], in their stored order. Bytes
+/// that are not such a file fail as an unreadable file does.
+pub fn bodies_from_bytes(bytes: &[u8]) -> Result<Vec<BRepBody>, BRepError> {
+    decode_file(bytes, Format::Smb)
+}
+
+/// The bodies with each occurrence transform applied, after the empty-list check.
+fn bake(bodies: &[BRepBody]) -> Result<Vec<BRepBody>, BRepError> {
     if bodies.is_empty() {
         return Err(BRepError::validation("bodies"));
     }
@@ -190,7 +211,14 @@ pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
             baked.push(copy);
         }
     }
-    let format = Format::of(path).ok_or_else(unreadable)?;
+    Ok(baked)
+}
+
+/// The file bytes for `bodies` in `format`; a missing format fails as an unreadable
+/// file name does, after the body checks.
+fn encode_file(bodies: &[BRepBody], format: Option<Format>) -> Result<Vec<u8>, BRepError> {
+    let baked = bake(bodies)?;
+    let format = format.ok_or_else(unreadable)?;
     let records = encode_bodies(&baked, format)?;
     let header = FileHeader {
         version: format.version(),
@@ -204,7 +232,7 @@ pub fn write_bodies(bodies: &[BRepBody], path: &Path) -> Result<(), BRepError> {
     } else {
         text_bytes(&header, &date, &records, format).into_bytes()
     };
-    fs::write(path, bytes).map_err(|_| unreadable())
+    Ok(bytes)
 }
 
 /// The save date: the local time in the 24-character weekday-month-day-time-year form.
@@ -377,6 +405,13 @@ impl<'a> Encoder<'a> {
                     .edge(e)
                     .ok_or_else(missing)?
                     .clone();
+                // The layout has no field for a reversed edge, a curve sub-range or
+                // an edge without a curve.
+                if edge.reversed || edge.range.is_some() || edge.curve.is_none() {
+                    return Err(BRepError::internal(
+                        "file layout: unsupported edge sense, range or missing curve",
+                    ));
+                }
                 let start = self.ptr(Entity::Vertex(b, edge.start));
                 let end = self.ptr(Entity::Vertex(b, edge.end));
                 let curve = self.ptr(Entity::Curve(b, e));
@@ -384,7 +419,8 @@ impl<'a> Encoder<'a> {
             }
             Entity::Curve(b, e) => {
                 let edge = self.bodies[b].topology().edge(e).ok_or_else(missing)?;
-                return curve_record(&edge.curve);
+                let curve = edge.curve.as_ref().ok_or_else(missing)?;
+                return curve_record(curve);
             }
             Entity::Vertex(b, v) => {
                 let p = self.bodies[b]
@@ -695,10 +731,15 @@ fn binary_bytes(
 pub fn read_bodies(path: &Path) -> Result<Vec<BRepBody>, BRepError> {
     let format = Format::of(path).ok_or_else(unreadable)?;
     let bytes = fs::read(path).map_err(|_| unreadable())?;
+    decode_file(&bytes, format)
+}
+
+/// The bodies of file `bytes` in `format`.
+fn decode_file(bytes: &[u8], format: Format) -> Result<Vec<BRepBody>, BRepError> {
     let (header, records) = if format.is_binary() {
-        parse_binary(&bytes)?
+        parse_binary(bytes)?
     } else {
-        parse_text(&bytes)?
+        parse_text(bytes)?
     };
     let top = usize::try_from(header.top_level).map_err(|_| unreadable())?;
     if top > records.len() {
@@ -862,18 +903,40 @@ fn parse_text(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
 }
 
 fn parse_binary(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
-    let file = SabFile::parse(bytes).map_err(|_| unreadable())?;
-    let h = file.header();
+    // The records are this module's own layout, read token by token: names, fields, then the
+    // end-of-record token, up to the end marker.
+    let (h, start) = Header::parse(bytes).map_err(|_| unreadable())?;
     let header = ReadHeader {
         top_level: h.entity_count,
         units: h.units,
     };
+    let word = String::from_utf8_lossy(h.marker_word()).into_owned();
+    let end_marker = format!("End-of-{word}-data");
+    let mut t = Tokenizer::at(bytes, start, h.format());
     let mut records = Vec::new();
-    for record in file.records() {
+    loop {
+        let mut parts = Vec::new();
+        let name = loop {
+            match t.next_token().map_err(|_| unreadable())? {
+                Some(Token::SubIdent(p)) => parts.push(String::from_utf8_lossy(p).into_owned()),
+                Some(Token::Ident(p)) => {
+                    parts.push(String::from_utf8_lossy(p).into_owned());
+                    break parts.join("-");
+                }
+                _ => return Err(unreadable()),
+            }
+        };
+        if name == end_marker {
+            break;
+        }
         let mut fields = Vec::new();
-        for token in record.fields() {
-            let token = token.map_err(|_| unreadable())?;
+        loop {
+            let token = t
+                .next_token()
+                .map_err(|_| unreadable())?
+                .ok_or_else(unreadable)?;
             fields.push(match token {
+                Token::EndRecord => break,
                 Token::Int(i) | Token::Enum(i) => Field::Int(i),
                 Token::Double(r) => Field::Real(r),
                 Token::Float(r) => Field::Real(f64::from(r)),
@@ -883,10 +946,7 @@ fn parse_binary(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
                 _ => return Err(unreadable()),
             });
         }
-        records.push(Record {
-            name: record.type_name().to_string(),
-            fields,
-        });
+        records.push(Record { name, fields });
     }
     Ok((header, records))
 }
@@ -1129,19 +1189,23 @@ impl<'a> Decoder<'a> {
         let mut f = Fields::of(record);
         let bad = |_| unreadable();
         let curve = match record.name.as_str() {
-            "line" => Curve3D::Line(Line3D::create(f.point()?, f.point()?).map_err(bad)?),
+            "line" => Curve3D::Line(Line3D::create_proper(f.point()?, f.point()?).map_err(bad)?),
             "infinite-line" => {
-                Curve3D::InfiniteLine(InfiniteLine3D::create(f.point()?, f.vector()?).map_err(bad)?)
+                let (o, d) = (f.point()?, f.vector()?);
+                if !finite_point(o) || !usable(d) {
+                    return Err(unreadable());
+                }
+                Curve3D::InfiniteLine(InfiniteLine3D::create(o, d).map_err(bad)?)
             }
             "arc" => {
                 let (c, n, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(3)?;
-                Curve3D::Arc(Arc3D::create_by_center(c, n, r, v[0], v[1], v[2]).map_err(bad)?)
+                Curve3D::Arc(Arc3D::create_proper(c, n, r, v[0], v[1], v[2]).map_err(bad)?)
             }
             "circle" => {
                 let (c, n, r) = (f.point()?, f.vector()?, f.vector()?);
                 let radius = f.real()?;
-                let mut circle = Circle3D::create_by_center(c, n, radius).map_err(bad)?;
+                let mut circle = Circle3D::create_proper(c, n, radius).map_err(bad)?;
                 if let Some(m) = turn_onto(circle.reference_vector(), r, circle.normal(), c) {
                     circle.transform_by(&m).map_err(bad)?;
                 }
@@ -1150,13 +1214,13 @@ impl<'a> Decoder<'a> {
             "ellipse" => {
                 let (c, n, a) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
-                Curve3D::Ellipse(Ellipse3D::create(c, n, a, v[0], v[1]).map_err(bad)?)
+                Curve3D::Ellipse(Ellipse3D::create_proper(c, n, a, v[0], v[1]).map_err(bad)?)
             }
             "elliptical-arc" => {
                 let (c, n, a) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(4)?;
                 Curve3D::EllipticalArc(
-                    EllipticalArc3D::create(c, n, a, v[0], v[1], v[2], v[3]).map_err(bad)?,
+                    EllipticalArc3D::create_proper(c, n, a, v[0], v[1], v[2], v[3]).map_err(bad)?,
                 )
             }
             "polyline" => {
@@ -1164,6 +1228,9 @@ impl<'a> Decoder<'a> {
                 let mut points = Vec::new();
                 for _ in 0..n {
                     points.push(f.point()?);
+                }
+                if points.len() < 2 || !points.iter().all(|&p| finite_point(p)) {
+                    return Err(unreadable());
                 }
                 Curve3D::Polyline(Polyline3D::create(points).map_err(bad)?)
             }
@@ -1197,13 +1264,19 @@ impl<'a> Decoder<'a> {
         let mut f = Fields::of(record);
         let bad = |_| unreadable();
         let surface = match record.name.as_str() {
-            "plane" => Surface::Plane(
-                Plane::create_using_directions(f.point()?, f.vector()?, f.vector()?)
-                    .map_err(bad)?,
-            ),
+            "plane" => {
+                let (o, u, v) = (f.point()?, f.vector()?, f.vector()?);
+                if !surface_record_ok("plane", o, &[u, v], &[]) {
+                    return Err(unreadable());
+                }
+                Surface::Plane(Plane::create_using_directions(o, u, v).map_err(bad)?)
+            }
             "cylinder" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let radius = f.real()?;
+                if !surface_record_ok("cylinder", o, &[a], &[radius]) {
+                    return Err(unreadable());
+                }
                 let mut c = Cylinder::create(o, a, radius).map_err(bad)?;
                 if let Some(m) = turn_onto(c.reference_direction(), r, c.axis(), o) {
                     c.transform_by(&m).map_err(bad)?;
@@ -1213,6 +1286,9 @@ impl<'a> Decoder<'a> {
             "cone" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("cone", o, &[a], &v) {
+                    return Err(unreadable());
+                }
                 let mut c = Cone::create(o, a, v[0], v[1]).map_err(bad)?;
                 if let Some(m) = turn_onto(c.reference_direction(), r, c.axis(), o) {
                     c.transform_by(&m).map_err(bad)?;
@@ -1220,12 +1296,18 @@ impl<'a> Decoder<'a> {
                 Surface::Cone(c)
             }
             "sphere" => {
-                let o = f.point()?;
-                Surface::Sphere(Sphere::create(o, f.real()?).map_err(bad)?)
+                let (o, radius) = (f.point()?, f.real()?);
+                if !surface_record_ok("sphere", o, &[], &[radius]) {
+                    return Err(unreadable());
+                }
+                Surface::Sphere(Sphere::create(o, radius).map_err(bad)?)
             }
             "torus" => {
                 let (o, a, r) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("torus", o, &[a], &v) {
+                    return Err(unreadable());
+                }
                 let mut t = Torus::create(o, a, v[0], v[1]).map_err(bad)?;
                 if let Some(m) = turn_onto(t.reference_direction(), r, t.axis(), o) {
                     t.transform_by(&m).map_err(bad)?;
@@ -1235,6 +1317,9 @@ impl<'a> Decoder<'a> {
             "elliptical-cylinder" => {
                 let (o, a, m) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(2)?;
+                if !surface_record_ok("elliptical-cylinder", o, &[a, m], &v) {
+                    return Err(unreadable());
+                }
                 Surface::EllipticalCylinder(
                     EllipticalCylinder::create(o, a, m, v[0], v[1]).map_err(bad)?,
                 )
@@ -1242,6 +1327,9 @@ impl<'a> Decoder<'a> {
             "elliptical-cone" => {
                 let (o, a, m) = (f.point()?, f.vector()?, f.vector()?);
                 let v = f.reals(3)?;
+                if !surface_record_ok("elliptical-cone", o, &[a, m], &v) {
+                    return Err(unreadable());
+                }
                 Surface::EllipticalCone(
                     EllipticalCone::create(o, a, m, v[0], v[1], v[2]).map_err(bad)?,
                 )
@@ -1299,6 +1387,61 @@ fn turn_onto(current: Vector3, target: Vector3, axis: Vector3, origin: Point3) -
     Some(Matrix4::rotation(angle, k, origin))
 }
 
+/// Every coordinate of `p` is finite.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// `v` can serve as a direction: finite and not zero-length under the global tolerance.
+fn usable(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && !v.is_zero_length()
+}
+
+/// `a` and `b` are usable and perpendicular under the global tolerance.
+fn usable_frame(a: Vector3, b: Vector3) -> bool {
+    usable(a)
+        && usable(b)
+        && a.normalized()
+            .is_perpendicular_to_with(b.normalized(), cw_math::Tolerance::GLOBAL)
+}
+
+/// `r` is finite and positive.
+fn positive(r: f64) -> bool {
+    r.is_finite() && r > 0.0
+}
+
+/// `r` is finite and not negative.
+fn non_negative(r: f64) -> bool {
+    r.is_finite() && r >= 0.0
+}
+
+/// The rules a stored surface record must meet. The geometry factories accept degenerate
+/// input (non-finite values, zero axes, zero or negative radii); a body read from a file
+/// must not carry it, so the reader checks: a finite origin; a usable axis, and for the
+/// elliptical surfaces a usable major axis perpendicular to it; plane directions that are
+/// usable and perpendicular; a cylinder radius at least 0, a circular cone radius at least
+/// 0, a sphere radius above 0, torus radii above 0, elliptical
+/// cylinder radii at least 0 and elliptical cone radii above 0. Every half-angle is
+/// accepted.
+fn surface_record_ok(name: &str, origin: Point3, vectors: &[Vector3], reals: &[f64]) -> bool {
+    if !finite_point(origin) {
+        return false;
+    }
+    match name {
+        "plane" => usable_frame(vectors[0], vectors[1]),
+        "cylinder" => usable(vectors[0]) && non_negative(reals[0]),
+        "cone" => usable(vectors[0]) && non_negative(reals[0]),
+        "sphere" => positive(reals[0]),
+        "torus" => usable(vectors[0]) && positive(reals[0]) && positive(reals[1]),
+        "elliptical-cylinder" => {
+            usable_frame(vectors[0], vectors[1]) && non_negative(reals[0]) && non_negative(reals[1])
+        }
+        "elliptical-cone" => {
+            usable_frame(vectors[0], vectors[1]) && positive(reals[0]) && positive(reals[1])
+        }
+        _ => false,
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1426,7 +1569,10 @@ mod tests {
                         ta.edge(x.edge).expect("edge"),
                         tb.edge(y.edge).expect("edge"),
                     );
-                    assert!(close(&curve_samples(&ex.curve), &curve_samples(&ey.curve)));
+                    assert!(close(
+                        &curve_samples(ex.curve.as_ref().expect("the edge has a curve")),
+                        &curve_samples(ey.curve.as_ref().expect("the edge has a curve"))
+                    ));
                 }
             }
         }
@@ -1762,7 +1908,9 @@ mod tests {
                                 .edge_coedges(EdgeId::new(*i as u32))
                                 .is_empty()
                         })
-                        .map(|(_, e)| curve_samples(&e.curve))
+                        .map(|(_, e)| {
+                            curve_samples(e.curve.as_ref().expect("the edge has a curve"))
+                        })
                         .collect::<Vec<_>>()
                 };
                 let (fa, fb) = (free(a), free(b));

@@ -166,17 +166,28 @@ pub fn fallback_part_number(component: &ComponentInfo) -> String {
     }
 }
 
-/// The stored product values of one component.
+/// The stored product values of one component, and the default part number generated
+/// when the component was made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComponentProperties {
     values: BTreeMap<(String, String), String>,
-    generated_part_number: Option<String>,
+    default_part_number: String,
 }
 
 impl ComponentProperties {
-    /// An empty store.
+    /// An empty store with no generated default part number.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The store of a newly made component: empty, with a freshly generated default part
+    /// number recorded. The value is not stored as the part number; an unset part number
+    /// still reads as the component name.
+    pub fn new_component<C: PartNumberClock>(generator: &DefaultPartNumberGenerator<C>) -> Self {
+        Self {
+            values: BTreeMap::new(),
+            default_part_number: generator.generate(),
+        }
     }
 
     /// A stored value.
@@ -257,13 +268,12 @@ impl ComponentProperties {
         component: &mut ComponentInfo,
         key: &str,
         value: &str,
-        gate_enabled: bool,
     ) -> Result<(), PropertyError> {
         if key == ProductProperty::PartName.key() && component.is_root {
             return Err(PropertyError::RootPartName);
         }
         if key == ProductProperty::PartNumber.key() {
-            self.set_part_number(value, gate_enabled);
+            self.set_part_number(value);
             return Ok(());
         }
         let (set, name) = storage_for_key(key);
@@ -282,60 +292,37 @@ impl ComponentProperties {
         self.core_value(component, "Part Number")
     }
 
-    /// Writes the part number. With the default-part-number gate off the value is stored
-    /// as given, an empty one included. With it on the value is trimmed (trailing, then
-    /// leading whitespace); an empty result is ignored. An unchanged value is not written.
-    pub fn set_part_number(&mut self, value: &str, gate_enabled: bool) {
-        let value = if gate_enabled {
-            let trimmed = value.trim_end().trim_start();
-            if trimmed.is_empty() {
-                return;
-            }
-            trimmed
-        } else {
-            value
-        };
+    /// Writes the part number, trimmed (trailing, then leading whitespace); an empty result
+    /// is ignored and an unchanged value is not written.
+    pub fn set_part_number(&mut self, value: &str) {
+        let value = value.trim_end().trim_start();
+        if value.is_empty() {
+            return;
+        }
         if self.get(CORE_PROPERTY_SET, "Part Number") != Some(value) {
             self.store(CORE_PROPERTY_SET, "Part Number", value);
         }
     }
 
-    /// Records the default part number generated for this component.
-    pub fn record_generated_part_number(&mut self, value: &str) {
-        self.generated_part_number = Some(value.to_string());
+    /// The default part number generated for this component (empty when none was).
+    pub fn get_default_part_number(&self) -> &str {
+        &self.default_part_number
+    }
+
+    /// Replaces the recorded default part number.
+    pub fn set_default_part_number(&mut self, value: &str) {
+        self.default_part_number = value.to_string();
     }
 
     /// Whether `value` is the default part number recorded for this component.
     pub fn is_default_part_number(&self, value: &str) -> bool {
-        self.generated_part_number.as_deref() == Some(value)
+        self.default_part_number == value
     }
 }
 
 // ---------------------------------------------------------------------------
 // Default part numbers
 // ---------------------------------------------------------------------------
-
-/// Whether a new component gets a generated default part number. Two process-wide test
-/// switches decide it locally: the disabling switch wins, then a testing context or the
-/// enabling switch turns it on. Otherwise the original asks the cloud whether the user's
-/// hub opted in; with no cloud that answer is no, so an ordinary local session generates
-/// no default part numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DefaultPartNumberGate {
-    /// The disabling test switch.
-    pub disabled_for_test: bool,
-    /// The enabling test switch.
-    pub enabled_for_test: bool,
-    /// Running inside a testing context.
-    pub testing_context: bool,
-}
-
-impl DefaultPartNumberGate {
-    /// Whether default part numbers are generated.
-    pub fn enabled(&self) -> bool {
-        !self.disabled_for_test && (self.testing_context || self.enabled_for_test)
-    }
-}
 
 /// Local calendar time of a whole second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,20 +462,16 @@ mod tests {
         let mut props = ComponentProperties::new();
         let mut c = part("Bracket");
         props
-            .set_product_property(&mut c, "stockNumber", "S9", false)
+            .set_product_property(&mut c, "stockNumber", "S9")
+            .unwrap();
+        props.set_product_property(&mut c, "color", "red").unwrap();
+        props
+            .set_product_property(&mut c, "description", "steel bracket")
             .unwrap();
         props
-            .set_product_property(&mut c, "color", "red", false)
+            .set_product_property(&mut c, "material", "Gold")
             .unwrap();
-        props
-            .set_product_property(&mut c, "description", "steel bracket", false)
-            .unwrap();
-        props
-            .set_product_property(&mut c, "material", "Gold", false)
-            .unwrap();
-        props
-            .set_product_property(&mut c, "mass", "9 kg", false)
-            .unwrap();
+        props.set_product_property(&mut c, "mass", "9 kg").unwrap();
         assert_eq!(props.get("PIM", "stockNumber"), Some("S9"));
         assert_eq!(props.get("PIM", "color"), Some("red"));
         assert_eq!(props.get("", "Description"), Some("steel bracket"));
@@ -504,7 +487,7 @@ mod tests {
         let mut props = ComponentProperties::new();
         let mut c = part("Bracket");
         props
-            .set_product_property(&mut c, "partName", "Arm", false)
+            .set_product_property(&mut c, "partName", "Arm")
             .unwrap();
         assert_eq!(c.name, "Arm");
         assert_eq!(props.product_property(&c, "partName"), Ok("Arm".into()));
@@ -514,7 +497,7 @@ mod tests {
             ..part("Gearbox v3")
         };
         assert_eq!(
-            props.set_product_property(&mut root, "partName", "X", false),
+            props.set_product_property(&mut root, "partName", "X"),
             Err(PropertyError::RootPartName)
         );
         props.set_core_value(&mut root, "Part Name", "X");
@@ -541,42 +524,44 @@ mod tests {
     }
 
     #[test]
-    fn part_number_writes_follow_the_gate() {
+    fn part_number_writes_are_always_trimmed() {
         let mut props = ComponentProperties::new();
-        let c = part("Bracket");
-        props.set_part_number("  PN-7 ", true);
+        let mut c = part("Bracket");
+        props.set_part_number("  PN-7 ");
         assert_eq!(props.part_number(&c), "PN-7");
-        props.set_part_number("   ", true);
+        props.set_part_number(" \t\n ");
         assert_eq!(props.part_number(&c), "PN-7");
-        props.set_part_number(" A B ", false);
-        assert_eq!(props.part_number(&c), " A B ");
-        props.set_part_number("", false);
-        assert_eq!(props.part_number(&c), "");
+        props.set_part_number("");
+        assert_eq!(props.part_number(&c), "PN-7");
+        props
+            .set_product_property(&mut c, "partNumber", " A B ")
+            .unwrap();
+        assert_eq!(props.part_number(&c), "A B");
+        assert_eq!(props.get("", "Part Number"), Some("A B"));
     }
 
     #[test]
     fn default_part_numbers_are_recognised_by_the_recorded_value() {
         let mut props = ComponentProperties::new();
+        assert_eq!(props.get_default_part_number(), "");
         assert!(!props.is_default_part_number("2026-03-04-05-06-10-998"));
-        props.record_generated_part_number("2026-03-04-05-06-10-998");
+        props.set_default_part_number("2026-03-04-05-06-10-998");
         assert!(props.is_default_part_number("2026-03-04-05-06-10-998"));
         assert!(!props.is_default_part_number("2026-03-04-05-06-10-999"));
     }
 
     #[test]
-    fn gate_rules() {
-        let g = |d, e, t| {
-            DefaultPartNumberGate {
-                disabled_for_test: d,
-                enabled_for_test: e,
-                testing_context: t,
-            }
-            .enabled()
-        };
-        assert!(!g(false, false, false));
-        assert!(g(false, true, false));
-        assert!(g(false, false, true));
-        assert!(!g(true, true, true));
+    fn a_new_component_records_a_generated_default_but_reads_its_name() {
+        let g = DefaultPartNumberGenerator::new(Scripted {
+            times: vec![10_998, 10_998],
+            next: AtomicI64::new(0),
+        });
+        let a = ComponentProperties::new_component(&g);
+        let b = ComponentProperties::new_component(&g);
+        assert_eq!(a.get_default_part_number(), "2026-03-04-05-06-10-998");
+        assert_eq!(b.get_default_part_number(), "2026-03-04-05-06-10-999");
+        assert_eq!(a.iter().count(), 0);
+        assert_eq!(a.part_number(&part("Bracket")), "Bracket");
     }
 
     struct Scripted {

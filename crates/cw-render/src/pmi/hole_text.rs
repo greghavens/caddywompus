@@ -285,6 +285,7 @@ fn generate_asme(p: &HoleNoteTextParameters, user: &UserText) -> String {
             if p.has_depth {
                 line.push_str(&format!(" \u{21A7} {}", tok("HDPT")));
             }
+            line.push_str(g.u("HDPT"));
             if p.has_radius {
                 line.push_str(&format!(" R{}", tok("RAD")));
             }

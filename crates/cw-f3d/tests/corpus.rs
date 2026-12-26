@@ -22,14 +22,15 @@ use cw_f3d::manifest::{
     FORMAT_CONSTANT_2707, SubAssetManifest,
 };
 use cw_f3d::meta::{
-    BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_A_2707, HEADER_CONSTANT_B, NIL_GUID,
+    BASE_ENTITY_TYPE, BUILD_VERSION_2707, NIL_GUID, STREAM_REVISION_2707, STREAM_REVISION_OLD,
 };
+use cw_f3d::prefix::{Grammar, RecordPrefix};
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
     PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW, encode_rgba8,
 };
 use cw_f3d::schema::{TAG_BASE, base_section_type};
-use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
+use cw_f3d::{Design, F3dDocument, Png, SaveOptions, SaveStamp, Segment};
 use cw_zip::{Method, ZipArchive};
 
 /// Root names and the type each root object has (the 17 pairs of the corpus; which roots a
@@ -118,6 +119,74 @@ struct Totals {
     proteins: usize,
     previews: usize,
     leading_body_bytes: BTreeMap<u8, usize>,
+    /// Record prefixes decoded and re-encoded byte for byte, with their subjects and map
+    /// entries.
+    prefixes: usize,
+    subjects: usize,
+    map_entries: usize,
+    /// Records of every segment decoded member by member and encoded back byte for byte.
+    typed_records: usize,
+    /// Segments whose stream ends with the bytes of a re-save into a longer buffer.
+    padded_segments: usize,
+}
+
+/// Decode every record of a segment member by member, encode each back, and rebuild the
+/// stream over itself: the result must be the stream as stored. Only the last record may be
+/// followed by bytes the members do not take.
+fn check_typed(
+    design: &Design<'_>,
+    manifest_revision: u32,
+    totals: &mut Totals,
+) -> Result<(), String> {
+    let n = design.len();
+    let mut records = Vec::with_capacity(n);
+    for (i, r) in design.records().enumerate() {
+        let typed = design
+            .decode_record(&r, manifest_revision)
+            .map_err(|e| format!("object {}: {e}", r.id()))?;
+        if !typed.padding.is_empty() {
+            if i + 1 != n {
+                return Err(format!(
+                    "object {}: {} bytes after its members, but it is not the last record",
+                    r.id(),
+                    typed.padding.len()
+                ));
+            }
+            totals.padded_segments += 1;
+        }
+        let data = design
+            .encode_record(&typed, manifest_revision)
+            .map_err(|e| format!("object {}: encode: {e}", r.id()))?;
+        let mut want = r.to_data().map_err(|e| e.to_string())?;
+        if let Some(sec) = want.section.as_mut() {
+            let cut = sec.data.len() - typed.padding.len();
+            sec.data = std::borrow::Cow::Owned(sec.data[..cut].to_vec());
+        } else {
+            let cut = want.body.len() - typed.padding.len();
+            want.body = std::borrow::Cow::Owned(want.body[..cut].to_vec());
+        }
+        if data != want {
+            return Err(format!(
+                "object {}: members do not encode identically",
+                r.id()
+            ));
+        }
+        records.push(data);
+        totals.typed_records += 1;
+    }
+    let meta = design.meta();
+    let rebuilt = Design::build_over(
+        meta.header.clone(),
+        meta.types.clone(),
+        &records,
+        meta.next_object_id,
+        design.bulk(),
+    )
+    .map_err(|e| format!("rebuild: {e}"))?;
+    if rebuilt.bulk() != design.bulk() {
+        return Err("the stream rebuilt from its typed records differs".to_owned());
+    }
+    Ok(())
 }
 
 /// Check everything about one design segment; returns an error description.
@@ -133,6 +202,26 @@ fn check_design(
     }
     let meta = design.meta();
     let h = &meta.header;
+    // Every record body starts with its subjects and name/value map, which decode completely
+    // and encode back to the same bytes.
+    let grammar = Grammar {
+        stream_revision: h.revision,
+        manifest_revision: sm.format_constant,
+    };
+    for r in design.records() {
+        let prefix = RecordPrefix::parse_in(r.body, grammar, &|id| meta.listed(id))
+            .map_err(|e| format!("object {}: prefix: {e}", r.id()))?;
+        let again = prefix.to_vec(grammar).map_err(|e| e.to_string())?;
+        if again[..] != r.body[..prefix.len] {
+            return Err(format!(
+                "object {}: prefix does not re-encode identically",
+                r.id()
+            ));
+        }
+        totals.prefixes += 1;
+        totals.subjects += prefix.subjects.as_ref().map_or(0, Vec::len);
+        totals.map_entries += prefix.map.as_ref().map_or(0, Vec::len);
+    }
     let seg = sm
         .segments
         .iter()
@@ -150,27 +239,23 @@ fn check_design(
             "Fusion"
         };
         h.segment_type == seg.segment_type
-            && h.constant_a == HEADER_CONSTANT_A_2707
-            && h.constant_b == 0
-            && h.module == Some(want_module.into())
-            && h.segment_number == Some(1)
-            && h.format_words == Some([38, 0x2A4C_0040])
-            && h.uuids.as_ref().is_some_and(Vec::is_empty)
+            && h.revision == STREAM_REVISION_2707
+            && h.add_in == want_module
+            && h.build_version == Some(BUILD_VERSION_2707)
     } else {
-        // The old grammar: the segment type is the segment name, constants 4 and 1, and none
-        // of the 2707-only words.
+        // The older revision: the segment type is the segment name, no add-in and no build
+        // version.
         h.segment_type == DESIGN_SEGMENT
-            && h.constant_a == HEADER_CONSTANT_A
-            && h.constant_b == HEADER_CONSTANT_B
-            && h.module.is_none()
-            && h.segment_number.is_none()
-            && h.format_words.is_none()
-            && h.uuids.is_none()
+            && h.revision == STREAM_REVISION_OLD
+            && h.add_in.is_empty()
+            && h.build_version.is_none()
     };
     if !header_ok
         || h.segment_name != DESIGN_SEGMENT
         || h.segment_guid != NIL_GUID
-        || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
+        || h.segment_id != 0
+        || h.neutron_type != 1
+        || !h.version_ids.is_empty()
     {
         return Err(format!("unexpected stream header {h:?}"));
     }
@@ -266,9 +351,10 @@ fn check_design(
         meta.next_object_id,
     )
     .map_err(|e| format!("rebuild: {e}"))?;
-    // `build` takes no trailer and writes none; the 2707 grammar stores one, so restore it
-    // the way the builder's docs direct.
-    rebuilt.meta_mut().trailer = meta.trailer.clone();
+    // `build` takes no cross references or migrators; the 2707 grammar stores them, so
+    // restore them the way the builder's docs direct.
+    rebuilt.meta_mut().cross_references = meta.cross_references.clone();
+    rebuilt.meta_mut().migrators = meta.migrators.clone();
     if rebuilt.meta() != meta {
         return Err("rebuilt MetaStream.dat differs".into());
     }
@@ -407,6 +493,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                 sm.segments
             ));
         }
+        for folder in &folders {
+            let segment = sub.design_in(folder).map_err(s)?;
+            check_typed(segment, sm.format_constant, totals)
+                .map_err(|e| format!("{}/{folder}: {e}", sub.folder()))?;
+        }
         let design = sub.design().map_err(s)?;
         let meta_bytes = doc
             .member_data(&format!("{}/Design1/MetaStream.dat", sub.folder()))
@@ -517,6 +608,9 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                     if data != b"{}" {
                         return Err(format!("{} is not the empty object", b.path));
                     }
+                }
+                BlobKind::ParaMesh => {
+                    sub.para_mesh(b).map_err(s)?;
                 }
                 BlobKind::Image | BlobKind::Other => {
                     return Err(format!("unexpected blob part {}", b.path));
@@ -652,31 +746,55 @@ fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     if pixels.len() != size as usize * size as usize * 4 {
         return Err(format!("{} x {size} pixel count", size));
     }
-    // The encoder reproduces the image data 2707 stores from the pixels: the same row filters
-    // (smallest sum of absolute signed bytes, ties to the earlier filter) and compression.
-    // Older builds encoded their previews differently, so only the 2707 layout is compared.
-    if with_pair {
-        let ours = encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())?;
-        let ours = Png::parse(&ours).map_err(|e| e.to_string())?;
-        if ours.image_data() != parsed.image_data() {
-            return Err("re-encoded image data differs".into());
-        }
+    // The encoder reproduces the whole preview file 2707 stores from the pixels: the same
+    // chunks, row filters (smallest sum of absolute signed bytes, ties to the earlier filter),
+    // compression and IDAT split. Older builds encoded their previews differently, so only the
+    // 2707 layout is compared.
+    if with_pair && encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())? != png {
+        return Err("preview re-encoded from its pixels differs".into());
     }
     Ok(())
 }
 
+/// Save `bytes` again with the kept stamp. A 2707 sample, and any sample saved without
+/// re-encoding, comes back byte for byte. Re-encoding an older sample recompresses its
+/// Deflated members with zstd, as Fusion 2707 does, so for those the same members must come
+/// back in the same order with the same contents, each compressed by the 2707 rule.
 fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
     let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
     let saved = doc
         .save(&SaveOptions {
+            stamp: SaveStamp::Kept,
             reencode,
-            ..SaveOptions::default()
         })
         .map_err(|e| e.to_string())?;
-    match first_difference(bytes, &saved) {
-        None => Ok(()),
-        Some(diff) => Err(diff),
+    let is_2707 =
+        doc.manifest().map_err(|e| e.to_string())?.format_constant == FORMAT_CONSTANT_2707;
+    if !reencode || is_2707 {
+        return first_difference(bytes, &saved).map_or(Ok(()), Err);
     }
+    let (a, b) = (
+        ZipArchive::new(bytes).map_err(|e| e.to_string())?,
+        ZipArchive::new(&saved).map_err(|e| e.to_string())?,
+    );
+    if a.len() != b.len() {
+        return Err(format!("{} members became {}", a.len(), b.len()));
+    }
+    for (x, y) in a.entries().iter().zip(b.entries()) {
+        let name = x.decoded_name();
+        if name != y.decoded_name() {
+            return Err(format!("member {name} became {}", y.decoded_name()));
+        }
+        if !x.is_dir() {
+            if y.method() != Some(F3dDocument::method_2707(y.size())) {
+                return Err(format!("{name}: method {:?}", y.method()));
+            }
+            if a.read(x).map_err(|e| e.to_string())? != b.read(y).map_err(|e| e.to_string())? {
+                return Err(format!("{name}: contents differ"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> usize {
@@ -732,7 +850,7 @@ fn every_sample_reencodes_byte_identically() {
         identical += 1;
         Ok(())
     });
-    eprintln!("saved byte-identically (every part re-encoded and recompressed): {identical} / {n}");
+    eprintln!("re-encoded and recompressed (2707 samples byte-identically): {identical} / {n}");
 }
 
 #[test]

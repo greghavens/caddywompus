@@ -1,7 +1,9 @@
 //! `PMIAnnotation`, the imported PMI classes and the `PMIAnnotations` collections.
 
 use super::notes::{HoleNoteData, HoleThreadNoteInput, LeaderNoteData, PmiGeometryHost};
-use super::values::{GeometricValue, GeometricValueTolerance, PmiSettings};
+use super::values::{
+    GeometricValue, GeometricValueTolerance, PmiSettings, automatic_annotation_size,
+};
 use crate::enums::{
     FeatureHealthState, HoleType, PmiAngleRelatorType, PmiDatumModifierType, PmiDatumTargetType,
     PmiLaySymbolType, PmiSurfaceTextureParameterType, PmiSurfaceTextureStandardType,
@@ -370,8 +372,10 @@ pub struct PmiAnnotation {
     pub is_light_bulb_on: bool,
     /// `isDeletable`.
     pub is_deletable: bool,
-    /// `isParametric`.
-    is_parametric: bool,
+    /// Whether the annotation has an annotation feature (created PMI does).
+    has_feature: bool,
+    /// Whether the annotation comes from a derived design.
+    pub is_derived: bool,
     /// `healthState`.
     pub health_state: FeatureHealthState,
     /// `errorOrWarningMessage`.
@@ -382,6 +386,9 @@ pub struct PmiAnnotation {
     /// `referencedEntities`.
     pub referenced_entities: Vec<EntityRef>,
     parent: Option<PmiId>,
+    /// Whether an imported folder groups annotations by their geometry; the contents of
+    /// such a folder stay in the collection's listing.
+    pub is_geometry_group: bool,
     /// The kind-specific data.
     pub kind: PmiKind,
 }
@@ -401,13 +408,15 @@ impl PmiAnnotation {
             pmi_type,
             is_light_bulb_on: true,
             is_deletable: true,
-            is_parametric: false,
+            has_feature: false,
+            is_derived: false,
             health_state: FeatureHealthState::UnknownFeatureHealthState,
             error_or_warning_message: String::new(),
             is_suppressed: false,
             is_out_of_date: false,
             referenced_entities: referenced,
             parent: None,
+            is_geometry_group: false,
             kind: PmiKind::Imported(data),
         }
     }
@@ -419,13 +428,15 @@ impl PmiAnnotation {
             pmi_type,
             is_light_bulb_on: true,
             is_deletable: true,
-            is_parametric: true,
+            has_feature: true,
+            is_derived: false,
             health_state: FeatureHealthState::HealthyFeatureHealthState,
             error_or_warning_message: String::new(),
             is_suppressed: false,
             is_out_of_date: false,
             referenced_entities: referenced,
             parent: None,
+            is_geometry_group: false,
             kind,
         }
     }
@@ -448,21 +459,22 @@ impl PmiAnnotation {
         self.pmi_type
     }
 
-    /// `isParametric`.
+    /// `isParametric`: false for an annotation from a derived design and for every
+    /// annotation of a direct-modelling design.
     #[must_use]
-    pub const fn is_parametric(&self) -> bool {
-        self.is_parametric
+    pub const fn is_parametric(&self, direct_modeling_design: bool) -> bool {
+        !self.is_derived && !direct_modeling_design
     }
 
-    /// `isSuppressed`: false for PMI without a parametric feature.
+    /// `isSuppressed`: false for PMI without an annotation feature.
     #[must_use]
     pub const fn is_suppressed(&self) -> bool {
-        self.is_parametric && self.is_suppressed
+        self.has_feature && self.is_suppressed
     }
 
-    /// `isSuppressed` (set): ignored (false returned) on non-parametric PMI.
+    /// `isSuppressed` (set): ignored (false returned) on PMI without an annotation feature.
     pub fn set_suppressed(&mut self, v: bool) -> bool {
-        if !self.is_parametric {
+        if !self.has_feature {
             return false;
         }
         self.is_suppressed = v;
@@ -564,7 +576,8 @@ impl PmiClass {
     }
 }
 
-/// `BaseComponent.pmiAnnotations`: every PMI of a component in creation order.
+/// `BaseComponent.pmiAnnotations`: the PMI of a component; top-level annotations in creation
+/// order, each folder followed by its contents.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PmiAnnotations {
     items: Vec<PmiAnnotation>,
@@ -613,10 +626,11 @@ impl PmiAnnotations {
         Ok(id)
     }
 
-    /// `count`: every annotation, nested folder contents included.
+    /// `count`: every annotation of the listing; a folder's contents are listed only when
+    /// it groups by geometry.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.items.len()
+        self.view(None).count()
     }
 
     /// One annotation.
@@ -641,9 +655,44 @@ impl PmiAnnotations {
             .ok_or_else(|| ApiError::deleted("the annotation no longer exists"))
     }
 
+    /// The annotations depth first, each followed by its contents; with `skip_hidden`, the
+    /// contents of a folder that does not group by geometry are left out.
+    fn walk(&self, skip_hidden: bool) -> Vec<&PmiAnnotation> {
+        fn visit<'a>(
+            all: &'a PmiAnnotations,
+            a: &'a PmiAnnotation,
+            skip_hidden: bool,
+            out: &mut Vec<&'a PmiAnnotation>,
+        ) {
+            out.push(a);
+            if let PmiKind::Imported(ImportedPmi::Folder { children, .. }) = &a.kind
+                && (!skip_hidden || a.is_geometry_group)
+            {
+                for c in children {
+                    if let Ok(c) = all.get(*c) {
+                        visit(all, c, skip_hidden, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.items.len());
+        for a in self.items.iter().filter(|a| a.parent.is_none()) {
+            visit(self, a, skip_hidden, &mut out);
+        }
+        out
+    }
+
+    /// The listing behind `count`, `item` and `itemByName` of a view.
     fn view(&self, class: Option<PmiClass>) -> impl Iterator<Item = &PmiAnnotation> {
-        self.items
-            .iter()
+        self.walk(true)
+            .into_iter()
+            .filter(move |a| class.is_none_or(|c| c.holds(&a.kind)))
+    }
+
+    /// The whole tree of a view, behind `itemsByTypes` and `itemsByEntities`.
+    fn tree(&self, class: Option<PmiClass>) -> impl Iterator<Item = &PmiAnnotation> {
+        self.walk(false)
+            .into_iter()
             .filter(move |a| class.is_none_or(|c| c.holds(&a.kind)))
     }
 
@@ -686,7 +735,7 @@ impl PmiAnnotations {
     pub fn items_by_types(&self, class: Option<PmiClass>, types: &[i32]) -> ApiResult<Vec<PmiId>> {
         let types = type_list(types)?;
         Ok(self
-            .view(class)
+            .tree(class)
             .filter(|a| types.contains(&a.pmi_type))
             .map(PmiAnnotation::id)
             .collect())
@@ -719,7 +768,7 @@ impl PmiAnnotations {
             type_list(types)?
         };
         Ok(self
-            .view(class)
+            .tree(class)
             .filter(|a| types.is_empty() || types.contains(&a.pmi_type))
             .filter(|a| a.referenced_entities.iter().any(|r| entities.contains(r)))
             .map(PmiAnnotation::id)
@@ -783,22 +832,49 @@ impl PmiAnnotations {
         }
     }
 
-    /// `PMIHoleThreadNotes.add(input)`: the note is named `HoleThreadNote <n>`.
+    /// `PMIHoleThreadNotes.add(input)`: the note is named `HoleThreadNote <n>`. The design's
+    /// first annotation seeds `settings` from the application's preferences.
     ///
     /// # Errors
     /// Code 3 when the input is not complete.
-    pub fn add_hole_thread_note(&mut self, input: &HoleThreadNoteInput) -> ApiResult<PmiId> {
+    pub fn add_hole_thread_note(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        settings: &mut PmiSettings,
+        input: &HoleThreadNoteInput,
+    ) -> ApiResult<PmiId> {
         let note = self.prepare_hole_thread_note(input)?;
+        self.seed_settings(host, settings);
         Ok(self.commit_note(note))
     }
 
-    /// `PMILeaderLineNotes.add(input)`: the note is named `LeaderLineNote <n>`.
+    /// `PMILeaderLineNotes.add(input)`: the note is named `LeaderLineNote <n>`. The design's
+    /// first annotation seeds `settings` from the application's preferences.
     ///
     /// # Errors
     /// Code 3 when the input has no geometry.
-    pub fn add_leader_line_note(&mut self, input: &LeaderNoteData) -> ApiResult<PmiId> {
+    pub fn add_leader_line_note(
+        &mut self,
+        host: &dyn PmiGeometryHost,
+        settings: &mut PmiSettings,
+        input: &LeaderNoteData,
+    ) -> ApiResult<PmiId> {
         let note = self.prepare_leader_line_note(input)?;
+        self.seed_settings(host, settings);
         Ok(self.commit_note(note))
+    }
+
+    /// Seeds the settings when the design has no annotation yet.
+    fn seed_settings(&self, host: &dyn PmiGeometryHost, settings: &mut PmiSettings) {
+        if self.items.is_empty() {
+            settings.initialize_for_first_annotation(
+                host.pmi_preferences(),
+                automatic_annotation_size(
+                    host.bodies_box_diameter(),
+                    host.document_length_unit_cm(),
+                ),
+            );
+        }
     }
 
     /// Validates a hole/thread note input and builds the note under the name it would get,

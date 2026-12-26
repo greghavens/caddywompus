@@ -24,17 +24,29 @@ fn user_parameter_creation() {
     let b = d.add_user_parameter("b", &expr("5"), "in", "").unwrap();
     close(d.parameter_value(b).unwrap(), 12.7);
     assert_eq!(d.parameter_expression(b).unwrap(), "5 in");
-    // Empty units: a unitless parameter from a real value. A string is standardized
-    // with the default distance unit first, so a bare number becomes a length; empty
-    // units set no unit expectation, so the length is kept while the unit reads empty.
+    // Empty units: a unitless parameter. A string is passed on as typed, unchecked, and
+    // read as a unitless value.
     let c = d
-        .add_user_parameter("c", &ValueInput::Real(3.0), "", "")
+        .add_user_parameter("cu", &ValueInput::Real(3.0), "", "")
         .unwrap();
     assert_eq!(d.parameter_unit(c).unwrap(), "");
     close(d.parameter_value(c).unwrap(), 3.0);
     let c2 = d.add_user_parameter("c2", &expr("3"), "", "").unwrap();
     assert_eq!(d.parameter_unit(c2).unwrap(), "");
-    close(d.parameter_value(c2).unwrap(), 0.3);
+    close(d.parameter_value(c2).unwrap(), 3.0);
+    assert_eq!(d.parameter_expression(c2).unwrap(), "3");
+    // A length with empty units is created too, but in error: its value is 0.
+    let c3 = d.add_user_parameter("c3", &expr("3 mm"), "", "").unwrap();
+    assert_eq!(d.parameter_expression(c3).unwrap(), "3 mm");
+    assert_eq!(d.parameter_value(c3).unwrap(), 0.0);
+    // The expression setter checks units, so it refuses the same length.
+    assert_eq!(
+        d.set_parameter_expression(c2, "3 mm")
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     // Text.
     let t = d
         .add_user_parameter("t", &expr("'hello'"), "Text", "")
@@ -43,26 +55,34 @@ fn user_parameter_creation() {
     assert_eq!(d.parameter_text_value(t).unwrap(), "hello");
     assert_eq!(d.parameter_value(t).unwrap_err().code().value(), 3);
     // Boolean-like words are unitless numbers.
-    let f = d.add_user_parameter("f", &expr("true"), "", "").unwrap();
+    let f = d
+        .add_user_parameter("flag1", &expr("true"), "", "")
+        .unwrap();
     close(d.parameter_value(f).unwrap(), 1.0);
-    // Failures: boolean input, bad name, duplicate, bad expression, unit mismatch.
-    for (name, v, unit) in [
-        ("x", ValueInput::Boolean(true), "mm"),
-        ("1x", expr("1"), "mm"),
-        ("a", expr("1"), "mm"),
-        ("y", expr("1 +"), "mm"),
-        ("z", expr("1 kg"), "mm"),
+    // Failures: boolean input, bad name and duplicate are bad calls (3); with a unit given,
+    // a bad expression and a unit mismatch fail its standardization (6).
+    for (name, v, unit, code) in [
+        ("x", ValueInput::Boolean(true), "mm", 3),
+        ("1x", expr("1"), "mm", 3),
+        // A unit name is not a parameter name, in any case: the reference refuses `c`, `f`
+        // (read as `F`) and `IN`.
+        ("c", expr("1"), "mm", 3),
+        ("f", expr("1"), "mm", 3),
+        ("IN", expr("1"), "mm", 3),
+        ("a", expr("1"), "mm", 3),
+        ("y", expr("1 +"), "mm", 6),
+        ("z", expr("1 kg"), "mm", 6),
     ] {
         assert_eq!(
             d.add_user_parameter(name, &v, unit, "")
                 .unwrap_err()
                 .code()
                 .value(),
-            3,
+            code,
             "{name}"
         );
     }
-    assert_eq!(d.user_parameters().len(), 6);
+    assert_eq!(d.user_parameters().len(), 7);
 }
 
 #[test]
@@ -223,11 +243,12 @@ fn modify_parameters_is_all_or_nothing() {
     );
     let other = Design::new_parametric();
     let _ = other;
-    // One bad entry: nothing changes.
+    // One bad entry: nothing changes. An entry of a parameter with a unit is standardized in
+    // it first, so text that does not parse is an expression error.
     let err = d
         .modify_parameters(&[Some(a), Some(b)], &[Some(expr("5")), Some(expr("1 +"))])
         .unwrap_err();
-    assert_eq!(err.code().value(), 3);
+    assert_eq!(err.code().value(), 6);
     close(d.parameter_value(a).unwrap(), 0.1);
     // A good batch: strings are expressions, reals are internal values.
     d.modify_parameters(

@@ -1612,10 +1612,10 @@ impl<'a> ExtrudeFeature<'a> {
         Self::check_editable(comp, id)?;
         // The thickness parameters are allocated on demand (the allocation order beyond
         // the settled fixtures is an open item, UNCERTAIN.md CF-2).
-        let pid_one = comp.allocate_param("Side1WallThickness", &value_text(&thickness_one));
+        let pid_one = comp.allocate_value_param("Side1WallThickness", &thickness_one);
         let pid_two = thickness_two
             .as_ref()
-            .map(|t| comp.allocate_param("Side2WallThickness", &value_text(t)));
+            .map(|t| comp.allocate_value_param("Side2WallThickness", t));
         if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.is_thin = true;
             state.thin.location_one = location_one;
@@ -1692,34 +1692,39 @@ impl<'a> ExtrudeFeature<'a> {
         self.comp.param(pid)
     }
 
-    /// `startFaces` (get): caps coincident with the sketch plane. For symmetric extrudes,
-    /// the caps on the positive-normal side. **Null if there are none** (also null before
-    /// the compute layer has run).
-    #[must_use]
-    pub fn start_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `startFaces` (get): caps coincident with the sketch plane. For symmetric and
+    /// two-sided extrudes, the caps on the side-one end. Always a collection, possibly
+    /// empty; code 2 when the faces have not been built.
+    pub fn start_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.start_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
-    /// `endFaces` (get): caps opposite the start. Null if there are none.
-    #[must_use]
-    pub fn end_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `endFaces` (get): caps opposite the start. Always a collection, possibly empty;
+    /// code 2 when the faces have not been built.
+    pub fn end_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.end_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
-    /// `sideFaces` (get): every face of the feature that is not a start or end cap (§5.3;
-    /// the geometry fixtures are U-EX9).
-    #[must_use]
-    pub fn side_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `sideFaces` (get): every face of the feature that is not a start or end cap (§5.3):
+    /// one cylinder or cone for a circle, both walls of a thin extrude. Always a
+    /// collection, possibly empty; code 2 when the faces have not been built.
+    pub fn side_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.side_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
     // ----- internals -----
@@ -1815,14 +1820,6 @@ impl<'a> ExtrudeFeature<'a> {
     }
 }
 
-/// Formats a `ValueInput` as the parameter expression text (a real keeps its sign, U-EX2).
-pub(crate) fn value_text(value: &ValueInput) -> String {
-    match value {
-        ValueInput::Real(v) => v.to_string(),
-        ValueInput::Expression(text) => text.clone(),
-    }
-}
-
 impl std::convert::From<i32> for ExtentDirection {
     /// The raw API integer mapping (§2: 0/1/2). Values outside 0..=2 map to Positive (the
     /// raw path rejects them before reaching here, §5.4 check 2).
@@ -1900,9 +1897,15 @@ mod tests {
             comp.param(f.parameters()[0]).unwrap().role(),
             "AlongDistance"
         );
-        assert_eq!(comp.param(f.parameters()[0]).unwrap().expression(), "-2");
+        assert_eq!(
+            comp.param(f.parameters()[0]).unwrap().expression(),
+            "-2.00 cm"
+        );
         assert_eq!(comp.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
-        assert_eq!(comp.param(f.parameters()[1]).unwrap().expression(), "0");
+        assert_eq!(
+            comp.param(f.parameters()[1]).unwrap().expression(),
+            "0.0 deg"
+        );
     }
 
     #[test]
@@ -2291,10 +2294,17 @@ mod tests {
         let draft_id = add_draft(&mut comp, &draft).unwrap();
         // The selections are recorded as opaque handles; the refusal is
         // selection-independent (no extrude state exists either way).
-        let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.2));
+        let emboss_profile = comp.add_profile(square_profile());
+        let emboss = EmbossFeatures::create_input(
+            &comp,
+            vec![emboss_profile],
+            vec![face],
+            ValueInput::Real(0.2),
+        )
+        .unwrap();
         let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
         let extend = ExtendFeatures::create_input(
-            vec![],
+            vec![cw_topology::EdgeId::new(0)],
             ValueInput::Real(0.5),
             SurfaceExtendTypes::NaturalSurfaceExtendType,
         );

@@ -128,13 +128,13 @@ fn intersections(c: &mut Criterion) {
         b.iter(|| line.intersect_with_curve(black_box(&ellipse)));
     });
     g.bench_function("line_sphere", |b| {
-        b.iter(|| inf.intersect_with_surface(black_box(&sphere)));
+        b.iter(|| inf.intersect_with_surface(black_box(&sphere)).unwrap());
     });
     g.bench_function("line_cylinder", |b| {
-        b.iter(|| inf.intersect_with_surface(black_box(&cyl)));
+        b.iter(|| inf.intersect_with_surface(black_box(&cyl)).unwrap());
     });
     g.bench_function("line_torus", |b| {
-        b.iter(|| line.intersect_with_surface(black_box(&torus)));
+        b.iter(|| line.intersect_with_surface(black_box(&torus)).unwrap());
     });
     g.bench_function("plane_ellipse", |b| {
         b.iter(|| plane.intersect_with_curve(black_box(&ellipse)));

@@ -194,11 +194,13 @@ impl EngineStatus {
 }
 
 /// The API last-error of a failing call (§2.3): a numeric code (1 engine, 2 internal
-/// validation, 3 caller error) and the failure text.
+/// validation, 3 caller error), the failure text and, for failures that have one, a
+/// machine-readable identity such as `net.point_twice` or `name.forbidden_char`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EcadError {
     code: i32,
     text: String,
+    kind: Option<&'static str>,
 }
 
 impl EcadError {
@@ -208,7 +210,24 @@ impl EcadError {
         Self {
             code,
             text: text.into(),
+            kind: None,
         }
+    }
+
+    /// A caller error (code 3) carrying the machine-readable identity `kind`
+    /// (e.g. `net.no_route`) next to its text.
+    #[must_use]
+    pub fn caller_kind(kind: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            kind: Some(kind),
+            ..Self::caller(text)
+        }
+    }
+
+    /// The machine-readable identity of the failure, when it has one.
+    #[must_use]
+    pub fn kind(&self) -> Option<&'static str> {
+        self.kind
     }
 
     /// A caller error (code 3): argument out of range, empty required string,
@@ -348,6 +367,16 @@ mod tests {
         assert_eq!(EcadError::item_label("values", 0), "values[0]");
         assert_eq!(EcadError::item_label("positions", 2), "positions[2]");
         assert_eq!(EcadError::item_label("vertices", 1), "vertices[1]");
+    }
+
+    #[test]
+    fn caller_kind_keeps_code_3_and_exposes_the_identity() {
+        let err = EcadError::caller_kind("net.no_route", "no path joins the pins");
+        assert_eq!(err.code(), 3);
+        assert_eq!(err.kind(), Some("net.no_route"));
+        assert_eq!(err.text(), "no path joins the pins");
+        assert_eq!(EcadError::caller("plain").kind(), None);
+        assert_eq!(EcadError::engine(2, None).kind(), None);
     }
 
     #[test]

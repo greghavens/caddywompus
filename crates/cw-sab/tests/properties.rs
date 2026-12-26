@@ -5,7 +5,8 @@ mod common;
 
 use common::history::{delta_state_fields, history_stream_fields, write_history_section};
 use cw_sab::{
-    Endian, Format, Header, Item, Magic, SabFile, Section, Str, StrForm, Token, Tokenizer, Writer,
+    Endian, Format, Header, Item, Magic, Restore, SabFile, Section, Str, StrForm, Token, Tokenizer,
+    Writer,
 };
 use proptest::prelude::*;
 
@@ -21,10 +22,19 @@ struct Raw {
 
 impl Raw {
     fn token(&self) -> Token<'_> {
-        let d = |i: usize| f64::from_bits(self.bits[i]);
+        let d = |i: usize| finite(self.bits[i]);
         match self.kind {
             0 => Token::Int(self.int),
-            1 => Token::Float(f32::from_bits(self.bits[0] as u32)),
+            1 => Token::Float({
+                // The kernel refuses non-finite values: clearing the top exponent bit of an
+                // all-ones exponent keeps the other bits.
+                let v = f32::from_bits(self.bits[0] as u32);
+                if v.is_finite() {
+                    v
+                } else {
+                    f32::from_bits(self.bits[0] as u32 & !(1 << 30))
+                }
+            }),
             2 => Token::Double(d(0)),
             3 => Token::Str(Str {
                 form: self.form,
@@ -47,6 +57,17 @@ impl Raw {
             18 => Token::Int64(self.bits[0] as i64),
             _ => Token::EndRecord,
         }
+    }
+}
+
+/// The double with bit pattern `bits`, or (the kernel refuses non-finite values) that pattern
+/// with the top exponent bit cleared when it is not finite.
+fn finite(bits: u64) -> f64 {
+    let v = f64::from_bits(bits);
+    if v.is_finite() {
+        v
+    } else {
+        f64::from_bits(bits & !(1 << 62))
     }
 }
 
@@ -86,7 +107,11 @@ fn format_and_tokens() -> impl Strategy<Value = (Format, Vec<Raw>)> {
     format().prop_flat_map(|f| (Just(f), prop::collection::vec(raw(f, 0..20), 0..64)))
 }
 
-/// A record: name parts (lower-case, so never a marker name) and field tokens.
+/// Base types the kernel knows, for the last part of generated record names.
+const ROOTS: [&str; 4] = ["attrib", "body", "curve", "vertex"];
+
+/// A record: name parts (lower-case, so never a marker name; the last one a type the kernel
+/// knows) and field tokens.
 #[derive(Debug, Clone)]
 struct RawRecord {
     name: Vec<Vec<u8>>,
@@ -96,11 +121,17 @@ struct RawRecord {
 fn record(f: Format) -> impl Strategy<Value = RawRecord> {
     let part = prop::collection::vec(b'a'..=b'z', 1..12);
     (
-        prop::collection::vec(part, 1..4),
+        (
+            prop::collection::vec(part, 0..3),
+            prop::sample::select(&ROOTS[..]),
+        ),
         // Field tokens: everything but the end-of-record token.
         prop::collection::vec(raw(f, 0..19), 0..12),
     )
-        .prop_map(|(name, fields)| RawRecord { name, fields })
+        .prop_map(|((mut name, root), fields)| {
+            name.push(root.as_bytes().to_vec());
+            RawRecord { name, fields }
+        })
 }
 
 /// A stream: format, entity records, and optionally a history section (one
@@ -114,22 +145,33 @@ fn stream() -> impl Strategy<Value = RawStream> {
     })
 }
 
-/// Make generated records valid where the reader checks structure: subtype blocks balance
-/// inside each record, and every pointer is negative (null) or below `entities`.
+/// Make generated records valid where the reader checks structure: every subtype is one
+/// that stands for no data (a `nullbs` name, closed by the byte after it), no other close
+/// follows (after a subtype, a close ends the record's list), and every pointer is negative
+/// (null) or below `entities`.
 fn make_valid(records: &mut [RawRecord], entities: usize) {
     const POINTER: u8 = 5;
+    const IDENT: u8 = 6;
     const OPEN: u8 = 8;
     const CLOSE: u8 = 9;
+    let raw = |kind, bytes: &[u8]| Raw {
+        kind,
+        int: 0,
+        bits: [0; 3],
+        bytes: bytes.to_vec(),
+        form: StrForm::Short,
+    };
     for r in records {
-        let mut depth = 0usize;
-        for field in &mut r.fields {
+        let mut fields = Vec::with_capacity(r.fields.len());
+        for mut field in r.fields.drain(..) {
             match field.kind {
-                OPEN => depth += 1,
-                CLOSE if depth == 0 => {
-                    field.kind = OPEN;
-                    depth += 1;
+                CLOSE => continue,
+                OPEN => {
+                    fields.push(field);
+                    fields.push(raw(IDENT, b"nullbs"));
+                    fields.push(raw(CLOSE, b""));
+                    continue;
                 }
-                CLOSE => depth -= 1,
                 // Negative values stay (null); others land in 0..entities, or -1.
                 POINTER if field.int >= 0 => {
                     field.int %= entities as i64 + 1;
@@ -139,15 +181,9 @@ fn make_valid(records: &mut [RawRecord], entities: usize) {
                 }
                 _ => {}
             }
+            fields.push(field);
         }
-        let close = Raw {
-            kind: CLOSE,
-            int: 0,
-            bits: [0; 3],
-            bytes: Vec::new(),
-            form: StrForm::Short,
-        };
-        r.fields.extend(std::iter::repeat_n(close, depth));
+        r.fields = fields;
     }
 }
 
@@ -200,7 +236,7 @@ proptest! {
         let header = Header {
             magic: Magic::for_format(format),
             format,
-            units: f64::from_bits(units),
+            units: finite(units),
             ..Header::fusion("ASM 227.3.1.65535 NT", "", 1, history.is_some()).unwrap()
         };
         let word = header.marker_word();
@@ -220,7 +256,7 @@ proptest! {
         w.end_marker(word).unwrap();
         let bytes = w.into_inner();
 
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         prop_assert!(file.header().bit_eq(&header));
         prop_assert_eq!(file.has_history_section(), history.is_some());
         prop_assert_eq!(file.entity_record_count(), expected_entities);
@@ -266,6 +302,7 @@ proptest! {
                 Section::Entities => want.fields.iter().map(Raw::token).collect(),
                 Section::HistoryStreams => history_stream_fields(-1, true),
                 Section::DeltaStates => delta_state_fields(0, first, last, true),
+                Section::Unread => unreachable!("read with history"),
             };
             prop_assert_eq!(fields.len(), want_fields.len());
             for (a, b) in fields.iter().zip(&want_fields) {
@@ -314,7 +351,7 @@ proptest! {
     ) {
         let mut data = prefix.to_vec();
         data.extend_from_slice(&rest);
-        if let Ok(file) = SabFile::parse(&data) {
+        if let Ok(file) = SabFile::parse(&data, Restore::FUSION_HISTORY) {
             prop_assert_eq!(file.to_vec().unwrap(), data);
         }
     }

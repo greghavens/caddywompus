@@ -15,9 +15,8 @@ macro_rules! conic_evaluator {
     ($T:ty, $P:ty, $V:ty, $major_radius:ident) => {
         impl $T {
             /// The curve as a NURBS curve (Fusion's `asNurbsCurve`): an exact rational
-            /// quadratic with the same start, end and direction (see
-            /// [`conic_nurbs_knot_range`](crate::conventions::conic_nurbs_knot_range) for its
-            /// knots).
+            /// quadratic with the same start, end, direction and parameters (see
+            /// [`conic_nurbs_segments`](crate::conventions::conic_nurbs_segments)).
             ///
             /// # Errors
             /// [`GeomError::Nurbs`](crate::GeomError::Nurbs) when the control points overflow

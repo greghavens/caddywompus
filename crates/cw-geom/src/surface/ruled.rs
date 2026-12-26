@@ -1,29 +1,50 @@
 //! Cylinders and cones, circular and elliptical.
 //!
-//! All four share one parameterisation, in the surface's frame `(X, Y, Z)` (`Z` the unit axis,
-//! `X` the reference or major-axis direction, `Y = Z × X`):
+//! All four share one shape, in the surface's frame `(X, Y, Z)` (`Z` the axis, `X` the
+//! reference or major-axis direction, `Y = Z × X` as built): with major radius `a`, minor
+//! radius `b` (`b = a` for the circular types) and the half-angle's cosine `c` and sine `s`
+//! (`c = 1`, `s = 0` for cylinders),
 //!
-//! `S(u, v) = origin + ρa(v)·cos u·X + ρb(v)·sin u·Y + v·Z`, with `ρa(v) = a + ka·v` and
-//! `ρb(v) = b + kb·v`.
+//! `S(u, v) = origin + (1 + u·s)·(a·cos v·X + b·sin v·Y) + u·a·c·Z`.
 //!
-//! `u` is the angle around the axis in `[0, 2π]` (periodic, seam along `X`) and `v` the
-//! signed distance along the axis from the origin. Cylinders have `ka = kb = 0` and are
-//! unbounded in `v`. Cones have `ka = tan(halfAngle)` (and `kb = ka·b/a` for an elliptical
-//! cone), so the major radius grows at the half-angle; they end at the apex `v = −a/ka`, which
-//! bounds the `v` range on one side (see `UNCERTAIN.md`). The normal `∂S/∂u × ∂S/∂v` points
-//! away from the axis.
+//! `u` runs along the axis in units of the major radius and `v` is the angle around the axis
+//! in `[−π, π]` (periodic, seam opposite `X`). Cylinders are unbounded in `u`; a circular cone
+//! ends at its apex `u = −1/s` and is open on the other side; an elliptical cone spans
+//! `[−1/|s|, 1/|s|]`. The normal is `c·radial − s·Z` on circular surfaces, so it points away
+//! from the axis unless the cosine is negative (a half-angle beyond a right angle), when the
+//! cone narrows along its axis and the normal points inward.
+//!
+//! The intersectors read the shape as radii varying with the height `z` along the axis:
+//! `ρa(z) = a + ka·z` and `ρb(z) = b + kb·z` with `ka = s/c` and `kb = ka·b/a`.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator};
-use cw_math::{Interval, Matrix4, Point2, Point3, Tolerance, Vector3};
+use cw_math::eval::{
+    EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator, surface_normal,
+};
+use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 
 use crate::conic::ellipse_closest_angle;
-use crate::conventions::{cone_half_angle_is_valid, cone_half_angle_reflect};
+use crate::conventions::{
+    circle_reference_direction, cone_angle_from_factory, cone_angle_from_setter, guarded_unit,
+};
+use crate::curve3d::circular::frame_from_axes;
 use crate::error::{GeomError, invalid};
 use crate::surface::frame::{Frame, angle_range, refine_closest_uv, wrap};
 use crate::types::SurfaceType;
-use crate::util::{finite_p3, finite_point3, scaled_length, similarity4, unit3};
+use crate::util::similarity4;
+
+/// A ruled surface in the reference kernel's stored form (see `RuledCore::kernel_form`).
+pub(crate) struct KernelCone {
+    pub(crate) centre: Point3,
+    pub(crate) normal: Vector3,
+    pub(crate) major: Vector3,
+    pub(crate) ratio: f64,
+    pub(crate) sin: f64,
+    pub(crate) cos: f64,
+    pub(crate) scale: f64,
+    pub(crate) reflected: bool,
+}
 
 /// The shared shape of the four surfaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,12 +52,49 @@ pub(crate) struct RuledCore {
     pub frame: Frame,
     pub a: f64,
     pub b: f64,
+    /// Cosine of the half-angle (1 for cylinders).
+    pub cos_h: f64,
+    /// Sine of the half-angle (0 for cylinders).
+    pub sin_h: f64,
+    /// Rate of the major radius per unit height (`s/c`).
     pub ka: f64,
+    /// Rate of the minor radius per unit height (`ka·b/a`).
     pub kb: f64,
+    /// True for the elliptical cone, whose `u` range is bounded on both sides.
+    pub bounded_cone: bool,
 }
 
 impl RuledCore {
-    /// `v` of the apex (`ρa = 0`), for a cone.
+    fn new(frame: Frame, a: f64, b: f64, cos_h: f64, sin_h: f64, elliptical_cone: bool) -> Self {
+        let mut core = Self {
+            frame,
+            a,
+            b,
+            cos_h,
+            sin_h,
+            ka: 0.0,
+            kb: 0.0,
+            bounded_cone: elliptical_cone,
+        };
+        core.update_slopes();
+        core
+    }
+
+    fn update_slopes(&mut self) {
+        if self.sin_h == 0.0 {
+            self.ka = 0.0;
+            self.kb = 0.0;
+        } else {
+            self.ka = self.sin_h / self.cos_h;
+            self.kb = if self.a == self.b {
+                self.ka
+            } else {
+                self.ka * self.b / self.a
+            };
+        }
+    }
+
+    /// Height of the apex (`ρa = 0`) along the axis, for a cone.
     #[inline]
     pub fn apex_v(&self) -> f64 {
         -self.a / self.ka
@@ -54,45 +112,164 @@ impl RuledCore {
         self.a == self.b && self.ka == self.kb
     }
 
+    /// Height along the axis per unit of `u`.
     #[inline]
-    pub fn v_range(&self) -> Interval {
-        if !self.is_cone() {
-            Interval::UNBOUNDED
-        } else if self.ka > 0.0 {
-            Interval::new(self.apex_v(), f64::INFINITY)
+    fn axial_scale(&self) -> f64 {
+        self.a * self.cos_h.abs()
+    }
+
+    /// The sine the kernel's evaluator uses: the stored sine, negated when
+    /// the cosine is negative (the inward form keeps its points).
+    #[inline]
+    fn effective_sin(&self) -> f64 {
+        if self.cos_h < 0.0 {
+            -self.sin_h
         } else {
-            Interval::new(f64::NEG_INFINITY, self.apex_v())
+            self.sin_h
         }
     }
 
-    #[inline]
-    pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        // A non-finite slope (a NaN half-angle is accepted by cw-geom) makes the surface
-        // unevaluable: every derived value would be non-finite, so fail instead of
-        // returning NaN points inside `Ok`.
-        if !self.ka.is_finite() || !self.kb.is_finite() {
-            return Err(EvalError::NonFinite);
+    /// The `u` range: unbounded for cylinders (and cones with a NaN half-angle), from the apex
+    /// to the open side for circular cones, `[−1/|s|, 1/|s|]` for elliptical cones, and NaN at
+    /// both ends for a cone whose major radius is zero.
+    pub fn u_range(&self) -> Interval {
+        let s = self.sin_h;
+        if s == 0.0 || s.is_nan() {
+            Interval::UNBOUNDED
+        } else if self.is_degenerate() {
+            // The apex parameter is `0/0`, and both ends take it.
+            Interval::new(f64::NAN, f64::NAN)
+        } else if self.bounded_cone {
+            Interval::new(-1.0 / s.abs(), 1.0 / s.abs())
+        } else if s > 0.0 {
+            Interval::new(-1.0 / s, f64::INFINITY)
+        } else {
+            Interval::new(f64::NEG_INFINITY, -1.0 / s)
         }
+    }
+
+    /// True when the major radius is zero: the surface has no major axis to build its
+    /// cross-section from, so the minor axis is zero too and every point is the origin.
+    #[inline]
+    pub fn is_degenerate(&self) -> bool {
+        self.a == 0.0
+    }
+
+    /// The surface in the form the reference's kernel stores it: the base ellipse's centre,
+    /// unit normal `n` and major vector `M` (the unit major axis times the major radius), the
+    /// radius ratio, the sine and cosine of the half-angle, the length scale of `u` (the major
+    /// radius) and a reflection flag. A mirror maps the ellipse, then negates `n` and the sine
+    /// and sets the flag; a second mirror clears it. The flag also reverses the normal.
+    pub(crate) fn kernel_form(&self) -> KernelCone {
         let f = &self.frame;
-        let (s, c) = uv.x.sin_cos();
-        let v = uv.y;
-        let ra = self.a + self.ka * v;
-        let rb = self.b + self.kb * v;
-        let radial = f.x * (ra * c) + f.y * (rb * s);
-        let mut d = SurfaceDerivatives::at(f.origin + radial + f.z * v);
+        let reflected = f.handedness() < 0.0;
+        KernelCone {
+            centre: f.origin,
+            normal: if reflected { -f.z } else { f.z },
+            major: f.x * self.a,
+            ratio: self.b / self.a,
+            sin: if reflected { -self.sin_h } else { self.sin_h },
+            cos: self.cos_h,
+            scale: self.a,
+            reflected,
+        }
+    }
+
+    /// Point and derivatives, computed step for step as the reference's kernel evaluates its
+    /// cone (`u` along the axis in units of the major radius, `v` the angle): with `P` and
+    /// `T` the base ellipse's radial vector and its tangent at `v`, `w = 1 + u·s·k`,
+    /// `S = P·w + C + (u·L·|c|)·n`, `∂S/∂u = P·(s·k) + (|c|·L)·n`, `∂S/∂v = T·w`. A zero major
+    /// radius gives the origin with zero derivatives.
+    pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+        if self.is_degenerate() {
+            return Ok(SurfaceDerivatives::at(self.frame.origin));
+        }
+        let kc = self.kernel_form();
+        let (n, m, ratio) = (kc.normal, kc.major, kc.ratio);
+        let (sv, cv) = (uv.y.sin(), uv.y.cos());
+        let minor = Vector3::new(
+            (n.y * m.z - n.z * m.y) * ratio,
+            (m.x * n.z - n.x * m.z) * ratio,
+            (n.x * m.y - m.x * n.y) * ratio,
+        );
+        let k = kc.scale / m.length();
+        let mut sp = kc.sin;
+        let mut cabs = kc.cos;
+        if cabs < 0.0 {
+            sp = -sp;
+            cabs = -cabs;
+        }
+        let mut scale = kc.scale;
+        if kc.reflected {
+            scale = -scale;
+            sp = -sp;
+        }
+        let p = Vector3::new(
+            minor.x * sv + m.x * cv,
+            minor.y * sv + m.y * cv,
+            minor.z * sv + m.z * cv,
+        );
+        let t = Vector3::new(
+            minor.x * cv + (-sv) * m.x,
+            minor.y * cv + (-sv) * m.y,
+            minor.z * cv + (-sv) * m.z,
+        );
+        let w = uv.x * sp * k + 1.0;
+        let along = uv.x * scale * cabs;
+        let c = kc.centre;
+        let mut d = SurfaceDerivatives::at(Point3::new(
+            p.x * w + c.x + along * n.x,
+            p.y * w + c.y + along * n.y,
+            p.z * w + c.z + along * n.z,
+        ));
         if order >= 1 {
-            d.du = f.y * (rb * c) - f.x * (ra * s);
-            d.dv = f.x * (self.ka * c) + f.y * (self.kb * s) + f.z;
+            let (rate, axial) = (sp * k, cabs * scale);
+            d.du = Vector3::new(
+                p.x * rate + axial * n.x,
+                p.y * rate + axial * n.y,
+                p.z * rate + axial * n.z,
+            );
+            d.dv = t * w;
             if order >= 2 {
-                d.duu = -radial;
-                d.duv = f.y * (self.kb * c) - f.x * (self.ka * s);
+                d.duv = t * rate;
+                d.dvv = p * -w;
                 if order >= 3 {
-                    d.duuu = -d.du;
-                    d.duuv = -(f.x * (self.ka * c) + f.y * (self.kb * s));
+                    d.duvv = p * -rate;
+                    d.dvvv = t * -w;
                 }
             }
         }
         Ok(d)
+    }
+
+    /// The unit normal as the reference's kernel computes it: `∂S/∂u × ∂S/∂v` component by
+    /// component (`x = v_z·u_y − v_y·u_z`, `y = v_x·u_z − u_x·v_z`, `z = u_x·v_y − v_x·u_y`),
+    /// each divided by the length, then negated unless the surface is reflected (the kernel
+    /// stores these surfaces with their normal reversed so that it points outward); a negative
+    /// cosine swaps that choice, so its normals point inward, as the reference reports. At the
+    /// apex, where that product vanishes, the general rule's limit gives the direction. NaN
+    /// when the major radius is zero.
+    pub fn normal(&self, uv: Point2) -> Result<Vector3, EvalError> {
+        if self.is_degenerate() {
+            return Ok(Vector3::new(f64::NAN, f64::NAN, f64::NAN));
+        }
+        let f = &self.frame;
+        let d = self.evaluate(uv, 2)?;
+        let (a, b) = (d.du, d.dv);
+        let n = Vector3::new(
+            b.z * a.y - b.y * a.z,
+            b.x * a.z - a.x * b.z,
+            a.x * b.y - b.x * a.y,
+        );
+        let l = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+        if l * l >= 1e-20 {
+            let unit = Vector3::new(n.x / l, n.y / l, n.z / l);
+            let keep = (f.handedness() < 0.0) ^ (self.cos_h < 0.0);
+            return Ok(if keep { unit } else { -unit });
+        }
+        let mid = |r: Interval| (r.start + r.end) * 0.5;
+        let n = surface_normal(&d, uv.x > mid(self.u_range()), uv.y > mid(angle_range()));
+        Ok(-n * f.handedness())
     }
 
     /// Parameters of the closest surface point.
@@ -102,15 +279,12 @@ impl RuledCore {
         p: Point3,
     ) -> Result<Point2, EvalError> {
         let l = self.frame.local_point(p);
-        if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
+        if self.is_degenerate() || !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
             return Err(EvalError::NonFinite);
         }
-        if !self.ka.is_finite() || !self.kb.is_finite() {
-            // As `evaluate`: a non-finite slope makes the surface unevaluable.
-            return Err(EvalError::NonFinite);
-        }
+        let scale = self.axial_scale();
         if !self.is_cone() {
-            let u = if self.a == self.b {
+            let angle = if self.a == self.b {
                 if l.x == 0.0 && l.y == 0.0 {
                     0.0
                 } else {
@@ -119,30 +293,30 @@ impl RuledCore {
             } else {
                 ellipse_closest_angle(self.a, self.b, l.x, l.y)
             };
-            return Ok(Point2::new(wrap(u), l.z));
+            return Ok(Point2::new(l.z / scale, wrap(angle)));
         }
         if self.is_circular() {
-            return Ok(self.circular_cone_parameter(l));
+            let (angle, z) = self.circular_cone_parameter(l);
+            return Ok(Point2::new(z / scale, angle));
         }
         // Elliptical cone: start from the scaled angle at the point's height, refine.
-        let vr = self.v_range();
-        let v0 = vr.clamp(l.z);
-        let ra = self.a + self.ka * v0;
-        let rb = self.b + self.kb * v0;
-        let u0 = if ra > 0.0 && rb > 0.0 {
+        let u0 = self.u_range().clamp(l.z / scale);
+        let w = 1.0 + u0 * self.effective_sin();
+        let (ra, rb) = (self.a * w, self.b * w);
+        let v0 = if ra > 0.0 && rb > 0.0 {
             (l.y / rb).atan2(l.x / ra)
         } else {
             l.y.atan2(l.x)
         };
-        let mut best = Point2::new(wrap(u0), v0);
+        let mut best = Point2::new(u0, wrap(v0));
         let mut best_d = f64::INFINITY;
-        for seed in [u0, u0 + PI] {
-            let uv = refine_closest_uv(s, p, Point2::new(seed, v0));
-            if let Ok(q) = self.evaluate(uv, 0) {
+        for seed in [v0, v0 + PI] {
+            let uv = refine_closest_uv(s, p, Point2::new(u0, wrap(seed)));
+            if let Ok(q) = self.evaluate(Point2::new(uv.x, wrap(uv.y)), 0) {
                 let d = q.point.distance_squared_to(p);
                 if d < best_d {
                     best_d = d;
-                    best = Point2::new(wrap(uv.x), uv.y);
+                    best = Point2::new(uv.x, wrap(uv.y));
                 }
             }
         }
@@ -150,8 +324,8 @@ impl RuledCore {
     }
 
     /// Closed-form closest point on a circular cone, in the meridian plane of the point and the
-    /// opposite meridian.
-    fn circular_cone_parameter(&self, l: Vector3) -> Point2 {
+    /// opposite meridian: `(angle, height)`.
+    fn circular_cone_parameter(&self, l: Vector3) -> (f64, f64) {
         let rho = l.x.hypot(l.y);
         let u0 = if rho == 0.0 { 0.0 } else { l.y.atan2(l.x) };
         let va = self.apex_v();
@@ -166,7 +340,7 @@ impl RuledCore {
         let (l1, d1) = on_ray(rho);
         let (l2, d2) = on_ray(-rho);
         let (u, lam) = if d2 < d1 { (u0 + PI, l2) } else { (u0, l1) };
-        Point2::new(wrap(u), va + lam * ez)
+        (wrap(u), va + lam * ez)
     }
 
     /// Distance from `p` to the surface.
@@ -180,40 +354,52 @@ impl RuledCore {
         }
     }
 
-    /// The angles where the `u` derivative vanishes along the whole generator, for an
+    /// The angles where the `v` derivative vanishes along the whole generator, for an
     /// elliptical cylinder with one zero radius (a strip, whose cross-sections are segments
-    /// traversed back and forth): `0` and `π` when the second radius is zero, `π/2` and `3π/2`
-    /// when the first is. None otherwise, also when both are zero (the whole surface is its
-    /// axis, so there are no isolated singular values). Elliptical cones have positive radii.
-    fn singularities_u(&self) -> Singularities {
-        let flat_a = self.a == 0.0 && self.ka == 0.0;
-        let flat_b = self.b == 0.0 && self.kb == 0.0;
-        match (flat_a, flat_b) {
-            (false, true) => Singularities::new(&[0.0, PI]),
-            (true, false) => Singularities::new(&[FRAC_PI_2, 1.5 * PI]),
+    /// traversed back and forth): `−π`, `0` and `π` when the minor radius is zero, `±π/2` when
+    /// the major radius is. None otherwise, also when both are zero.
+    fn singularities_v(&self) -> Singularities {
+        if self.is_cone() {
+            return Singularities::NONE;
+        }
+        match (self.a == 0.0, self.b == 0.0) {
+            (false, true) => Singularities::new(&[-PI, 0.0, PI]),
+            (true, false) => Singularities::new(&[-FRAC_PI_2, FRAC_PI_2]),
             _ => Singularities::NONE,
         }
     }
 
-    fn singularities_v(&self) -> Singularities {
-        if self.is_cone() {
-            Singularities::new(&[self.apex_v()])
-        } else {
-            Singularities::NONE
+    /// The core moved by a similarity transform; the identity and any non-similarity leave
+    /// it unchanged.
+    fn transformed(&self, m: &Matrix4) -> Self {
+        // The identity is skipped: the reference leaves the surface bit for bit as it was
+        // (mapping the frame would turn its negative zero components positive).
+        if *m == Matrix4::IDENTITY {
+            return *self;
+        }
+        match similarity4(m) {
+            Some(s) => Self {
+                frame: self.frame.transformed(m, s),
+                a: self.a * s.scale,
+                b: self.b * s.scale,
+                ..*self
+            },
+            None => *self,
         }
     }
+}
 
-    fn transformed(&self, m: &Matrix4) -> Result<Self, GeomError> {
-        let s = similarity4(m)?;
-        let frame = self.frame.transformed(m, s);
-        finite_point3(frame.origin)?;
-        Ok(Self {
-            frame,
-            a: scaled_length(self.a, s.scale)?,
-            b: scaled_length(self.b, s.scale)?,
-            ..*self
-        })
-    }
+/// The frame about an axis with the reference direction of
+/// [`circle_reference_direction`] taken from the axis as given.
+fn axis_frame(origin: Point3, axis: Vector3) -> Frame {
+    Frame::from_axes(origin, guarded_unit(axis), circle_reference_direction(axis))
+}
+
+/// The frame of an elliptical surface: the axis, and the major axis projected onto the plane
+/// perpendicular to it (each normalised when longer than `1e-12`; nothing is rejected).
+fn elliptical_frame(origin: Point3, axis: Vector3, major: Vector3) -> Frame {
+    let (z, x, y) = frame_from_axes(axis, major);
+    Frame { origin, x, y, z }
 }
 
 macro_rules! ruled_evaluator {
@@ -221,36 +407,26 @@ macro_rules! ruled_evaluator {
         impl SurfaceEvaluator for $T {
             #[inline]
             fn u_range(&self) -> Interval {
-                angle_range()
+                self.core.u_range()
             }
 
             #[inline]
             fn v_range(&self) -> Interval {
-                self.core.v_range()
+                angle_range()
             }
 
             #[inline]
-            fn period_u(&self) -> Option<f64> {
-                Some(std::f64::consts::TAU)
+            fn period_v(&self) -> Option<f64> {
+                Some(TAU)
             }
 
-            // Closedness as reported by the differential harness (v3 run): a ruled surface
-            // gives `isClosedInU = false`, `isClosedInV = true`. These are reported
-            // independently of this parameterisation's periodicity (`u` is the angle, which is
-            // periodic), so they are fixed here rather than derived from `period_u`/`period_v`.
-            #[inline]
+            /// See [`closed_by_ends`](crate::surface::closed_by_ends).
             fn is_closed_in_u(&self) -> bool {
-                false
+                crate::surface::closed_by_ends(self, true)
             }
 
-            #[inline]
             fn is_closed_in_v(&self) -> bool {
-                true
-            }
-
-            #[inline]
-            fn singularities_u(&self) -> Singularities {
-                self.core.singularities_u()
+                crate::surface::closed_by_ends(self, false)
             }
 
             #[inline]
@@ -263,53 +439,56 @@ macro_rules! ruled_evaluator {
                 self.core.evaluate(uv, order)
             }
 
-            /// Parameters of the closest surface point (`u` in `[0, 2π)`).
+            #[inline]
+            fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
+                self.core.normal(uv)
+            }
+
+            /// Parameters of the closest surface point (`v` in `[−π, π)`).
             fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
                 self.core.parameter_at_point(self, point)
             }
         }
 
         impl $T {
-            /// Origin (on the axis; for a cone the centre of the circle of the given radius).
+            /// Origin (on the axis; for a cone the centre of the section of the given radius).
             #[inline]
             #[must_use]
             pub fn origin(&self) -> Point3 {
                 self.core.frame.origin
             }
 
-            /// Replaces the origin.
+            /// Replaces the origin (any point is accepted).
             ///
             /// # Errors
-            /// `argument value is invalid` for a non-finite point.
+            /// None; the `Result` keeps the setter shape.
             pub fn set_origin(&mut self, value: Point3) -> Result<(), GeomError> {
-                if !finite_p3(value) {
-                    return invalid("argument value is invalid");
-                }
                 self.core.frame.origin = value;
                 Ok(())
             }
 
-            /// Unit axis.
+            /// Axis (unit unless given with a length of `1e-12` or less).
             #[inline]
             #[must_use]
             pub fn axis(&self) -> Vector3 {
                 self.core.frame.z
             }
 
-            /// Unit direction of parameter `u = 0` (the reference or major-axis direction).
+            /// Unit direction of parameter `v = 0` (the reference or major-axis direction).
             #[inline]
             #[must_use]
             pub fn reference_direction(&self) -> Vector3 {
                 self.core.frame.x
             }
 
-            /// Applies a similarity transform (the frame is carried along, radii scale).
+            /// Applies a similarity transform (the frame is carried along axis by axis, so
+            /// each parameter maps to the image of its point; radii scale). Any other matrix
+            /// leaves the surface unchanged; the call always succeeds.
             ///
             /// # Errors
-            /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a
-            /// shear, or one whose result is not finite; unchanged on error.
+            /// None; the `Result` keeps the transform shape.
             pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
-                self.core = self.core.transformed(matrix)?;
+                self.core = self.core.transformed(matrix);
                 Ok(())
             }
 
@@ -317,6 +496,26 @@ macro_rules! ruled_evaluator {
             #[must_use]
             pub fn distance_to(&self, point: Point3) -> f64 {
                 self.core.distance(self, point)
+            }
+
+            /// True when the surface's normals point toward its axis: the
+            /// kernel stores such a surface with a negative cosine of its
+            /// half-angle.
+            #[inline]
+            #[must_use]
+            pub fn is_inward(&self) -> bool {
+                self.core.cos_h < 0.0
+            }
+
+            /// Turns the normals toward the axis (`true`) or away from it.
+            /// The stored sine and cosine are both negated, which the
+            /// evaluator reads as the same points with the normals reversed.
+            pub fn set_inward(&mut self, inward: bool) {
+                if inward != self.is_inward() {
+                    self.core.cos_h = -self.core.cos_h;
+                    self.core.sin_h = -self.core.sin_h;
+                    self.core.update_slopes();
+                }
             }
 
             #[inline]
@@ -327,28 +526,11 @@ macro_rules! ruled_evaluator {
     };
 }
 
-/// Validates an axis and a perpendicular major axis; returns both unit vectors.
-fn axes(
-    axis: Vector3,
-    major: Vector3,
-    axis_message: &'static str,
-    major_message: &'static str,
-) -> Result<(Vector3, Vector3), GeomError> {
-    let z = unit3(axis, axis_message)?;
-    let x = unit3(major, major_message)?;
-    if !z.is_perpendicular_to_with(x, Tolerance::GLOBAL) {
-        return invalid(major_message);
-    }
-    Ok((z, x))
-}
-
 /// A circular cylinder (Fusion's `Cylinder`), unbounded along its axis.
 ///
-/// `S(u, v) = origin + r·(cos u·X + sin u·Y) + v·Z` with `Z` the unit axis and `X` the
-/// arbitrary perpendicular derived from it (see
-/// [`surface_reference_direction`](crate::conventions::surface_reference_direction)); the
-/// constructors and `set_axis` normalise the axis first, so a scaled oblique axis selects
-/// the perpendicular of its unit direction, not of the raw argument.
+/// `S(u, v) = origin + r·(cos v·X + sin v·Y) + u·r·Z` with `Z` the axis and `X` the
+/// arbitrary perpendicular of the axis as given (see
+/// [`circle_reference_direction`](crate::conventions::circle_reference_direction)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cylinder {
     core: RuledCore,
@@ -356,33 +538,42 @@ pub struct Cylinder {
 
 ruled_evaluator!(Cylinder);
 
-/// Message condition of the cylinder radius assertion.
-const CYLINDER_RADIUS: &str = "radius must not be negative";
+/// Message condition of the cylinder, cone and sphere radius assertion.
+const RADIUS_NOT_NEGATIVE: &str = "radius must not be negative";
 
 impl Cylinder {
-    /// Creates the cylinder.
+    /// Creates the cylinder. The origin and axis are not checked; a radius of 0 is accepted.
     ///
     /// # Errors
-    /// `argument origin is invalid` (non-finite), `argument axis is invalid` (zero-length or
-    /// non-finite), and an internal validation error for a negative or non-finite radius (a
-    /// radius of 0 is accepted).
+    /// An internal validation error for a negative or NaN radius.
     pub fn create(origin: Point3, axis: Vector3, radius: f64) -> Result<Self, GeomError> {
-        if !finite_p3(origin) {
-            return invalid("argument origin is invalid");
+        if radius < 0.0 || radius.is_nan() {
+            return Err(GeomError::InternalValidation(RADIUS_NOT_NEGATIVE));
         }
-        let z = unit3(axis, "argument axis is invalid")?;
-        if !(radius.is_finite() && radius >= 0.0) {
-            return Err(GeomError::InternalValidation(CYLINDER_RADIUS));
+        Ok(Self::build(origin, axis, radius))
+    }
+
+    fn build(origin: Point3, axis: Vector3, radius: f64) -> Self {
+        Self {
+            core: RuledCore::new(axis_frame(origin, axis), radius, radius, 1.0, 0.0, false),
         }
-        Ok(Self {
-            core: RuledCore {
-                frame: Frame::from_axis(origin, z),
-                a: radius,
-                b: radius,
-                ka: 0.0,
-                kb: 0.0,
-            },
-        })
+    }
+
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
     }
 
     /// The surface type.
@@ -392,13 +583,13 @@ impl Cylinder {
         SurfaceType::Cylinder
     }
 
-    /// Replaces the axis; the reference direction is recomputed from it.
+    /// Replaces the axis (any vector is accepted); the reference direction is recomputed
+    /// from it.
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length or non-finite vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let z = unit3(value, "argument value is invalid")?;
-        self.core.frame = Frame::from_axis(self.core.frame.origin, z);
+        *self = Self::build(self.origin(), value, self.radius());
         Ok(())
     }
 
@@ -409,89 +600,92 @@ impl Cylinder {
         self.core.a
     }
 
-    /// Replaces the radius.
+    /// Replaces the radius (any value is accepted).
     ///
     /// # Errors
-    /// An internal validation error for a negative or non-finite radius.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        if !(value.is_finite() && value >= 0.0) {
-            return Err(GeomError::InternalValidation(CYLINDER_RADIUS));
-        }
         self.core.a = value;
         self.core.b = value;
         Ok(())
     }
 
-    /// `(origin, axis, radius)`.
+    /// `(origin, axis, radius)`. After an odd number of mirrors the axis reads negated: the
+    /// surface keeps its points and normals, but its stored axis is reversed.
     #[inline]
     #[must_use]
     pub fn get_data(&self) -> (Point3, Vector3, f64) {
-        (self.origin(), self.axis(), self.radius())
+        let h = self.core.frame.handedness();
+        (self.origin(), self.axis() * h, self.radius())
     }
 
-    /// Replaces the whole definition (same rules as [`create`](Self::create)).
+    /// Replaces the whole definition.
     ///
     /// # Errors
-    /// As [`create`](Self::create); unchanged on error.
+    /// `argument minorRadius is invalid` (the name the reference gives this argument) for a
+    /// negative or NaN radius; unchanged on error.
     pub fn set(&mut self, origin: Point3, axis: Vector3, radius: f64) -> Result<(), GeomError> {
-        *self = Self::create(origin, axis, radius)?;
+        if radius < 0.0 || radius.is_nan() {
+            return invalid("argument minorRadius is invalid");
+        }
+        *self = Self::build(origin, axis, radius);
         Ok(())
     }
 }
 
 /// A circular cone (Fusion's `Cone`), bounded by its apex on one side.
 ///
-/// `origin` is the centre of the circle of radius `radius`; the radius changes by
-/// `tan(halfAngle)` per unit along the axis (a positive half-angle widens along the axis, a
-/// negative one narrows). `S(u, v) = origin + (r + v·tan h)·(cos u·X + sin u·Y) + v·Z`.
+/// `origin` is the centre of the circle of radius `r`; with the half-angle's cosine `c` and
+/// sine `s`, `S(u, v) = origin + r·(1 + u·s)·(cos v·X + sin v·Y) + u·r·c·Z`. The half-angle
+/// reads back as the arcsine of the stored sine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cone {
     core: RuledCore,
-    half_angle: f64,
 }
 
 ruled_evaluator!(Cone);
 
 impl Cone {
-    /// Creates the cone.
+    /// Creates the cone. The origin, axis and half-angle are not checked (see
+    /// [`cone_angle_from_factory`](crate::conventions::cone_angle_from_factory)); a NaN
+    /// half-angle gives a cone that evaluates to NaN.
     ///
     /// # Errors
-    /// `argument origin is invalid`, `argument axis is invalid` (zero-length or non-finite),
-    /// `argument radius is invalid` (negative or non-finite; 0 puts the apex at the origin),
-    /// `argument halfAngle is invalid` (see
-    /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
-    /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
-    /// leaves the cone unevaluable, UNCERTAIN item 6).
+    /// An internal validation error for a negative radius (NaN passes).
     pub fn create(
         origin: Point3,
         axis: Vector3,
         radius: f64,
         half_angle: f64,
     ) -> Result<Self, GeomError> {
-        if !finite_p3(origin) {
-            return invalid("argument origin is invalid");
+        if radius < 0.0 {
+            return Err(GeomError::InternalValidation(RADIUS_NOT_NEGATIVE));
         }
-        let z = unit3(axis, "argument axis is invalid")?;
-        if !(radius.is_finite() && radius >= 0.0) {
-            return invalid("argument radius is invalid");
+        let (c, s) = cone_angle_from_factory(half_angle);
+        Ok(Self::build(origin, axis, radius, c, s))
+    }
+
+    fn build(origin: Point3, axis: Vector3, radius: f64, c: f64, s: f64) -> Self {
+        Self {
+            core: RuledCore::new(axis_frame(origin, axis), radius, radius, c, s, false),
         }
-        if !cone_half_angle_is_valid(half_angle) {
-            return invalid("argument halfAngle is invalid");
-        }
-        // cw-geom's factory stores the half-angle normalised to `[−π/2, π/2]` and derives the
-        // slope from the normalised angle; the recorded factory readback: `2` reads back `π−2`.
-        let h = cone_half_angle_reflect(half_angle);
-        let k = h.tan();
-        Ok(Self {
-            core: RuledCore {
-                frame: Frame::from_axis(origin, z),
-                a: radius,
-                b: radius,
-                ka: k,
-                kb: k,
-            },
-            half_angle: h,
-        })
+    }
+
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
     }
 
     /// The surface type.
@@ -501,13 +695,14 @@ impl Cone {
         SurfaceType::Cone
     }
 
-    /// Replaces the axis; the reference direction is recomputed from it.
+    /// Replaces the axis (any vector is accepted); the reference direction is recomputed
+    /// from it.
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length or non-finite vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let z = unit3(value, "argument value is invalid")?;
-        self.core.frame = Frame::from_axis(self.core.frame.origin, z);
+        let k = self.core;
+        *self = Self::build(self.origin(), value, k.a, k.cos_h, k.sin_h);
         Ok(())
     }
 
@@ -518,44 +713,34 @@ impl Cone {
         self.core.a
     }
 
-    /// Replaces the radius.
+    /// Replaces the radius (any value is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a negative or non-finite radius.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        if !(value.is_finite() && value >= 0.0) {
-            return invalid("argument value is invalid");
-        }
         self.core.a = value;
         self.core.b = value;
+        self.core.update_slopes();
         Ok(())
     }
 
-    /// Half-angle in radians (signed).
+    /// Half-angle in radians: the arcsine of the stored sine.
     #[inline]
     #[must_use]
     pub fn half_angle(&self) -> f64 {
-        self.half_angle
+        self.core.sin_h.asin()
     }
 
-    /// Replaces the half-angle.
+    /// Replaces the half-angle (any value is accepted; see
+    /// [`cone_angle_from_setter`](crate::conventions::cone_angle_from_setter)).
     ///
     /// # Errors
-    /// `argument value is invalid` for an invalid half-angle — but no half-angle is invalid
-    /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
-    /// every value, NaN included), so this setter never fails on its argument and a NaN
-    /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
+    /// None; the `Result` keeps the setter shape.
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !cone_half_angle_is_valid(value) {
-            return invalid("argument value is invalid");
-        }
-        // cw-geom's setter takes the absolute value of the argument first and then normalises
-        // like the factory; the recorded readback for the circular cone: assigning `−1` reads
-        // back `+1`.
-        let h = cone_half_angle_reflect(value.abs());
-        self.half_angle = h;
-        self.core.ka = h.tan();
-        self.core.kb = self.core.ka;
+        let (c, s) = cone_angle_from_setter(value);
+        self.core.cos_h = c;
+        self.core.sin_h = s;
+        self.core.update_slopes();
         Ok(())
     }
 
@@ -566,17 +751,25 @@ impl Cone {
         self.origin() + self.axis() * self.core.apex_v()
     }
 
-    /// `(origin, axis, radius, halfAngle)`.
+    /// `(origin, axis, radius, halfAngle)`. After an odd number of mirrors the axis and the
+    /// half-angle read negated: the surface keeps its points and normals, but its stored axis
+    /// and the sine of its half-angle are reversed.
     #[inline]
     #[must_use]
     pub fn get_data(&self) -> (Point3, Vector3, f64, f64) {
-        (self.origin(), self.axis(), self.radius(), self.half_angle)
+        let h = self.core.frame.handedness();
+        (
+            self.origin(),
+            self.axis() * h,
+            self.radius(),
+            self.half_angle() * h,
+        )
     }
 
-    /// Replaces the whole definition (same rules as [`create`](Self::create)).
+    /// Replaces the whole definition (the half-angle as in [`create`](Self::create)).
     ///
     /// # Errors
-    /// As [`create`](Self::create); unchanged on error.
+    /// `argument radius is invalid` for a negative or NaN radius; unchanged on error.
     pub fn set(
         &mut self,
         origin: Point3,
@@ -584,14 +777,30 @@ impl Cone {
         radius: f64,
         half_angle: f64,
     ) -> Result<(), GeomError> {
-        *self = Self::create(origin, axis, radius, half_angle)?;
+        if radius < 0.0 || radius.is_nan() {
+            return invalid("argument radius is invalid");
+        }
+        let (c, s) = cone_angle_from_factory(half_angle);
+        *self = Self::build(origin, axis, radius, c, s);
         Ok(())
     }
 }
 
+/// The radius checks of `set` on the elliptical surfaces: a major radius of 0 or below names
+/// `majorRadius` (NaN passes), a negative or NaN minor radius names `minorRadius`.
+fn check_set_radii(major: f64, minor: f64) -> Result<(), GeomError> {
+    if major <= 0.0 {
+        return invalid("argument majorRadius is invalid");
+    }
+    if minor < 0.0 || minor.is_nan() {
+        return invalid("argument minorRadius is invalid");
+    }
+    Ok(())
+}
+
 /// An elliptical cylinder (Fusion's `EllipticalCylinder`), unbounded along its axis.
 ///
-/// `S(u, v) = origin + a·cos u·M + b·sin u·(Z × M) + v·Z` with `M` the unit major axis.
+/// `S(u, v) = origin + a·cos v·M + b·sin v·(Z × M) + u·a·Z` with `M` the unit major axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EllipticalCylinder {
     core: RuledCore,
@@ -599,23 +808,13 @@ pub struct EllipticalCylinder {
 
 ruled_evaluator!(EllipticalCylinder);
 
-fn check_nonnegative_radii(major: f64, minor: f64) -> Result<(), GeomError> {
-    if !(major.is_finite() && major >= 0.0) {
-        return Err(GeomError::InternalValidation("majorRadius >= 0"));
-    }
-    if !(minor.is_finite() && minor >= 0.0) {
-        return Err(GeomError::InternalValidation("minorRadius >= 0"));
-    }
-    Ok(())
-}
-
 impl EllipticalCylinder {
-    /// Creates the elliptical cylinder.
+    /// Creates the elliptical cylinder. The origin and axes are not checked: the major axis
+    /// is projected onto the plane perpendicular to the axis.
     ///
     /// # Errors
-    /// `argument origin is invalid`, `argument axis is invalid`, `argument majorAxis is invalid`
-    /// (zero-length, non-finite or not perpendicular to the axis under the global tolerance),
-    /// and an internal validation error for a negative or non-finite radius.
+    /// An internal validation error for a negative major radius (NaN passes) or a negative or
+    /// NaN minor radius.
     pub fn create(
         origin: Point3,
         axis: Vector3,
@@ -623,25 +822,32 @@ impl EllipticalCylinder {
         major_radius: f64,
         minor_radius: f64,
     ) -> Result<Self, GeomError> {
-        if !finite_p3(origin) {
-            return invalid("argument origin is invalid");
+        if major_radius < 0.0 {
+            return Err(GeomError::InternalValidation("majorRadius >= 0"));
         }
-        let (z, x) = axes(
+        if minor_radius < 0.0 || minor_radius.is_nan() {
+            return Err(GeomError::InternalValidation("minorRadius >= 0"));
+        }
+        Ok(Self::build(
+            origin,
             axis,
             major_axis,
-            "argument axis is invalid",
-            "argument majorAxis is invalid",
-        )?;
-        check_nonnegative_radii(major_radius, minor_radius)?;
-        Ok(Self {
-            core: RuledCore {
-                frame: Frame::from_axes(origin, z, x),
-                a: major_radius,
-                b: minor_radius,
-                ka: 0.0,
-                kb: 0.0,
-            },
-        })
+            major_radius,
+            minor_radius,
+        ))
+    }
+
+    fn build(origin: Point3, axis: Vector3, major_axis: Vector3, a: f64, b: f64) -> Self {
+        Self {
+            core: RuledCore::new(
+                elliptical_frame(origin, axis, major_axis),
+                a,
+                b,
+                1.0,
+                0.0,
+                false,
+            ),
+        }
     }
 
     /// The surface type.
@@ -651,42 +857,32 @@ impl EllipticalCylinder {
         SurfaceType::EllipticalCylinder
     }
 
-    /// Replaces the axis; it must be perpendicular to the major axis.
+    /// Replaces the axis (any vector is accepted); the major axis is projected onto the new
+    /// perpendicular plane.
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length, non-finite or non-perpendicular vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let f = &self.core.frame;
-        let (z, x) = axes(
-            value,
-            f.x,
-            "argument value is invalid",
-            "argument value is invalid",
-        )?;
-        self.core.frame = Frame::from_axes(f.origin, z, x);
+        let f = self.core.frame;
+        self.core.frame = elliptical_frame(f.origin, value, f.x);
         Ok(())
     }
 
-    /// Unit major-axis direction.
+    /// Major-axis direction.
     #[inline]
     #[must_use]
     pub fn major_axis(&self) -> Vector3 {
         self.core.frame.x
     }
 
-    /// Replaces the major-axis direction; it must be perpendicular to the axis.
+    /// Replaces the major-axis direction (any vector is accepted; it is projected onto the
+    /// plane perpendicular to the axis).
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length, non-finite or non-perpendicular vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_major_axis(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let f = &self.core.frame;
-        let (z, x) = axes(
-            f.z,
-            value,
-            "argument value is invalid",
-            "argument value is invalid",
-        )?;
-        self.core.frame = Frame::from_axes(f.origin, z, x);
+        let f = self.core.frame;
+        self.core.frame = elliptical_frame(f.origin, f.z, value);
         Ok(())
     }
 
@@ -697,12 +893,11 @@ impl EllipticalCylinder {
         self.core.a
     }
 
-    /// Replaces the major radius.
+    /// Replaces the major radius (any value is accepted).
     ///
     /// # Errors
-    /// An internal validation error for a negative or non-finite radius.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_major_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        check_nonnegative_radii(value, self.core.b)?;
         self.core.a = value;
         Ok(())
     }
@@ -714,12 +909,11 @@ impl EllipticalCylinder {
         self.core.b
     }
 
-    /// Replaces the minor radius.
+    /// Replaces the minor radius (any value is accepted).
     ///
     /// # Errors
-    /// An internal validation error for a negative or non-finite radius.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_minor_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        check_nonnegative_radii(self.core.a, value)?;
         self.core.b = value;
         Ok(())
     }
@@ -737,10 +931,11 @@ impl EllipticalCylinder {
         )
     }
 
-    /// Replaces the whole definition (same rules as [`create`](Self::create)).
+    /// Replaces the whole definition.
     ///
     /// # Errors
-    /// As [`create`](Self::create); unchanged on error.
+    /// `argument majorRadius is invalid` / `argument minorRadius is invalid` (see
+    /// `check_set_radii`); unchanged on error.
     pub fn set(
         &mut self,
         origin: Point3,
@@ -749,46 +944,32 @@ impl EllipticalCylinder {
         major_radius: f64,
         minor_radius: f64,
     ) -> Result<(), GeomError> {
-        *self = Self::create(origin, axis, major_axis, major_radius, minor_radius)?;
+        check_set_radii(major_radius, minor_radius)?;
+        *self = Self::build(origin, axis, major_axis, major_radius, minor_radius);
         Ok(())
     }
 }
 
-/// An elliptical cone (Fusion's `EllipticalCone`), bounded by its apex on one side.
+/// An elliptical cone (Fusion's `EllipticalCone`), bounded on both sides of its parameter
+/// range.
 ///
-/// `origin` is the centre of the ellipse with radii `majorRadius` (along the major-axis
-/// direction `M`) and `minorRadius`. The major radius changes by `tan(halfAngle)` per unit along
-/// the axis and the minor radius in proportion, so every cross-section is a similar ellipse:
-/// `S(u, v) = origin + s(v)·(a·cos u·M + b·sin u·(Z × M)) + v·Z`, `s(v) = 1 + v·tan(h)/a`.
+/// `origin` is the centre of the ellipse with radii `a` (along the major-axis direction `M`)
+/// and `b`; the minor radius changes in proportion with the major radius, so every
+/// cross-section is a similar ellipse:
+/// `S(u, v) = origin + (1 + u·s)·(a·cos v·M + b·sin v·(Z × M)) + u·a·c·Z`, `u` in
+/// `[−1/|s|, 1/|s|]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EllipticalCone {
     core: RuledCore,
-    half_angle: f64,
 }
 
 ruled_evaluator!(EllipticalCone);
 
-fn check_cone_radii(major: f64, minor: f64) -> Result<(), GeomError> {
-    if !(major.is_finite() && major > 0.0) {
-        return invalid("argument majorRadius is invalid");
-    }
-    if !(minor.is_finite() && minor > 0.0) {
-        return invalid("argument minorRadius is invalid");
-    }
-    Ok(())
-}
-
 impl EllipticalCone {
-    /// Creates the elliptical cone.
+    /// Creates the elliptical cone. The origin, axes and half-angle are not checked.
     ///
     /// # Errors
-    /// `argument origin is invalid`, `argument axis is invalid`,
-    /// `argument majorAxisDirection is invalid` (zero-length, non-finite or not perpendicular
-    /// to the axis), `argument majorRadius is invalid` / `argument minorRadius is invalid`
-    /// (not finite and strictly positive), `argument halfAngle is invalid` (see
-    /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid): the check
-    /// accepts every value, so a non-finite half-angle — NaN included — is accepted and
-    /// leaves the cone unevaluable, UNCERTAIN item 6).
+    /// An internal validation error for a negative major or minor radius (NaN passes).
     pub fn create(
         origin: Point3,
         axis: Vector3,
@@ -797,32 +978,26 @@ impl EllipticalCone {
         minor_radius: f64,
         half_angle: f64,
     ) -> Result<Self, GeomError> {
-        if !finite_p3(origin) {
-            return invalid("argument origin is invalid");
+        if major_radius < 0.0 {
+            return Err(GeomError::InternalValidation("majorRadius >= 0"));
         }
-        let (z, x) = axes(
-            axis,
-            major_axis_direction,
-            "argument axis is invalid",
-            "argument majorAxisDirection is invalid",
-        )?;
-        check_cone_radii(major_radius, minor_radius)?;
-        if !cone_half_angle_is_valid(half_angle) {
-            return invalid("argument halfAngle is invalid");
+        if minor_radius < 0.0 {
+            return Err(GeomError::InternalValidation("minorRadius >= 0"));
         }
-        // As `Cone::create`: the normalised half-angle carries the slope.
-        let h = cone_half_angle_reflect(half_angle);
-        let k = h.tan();
-        Ok(Self {
-            core: RuledCore {
-                frame: Frame::from_axes(origin, z, x),
-                a: major_radius,
-                b: minor_radius,
-                ka: k,
-                kb: k * minor_radius / major_radius,
-            },
-            half_angle: h,
-        })
+        let (c, s) = cone_angle_from_factory(half_angle);
+        Ok(Self::build(
+            elliptical_frame(origin, axis, major_axis_direction),
+            major_radius,
+            minor_radius,
+            c,
+            s,
+        ))
+    }
+
+    fn build(frame: Frame, a: f64, b: f64, c: f64, s: f64) -> Self {
+        Self {
+            core: RuledCore::new(frame, a, b, c, s, true),
+        }
     }
 
     /// The surface type.
@@ -832,29 +1007,24 @@ impl EllipticalCone {
         SurfaceType::EllipticalCone
     }
 
-    /// `(axis, majorAxisDirection)`, both unit.
+    /// `(axis, majorAxisDirection)`.
     #[inline]
     #[must_use]
     pub fn get_axes(&self) -> (Vector3, Vector3) {
         (self.core.frame.z, self.core.frame.x)
     }
 
-    /// Replaces both axes; they must be perpendicular.
+    /// Replaces both axes (any vectors are accepted; the major axis is projected onto the
+    /// plane perpendicular to the axis).
     ///
     /// # Errors
-    /// `argument axis is invalid` / `argument majorAxisDirection is invalid`; unchanged on error.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_axes(
         &mut self,
         axis: Vector3,
         major_axis_direction: Vector3,
     ) -> Result<(), GeomError> {
-        let (z, x) = axes(
-            axis,
-            major_axis_direction,
-            "argument axis is invalid",
-            "argument majorAxisDirection is invalid",
-        )?;
-        self.core.frame = Frame::from_axes(self.core.frame.origin, z, x);
+        self.core.frame = elliptical_frame(self.origin(), axis, major_axis_direction);
         Ok(())
     }
 
@@ -865,16 +1035,13 @@ impl EllipticalCone {
         self.core.a
     }
 
-    /// Replaces the major radius (the minor radius is kept).
+    /// Replaces the major radius (any value is accepted; the minor radius is kept).
     ///
     /// # Errors
-    /// `argument value is invalid` for a radius that is not finite and strictly positive.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_major_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        if check_cone_radii(value, self.core.b).is_err() {
-            return invalid("argument value is invalid");
-        }
         self.core.a = value;
-        self.core.kb = self.core.ka * self.core.b / value;
+        self.core.update_slopes();
         Ok(())
     }
 
@@ -885,44 +1052,33 @@ impl EllipticalCone {
         self.core.b
     }
 
-    /// Replaces the minor radius.
+    /// Replaces the minor radius (any value is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a radius that is not finite and strictly positive.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_minor_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        if check_cone_radii(self.core.a, value).is_err() {
-            return invalid("argument value is invalid");
-        }
         self.core.b = value;
-        self.core.kb = self.core.ka * value / self.core.a;
+        self.core.update_slopes();
         Ok(())
     }
 
-    /// Half-angle in radians (signed, applies to the major radius).
+    /// Half-angle in radians (applies to the major radius): the arcsine of the stored sine.
     #[inline]
     #[must_use]
     pub fn half_angle(&self) -> f64 {
-        self.half_angle
+        self.core.sin_h.asin()
     }
 
-    /// Replaces the half-angle.
+    /// Replaces the half-angle (any value is accepted; see
+    /// [`cone_angle_from_setter`](crate::conventions::cone_angle_from_setter)).
     ///
     /// # Errors
-    /// `argument value is invalid` for an invalid half-angle — but no half-angle is invalid
-    /// ([`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid) accepts
-    /// every value, NaN included), so this setter never fails on its argument and a NaN
-    /// half-angle is accepted, leaving the cone unevaluable (UNCERTAIN item 6).
+    /// None; the `Result` keeps the setter shape.
     pub fn set_half_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !cone_half_angle_is_valid(value) {
-            return invalid("argument value is invalid");
-        }
-        // As `Cone::set_half_angle`: cw-geom takes the absolute value first, then normalises
-        // (the elliptical cone follows the same rule; no readback is recorded for this
-        // setter — UNCERTAIN item 6).
-        let h = cone_half_angle_reflect(value.abs());
-        self.half_angle = h;
-        self.core.ka = h.tan();
-        self.core.kb = self.core.ka * self.core.b / self.core.a;
+        let (c, s) = cone_angle_from_setter(value);
+        self.core.cos_h = c;
+        self.core.sin_h = s;
+        self.core.update_slopes();
         Ok(())
     }
 
@@ -944,14 +1100,15 @@ impl EllipticalCone {
             x,
             self.core.a,
             self.core.b,
-            self.half_angle,
+            self.half_angle(),
         )
     }
 
-    /// Replaces the whole definition (same rules as [`create`](Self::create)).
+    /// Replaces the whole definition (the half-angle as in [`create`](Self::create)).
     ///
     /// # Errors
-    /// As [`create`](Self::create); unchanged on error.
+    /// `argument majorRadius is invalid` / `argument minorRadius is invalid` (see
+    /// `check_set_radii`); unchanged on error.
     pub fn set(
         &mut self,
         origin: Point3,
@@ -961,14 +1118,15 @@ impl EllipticalCone {
         minor_radius: f64,
         half_angle: f64,
     ) -> Result<(), GeomError> {
-        *self = Self::create(
-            origin,
-            axis,
-            major_axis_direction,
+        check_set_radii(major_radius, minor_radius)?;
+        let (c, s) = cone_angle_from_factory(half_angle);
+        *self = Self::build(
+            elliptical_frame(origin, axis, major_axis_direction),
             major_radius,
             minor_radius,
-            half_angle,
-        )?;
+            c,
+            s,
+        );
         Ok(())
     }
 }
@@ -976,7 +1134,7 @@ impl EllipticalCone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+    use std::f64::consts::FRAC_PI_4;
 
     fn close(a: Point3, b: Point3) -> bool {
         a.distance_to(b) < 1e-12
@@ -986,31 +1144,23 @@ mod tests {
     fn cylinder() {
         let c = Cylinder::create(Point3::ORIGIN, Vector3::Z * 3.0, 2.0).unwrap();
         assert_eq!(c.reference_direction(), Vector3::X);
-        assert_eq!(
-            c.point_at(Point2::new(0.0, 5.0)).unwrap(),
-            Point3::new(2.0, 0.0, 5.0)
-        );
         assert!(close(
-            c.point_at(Point2::new(FRAC_PI_2, 0.0)).unwrap(),
-            Point3::new(0.0, 2.0, 0.0)
+            c.point_at(Point2::new(1.5, FRAC_PI_2)).unwrap(),
+            Point3::new(0.0, 2.0, 3.0)
         ));
-        let n = c.normal_at_parameter(Point2::new(0.0, 1.0)).unwrap();
+        let n = c.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap();
         assert!((n - Vector3::X).length() < 1e-15);
         let uv = c.parameter_at_point(Point3::new(0.0, -7.0, 1.5)).unwrap();
-        assert!((uv.x - 1.5 * std::f64::consts::PI).abs() < 1e-15 && uv.y == 1.5);
+        assert!((uv.y + FRAC_PI_2).abs() < 1e-15 && uv.x == 0.75);
         let r = c.parametric_range();
-        assert_eq!((r.min.x, r.max.x, r.min.y, r.max.y), (0.0, TAU, 0.0, 0.0));
-        // Differential harness (v3): a cylinder reports isClosedInU = false, isClosedInV = true.
+        assert_eq!((r.min.x, r.max.x, r.min.y, r.max.y), (0.0, 0.0, -PI, PI));
         assert!(!c.is_closed_in_u() && c.is_closed_in_v());
-        let k = c.curvature(Point2::new(0.3, 0.0)).unwrap();
-        // The geometry curvature formula: with a straight v direction every normal term
-        // vanishes, so both outputs are the -1e12 sentinel and the tangent is zero.
-        assert_eq!((k.max_curvature, k.min_curvature), (-1e12, -1e12));
-        assert_eq!(k.max_tangent.length(), 0.0);
-        assert_eq!(
-            Cylinder::create(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("argument axis is invalid")
-        );
+        // The geometry curvature formula: the second candidate has a zero first form and a
+        // negative second form, so both outputs are the +1e12 sentinel with a zero direction.
+        let k = c.curvature(Point2::new(0.0, 0.3)).unwrap();
+        assert_eq!((k.max_curvature, k.min_curvature), (1e12, 1e12));
+        assert_eq!(k.max_tangent, Vector3::ZERO);
+        assert!(Cylinder::create(Point3::ORIGIN, Vector3::ZERO, 1.0).is_ok());
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::Z, -1.0)
                 .unwrap_err()
@@ -1018,43 +1168,62 @@ mod tests {
             2
         );
         assert!(Cylinder::create(Point3::ORIGIN, Vector3::Z, 0.0).is_ok());
+        let mut d = c;
+        assert_eq!(
+            d.set(Point3::ORIGIN, Vector3::Z, f64::NAN).unwrap_err(),
+            GeomError::InvalidArgument("argument minorRadius is invalid")
+        );
+        assert_eq!(d, c);
         assert!((c.distance_to(Point3::new(5.0, 0.0, 9.0)) - 3.0).abs() < 1e-15);
+        // The reference direction follows the axis as given.
+        let o = Cylinder::create(Point3::ORIGIN, Vector3::new(0.02, 0.0, 2.0), 1.0).unwrap();
+        assert_eq!(o.reference_direction(), Vector3::Y);
     }
 
     #[test]
     fn cone() {
         let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
-        let apex = c.apex();
-        assert!(close(apex, Point3::new(0.0, 0.0, -1.0)));
-        assert!((c.v_range().start + 1.0).abs() < 1e-15);
-        assert_eq!(c.v_range().end, f64::INFINITY);
+        assert!(close(c.apex(), Point3::new(0.0, 0.0, -1.0)));
+        assert!((c.u_range().start + 2f64.sqrt()).abs() < 1e-15);
+        assert_eq!(c.u_range().end, f64::INFINITY);
         assert!(close(
-            c.point_at(Point2::new(0.0, 1.0)).unwrap(),
+            c.point_at(Point2::new(2f64.sqrt(), 0.0)).unwrap(),
             Point3::new(2.0, 0.0, 1.0)
         ));
         let n = c.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap();
         let h = 0.5f64.sqrt();
         assert!((n - Vector3::new(h, 0.0, -h)).length() < 1e-15);
-        // Narrowing cone: apex above.
+        // A negative half-angle narrows the cone along its axis: apex above.
         let d = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -FRAC_PI_4).unwrap();
         assert!(close(d.apex(), Point3::new(0.0, 0.0, 1.0)));
-        assert!((d.v_range().end - 1.0).abs() < 1e-15);
-        assert_eq!(d.singularities_v().as_slice(), &[d.v_range().end]);
+        assert!((d.u_range().end - 2f64.sqrt()).abs() < 1e-15);
         // Closest point.
         let uv = c.parameter_at_point(Point3::new(3.0, 0.0, 0.0)).unwrap();
         let q = c.point_at(uv).unwrap();
         assert!((q.distance_to(Point3::new(3.0, 0.0, 0.0)) - 2.0 * h).abs() < 1e-14);
         // A point beyond the apex projects onto the apex.
         let uv = c.parameter_at_point(Point3::new(0.0, 0.0, -5.0)).unwrap();
-        assert!((uv.y + 1.0).abs() < 1e-15);
-        // cw-geom performs no half-angle validation: a zero half-angle (a cylinder) is
-        // accepted.
+        assert!((uv.x + 2f64.sqrt()).abs() < 1e-15);
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
-            Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),
+            Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1)
+                .unwrap_err()
+                .code() as i32,
+            2
+        );
+        let mut e = c;
+        assert_eq!(
+            e.set(Point3::ORIGIN, Vector3::Z, f64::NAN, 0.1)
+                .unwrap_err(),
             GeomError::InvalidArgument("argument radius is invalid")
         );
-        assert!(c.point_at(Point2::new(0.0, -2.0)).is_err());
+        assert!(c.point_at(Point2::new(-2.0, 0.0)).is_err());
+        // A half-angle beyond a right angle: the cone narrows along its axis and its normals
+        // point inward.
+        let w = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 2.0).unwrap();
+        assert!((w.apex().z - 0.45765755436).abs() < 1e-10);
+        assert!((w.half_angle() - (PI - 2.0)).abs() < 1e-15);
+        assert!(w.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap().x < 0.0);
     }
 
     #[test]
@@ -1066,30 +1235,52 @@ mod tests {
             Point3::new(0.0, 2.0, 0.0)
         );
         assert!(close(
-            e.point_at(Point2::new(FRAC_PI_2, 1.0)).unwrap(),
+            e.point_at(Point2::new(0.5, FRAC_PI_2)).unwrap(),
             Point3::new(-1.0, 0.0, 1.0)
         ));
+        let n = e.normal_at_parameter(Point2::new(0.0, 0.0)).unwrap();
+        assert!((n - Vector3::Y).length() < 1e-15);
         let uv = e.parameter_at_point(Point3::new(0.0, 5.0, 2.0)).unwrap();
-        assert_eq!(uv, Point2::new(0.0, 2.0));
-        assert_eq!(
-            EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::Z, 2.0, 1.0)
-                .unwrap_err(),
-            GeomError::InvalidArgument("argument majorAxis is invalid")
-        );
+        assert_eq!(uv, Point2::new(1.0, 0.0));
+        // The major axis is projected onto the plane perpendicular to the axis.
+        let p = EllipticalCylinder::create(
+            Point3::ORIGIN,
+            Vector3::Z,
+            Vector3::new(1.0, 0.0, 1.0),
+            2.0,
+            1.0,
+        )
+        .unwrap();
+        assert!((p.major_axis() - Vector3::X).length() < 1e-15);
         let k = EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
             .unwrap();
         assert!(close(k.apex(), Point3::new(0.0, 0.0, -2.0)));
+        let r = std::f64::consts::FRAC_1_SQRT_2;
         assert!(close(
-            k.point_at(Point2::new(FRAC_PI_2, 2.0)).unwrap(),
-            Point3::new(0.0, 2.0, 2.0)
+            k.point_at(Point2::new(r, 0.0)).unwrap(),
+            Point3::new(3.0, 0.0, 1.0)
         ));
-        let p = k.point_at(Point2::new(1.0, 0.5)).unwrap() + Vector3::new(0.0, 0.0, 0.0);
+        assert!(close(
+            k.point_at(Point2::new(r, FRAC_PI_2)).unwrap(),
+            Point3::new(0.0, 1.5, 1.0)
+        ));
+        assert!((k.u_range().start + 2f64.sqrt()).abs() < 1e-15);
+        assert!((k.u_range().end - 2f64.sqrt()).abs() < 1e-15);
+        let p = k.point_at(Point2::new(0.5, 1.0)).unwrap();
         let uv = k.parameter_at_point(p).unwrap();
-        assert!((uv.x - 1.0).abs() < 1e-9 && (uv.y - 0.5).abs() < 1e-9);
+        assert!((uv.x - 0.5).abs() < 1e-9 && (uv.y - 1.0).abs() < 1e-9);
         assert_eq!(
-            EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 1.0, 0.1)
+            EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, -1.0, 1.0, 0.1)
+                .unwrap_err()
+                .code() as i32,
+            2
+        );
+        let mut m = k;
+        assert_eq!(
+            m.set(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 1.0, 0.1)
                 .unwrap_err(),
             GeomError::InvalidArgument("argument majorRadius is invalid")
         );
+        assert_eq!(m, k);
     }
 }

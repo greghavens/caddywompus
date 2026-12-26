@@ -25,12 +25,33 @@ pub mod creation;
 pub mod design;
 pub mod enums;
 pub mod error;
+#[allow(dead_code)]
+pub(crate) mod face_frame;
+pub mod fbx;
+pub(crate) mod grip_rows;
+#[allow(dead_code)]
+pub(crate) mod grip_walker;
+#[allow(dead_code)]
+pub(crate) mod irregular;
+#[allow(dead_code)]
+pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
 pub mod ops;
+#[allow(dead_code)]
+pub(crate) mod patch;
+#[allow(dead_code)]
+pub(crate) mod refine;
+pub(crate) mod refiner;
 pub mod relations;
+pub(crate) mod repair;
 pub mod symmetry;
+pub mod texture;
+pub mod topology;
 pub mod tsm;
+pub mod tss;
+#[allow(dead_code)]
+pub(crate) mod walker;
 
 pub use body::{DerivedBRep, FormFeatureHandle, TsplineBody};
 pub use cage::{
@@ -51,7 +72,14 @@ pub use manager::{
 };
 pub use ops::{SnapKind, SnapTarget};
 pub use symmetry::Symmetry;
+pub use texture::{
+    ProjectedTextureMapType, TextureMapControl, TextureMapControlKind, TextureMapping, WoodMapping,
+};
+pub use topology::{
+    TsplineEdge, TsplineEdges, TsplineFace, TsplineFaces, TsplineGrip, TsplineGrips, TsplineVertex,
+    TsplineVertices,
+};
 pub use tsm::{
-    CapType, TsmError, TsmSurface, VertexDirection, decode_cage, encode_cage, read_tsm,
-    read_tsm_file, read_tsm_stream, write_tsm,
+    CapType, TsmError, TsmErrorKind, TsmSurface, VertexDirection, decode_cage, encode_cage,
+    read_tsm, read_tsm_file, read_tsm_stream, write_tsm,
 };

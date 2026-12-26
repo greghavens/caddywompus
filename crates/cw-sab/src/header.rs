@@ -10,6 +10,7 @@ use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format, MAGIC_LEN, Magic};
 use crate::read::Tokenizer;
 use crate::token::{Str, Token};
+use crate::typed::TypedReader;
 
 /// Bit of [`Header::flags`] that is set when the stream carries modelling history.
 pub const HISTORY_FLAG: i64 = 1;
@@ -17,9 +18,9 @@ pub const HISTORY_FLAG: i64 = 1;
 /// Bits of [`Header::flags`] holding the file-format revision (bits 1 to 7).
 pub const REVISION_MASK: i64 = 0xFE;
 
-/// The product id observed in the sample streams; this crate's writer stores it in new
-/// headers.
-pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
+/// The product id this crate's writer stores in new headers. No reader checks the product id
+/// (any string is accepted, an empty one too); a stream that was read keeps its own.
+pub const PRODUCT_ID: &str = "caddywompus";
 
 /// The major version of the newest kernel: newer save versions are refused.
 pub const CURRENT_KERNEL_MAJOR: i64 = 232;
@@ -41,7 +42,7 @@ pub const REVISED_MIN_VERSION: i64 = 21000;
 /// The first full version whose header carries the block of three strings and three doubles.
 pub const BLOCK_MIN_FULL_VERSION: i64 = 20000;
 
-/// The first full version whose flags carry the history bit.
+/// The first save version (header version times 100) whose flags carry the history bit.
 pub const HISTORY_BIT_MIN_FULL_VERSION: i64 = 10700;
 
 /// The first full version whose markers name the product `ASM` rather than `ACIS`.
@@ -71,13 +72,20 @@ pub const FUSION_UNITS: f64 = 10.0;
 /// whose minor version it cannot parse: 30.0, the value the 227.3 kernel writes.
 pub const FALLBACK_HISTORY_UNITS: f64 = 30.0;
 
-/// The absolute resolution observed in the sample headers; this crate's writer stores it
-/// in new headers.
+/// The kernel's absolute resolution, which Fusion never changes: a restore compares the
+/// stored value with it, and this crate's writer stores it in new headers.
 pub const FUSION_RESABS: f64 = 1e-6;
 
-/// The normal resolution observed in the sample headers; this crate's writer stores it
-/// in new headers.
+/// The kernel's normal resolution, which Fusion never changes: a restore compares the stored
+/// value with it, and this crate's writer stores it in new headers.
 pub const FUSION_RESNOR: f64 = 1e-10;
+
+/// How far a stored resolution may differ from the kernel's before a restore warns
+/// ([`Header::tolerance_mismatch`]); a difference of exactly this much does not warn.
+pub const TOLERANCE_MISMATCH_LIMIT: f64 = 1e-11;
+
+/// The code of the warning [`Header::tolerance_mismatch`] reports; the restore continues.
+pub const TOLERANCE_MISMATCH_CODE: u32 = 65014;
 
 /// The units value Fusion stores in the header of a body with modelling history: the writing
 /// kernel's own minor version × 10.0 (20.0 for `ASM 227.2.x`, 30.0 for `227.3.x` and
@@ -236,6 +244,49 @@ fn kernel_major_minor(kernel_version: &[u8]) -> Option<(i64, i64)> {
     }
 }
 
+/// The last time a save date is written for: the end of the year 3000, in seconds since
+/// 1970 (UTC).
+pub const LAST_DATED_TIME: i64 = 32_535_215_999;
+
+/// The save date a new header carries: the local time `unix_time + utc_offset` (seconds) in
+/// the 24-character form `Www Mmm DD hh:mm:ss yyyy`, the day of the month padded with a zero.
+/// The kernel writes an empty date when its timestamp option is off (pass `""` then) or when
+/// the time cannot be formatted: a negative `unix_time` or one after [`LAST_DATED_TIME`].
+pub fn save_date(unix_time: i64, utc_offset: i64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    if !(0..=LAST_DATED_TIME).contains(&unix_time) {
+        return String::new();
+    }
+    let Some(local) = unix_time.checked_add(utc_offset) else {
+        return String::new();
+    };
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{} {} {:02} {:02}:{:02}:{:02} {}",
+        DAYS[days.rem_euclid(7) as usize],
+        MONTHS[(month - 1) as usize],
+        day,
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        year
+    )
+}
+
 /// The full version of header `version` with `flags`: `version × 100`, plus the revision
 /// (flags bits 1-7) from [`REVISED_MIN_VERSION`] on. Saturates for a version too large to
 /// scale.
@@ -270,18 +321,22 @@ fn check_header_ints(
     Ok(())
 }
 
-/// The full-version checks the kernel applies after reading the header integers.
-fn check_full_version(full: i64, records: i64) -> Result<(), i64> {
-    if full < 10_500
-        || (80_000..2_080_000).contains(&full)
-        || full > MAX_FULL_VERSION
-        || (records == 0 && full < 10_600)
-    {
-        Err(full)
+/// The full-version checks the kernel applies after reading the header integers, in its
+/// order: too old, then the old range it does not read, then newer than the kernel.
+fn check_full_version(full: i64) -> Result<(), ErrorKind> {
+    if full < 10_500 {
+        Err(ErrorKind::SaveVersionTooOld(full))
+    } else if (80_000..2_080_000).contains(&full) {
+        Err(ErrorKind::IncompatibleSaveVersion(full))
+    } else if full > MAX_FULL_VERSION {
+        Err(ErrorKind::SaveVersionTooNew(full))
     } else {
         Ok(())
     }
 }
+
+/// The reason given when the data ends inside the magic or the header integers.
+const HEADER_CUT_SHORT: &str = "data ends inside the header";
 
 /// The four header integers and the format they were read in.
 struct HeaderInts {
@@ -298,7 +353,7 @@ struct HeaderInts {
 fn words<const N: usize>(data: &[u8], at: usize) -> Result<[u32; N]> {
     let bytes = data
         .get(at..at + 4 * N)
-        .ok_or(SabError::new(ErrorKind::UnexpectedEof, at))?;
+        .ok_or(SabError::new(ErrorKind::BadHeader(HEADER_CUT_SHORT), at))?;
     let mut out = [0; N];
     for (w, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
         *w = u32::from_le_bytes(*b);
@@ -383,13 +438,23 @@ fn detect(data: &[u8]) -> Result<HeaderInts> {
     ))
 }
 
-/// Reads the four header integers in the format `magic` fixes.
+/// Reads the four header integers in the format `magic` fixes. Data that ends inside them, or
+/// an 8-byte value outside the signed 32-bit range, fails the header like the checks do.
 fn fixed(data: &[u8], format: Format) -> Result<HeaderInts> {
     let mut t = Tokenizer::at(data, MAGIC_LEN, format);
-    let version = t.raw_int()?;
-    let records = t.raw_int()?;
-    let entities = t.raw_int()?;
-    let flags = t.raw_int()?;
+    let mut int = || {
+        t.raw_int().map_err(|e| {
+            let why = match e.kind {
+                ErrorKind::IntegerOutOfRange(_) => "header integer outside the 32-bit range",
+                _ => HEADER_CUT_SHORT,
+            };
+            SabError::new(ErrorKind::BadHeader(why), e.offset)
+        })
+    };
+    let version = int()?;
+    let records = int()?;
+    let entities = int()?;
+    let flags = int()?;
     check_header_ints(version, records, entities, flags)
         .map_err(|why| SabError::new(ErrorKind::BadHeader(why), MAGIC_LEN))?;
     Ok(HeaderInts {
@@ -420,7 +485,7 @@ pub struct Header<'a> {
     pub entity_count: i64,
     /// Bit 0: history present ([`HISTORY_FLAG`]); bits 1 to 7: file-format revision.
     pub flags: i64,
-    /// Product id string ([`FUSION_PRODUCT_ID`] in the sample files). Empty and not
+    /// Product id string ([`PRODUCT_ID`] in new headers; never checked by a reader). Empty and not
     /// written when the header has no block ([`Header::has_block`]); so are the strings and
     /// doubles below.
     pub product_id: Str<'a>,
@@ -441,9 +506,10 @@ pub struct Header<'a> {
 impl<'a> Header<'a> {
     /// A header as Fusion builds it for the kernel named by `kernel_version`: that kernel's
     /// header version ([`version_for_kernel`]), record count 0, flags with that version's
-    /// file-format revision ([`format_revision_for_version`]) and the history bit (each
-    /// written only from the full version that carries it), product id
-    /// [`FUSION_PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
+    /// file-format revision ([`format_revision_for_version`]) above save version 2,100,000
+    /// (the header version times 100, without the revision) and the history bit from save
+    /// version [`HISTORY_BIT_MIN_FULL_VERSION`], product id
+    /// [`PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
     /// The magic is `ASM BinaryFile4` (4-byte little-endian integers), or the legacy magic
     /// in the same format below [`ASM_MAGIC_MIN_FULL_VERSION`]. A header that was read is
     /// written back as it was stored; this constructor only builds new ones.
@@ -460,8 +526,10 @@ impl<'a> Header<'a> {
         let revision = format_revision_for_version(version)
             .ok_or(SabError::new(ErrorKind::UnsupportedVersion(version), 0))?;
         let full = version * 100 + revision;
-        let mut flags = if full > 2_100_000 { revision << 1 } else { 0 };
-        if history && full >= HISTORY_BIT_MIN_FULL_VERSION {
+        // The flags depend on the save version: the header version without the revision.
+        let save = version * 100;
+        let mut flags = if save > 2_100_000 { revision << 1 } else { 0 };
+        if history && save >= HISTORY_BIT_MIN_FULL_VERSION {
             flags |= HISTORY_FLAG;
         }
         let units = if history {
@@ -480,7 +548,7 @@ impl<'a> Header<'a> {
             record_count: 0,
             entity_count,
             flags,
-            product_id: Str::from(FUSION_PRODUCT_ID),
+            product_id: Str::from(PRODUCT_ID),
             kernel_version: Str::from(kernel_version),
             save_date: Str::from(save_date),
             units,
@@ -526,6 +594,16 @@ impl<'a> Header<'a> {
         self.full_version() >= BLOCK_MIN_FULL_VERSION
     }
 
+    /// Whether a restore warns that the stored resolutions differ from the kernel's own
+    /// ([`FUSION_RESABS`], [`FUSION_RESNOR`]): a header with the block whose resabs, or else
+    /// resnor, differs from it by more than [`TOLERANCE_MISMATCH_LIMIT`]. The warning carries
+    /// code [`TOLERANCE_MISMATCH_CODE`] and the restore continues.
+    pub fn tolerance_mismatch(&self) -> bool {
+        self.has_block()
+            && ((self.resabs - FUSION_RESABS).abs() > TOLERANCE_MISMATCH_LIMIT
+                || (self.resnor - FUSION_RESNOR).abs() > TOLERANCE_MISMATCH_LIMIT)
+    }
+
     /// The word that names the product in the stream's markers
     /// ([`crate::record::marker_word`]).
     pub const fn marker_word(&self) -> &'static [u8] {
@@ -542,7 +620,7 @@ impl<'a> Header<'a> {
     /// version must be one the kernel reads.
     pub fn parse(data: &'a [u8]) -> Result<(Self, usize)> {
         let magic = Magic::parse(data).ok_or(if data.len() < MAGIC_LEN {
-            SabError::new(ErrorKind::UnexpectedEof, 0)
+            SabError::new(ErrorKind::BadHeader(HEADER_CUT_SHORT), 0)
         } else {
             SabError::new(ErrorKind::BadMagic, 0)
         })?;
@@ -551,9 +629,8 @@ impl<'a> Header<'a> {
             None => detect(data)?,
         };
         let full = full_version(ints.version, ints.flags);
-        check_full_version(full, ints.records)
-            .map_err(|full| SabError::new(ErrorKind::UnsupportedVersion(full), MAGIC_LEN))?;
-        let mut t = Tokenizer::at(data, ints.end, ints.format);
+        check_full_version(full).map_err(|kind| SabError::new(kind, MAGIC_LEN))?;
+        let mut t = TypedReader::new(Tokenizer::at(data, ints.end, ints.format));
         let empty = Str::from("");
         let mut header = Self {
             magic,
@@ -570,13 +647,26 @@ impl<'a> Header<'a> {
             resnor: 0.0,
         };
         if header.has_block() {
-            header.product_id = header_str(&mut t, "product id")?;
-            header.kernel_version = header_str(&mut t, "kernel version")?;
-            header.save_date = header_str(&mut t, "save date")?;
-            header.units = header_double(&mut t, "units")?;
-            header.resabs = header_double(&mut t, "resabs")?;
-            header.resnor = header_double(&mut t, "resnor")?;
+            // Typed reads: a string takes tag 0x07, 0x08 or 0x09 (else the integer mismatch),
+            // a double tag 0x06 (else the real mismatch); an embedded text block may supply
+            // any of them, and binary tokens the rest once its text runs out.
+            header.product_id = t.string()?;
+            header.kernel_version = t.string()?;
+            header.save_date = t.string()?;
+            header.units = t.double()?;
+            header.resabs = t.double()?;
+            header.resnor = t.double()?;
         }
+        // Without a record count the stream ends with a marker, which 1.05 did not write.
+        if ints.records == 0 && full < 10_600 {
+            return Err(SabError::new(
+                ErrorKind::BadHeader("no record count before version 1.06"),
+                MAGIC_LEN,
+            ));
+        }
+        // Text a block still holds after the header carries into the first name read, which
+        // cannot take it.
+        t.refuse_pending_text()?;
         Ok((header, t.offset()))
     }
 
@@ -612,35 +702,5 @@ impl<'a> Header<'a> {
         } && a.0.to_bits() == b.0.to_bits()
             && a.1.to_bits() == b.1.to_bits()
             && a.2.to_bits() == b.2.to_bits()
-    }
-}
-
-fn header_str<'a>(t: &mut Tokenizer<'a>, field: &'static str) -> Result<Str<'a>> {
-    let offset = t.offset();
-    match t.next_token()? {
-        Some(Token::Str(s)) => Ok(s),
-        Some(other) => Err(SabError::new(
-            ErrorKind::BadHeaderToken {
-                field,
-                tag: other.tag(),
-            },
-            offset,
-        )),
-        None => Err(SabError::new(ErrorKind::UnexpectedEof, offset)),
-    }
-}
-
-fn header_double(t: &mut Tokenizer<'_>, field: &'static str) -> Result<f64> {
-    let offset = t.offset();
-    match t.next_token()? {
-        Some(Token::Double(v)) => Ok(v),
-        Some(other) => Err(SabError::new(
-            ErrorKind::BadHeaderToken {
-                field,
-                tag: other.tag(),
-            },
-            offset,
-        )),
-        None => Err(SabError::new(ErrorKind::UnexpectedEof, offset)),
     }
 }

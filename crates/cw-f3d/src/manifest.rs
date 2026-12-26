@@ -3,7 +3,7 @@
 
 use crate::codec::{
     ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
-    put_wide,
+    put_u64, put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -17,12 +17,12 @@ pub const EXTENSION: &str = ".f3d";
 pub const DOCUMENT_TYPE_NAME: &str = "Fusion Document";
 /// Document type description written by an English-language Fusion.
 pub const DOCUMENT_TYPE_DESCRIPTION: &str = "A Fusion Document";
-/// The constant stored after the build stamp of the document manifest and after the asset
-/// type of every sub-asset manifest (its meaning is not known).
+/// The manifest revision of the older documents, stored after the build stamp of the document
+/// manifest and after the asset type of every sub-asset manifest.
 pub const FORMAT_CONSTANT: u32 = 14;
-/// The format constant of the documents written by Fusion build 2707 and later. The constant
-/// selects the manifest grammar: two words follow it in the document manifest and a second
-/// word follows the sub-asset manifest's counter (see [`Manifest::format_words`] and
+/// The manifest revision of the documents written by Fusion build 2707, the highest it reads (a
+/// higher one is [`F3dError::NewerSchema`]). The revision selects the manifest grammar: two words follow it in the document manifest and a second
+/// word follows the sub-asset manifest's counter (see [`Manifest::build_version`] and
 /// [`SubAssetManifest::counter2`]).
 pub const FORMAT_CONSTANT_2707: u32 = 20;
 /// Asset type id of a design sub-asset.
@@ -70,11 +70,11 @@ pub struct Manifest {
     /// [`FORMAT_CONSTANT`] or [`FORMAT_CONSTANT_2707`]; it selects the grammar of the rest of
     /// the manifest.
     pub format_constant: u32,
-    /// The two words that follow the format constant in the 2707 grammar (`38` and
-    /// `0x2A4C0040` in every known 2707 document; meaning not known). The 2707 grammar always
-    /// stores them (`None` is written as two zeroes); the old grammar never does, and the
-    /// reader produces `None` for it.
-    pub format_words: Option<[u32; 2]>,
+    /// The saving application's packed 64-bit version, stored after the revision in the 2707
+    /// grammar ([`crate::meta::BUILD_VERSION_2707`] in every known 2707 document; see
+    /// [`crate::meta::unpack_build_version`]). The 2707 grammar always stores it (`None` is
+    /// written as 0); the old grammar never does, and the reader produces `None` for it.
+    pub build_version: Option<u64>,
     /// Data version per module.
     pub modules: ModuleVersions,
     /// Version GUIDs of the document's history, oldest first.
@@ -117,7 +117,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant: FORMAT_CONSTANT,
-            format_words: None,
+            build_version: None,
             modules,
             version_history: Vec::new(),
             flag: 0,
@@ -147,9 +147,14 @@ impl Manifest {
         let build_stamp = r.u32()?;
         let const_at = r.pos();
         let format_constant = r.u32()?;
-        let format_words = match format_constant {
+        let build_version = match format_constant {
             FORMAT_CONSTANT => None,
-            FORMAT_CONSTANT_2707 => Some([r.u32()?, r.u32()?]),
+            FORMAT_CONSTANT_2707 => Some(r.u64()?),
+            other if other > FORMAT_CONSTANT_2707 => {
+                return Err(F3dError::NewerSchema(format!(
+                    "{TOP} revision {other} is above {FORMAT_CONSTANT_2707}"
+                )));
+            }
             other => {
                 return Err(F3dError::invalid(
                     TOP,
@@ -180,7 +185,7 @@ impl Manifest {
             0 => Some(r.wide()?),
             _ => None,
         };
-        let trailing_name = if format_words.is_some() {
+        let trailing_name = if build_version.is_some() {
             Some(r.wide()?)
         } else {
             None
@@ -196,7 +201,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant,
-            format_words,
+            build_version,
             modules,
             version_history,
             flag,
@@ -225,11 +230,9 @@ impl Manifest {
         put_u32(out, self.build_stamp);
         put_u32(out, self.format_constant);
         if self.format_constant == FORMAT_CONSTANT_2707 {
-            // The 2707 grammar always stores the two words; a missing value is stored as
-            // two zeroes (no real document is known without them).
-            let [w0, w1] = self.format_words.unwrap_or([0, 0]);
-            put_u32(out, w0);
-            put_u32(out, w1);
+            // The 2707 grammar always stores the version; a missing one is stored as 0 (no real
+            // document is known without it).
+            put_u64(out, self.build_version.unwrap_or(0));
         }
         self.modules.write(out, TOP)?;
         put_count(out, self.version_history.len(), TOP)?;
@@ -424,6 +427,8 @@ pub struct SubAssetManifest {
     pub flag: u8,
     /// Asset sub-type (empty, or for example `FlatPatternAssetSubType`).
     pub sub_type: NarrowString,
+    /// The physical change identifier stored by 2707 after converting legacy meshes.
+    pub physical_change_guid: Option<WideString>,
     /// Assets this one depends on.
     pub dependencies: Vec<Dependency>,
     /// A counter (meaning not known): the first of the two words that follow the dependency
@@ -442,6 +447,8 @@ pub struct SubAssetManifest {
     /// The segments, each stored in its own folder (see [`Segment::folder`]).
     pub segments: Vec<Segment>,
 }
+
+const PHYSICAL_CHANGE_GUID: &str = "physicalChangeGuid";
 
 impl SubAssetManifest {
     /// The folder of every segment, in [`Self::segments`] order (see [`segment_folders`]).
@@ -464,6 +471,11 @@ impl SubAssetManifest {
         let asset_type = r.narrow()?;
         let sub_at = r.pos();
         let format_constant = r.u32()?;
+        if format_constant > FORMAT_CONSTANT_2707 {
+            return Err(F3dError::NewerSchema(format!(
+                "{SUB} revision {format_constant} is above {FORMAT_CONSTANT_2707}"
+            )));
+        }
         if format_constant != FORMAT_CONSTANT && format_constant != FORMAT_CONSTANT_2707 {
             return Err(F3dError::invalid(
                 SUB,
@@ -478,6 +490,18 @@ impl SubAssetManifest {
         let flag = r.u8()?;
         let sub_type = r.narrow()?;
         let n = r.count(20)?;
+        // In converted mesh documents the single entry here is a named property,
+        // with a narrow key and a wide GUID, instead of an asset dependency.
+        let physical_change_guid = if format_constant == FORMAT_CONSTANT_2707
+            && n == 1
+            && r.clone().narrow_bytes().ok() == Some(PHYSICAL_CHANGE_GUID.as_bytes())
+        {
+            r.narrow_bytes()?;
+            Some(r.wide()?)
+        } else {
+            None
+        };
+        let n = if physical_change_guid.is_some() { 0 } else { n };
         let mut dependencies = Vec::with_capacity(capacity_for::<Dependency>(n));
         for _ in 0..n {
             dependencies.push(Dependency {
@@ -534,6 +558,7 @@ impl SubAssetManifest {
             base_asset_type,
             flag,
             sub_type,
+            physical_change_guid,
             dependencies,
             counter,
             extended,
@@ -559,7 +584,20 @@ impl SubAssetManifest {
         put_narrow(out, &self.base_asset_type, SUB)?;
         out.push(self.flag);
         put_narrow(out, &self.sub_type, SUB)?;
-        put_count(out, self.dependencies.len(), SUB)?;
+        if let Some(guid) = &self.physical_change_guid {
+            if self.format_constant != FORMAT_CONSTANT_2707 || !self.dependencies.is_empty() {
+                return Err(F3dError::invalid(
+                    SUB,
+                    None,
+                    "physical change GUID requires a 2707 manifest without dependencies",
+                ));
+            }
+            put_u32(out, 1);
+            put_narrow(out, &PHYSICAL_CHANGE_GUID.into(), SUB)?;
+            put_wide(out, guid, SUB)?;
+        } else {
+            put_count(out, self.dependencies.len(), SUB)?;
+        }
         for d in &self.dependencies {
             put_u32(out, d.kind);
             put_wide(out, &d.asset_id, SUB)?;
@@ -721,6 +759,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: vec![Dependency {
                 kind: 0,
                 asset_id: "c".into(),
@@ -775,7 +814,7 @@ mod tests {
     fn manifest_2707_round_trips() {
         let mut m = sample_manifest();
         m.format_constant = FORMAT_CONSTANT_2707;
-        m.format_words = Some([1, 2]);
+        m.build_version = Some(0x0000_0002_0000_0001);
         m.trailing_name = Some("NA_EXPORT".into());
         let bytes = m.to_vec().unwrap();
         // The two words follow the format constant at 0x10C.
@@ -808,6 +847,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 0,
             extended: None,
@@ -828,6 +868,12 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
+        let mut converted = m.clone();
+        converted.physical_change_guid = Some("f74a5c21-8cc1-44fd-907f-66b44ea34630".into());
+        let encoded = converted.to_vec().unwrap();
+        assert_eq!(SubAssetManifest::parse(&encoded).unwrap(), converted);
+        converted.dependencies.push(Dependency::default());
+        assert!(converted.to_vec().is_err());
         let folders = m.segment_folders();
         assert_eq!(
             folders,
@@ -859,6 +905,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -938,6 +985,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -981,6 +1029,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: None,

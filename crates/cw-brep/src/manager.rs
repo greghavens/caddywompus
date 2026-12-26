@@ -87,6 +87,23 @@ impl TemporaryBRepManager {
         Ok(true)
     }
 
+    /// Mirrors a temporary body in the plane through `origin` with `normal`,
+    /// in place: every point maps to its mirror image and the body keeps its
+    /// sense (a solid stays a solid with outward normals). See
+    /// [`crate::kernel`]'s `mirror_body` for how each surface is carried.
+    ///
+    /// # Errors
+    /// An internal error (code 2) for a zero normal or a surface or curve
+    /// that refuses the reflection.
+    pub fn mirror(
+        &self,
+        body: &mut BRepBody,
+        origin: Point3,
+        normal: Vector3,
+    ) -> Result<(), BRepError> {
+        kernel::mirror_body(body, origin, normal)
+    }
+
     /// `deleteFaces(faces, deleteSpecifiedFaces)` (§8), the validation half: checks the
     /// array and returns the ids of the faces to delete from the single owning body. An
     /// element that is not a face cannot be expressed at this layer (the array carries
@@ -208,6 +225,44 @@ impl TemporaryBRepManager {
         Ok(true)
     }
 
+    /// The non-regularized part of an intersection of two solids that only touch: the
+    /// faces of `body_one` lying on a face of `body_two` that faces the other way, as a
+    /// temporary open sheet with `body_one`'s outward normals. Each body is taken under
+    /// its assembly-context transform. `None` when the bodies do not touch over an area.
+    ///
+    /// Pairs the prismatic engine covers (both prismatic along the axis of a cylinder face
+    /// of one of them) go through it; every other pair goes through the general sheet of
+    /// touching faces.
+    ///
+    /// # Errors
+    /// An internal error (code 2) when an edge or the sheet's topology cannot be built.
+    pub fn contact_sheet(
+        &self,
+        body_one: &BRepBody,
+        body_two: &BRepBody,
+    ) -> Result<Option<BRepBody>, BRepError> {
+        let mut one = kernel::copy_body(body_one);
+        kernel::transform_body(&mut one, &body_one.assembly_transform())?;
+        let mut two = kernel::copy_body(body_two);
+        kernel::transform_body(&mut two, &body_two.assembly_transform())?;
+        let result = if crate::prism::applies(&one, &two) {
+            crate::prism::contact(&one, &two)?
+        } else {
+            crate::contact::contact(&one, &two)?
+        };
+        one.replace_topology(result.topology);
+        for face in result.reversed {
+            one.mark_param_reversed(face);
+        }
+        if one.faces().is_empty() {
+            return Ok(None);
+        }
+        one.set_assembly_transform(cw_math::Matrix4::IDENTITY);
+        let extent = crate::extent::body_extent(&one);
+        one.set_bounding_box(extent);
+        Ok(Some(one))
+    }
+
     /// `createBox(box)` (§8): the temporary solid box from the oriented box
     /// (block then transform, done here in one construction).
     /// The faces are added in the recorded order (+height, −height, −width, −length,
@@ -276,6 +331,21 @@ impl TemporaryBRepManager {
             || axis.is_zero_length()
         {
             return Err(BRepError::validation("axis"));
+        }
+        // The torus surface accepts any centre and some non-finite radii; the solid needs
+        // all of them finite.
+        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
+            return Err(BRepError::validation_message("argument origin is invalid"));
+        }
+        if !(major_radius.is_finite() && major_radius > 0.0) {
+            return Err(BRepError::internal(
+                "internal validation failed: majorRadius must be positive",
+            ));
+        }
+        if !(minor_radius.is_finite() && minor_radius > 0.0) {
+            return Err(BRepError::internal(
+                "internal validation failed: minorRadius must be positive",
+            ));
         }
         kernel::build_torus(center, axis, major_radius, minor_radius)
     }
@@ -672,10 +742,10 @@ mod tests {
     use cw_geom::{Circle3D, Curve3D, InfiniteLine3D, Line3D, Plane, Surface};
     use cw_math::{BoundingBox3, Point3, Vector3};
     use cw_nurbs::NurbsCurve3;
-    use cw_topology::{EdgeId, FaceId, LoopId, Topology, TopologyError, VertexId};
+    use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
 
     fn segment_line(from: Point3, to: Point3) -> Curve3D {
-        Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+        Curve3D::Line(Line3D::create_proper(from, to).expect("a valid segment"))
     }
 
     fn unit_plane() -> Surface {
@@ -685,7 +755,7 @@ mod tests {
     }
 
     fn line(start: Point3, end: Point3) -> Curve3D {
-        Curve3D::Line(Line3D::create(start, end).expect("valid line"))
+        Curve3D::Line(Line3D::create_proper(start, end).expect("valid line"))
     }
 
     /// A square sheet on the XY plane: four vertices, four line edges, one
@@ -1142,6 +1212,81 @@ mod tests {
     }
 
     #[test]
+    fn a_face_region_follows_the_part_of_a_circle_its_edge_uses() {
+        use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+        // A half disc: the upper half of a unit circle (an edge over half of
+        // a full circle's range) closed by its diameter.
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let circle = Circle3D::create_by_center(Point3::ORIGIN, z, 1.0).unwrap();
+        let p0 = circle.evaluate(0.0, 0).unwrap().point;
+        let p1 = circle.evaluate(std::f64::consts::PI, 0).unwrap().point;
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).unwrap();
+        let shell = topo.add_shell(lump, false).unwrap();
+        let (v0, v1) = (topo.add_vertex(p0), topo.add_vertex(p1));
+        let arc = topo.add_edge(Curve3D::Circle(circle), v0, v1).unwrap();
+        topo.parts_mut().edges[arc.index() as usize].range =
+            Some(cw_math::Interval::new(0.0, std::f64::consts::PI));
+        let line = topo
+            .add_edge(Curve3D::Line(Line3D::create(p1, p0).unwrap()), v1, v0)
+            .unwrap();
+        let face = topo
+            .add_face(
+                Surface::Plane(Plane::create(Point3::ORIGIN, z).unwrap()),
+                shell,
+            )
+            .unwrap();
+        let lp = topo.add_loop(face).unwrap();
+        topo.add_coedge(arc, lp, true).unwrap();
+        topo.add_coedge(line, lp, true).unwrap();
+        topo.parts_mut().faces[face.index() as usize].sides = cw_topology::FaceSides::Sheet;
+        topo.rebuild_index();
+        let body = BRepBody::from_built_topology(topo);
+        let eval = body.face_evaluator(body.faces()[0]).unwrap();
+        let mid = circle
+            .evaluate(0.5 * std::f64::consts::PI, 0)
+            .unwrap()
+            .point;
+        let on = |p: Point3| eval.is_parameter_on_face(eval.parameter_at_point(p).unwrap());
+        assert!(on(Point3::ORIGIN + (mid - Point3::ORIGIN) * 0.5));
+        assert!(!on(Point3::ORIGIN - (mid - Point3::ORIGIN) * 0.5));
+        assert!((eval.area().unwrap() - 0.5 * std::f64::consts::PI).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_edited_topology_keeps_the_face_handles_and_numbers_new_faces_on() {
+        let mut body = TemporaryBRepManager::get()
+            .create_box(&obb_box(2.0, 4.0, 6.0))
+            .expect("box builds");
+        body.remove_faces(&[FaceId::new(1)]);
+        let handles = body.faces();
+        assert_eq!(handles.len(), 5);
+        assert!(!handles.contains(&FaceId::new(1)));
+        // The same topology with one face appended (a copy of the first).
+        let mut topo = body.topology().clone();
+        let first = topo.parts().faces[0].clone();
+        let shell = first.shell;
+        let slot = FaceId::new(topo.parts().faces.len() as u32);
+        topo.parts_mut().faces.push(cw_topology::Face {
+            loops: Vec::new(),
+            ..first
+        });
+        topo.parts_mut().shells[shell.index() as usize]
+            .faces
+            .push(slot);
+        topo.rebuild_index();
+        let edited = body.with_edited_topology(topo);
+        let mut want = handles.clone();
+        want.push(FaceId::new(6));
+        assert_eq!(edited.faces(), want);
+        assert_eq!(edited.face_slot(FaceId::new(6)), Some(slot));
+        for h in handles {
+            assert_eq!(edited.face_slot(h), body.face_slot(h));
+        }
+    }
+
+    #[test]
     fn create_box_faces_follow_the_recorded_order() {
         let obb = obb_box(2.0, 4.0, 6.0);
         let body = TemporaryBRepManager::get()
@@ -1222,23 +1367,14 @@ mod tests {
         assert_eq!(body.shells().len(), 1);
         let shell = body.shell(body.shells()[0]).expect("the shell resolves");
         assert!(shell.closed && !shell.void);
-        // Divergence: cw-topology's shell-closure rule requires co-edges, so the
-        // loopless recorded representation reports isSolid false, and validity flags
-        // the face (FaceWithoutLoops, outcome code 33 — advisory). See
-        // `kernel::build_sphere`.
+        // A loopless face is valid on a sphere, and its closed shell is a solid.
         assert!(
-            !body
-                .topology()
+            body.topology()
                 .is_solid(body.body_id())
                 .expect("the solid query succeeds")
         );
         let problems = body.validate();
-        assert!(
-            problems
-                .iter()
-                .any(|p| matches!(p, TopologyError::FaceWithoutLoops { .. })),
-            "the loopless face is flagged: {problems:?}"
-        );
+        assert!(problems.is_empty(), "{problems:?}");
         // The extent is the exact box: centre ± radius (the kernel's
         // getEntityBox is exact per §8).
         assert_eq!(body.bounding_box().min, Point3::new(-2.0, -2.0, -2.0));
@@ -1424,7 +1560,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Circle(c) => {
                     assert_eq!(c.radius(), 1.0);
                 }
@@ -1603,7 +1739,7 @@ mod tests {
             .iter()
             .filter_map(|e| narrow.edge(*e))
             .find_map(|edge| match &edge.curve {
-                Curve3D::Circle(c) if c.center().z == 1.0 => Some(c.radius()),
+                Some(Curve3D::Circle(c)) if c.center().z == 1.0 => Some(c.radius()),
                 _ => None,
             })
             .expect("the top circle");
@@ -1696,7 +1832,7 @@ mod tests {
                 .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
                 .count();
             assert_eq!(uses, 2, "each end edge is shared by side and disk");
-            match &edge.curve {
+            match edge.curve.as_ref().expect("the edge has a curve") {
                 Curve3D::Ellipse(el) => {
                     assert!(el.major_radius() > el.minor_radius());
                 }
@@ -1747,10 +1883,12 @@ mod tests {
             .edges()
             .iter()
             .filter_map(|e| body.edge(*e))
-            .find_map(|edge| match &edge.curve {
-                Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
-                _ => None,
-            })
+            .find_map(
+                |edge| match edge.curve.as_ref().expect("the edge has a curve") {
+                    Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
+                    _ => None,
+                },
+            )
             .expect("the top ellipse edge");
         assert_eq!(top.major_radius(), 4.0);
         assert_eq!(top.minor_radius(), 2.0, "minor2 = 4 · (1 / 2)");
@@ -1981,7 +2119,7 @@ mod tests {
         // A full circle is one closed edge carrying the same vertex at both
         // ends (the topology's rule for closed edge geometry).
         let circle =
-            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).expect("valid circle");
+            Circle3D::create_proper(Point3::ORIGIN, Vector3::Z, 1.0).expect("valid circle");
         let (body, _) = TemporaryBRepManager::get()
             .create_wire_from_curves(&[Curve3D::Circle(circle)], false)
             .expect("the wire body builds");
@@ -2021,9 +2159,15 @@ mod tests {
         ));
         // The far end of the edge is the recorded point (0,1,.25).
         use cw_math::eval::CurveEvaluator;
-        let range = edge.curve.parameter_range();
+        let range = edge
+            .curve
+            .as_ref()
+            .expect("the edge has a curve")
+            .parameter_range();
         let end = edge
             .curve
+            .as_ref()
+            .expect("the edge has a curve")
             .evaluate(range.end, 0)
             .expect("the curve evaluates at its end")
             .point;
@@ -2142,7 +2286,7 @@ mod tests {
         assert_eq!(section.edges().len(), 1);
         assert_eq!(section.vertices().len(), 1);
         let edge = section.edge(section.edges()[0]).expect("the edge resolves");
-        assert!(matches!(edge.curve, Curve3D::Circle(_)));
+        assert!(matches!(edge.curve, Some(Curve3D::Circle(_))));
         assert!(edge.is_closed());
         let r = 0.75f64.sqrt();
         let bb = section.bounding_box();
@@ -2152,7 +2296,7 @@ mod tests {
 
     fn circle_wire(radius: f64, center: Point3) -> BRepBody {
         let curve = Curve3D::Circle(
-            Circle3D::create_by_center(center, Vector3::Z, radius).expect("a valid circle"),
+            Circle3D::create_proper(center, Vector3::Z, radius).expect("a valid circle"),
         );
         TemporaryBRepManager::get()
             .create_wire_from_curves(&[curve], false)
@@ -2167,7 +2311,7 @@ mod tests {
             .coedge(loop_rec.coedges[0])
             .expect("the coedge resolves");
         let edge = body.edge(coedge.edge).expect("the edge resolves");
-        match &edge.curve {
+        match edge.curve.as_ref().expect("the edge has a curve") {
             Curve3D::Circle(c) => c.radius(),
             other => panic!("the loop edge is not a circle: {other:?}"),
         }
@@ -2193,14 +2337,10 @@ mod tests {
         assert_eq!(body.shells().len(), 1);
         let shell = body.shell(body.shells()[0]).expect("the shell resolves");
         assert!(!shell.closed);
-        // Divergence: cw-topology documents loops[0] as the outer loop, so
-        // the recorded inner-first order flags the face (advisory).
-        assert!(
-            body.validate()
-                .iter()
-                .any(|p| matches!(p, TopologyError::InnerLoopOutsideOuter { .. })),
-            "the inner-first annulus is flagged"
-        );
+        // A loop's role comes from its winding, not its place in the list:
+        // the inner-first annulus is valid.
+        let problems = body.validate();
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]
@@ -2234,8 +2374,7 @@ mod tests {
             .iter()
             .map(|&r| {
                 Curve3D::Circle(
-                    Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, r)
-                        .expect("a valid circle"),
+                    Circle3D::create_proper(Point3::ORIGIN, Vector3::Z, r).expect("a valid circle"),
                 )
             })
             .collect();
@@ -2395,7 +2534,11 @@ mod tests {
             .expect("the recorded probe");
         assert!(ok);
         assert_eq!(target.faces().len(), 0);
-        assert!(target.validate().is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            target.validate(),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// A sheet face with a hole is a valid operand: a box that meets the
@@ -2435,7 +2578,7 @@ mod tests {
                 let a = VertexId::new((base + i) as u32);
                 let b = VertexId::new((base + (i + 1) % 4) as u32);
                 let curve = Curve3D::Line(
-                    Line3D::create(points[a.index() as usize], points[b.index() as usize])
+                    Line3D::create_proper(points[a.index() as usize], points[b.index() as usize])
                         .expect("a valid segment"),
                 );
                 let edge = topo.add_edge(curve, a, b).expect("the vertices exist");
@@ -2510,7 +2653,12 @@ mod tests {
                 let mut pts: Vec<Point3> = Vec::new();
                 for &c in topo.loop_coedges(l) {
                     let coedge = topo.coedge(c).expect("the co-edge exists");
-                    let curve = &topo.edge(coedge.edge).expect("the edge exists").curve;
+                    let curve = topo
+                        .edge(coedge.edge)
+                        .expect("the edge exists")
+                        .curve
+                        .as_ref()
+                        .expect("the edge has a curve");
                     let r = curve.parameter_range();
                     let n = 4000;
                     for k in 0..n {
@@ -2730,13 +2878,25 @@ mod tests {
         let mut pairs = Vec::new();
         for id in body.edges() {
             let edge = body.edge(id).expect("the edge resolves");
-            let range = edge.curve.parameter_range();
+            let range = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .parameter_range();
             let start = edge
                 .curve
+                .as_ref()
+                .expect("the edge has a curve")
                 .evaluate(range.start, 0)
                 .expect("evaluates")
                 .point;
-            let end = edge.curve.evaluate(range.end, 0).expect("evaluates").point;
+            let end = edge
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+                .evaluate(range.end, 0)
+                .expect("evaluates")
+                .point;
             pairs.push((start, end));
         }
         pairs
@@ -2823,7 +2983,7 @@ mod tests {
             .expect("the silhouette builds");
         assert_eq!(out.edges().len(), 1);
         let edge = out.edge(out.edges()[0]).expect("the edge resolves");
-        let Curve3D::Circle(circle) = edge.curve else {
+        let Some(Curve3D::Circle(circle)) = edge.curve else {
             panic!("the sphere silhouette is a circle");
         };
         assert!((circle.radius() - 2.0).abs() < 1e-12);
@@ -2908,7 +3068,7 @@ mod tests {
             .edges()
             .iter()
             .map(|&e| {
-                let Curve3D::Line(l) = out.edge(e).expect("edge").curve.clone() else {
+                let Some(Curve3D::Line(l)) = out.edge(e).expect("edge").curve.clone() else {
                     panic!("the cone silhouette is straight");
                 };
                 (l.start_point(), l.end_point())
@@ -2931,7 +3091,7 @@ mod tests {
             .edges()
             .iter()
             .map(|&e| {
-                let Curve3D::Circle(c) = out.edge(e).expect("edge").curve.clone() else {
+                let Some(Curve3D::Circle(c)) = out.edge(e).expect("edge").curve.clone() else {
                     panic!("the axial torus silhouette is circular");
                 };
                 c.radius()
@@ -3034,8 +3194,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_entry_conditions() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(&[seg(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)
             .expect("the wire builds")
@@ -3056,8 +3217,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_parallel_segments() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3089,8 +3251,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_twisted_segments() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3121,8 +3284,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_splits_the_shorter_section() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let one = mgr
             .create_wire_from_curves(
                 &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
@@ -3164,8 +3328,9 @@ mod tests {
     #[test]
     fn create_ruled_surface_refuses_a_closed_and_an_open_section() {
         let mgr = TemporaryBRepManager::get();
-        let seg =
-            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let seg = |a: Point3, b: Point3| {
+            Curve3D::Line(Line3D::create_proper(a, b).expect("a valid segment"))
+        };
         let curved = circle_wire(1.0, Point3::ORIGIN);
         let straight = mgr
             .create_wire_from_curves(
@@ -3418,7 +3583,7 @@ mod tests {
     fn imprint_overlap_bodies_rejects_non_planar_operand() {
         let mgr = TemporaryBRepManager::get();
         let line = |from: Point3, to: Point3| -> Curve3D {
-            Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+            Curve3D::Line(Line3D::create_proper(from, to).expect("a valid segment"))
         };
         let section_one = mgr
             .create_wire_from_curves(&[line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)

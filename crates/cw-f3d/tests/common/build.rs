@@ -58,7 +58,7 @@ pub fn types() -> Vec<TypeEntry> {
     };
     vec![
         t(BASE_TYPE, "", "", 0),
-        t(CORE_TYPE, BASE_TYPE, "CommonData", 3),
+        t(CORE_TYPE, BASE_TYPE, "CommonData", 1),
         t(APP_TYPE, CORE_TYPE, "Fusion", 2),
     ]
 }
@@ -120,6 +120,7 @@ pub fn sub_asset_manifest(modules: ModuleVersions) -> SubAssetManifest {
         base_asset_type: "Neutron3DAssetType".into(),
         flag: 0,
         sub_type: "".into(),
+        physical_change_guid: None,
         dependencies: Vec::new(),
         counter: 13,
         extended: None,

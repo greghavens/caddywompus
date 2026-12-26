@@ -5,8 +5,8 @@ use std::io::{Cursor, Read};
 
 use cw_zip::format::FLAG_DATA_DESCRIPTOR;
 use cw_zip::{
-    ArchiveBuilder, Clock, Deflater, DosDateTime, Inflater, MAX_ENTRIES, Method, SeekArchive,
-    WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater,
+    ArchiveBuilder, Clock, Deflater, DosDateTime, Inflater, Method, SeekArchive, WriterOptions,
+    ZipArchive, ZipError, ZipWriter, ZstdDeflater,
 };
 
 fn options() -> WriterOptions {
@@ -390,25 +390,76 @@ fn a_zstd_member_with_a_data_descriptor_is_read_through_the_central_directory() 
 }
 
 #[test]
-fn writer_stops_before_the_zip64_entry_count() {
+fn writer_upgrades_the_end_records_to_zip64_at_65535_entries() {
     let mut w = ZipWriter::new(Vec::new(), options());
-    for i in 0..MAX_ENTRIES {
+    for i in 0..65_534 {
         w.add_directory(&format!("{i}/")).unwrap();
     }
-    let before = w.bytes_written();
-    assert!(matches!(
-        w.add_directory("last/"),
-        Err(ZipError::TooLarge(_))
-    ));
-    assert!(matches!(
-        w.add_file("last", b"x"),
-        Err(ZipError::TooLarge(_))
-    ));
-    assert_eq!(w.bytes_written(), before);
+    w.add_file("last", b"zip64").unwrap();
+    assert_eq!(w.len(), 65_535);
     let bytes = w.finish().unwrap();
+
+    // A 56-byte ZIP64 end record, then a 20-byte locator, then the 22-byte end record.
+    let n = bytes.len();
+    let end64 = &bytes[n - 98..n - 42];
+    let locator = &bytes[n - 42..n - 22];
+    let end = &bytes[n - 22..];
+    let u64v = |b: &[u8], from: usize| u64::from_le_bytes(b[from..from + 8].try_into().unwrap());
+    let u32v = |b: &[u8], from: usize| u32::from_le_bytes(b[from..from + 4].try_into().unwrap());
+    let u16v = |b: &[u8], from: usize| u16::from_le_bytes(b[from..from + 2].try_into().unwrap());
+    assert_eq!(u32v(end64, 0), 0x0606_4b50);
+    assert_eq!(u64v(end64, 4), 44);
+    assert_eq!(u32v(end64, 12), 0x002d_002d);
+    assert_eq!(u32v(end64, 16), 0); // this disk
+    assert_eq!(u32v(end64, 20), 0); // central directory start disk
+    assert_eq!(u64v(end64, 24), 65_535);
+    assert_eq!(u64v(end64, 32), 65_535);
+    let cd_size = u64v(end64, 40);
+    let cd_offset = u64v(end64, 48);
+    assert_eq!(cd_offset + cd_size, (n - 98) as u64);
+    assert_eq!(u32v(locator, 0), 0x0706_4b50);
+    assert_eq!(u32v(locator, 4), 0); // disk the ZIP64 record is on
+    assert_eq!(u64v(locator, 8), (n - 98) as u64);
+    assert_eq!(u32v(locator, 16), 1); // one disk
+    assert_eq!(u32v(end, 0), 0x0605_4b50);
+    assert_eq!(u16v(end, 4), 0); // this disk
+    assert_eq!(u16v(end, 6), 0); // central directory start disk
+    assert_eq!(u16v(end, 8), 0xffff); // entry counts clamped to their maximum
+    assert_eq!(u16v(end, 10), 0xffff);
+    assert_eq!(u32v(end, 12), cd_size as u32);
+    assert_eq!(u32v(end, 16), cd_offset as u32);
+    assert_eq!(u16v(end, 20), 0); // comment length
+
     let archive = ZipArchive::new(&bytes).unwrap();
-    assert_eq!(archive.len(), MAX_ENTRIES);
-    assert_eq!(MAX_ENTRIES, 65_534);
+    assert_eq!(archive.len(), 65_535);
+    let entry = archive.by_name("last").unwrap();
+    assert_eq!(archive.read(entry).unwrap().as_ref(), b"zip64");
+}
+
+#[test]
+fn writer_keeps_the_classic_end_record_below_65535_entries() {
+    let mut w = ZipWriter::new(Vec::new(), options());
+    for i in 0..65_534 {
+        w.add_directory(&format!("{i}/")).unwrap();
+    }
+    let bytes = w.finish().unwrap();
+    let n = bytes.len();
+    let end = &bytes[n - 22..];
+    let u16v = |from: usize| u16::from_le_bytes(end[from..from + 2].try_into().unwrap());
+    assert_eq!(
+        u32::from_le_bytes(end[0..4].try_into().unwrap()),
+        0x0605_4b50
+    );
+    assert_eq!(u16v(8), 65_534);
+    assert_eq!(u16v(10), 65_534);
+    // No ZIP64 end record or locator before the end record: the 20 bytes before it are the
+    // last central directory record's tail, not a locator signature.
+    assert_ne!(
+        u32::from_le_bytes(bytes[n - 42..n - 38].try_into().unwrap()),
+        0x0706_4b50
+    );
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(archive.len(), 65_534);
 }
 
 #[test]

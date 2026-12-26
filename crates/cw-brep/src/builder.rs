@@ -1468,7 +1468,7 @@ fn seat_circle(
     at: Point3,
 ) -> Option<cw_geom::Circle3D> {
     let n = normal.normalized();
-    let mut circle = cw_geom::Circle3D::create_by_center(center, n, radius).ok()?;
+    let mut circle = cw_geom::Circle3D::create_proper(center, n, radius).ok()?;
     let x = circle.reference_vector().normalized();
     let turn = frame_angle(at, center, x, n.cross(x), 1.0, 1.0);
     if turn.abs() > END_PARAM_TOL {
@@ -1511,7 +1511,7 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
         } else {
             (qe, qs, true)
         };
-        Line3D::create(lo, hi)
+        Line3D::create_proper(lo, hi)
             .ok()
             .map(|l| (Curve3D::Line(l), flip))
     };
@@ -1535,7 +1535,7 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
             }
             let te = angle_from(frame_angle(pe, center, x, y, 1.0, 1.0), ts);
             let te = if te <= ts { te + tau } else { te };
-            Arc3D::create_by_center(center, normal, x, radius, ts, te)
+            Arc3D::create_proper(center, normal, x, radius, ts, te)
                 .ok()
                 .map(|a| (Curve3D::Arc(a), false))
         }
@@ -1559,13 +1559,13 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
                 } else {
                     (te, ts, true)
                 };
-                return Arc3D::create_by_center(center, normal, reference, radius, lo, hi)
+                return Arc3D::create_proper(center, normal, reference, radius, lo, hi)
                     .ok()
                     .map(|a| (Curve3D::Arc(a), flip));
             }
             // A vertex outside the arc: the edge runs on the full circle.
             let te = if te <= ts { te + tau } else { te };
-            Arc3D::create_by_center(center, normal, reference, radius, ts, te)
+            Arc3D::create_proper(center, normal, reference, radius, ts, te)
                 .ok()
                 .map(|a| (Curve3D::Arc(a), false))
         }
@@ -1578,13 +1578,13 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
                 if ts.abs() <= END_PARAM_TOL {
                     return None;
                 }
-                return EllipticalArc3D::create(center, normal, major, a, b, ts, ts + tau)
+                return EllipticalArc3D::create_proper(center, normal, major, a, b, ts, ts + tau)
                     .ok()
                     .map(|arc| (Curve3D::EllipticalArc(arc), false));
             }
             let te = angle_from(frame_angle(pe, center, x, y, a, b), ts);
             let te = if te <= ts { te + tau } else { te };
-            EllipticalArc3D::create(center, normal, major, a, b, ts, te)
+            EllipticalArc3D::create_proper(center, normal, major, a, b, ts, te)
                 .ok()
                 .map(|arc| (Curve3D::EllipticalArc(arc), false))
         }
@@ -1595,7 +1595,7 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
             let ts = angle_from(frame_angle(ps, center, x, y, a, b), s);
             let te = angle_from(frame_angle(pe, center, x, y, a, b), s);
             if same {
-                return EllipticalArc3D::create(center, normal, major, a, b, ts, ts + tau)
+                return EllipticalArc3D::create_proper(center, normal, major, a, b, ts, ts + tau)
                     .ok()
                     .map(|arc| (Curve3D::EllipticalArc(arc), false));
             }
@@ -1609,12 +1609,12 @@ fn bound_curve(curve: &Curve3D, ps: Point3, pe: Point3, same: bool) -> Option<(C
                 } else {
                     (te, ts, true)
                 };
-                return EllipticalArc3D::create(center, normal, major, a, b, lo, hi)
+                return EllipticalArc3D::create_proper(center, normal, major, a, b, lo, hi)
                     .ok()
                     .map(|arc| (Curve3D::EllipticalArc(arc), flip));
             }
             let te = if te <= ts { te + tau } else { te };
-            EllipticalArc3D::create(center, normal, major, a, b, ts, te)
+            EllipticalArc3D::create_proper(center, normal, major, a, b, ts, te)
                 .ok()
                 .map(|arc| (Curve3D::EllipticalArc(arc), false))
         }
@@ -1710,7 +1710,7 @@ fn fused_curve(
         let parallel = du.cross(e.normalized()).length() <= 1e-9;
         let off = (q - p) - du * (q - p).dot(du);
         if parallel && off.length() <= KERNEL_POINT_TOL && !closes {
-            return Line3D::create(pa, pb).ok().map(Curve3D::Line);
+            return Line3D::create_proper(pa, pb).ok().map(Curve3D::Line);
         }
         return None;
     }
@@ -1759,7 +1759,7 @@ fn fused_curve(
         (tb - ta).rem_euclid(tau)
     };
     if ccw_v <= ccw_b {
-        return EllipticalArc3D::create(c1, n1, m1, a1, b1, ta, ta + ccw_b)
+        return EllipticalArc3D::create_proper(c1, n1, m1, a1, b1, ta, ta + ccw_b)
             .ok()
             .map(Curve3D::EllipticalArc);
     }
@@ -1769,7 +1769,7 @@ fn fused_curve(
     } else {
         (ta - tb).rem_euclid(tau)
     };
-    EllipticalArc3D::create(c1, -n1, m1, a1, b1, -ta, -ta + cw_b)
+    EllipticalArc3D::create_proper(c1, -n1, m1, a1, b1, -ta, -ta + cw_b)
         .ok()
         .map(Curve3D::EllipticalArc)
 }
@@ -1790,7 +1790,7 @@ mod tests {
     }
 
     fn line(start: Point3, end: Point3) -> Curve3D {
-        Curve3D::Line(Line3D::create(start, end).expect("valid line"))
+        Curve3D::Line(Line3D::create_proper(start, end).expect("valid line"))
     }
 
     /// A square sheet on the XY plane: four vertices, four line edges, one
@@ -1990,7 +1990,7 @@ mod tests {
         let def = BRepBodyDefinition::create();
         let v = def.create_vertex_definition(Point3::new(1.0, 0.0, 0.0));
         let circle = Curve3D::Circle(
-            Circle3D::create_by_center(
+            Circle3D::create_proper(
                 Point3::new(0.0, 0.0, 0.0),
                 cw_math::Vector3::new(0.0, 0.0, 1.0),
                 1.0,

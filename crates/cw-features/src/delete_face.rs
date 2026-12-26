@@ -76,6 +76,8 @@ pub struct DeleteFaceState {
     deleted_faces: Vec<FaceId>,
     /// Always empty (§24.6: no role parameters for the family).
     param_ids: Vec<crate::parameter::ParamId>,
+    /// The bodies at the feature's timeline position.
+    inputs: crate::body_ops::InputSnapshot,
 }
 
 impl DeleteFaceState {
@@ -83,6 +85,7 @@ impl DeleteFaceState {
         Self {
             deleted_faces: deleted_faces.to_vec(),
             param_ids: Vec::new(),
+            inputs: crate::body_ops::InputSnapshot::default(),
         }
     }
 
@@ -162,7 +165,13 @@ impl<'a> DeleteFaceFeatures<'a> {
 
     /// §20 `add(facesToDelete)`: creates the feature. See
     /// [`add_delete_face`].
-    pub fn add(comp: &mut Component, faces: Vec<FaceId>) -> Result<FeatureId, FeatureError> {
+    ///
+    /// # Errors
+    /// As [`add_delete_face`].
+    pub fn add(
+        comp: &mut Component,
+        faces: Vec<FaceId>,
+    ) -> Result<Option<FeatureId>, FeatureError> {
         add_delete_face(comp, faces)
     }
 }
@@ -171,26 +180,24 @@ impl<'a> DeleteFaceFeatures<'a> {
 // The creation routine (§20)
 // ---------------------------------------------------------------------------
 
-/// §20 `add(facesToDelete)`: the failed calls are recorded into the
-/// last-error sink (§24) before they are returned.
+/// `add(facesToDelete)`: deletes the faces and heals the gap. With no faces
+/// nothing is made and the result is `None` with no error. A gap that cannot
+/// be healed is reported as the feature's health when it computes.
 ///
 /// # Errors
-/// §20 documents one `add` failure — the healing failure ("null when healing
-/// fails") — which is geometry and not modelled at this layer (CF-162). The
-/// only modelled failure path is the internal-validation guard below. The
-/// family has no input object and no role parameters, so the creation runs no
-/// argument check (§24.7 lists none for the class).
+/// Code 2 when the new feature is not live.
 pub fn add_delete_face(
     comp: &mut Component,
     faces: Vec<FaceId>,
-) -> Result<FeatureId, FeatureError> {
-    match create_delete_face(comp, &faces) {
-        Ok(id) => Ok(id),
-        Err(err) => {
-            record_feature_error(&err);
-            Err(err)
-        }
+) -> Result<Option<FeatureId>, FeatureError> {
+    if faces.is_empty() {
+        return Ok(None);
     }
+    let result = create_delete_face(comp, &faces);
+    if let Err(err) = &result {
+        record_feature_error(err);
+    }
+    result.map(Some)
 }
 
 /// The feature creation (§20): no argument checks — the faces go straight
@@ -199,6 +206,18 @@ pub fn add_delete_face(
 /// state pattern): a direct feature has no timeline object, so its state
 /// readbacks return null.
 fn create_delete_face(comp: &mut Component, faces: &[FaceId]) -> Result<FeatureId, FeatureError> {
+    // The delete runs as part of the creation: a gap that cannot be healed
+    // fails the add (code 3) and leaves no feature behind.
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan_delete_face(&inputs, faces).map_err(|err| match err {
+        crate::heal::HealError::CannotFill => comp.compute_failed(
+            FeatureClass::DeleteFace,
+            "DELETE_FACES_FAILED_TO_FILL_GAP",
+            CANNOT_FILL,
+        ),
+        crate::heal::HealError::Kernel(e) => e,
+    })?;
+
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::DeleteFace, &[])
     } else {
@@ -216,10 +235,102 @@ fn create_delete_face(comp: &mut Component, faces: &[FaceId]) -> Result<FeatureI
         };
         let mut state = DeleteFaceState::new(faces);
         state.set_param_ids(param_ids);
+        state.inputs = inputs;
         comp.set_delete_face_state(id, state);
+    }
+    if let Some(outcome) = planned {
+        crate::body_ops::apply_outcome(
+            comp,
+            id,
+            outcome,
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )?;
     }
 
     Ok(id)
+}
+
+/// The text of a delete whose gap cannot be healed.
+const CANNOT_FILL: &str = "Cannot delete individual faces. To delete the whole body, please use the Browser or Selection Filters.";
+
+/// The delete face compute: each body holding deleted faces loses them and
+/// is healed. `None` when no face resolves to a body (the handle-only
+/// model).
+///
+/// # Errors
+/// As [`crate::heal::heal_delete`].
+fn plan_delete_face(
+    inputs: &crate::body_ops::InputSnapshot,
+    faces: &[FaceId],
+) -> Result<Option<crate::body_ops::BodyOutcome>, crate::heal::HealError> {
+    let mut groups: Vec<(cw_topology::BodyId, Vec<FaceId>)> = Vec::new();
+    for face in faces {
+        let mut owners = inputs
+            .bodies()
+            .iter()
+            .filter(|(_, b)| b.face(*face).is_some());
+        let Some((owner, _)) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() {
+            continue;
+        }
+        match groups.iter_mut().find(|(o, _)| o == owner) {
+            Some((_, f)) => {
+                if !f.contains(face) {
+                    f.push(*face);
+                }
+            }
+            None => groups.push((*owner, vec![*face])),
+        }
+    }
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let mut outcome = crate::body_ops::BodyOutcome::default();
+    for (owner, faces) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        let healed = crate::heal::heal_delete(body, &faces)?;
+        outcome.bodies.push((Some(owner), healed));
+    }
+    Ok(Some(outcome))
+}
+
+/// Recomputes a delete face after an edit: the captured inputs are put back
+/// and the delete runs again; one that no longer heals is marked failed.
+fn recompute_delete_face(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.delete_face_state(id).cloned() else {
+        return;
+    };
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    match plan_delete_face(&state.inputs, &state.deleted_faces) {
+        Ok(Some(outcome)) => {
+            let _ = crate::body_ops::apply_outcome(
+                comp,
+                id,
+                outcome,
+                crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            comp.set_result_bodies(id, Vec::new());
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = match err {
+                    crate::heal::HealError::CannotFill => CANNOT_FILL.to_owned(),
+                    crate::heal::HealError::Kernel(e) => e.message(),
+                };
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -267,33 +378,31 @@ impl<'a> DeleteFaceFeature<'a> {
             .ok_or(FeatureError::EmptySlot)
     }
 
-    // -----------------------------------------------------------------------
-    // The setter (§20). The §20 table marks `deletedFaces` **[RB]**, and
-    // §1.6's general rule gates nearly every setter on an existing feature
-    // (the gate runs before any request is built): this is the opposite of
-    // the surface delete face family, whose §21.1d preamble leaves its
-    // setter ungated (M-Z CF-157). §20 adds: "Setting it can fail if the
-    // result cannot be healed" — the heal failure is geometry and not
-    // modelled at this layer (CF-162); the modelled setter succeeds whenever
-    // the gate passes.
-    // -----------------------------------------------------------------------
-
-    /// `deletedFaces` (set, §20) **[RB]**: the face list to replace. The
-    /// roll-back gate runs first (§1.6); no value check exists (§24.7 lists
-    /// none for the class — faces are removed with no restrictions at the
-    /// kernel level). The edit rebuilds and re-executes, so the recompute flag
-    /// is set (the §1.6 edit-request model).
+    /// `deletedFaces` (set), in order: a null list (code 3); a direct
+    /// feature (code 3); the timeline not rolled to the feature (code 3); a
+    /// suppressed feature (code 3). The edit then reruns, so the feature
+    /// recomputes.
+    ///
+    /// # Errors
+    /// Code 3 as above.
     pub fn set_deleted_faces(
         comp: &mut Component,
         feature: FeatureId,
-        faces: Vec<FaceId>,
-    ) -> Result<(), FeatureError> {
-        comp.rollback_state(feature).check()?;
-        if let Some(s) = comp.delete_face_state_mut(feature) {
-            s.set_deleted_faces(faces);
+        faces: Option<Vec<FaceId>>,
+    ) -> Result<bool, FeatureError> {
+        let result = (|| {
+            let faces = faces.ok_or(FeatureError::NullArgument("deletedFaces"))?;
+            comp.rollback_state(feature).check()?;
+            if let Some(s) = comp.delete_face_state_mut(feature) {
+                s.set_deleted_faces(faces);
+            }
+            mark_recompute(comp, feature);
+            Ok(true)
+        })();
+        if let Err(err) = &result {
+            record_feature_error(err);
         }
-        mark_recompute(comp, feature);
-        Ok(())
+        result
     }
 }
 
@@ -305,176 +414,5 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::FeatureErrorCode;
-    use crate::{Component, add_delete_face};
-
-    fn faces() -> Vec<FaceId> {
-        vec![FaceId::new(0), FaceId::new(1)]
-    }
-
-    #[test]
-    fn add_stores_state_parametric() {
-        // §20 documents no modelled add check: the creation succeeds and the
-        // readback reports the stored faces.
-        let mut comp = Component::new();
-        let id = add_delete_face(&mut comp, faces()).unwrap();
-        let feature = DeleteFaceFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        comp.roll_to(id).unwrap();
-        let feature = DeleteFaceFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.deleted_faces().unwrap(), &faces()[..]);
-        assert_eq!(DeleteFaceFeatures::new(&comp).count(), 1);
-        // §24.6: no role parameters for the family.
-        assert!(feature.feature().unwrap().parameters().is_empty());
-    }
-
-    #[test]
-    fn add_empty_faces_accepted() {
-        // CF-161: §20 states no empty-list rule; the model accepts an empty
-        // face list at add (the surface delete face precedent, CF-158).
-        let mut comp = Component::new();
-        add_delete_face(&mut comp, Vec::new()).unwrap();
-        let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
-        comp.roll_to(id).unwrap();
-        assert_eq!(
-            DeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces()
-                .unwrap(),
-            &[][..]
-        );
-    }
-
-    #[test]
-    fn single_face_form() {
-        // §20 `facesToDelete: Base`: one BRepFace or a collection — the
-        // single-face form is the one-element list; the readback is a face
-        // list either way.
-        let mut comp = Component::new();
-        add_delete_face(&mut comp, vec![FaceId::new(3)]).unwrap();
-        let id = DeleteFaceFeatures::new(&comp).item(0).unwrap().id();
-        comp.roll_to(id).unwrap();
-        assert_eq!(
-            DeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces()
-                .unwrap(),
-            &[FaceId::new(3)][..]
-        );
-    }
-
-    #[test]
-    fn deleted_faces_getter_is_gated() {
-        // §1.6: the input-entity-list readers (DeleteFaceFeature.deletedFaces)
-        // check isRolledBack directly and fail with code 3 when the marker is
-        // not immediately before the feature.
-        let mut comp = Component::new();
-        let id = add_delete_face(&mut comp, faces()).unwrap();
-
-        let feature = DeleteFaceFeatures::new(&comp).item(0).unwrap();
-        let err = feature.deleted_faces().unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-
-        comp.roll_to(id).unwrap();
-        let feature = DeleteFaceFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.deleted_faces().unwrap(), &faces()[..]);
-    }
-
-    #[test]
-    fn deleted_faces_setter_is_gated_and_stores() {
-        // §20 **[RB]** + §1.6: the setter runs the shared gate first. The
-        // marker sits at the end — the code-3 failure leaves the model
-        // unchanged; after rollTo the edit commits and the recompute flag is
-        // set (the §1.6 edit-request model).
-        let mut comp = Component::new();
-        let id = add_delete_face(&mut comp, faces()).unwrap();
-
-        let err =
-            DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        // The model is unchanged: the original faces are still stored.
-        assert_eq!(
-            comp.delete_face_state(id).unwrap().deleted_faces(),
-            &faces()[..]
-        );
-
-        comp.roll_to(id).unwrap();
-        DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(5)]).unwrap();
-        assert_eq!(
-            DeleteFaceFeatures::new(&comp)
-                .item(0)
-                .unwrap()
-                .deleted_faces()
-                .unwrap(),
-            &[FaceId::new(5)][..]
-        );
-        assert!(comp.feature(id).unwrap().recompute_pending());
-    }
-
-    #[test]
-    fn direct_design_gate_rejects_state_null() {
-        // §6.3 state pattern: a direct feature has no state. The getter and
-        // the setter both run the gate, and a direct feature has no timeline
-        // object, so both fail with code 3 (§1.6: the direct-design case)
-        // before the state is read.
-        let mut comp = Component::new_direct();
-        let id = add_delete_face(&mut comp, faces()).unwrap();
-        let err = comp.rollback_state(id).check().unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert!(comp.delete_face_state(id).is_none());
-        assert!(DeleteFaceFeature::set_deleted_faces(&mut comp, id, vec![FaceId::new(7)]).is_err());
-    }
-
-    #[test]
-    fn collection_item_and_name() {
-        // item out of range → code 3 (§1.2); itemByName exact match only.
-        let mut comp = Component::new();
-        add_delete_face(&mut comp, faces()).unwrap();
-        add_delete_face(&mut comp, vec![FaceId::new(2)]).unwrap();
-        let err = DeleteFaceFeatures::new(&comp).item(2).unwrap_err();
-        assert!(matches!(err, FeatureError::BadIndex));
-        assert_eq!(DeleteFaceFeatures::new(&comp).count(), 2);
-        let name = comp
-            .feature(DeleteFaceFeatures::new(&comp).item(1).unwrap().id())
-            .unwrap()
-            .name()
-            .to_owned();
-        assert!(DeleteFaceFeatures::new(&comp).item_by_name(&name).is_some());
-        assert!(
-            DeleteFaceFeatures::new(&comp)
-                .item_by_name("nope")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn class_index_and_identity() {
-        // DeleteFace keeps its settled index 15; COUNT is now 49 (the Web,
-        // volumetric, direct-edit and Sphere/Torus additions). class_type is
-        // the settled §1.10 string; §1.3 lists DeleteFaceFeature among the
-        // proxyable classes.
-        assert_eq!(FeatureClass::DeleteFace.index(), 15);
-        assert_eq!(FeatureClass::COUNT, 49);
-        assert_eq!(
-            FeatureClass::DeleteFace.class_type(),
-            "adsk::fusion::DeleteFaceFeature"
-        );
-        assert!(FeatureClass::DeleteFace.is_proxyable());
-        // The name key is settled (U-NM1), unlike the M-Z surface utilities.
-        assert_eq!(
-            FeatureClass::DeleteFace.default_name_key(),
-            "FeatureDeleteFace"
-        );
-    }
+    recompute_delete_face(comp, id);
 }

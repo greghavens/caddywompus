@@ -1,29 +1,44 @@
 //! Automatic dimensioning, sheet tidy-up and automatic view breaks (drawing spec §10.2, §13.4,
 //! §13.5).
 //!
-//! Auto-dimension works on the key points of a view's visible curves (line and arc ends,
-//! circle and arc centres, and the extreme points of round curves where their tangent runs
-//! across the measuring axis). Each strategy turns them into associative dimensions:
-//! dimensions refer to curves, so they follow later design changes like hand-made ones.
+//! Auto-dimension works on the view geometry as drawn on the sheet, in paper units
+//! (millimetres on ISO drawings, inches on ASME drawings; the view scale is applied). A run
+//! dimensions a view chain (a base view and the views projected from it) like this:
+//!
+//! 1. The strategy picks a *recipe*: which candidate generators run and how many dimensions
+//!    are placed (the slider).
+//! 2. Each view's visible curves are split into *point groups*: every loop (curves joined end
+//!    to end) and every set of collinear lines. A point group's key points (line and arc ends,
+//!    arc and circle centres, and the tangency points of round curves) are grouped along each
+//!    axis.
+//! 3. The generators propose candidate dimensions; modifiers then move each candidate's
+//!    priority by one step or put it in another zone. Green candidates are placed, yellow ones
+//!    are optional and not placed, red ones are excluded.
+//! 4. Candidates are sorted by zone, then by priority (higher first), and the first green
+//!    ones are placed, at most as many as the slider says, over the whole chain.
+//! 5. When the arrange switch of the design kind is on, the rows are spread out.
+//!
+//! Dimensions refer to curves, so they follow later design changes like hand-made ones.
 
 use cw_math::{Point2, Vector2};
 
-use crate::dimension::{AttachRole, Attachment, DimensionKind, DimensionStyle};
+use crate::dimension::{DimensionKind, DimensionStyle};
 use crate::drawing::{Drawing, EntityId, SheetId, ViewId};
-use crate::enums::{DatumPositionsTypes, DimensionStrategyTypes, DrawingStandardTypes, ViewTypes};
+use crate::enums::{
+    DatumPositionsTypes, DimensionStrategyTypes, DrawingStandardTypes, DrawingUnitTypes,
+    SheetSizes, ViewTypes,
+};
 use crate::error::{DrawingError, DrawingResult, EngineStatus, check_status};
-use crate::geometry2d::ViewGeometry;
-use crate::view::CurveRef;
+use crate::preferences::{AutoDimensionPreferences, AutomationPreferences, ViewFitTypes};
 
 /// Distance (mm, paper) kept between parallel rows of dimensions when they are arranged:
 /// 0.375 inch.
 pub const ROW_PITCH_MM: f64 = 9.525;
-/// Shortest leader (mm, paper) of a radius or diameter dimension after tidy-up: 0.75 inch.
+/// Shortest leader (mm, paper) of a radius or diameter dimension after arranging: 0.75 inch.
 pub const MIN_LEADER_MM: f64 = 19.05;
-/// Angle of the leader of an automatic diameter dimension.
-pub const DIAMETER_LEADER_ANGLE: f64 = std::f64::consts::FRAC_PI_6;
-/// Samples per curve of the symmetry test.
-const SYMMETRY_SAMPLES: u32 = 24;
+
+/// Distance (paper units) below which two points or coordinates are the same.
+pub const LINEAR_TOLERANCE: f64 = 1e-6;
 
 /// Auto-break: a stretch must cover this share of the view's length to count (percent).
 pub const MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE: f64 = 10.0;
@@ -33,14 +48,94 @@ pub const MINIMUM_TOTAL_BREAK_PERCENTAGE: f64 = 25.0;
 pub const FINAL_ASPECT_RATIO: f64 = 1.0;
 /// Auto-break: cells along the longest view of a chain.
 const BREAK_CELLS: f64 = 512.0;
+/// Automatic drawing creation: the long side is shortened to this multiple of the short side.
+pub const AUTOMATIC_FINAL_ASPECT_RATIO: f64 = 4.0;
+/// Automatic drawing creation: share the counted stretches must cover together (percent).
+pub const AUTOMATIC_MINIMUM_TOTAL_BREAK_PERCENTAGE: f64 = 75.0;
+/// Automatic drawing creation: share one stretch must cover to count (percent).
+pub const AUTOMATIC_MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE: f64 = 30.0;
 
-/// The gap (mm) left between the two halves of a break: 6 mm on metric drawings, 6 mm
-/// expressed in inches (0.2362204724 in) on inch drawings.
+/// The thresholds of one auto-break run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BreakLimits {
+    /// The long side is shortened to this multiple of the short side.
+    pub final_aspect_ratio: f64,
+    /// Share the counted stretches must cover together (percent).
+    pub minimum_total_percentage: f64,
+    /// Share one stretch must cover to count (percent).
+    pub minimum_individual_percentage: f64,
+}
+
+impl BreakLimits {
+    /// The limits of [`Drawing::auto_break`] on a sheet.
+    pub const SHEET: Self = Self {
+        final_aspect_ratio: FINAL_ASPECT_RATIO,
+        minimum_total_percentage: MINIMUM_TOTAL_BREAK_PERCENTAGE,
+        minimum_individual_percentage: MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE,
+    };
+    /// The stricter limits automatic drawing creation uses.
+    pub const AUTOMATIC: Self = Self {
+        final_aspect_ratio: AUTOMATIC_FINAL_ASPECT_RATIO,
+        minimum_total_percentage: AUTOMATIC_MINIMUM_TOTAL_BREAK_PERCENTAGE,
+        minimum_individual_percentage: AUTOMATIC_MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE,
+    };
+}
+
+/// Break gap of drawings measured in millimetres (mm).
+pub const ISO_BREAK_GAP: f64 = 6.0;
+/// Break gap of drawings measured in inches (in).
+pub const ASME_BREAK_GAP: f64 = 0.236_220_472_4;
+
+/// The gap (paper mm) left between the two halves of a break. The drawing's unit picks the
+/// value, whatever its standard: [`ASME_BREAK_GAP`] inches on inch drawings,
+/// [`ISO_BREAK_GAP`] millimetres otherwise.
 #[must_use]
-pub fn break_gap_mm(standard: DrawingStandardTypes) -> f64 {
-    match standard {
-        DrawingStandardTypes::Iso => 6.0,
-        DrawingStandardTypes::Asme => 0.236_220_472_4 * 25.4,
+pub fn break_gap_mm(units: DrawingUnitTypes) -> f64 {
+    match units {
+        DrawingUnitTypes::Inch => ASME_BREAK_GAP * crate::units::MM_PER_INCH,
+        DrawingUnitTypes::Millimeter => ISO_BREAK_GAP,
+    }
+}
+
+/// The kind of design a view shows; each kind has its own auto-dimension preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AutoDimensionModelType {
+    /// The main assembly.
+    MainAssembly,
+    /// A sub-assembly.
+    SubAssembly,
+    /// A single part.
+    Component,
+    /// A sheet-metal part in its folded state.
+    FoldedModel,
+    /// The flat pattern of a sheet-metal part.
+    FlatPattern,
+}
+
+impl AutomationPreferences {
+    /// The auto-dimension preferences of a kind of design.
+    #[must_use]
+    pub fn auto_dimension_preferences_for(
+        &self,
+        model_type: AutoDimensionModelType,
+    ) -> &AutoDimensionPreferences {
+        match model_type {
+            AutoDimensionModelType::MainAssembly => {
+                &self.main_assembly_preferences.auto_dimension_preferences
+            }
+            AutoDimensionModelType::SubAssembly => {
+                &self.sub_assembly_preferences.auto_dimension_preferences
+            }
+            AutoDimensionModelType::Component => {
+                &self.component_preferences.auto_dimension_preferences
+            }
+            AutoDimensionModelType::FoldedModel => {
+                &self.folded_model_preferences.auto_dimension_preferences
+            }
+            AutoDimensionModelType::FlatPattern => {
+                &self.flat_pattern_preferences.auto_dimension_preferences
+            }
+        }
     }
 }
 
@@ -103,168 +198,19 @@ pub fn datum_applicable(strategy: DimensionStrategyTypes) -> bool {
     )
 }
 
-/// A key point of a view and how to attach to it.
-#[derive(Clone, Copy, Debug)]
-struct KeyPoint {
-    at: Attachment,
-    p: Point2,
-}
-
-/// A round curve of a view: the curve, its centre and radius (paper mm), and whether it is
-/// a full circle.
-type RoundCurve = (CurveRef, Point2, f64, bool);
-
-/// The key points of a view's visible curves, plus the round curves (with centre and radius).
-fn key_points(drawing: &Drawing, view: ViewId) -> DrawingResult<(Vec<KeyPoint>, Vec<RoundCurve>)> {
-    let v = drawing.view(view)?;
-    let mut pts = Vec::new();
-    let mut rounds = Vec::new();
-    for c in v.curves().iter().filter(|c| c.is_visible()) {
-        let r = CurveRef {
-            view,
-            handle: c.handle(),
-        };
-        let g = c.geometry();
-        let mut push = |role: AttachRole| {
-            if let Some(p) = match role {
-                AttachRole::Start => g.start_point(),
-                AttachRole::End => g.end_point(),
-                AttachRole::Center => g.center(),
-                AttachRole::Mid => g.mid_point(),
-                AttachRole::Parameter(t) => g.point_at(t),
-            } {
-                pts.push(KeyPoint {
-                    at: Attachment { curve: r, role },
-                    p,
-                });
-            }
-        };
-        match g {
-            ViewGeometry::Line { .. } | ViewGeometry::Polyline { .. } => {
-                push(AttachRole::Start);
-                push(AttachRole::End);
-            }
-            ViewGeometry::Arc {
-                center,
-                radius,
-                start_angle,
-                end_angle,
-            } => {
-                push(AttachRole::Start);
-                push(AttachRole::End);
-                push(AttachRole::Center);
-                // Quadrant points inside the sweep (tangent across an axis).
-                for k in 0..8 {
-                    let a = f64::from(k) * std::f64::consts::FRAC_PI_2;
-                    if a > *start_angle + 1e-9 && a < *end_angle - 1e-9 {
-                        push(AttachRole::Parameter(
-                            (a - start_angle) / (end_angle - start_angle),
-                        ));
-                    }
-                }
-                rounds.push((r, *center, *radius, false));
-            }
-            ViewGeometry::Circle { center, radius } => {
-                push(AttachRole::Center);
-                for k in 0..4 {
-                    push(AttachRole::Parameter(f64::from(k) / 4.0));
-                }
-                rounds.push((r, *center, *radius, true));
-            }
-            ViewGeometry::Ellipse { .. } | ViewGeometry::Spline { .. } => {
-                push(AttachRole::Start);
-                push(AttachRole::End);
-            }
-        }
-    }
-    Ok((pts, rounds))
-}
-
-/// Distinct coordinate values along one axis with a representative key point each, sorted
-/// ascending.
-fn distinct(points: &[KeyPoint], along_x: bool) -> Vec<KeyPoint> {
-    let coord = |k: &KeyPoint| if along_x { k.p.x } else { k.p.y };
-    let mut sorted: Vec<KeyPoint> = points.to_vec();
-    sorted.sort_by(|a, b| coord(a).total_cmp(&coord(b)));
-    let mut out: Vec<KeyPoint> = Vec::new();
-    for k in sorted {
-        if out
-            .last()
-            .is_none_or(|l| (coord(&k) - coord(l)).abs() > 1e-3)
-        {
-            out.push(k);
-        }
-    }
-    out
-}
-
-/// Whether a view's visible curves are mirror-symmetric about the vertical (`mirror_x`) or
-/// horizontal centre line of their extent: every sample of every curve, mirrored, lies on
-/// some visible curve.
-fn symmetric(drawing: &Drawing, view: ViewId, mirror_x: bool) -> bool {
-    let Ok(v) = drawing.view(view) else {
-        return false;
-    };
-    let Some((lo, hi)) = v.extent_mm() else {
-        return false;
-    };
-    let tol = 1e-4 * lo.distance_to(hi) + 1e-6;
-    let curves: Vec<&ViewGeometry> = v
-        .curves()
-        .iter()
-        .filter(|c| c.is_visible())
-        .map(|c| c.geometry())
-        .collect();
-    let mirror = |p: Point2| {
-        if mirror_x {
-            Point2::new(lo.x + hi.x - p.x, p.y)
-        } else {
-            Point2::new(p.x, lo.y + hi.y - p.y)
-        }
-    };
-    curves.iter().all(|g| {
-        (0..=SYMMETRY_SAMPLES).all(|i| {
-            g.point_at(f64::from(i) / f64::from(SYMMETRY_SAMPLES))
-                .is_none_or(|p| {
-                    let m = mirror(p);
-                    curves.iter().any(|h| h.distance_to(m) <= tol)
-                })
-        })
-    })
-}
-
-/// Where dimension rows go for a view.
-struct Layout {
-    lo: Point2,
-    hi: Point2,
-    style: DimensionStyle,
-    /// Horizontal rows go below (true) or above the view.
-    below: bool,
-    /// Vertical rows go left (true) or right of the view.
-    left: bool,
-}
-
-impl Layout {
-    /// Placement of the `k`-th horizontal row.
-    fn row(&self, k: usize, x: f64) -> Point2 {
-        let d = self.style.row_spacing + ROW_PITCH_MM * k as f64;
-        if self.below {
-            Point2::new(x, self.lo.y - d)
-        } else {
-            Point2::new(x, self.hi.y + d)
-        }
-    }
-
-    /// Placement of the `k`-th vertical column.
-    fn column(&self, k: usize, y: f64) -> Point2 {
-        let d = self.style.row_spacing + ROW_PITCH_MM * k as f64;
-        if self.left {
-            Point2::new(self.lo.x - d, y)
-        } else {
-            Point2::new(self.hi.x + d, y)
-        }
-    }
-}
+/// Every standard sheet size, smallest first per standard.
+pub(crate) const STANDARD_SIZES: [SheetSizes; 10] = [
+    SheetSizes::A4Iso,
+    SheetSizes::A3Iso,
+    SheetSizes::A2Iso,
+    SheetSizes::A1Iso,
+    SheetSizes::A0Iso,
+    SheetSizes::AAsme,
+    SheetSizes::BAsme,
+    SheetSizes::CAsme,
+    SheetSizes::DAsme,
+    SheetSizes::EAsme,
+];
 
 impl Drawing {
     /// A fresh auto-dimension input.
@@ -275,99 +221,67 @@ impl Drawing {
 
     /// The view chain auto-dimension works on: the base view of the given (or chosen) view and
     /// every view projected from it.
-    fn auto_dimension_chain(
+    /// The base view of the chain to dimension: that of the input's view, or the only chain
+    /// on the sheet; none for a perspective view.
+    fn auto_dimension_base(
         &self,
         sheet: SheetId,
         input: &AutoDimensionInput,
-    ) -> DrawingResult<Vec<ViewId>> {
+    ) -> DrawingResult<Option<ViewId>> {
         let views = &self.sheet(sheet)?.content.views;
-        let target = match input.view {
-            Some(v) => Some(v),
-            None => {
-                let bases: Vec<ViewId> = views
-                    .iter()
-                    .filter(|v| v.view_type() == ViewTypes::Base)
-                    .map(|v| v.id())
-                    .collect();
-                if views.len() >= 2 || bases.len() == 1 {
-                    bases.first().copied()
-                } else {
-                    None
+        let top = |mut v: ViewId| -> DrawingResult<ViewId> {
+            while let Some(p) = self.view(v)?.parent() {
+                v = p;
+            }
+            Ok(v)
+        };
+        let base = match input.view {
+            Some(v) => {
+                if !views.iter().any(|w| w.id() == v) {
+                    return Ok(None);
                 }
+                top(v)?
+            }
+            None => {
+                let mut roots: Vec<ViewId> = Vec::new();
+                for v in views {
+                    let r = top(v.id())?;
+                    if !roots.contains(&r) {
+                        roots.push(r);
+                    }
+                }
+                if roots.len() != 1 {
+                    return Ok(None);
+                }
+                roots[0]
             }
         };
-        let Some(mut target) = target else {
-            return Ok(Vec::new());
-        };
-        if !views.iter().any(|v| v.id() == target) {
-            return Ok(Vec::new());
+        if self.view(base)?.view_type() == ViewTypes::Perspective {
+            return Ok(None);
         }
-        while let Some(p) = self.view(target)?.parent() {
-            target = p;
-        }
-        if self.view(target)?.view_type() == ViewTypes::Perspective {
-            return Ok(Vec::new());
-        }
-        let mut chain = vec![target];
-        let mut i = 0;
-        while i < chain.len() {
-            let id = chain[i];
-            chain.extend(
-                views
-                    .iter()
-                    .filter(|v| v.parent() == Some(id))
-                    .map(|v| v.id()),
-            );
-            i += 1;
-        }
-        Ok(chain)
+        Ok(Some(base))
     }
 
-    /// The strategy `Automatic` resolves to for a view: the drawing's preference for the
-    /// design kind; when that is automatic too, ordinate for flat patterns, otherwise
-    /// symmetric with baseline for a symmetric view and baseline for the rest.
-    fn resolve_strategy(&self, view: ViewId) -> DimensionStrategyTypes {
-        let flat = self
-            .view(view)
-            .is_ok_and(|v| v.view_type() == ViewTypes::FlatPattern);
-        let prefs = &self.automation;
-        let assembly = self
-            .reference
-            .as_ref()
-            .is_some_and(|r| !r.model.components(r.configuration.as_deref()).is_empty());
-        let preferred = if flat {
-            prefs
-                .flat_pattern_preferences
-                .auto_dimension_preferences
-                .dimension_strategy_type
-        } else if assembly {
-            prefs
-                .main_assembly_preferences
-                .auto_dimension_preferences
-                .dimension_strategy_type
-        } else {
-            prefs
-                .component_preferences
-                .auto_dimension_preferences
-                .dimension_strategy_type
-        };
-        if preferred != DimensionStrategyTypes::Automatic {
-            return preferred;
-        }
-        if flat {
-            return DimensionStrategyTypes::Ordinate;
-        }
-        if symmetric(self, view, true) || symmetric(self, view, false) {
-            DimensionStrategyTypes::SymmetricWithBaseline
-        } else {
-            DimensionStrategyTypes::Baseline
-        }
+    /// The kind of design a view shows: the kind its chain's root recorded when it was made
+    /// or limited to components; without a record, a flat-pattern view shows the flat
+    /// pattern; a view limited to one component shows a component (a folded model when the
+    /// component is sheet metal), to several a sub-assembly; a view of the whole design
+    /// shows the folded model of a sheet-metal design, the main assembly of a design with
+    /// components, and otherwise a component.
+    pub fn view_model_type(&self, view: ViewId) -> DrawingResult<AutoDimensionModelType> {
+        let root = self.root_of(self.view(view)?);
+        Ok(root
+            .source
+            .unwrap_or_else(|| self.design_kind_of(root.view_type(), root.components.as_deref())))
     }
 
-    /// Adds automatic dimensions to a view chain (§13.4). The target is the input's view, or
-    /// with none given the first base view when the sheet has two or more views, or the only
-    /// base view. A projected view stands for its whole chain; perspective views get nothing.
-    /// Earlier automatic dimensions of the chain are replaced. Returns true whenever the run
+    /// Adds automatic dimensions to a view chain. The chain is that of the input's view, or
+    /// with none given the sheet's only chain (nothing when the sheet holds several);
+    /// perspective views get nothing. Every recipe is run on the chain; the recipe of the
+    /// input's strategy is kept (the automatic strategy keeps the design kind's preferred
+    /// one, or the engine's choice), measured from the input's datum corner when the
+    /// strategy uses one. Dimensions already on the chain stay and count first; new ones
+    /// follow in rank order while the recipe's slider allows. Returns true whenever the run
     /// ends normally, also when nothing was dimensioned.
     pub fn auto_dimension(
         &mut self,
@@ -379,280 +293,13 @@ impl Drawing {
                 "the auto-dimension input is missing",
             ));
         };
-        let chain = self.auto_dimension_chain(sheet, input)?;
-        for view in chain {
-            let strategy = if input.strategy == DimensionStrategyTypes::Automatic {
-                self.resolve_strategy(view)
-            } else {
-                input.strategy
-            };
-            let datum = if datum_applicable(strategy) {
-                Some(input.datum)
-            } else {
-                None
-            };
-            self.sheet_mut(sheet)?
-                .content
-                .dimensions
-                .retain(|d| !(d.automatic && d.view == view));
-            self.dimension_view(
-                sheet,
-                view,
-                strategy,
-                datum,
-                input.strategy == DimensionStrategyTypes::Automatic,
-            )?;
-        }
+        let Some(base) = self.auto_dimension_base(sheet, input)? else {
+            return Ok(true);
+        };
+        let change = crate::ade_command::strategy_of(input.strategy);
+        let datum = datum_applicable(input.strategy).then_some(input.datum as i32);
+        self.run_auto_dimension_command(sheet, base, change, datum)?;
         Ok(true)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn dimension_view(
-        &mut self,
-        sheet: SheetId,
-        view: ViewId,
-        strategy: DimensionStrategyTypes,
-        datum: Option<DatumPositionsTypes>,
-        extras: bool,
-    ) -> DrawingResult<()> {
-        let (pts, rounds) = key_points(self, view)?;
-        let Some((lo, hi)) = self.view(view)?.extent_mm() else {
-            return Ok(());
-        };
-        if pts.is_empty() {
-            return Ok(());
-        }
-        let corner = datum.unwrap_or(DatumPositionsTypes::BottomLeft);
-        let from_left = matches!(
-            corner,
-            DatumPositionsTypes::BottomLeft | DatumPositionsTypes::TopLeft
-        );
-        let from_bottom = matches!(
-            corner,
-            DatumPositionsTypes::BottomLeft | DatumPositionsTypes::BottomRight
-        );
-        let layout = Layout {
-            lo,
-            hi,
-            style: DimensionStyle::of(self.standard()),
-            below: from_bottom,
-            left: from_left,
-        };
-        let xs = distinct(&pts, true);
-        let ys = distinct(&pts, false);
-        let mut new: Vec<(DimensionKind, Point2)> = Vec::new();
-        let linear = |a: KeyPoint, b: KeyPoint, horizontal: bool| DimensionKind::Linear {
-            start: a.at,
-            end: b.at,
-            aligned: false,
-            horizontal,
-        };
-        // Runs start at the datum end.
-        let ordered = |v: &[KeyPoint], forward: bool| -> Vec<KeyPoint> {
-            let mut v = v.to_vec();
-            if !forward {
-                v.reverse();
-            }
-            v
-        };
-        let xr = ordered(&xs, from_left);
-        let yr = ordered(&ys, from_bottom);
-        let mut h_rows = 0;
-        let mut v_cols = 0;
-        let overall =
-            |new: &mut Vec<(DimensionKind, Point2)>, h_rows: &mut usize, v_cols: &mut usize| {
-                if xs.len() >= 2 {
-                    let (a, b) = (xs[0], xs[xs.len() - 1]);
-                    new.push((
-                        linear(a, b, true),
-                        layout.row(*h_rows, 0.5 * (a.p.x + b.p.x)),
-                    ));
-                    *h_rows += 1;
-                }
-                if ys.len() >= 2 {
-                    let (a, b) = (ys[0], ys[ys.len() - 1]);
-                    new.push((
-                        linear(a, b, false),
-                        layout.column(*v_cols, 0.5 * (a.p.y + b.p.y)),
-                    ));
-                    *v_cols += 1;
-                }
-            };
-        let baseline =
-            |new: &mut Vec<(DimensionKind, Point2)>, h_rows: &mut usize, v_cols: &mut usize| {
-                for b in xr.iter().skip(1) {
-                    new.push((
-                        linear(xr[0], *b, true),
-                        layout.row(*h_rows, 0.5 * (xr[0].p.x + b.p.x)),
-                    ));
-                    *h_rows += 1;
-                }
-                for b in yr.iter().skip(1) {
-                    new.push((
-                        linear(yr[0], *b, false),
-                        layout.column(*v_cols, 0.5 * (yr[0].p.y + b.p.y)),
-                    ));
-                    *v_cols += 1;
-                }
-            };
-        let chain =
-            |new: &mut Vec<(DimensionKind, Point2)>, h_rows: &mut usize, v_cols: &mut usize| {
-                for w in xr.windows(2) {
-                    new.push((
-                        linear(w[0], w[1], true),
-                        layout.row(*h_rows, 0.5 * (w[0].p.x + w[1].p.x)),
-                    ));
-                }
-                for w in yr.windows(2) {
-                    new.push((
-                        linear(w[0], w[1], false),
-                        layout.column(*v_cols, 0.5 * (w[0].p.y + w[1].p.y)),
-                    ));
-                }
-                *h_rows += 1;
-                *v_cols += 1;
-            };
-        let ordinate =
-            |new: &mut Vec<(DimensionKind, Point2)>, h_rows: &mut usize, v_cols: &mut usize| {
-                for b in &xr {
-                    new.push((
-                        DimensionKind::Ordinate {
-                            point: b.at,
-                            datum: xr[0].at,
-                            along_x: true,
-                        },
-                        layout.row(*h_rows, b.p.x),
-                    ));
-                }
-                for b in &yr {
-                    new.push((
-                        DimensionKind::Ordinate {
-                            point: b.at,
-                            datum: yr[0].at,
-                            along_x: false,
-                        },
-                        layout.column(*v_cols, b.p.y),
-                    ));
-                }
-                *h_rows += 1;
-                *v_cols += 1;
-            };
-        let symmetric_pairs =
-            |new: &mut Vec<(DimensionKind, Point2)>, h_rows: &mut usize, v_cols: &mut usize| {
-                let cx = 0.5 * (lo.x + hi.x);
-                let cy = 0.5 * (lo.y + hi.y);
-                let mut pairs = |v: &[KeyPoint], along_x: bool, rows: &mut usize| {
-                    let c = if along_x { cx } else { cy };
-                    let coord = |k: &KeyPoint| if along_x { k.p.x } else { k.p.y };
-                    // Outermost pairs first, so the widest ends up farthest out last.
-                    let mut found = Vec::new();
-                    for a in v.iter().filter(|k| coord(k) < c - 1e-3) {
-                        if let Some(b) = v
-                            .iter()
-                            .find(|k| (coord(k) - (2.0 * c - coord(a))).abs() <= 1e-3)
-                        {
-                            found.push((*a, *b));
-                        }
-                    }
-                    found.sort_by(|p, q| {
-                        (coord(&p.1) - coord(&p.0)).total_cmp(&(coord(&q.1) - coord(&q.0)))
-                    });
-                    for (a, b) in found {
-                        let at = if along_x {
-                            layout.row(*rows, cx)
-                        } else {
-                            layout.column(*rows, cy)
-                        };
-                        new.push((linear(a, b, along_x), at));
-                        *rows += 1;
-                    }
-                };
-                if symmetric(self, view, true) {
-                    pairs(&xs, true, h_rows);
-                }
-                if symmetric(self, view, false) {
-                    pairs(&ys, false, v_cols);
-                }
-            };
-        match strategy {
-            DimensionStrategyTypes::Overall => overall(&mut new, &mut h_rows, &mut v_cols),
-            DimensionStrategyTypes::Baseline => baseline(&mut new, &mut h_rows, &mut v_cols),
-            DimensionStrategyTypes::Chain => chain(&mut new, &mut h_rows, &mut v_cols),
-            DimensionStrategyTypes::Ordinate => ordinate(&mut new, &mut h_rows, &mut v_cols),
-            DimensionStrategyTypes::Symmetric => {
-                symmetric_pairs(&mut new, &mut h_rows, &mut v_cols)
-            }
-            DimensionStrategyTypes::SymmetricWithBaseline => {
-                symmetric_pairs(&mut new, &mut h_rows, &mut v_cols);
-                baseline(&mut new, &mut h_rows, &mut v_cols);
-            }
-            DimensionStrategyTypes::SymmetricWithOrdinate => {
-                ordinate(&mut new, &mut h_rows, &mut v_cols);
-                symmetric_pairs(&mut new, &mut h_rows, &mut v_cols);
-            }
-            DimensionStrategyTypes::Automatic => {}
-        }
-        let rounds_too = matches!(
-            strategy,
-            DimensionStrategyTypes::Baseline
-                | DimensionStrategyTypes::Ordinate
-                | DimensionStrategyTypes::SymmetricWithOrdinate
-        ) || extras;
-        if extras {
-            overall(&mut new, &mut h_rows, &mut v_cols);
-        }
-        if rounds_too {
-            // Full circles get a diameter with its leader at 30 degrees, arcs a radius
-            // through their middle; concentric repeats are dimensioned once.
-            let mut seen: Vec<(Point2, f64)> = Vec::new();
-            for (c, center, r, full) in &rounds {
-                if seen
-                    .iter()
-                    .any(|(p, q)| p.distance_to(*center) < 1e-3 && (q - r).abs() < 1e-3)
-                {
-                    continue;
-                }
-                seen.push((*center, *r));
-                if *full {
-                    let dir =
-                        Vector2::new(DIAMETER_LEADER_ANGLE.cos(), DIAMETER_LEADER_ANGLE.sin());
-                    new.push((
-                        DimensionKind::Diameter { curve: *c },
-                        *center + dir * (r + MIN_LEADER_MM),
-                    ));
-                } else if let Some(mid) = self
-                    .view(view)?
-                    .curve(c.handle)
-                    .and_then(|k| k.geometry().mid_point())
-                {
-                    let dir = (mid - *center).try_normalized().unwrap_or(Vector2::X);
-                    new.push((
-                        DimensionKind::Radius { curve: *c },
-                        *center + dir * (r + MIN_LEADER_MM),
-                    ));
-                }
-            }
-        }
-        for (kind, at) in new {
-            if !self.dimension_is_useful(&kind) {
-                continue;
-            }
-            self.push_dimension(sheet, view, kind, at, true)?;
-        }
-        Ok(())
-    }
-
-    /// A dimension whose value is zero (two key points on one coordinate) is not added.
-    fn dimension_is_useful(&self, kind: &DimensionKind) -> bool {
-        match kind {
-            DimensionKind::Linear { start, end, .. } => {
-                match (self.attachment_point(start), self.attachment_point(end)) {
-                    (Some(a), Some(b)) => a.distance_to(b) > 1e-6,
-                    _ => false,
-                }
-            }
-            _ => true,
-        }
     }
 
     /// Moves a view and everything placed relative to it (its dependent views, dimensions and
@@ -717,20 +364,64 @@ impl Drawing {
         Ok(())
     }
 
-    /// Re-lays-out a sheet (§10.2, §13.5): automatic dimensions that were not moved by hand
-    /// are arranged in rows outside their view, at least [`ROW_PITCH_MM`] apart and shortest
-    /// first; radius and diameter texts move out to at least [`MIN_LEADER_MM`]; views are
-    /// scaled down to fit the drawing area when they do not, and the view chains are nested
-    /// side by side, one text height apart, centred in the area above the title block.
+    /// The design kind whose preferences drive a sheet's tidy-up: that of its first view
+    /// (a component when it has none).
+    fn sheet_model_type(&self, sheet: SheetId) -> DrawingResult<AutoDimensionModelType> {
+        match self
+            .sheet(sheet)?
+            .content
+            .views
+            .iter()
+            .find(|v| v.parent().is_none())
+        {
+            Some(v) => self.view_model_type(v.id()),
+            None => Ok(AutoDimensionModelType::Component),
+        }
+    }
+
+    /// Re-lays-out a sheet (§10.2, §13.5) in three steps, each run only when its switch in
+    /// the auto-dimension preferences of the sheet's design kind is on:
+    ///
+    /// 1. arrange: automatic dimensions that were not moved by hand are put in rows outside
+    ///    their view, [`ROW_PITCH_MM`] apart and shortest first; radius and diameter texts
+    ///    move out to at least [`MIN_LEADER_MM`];
+    /// 2. auto-scale: views that do not fit the drawing area are scaled down to a standard
+    ///    scale, or the sheet moves to a bigger standard size, as the fit option says (after
+    ///    a scale change the rows are arranged again when step 1 is on);
+    /// 3. auto-nest: the view chains are placed side by side, one text height apart,
+    ///    centred in the area above the title block.
+    ///
     /// Returns true.
     pub fn tidy_up(&mut self, sheet: SheetId) -> DrawingResult<bool> {
-        self.arrange_dimensions(sheet)?;
-        self.fit_and_nest(sheet)?;
-        self.arrange_dimensions(sheet)?;
+        let model_type = self.sheet_model_type(sheet)?;
+        let prefs = *self.automation.auto_dimension_preferences_for(model_type);
+        self.tidy_up_with(sheet, &prefs)?;
         Ok(true)
     }
 
-    fn arrange_dimensions(&mut self, sheet: SheetId) -> DrawingResult<()> {
+    /// [`tidy_up`](Self::tidy_up) with the switches of given preferences.
+    pub(crate) fn tidy_up_with(
+        &mut self,
+        sheet: SheetId,
+        prefs: &AutoDimensionPreferences,
+    ) -> DrawingResult<()> {
+        if prefs.is_arrange_dimensions_enabled {
+            self.arrange_dimensions(sheet, None)?;
+        }
+        if prefs.is_auto_scale_views_enabled
+            && self.fit_views(sheet, prefs.view_fit_type)?
+            && prefs.is_arrange_dimensions_enabled
+        {
+            self.arrange_dimensions(sheet, None)?;
+        }
+        if prefs.is_auto_nest_views_enabled {
+            self.nest_views(sheet)?;
+        }
+        Ok(())
+    }
+
+    /// Arranges the automatic dimensions of some views (all views of the sheet with none).
+    fn arrange_dimensions(&mut self, sheet: SheetId, only: Option<&[ViewId]>) -> DrawingResult<()> {
         let style = DimensionStyle::of(self.standard());
         let views: Vec<ViewId> = self
             .sheet(sheet)?
@@ -738,11 +429,13 @@ impl Drawing {
             .views
             .iter()
             .map(|v| v.id())
+            .filter(|v| only.is_none_or(|o| o.contains(v)))
             .collect();
         for view in views {
             let Some((lo, hi)) = self.view(view)?.extent_mm() else {
                 continue;
             };
+            let spacing = style.spacing(self.view(view)?.effective_scale());
             let mid = lo.midpoint(hi);
             // (id, measured paper length, horizontal row?, below/left?)
             let mut rows: Vec<(EntityId, f64, bool, bool)> = Vec::new();
@@ -801,7 +494,7 @@ impl Drawing {
                             k += 1;
                             r
                         };
-                        let off = style.row_spacing + ROW_PITCH_MM * row as f64;
+                        let off = spacing + ROW_PITCH_MM * row as f64;
                         let d = self.dimension_mut(*id)?;
                         d.placement = match (horizontal, side) {
                             (true, true) => Point2::new(d.placement.x, lo.y - off),
@@ -817,8 +510,8 @@ impl Drawing {
                 let curve = d.curves()[0];
                 let Some(g) = self
                     .view(curve.view)?
-                    .curve(curve.handle)
-                    .map(|c| c.geometry().clone())
+                    .attached(curve.handle)
+                    .map(|(g, _)| g.clone())
                 else {
                     continue;
                 };
@@ -826,8 +519,8 @@ impl Drawing {
                     continue;
                 };
                 let dir = (d.placement - c).try_normalized().unwrap_or(Vector2::new(
-                    DIAMETER_LEADER_ANGLE.cos(),
-                    DIAMETER_LEADER_ANGLE.sin(),
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::FRAC_1_SQRT_2,
                 ));
                 if d.placement.distance_to(c) < r + MIN_LEADER_MM {
                     self.dimension_mut(id)?.placement = c + dir * (r + MIN_LEADER_MM);
@@ -858,28 +551,23 @@ impl Drawing {
         Ok(crate::geometry2d::extent_of(&pts))
     }
 
-    fn fit_and_nest(&mut self, sheet: SheetId) -> DrawingResult<()> {
-        let frame = self.sheet_frame(sheet)?;
-        let tb_top = match self.sheet_title_block(sheet)? {
-            Some(def) => frame.frame_lo.y + def.size_mm().1,
-            None => frame.frame_lo.y,
-        };
-        let pad = crate::render::Painter::new(self).text_height();
-        let area_lo = Point2::new(frame.frame_lo.x + pad, tb_top + pad);
-        let area_hi = Point2::new(frame.frame_hi.x - pad, frame.frame_hi.y - pad);
-        let roots: Vec<ViewId> = self
+    /// The root views of a sheet.
+    fn root_views(&self, sheet: SheetId) -> DrawingResult<Vec<ViewId>> {
+        Ok(self
             .sheet(sheet)?
             .content
             .views
             .iter()
             .filter(|v| v.parent().is_none())
             .map(|v| v.id())
-            .collect();
-        if roots.is_empty() {
-            return Ok(());
-        }
-        let chain_of = |d: &Drawing, root: ViewId| -> DrawingResult<Vec<ViewId>> {
-            let views = &d.sheet(sheet)?.content.views;
+            .collect())
+    }
+
+    /// The paper boxes of the sheet's view chains, with their root views.
+    fn chain_boxes(&self, sheet: SheetId) -> DrawingResult<Vec<(ViewId, Point2, Point2)>> {
+        let views = &self.sheet(sheet)?.content.views;
+        let mut out = Vec::new();
+        for root in self.root_views(sheet)? {
             let mut chain = vec![root];
             let mut i = 0;
             while i < chain.len() {
@@ -892,18 +580,34 @@ impl Drawing {
                 );
                 i += 1;
             }
-            Ok(chain)
-        };
-        let measure_all = |d: &Drawing| -> DrawingResult<Vec<(ViewId, Point2, Point2)>> {
-            let mut out = Vec::new();
-            for r in &roots {
-                if let Some((lo, hi)) = d.chain_box(sheet, &chain_of(d, *r)?)? {
-                    out.push((*r, lo, hi));
-                }
+            if let Some((lo, hi)) = self.chain_box(sheet, &chain)? {
+                out.push((root, lo, hi));
             }
-            Ok(out)
+        }
+        Ok(out)
+    }
+
+    /// The drawing area of a sheet (inside the frame, above the title block, one text
+    /// height in) and that text height.
+    fn drawing_area(&self, sheet: SheetId) -> DrawingResult<(Point2, Point2, f64)> {
+        let frame = self.sheet_frame(sheet)?;
+        let tb_top = match self.sheet_title_block(sheet)? {
+            Some(def) => frame.frame_lo.y + def.size_mm().1,
+            None => frame.frame_lo.y,
         };
-        let boxes = measure_all(self)?;
+        let pad = crate::render::Painter::new(self).text_height();
+        Ok((
+            Point2::new(frame.frame_lo.x + pad, tb_top + pad),
+            Point2::new(frame.frame_hi.x - pad, frame.frame_hi.y - pad),
+            pad,
+        ))
+    }
+
+    /// The factor the view chains, side by side, must shrink by to fit the drawing area
+    /// (1 or more: they fit).
+    fn fit_factor(&self, sheet: SheetId) -> DrawingResult<f64> {
+        let (area_lo, area_hi, pad) = self.drawing_area(sheet)?;
+        let boxes = self.chain_boxes(sheet)?;
         let width: f64 = boxes.iter().map(|(_, lo, hi)| hi.x - lo.x).sum::<f64>()
             + pad * (boxes.len().saturating_sub(1)) as f64;
         let height = boxes
@@ -911,31 +615,79 @@ impl Drawing {
             .map(|(_, lo, hi)| hi.y - lo.y)
             .fold(0.0, f64::max);
         let (aw, ah) = (area_hi.x - area_lo.x, area_hi.y - area_lo.y);
-        let factor = (aw / width.max(1e-9)).min(ah / height.max(1e-9));
-        if factor < 1.0 {
-            for r in &roots {
-                let v = self.view(*r)?;
-                if v.view_type() == ViewTypes::Perspective {
-                    continue;
-                }
-                let target = v.effective_scale() * factor;
-                let ansi = self.standard() == DrawingStandardTypes::Asme;
-                let mut scales: Vec<f64> = crate::view::ISO_SCALES.to_vec();
-                if ansi {
-                    scales.extend_from_slice(&crate::view::ANSI_EXTRA_SCALES);
-                }
-                let snapped = scales
-                    .into_iter()
-                    .filter(|s| *s <= target + 1e-12)
-                    .fold(None, |b: Option<f64>, s| Some(b.map_or(s, |b| b.max(s))))
-                    .unwrap_or(target);
-                self.set_view_scale(*r, snapped)?;
-            }
-            self.refresh_dimension_values();
+        Ok((aw / width.max(1e-9)).min(ah / height.max(1e-9)))
+    }
+
+    /// Tidy-up step 2. Returns true when view scales changed.
+    fn fit_views(&mut self, sheet: SheetId, fit: ViewFitTypes) -> DrawingResult<bool> {
+        if self.root_views(sheet)?.is_empty() {
+            return Ok(false);
         }
-        let boxes = measure_all(self)?;
+        let factor = self.fit_factor(sheet)?;
+        if factor >= 1.0 {
+            return Ok(false);
+        }
+        match fit {
+            ViewFitTypes::None => Ok(false),
+            ViewFitTypes::ScaleDown => {
+                for r in self.root_views(sheet)? {
+                    let v = self.view(r)?;
+                    if v.view_type() == ViewTypes::Perspective {
+                        continue;
+                    }
+                    let target = v.effective_scale() * factor;
+                    let ansi = self.standard() == DrawingStandardTypes::Asme;
+                    let mut scales: Vec<f64> = crate::view::ISO_SCALES.to_vec();
+                    if ansi {
+                        scales.extend_from_slice(&crate::view::ANSI_EXTRA_SCALES);
+                    }
+                    let snapped = scales
+                        .into_iter()
+                        .filter(|s| *s <= target + 1e-12)
+                        .fold(None, |b: Option<f64>, s| Some(b.map_or(s, |b| b.max(s))))
+                        .unwrap_or(target);
+                    self.set_view_scale(r, snapped)?;
+                }
+                self.refresh_dimension_values();
+                Ok(true)
+            }
+            ViewFitTypes::MoveToBiggerSheet => {
+                let current = self.sheet(sheet)?.sheet_size();
+                let Some((cw, ch)) = current.dimensions_mm() else {
+                    return Ok(false);
+                };
+                let active = self.active;
+                let mut bigger: Vec<SheetSizes> = STANDARD_SIZES
+                    .into_iter()
+                    .filter(|s| s.valid_for_standard(self.standard()))
+                    .filter(|s| s.dimensions_mm().is_some_and(|(w, h)| w * h > cw * ch))
+                    .collect();
+                bigger.sort_by(|a, b| {
+                    let area = |s: &SheetSizes| s.dimensions_mm().map_or(0.0, |(w, h)| w * h);
+                    area(a).total_cmp(&area(b))
+                });
+                for size in bigger {
+                    self.set_sheet_size(sheet, size)?;
+                    if self.fit_factor(sheet)? >= 1.0 {
+                        break;
+                    }
+                }
+                self.active = active;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Tidy-up step 3: the view chains side by side, centred in the drawing area.
+    fn nest_views(&mut self, sheet: SheetId) -> DrawingResult<()> {
+        let (area_lo, area_hi, pad) = self.drawing_area(sheet)?;
+        let boxes = self.chain_boxes(sheet)?;
+        if boxes.is_empty() {
+            return Ok(());
+        }
         let width: f64 = boxes.iter().map(|(_, lo, hi)| hi.x - lo.x).sum::<f64>()
             + pad * (boxes.len().saturating_sub(1)) as f64;
+        let aw = area_hi.x - area_lo.x;
         let mut x = area_lo.x + (aw - width).max(0.0) / 2.0;
         let cy = 0.5 * (area_lo.y + area_hi.y);
         for (r, lo, hi) in boxes {
@@ -969,7 +721,17 @@ impl Drawing {
             };
             ids.push(*v);
         }
-        for id in ids {
+        self.auto_break_with(sheet, &ids, BreakLimits::SHEET)
+    }
+
+    /// [`auto_break`](Self::auto_break) over a checked list of views with the given limits.
+    pub(crate) fn auto_break_with(
+        &mut self,
+        sheet: SheetId,
+        ids: &[ViewId],
+        limits: BreakLimits,
+    ) -> DrawingResult<bool> {
+        for &id in ids {
             if self.view_sheet(id)? != sheet {
                 return check_status(EngineStatus::InvalidInput, "automatic break").map(|()| false);
             }
@@ -977,8 +739,8 @@ impl Drawing {
             if v.parent().is_some() {
                 continue;
             }
-            let windows = self.break_windows(id)?;
-            let gap = break_gap_mm(self.standard());
+            let windows = self.break_windows(id, limits)?;
+            let gap = break_gap_mm(self.settings.units());
             let horizontal = v.breaks_horizontal();
             let (lo, hi) = v.extent_mm().unwrap_or((Point2::ORIGIN, Point2::ORIGIN));
             let children: Vec<ViewId> = self
@@ -1009,7 +771,7 @@ impl Drawing {
     }
 
     /// The break windows of a view (paper mm along its longer side).
-    fn break_windows(&self, id: ViewId) -> DrawingResult<Vec<(f64, f64)>> {
+    fn break_windows(&self, id: ViewId, limits: BreakLimits) -> DrawingResult<Vec<(f64, f64)>> {
         let v = self.view(id)?;
         let Some((lo, hi)) = v.extent_mm() else {
             return Ok(Vec::new());
@@ -1020,7 +782,7 @@ impl Drawing {
         } else {
             (hi.y - lo.y, hi.x - lo.x)
         };
-        if cross <= 0.0 || length / cross < FINAL_ASPECT_RATIO {
+        if cross <= 0.0 || length / cross < limits.final_aspect_ratio {
             return Ok(Vec::new());
         }
         let cell = length / BREAK_CELLS;
@@ -1096,15 +858,15 @@ impl Drawing {
         }
         let qualifying: Vec<(usize, usize)> = runs
             .into_iter()
-            .filter(|(a, b)| (b - a) as f64 >= MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE / 100.0 * l)
+            .filter(|(a, b)| (b - a) as f64 >= limits.minimum_individual_percentage / 100.0 * l)
             .collect();
         let total: usize = qualifying.iter().map(|(a, b)| b - a).sum();
-        if (total as f64) < MINIMUM_TOTAL_BREAK_PERCENTAGE / 100.0 * l {
+        if (total as f64) < limits.minimum_total_percentage / 100.0 * l {
             return Ok(Vec::new());
         }
         let s_cells = rows as f64;
-        let shortening = l - (s_cells * FINAL_ASPECT_RATIO).round();
-        if shortening < MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE / 100.0 * l {
+        let shortening = l - (s_cells * limits.final_aspect_ratio).round();
+        if shortening < limits.minimum_individual_percentage / 100.0 * l {
             return Ok(Vec::new());
         }
         let origin = if horizontal { lo.x } else { lo.y };
@@ -1135,14 +897,7 @@ mod tests {
     use crate::model::{ModelBody, StaticModel};
     use crate::view::DrawingPoint;
 
-    fn drawing(l: f64, w: f64, scale: f64) -> (Drawing, SheetId, ViewId) {
-        let mut model = StaticModel::new("Part");
-        for (i, body) in crate::test_support::block_and_boss(l, w, 2.0, 1.0)
-            .into_iter()
-            .enumerate()
-        {
-            model = model.with_body(ModelBody::new(format!("b{i}"), "c", body));
-        }
+    fn drawing_of(model: StaticModel, scale: f64) -> (Drawing, SheetId, ViewId) {
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         d.set_model_reference(model.into_ref(), None);
         let s = d.active_sheet();
@@ -1157,93 +912,17 @@ mod tests {
         (d, s, v)
     }
 
-    fn values(d: &Drawing, s: SheetId) -> Vec<f64> {
-        let mut v: Vec<f64> = d
-            .sheet(s)
-            .unwrap()
-            .content
-            .dimensions()
-            .iter()
-            .map(|x| d.dimension_value_of(x))
-            .collect();
-        v.sort_by(f64::total_cmp);
-        v
-    }
-
-    #[test]
-    fn overall_gives_width_and_height() {
-        let (mut d, s, _) = drawing(10.0, 6.0, 1.0);
-        assert!(d.auto_dimension(s, None).is_err());
-        let input = d.create_auto_dimension_input(s).unwrap();
-        assert_eq!(input.dimension_strategy(), DimensionStrategyTypes::Overall);
-        assert!(d.auto_dimension(s, Some(&input)).unwrap());
-        assert_eq!(values(&d, s), vec![60.0, 100.0]);
-        // Running again replaces the automatic dimensions.
-        assert!(d.auto_dimension(s, Some(&input)).unwrap());
-        assert_eq!(d.dimension_count(s).unwrap(), 2);
-        assert!(
-            d.dimension(d.dimension_item(s, 0).unwrap())
-                .unwrap()
-                .is_automatic()
-        );
-    }
-
-    #[test]
-    fn baseline_and_chain_measure_from_the_datum() {
-        let (mut d, s, v) = drawing(10.0, 6.0, 1.0);
-        let mut input = d.create_auto_dimension_input(s).unwrap();
-        input.set_view(Some(v)).unwrap();
-        assert!(input.set_view(None).is_err());
-        input.set_dimension_strategy(DimensionStrategyTypes::Chain);
-        d.auto_dimension(s, Some(&input)).unwrap();
-        // Key x positions 0, 40, 50, 60, 100 (boss of radius 10 centred); y 0, 20, 30, 40, 60.
-        let chain = values(&d, s);
-        assert_eq!(chain.len(), 8);
-        assert!((chain.iter().sum::<f64>() - 160.0).abs() < 1e-6);
-        input.set_dimension_strategy(DimensionStrategyTypes::Baseline);
-        d.auto_dimension(s, Some(&input)).unwrap();
-        let base = values(&d, s);
-        // Four horizontal and four vertical from the datum, plus the boss diameter.
-        assert_eq!(base.len(), 9);
-        assert!(base.contains(&100.0) && base.contains(&60.0) && base.contains(&20.0));
-        input.set_dimension_strategy(DimensionStrategyTypes::Ordinate);
-        input.set_datum_location(DatumPositionsTypes::TopRight);
-        d.auto_dimension(s, Some(&input)).unwrap();
-        let types: Vec<_> = d
-            .sheet(s)
-            .unwrap()
-            .content
-            .dimensions()
-            .iter()
-            .map(|x| x.dimension_type())
-            .collect();
-        assert_eq!(
-            types
-                .iter()
-                .filter(|t| **t == crate::enums::DrawingDimensionTypes::Ordinate)
-                .count(),
-            10
-        );
-    }
-
-    #[test]
-    fn automatic_uses_symmetry_and_adds_overall_and_circles() {
-        let (mut d, s, v) = drawing(10.0, 6.0, 1.0);
-        d.automation
-            .component_preferences
-            .auto_dimension_preferences
-            .dimension_strategy_type = DimensionStrategyTypes::Automatic;
-        assert!(symmetric(&d, v, true) && symmetric(&d, v, false));
-        assert_eq!(
-            d.resolve_strategy(v),
-            DimensionStrategyTypes::SymmetricWithBaseline
-        );
-        let mut input = d.create_auto_dimension_input(s).unwrap();
-        input.set_dimension_strategy(DimensionStrategyTypes::Automatic);
-        d.auto_dimension(s, Some(&input)).unwrap();
-        let vals = values(&d, s);
-        assert!(vals.contains(&20.0)); // boss diameter
-        assert!(vals.iter().filter(|x| (**x - 100.0).abs() < 1e-9).count() >= 2);
+    /// A 10 x 6 cm block (100 x 60 mm on paper at 1:1) with a boss of radius 1 cm at its
+    /// centre: key X positions 0, 40, 50, 60, 100 and Y 0, 20, 30, 40, 60 from the corner.
+    fn drawing(l: f64, w: f64, scale: f64) -> (Drawing, SheetId, ViewId) {
+        let mut model = StaticModel::new("Part");
+        for (i, body) in crate::test_support::block_and_boss(l, w, 2.0, 1.0)
+            .into_iter()
+            .enumerate()
+        {
+            model = model.with_body(ModelBody::new(format!("b{i}"), "c", body));
+        }
+        drawing_of(model, scale)
     }
 
     #[test]
@@ -1288,7 +967,40 @@ mod tests {
     }
 
     #[test]
-    fn tidy_up_scales_down_views_that_do_not_fit() {
+    fn tidy_up_steps_follow_their_switches() {
+        // Too big for the sheet at 5:1.
+        let (mut d, s, v) = drawing(10.0, 6.0, 5.0);
+        let prefs = &mut d
+            .automation
+            .component_preferences
+            .auto_dimension_preferences;
+        prefs.is_auto_scale_views_enabled = false;
+        prefs.is_auto_nest_views_enabled = false;
+        let before = d.view(v).unwrap().center_mm();
+        d.tidy_up(s).unwrap();
+        assert_eq!(d.view_scale(v).unwrap(), 5.0);
+        assert_eq!(d.view(v).unwrap().center_mm(), before);
+        // Fit option none: nothing scales even with the step on.
+        let prefs = &mut d
+            .automation
+            .component_preferences
+            .auto_dimension_preferences;
+        prefs.is_auto_scale_views_enabled = true;
+        prefs.view_fit_type = ViewFitTypes::None;
+        d.tidy_up(s).unwrap();
+        assert_eq!(d.view_scale(v).unwrap(), 5.0);
+        // Move to a bigger sheet: the scale stays and the sheet grows.
+        let size = d.sheet(s).unwrap().sheet_size();
+        d.automation
+            .component_preferences
+            .auto_dimension_preferences
+            .view_fit_type = ViewFitTypes::MoveToBiggerSheet;
+        d.tidy_up(s).unwrap();
+        assert_eq!(d.view_scale(v).unwrap(), 5.0);
+        let grown = d.sheet(s).unwrap().sheet_size();
+        let area = |z: SheetSizes| z.dimensions_mm().map_or(0.0, |(w, h)| w * h);
+        assert!(area(grown) > area(size));
+        // Scale down (the default).
         let (mut d, s, v) = drawing(10.0, 6.0, 5.0);
         d.tidy_up(s).unwrap();
         assert!(d.view_scale(v).unwrap() < 5.0);
@@ -1326,5 +1038,41 @@ mod tests {
         let (mut d2, s2, v2) = drawing(6.0, 6.0, 1.0);
         d2.auto_break(s2, Some(&[Some(v2)])).unwrap();
         assert!(d2.view(v2).unwrap().breaks().is_empty());
+    }
+
+    #[test]
+    fn automatic_creation_breaks_only_much_longer_views() {
+        // On paper 10:1 is long enough for both limit sets; 3:1 only for the sheet's own.
+        let bar = |l: f64| {
+            let model = StaticModel::new("Bar").with_body(ModelBody::new(
+                "b",
+                "c",
+                crate::test_support::block(l, 4.0, 2.0),
+            ));
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            d.set_model_reference(model.into_ref(), None);
+            let s = d.active_sheet();
+            let mut input = d.create_base_view_input();
+            input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 160.0)));
+            input.view_parameters.set_scale_value(0.5).unwrap();
+            let v = d.add_base_view(s, &input).unwrap();
+            (d, s, v)
+        };
+        for (l, limits, broken) in [
+            (40.0, BreakLimits::AUTOMATIC, true),
+            (12.0, BreakLimits::AUTOMATIC, false),
+            (12.0, BreakLimits::SHEET, true),
+        ] {
+            let (mut d, s, v) = bar(l);
+            assert!(d.auto_break_with(s, &[v], limits).unwrap());
+            assert_eq!(
+                !d.view(v).unwrap().breaks().is_empty(),
+                broken,
+                "{l} {limits:?}"
+            );
+        }
+        assert_eq!(BreakLimits::AUTOMATIC.final_aspect_ratio, 4.0);
+        assert_eq!(BreakLimits::AUTOMATIC.minimum_total_percentage, 75.0);
+        assert_eq!(BreakLimits::AUTOMATIC.minimum_individual_percentage, 30.0);
     }
 }

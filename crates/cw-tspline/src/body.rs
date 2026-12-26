@@ -1,5 +1,5 @@
 //! `TSplineBody` (§4.1) and the entity-level members of §4.2-§4.5: the name
-//! with its rename side effect, the TSM description and file save, the cage
+//! and the derived body's name, the TSM description and file save, the cage
 //! collections and their smooth geometry, the bounding box, the shared
 //! `transform`/`move` path of the body and of its faces, edges, vertices and
 //! grips, the crease flag and the grip `isLinked` setter.
@@ -39,6 +39,7 @@ use crate::error::TsplineError;
 use crate::limit;
 use crate::manager::{Entity, EntityTarget};
 use crate::symmetry::Symmetry;
+use crate::texture::TextureMapping;
 use crate::tsm::{CapType, TsmSurface, encode_cage, write_tsm};
 
 /// The process-wide serial counter for T-Spline bodies.
@@ -76,9 +77,9 @@ impl FormFeatureHandle {
 }
 
 /// The B-Rep body derived from a T-Spline body (§4.1 `bRepBody`), with the
-/// browser name it carries. When the derived body is associated it takes the
-/// T-Spline body's name; renaming the T-Spline body renames it (§4.1 side
-/// effect).
+/// browser name it carries. The name is pushed from the T-Spline body only
+/// when the form feature computes (see [`TsplineBody::set_b_rep_body`]) and
+/// only when the user has set the T-Spline body's name.
 #[derive(Clone, Debug)]
 pub struct DerivedBRep {
     body: cw_brep::BRepBody,
@@ -104,8 +105,9 @@ impl DerivedBRep {
 struct BodyState {
     cage: Cage,
     name: String,
-    derived_name: Option<String>,
+    name_is_user_set: bool,
     symmetry: Symmetry,
+    texture_mapping: Option<TextureMapping>,
 }
 
 #[derive(Debug)]
@@ -121,6 +123,9 @@ pub struct TsplineBody {
     serial: usize,
     context: Arc<BodiesContext>,
     name: String,
+    /// Whether the name was set through `name` (a default name is not
+    /// pushed to the derived body).
+    name_is_user_set: bool,
     display_mode: DisplayMode,
     is_light_bulb_on: bool,
     cage: Cage,
@@ -134,6 +139,13 @@ pub struct TsplineBody {
     /// The injected outcome of the undoable rename request (§4.1: a failed
     /// request is code 2). The default succeeds.
     rename_request: Result<(), String>,
+    /// The texture mapping of the applied appearance (§4.1
+    /// `textureMapControl`); `None` when the appearance has no texture.
+    pub(crate) texture_mapping: Option<TextureMapping>,
+    /// The oriented UVW axes of the body's display mesh, the frame a
+    /// procedural wood mapping fits to. The render layer computes it from
+    /// the tessellated display mesh; without one it is the identity.
+    pub(crate) texture_uvw_axes: Matrix4,
     history: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
 }
@@ -150,10 +162,13 @@ impl TsplineBody {
     ) -> Self {
         let serial = NEXT_BODY_SERIAL.fetch_add(1, Ordering::Relaxed);
         let entity_token = context.design().register_body(serial);
+        let name = context.unique_body_name(serial, name);
+        context.set_body_name(serial, &name);
         Self {
             serial,
             context,
-            name: name.to_string(),
+            name,
+            name_is_user_set: false,
             display_mode: DisplayMode::ControlFrameAndSmooth,
             is_light_bulb_on: true,
             cage,
@@ -162,6 +177,8 @@ impl TsplineBody {
             derived: None,
             entity_token,
             rename_request: Ok(()),
+            texture_mapping: None,
+            texture_uvw_axes: Matrix4::IDENTITY,
             history: Vec::new(),
             redo: Vec::new(),
         }
@@ -193,18 +210,19 @@ impl TsplineBody {
         BodyState {
             cage: self.cage.snapshot(),
             name: self.name.clone(),
-            derived_name: self.derived.as_ref().map(|d| d.name.clone()),
+            name_is_user_set: self.name_is_user_set,
             symmetry: self.symmetry.clone(),
+            texture_mapping: self.texture_mapping.clone(),
         }
     }
 
     fn restore(&mut self, state: BodyState) {
         self.cage = state.cage;
         self.name = state.name;
-        if let (Some(derived), Some(name)) = (self.derived.as_mut(), state.derived_name) {
-            derived.name = name;
-        }
+        self.name_is_user_set = state.name_is_user_set;
+        self.context.set_body_name(self.serial, &self.name);
         self.symmetry = state.symmetry;
+        self.texture_mapping = state.texture_mapping;
     }
 
     /// Records the current state under a transaction before a change. A body
@@ -285,9 +303,14 @@ impl TsplineBody {
     ///
     /// A null string is code 3. The value is converted to the internal string
     /// type and an **empty result is refused** (code 3). Otherwise one
-    /// undoable rename request runs on the body; a failed request is code 2.
-    /// Duplicate names are not checked here. Side effect: the derived B-Rep
-    /// body, when one is associated, is renamed too, in the same undo step.
+    /// The name is taken exactly as given (no trimming, so a whitespace-only
+    /// name is accepted). Setting the current name again is a successful
+    /// no-op. Otherwise one undoable rename request runs on the body; a
+    /// failed request is code 2. A name another body of the collection
+    /// already carries is accepted and stored made unique, as `"name (k)"`
+    /// with the smallest free `k` from 1; the call still succeeds. The
+    /// derived B-Rep body is not renamed here: it takes the name at the form
+    /// feature's next compute ([`Self::set_b_rep_body`]).
     pub fn set_name(&mut self, name: Option<&str>) -> (bool, Option<TsplineError>) {
         let Some(name) = name else {
             return (
@@ -301,14 +324,16 @@ impl TsplineBody {
                 Some(TsplineError::validation_message("an empty converted name")),
             );
         }
+        if name == self.name {
+            return (true, None);
+        }
         if let Err(text) = &self.rename_request {
             return (false, Some(TsplineError::internal(text.clone())));
         }
         self.record(next_transaction());
-        self.name = name.to_string();
-        if let Some(derived) = self.derived.as_mut() {
-            derived.name = name.to_string();
-        }
+        self.name = self.context.unique_body_name(self.serial, name);
+        self.name_is_user_set = true;
+        self.context.set_body_name(self.serial, &self.name);
         (true, None)
     }
 
@@ -383,22 +408,35 @@ impl TsplineBody {
     // derived B-Rep body (§4.1)
     // ------------------------------------------------------------------
 
-    /// The derived B-Rep body: null unless the timeline is rolled past the
-    /// owning form feature (§4.1).
+    /// The derived B-Rep body: the form feature's last computed output for
+    /// this body (§4.1), null before the first compute and for a
+    /// direct-modeling body (no error). Reading it never computes, so after a
+    /// cage edit it stays the earlier output until the feature computes again.
     #[must_use]
     pub fn b_rep_body(&self) -> Option<&DerivedBRep> {
         self.derived.as_ref()
     }
 
-    /// Associates (or clears) the derived B-Rep body (the timeline rolling
-    /// past the form feature is a document-layer event). A newly associated
-    /// body, including one that replaces an earlier derived body, takes the
-    /// T-Spline body's current name.
+    /// Records the form feature's computed output for this body (or clears
+    /// it): the feature computes on a recompute or when the edit finishes,
+    /// which is a document-layer event. On every compute the derived body
+    /// takes the T-Spline body's name when the user has set that name; a body
+    /// still on its default name pushes nothing, so the derived body keeps
+    /// the name it had, and a first derived body takes the next default name
+    /// of the owning component's counter.
     pub fn set_b_rep_body(&mut self, body: Option<cw_brep::BRepBody>) {
-        self.derived = body.map(|body| DerivedBRep {
-            body,
-            name: self.name.clone(),
-        });
+        let Some(body) = body else {
+            self.derived = None;
+            return;
+        };
+        let name = if self.name_is_user_set {
+            self.name.clone()
+        } else if let Some(previous) = &self.derived {
+            previous.name.clone()
+        } else {
+            self.context.next_default_body_name()
+        };
+        self.derived = Some(DerivedBRep { body, name });
     }
 
     /// The owning form feature (§4.1 `parentFormFeature`): the feature the
@@ -491,15 +529,15 @@ impl TsplineBody {
     }
 
     /// Sets an edge's crease flag (§4.3 `isCreased`): one undoable change;
-    /// the limit surface follows. An edge of another body or a stale edge is
-    /// code 3.
+    /// the limit surface follows. An edge of another body is code 3; an edge
+    /// that no longer exists is code 4.
     pub fn set_edge_is_creased(
         &mut self,
         edge: CageEdgeId,
         value: bool,
     ) -> (bool, Option<TsplineError>) {
         if self.cage.edge(edge).is_none() {
-            return (false, Some(TsplineError::validation("edge")));
+            return (false, Some(unresolved(&self.cage, edge.cage_uid(), "edge")));
         }
         self.record(next_transaction());
         self.cage.set_edge_creased(edge.index(), value);
@@ -509,7 +547,7 @@ impl TsplineBody {
     /// Immobilizes (or frees) a face, edge or vertex of this body: one
     /// undoable change. Simple-mode insertions refuse immobilized entities
     /// (§6.4-§6.6). A body, grip, null entity or an entity of another body is
-    /// code 3.
+    /// code 3; one that no longer exists is code 4.
     pub fn set_is_immobilized(
         &mut self,
         target: EntityTarget,
@@ -522,7 +560,11 @@ impl TsplineBody {
             _ => false,
         };
         if !resolved {
-            return (false, Some(TsplineError::validation("entity")));
+            let error = match target_cage_uid(target) {
+                Some(uid) => unresolved(&self.cage, uid, "entity"),
+                None => TsplineError::validation("entity"),
+            };
+            return (false, Some(error));
         }
         self.record(next_transaction());
         match target {
@@ -621,7 +663,10 @@ impl TsplineBody {
         CageBox::of_points(vertices.into_iter().map(|v| self.cage.position_of(v)))
     }
 
-    fn occurrence_matrix(&self, occurrence: OccurrenceId) -> Result<Matrix4, TsplineError> {
+    pub(crate) fn occurrence_matrix(
+        &self,
+        occurrence: OccurrenceId,
+    ) -> Result<Matrix4, TsplineError> {
         self.design()
             .occurrence_transform(occurrence)
             .ok_or_else(|| TsplineError::validation_message("the occurrence does not exist"))
@@ -772,7 +817,8 @@ impl TsplineBody {
     /// Applies a matrix to a face, edge, vertex or grip of this body (§4.7:
     /// each affected cage vertex is mapped as a point; the body target shares
     /// [`transform`](Self::transform)). The matrix must be a finite affine
-    /// matrix (code 3); an entity of another body is code 3. Transforming a
+    /// matrix (code 3); an entity of another body is code 3 and one that no
+    /// longer exists code 4. Transforming a
     /// grip unlinks it (§4.5). In an occurrence context the matrix is
     /// conjugated into body space. One undoable change; symmetric partners
     /// follow.
@@ -800,14 +846,21 @@ impl TsplineBody {
         let result = match entity.target {
             EntityTarget::Grip(grip) => {
                 let Some(g) = self.cage.grip(grip) else {
-                    return (false, Some(TsplineError::validation("entity")));
+                    return (
+                        false,
+                        Some(unresolved(&self.cage, grip.cage_uid(), "entity")),
+                    );
                 };
                 let target = body_matrix.transform_point(g.position());
                 self.move_grip_to(grip, target, next_transaction())
             }
             target => {
                 let Some(vertices) = self.target_vertices(target) else {
-                    return (false, Some(TsplineError::validation("entity")));
+                    let error = match target_cage_uid(target) {
+                        Some(uid) => unresolved(&self.cage, uid, "entity"),
+                        None => TsplineError::validation("entity"),
+                    };
+                    return (false, Some(error));
                 };
                 let moves = vertices
                     .iter()
@@ -880,7 +933,7 @@ impl TsplineBody {
         transaction: u64,
     ) -> Result<(), TsplineError> {
         let Some(g) = self.cage.grip(grip) else {
-            return Err(TsplineError::validation("grip"));
+            return Err(unresolved(&self.cage, grip.cage_uid(), "grip"));
         };
         if !is_finite_point(position) {
             return Err(TsplineError::validation_message(
@@ -929,7 +982,7 @@ impl TsplineBody {
         value: bool,
     ) -> (bool, Option<TsplineError>) {
         let Some(g) = self.cage.grip(grip) else {
-            return (false, Some(TsplineError::validation("grip")));
+            return (false, Some(unresolved(&self.cage, grip.cage_uid(), "grip")));
         };
         if g.is_tangency() {
             if !value {
@@ -976,7 +1029,30 @@ impl TsplineBody {
 
 impl Drop for TsplineBody {
     fn drop(&mut self) {
+        self.context.remove_body_name(self.serial);
         self.context.design().unregister_body(&self.entity_token);
+    }
+}
+
+/// The failure of a cage id that does not resolve on `cage`: an id this cage
+/// issued whose entity no longer exists is code 4; an id of another cage is
+/// code 3 (`what` names the argument).
+fn unresolved(cage: &Cage, cage_uid: u64, what: &str) -> TsplineError {
+    if cage_uid == cage.uid() {
+        TsplineError::deleted(format!("the `{what}` no longer exists"))
+    } else {
+        TsplineError::validation(what)
+    }
+}
+
+/// The cage identity an entity target carries, if it is a cage entity.
+fn target_cage_uid(target: EntityTarget) -> Option<u64> {
+    match target {
+        EntityTarget::Face(id) => Some(id.cage_uid()),
+        EntityTarget::Edge(id) => Some(id.cage_uid()),
+        EntityTarget::Vertex(id) => Some(id.cage_uid()),
+        EntityTarget::Grip(id) => Some(id.cage_uid()),
+        EntityTarget::Body(_) | EntityTarget::Null => None,
     }
 }
 
@@ -1094,6 +1170,45 @@ mod tests {
     }
 
     #[test]
+    fn deleted_handles_are_code_4_and_foreign_handles_code_3() {
+        let mut body = quad_body();
+        let other = quad_body();
+        let face = body.cage().faces().next().unwrap().id();
+        let edge = body.cage().edges().next().unwrap().id();
+        let foreign = other.cage().edges().next().unwrap().id();
+        // A handle of another body's cage is a caller mistake.
+        assert_eq!(
+            code(body.set_edge_is_creased(foreign, true).1),
+            ErrorCode::BadApiCallError
+        );
+        // The entity is gone: the handle reports a deleted object.
+        body.cage_mut().remove_face(face.index());
+        body.cage_mut().remove_edge(edge.index());
+        assert_eq!(
+            code(body.set_edge_is_creased(edge, true).1),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(body.set_is_immobilized(EntityTarget::Face(face), true).1),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(
+                body.transform_entity(&Entity::edge(edge), &Matrix4::IDENTITY)
+                    .1
+            ),
+            ErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            code(
+                body.transform_entity(&Entity::edge(foreign), &Matrix4::IDENTITY)
+                    .1
+            ),
+            ErrorCode::BadApiCallError
+        );
+    }
+
+    #[test]
     fn name_null_and_empty_are_code_3() {
         let mut body = quad_body();
         let (ok, error) = body.set_name(None);
@@ -1105,6 +1220,13 @@ mod tests {
         let (ok, _) = body.set_name(Some("NewName"));
         assert!(ok);
         assert_eq!(body.name(), "NewName");
+        // Whitespace-only names are kept exactly; the current name again is
+        // a successful no-op that records nothing.
+        assert!(body.set_name(Some("  ")).0);
+        assert_eq!(body.name(), "  ");
+        let before = body.last_transaction();
+        assert_eq!(body.set_name(Some("  ")), (true, None));
+        assert_eq!(body.last_transaction(), before);
     }
 
     #[test]
@@ -1119,25 +1241,32 @@ mod tests {
     }
 
     #[test]
-    fn rename_renames_the_actual_derived_body_and_undoes_with_it() {
+    fn derived_body_takes_a_user_set_name_at_the_next_compute() {
         let mut body = quad_body();
-        // No derived body yet: only the T-Spline body is renamed.
+        // A first compute on the default name: the derived body takes the
+        // next default name of the counter, not the T-Spline body's name.
+        let default_name = body.name().to_string();
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        let derived_default = body.b_rep_body().unwrap().name().to_string();
+        assert_ne!(derived_default, default_name);
+        assert!(derived_default.starts_with("Body"));
+        // A recompute on the default name still pushes nothing.
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        assert_eq!(body.b_rep_body().unwrap().name(), derived_default);
+        // A rename does not touch the derived body until the next compute.
         assert!(body.set_name(Some("Renamed")).0);
-        assert!(body.b_rep_body().is_none());
-        // A derived body takes the name from its association.
+        assert_eq!(body.b_rep_body().unwrap().name(), derived_default);
         body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
         assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
-        assert!(body.set_name(Some("Renamed2")).0);
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
-        // A replacement derived body takes the current name.
-        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
-        // Undo reverts both names in one step; redo reapplies them.
+        // Undo reverts the T-Spline name only; redo reapplies it.
         assert!(body.undo());
-        assert_eq!(body.name(), "Renamed");
+        assert_eq!(body.name(), default_name);
         assert_eq!(body.b_rep_body().unwrap().name(), "Renamed");
         assert!(body.redo());
-        assert_eq!(body.b_rep_body().unwrap().name(), "Renamed2");
+        assert_eq!(body.name(), "Renamed");
+        // Clearing the output gives null again.
+        body.set_b_rep_body(None);
+        assert!(body.b_rep_body().is_none());
     }
 
     #[test]
@@ -1427,7 +1556,11 @@ mod tests {
         assert_eq!(code(error), ErrorCode::BadApiCallError);
         let tangency = body
             .cage_mut()
-            .add_tangency_grip(vertex, Point3::new(0.5, 0.5, 1.0))
+            .add_tangency_grip(
+                vertex,
+                crate::tsm::VertexDirection::East,
+                Point3::new(0.5, 0.5, 1.0),
+            )
             .expect("tangency grip");
         let (ok, error) = body.set_grip_is_linked(tangency, false);
         assert!(!ok);

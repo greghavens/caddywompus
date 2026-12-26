@@ -1,7 +1,7 @@
 # caddywompus: goals
 
 caddywompus is an open-source CAD/CAM/CAE/PCB suite for Linux that provides **everything
-Autodesk Fusion does except its cloud features**, in one codebase, with the user **owning their
+Fusion does except its cloud features**, in one codebase, with the user **owning their
 own files on their own PC**.
 
 ## Scope
@@ -10,10 +10,10 @@ own files on their own PC**.
   surfaces, T-splines and mesh, sheet metal, drawings, rendering and animation, simulation, CAM
   and additive manufacturing, electronics, file import and export, scripting and add-ins. Designs
   are built, saved, exported and rendered locally.
-- **Out of scope: cloud features.** Anything that needs Autodesk's servers is not part of
-  caddywompus: cloud storage, sync, sharing and data management, sign-in, licensing,
-  entitlements and credits, telemetry, and features computed on Autodesk's servers (such as
-  generative design, cloud simulation solves and cloud rendering).
+- **Out of scope: cloud features.** Anything that needs the reference product's servers is
+  not part of caddywompus: cloud storage, sync, sharing and data management, sign-in,
+  licensing, entitlements and credits, telemetry, and features computed on the reference
+  product's servers (such as generative design, cloud simulation solves and cloud rendering).
 - **Local files.** Where Fusion would save something to its cloud as part of a local workflow,
   caddywompus saves it to local files the user owns.
 - **Native file format: `.c3d`.** caddywompus saves designs as `.c3d` by default: an
@@ -33,7 +33,7 @@ own files on their own PC**.
   use different and faster algorithms, data structures and parallelism wherever the outputs
   still match.
 - **GPU acceleration when available.** Linear algebra and vector computation runs on CUDA
-  (NVIDIA) or MLX when the hardware is present, and on the CPU (SIMD) otherwise. All
+  (NVIDIA) when the hardware is present, and on the CPU (SIMD) otherwise. All
   computation goes through one compute layer that picks the backend at run time; the CPU path is
   always available and is the reference implementation. GPU paths must produce results that
   pass the same compatibility rules as the CPU path.
@@ -44,6 +44,7 @@ own files on their own PC**.
 
 ## Clean-room rule
 
-The repository never contains Autodesk code, text, assets or reverse-engineering material.
+The repository never contains the reference product's code, text or assets, or any
+reverse-engineering material.
 caddywompus is written from an understanding of how Fusion behaves, never by translating its
 implementation.

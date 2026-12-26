@@ -17,14 +17,19 @@ pub mod bbox;
 pub mod body;
 pub mod builder;
 pub mod conventions;
+pub mod convexity;
 pub mod error;
+pub mod facet;
 pub mod heal;
 pub mod manager;
 
+mod contact;
 mod extent;
+mod face_area;
 mod face_eval;
 mod file_io;
 mod kernel;
+mod mass;
 mod prism;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
@@ -41,4 +46,6 @@ pub use conventions::{
 };
 pub use error::{BRepError, GenericErrorCode};
 pub use face_eval::FaceEvaluator;
+pub use file_io::{bodies_from_bytes, bodies_to_bytes};
 pub use manager::{ImprintOutput, TemporaryBRepManager};
+pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};

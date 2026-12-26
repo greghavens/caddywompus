@@ -12,11 +12,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cw_geom::{
-    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder, Line3D,
-    Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
+    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder, GeomError,
+    Line3D, Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
 };
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
-use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
+use cw_topology::{EdgeId, FaceId, LoopId, LoopType, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
 use crate::conventions::{KERNEL_POINT_TOL, POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
@@ -29,6 +29,17 @@ const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
 /// The sample count of the polyline approximation used for the wire
 /// self-intersection check (64 spans per curve).
 const POLYLINE_SAMPLES: usize = 65;
+
+/// Every coordinate of `p` is finite. The geometry factories accept non-finite input; the
+/// kernel never builds geometry from it.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Every component of `v` is finite.
+fn finite_vector(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
 
 /// Turns a missing topology entity or a failed construction step into an internal
 /// error (code 2) instead of a panic: the operation fails and its partial result is
@@ -139,7 +150,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     let Some(edge_rec) = src.edge(edge) else {
         return Err(BRepError::validation("bRepEntity"));
     };
-    let curve = edge_rec.curve.clone();
+    let edge_copy = edge_rec.clone();
     let start = edge_rec.start;
     let end = edge_rec.end;
 
@@ -148,7 +159,7 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     let mut map = CopyMap::default();
     let start_vid = copy_vertex(src, start, &mut out, &mut map);
     let end_vid = copy_vertex(src, end, &mut out, &mut map);
-    if out.add_edge(curve, start_vid, end_vid).is_err() {
+    if out.add_edge_like(&edge_copy, start_vid, end_vid).is_err() {
         return Err(copy_failed());
     }
     let _ = out_body;
@@ -169,18 +180,109 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     if *matrix == Matrix4::IDENTITY {
         return Ok(());
     }
+    // Bound the squared stretch by the largest absolute row sum of MᵀM.
+    // This is exact for orthogonal columns, and encloses a sheared tolerance ball.
+    let axes = [Vector3::X, Vector3::Y, Vector3::Z].map(|v| matrix.transform_vector(v));
+    let stretch = axes
+        .iter()
+        .map(|a| axes.iter().map(|b| a.dot(*b).abs()).sum::<f64>())
+        .fold(0.0, f64::max)
+        .sqrt();
+    let scaled = |r: f64| {
+        if (stretch - 1.).abs() <= 8. * f64::EPSILON {
+            r
+        } else {
+            r * stretch
+        }
+    };
     let mut parts = body.topology().parts().clone();
     for vertex in &mut parts.vertices {
         vertex.point = vertex.point.transformed(matrix);
+        vertex.tolerance = vertex.tolerance.map(scaled);
     }
     for edge in &mut parts.edges {
-        edge.curve.transform_by(matrix)?;
+        edge.tolerance = edge.tolerance.map(scaled);
+        if let Some(curve) = &mut edge.curve {
+            curve.transform_by(matrix)?;
+        }
     }
     for face in &mut parts.faces {
         face.surface.transform_by(matrix)?;
     }
     *body.topology_mut().parts_mut() = parts;
     // The exact extent of the moved geometry.
+    let extent = crate::extent::body_extent(body);
+    body.set_bounding_box(extent);
+    Ok(())
+}
+
+/// Mirrors a body in the plane through `origin` with unit-normalised
+/// `normal`. Every point maps to its mirror image, and the body keeps its
+/// sense: a face whose normal pointed out of the material still does, and
+/// every face keeps its `isParamReversed` flag. A plane's U direction is the
+/// mirrored U and its V direction the mirrored V reversed, so its normal is
+/// the mirrored normal; the other surfaces carry the reflection in their
+/// frames and keep reporting the mirrored normal. Every loop runs the other
+/// way (a mirror turns the order of a loop around), and a plane face's
+/// parameter-space curves are dropped, to be mapped from the edges.
+///
+/// # Errors
+/// An internal error (code 2) for a zero normal, or a surface or curve that
+/// refuses the reflection.
+pub fn mirror_body(body: &mut BRepBody, origin: Point3, normal: Vector3) -> Result<(), BRepError> {
+    let len = normal.length();
+    if len.is_nan() || len <= 1e-12 {
+        return Err(BRepError::internal("the mirror plane has no normal"));
+    }
+    let n = normal / len;
+    let d = 2.0 * (origin - Point3::ORIGIN).dot(n);
+    let mut m = [[0.0; 4]; 4];
+    let nn = [n.x, n.y, n.z];
+    for (i, row) in m.iter_mut().take(3).enumerate() {
+        for (j, cell) in row.iter_mut().take(3).enumerate() {
+            *cell = if i == j { 1.0 } else { 0.0 } - 2.0 * nn[i] * nn[j];
+        }
+        row[3] = d * nn[i];
+    }
+    m[3][3] = 1.0;
+    let matrix = Matrix4::from_rows(m);
+    let mut parts = body.topology().parts().clone();
+    for vertex in &mut parts.vertices {
+        vertex.point = vertex.point.transformed(&matrix);
+    }
+    for edge in &mut parts.edges {
+        if let Some(curve) = &mut edge.curve {
+            curve.transform_by(&matrix)?;
+        }
+    }
+    let mut plane_faces = Vec::new();
+    for (slot, face) in parts.faces.iter_mut().enumerate() {
+        if let Surface::Plane(plane) = &face.surface {
+            let o = plane.origin().transformed(&matrix);
+            let u = matrix.transform_vector(plane.u_direction());
+            let v = -matrix.transform_vector(plane.v_direction());
+            face.surface = Surface::Plane(
+                Plane::create_using_directions(o, u, v)
+                    .map_err(|_| BRepError::internal("the mirrored plane is degenerate"))?,
+            );
+            plane_faces.push(slot);
+        } else {
+            face.surface.transform_by(&matrix)?;
+        }
+    }
+    for coedge in &mut parts.coedges {
+        if let cw_topology::CoEdgeOwner::Loop(l) = coedge.owner
+            && let Some(lp) = parts.loops.get(l.index() as usize)
+            && plane_faces.contains(&(lp.face.index() as usize))
+        {
+            coedge.pcurve = None;
+        }
+    }
+    let mut topo = Topology::from_parts(parts);
+    for l in 0..topo.parts().loops.len() {
+        cw_topology::repair::reverse_loop(&mut topo, LoopId::new(l as u32));
+    }
+    *body.topology_mut() = Topology::from_parts(topo.parts().clone());
     let extent = crate::extent::body_extent(body);
     body.set_bounding_box(extent);
     Ok(())
@@ -225,7 +327,7 @@ pub fn build_box(obb: &OrientedBoundingBox3) -> Result<BRepBody, BRepError> {
 /// positive but below that tolerance keep a degree-1 NURBS segment between the same
 /// two points instead, so the solid still builds.
 fn box_edge_curve(start: Point3, end: Point3) -> Result<Curve3D, BRepError> {
-    match Line3D::create(start, end) {
+    match Line3D::create_proper(start, end) {
         Ok(line) => Ok(Curve3D::Line(line)),
         Err(_) => cw_nurbs::convert::line_segment(start, end)
             .map(Curve3D::Nurbs)
@@ -332,7 +434,7 @@ fn add_box_sheet(
     for i in 0..4 {
         let a = winding[i];
         let b = winding[(i + 1) % 4];
-        let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
+        let curve = Curve3D::Line(Line3D::create_proper(corners[a], corners[b])?);
         edges.push(
             topo.add_edge(curve, verts[i], verts[(i + 1) % 4])
                 .or_internal("vertices added")?,
@@ -363,11 +465,8 @@ fn add_box_sheet(
 /// kernel's `getEntityBox` is exact (§8): the box comes from the surface, not from
 /// vertices (a sphere body has none).
 ///
-/// Two divergences follow from the loopless recorded representation and are accepted:
-/// cw-topology's validity flags the face (`FaceWithoutLoops`, outcome code 33 — the
-/// check is advisory), and `is_solid` is false because its shell-closure rule requires
-/// at least one co-edge. Fusion gives the sphere a volume (§16.1a); the query-layer gap
-/// is noted here rather than registered, because the representation is the recorded one.
+/// A face without loops is valid on a sphere (the whole closed surface), and the closed
+/// shell of that one face makes the body a solid.
 ///
 /// # Errors
 /// Never in practice: the manager's entry conditions (a finite centre, a finite
@@ -397,7 +496,8 @@ pub fn build_sphere(center: Point3, radius: f64) -> Result<BRepBody, BRepError> 
 /// world axis `w`, the surface's support along `w` is `major·s + minor` with
 /// `s = sqrt(1 − (w·a)²)` — the tube circle of radius `minor` swept around the path
 /// circle of radius `major`. For the axis-aligned torus (axis Z) this is `major +
-/// minor` in X and Y and `minor` in Z. The two divergences of [`build_sphere`] apply.
+/// minor` in X and Y and `minor` in Z. As for the sphere, the loopless face is valid
+/// and the body is a solid.
 ///
 /// # Errors
 /// The surface creation's own rejections: a non-finite centre (code 3) and radii that
@@ -447,10 +547,9 @@ pub fn build_torus(
 /// ids, as for `createBox`.
 ///
 /// The pointed cone has two faces (side, base) and no top face. Its apex is a
-/// degenerate edge at `point_two` whose start and end are the one apex vertex; the
-/// side face carries the base-circle loop first and then the apex loop with that
-/// edge's single co-edge. The topology model needs a curve on every edge, so the apex
-/// edge carries a stand-in segment along the axis that no query evaluates.
+/// degenerate edge at `point_two` with no curve, whose start and end are the one apex
+/// vertex; the side face carries the base-circle loop first and then the apex loop with
+/// that edge's single co-edge.
 ///
 /// The extent is the exact axis-aligned box of the solid: at axis parameter `t` the
 /// cross-section is a disk of radius `r1 + t·(r2 − r1)` perpendicular to the axis, so
@@ -497,7 +596,7 @@ pub fn build_cylinder_or_cone(
 
     // The end edges. The bottom circle is shared with the bottom disk face; the top
     // boundary is either the top circle (shared with the top disk) or the apex pole.
-    let circle_bottom = Curve3D::Circle(Circle3D::create_by_center(
+    let circle_bottom = Curve3D::Circle(Circle3D::create_proper(
         point_one,
         normal_bottom,
         point_one_radius,
@@ -506,14 +605,12 @@ pub fn build_cylinder_or_cone(
         .add_edge(circle_bottom, v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
-        // The pole: a zero-length edge with a stand-in curve (the geometry factories
-        // reject coincident points, so no real curve exists — the same pattern the
-        // topology's own pole tests use).
-        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, v_top, v_top)
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
+        topo.add_degenerate_edge(v_top)
             .or_internal("the vertex was just added")?
     } else {
-        let circle_top = Curve3D::Circle(Circle3D::create_by_center(
+        let circle_top = Curve3D::Circle(Circle3D::create_proper(
             point_two,
             normal_top,
             point_two_radius,
@@ -673,18 +770,20 @@ pub fn build_elliptical_cylinder_or_cone(
 
     // The end curves: full ellipses, each a closed edge with the parameter-0 point
     // (on the major axis) as its single vertex; the apex for the pointed case.
-    let ellipse_bottom = Ellipse3D::create(point_one, normal_bottom, major_dir, big1, small1)?;
+    let ellipse_bottom =
+        Ellipse3D::create_proper(point_one, normal_bottom, major_dir, big1, small1)?;
     let v_bottom = topo.add_vertex(point_one + big1 * ellipse_bottom.major_axis());
     let edge_bottom = topo
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
         .or_internal("the vertex was just added")?;
     let edge_top = if pointed {
+        // The apex: a degenerate edge, with no curve and the apex vertex at both
+        // ends.
         let apex = topo.add_vertex(point_two);
-        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
-        topo.add_edge(stand_in, apex, apex)
+        topo.add_degenerate_edge(apex)
             .or_internal("the vertex was just added")?
     } else {
-        let ellipse_top = Ellipse3D::create(point_two, normal_top, major_dir, big2, small2)?;
+        let ellipse_top = Ellipse3D::create_proper(point_two, normal_top, major_dir, big2, small2)?;
         let v_top = topo.add_vertex(point_two + big2 * ellipse_top.major_axis());
         topo.add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
             .or_internal("the vertex was just added")?
@@ -1379,6 +1478,14 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
         let plane = match face.surface {
             // A reversed face bounds the material on the other side of its plane.
             Surface::Plane(plane) if body.slot_is_param_reversed(FaceId::new(fi as u32)) => {
+                // The geometry factory accepts non-finite input; the flipped plane must not
+                // carry it.
+                if !finite_point(plane.origin()) {
+                    return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+                }
+                if !finite_vector(plane.unit_normal()) {
+                    return Err(GeomError::InvalidArgument("argument normal is invalid").into());
+                }
                 Plane::create(plane.origin(), -plane.unit_normal())?
             }
             Surface::Plane(plane) => plane,
@@ -1402,7 +1509,7 @@ fn extract_operand(body: &BRepBody) -> Result<Operand, BRepError> {
             for &coedge_id in topo.loop_coedges(loop_id) {
                 let coedge = topo.coedge(coedge_id).or_internal("the co-edge exists")?;
                 let edge = topo.edge(coedge.edge).or_internal("the edge exists")?;
-                if !matches!(edge.curve, Curve3D::Line(_)) {
+                if !matches!(edge.curve, Some(Curve3D::Line(_))) {
                     return Err(BRepError::internal(format!(
                         "boolean engine: face {fi} has a non-line boundary edge"
                     )));
@@ -2364,6 +2471,9 @@ fn planar_boolean(
     for (side, operand) in operands.iter().enumerate() {
         for (fi, face) in operand.faces.iter().enumerate() {
             let plane = if op == BooleanOp::Subtract && side == 1 {
+                if !finite_point(face.origin) || !finite_vector(face.normal) {
+                    return Err(BRepError::internal("boolean engine: flipped plane"));
+                }
                 Plane::create(face.origin, -face.normal)
                     .map_err(|_| BRepError::internal("boolean engine: flipped plane"))?
             } else {
@@ -2491,7 +2601,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                         // point tolerance).
                         let pa = topo.parts().vertices[va.index() as usize].point;
                         let pb = topo.parts().vertices[vb.index() as usize].point;
-                        let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
+                        let curve = Curve3D::Line(Line3D::create_proper(pa, pb).map_err(|_| {
                             BRepError::internal("boolean engine: zero-length edge")
                         })?);
                         let edge = topo
@@ -2542,8 +2652,9 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
         }
     }
 
-    // A shell is closed when every edge incident to its faces is used by
-    // exactly two faces (here: two face uses).
+    // A shell is closed when every edge incident to its faces is used by an
+    // even number of face uses, at least two: two at a manifold edge, four
+    // where two pieces of the solid meet along the edge.
     let mut closed: Vec<bool> = Vec::with_capacity(comp_faces.len());
     for members in &comp_faces {
         let mut ok = true;
@@ -2553,7 +2664,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
                 for &(edge, _) in segs {
                     if seen.insert(edge) {
                         let users = edge_users.get(&edge).map_or(0, Vec::len);
-                        if users != 2 {
+                        if users < 2 || !users.is_multiple_of(2) {
                             ok = false;
                         }
                     }
@@ -3033,8 +3144,8 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     let Some(edge) = body.topology().edge(coedge.edge) else {
                         continue;
                     };
-                    if !edge.is_degenerate() {
-                        out.push((edge.curve.clone(), coedge.forward));
+                    if let Some(curve) = &edge.curve {
+                        out.push((curve.clone(), coedge.forward));
                     }
                 }
             }
@@ -3078,7 +3189,7 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                     if a.1.distance_to(b.1) <= KERNEL_POINT_TOL {
                         continue;
                     }
-                    let segment = Line3D::create(a.1, b.1)
+                    let segment = Line3D::create_proper(a.1, b.1)
                         .map_err(|_| BRepError::internal("section segment"))?;
                     emit(&mut topo, Curve3D::Line(segment))?;
                 }
@@ -3123,30 +3234,30 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
 fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
     let failed = || BRepError::internal("curve reversal failed");
     Ok(match curve {
-        Curve3D::Line(l) => Curve3D::Line(Line3D::create(l.end_point(), l.start_point())?),
+        Curve3D::Line(l) => Curve3D::Line(Line3D::create_proper(l.end_point(), l.start_point())?),
         Curve3D::Circle(c) => {
             let (center, normal, radius) = c.get_data();
-            Curve3D::Circle(Circle3D::create_by_center(center, -normal, radius)?)
+            Curve3D::Circle(Circle3D::create_proper(center, -normal, radius)?)
         }
         Curve3D::Arc(a) => {
             let (center, normal, reference, radius, start, end) = a.get_data();
-            Curve3D::Arc(cw_geom::Arc3D::create_by_center(
+            Curve3D::Arc(cw_geom::Arc3D::create_proper(
                 center, -normal, reference, radius, -end, -start,
             )?)
         }
         Curve3D::Ellipse(e) => {
             let (center, normal, major, a, b) = e.get_data();
-            Curve3D::Ellipse(Ellipse3D::create(center, -normal, major, a, b)?)
+            Curve3D::Ellipse(Ellipse3D::create_proper(center, -normal, major, a, b)?)
         }
         Curve3D::EllipticalArc(e) => {
             let (center, normal, major, a, b, start, end) = e.get_data();
-            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::create(
+            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::create_proper(
                 center, -normal, major, a, b, -end, -start,
             )?)
         }
         Curve3D::Nurbs(nc) => {
             let mut r = nc.clone();
-            r.reverse().map_err(|_| failed())?;
+            r.reverse();
             Curve3D::Nurbs(r)
         }
         _ => return Err(failed()),
@@ -3155,18 +3266,35 @@ fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
 
 /// One edge from a curve: its parameter-range ends become its end vertices (a
 /// closed curve carries one vertex at both ends, the topology's own rule for
-/// closed edge geometry).
+/// closed edge geometry, and an end meeting an earlier edge's end shares its
+/// vertex).
 fn add_curve_edge(topo: &mut Topology, curve: &Curve3D) -> Result<(), BRepError> {
     let (start, end) = curve_endpoints(curve)?;
-    let (v_start, v_end) = if points_equal(start, end) {
-        let v = topo.add_vertex(start);
-        (v, v)
+    let v_start = shared_vertex_at(topo, start);
+    let v_end = if points_equal(start, end) {
+        v_start
     } else {
-        (topo.add_vertex(start), topo.add_vertex(end))
+        shared_vertex_at(topo, end)
     };
     topo.add_edge(curve.clone(), v_start, v_end)
         .map_err(|_| BRepError::internal("section edge"))?;
     Ok(())
+}
+
+/// The vertex at `point`: an existing one closer than the modelling
+/// resolution (two such vertices would be duplicates of each other), or a new
+/// one.
+fn shared_vertex_at(topo: &mut Topology, point: Point3) -> cw_topology::VertexId {
+    let resolution = cw_topology::validity::RESOLUTION;
+    let existing = topo
+        .parts()
+        .vertices
+        .iter()
+        .position(|v| v.point.distance_squared_to(point) < resolution * resolution);
+    match existing {
+        Some(index) => cw_topology::VertexId::new(index as u32),
+        None => topo.add_vertex(point),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3203,6 +3331,10 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             let Some(edge) = body.edge(edge_id) else {
                 continue;
             };
+            // a degenerate edge has no curve to join into a wire
+            let Some(curve) = edge.curve.clone() else {
+                continue;
+            };
             let s = body
                 .vertex(edge.start)
                 .map(|v| v.point)
@@ -3215,7 +3347,7 @@ fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepErro
             let ei = position_index(&mut positions, &mut parent, &mut adjacency, e);
             adjacency[si].push(edge_list.len());
             adjacency[ei].push(edge_list.len());
-            edge_list.push((edge.curve.clone(), s, e));
+            edge_list.push((curve, s, e));
         }
         if edge_list.is_empty() {
             return Err(BRepError::validation("wireBodies"));
@@ -3481,6 +3613,9 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
     let shell = topo
         .add_shell(lump, false)
         .or_internal("the lump was just added")?;
+    if !finite_point(origin) || !finite_vector(normal) {
+        return Err(BRepError::internal("sheet plane"));
+    }
     let plane = Plane::create(origin, normal).map_err(|_| BRepError::internal("sheet plane"))?;
     let mut faces: Vec<FaceId> = Vec::with_capacity(face_order.len());
     let mut extent = BoundingBox3::EMPTY;
@@ -3493,6 +3628,11 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
         // the inner loop first).
         let holes: Vec<usize> = (0..n).filter(|&j| parent[j] == Some(i)).collect();
         for &wire_idx in holes.iter().chain(std::iter::once(&i)) {
+            let want = if wire_idx == i {
+                LoopType::Outer
+            } else {
+                LoopType::Hole
+            };
             let loop_id = topo
                 .add_loop(face)
                 .map_err(|_| BRepError::internal("sheet loop"))?;
@@ -3508,6 +3648,17 @@ pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody
                 topo.add_coedge(edge, loop_id, *forward)
                     .map_err(|_| BRepError::internal("sheet coedge"))?;
                 extent.combine(&curve_extent(curve));
+            }
+            if cw_topology::loops::loop_type(&topo, loop_id) != want {
+                // Run the wire the other way round.
+                let parts = topo.parts_mut();
+                let coedges = &mut parts.loops[loop_id.index() as usize].coedges;
+                coedges.reverse();
+                for &c in coedges.iter() {
+                    let coedge = &mut parts.coedges[c.index() as usize];
+                    coedge.forward = !coedge.forward;
+                }
+                topo.rebuild_index();
             }
         }
     }
@@ -3598,7 +3749,7 @@ fn wire_section(body: &BRepBody, param: &str) -> Result<Section, BRepError> {
         .edges()
         .iter()
         .filter_map(|&id| body.edge(id))
-        .map(|e| (e.start, e.end, e.curve.clone()))
+        .filter_map(|e| e.curve.clone().map(|c| (e.start, e.end, c)))
         .collect();
     if edges.is_empty() {
         return Err(BRepError::validation(param));
@@ -3803,7 +3954,7 @@ fn split_section(section: &Section, at: &[f64]) -> Result<Section, BRepError> {
             points.extend(inside.iter().map(|&s| a + (b - a) * (s / lengths[ci])));
             points.push(b);
             for w in points.windows(2) {
-                curves.push(Curve3D::Line(Line3D::create(w[0], w[1])?));
+                curves.push(Curve3D::Line(Line3D::create_proper(w[0], w[1])?));
             }
             continue;
         }
@@ -3890,9 +4041,9 @@ fn compatible_pair(
     let mut a = unit_nurbs(a)?;
     let mut b = unit_nurbs(b)?;
     if a.degree() < b.degree() {
-        a.elevate_degree(b.degree() - a.degree()).map_err(failed)?;
+        a.elevate_degree(b.degree() - a.degree());
     } else if b.degree() < a.degree() {
-        b.elevate_degree(a.degree() - b.degree()).map_err(failed)?;
+        b.elevate_degree(a.degree() - b.degree());
     }
     for _ in 0..2 {
         let (ka, kb) = (interior_knots(&a), interior_knots(&b));
@@ -3930,41 +4081,25 @@ fn compatible_pair(
 
 /// The ruled surface between two section curves: degree 1 across, the
 /// sections' common NURBS form along. When the two curves are each a whole
-/// closed section (`seam`), the surface is periodic along the sections, so
-/// the seam ruling can bound the face on both sides: the clamped form is
-/// rewritten in the wrapped periodic encoding — the seam knot kept at
-/// multiplicity `degree` (the curve is continuous there), the knot spacing
-/// repeated one period on either side and the first `degree − 1` control
-/// points repeated after the last.
+/// closed section (`seam`), their matching end rows and parallel end tangents
+/// make the surface periodic along the sections, so the seam ruling can bound
+/// the face on both sides.
 fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepError> {
     let failed = |_| BRepError::internal("ruled engine: ruled surface");
     let (na, nb) = compatible_pair(a, b)?;
     let degree = na.degree();
     let m = na.control_point_count();
-    let wa = na.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
-    let wb = nb.weights().map_or_else(|| vec![1.0; m], <[f64]>::to_vec);
+    let wa = na.weights().unwrap_or_else(|| vec![1.0; m]);
+    let wb = nb.weights().unwrap_or_else(|| vec![1.0; m]);
     let rational = na.is_rational() || nb.is_rational();
-    let (rows, knots, properties): (Vec<usize>, Vec<f64>, _) = if seam {
-        // One period of knots: the seam at multiplicity `degree`, then the
-        // interior knots; the wrapped vector extends it by one knot before
-        // and `degree` after.
-        let clamped = na.knots();
-        let (start, end) = (clamped[0], clamped[clamped.len() - 1]);
-        let period = end - start;
-        let mut cycle: Vec<f64> = vec![start; degree];
-        cycle.extend_from_slice(&clamped[degree + 1..clamped.len() - degree - 1]);
-        let len = cycle.len() as isize;
-        let at = |j: isize| cycle[j.rem_euclid(len) as usize] + period * j.div_euclid(len) as f64;
-        let count = m + degree - 1;
-        let knots: Vec<f64> = (-1..(count + degree) as isize).map(at).collect();
-        let rows: Vec<usize> = (0..m).chain(1..degree).collect();
-        (rows, knots, cw_nurbs::NurbsSurfaceProperties::PERIODIC)
+    // A closed section gives matching end rows with parallel end tangents, from which the
+    // surface detects its periodicity; the clamped form serves both cases.
+    let rows: Vec<usize> = (0..m).collect();
+    let knots = na.knots().to_vec();
+    let properties = if seam {
+        cw_nurbs::NurbsSurfaceProperties::PERIODIC
     } else {
-        (
-            (0..m).collect(),
-            na.knots().to_vec(),
-            cw_nurbs::NurbsSurfaceProperties::OPEN,
-        )
+        cw_nurbs::NurbsSurfaceProperties::OPEN
     };
     let mut points = Vec::with_capacity(2 * rows.len());
     let mut weights = Vec::with_capacity(if rational { 2 * rows.len() } else { 0 });
@@ -3976,6 +4111,12 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
             weights.push(wb[i]);
         }
     }
+    // A rational patch carries the Rational flag in both directions.
+    let flag = if rational {
+        cw_nurbs::NurbsSurfaceProperties::RATIONAL
+    } else {
+        cw_nurbs::NurbsSurfaceProperties::NONE
+    };
     let surface = cw_nurbs::NurbsSurface::create(
         degree,
         1,
@@ -3985,8 +4126,8 @@ fn ruled_patch(a: &Curve3D, b: &Curve3D, seam: bool) -> Result<Surface, BRepErro
         &knots,
         &[0.0, 0.0, 1.0, 1.0],
         &weights,
-        properties,
-        cw_nurbs::NurbsSurfaceProperties::OPEN,
+        properties | flag,
+        cw_nurbs::NurbsSurfaceProperties::OPEN | flag,
     )
     .map_err(failed)?;
     Ok(Surface::Nurbs(surface))
@@ -4073,7 +4214,7 @@ pub fn ruled_surface(
                 let pa = topo.parts().vertices[va.index() as usize].point;
                 let pb = topo.parts().vertices[vb.index() as usize].point;
                 let edge = topo
-                    .add_edge(Curve3D::Line(Line3D::create(pa, pb)?), va, vb)
+                    .add_edge(Curve3D::Line(Line3D::create_proper(pa, pb)?), va, vb)
                     .map_err(|_| BRepError::internal("ruled edge"))?;
                 rulings.insert(key, edge);
                 (edge, true)
@@ -4287,9 +4428,10 @@ fn imprint_body(
                         None => {
                             let pa = topo.parts().vertices[va.index() as usize].point;
                             let pb = topo.parts().vertices[vb.index() as usize].point;
-                            let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
-                                BRepError::internal("imprint engine: zero-length edge")
-                            })?);
+                            let curve =
+                                Curve3D::Line(Line3D::create_proper(pa, pb).map_err(|_| {
+                                    BRepError::internal("imprint engine: zero-length edge")
+                                })?);
                             let edge = topo
                                 .add_edge(curve, va, vb)
                                 .map_err(|_| BRepError::internal("imprint engine: add_edge"))?;
@@ -4318,7 +4460,7 @@ fn edge_segments(topo: &Topology) -> Vec<(EdgeId, Point3, Point3)> {
         .iter()
         .enumerate()
         .filter_map(|(i, edge)| {
-            let Curve3D::Line(_) = &edge.curve else {
+            let Some(Curve3D::Line(_)) = &edge.curve else {
                 return None;
             };
             let a = topo.parts().vertices[edge.start.index() as usize].point;
@@ -4525,6 +4667,8 @@ fn copy_vertex(
         .map(|v| v.point)
         .unwrap_or(Point3::ORIGIN);
     let id = out.add_vertex(point);
+    out.parts_mut().vertices[id.index() as usize].tolerance =
+        src.vertex(vertex).and_then(|v| v.tolerance);
     map.vertices.insert(vertex.index() as usize, id);
     id
 }
@@ -4543,7 +4687,7 @@ fn copy_one_edge(
     let edge_rec = src.edge(edge)?;
     let start = copy_vertex(src, edge_rec.start, out, map);
     let end = copy_vertex(src, edge_rec.end, out, map);
-    let new_edge = out.add_edge(edge_rec.curve.clone(), start, end).ok()?;
+    let new_edge = out.add_edge_like(edge_rec, start, end).ok()?;
     map.edges.insert(edge.index() as usize, new_edge);
     Some(new_edge)
 }
@@ -4702,7 +4846,7 @@ fn silhouette_curves_inner(
         Surface::Sphere(s) => {
             // The great circle at right angles to the view, trimmed only by the
             // face: the crate's sphere faces carry no loops, so it comes back whole.
-            vec![Curve3D::Circle(Circle3D::create_by_center(
+            vec![Curve3D::Circle(Circle3D::create_proper(
                 s.origin(),
                 v,
                 s.radius(),
@@ -4799,7 +4943,7 @@ fn ruled_silhouette(
     thetas
         .into_iter()
         .filter_map(|theta| {
-            Line3D::create(point(theta, t_min), point(theta, t_max))
+            Line3D::create_proper(point(theta, t_min), point(theta, t_max))
                 .ok()
                 .map(Curve3D::Line)
         })
@@ -4816,13 +4960,13 @@ fn torus_silhouette(t: &Torus, v: Vector3) -> Result<Vec<Curve3D>, BRepError> {
     let av = v.dot(a);
     if v_perp.length() < KERNEL_POINT_TOL {
         // Along the axis: ψ = 0 and π for every φ — the outer and inner equators.
-        let mut out = vec![Curve3D::Circle(Circle3D::create_by_center(
+        let mut out = vec![Curve3D::Circle(Circle3D::create_proper(
             origin,
             a,
             major + minor,
         )?)];
         if major - minor > KERNEL_POINT_TOL {
-            out.push(Curve3D::Circle(Circle3D::create_by_center(
+            out.push(Curve3D::Circle(Circle3D::create_proper(
                 origin,
                 a,
                 major - minor,
@@ -4836,11 +4980,11 @@ fn torus_silhouette(t: &Torus, v: Vector3) -> Result<Vec<Curve3D>, BRepError> {
         let e = v_perp.normalized();
         let side = a.cross(e);
         let mut out = vec![
-            Curve3D::Circle(Circle3D::create_by_center(origin + a * minor, a, major)?),
-            Curve3D::Circle(Circle3D::create_by_center(origin - a * minor, a, major)?),
+            Curve3D::Circle(Circle3D::create_proper(origin + a * minor, a, major)?),
+            Curve3D::Circle(Circle3D::create_proper(origin - a * minor, a, major)?),
         ];
         for sign in [1.0, -1.0] {
-            out.push(Curve3D::Circle(Circle3D::create_by_center(
+            out.push(Curve3D::Circle(Circle3D::create_proper(
                 origin + side * (sign * major),
                 e,
                 minor,
@@ -5088,10 +5232,9 @@ fn face_edge_curves(body: &BRepBody, face_id: FaceId) -> Vec<Curve3D> {
             let Some(edge) = body.topology().edge(coedge.edge) else {
                 continue;
             };
-            if edge.is_degenerate() {
-                continue;
+            if let Some(curve) = &edge.curve {
+                curves.push(curve.clone());
             }
-            curves.push(edge.curve.clone());
         }
     }
     curves
@@ -5173,14 +5316,14 @@ fn outline_edge_curves(body: &BRepBody, view: Vector3) -> Vec<Curve3D> {
     };
     let mut curves = Vec::new();
     for (ei, edge) in topo.parts().edges.iter().enumerate() {
-        if edge.is_degenerate() {
+        let Some(curve) = &edge.curve else {
             continue;
-        }
+        };
         let faces = topo.edge_faces(EdgeId::new(ei as u32));
         let on_outline = match faces.as_slice() {
             [_] => true,
             [a, b] if a != b => {
-                let Some(mid) = curve_midpoint(&edge.curve) else {
+                let Some(mid) = curve_midpoint(curve) else {
                     continue;
                 };
                 match (facing(*a, mid), facing(*b, mid)) {
@@ -5194,7 +5337,7 @@ fn outline_edge_curves(body: &BRepBody, view: Vector3) -> Vec<Curve3D> {
             _ => false,
         };
         if on_outline {
-            curves.push(edge.curve.clone());
+            curves.push(curve.clone());
         }
     }
     curves
@@ -5328,7 +5471,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             // A segment projects to a segment exactly; only a segment
             // perpendicular to the plane degenerates (dropped).
             let (a, b) = (project(line.start_point()), project(line.end_point()));
-            match Line3D::create(a, b) {
+            match Line3D::create_proper(a, b) {
                 Ok(l) if !points_equal(a, b) => Projected::Curves(vec![Curve3D::Line(l)], false),
                 _ => Projected::Dropped,
             }
@@ -5337,7 +5480,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             // Parallel to the projection plane: the circle projects to itself
             // shifted onto the plane.
             let center = project(circle.center());
-            match Circle3D::create_by_center(center, circle.normal(), circle.radius()) {
+            match Circle3D::create_proper(center, circle.normal(), circle.radius()) {
                 Ok(shifted) => Projected::Curves(vec![Curve3D::Circle(shifted)], false),
                 Err(_) => Projected::Dropped,
             }
@@ -5367,7 +5510,7 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane, tol: f64) -> Project
             let points: Vec<Point3> = params.iter().filter_map(|&t| at(t)).collect();
             let segments: Vec<Curve3D> = points
                 .windows(2)
-                .filter_map(|w| Line3D::create(w[0], w[1]).ok().map(Curve3D::Line))
+                .filter_map(|w| Line3D::create_proper(w[0], w[1]).ok().map(Curve3D::Line))
                 .collect();
             if segments.is_empty() {
                 Projected::Dropped
@@ -5466,6 +5609,29 @@ mod tests {
         build_box(&obb).expect("the box builds")
     }
 
+    #[test]
+    fn copied_geometry_keeps_and_scales_its_tolerances() {
+        let mut body = box_topology(Point3::ORIGIN, (2., 2., 2.));
+        let edge = body.edges()[0];
+        let start = body.edge(edge).unwrap().start;
+        let parts = body.topology_mut().parts_mut();
+        parts.edges[edge.index() as usize].tolerance = Some(0.01);
+        parts.vertices[start.index() as usize].tolerance = Some(0.02);
+        let mut wire = copy_edge_entity(&body, edge).unwrap();
+        let scale = Matrix4::from_rows([
+            [2., 0., 0., 1.],
+            [0., 2., 0., 2.],
+            [0., 0., 2., 3.],
+            [0., 0., 0., 1.],
+        ]);
+        transform_body(&mut wire, &scale).unwrap();
+        let copied = wire.edge(wire.edges()[0]).unwrap();
+        assert_eq!(copied.tolerance, Some(0.02));
+        assert_eq!(wire.vertex(copied.start).unwrap().tolerance, Some(0.04));
+        assert_eq!(wire.vertex(copied.end).unwrap().tolerance, None);
+        assert_eq!(body.vertex(start).unwrap().tolerance, Some(0.02));
+    }
+
     /// The recorded §16.1a probe: intersecting the 2×4×6 box at the origin
     /// with an identical box far away leaves zero faces — one body, one
     /// lump, no shells. The two boxes do carry coplanar face pairs (the
@@ -5482,7 +5648,11 @@ mod tests {
         assert_eq!(out.parts().lumps.len(), 1);
         assert_eq!(out.parts().shells.len(), 0);
         assert_eq!(out.parts().faces.len(), 0);
-        assert!(cw_topology::validity::check(&out).is_empty());
+        // the empty lump is the checker's one finding
+        assert_eq!(
+            cw_topology::validity::check(&out),
+            vec![cw_topology::TopologyError::LumpWithoutShells { index: 0 }]
+        );
     }
 
     /// Two overlapping boxes with no coplanar face pairs: A at the origin
@@ -5569,7 +5739,8 @@ mod tests {
     #[test]
     fn imprint_wire_body_is_refused() {
         let wire_curve = Curve3D::Line(
-            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("a valid segment"),
+            Line3D::create_proper(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+                .expect("a valid segment"),
         );
         let wire = build_wire_from_curves(&[wire_curve], false).expect("the wire builds");
         let box_body = build_box(

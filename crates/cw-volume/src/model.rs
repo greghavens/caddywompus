@@ -1,11 +1,18 @@
 //! `model`: `VolFieldModel` — the document model of one volumetric model.
 //!
-//! The model belongs to one component and holds a **primary graph** and a **cell graph**;
-//! both always exist. It carries the model type (`getModelType`), the feature owner and
-//! timeline-marker position the edit preconditions read, the light bulb and the effective
+//! A model is created by a `VolumetricModelFeature` (see [`crate::feature`]); it belongs to
+//! that feature's component and holds a **primary graph** and a **cell graph**; both always
+//! exist. The model type (`getModelType`) is derived from the primary graph; the level-set
+//! terms are stored and follow it after each edit. The model carries the custom-feature
+//! association and the design whose marker the edit preconditions read, the light bulb and the effective
 //! visibility, the boundary body handle, the [`ReferenceStore`] reference store behind
-//! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, and the occurrence-transform
-//! registry the transform-reference property reads at evaluation time (`UNCERTAIN.md` item 9).
+//! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, the host's geometry resolver,
+//! and the registry of the document's occurrence transforms.
+//!
+//! A transform-reference property stores a copy of the occurrence's transform taken when the
+//! reference is set; evaluation reads only that copy. [`VolFieldModel::recompute`] refreshes
+//! the copies from the registry, so an occurrence move is picked up at the next recompute,
+//! not by an evaluation made before it, and a deleted occurrence keeps its last copy.
 //!
 //! `registerCustomSDFCallback` with an id that is already registered succeeds and returns
 //! true; the new handler replaces the old one. The call has **no
@@ -13,21 +20,28 @@
 //! the local model does not produce. `unregisterCustomSDFCallback` returns false for an
 //! unknown id — not an error.
 //!
-//! The boundary body and the parent component are Fusion geometry objects outside this
-//! crate's dependency set (cw-math only); they are modelled as opaque handles. The
-//! boundary body's axis-aligned bounding box limits rendering, but the sampler takes an
-//! explicit bounding box for sampling, so the model never needs to compute it.
+//! The boundary body and the parent component are geometry objects outside this crate's
+//! dependency set; the body is described by its object path, kind, box and occurrence
+//! ([`BoundaryBody`]) and the component is an opaque handle. Setting the boundary body sets
+//! the volume bounds; it never creates or connects a node (see
+//! `VolFieldModel::set_boundary_body`).
 //!
-//! `createSampler` returns a fresh sampler with no points (rank 0) over this model — see
+//! `createSampler` returns the sampler a client still holds, otherwise a fresh one with no
+//! points (rank 0) over this model — see
 //! [`sampler`](crate::sampler) for the point set and the evaluation methods.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use cw_math::Matrix4;
+use cw_math::{BoundingBox3, Matrix4};
 
 use crate::error::VolumeError;
-use crate::graph::{Graph, NodeId};
-use crate::refstore::{CustomSDFCallbackEventHandler, ReferenceStore};
+use crate::feature::{Design, FeatureId};
+use crate::graph::{Graph, LevelSetTerms, ModelId, NodeId, fresh_model_id};
+use crate::properties::{GeometryKind, GeometrySlot, NodePropertyValue};
+use crate::refstore::{
+    CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore,
+};
+use crate::sampler::VolumetricSampler;
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 
@@ -39,115 +53,310 @@ struct OccurrenceEntry {
     transform: Matrix4,
 }
 
+/// The boundary body handed to `VolFieldModel::set_boundary_body`: a B-Rep or mesh body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundaryBody {
+    /// The body's object path (what a geometry property stores for it).
+    pub object_path: String,
+    /// The body's kind; only [`GeometryKind::BRepBody`] and [`GeometryKind::MeshBody`] are
+    /// boundary bodies.
+    pub kind: GeometryKind,
+    /// The body's bounding box in its own space (cm).
+    pub bounds: BoundingBox3,
+    /// The occurrence the body sits in, if any; its transform places the body.
+    pub occurrence: Option<String>,
+}
+
+/// Each entry rounded to six significant digits: the precision at which a recompute
+/// notices a changed occurrence transform.
+fn rounded(m: &Matrix4) -> [[f64; 4]; 4] {
+    m.m.map(|row| {
+        row.map(|v| {
+            if v == 0.0 || !v.is_finite() {
+                v
+            } else {
+                let scale = 10f64.powi(5 - v.abs().log10().floor() as i32);
+                (v * scale).round() / scale
+            }
+        })
+    })
+}
+
+/// A volumetric model shared between the document, the API objects reached through it and
+/// its samplers. A sampler keeps its model object alive after the document deletes the model;
+/// the model then reports code 4.
+pub type SharedModel = Arc<RwLock<VolFieldModel>>;
+
+/// A sampler shared between the clients that obtained it through `createSampler`.
+pub type SharedSampler = Arc<Mutex<VolumetricSampler>>;
+
 /// `VolFieldModel`: the document model of one volumetric model.
-#[derive(Clone, Debug)]
 pub struct VolFieldModel {
-    model_type: VolFieldModelType,
+    id: ModelId,
+    deleted: bool,
+    sampler: Weak<Mutex<VolumetricSampler>>,
+    terms: Arc<LevelSetTerms>,
     primary: Graph,
     cell: Graph,
-    owner: FeatureOwner,
-    marker: TimelineMarkerState,
+    design: Design,
+    custom_feature: Option<FeatureId>,
     light_bulb_on: bool,
     boundary_body: Option<String>,
+    bounds: Option<BoundingBox3>,
     parent_component: Option<String>,
     ref_store: ReferenceStore,
+    geometry: Option<Arc<dyn GeometryResolver>>,
     occurrences: Vec<OccurrenceEntry>,
 }
 
+impl std::fmt::Debug for VolFieldModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VolFieldModel")
+            .field("terms", &self.terms.get())
+            .field("primary", &self.primary)
+            .field("cell", &self.cell)
+            .field("boundary_body", &self.boundary_body)
+            .field("ref_store", &self.ref_store)
+            .field("geometry", &self.geometry.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl VolFieldModel {
-    /// A fresh model of the given type. Both graphs exist with their built-in output
-    /// nodes. The crate's defaults: the light bulb is on, no boundary body, no parent
-    /// component, no registered occurrences, and the model belongs to a
-    /// `VolumetricCustomFeature` with the timeline marker immediately after it (the
-    /// editable state; Fusion's defaults are not confirmed).
-    #[must_use]
-    pub fn new(model_type: VolFieldModelType) -> Self {
+    /// The model a `VolumetricModelFeature` creates in a component: both graphs with only
+    /// their channel nodes, no custom-feature association, the light bulb on. The feature's
+    /// compute fills it.
+    pub(crate) fn for_feature(design: &Design, component: &str) -> Self {
+        let mut model = Self::bare(design.clone());
+        model.parent_component = Some(component.to_owned());
+        model
+    }
+
+    fn bare(design: Design) -> Self {
+        let id = fresh_model_id();
+        let terms = Arc::new(LevelSetTerms::default());
         Self {
-            model_type,
-            primary: Graph::new(GraphTypes::Primary),
-            cell: Graph::new(GraphTypes::Cell),
-            owner: FeatureOwner::VolumetricCustomFeature,
-            marker: TimelineMarkerState::ImmediatelyAfterCustomFeature,
+            id,
+            deleted: false,
+            sampler: Weak::new(),
+            primary: Graph::for_model(id, GraphTypes::Primary, Arc::clone(&terms)),
+            cell: Graph::for_model(id, GraphTypes::Cell, Arc::clone(&terms)),
+            terms,
+            design,
+            custom_feature: None,
             light_bulb_on: true,
             boundary_body: None,
+            bounds: None,
             parent_component: None,
             ref_store: ReferenceStore::new(),
+            geometry: None,
             occurrences: Vec::new(),
         }
     }
 
-    /// `getModelType`.
-    #[must_use]
-    pub fn model_type(&self) -> VolFieldModelType {
-        self.model_type
+    /// A model with only its channel nodes and the level-set terms of the given type, in a
+    /// design of its own whose one custom feature it is associated with, the marker
+    /// immediately after it (the editable state).
+    #[cfg(test)]
+    pub(crate) fn new(model_type: VolFieldModelType) -> Self {
+        let design = Design::new();
+        let feature = design.add_feature();
+        let mut model = Self::bare(design);
+        model.custom_feature = Some(feature);
+        let (lattice, texture) = match model_type {
+            VolFieldModelType::Empty => (false, false),
+            VolFieldModelType::Lattice => (true, false),
+            VolFieldModelType::Textured => (false, true),
+            VolFieldModelType::TexturedLattice => (true, true),
+        };
+        model.terms.set(lattice, texture);
+        model
     }
 
-    /// `getGraph(graphType)`: the primary or cell graph. Both always exist.
+    /// The stored level-set terms (lattice, texture) `evaluateLevelSet` combines.
     #[must_use]
-    pub fn get_graph(&self, graph_type: GraphTypes) -> &Graph {
-        match graph_type {
-            GraphTypes::Primary => &self.primary,
-            GraphTypes::Cell => &self.cell,
-        }
+    pub fn level_set_terms(&self) -> (bool, bool) {
+        self.terms.get()
     }
 
-    /// Mutable access to one graph, for the edit flow (every mutator takes an
-    /// [`EditContext`]).
-    pub fn get_graph_mut(&mut self, graph_type: GraphTypes) -> &mut Graph {
+    /// Sets the stored level-set terms (the model feature's compute).
+    pub(crate) fn set_level_set_terms(&mut self, lattice: bool, texture: bool) {
+        self.terms.set(lattice, texture);
+    }
+
+    /// One graph, for the model feature's compute (no liveness check).
+    pub(crate) fn graph_internal(&mut self, graph_type: GraphTypes) -> &mut Graph {
         match graph_type {
             GraphTypes::Primary => &mut self.primary,
             GraphTypes::Cell => &mut self.cell,
         }
     }
 
-    /// The two graphs as a slice, for [`crate::graph::can_evaluate_graph`].
+    /// Associates the model with a custom feature (reading the model through that feature).
+    pub(crate) fn associate_custom_feature(&mut self, feature: FeatureId) {
+        self.custom_feature = Some(feature);
+    }
+
+    /// Wraps the model for sharing with its API objects and samplers.
+    #[must_use]
+    pub(crate) fn shared(self) -> SharedModel {
+        Arc::new(RwLock::new(self))
+    }
+
+    /// The model's identity: the nodes and pins of its graphs carry it.
+    #[must_use]
+    pub fn id(&self) -> ModelId {
+        self.id
+    }
+
+    /// `isValid`: false once the document deleted the model.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.deleted
+    }
+
+    /// The document deletes the model: every member of the model then fails with code 4, and
+    /// every node of its graphs no longer exists (code 2 for node and pin objects).
+    pub fn delete(&mut self) {
+        self.deleted = true;
+        self.primary.kill_all();
+        self.cell.kill_all();
+    }
+
+    /// Code 4 once the model is deleted.
+    fn live(&self) -> Result<(), VolumeError> {
+        if self.deleted {
+            Err(VolumeError::ObjectDeleted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `getModelType`: derived from the primary graph on every call (see
+    /// [`Graph::derived_model_type`]), so it follows every connect, disconnect and delete.
+    pub fn model_type(&self) -> Result<VolFieldModelType, VolumeError> {
+        self.live()?;
+        Ok(self.primary.derived_model_type())
+    }
+
+    /// `getGraph(graphType)`: the primary or cell graph. Both always exist.
+    pub fn get_graph(&self, graph_type: GraphTypes) -> Result<&Graph, VolumeError> {
+        self.live()?;
+        Ok(match graph_type {
+            GraphTypes::Primary => &self.primary,
+            GraphTypes::Cell => &self.cell,
+        })
+    }
+
+    /// Mutable access to one graph, for the edit flow (every mutator takes an
+    /// [`EditContext`]).
+    pub fn get_graph_mut(&mut self, graph_type: GraphTypes) -> Result<&mut Graph, VolumeError> {
+        self.live()?;
+        Ok(match graph_type {
+            GraphTypes::Primary => &mut self.primary,
+            GraphTypes::Cell => &mut self.cell,
+        })
+    }
+
+    /// The two graphs.
     #[must_use]
     pub fn graphs(&self) -> [&Graph; 2] {
         [&self.primary, &self.cell]
     }
 
-    /// The feature the model belongs to: a `VolumetricCustomFeature` (editable through the
-    /// API) or a `VolumetricModelFeature` (never editable).
+    /// Installs (or removes) the host's geometry resolver, which answers the queries of the
+    /// referenced-geometry and texture nodes. Without one no geometry path resolves.
+    pub fn set_geometry_resolver(&mut self, resolver: Option<Arc<dyn GeometryResolver>>) {
+        self.geometry = resolver;
+    }
+
+    /// The references evaluation resolves against: the reference store and the geometry
+    /// resolver.
+    #[must_use]
+    pub fn reference_env(&self) -> ReferenceEnv<'_> {
+        ReferenceEnv {
+            store: &self.ref_store,
+            geometry: self.geometry.as_deref(),
+        }
+    }
+
+    /// The feature the model object is associated with: a `VolumetricCustomFeature` once the
+    /// model was read through one (editable), otherwise only its `VolumetricModelFeature`
+    /// (never editable).
     #[must_use]
     pub fn owner(&self) -> FeatureOwner {
-        self.owner
+        if self.custom_feature.is_some() {
+            FeatureOwner::VolumetricCustomFeature
+        } else {
+            FeatureOwner::VolumetricModelFeature
+        }
     }
 
-    /// Sets the feature owner (the host keeps this in sync with the document).
-    pub fn set_owner(&mut self, owner: FeatureOwner) {
-        self.owner = owner;
+    /// Test scaffold: associates the model with a custom feature of its design (adding one
+    /// when it has none), or drops the association.
+    #[cfg(test)]
+    pub(crate) fn set_owner(&mut self, owner: FeatureOwner) {
+        match owner {
+            FeatureOwner::VolumetricModelFeature => self.custom_feature = None,
+            FeatureOwner::VolumetricCustomFeature => {
+                if self.custom_feature.is_none() {
+                    self.custom_feature = Some(self.design.add_feature());
+                }
+            }
+        }
     }
 
-    /// Where the timeline marker sits relative to the owning feature.
+    /// Where the design's timeline marker sits relative to the associated custom feature.
     #[must_use]
     pub fn marker(&self) -> TimelineMarkerState {
-        self.marker
+        match self.custom_feature {
+            Some(f) if self.design.is_marker_immediately_after(f) => {
+                TimelineMarkerState::ImmediatelyAfterCustomFeature
+            }
+            _ => TimelineMarkerState::Elsewhere,
+        }
     }
 
-    /// Sets the timeline-marker position (the host keeps this in sync).
-    pub fn set_marker(&mut self, marker: TimelineMarkerState) {
-        self.marker = marker;
+    /// Test scaffold: moves the design's marker immediately after the associated custom
+    /// feature, or to the start of the timeline.
+    #[cfg(test)]
+    pub(crate) fn set_marker(&mut self, marker: TimelineMarkerState) {
+        match (marker, self.custom_feature) {
+            (TimelineMarkerState::ImmediatelyAfterCustomFeature, Some(f)) => {
+                self.design.set_marker_after(f);
+            }
+            _ => self.design.set_marker(0),
+        }
     }
 
-    /// The edit-precondition inputs bundled: the model's owner and marker. Every gated
-    /// operation the host runs on this model takes the result.
+    /// The design the model was created in.
+    #[must_use]
+    pub fn design(&self) -> &Design {
+        &self.design
+    }
+
+    /// The edit-precondition inputs bundled: the model's feature association and where the
+    /// marker sits. Every gated operation the host runs on this model takes the result.
     #[must_use]
     pub fn edit_context(&self) -> EditContext {
         EditContext {
-            owner: self.owner,
-            marker: self.marker,
+            owner: self.owner(),
+            marker: self.marker(),
         }
     }
 
     /// `isLightBulbOn`.
-    #[must_use]
-    pub fn is_light_bulb_on(&self) -> bool {
-        self.light_bulb_on
+    pub fn is_light_bulb_on(&self) -> Result<bool, VolumeError> {
+        self.live()?;
+        Ok(self.light_bulb_on)
     }
 
-    /// The `isLightBulbOn` setter.
-    pub fn set_light_bulb_on(&mut self, on: bool) {
+    /// The `isLightBulbOn` setter: an undoable visibility request with no edit
+    /// preconditions.
+    pub fn set_light_bulb_on(&mut self, on: bool) -> Result<(), VolumeError> {
+        self.live()?;
         self.light_bulb_on = on;
+        Ok(())
     }
 
     /// `isVisible`: effective visibility combines the model's bulb with the Bodies-folder
@@ -157,27 +366,125 @@ impl VolFieldModel {
         self.light_bulb_on && bodies_folder_bulb && component_bulb
     }
 
-    /// The opaque handle of the main boundary body (B-Rep or mesh), if any. Rendering is
-    /// limited to the axis-aligned bounding box of this body; the crate stores the handle
-    /// without resolving it.
-    #[must_use]
-    pub fn boundary_body(&self) -> Option<&str> {
-        self.boundary_body.as_deref()
+    /// `boundaryBody`: the object path of the boundary body, if one is set.
+    pub fn boundary_body(&self) -> Result<Option<&str>, VolumeError> {
+        self.live()?;
+        Ok(self.boundary_body.as_deref())
     }
 
-    /// Sets the boundary-body handle (null clears it).
-    pub fn set_boundary_body(&mut self, handle: Option<&str>) {
-        self.boundary_body = handle.map(str::to_owned);
+    /// The volume bounds: the boundary body's box placed by its occurrence transform. Rendering
+    /// is limited to it.
+    #[must_use]
+    pub fn bounds(&self) -> Option<&BoundingBox3> {
+        self.bounds.as_ref()
+    }
+
+    /// Sets the boundary body. No body (null) is refused with code 2 and a body that is not a
+    /// B-Rep or mesh body with code 3, changing nothing. Otherwise the volume bounds become the
+    /// body's box placed by its occurrence transform (the axis-aligned box of the eight placed
+    /// corners), and then, depending on the `boundary_sdf` channel:
+    ///
+    /// - unconnected: nothing else changes — nothing fills the channel from the body;
+    /// - connected, with primary-graph nodes whose `geometry` property references exactly
+    ///   this body: each such node, in node order, has its `source tfm ref` set to the body's
+    ///   occurrence (an identity placement, or no occurrence, leaves the reference empty);
+    /// - connected, with no such node: every node directly feeding the channel is deleted with
+    ///   all its connectors (nodes further upstream stay), which leaves the channel
+    ///   unconnected.
+    pub(crate) fn set_boundary_body(
+        &mut self,
+        body: Option<&BoundaryBody>,
+    ) -> Result<(), VolumeError> {
+        let Some(body) = body else {
+            return Err(VolumeError::Internal("no boundary body"));
+        };
+        if !matches!(body.kind, GeometryKind::BRepBody | GeometryKind::MeshBody) {
+            return Err(VolumeError::InvalidGeometryKind);
+        }
+        let placement = body
+            .occurrence
+            .as_deref()
+            .and_then(|o| self.occurrence_transform(o))
+            .copied()
+            .unwrap_or(Matrix4::IDENTITY);
+        let (lo, hi) = (body.bounds.min, body.bounds.max);
+        let corners: Vec<_> = (0..8)
+            .map(|i| {
+                placement.transform_point(cw_math::Point3::new(
+                    if i & 4 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 1 == 0 { lo.z } else { hi.z },
+                ))
+            })
+            .collect();
+        self.bounds = BoundingBox3::from_points(&corners);
+        self.boundary_body = Some(body.object_path.clone());
+        let Ok(_) = self.boundary_sdf_source() else {
+            return Ok(());
+        };
+        let references_body = |slot: &GeometrySlot| {
+            matches!(slot, GeometrySlot::GeometryGroup { paths }
+                if paths.len() == 1 && paths[0].object_path == body.object_path)
+        };
+        let matching: Vec<NodeId> = self
+            .primary
+            .nodes()
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.properties().item_by_name("geometry").map(|p| &p.value),
+                    Some(NodePropertyValue::Geometry(g)) if references_body(g.slot())
+                )
+            })
+            .map(|n| n.id())
+            .collect();
+        if matching.is_empty() {
+            let boundary = self
+                .primary
+                .output_node(GraphOutputNodeTypes::BoundarySdf)
+                .and_then(|n| n.input_pins().first())
+                .map(|p| p.pin_ref(GraphTypes::Primary));
+            let feeding: Vec<NodeId> = boundary
+                .map(|pin| {
+                    self.primary
+                        .pin_connectors(pin)
+                        .iter()
+                        .map(|c| c.source.node)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in feeding {
+                self.primary.remove_node_internal(id);
+            }
+            return Ok(());
+        }
+        let reference = body
+            .occurrence
+            .as_deref()
+            .filter(|_| placement != Matrix4::IDENTITY)
+            .map(|o| (o, placement));
+        let ctx = crate::timeline::EditContext::editable();
+        for id in matching {
+            if let Some(NodePropertyValue::TransformRef(t)) = self
+                .primary
+                .node_by_id_mut(id)
+                .and_then(|n| n.properties_mut().value_mut("source tfm ref"))
+            {
+                t.set_value(reference, &ctx)?;
+            }
+        }
+        Ok(())
     }
 
     /// The opaque handle of the parent component, if any.
-    #[must_use]
-    pub fn parent_component(&self) -> Option<&str> {
-        self.parent_component.as_deref()
+    pub fn parent_component(&self) -> Result<Option<&str>, VolumeError> {
+        self.live()?;
+        Ok(self.parent_component.as_deref())
     }
 
     /// Sets the parent-component handle (null clears it).
-    pub fn set_parent_component(&mut self, handle: Option<&str>) {
+    #[cfg(test)]
+    pub(crate) fn set_parent_component(&mut self, handle: Option<&str>) {
         self.parent_component = handle.map(str::to_owned);
     }
 
@@ -204,29 +511,32 @@ impl VolFieldModel {
         id: &str,
         handler: Arc<dyn CustomSDFCallbackEventHandler>,
     ) -> Result<bool, VolumeError> {
+        self.live()?;
         self.ref_store.register_callback(id, handler)
     }
 
     /// `unregisterCustomSDFCallback(id)`: true when an entry with that id existed and was
     /// removed, **false for an unknown id** (not an error).
-    pub fn unregister_custom_sdf_callback(&mut self, id: &str) -> bool {
-        self.ref_store.unregister_callback(id)
+    pub fn unregister_custom_sdf_callback(&mut self, id: &str) -> Result<bool, VolumeError> {
+        self.live()?;
+        Ok(self.ref_store.unregister_callback(id))
     }
 
-    /// `canEvaluateGraph`: runs the recursive input check over both graphs
-    /// with this model's type. The required channels can span both graphs.
-    pub fn can_evaluate(&self) -> Result<bool, VolumeError> {
-        Graph::can_evaluate_graph(&self.graphs(), self.model_type)
+    /// `canEvaluateGraph` on one of the model's graphs with this model's type (see
+    /// [`Graph::can_evaluate_graph`]); never an error.
+    #[must_use]
+    pub fn can_evaluate(&self, graph_type: GraphTypes) -> bool {
+        let graph = match graph_type {
+            GraphTypes::Primary => &self.primary,
+            GraphTypes::Cell => &self.cell,
+        };
+        graph.can_evaluate_graph(self.primary.derived_model_type(), &self.reference_env())
     }
 
     /// The structural source of the boundary SDF channel: the node whose output feeds the
-    /// BoundarySDF output node's required `channel_value` input.
-    ///
-    /// The crate's behaviour (`UNCERTAIN.md` item 16): **nothing synthesizes the boundary from
-    /// the boundary body** — when nothing is connected to the BoundarySDF output node, the
-    /// evaluation fails with code 3 ([`VolumeError::MissingRequiredInput`], the required
-    /// input is unconnected). Open (pinned): whether Fusion fills `boundary_sdf` from the
-    /// boundary body's own SDF in that case.
+    /// BoundarySDF output node's required `channel_value` input. Nothing fills the channel
+    /// from the boundary body: with nothing connected the channel cannot be resolved
+    /// (code 3).
     pub fn boundary_sdf_source(&self) -> Result<NodeId, VolumeError> {
         let node = self
             .primary
@@ -244,9 +554,8 @@ impl VolFieldModel {
         }
     }
 
-    /// Sets (or replaces) an occurrence's current transform. The host calls this when an
-    /// occurrence moves; the registry stores the transform as the occurrence's current
-    /// value, which transform-reference nodes read at evaluation time.
+    /// Sets (or replaces) an occurrence's current transform in the document. Transform
+    /// references pick the new value up at the next [`Self::recompute`].
     pub fn set_occurrence_transform(&mut self, occurrence: &str, transform: Matrix4) {
         match self.occurrences.iter_mut().find(|e| e.id == occurrence) {
             Some(entry) => entry.transform = transform,
@@ -257,10 +566,7 @@ impl VolFieldModel {
         }
     }
 
-    /// The occurrence's current transform — what a transform-reference node reads at
-    /// evaluation time (`UNCERTAIN.md` item 9: the crate reads the occurrence's current
-    /// transform at evaluation time).
-    /// occurrence.
+    /// The occurrence's current transform in the document, if the occurrence exists.
     #[must_use]
     pub fn occurrence_transform(&self, occurrence: &str) -> Option<&Matrix4> {
         self.occurrences
@@ -269,21 +575,88 @@ impl VolFieldModel {
             .map(|e| &e.transform)
     }
 
-    /// Removes an occurrence from the registry (the crate's model of deletion: the
-    /// occurrence is unknown afterwards). True when an entry existed and was removed,
-    /// false for an unknown id.
+    /// Deletes an occurrence from the document. True when it existed. Transform references
+    /// to it keep their last copy.
     pub fn remove_occurrence(&mut self, occurrence: &str) -> bool {
         let before = self.occurrences.len();
         self.occurrences.retain(|e| e.id != occurrence);
         self.occurrences.len() != before
     }
 
-    /// `createSampler`: a fresh sampler over this model — no points, rank 0. The sampler
-    /// borrows the model, so it can never be created without one (Fusion's missing-model
-    /// failure, code 2, cannot occur here).
-    #[must_use]
-    pub fn create_sampler(&self) -> crate::sampler::VolumetricSampler<'_> {
-        crate::sampler::VolumetricSampler::new(self)
+    /// The `value` setter of a transform-reference property: stores the occurrence with a
+    /// copy of its current transform. Null, or an argument that is not an occurrence of the
+    /// document, clears the reference. Fails with code 3 when the edit preconditions fail or
+    /// the node or property does not exist.
+    pub fn set_transform_reference(
+        &mut self,
+        graph_type: GraphTypes,
+        node: NodeId,
+        property: &str,
+        occurrence: Option<&str>,
+    ) -> Result<(), VolumeError> {
+        let ctx = self.edit_context();
+        ctx.check()?;
+        let value = occurrence.and_then(|id| self.occurrence_transform(id).map(|m| (id, *m)));
+        let graph = match graph_type {
+            GraphTypes::Primary => &mut self.primary,
+            GraphTypes::Cell => &mut self.cell,
+        };
+        let Some(NodePropertyValue::TransformRef(t)) = graph
+            .node_by_id_mut(node)
+            .and_then(|n| n.properties_mut().value_mut(property))
+        else {
+            return Err(VolumeError::InvalidParameter("property"));
+        };
+        t.set_value(value, &ctx)
+    }
+
+    /// Recomputes the feature: every transform reference whose occurrence still exists takes
+    /// the occurrence's current transform when it differs from the stored copy at six
+    /// significant digits; a reference to a deleted occurrence keeps its copy.
+    pub fn recompute(&mut self) {
+        let occurrences = &self.occurrences;
+        for graph in [&mut self.primary, &mut self.cell] {
+            for id in graph.nodes().iter().map(|n| n.id()).collect::<Vec<_>>() {
+                let node = graph.node_by_id_mut(id).expect("listed node");
+                let names: Vec<String> = (0..node.properties().count())
+                    .filter_map(|i| node.properties().item(i))
+                    .filter(|p| matches!(p.value, NodePropertyValue::TransformRef(_)))
+                    .map(|p| p.name.clone())
+                    .collect();
+                for name in names {
+                    let Some(NodePropertyValue::TransformRef(t)) =
+                        node.properties_mut().value_mut(&name)
+                    else {
+                        continue;
+                    };
+                    let Some(entry) = t
+                        .occurrence()
+                        .and_then(|o| occurrences.iter().find(|e| e.id == o))
+                    else {
+                        continue;
+                    };
+                    if t.transform().map(rounded) != Some(rounded(&entry.transform)) {
+                        t.refresh(entry.transform);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `createSampler`: while a client still holds the sampler this returns, the same
+    /// sampler (with its points) is returned again; once every client released it, a fresh
+    /// sampler with no points (rank 0). Code 4 once the model is deleted.
+    pub fn create_sampler(model: &SharedModel) -> Result<SharedSampler, VolumeError> {
+        let mut guard = model
+            .write()
+            .map_err(|_| VolumeError::Unexpected("the model lock is poisoned"))?;
+        guard.live()?;
+        if let Some(sampler) = guard.sampler.upgrade() {
+            return Ok(sampler);
+        }
+        let sampler = Arc::new(Mutex::new(VolumetricSampler::new(model)));
+        guard.sampler = Arc::downgrade(&sampler);
+        Ok(sampler)
     }
 }
 
@@ -311,19 +684,26 @@ mod tests {
     #[test]
     fn both_graphs_always_exist() {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        assert_eq!(model.model_type(), VolFieldModelType::Lattice);
-        // Both graphs exist with their built-in output nodes (six primary, two cell).
-        assert_eq!(model.get_graph(GraphTypes::Primary).node_count(), 6);
-        assert_eq!(model.get_graph(GraphTypes::Cell).node_count(), 2);
+        // Neither density channel is fed: the derived type is 0 whatever the stored terms.
+        assert_eq!(model.model_type().unwrap(), VolFieldModelType::Empty);
+        assert_eq!(model.level_set_terms(), (true, false));
+        // Both graphs exist with their channel nodes (eight primary, three cell).
+        assert_eq!(
+            model.get_graph(GraphTypes::Primary).unwrap().node_count(),
+            8
+        );
+        assert_eq!(model.get_graph(GraphTypes::Cell).unwrap().node_count(), 3);
         assert!(
             model
                 .get_graph(GraphTypes::Primary)
+                .unwrap()
                 .output_node(GraphOutputNodeTypes::BoundarySdf)
                 .is_some()
         );
         assert!(
             model
                 .get_graph(GraphTypes::Cell)
+                .unwrap()
                 .output_node(GraphOutputNodeTypes::CellLatticeShape)
                 .is_some()
         );
@@ -380,11 +760,11 @@ mod tests {
             .register_custom_sdf_callback("cb", Arc::new(NullHandler))
             .unwrap();
         // True when an entry existed and was removed.
-        assert!(model.unregister_custom_sdf_callback("cb"));
+        assert!(model.unregister_custom_sdf_callback("cb").unwrap());
         assert!(model.ref_store().is_empty());
         // False for an unknown id — not an error.
-        assert!(!model.unregister_custom_sdf_callback("cb"));
-        assert!(!model.unregister_custom_sdf_callback("never"));
+        assert!(!model.unregister_custom_sdf_callback("cb").unwrap());
+        assert!(!model.unregister_custom_sdf_callback("never").unwrap());
     }
 
     #[test]
@@ -395,26 +775,171 @@ mod tests {
         assert!(model.is_visible(true, true));
         assert!(!model.is_visible(false, true));
         assert!(!model.is_visible(true, false));
-        model.set_light_bulb_on(false);
-        assert!(!model.is_light_bulb_on());
+        model.set_light_bulb_on(false).unwrap();
+        assert!(!model.is_light_bulb_on().unwrap());
         assert!(!model.is_visible(true, true));
-        model.set_light_bulb_on(true);
-        assert!(model.is_light_bulb_on());
+        model.set_light_bulb_on(true).unwrap();
+        assert!(model.is_light_bulb_on().unwrap());
         assert!(model.is_visible(true, true));
+    }
+
+    fn body(occurrence: Option<&str>) -> BoundaryBody {
+        BoundaryBody {
+            object_path: "body-1".to_owned(),
+            kind: GeometryKind::BRepBody,
+            bounds: BoundingBox3::new(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                cw_math::Point3::new(1.0, 2.0, 3.0),
+            ),
+            occurrence: occurrence.map(str::to_owned),
+        }
     }
 
     #[test]
     fn boundary_body_and_component_handles_roundtrip() {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        assert_eq!(model.boundary_body(), None);
-        assert_eq!(model.parent_component(), None);
-        model.set_boundary_body(Some("body-1"));
+        assert_eq!(model.boundary_body().unwrap(), None);
+        assert_eq!(model.parent_component().unwrap(), None);
+        // No body is code 2; a body of another kind is code 3; neither changes anything.
+        let err = model.set_boundary_body(None).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::InternalValidationError);
+        let face = BoundaryBody {
+            kind: GeometryKind::BRepFace,
+            ..body(None)
+        };
+        let err = model.set_boundary_body(Some(&face)).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
+        assert_eq!(model.boundary_body().unwrap(), None);
+        assert!(model.bounds().is_none());
+        model.set_boundary_body(Some(&body(None))).unwrap();
         model.set_parent_component(Some("comp-1"));
-        assert_eq!(model.boundary_body(), Some("body-1"));
-        assert_eq!(model.parent_component(), Some("comp-1"));
-        // Null clears the handles.
-        model.set_boundary_body(None);
-        assert_eq!(model.boundary_body(), None);
+        assert_eq!(model.boundary_body().unwrap(), Some("body-1"));
+        assert_eq!(model.parent_component().unwrap(), Some("comp-1"));
+        model.set_parent_component(None);
+        assert_eq!(model.parent_component().unwrap(), None);
+    }
+
+    #[test]
+    fn boundary_body_with_the_channel_unconnected_sets_only_the_bounds() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        model.set_occurrence_transform(
+            "o1",
+            Matrix4::from_translation(Vector3::new(10.0, 0.0, 0.0)),
+        );
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        let b = model.bounds().unwrap();
+        assert_eq!(b.min, cw_math::Point3::new(10.0, 0.0, 0.0));
+        assert_eq!(b.max, cw_math::Point3::new(11.0, 2.0, 3.0));
+        // Nothing fills the channel.
+        assert_eq!(
+            model.boundary_sdf_source().unwrap_err(),
+            VolumeError::MissingRequiredInput
+        );
+        assert_eq!(
+            model.get_graph(GraphTypes::Primary).unwrap().node_count(),
+            8
+        );
+    }
+
+    /// Connects a node's output 0 to the boundary_sdf channel.
+    fn feed_boundary(model: &mut VolFieldModel, id: NodeId) {
+        let ctx = EditContext::editable();
+        let g = model.get_graph_mut(GraphTypes::Primary).unwrap();
+        let target = g
+            .output_node(GraphOutputNodeTypes::BoundarySdf)
+            .unwrap()
+            .input_pins()[0]
+            .pin_ref(GraphTypes::Primary);
+        let source = g.node_by_id(id).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
+        g.connect(source, target, &ctx).unwrap();
+    }
+
+    #[test]
+    fn boundary_body_repoints_nodes_that_reference_it() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let ctx = EditContext::editable();
+        let r = model
+            .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
+            .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
+            .unwrap()
+            .id();
+        if let Some(NodePropertyValue::Geometry(g)) = model
+            .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id_mut(r)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+        {
+            g.set_value(
+                &[crate::properties::GeometryEntity {
+                    kind: 0,
+                    object_path: "body-1".to_owned(),
+                    context_resolves: true,
+                }],
+                &ctx,
+            )
+            .unwrap();
+        }
+        feed_boundary(&mut model, r);
+        let placement = Matrix4::from_translation(Vector3::new(0.0, 0.0, 5.0));
+        model.set_occurrence_transform("o1", placement);
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        // The same node still feeds the channel; its source reference is the occurrence.
+        assert_eq!(model.boundary_sdf_source().unwrap(), r);
+        let source_ref = |model: &VolFieldModel| match &model
+            .get_graph(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id(r)
+            .unwrap()
+            .properties()
+            .item_by_name("source tfm ref")
+            .unwrap()
+            .value
+        {
+            NodePropertyValue::TransformRef(t) => {
+                (t.occurrence().map(str::to_owned), t.transform().copied())
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(source_ref(&model), (Some("o1".to_owned()), Some(placement)));
+        // An identity placement leaves the reference empty.
+        model.set_occurrence_transform("o1", Matrix4::IDENTITY);
+        model.set_boundary_body(Some(&body(Some("o1")))).unwrap();
+        assert_eq!(source_ref(&model), (None, None));
+    }
+
+    #[test]
+    fn boundary_body_deletes_other_sources_of_the_channel() {
+        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
+        let ctx = EditContext::editable();
+        let (upstream, c) = {
+            let g = model.get_graph_mut(GraphTypes::Primary).unwrap();
+            let upstream = g
+                .add_node(Some("u"), Some("ConstantScalar"), &ctx)
+                .unwrap()
+                .id();
+            let c = g
+                .add_node(Some("c"), Some("FunctionScalarToScalar"), &ctx)
+                .unwrap()
+                .id();
+            let src = g.node_by_id(upstream).unwrap().output_pins()[0].pin_ref(GraphTypes::Primary);
+            let dst = g.node_by_id(c).unwrap().input_pins()[0].pin_ref(GraphTypes::Primary);
+            g.connect(src, dst, &ctx).unwrap();
+            (upstream, c)
+        };
+        feed_boundary(&mut model, c);
+        model.set_boundary_body(Some(&body(None))).unwrap();
+        let g = model.get_graph(GraphTypes::Primary).unwrap();
+        // The direct source is deleted with its connectors; the node above it stays.
+        assert!(g.node_by_id(c).is_none());
+        assert!(g.node_by_id(upstream).is_some());
+        assert!(g.connectors().is_empty());
+        assert_eq!(
+            model.boundary_sdf_source().unwrap_err(),
+            VolumeError::MissingRequiredInput
+        );
     }
 
     #[test]
@@ -422,28 +947,32 @@ mod tests {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         // The fresh model is in the editable state.
         assert_eq!(model.edit_context(), EditContext::editable());
-        // The host keeps the owner and marker in sync; the gate reads them.
+        // The owner and marker follow the custom-feature association and the design's marker.
         model.set_marker(TimelineMarkerState::Elsewhere);
         assert_eq!(model.edit_context(), EditContext::blocked());
         model.set_marker(TimelineMarkerState::ImmediatelyAfterCustomFeature);
+        assert_eq!(model.edit_context(), EditContext::editable());
+        // Without a custom feature the marker cannot sit after it; the feature check fails
+        // first.
         model.set_owner(FeatureOwner::VolumetricModelFeature);
-        assert_eq!(model.edit_context(), EditContext::model_feature());
         assert!(!model.owner().is_editable_owner());
+        assert_eq!(model.marker(), TimelineMarkerState::Elsewhere);
+        assert_eq!(
+            model.edit_context().check().unwrap_err(),
+            VolumeError::NoCustomFeature
+        );
     }
 
     #[test]
-    fn can_evaluate_delegates_to_the_graph_check() {
-        // A lattice model needs the lattice density, lattice coordinates and cell lattice
-        // shape channels; an empty graph fails the required-input walk with code 3.
+    fn can_evaluate_checks_one_graph() {
+        // A fresh lattice model: the lattice channels' required inputs are unconnected.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        let err = model.can_evaluate().unwrap_err();
-        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        assert_eq!(err, VolumeError::MissingRequiredInput);
-        // Wire the three required channels and the check passes.
+        assert!(!model.can_evaluate(GraphTypes::Primary));
+        assert!(!model.can_evaluate(GraphTypes::Cell));
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         let ctx = EditContext::editable();
         {
-            let primary = model.get_graph_mut(GraphTypes::Primary);
+            let primary = model.get_graph_mut(GraphTypes::Primary).unwrap();
             let density_src = primary
                 .add_node(Some("d"), Some("ConstantScalar"), &ctx)
                 .unwrap();
@@ -475,8 +1004,10 @@ mod tests {
                 )
                 .unwrap();
         }
+        assert!(model.can_evaluate(GraphTypes::Primary));
+        assert!(!model.can_evaluate(GraphTypes::Cell));
         {
-            let cell = model.get_graph_mut(GraphTypes::Cell);
+            let cell = model.get_graph_mut(GraphTypes::Cell).unwrap();
             let shape_src = cell
                 .add_node(Some("s"), Some("ConstantScalar"), &ctx)
                 .unwrap();
@@ -492,18 +1023,15 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(model.can_evaluate().unwrap());
+        assert!(model.can_evaluate(GraphTypes::Cell));
     }
 
     #[test]
     fn boundary_sdf_source_without_a_source_fails_code_3() {
-        // Crate behaviour (`UNCERTAIN.md` item 16): nothing synthesizes the boundary from the boundary body —
-        // with nothing connected to the BoundarySDF output node, evaluation fails with
-        // code 3 (the required input is unconnected).
+        // Nothing fills the boundary channel from the boundary body.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let err = model.boundary_sdf_source().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        assert_eq!(err, VolumeError::MissingRequiredInput);
     }
 
     #[test]
@@ -512,88 +1040,166 @@ mod tests {
         let ctx = EditContext::editable();
         let src = model
             .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
             .add_node(Some("sphere"), Some("SphereSDF"), &ctx)
             .unwrap()
             .id();
         let src_out = model
             .get_graph(GraphTypes::Primary)
+            .unwrap()
             .node_by_id(src)
             .unwrap()
             .output_pins()[0]
             .pin_ref(GraphTypes::Primary);
         let boundary_in = model
             .get_graph(GraphTypes::Primary)
+            .unwrap()
             .output_node(GraphOutputNodeTypes::BoundarySdf)
             .unwrap()
             .input_pins()[0]
             .pin_ref(GraphTypes::Primary);
         model
             .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
             .connect(src_out, boundary_in, &ctx)
             .unwrap();
         assert_eq!(model.boundary_sdf_source().unwrap(), src);
     }
 
-    #[test]
-    fn occurrence_transform_is_read_at_evaluation_time() {
+    /// `d = x + 10·y`.
+    struct XHandler;
+
+    impl CustomSDFCallbackEventHandler for XHandler {
+        fn bounding_box(&self, _bbox_out: &mut BoundingBoxOut) -> bool {
+            false
+        }
+
+        fn signed_distance_at(&self, x: f64, y: f64, _z: f64) -> f64 {
+            x + 10.0 * y
+        }
+    }
+
+    /// A lattice model with a ReferencedGeometrySDF on the custom SDF `d = x + 10·y`;
+    /// returns the model and the node.
+    fn referenced_model() -> (VolFieldModel, NodeId) {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // An unknown occurrence has no transform.
-        assert!(model.occurrence_transform("o1").is_none());
-        // Register an occurrence's transform.
-        let t1 = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0));
-        model.set_occurrence_transform("o1", t1);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t1));
-        // An occurrence move updates the registry; evaluation reads the current value.
-        let t2 = Matrix4::from_translation(Vector3::new(4.0, 5.0, 6.0));
-        model.set_occurrence_transform("o1", t2);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t2));
-        // Removing the occurrence leaves it unknown afterwards.
+        model
+            .register_custom_sdf_callback("cb", Arc::new(XHandler))
+            .unwrap();
+        let ctx = EditContext::editable();
+        let r = model
+            .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
+            .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
+            .unwrap()
+            .id();
+        if let Some(NodePropertyValue::Geometry(g)) = model
+            .get_graph_mut(GraphTypes::Primary)
+            .unwrap()
+            .node_by_id_mut(r)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+        {
+            g.set_custom_sdf_callback_id(Some("cb"), &ctx).unwrap();
+        }
+        (model, r)
+    }
+
+    fn sdf_at_origin(model: &VolFieldModel, r: NodeId) -> f64 {
+        let graph = model.get_graph(GraphTypes::Primary).unwrap();
+        let pin = graph.pin_handle(r, false, 0);
+        crate::evaluator::evaluate_pin(
+            graph,
+            pin,
+            crate::types::Vector3D::ZERO,
+            &model.reference_env(),
+        )
+        .unwrap()
+        .as_scalar()
+        .unwrap()
+    }
+
+    #[test]
+    fn transform_references_pick_up_moves_at_recompute() {
+        let (mut model, r) = referenced_model();
+        model
+            .set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o1"))
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        // A move is not seen before the next recompute.
+        model
+            .set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0)));
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 5.0);
+        // A deleted occurrence keeps the last copy.
         assert!(model.remove_occurrence("o1"));
         assert!(!model.remove_occurrence("o1"));
-        assert!(model.occurrence_transform("o1").is_none());
-    }
-
-    // --- UNCERTAIN pins -------------------------------
-
-    /// `UNCERTAIN.md` item 9. Settled: Fusion picks up an occurrence move when the design
-    /// recomputes, not when a field is evaluated; after the occurrence is deleted the reference
-    /// is empty from the next recompute on; setting a transform reference with no model fails,
-    /// and a failed request gives code 3. Open: what evaluation returns for an emptied
-    /// reference, and whether a move is visible before the next recompute. The crate reads the
-    /// occurrence's current transform at evaluation time and a removed
-    /// occurrence is unknown. Compare against Fusion: move an occurrence between two
-    /// evaluations and check when the new transform is picked up, then delete the
-    /// occurrence and check what evaluation does.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_transform_reference() {
-        let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // Settled part: the registry stores the current transform and evaluation reads it.
-        let t1 = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0));
-        model.set_occurrence_transform("o1", t1);
-        assert_eq!(model.occurrence_transform("o1"), Some(&t1));
-        // The crate's answer for a removed occurrence: unknown (None).
-        assert!(model.remove_occurrence("o1"));
-        assert!(model.occurrence_transform("o1").is_none());
-        // Open part: when Fusion picks up a move and what a deleted occurrence does
-        // at evaluation time.
-    }
-
-    /// Item 16 (structural half): what fills `boundary_sdf` when nothing is connected to
-    /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
-    /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (`UNCERTAIN.md` item 16): setting the boundary body connects it to the
-    /// `boundary_sdf` channel in Fusion. Open: whether the level-set samples follow the body
-    /// when the BoundarySDF output is unconnected. Compare against Fusion with a
-    /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
-    /// and check whether the body's SDF fills the channel.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_boundary_sdf_source() {
-        let model = VolFieldModel::new(VolFieldModelType::Lattice);
-        // Settled part: with no source, the crate fails with code 3.
-        let err = model.boundary_sdf_source().unwrap_err();
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 5.0);
+        // A move below six significant digits is not picked up.
+        model
+            .set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        model.set_occurrence_transform(
+            "o2",
+            Matrix4::from_translation(Vector3::new(1.000_000_1, 0.0, 0.0)),
+        );
+        model.recompute();
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+        // An argument that is not an occurrence clears the reference, as null does.
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("nope"))
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 0.0);
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        // Setting the reference again copies the occurrence's current transform.
+        assert_eq!(sdf_at_origin(&model, r), 1.000_000_1);
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
+            .unwrap();
+        assert_eq!(sdf_at_origin(&model, r), 0.0);
+        // A blocked marker refuses the clear too.
+        model
+            .set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
+            .unwrap();
+        model.set_marker(TimelineMarkerState::Elsewhere);
+        let err = model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", None)
+            .unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        // Open part: what Fusion's level set samples in this case.
+        model.set_marker(TimelineMarkerState::ImmediatelyAfterCustomFeature);
+        assert_eq!(sdf_at_origin(&model, r), 1.0);
+    }
+
+    #[test]
+    fn target_reference_maps_back_by_its_inverse() {
+        let (mut model, r) = referenced_model();
+        model.set_occurrence_transform("s", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        // A 90° rotation about z.
+        let rz = Matrix4::from_rows([
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        model.set_occurrence_transform("t", rz);
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("s"))
+            .unwrap();
+        model
+            .set_transform_reference(GraphTypes::Primary, r, "target tfm ref", Some("t"))
+            .unwrap();
+        // q = Rz(−90°)·(1, 0, 0) = (0, −1, 0), so d = −10.
+        assert!((sdf_at_origin(&model, r) + 10.0).abs() < 1e-14);
     }
 }

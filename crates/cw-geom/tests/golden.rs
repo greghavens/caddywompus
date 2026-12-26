@@ -48,12 +48,12 @@ fn closev(a: Vector3, b: Vector3) {
     assert!((a - b).length() < 1e-12, "{a:?} != {b:?}");
 }
 
-// ----- recorded circle cases -----
+// ----- circle cases -----
 
 #[test]
-fn recorded_circle_radius_readback() {
-    // Recorded: both circle factories return a circle for radius 0 and for radius −1, reading
-    // back 0 and +1; radius assignments −1, 0, 2 in sequence read back 1, 0, 2.
+fn circle_radius_is_stored_as_its_absolute_value() {
+    // Both circle factories return a circle for radius 0 and for radius −1, with radius 0
+    // and +1; radius assignments −1, 0, 2 in sequence give 1, 0, 2.
     let o2 = Point2::ORIGIN;
     let o3 = Point3::ORIGIN;
     assert_eq!(Circle2D::create_by_center(o2, 0.0).unwrap().radius(), 0.0);
@@ -94,8 +94,8 @@ fn recorded_circle_radius_readback() {
 }
 
 #[test]
-fn recorded_collinear_three_point_circles_and_arcs() {
-    // Recorded: for both arc and circle three-point factories in 2D and 3D, the X triples
+fn collinear_three_point_circles_and_arcs() {
+    // For both arc and circle three-point factories in 2D and 3D, the X triples
     // (0, 1, 2) and (0, 0, 1), other coordinates zero, give centre 0.5·X and radius 0.5.
     for xs in [[0.0, 1.0, 2.0], [0.0, 0.0, 1.0]] {
         let [a, b, c] = xs.map(|x| p2(x, 0.0));
@@ -238,65 +238,45 @@ fn degenerate_three_point_rule() {
 fn curve_factory_messages() {
     let o2 = Point2::ORIGIN;
     let o3 = Point3::ORIGIN;
+    // The factories check nothing: non-finite points, zero axes and any radii are stored.
+    Ellipse2D::create(p2(f64::NAN, 0.0), Vector2::X, 2.0, 1.0).unwrap();
+    Ellipse2D::create(o2, Vector2::ZERO, 2.0, 1.0).unwrap();
+    Ellipse2D::create(o2, Vector2::X, -2.0, 1.0).unwrap();
+    Ellipse2D::create(o2, Vector2::X, 2.0, 0.0).unwrap();
+    Ellipse3D::create(o3, Vector3::ZERO, Vector3::X, 2.0, 1.0).unwrap();
+    InfiniteLine3D::create(o3, Vector3::ZERO).unwrap();
+    Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap();
+    Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap();
+    // `set` checks the radii: a negative or NaN major radius, then a negative or NaN minor radius.
+    let mut e = Ellipse2D::create(o2, Vector2::X, 2.0, 1.0).unwrap();
     assert_eq!(
-        Ellipse2D::create(p2(f64::NAN, 0.0), Vector2::X, 2.0, 1.0).unwrap_err(),
-        bad("argument center is invalid")
-    );
-    assert_eq!(
-        Ellipse2D::create(o2, Vector2::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("argument majorAxis is invalid")
-    );
-    assert_eq!(
-        Ellipse2D::create(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
+        e.set(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
         bad("argument majorRadius is invalid")
     );
     assert_eq!(
-        Ellipse2D::create(o2, Vector2::X, 2.0, 0.0).unwrap_err(),
+        e.set(o2, Vector2::X, 2.0, f64::NAN).unwrap_err(),
         bad("argument minorRadius is invalid")
     );
     assert_eq!(
-        Ellipse3D::create(o3, Vector3::ZERO, Vector3::X, 2.0, 1.0).unwrap_err(),
-        bad("argument normal is invalid")
+        e.set(o2, Vector2::X, f64::NAN, 1.0).unwrap_err(),
+        bad("argument majorRadius is invalid")
     );
-    assert_eq!(
-        InfiniteLine3D::create(o3, Vector3::ZERO).unwrap_err(),
-        bad("argument direction is invalid")
-    );
-    assert_eq!(
-        Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap_err(),
-        bad("argument center is invalid")
-    );
+    // Three points with a NaN coordinate are not rejected: they take the degenerate-triple
+    // rule and give a zero-radius arc or circle.
     let nan2 = p2(f64::NAN, 0.0);
-    assert_eq!(
-        Arc2D::create_by_three_points(nan2, o2, o2).unwrap_err(),
-        bad(
-            "arguments fit neither (startPoint, point, endPoint) nor (center, radius, startAngle, endAngle, isClockwise)"
-        )
-    );
-    assert_eq!(
-        Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
-        bad("argument referenceVector is invalid")
-    );
-    let three = Arc3D::create_by_three_points(p3(f64::NAN, 0.0, 0.0), o3, o3).unwrap_err();
-    assert_eq!(
-        three,
-        bad(
-            "arguments fit neither (pointOne, pointTwo, pointThree) nor (center, normal, referenceVector, radius, startAngle, endAngle)"
-        )
-    );
+    let nan3 = p3(f64::NAN, 0.0, 0.0);
+    Arc2D::create_by_three_points(nan2, o2, o2).unwrap();
+    Arc2D::create_by_three_points(nan2, p2(1.0, 0.0), p2(0.0, 1.0)).unwrap();
+    Arc3D::create_by_three_points(nan3, p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)).unwrap();
     let mut a = Arc3D::create_by_center(o3, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0).unwrap();
-    assert_eq!(
-        a.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-        bad("argument normal is invalid for the arc axes")
-    );
-    assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
+    // Neither axis is checked.
+    a.set_axes(Vector3::ZERO, Vector3::X).unwrap();
+    a.set_axes(Vector3::X, Vector3::X).unwrap();
     a.set_axes(Vector3::X, Vector3::Y).unwrap();
     close3(a.start_point(), p3(0.0, 1.0, 0.0));
-    assert!(Circle3D::create_by_three_points(p3(f64::NAN, 0.0, 0.0), o3, o3).is_err());
-    assert!(Circle2D::create_by_three_points(nan2, o2, o2).is_err());
-    for e in [three, bad("x")] {
-        assert_eq!(e.code(), ErrorCode::BadApiCallError);
-    }
+    Circle3D::create_by_three_points(nan3, p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)).unwrap();
+    Circle2D::create_by_three_points(nan2, p2(1.0, 0.0), p2(0.0, 1.0)).unwrap();
+    assert_eq!(bad("x").code(), ErrorCode::BadApiCallError);
 }
 
 #[test]
@@ -320,44 +300,26 @@ fn surface_factory_messages() {
         GeomError::VectorsNotPerpendicular.code(),
         ErrorCode::BadApiCallError
     );
+    // Origins and axes are never checked; the factories reject only negative (and, where
+    // noted, NaN or zero) radii, with an internal-validation error.
+    let internal = |e: GeomError| assert_eq!(e.code(), ErrorCode::InternalValidationError);
+    Cylinder::create(p3(f64::NAN, 0.0, 0.0), z, 1.0).unwrap();
+    Cylinder::create(o, Vector3::ZERO, 1.0).unwrap();
+    internal(Cylinder::create(o, z, -1.0).unwrap_err());
+    internal(Cylinder::create(o, z, f64::NAN).unwrap_err());
+    Torus::create(o, Vector3::ZERO, 3.0, 1.0).unwrap();
+    internal(Torus::create(o, z, 3.0, 0.0).unwrap_err());
+    internal(Torus::create(o, z, 0.0, 1.0).unwrap_err());
+    EllipticalCylinder::create(o, z, Vector3::ZERO, 2.0, 1.0).unwrap();
+    internal(EllipticalCylinder::create(o, z, x, -2.0, 1.0).unwrap_err());
+    EllipticalCone::create(o, z, Vector3::ZERO, 2.0, 1.0, 0.3).unwrap();
+    internal(EllipticalCone::create(o, z, x, -2.0, 1.0, 0.3).unwrap_err());
+    Sphere::create(o, 0.0).unwrap();
+    internal(Sphere::create(o, -1.0).unwrap_err());
+    // `set` names the radius argument instead.
+    let mut s = Sphere::create(o, 1.0).unwrap();
     assert_eq!(
-        Cylinder::create(p3(f64::NAN, 0.0, 0.0), z, 1.0).unwrap_err(),
-        bad("argument origin is invalid")
-    );
-    assert_eq!(
-        Cylinder::create(o, Vector3::ZERO, 1.0).unwrap_err(),
-        bad("argument axis is invalid")
-    );
-    let neg = Cylinder::create(o, z, -1.0).unwrap_err();
-    assert_eq!(neg.code(), ErrorCode::InternalValidationError);
-    assert_eq!(
-        Torus::create(o, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
-        bad("argument axisVector is invalid")
-    );
-    assert_eq!(
-        Torus::create(o, z, 3.0, 0.0).unwrap_err().code(),
-        ErrorCode::InternalValidationError
-    );
-    assert_eq!(
-        EllipticalCylinder::create(o, z, Vector3::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("argument majorAxis is invalid")
-    );
-    assert_eq!(
-        EllipticalCylinder::create(o, z, x, -2.0, 1.0)
-            .unwrap_err()
-            .code(),
-        ErrorCode::InternalValidationError
-    );
-    assert_eq!(
-        EllipticalCone::create(o, z, Vector3::ZERO, 2.0, 1.0, 0.3).unwrap_err(),
-        bad("argument majorAxisDirection is invalid")
-    );
-    assert_eq!(
-        EllipticalCone::create(o, z, x, -2.0, 1.0, 0.3).unwrap_err(),
-        bad("argument majorRadius is invalid")
-    );
-    assert_eq!(
-        Sphere::create(o, -1.0).unwrap_err(),
+        s.set(o, -1.0).unwrap_err(),
         bad("argument radius is invalid")
     );
 }
@@ -554,9 +516,8 @@ fn batch_evaluation() {
 #[test]
 fn plane_rules() {
     // cw-geom computes U as the unit cross of the least-parallel world axis with the (unit)
-    // normal and V = N × U. The table below records the returned directions for all six
-    // axis normals (confirmed by the differential harness),
-    // plus the tilted-normal readback below. This test checks the plane's own outputs;
+    // normal and V = N × U. The table below lists the returned directions for all six
+    // axis normals, plus the tilted normal below. This test checks the plane's own outputs;
     // the surface side of the reference-direction comparison is `surface_seams` (three
     // axis-aligned seams), and no test pins the oblique comparison.
     let cases = [
@@ -651,85 +612,104 @@ fn surface_ranges_and_anomalies() {
         assert_eq!(s.surface_type(), *t);
         assert_eq!(s.area(), Err(EvalError::NotSupported));
         let a = s.param_anomaly();
+        // The angle is `v`, periodic over [−π, π] with its seam at ±π; the torus tube
+        // angle `u` is periodic the same way.
         if *t != SurfaceType::Plane {
-            let pu = a.periodicity_u.unwrap();
-            assert_eq!((pu.period, pu.start), (TAU, 0.0));
+            let pv = a.periodicity_v.unwrap();
+            assert_eq!((pv.period, pv.start), (TAU, -PI));
         }
-        // Closedness is the differential harness readback (v3 run): `isClosedInV` is true
-        // for everything but the plane, and `isClosedInU` is true only for the torus. These
-        // flags are reported independently of the periodicity above — a cylinder is periodic
-        // in `u` yet reports `isClosedInU = false` — so closedness is not a claim about the
-        // evaluator's periods.
+        assert_eq!(a.periodicity_u.is_some(), *t == SurfaceType::Torus);
+        // `isClosedInV` is true for everything but the plane, `isClosedInU` only for the
+        // torus.
         let closed_u = *t == SurfaceType::Torus;
         let closed_v = *t != SurfaceType::Plane;
         assert_eq!(s.is_closed_in_u(), closed_u);
         assert_eq!(s.is_closed_in_v(), closed_v);
     }
-    let sphere = &surfaces[3].0;
-    let r = sphere.parametric_range();
-    assert_eq!((r.min, r.max), (p2(0.0, -FRAC_PI_2), p2(TAU, FRAC_PI_2)));
+    // Closedness compares the surface points at the two ends of a bounded range: the
+    // latitude range of a zero-radius sphere closes because its poles meet.
+    let point_sphere = Sphere::create(o, 0.0).unwrap();
+    assert!(point_sphere.is_closed_in_u() && point_sphere.is_closed_in_v());
+    // The plane, unbounded and non-periodic both ways, has no range.
+    assert!(surfaces[0].0.reported_parametric_range().is_none());
+    // Sphere: latitude u, longitude v.
+    let r = surfaces[3].0.reported_parametric_range().unwrap();
+    assert_eq!((r.min, r.max), (p2(-FRAC_PI_2, -PI), p2(FRAC_PI_2, PI)));
+    // Cylinder: the unbounded axial direction reads [0, 0].
     let cyl = &surfaces[1].0;
-    let r = cyl.parametric_range();
-    assert_eq!((r.min.y, r.max.y), (0.0, 0.0));
-    assert!(cyl.is_parameter_on_face(p2(1.0, 1e9)));
-    assert!(!cyl.is_parameter_on_face(p2(7.0, 0.0)));
-    let cone = &surfaces[2].0;
-    let r = cone.parametric_range();
-    close(r.min.y, -1.0 / 0.5_f64.tan(), 1e-15);
-    assert_eq!(r.max.y, f64::MAX);
+    let r = cyl.reported_parametric_range().unwrap();
+    assert_eq!((r.min, r.max), (p2(0.0, -PI), p2(0.0, PI)));
+    assert!(cyl.is_parameter_on_face(p2(1e9, 1.0)));
+    assert!(!cyl.is_parameter_on_face(p2(0.0, 7.0)));
+    // Cone: bounded at the apex, u = −1/sin h, and open on the wide side.
+    let r = surfaces[2].0.reported_parametric_range().unwrap();
+    close(r.min.x, -1.0 / 0.5_f64.sin(), 1e-15);
+    assert_eq!(r.max.x, f64::MAX);
+    let a = surfaces[2].0.param_anomaly();
+    assert!(a.unbounded_u && !a.unbounded_v);
+    // An elliptical cone without extents runs over u = ±1/sin h.
+    let r = surfaces[6].0.reported_parametric_range().unwrap();
+    close(r.min.x, -1.0 / 0.5_f64.sin(), 1e-15);
+    close(r.max.x, 1.0 / 0.5_f64.sin(), 1e-15);
 }
 
 #[test]
 fn surface_derivatives() {
+    // u runs along the axis in units of the radius, v is the angle from +X.
     let c = Cylinder::create(p3(0.0, 0.0, 1.0), Vector3::Z, 2.0).unwrap();
-    let (du, dv) = c.first_derivative(p2(FRAC_PI_2, 0.0)).unwrap();
-    closev(du, v3(-2.0, 0.0, 0.0));
-    closev(dv, Vector3::Z);
+    let (du, dv) = c.first_derivative(p2(0.0, FRAC_PI_2)).unwrap();
+    closev(du, v3(0.0, 0.0, 2.0));
+    closev(dv, v3(-2.0, 0.0, 0.0));
     let (duu, duv, dvv) = c.second_derivative(p2(0.0, 0.0)).unwrap();
-    closev(duu, v3(-2.0, 0.0, 0.0));
+    closev(duu, Vector3::ZERO);
     closev(duv, Vector3::ZERO);
-    closev(dvv, Vector3::ZERO);
-    let k = c.curvature(p2(0.3, 4.0)).unwrap();
-    // The geometry curvature formula gives the -1e12 sentinel on a straight-sided surface.
-    assert_eq!((k.max_curvature, k.min_curvature), (-1e12, -1e12));
-    close3(c.point_at(p2(0.0, -1.0)).unwrap(), p3(2.0, 0.0, 0.0));
+    closev(dvv, v3(-2.0, 0.0, 0.0));
+    // The geometry curvature formula reports the +1e12 sentinel on a cylinder.
+    let k = c.curvature(p2(4.0, 0.3)).unwrap();
+    assert_eq!((k.max_curvature, k.min_curvature), (1e12, 1e12));
+    close3(c.point_at(p2(-1.0, 0.0)).unwrap(), p3(2.0, 0.0, -1.0));
     let uv = c.parameter_at_point(p3(0.0, -7.0, 3.0)).unwrap();
-    close(uv.x, 1.5 * PI, 1e-15);
-    close(uv.y, 2.0, 1e-15);
+    close(uv.x, 1.0, 1e-15);
+    close(uv.y, -FRAC_PI_2, 1e-15);
     closev(c.normal_at_point(p3(0.0, 5.0, 9.0)).unwrap(), Vector3::Y);
 
+    // Torus: u around the tube, v around the axis from the reference (−1, 0, 0).
     let t = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
     let (duuu, dvvv) = t.third_derivative(p2(0.0, 0.0)).unwrap();
-    closev(duuu, v3(0.0, -4.0, 0.0));
-    closev(dvvv, v3(0.0, 0.0, -1.0));
+    closev(duuu, v3(0.0, 0.0, -1.0));
+    closev(dvvv, v3(0.0, 4.0, 0.0));
 
     let e = EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
     let uv = e.parameter_at_point(p3(0.0, 3.0, 1.0)).unwrap();
-    close(uv.x, FRAC_PI_2, 1e-12);
+    close(uv.y, FRAC_PI_2, 1e-12);
+    close(uv.x, 0.5, 1e-12);
     close(e.distance_to(p3(0.0, 3.0, 1.0)), 2.0, 1e-12);
 }
 
 #[test]
 fn surface_setters() {
     let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
-    // cw-geom's setter takes the absolute value of its argument and stores the normalised
-    // angle; the recorded readback for assigning −1 is +1. Assigning −π/4 reads back +π/4.
+    // The half-angle setter keeps the normal orientation: −π/4 is stored with both cosine
+    // and sine negated, so it reads back π/4 and the cone narrows towards +axis.
     c.set_half_angle(-FRAC_PI_4).unwrap();
     close(c.half_angle(), FRAC_PI_4, 1e-15);
-    close(c.v_range().start, -1.0, 1e-15);
-    assert_eq!(c.v_range().end, f64::INFINITY);
-    close3(c.apex(), p3(0.0, 0.0, -1.0));
-    // Half-angle validation was removed (cw-geom accepts any value), so no setter rejection to pin.
+    close(c.u_range().start, -2.0_f64.sqrt(), 1e-15);
+    assert_eq!(c.u_range().end, f64::INFINITY);
+    close3(c.apex(), p3(0.0, 0.0, 1.0));
     c.set_radius(2.0).unwrap();
-    assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, FRAC_PI_4));
+    let (o, axis, r, h) = c.get_data();
+    assert_eq!((o, axis, r), (Point3::ORIGIN, Vector3::Z, 2.0));
+    close(h, FRAC_PI_4, 1e-15);
     let mut e =
         EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.5).unwrap();
     e.set_axes(Vector3::X, Vector3::Y).unwrap();
     assert_eq!(e.get_axes(), (Vector3::X, Vector3::Y));
-    assert!(e.set_axes(Vector3::X, Vector3::X).is_err());
+    // The axes are not checked.
+    e.set_axes(Vector3::X, Vector3::X).unwrap();
+    // A torus about X takes the reference X × Y = Z.
     let mut t = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
     t.set_axis(Vector3::X).unwrap();
-    close3(t.point_at(p2(0.0, 0.0)).unwrap(), p3(0.0, 4.0, 0.0));
+    close3(t.point_at(p2(0.0, 0.0)).unwrap(), p3(0.0, 0.0, 4.0));
     let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
     s.set_origin(p3(1.0, 0.0, 0.0)).unwrap();
     close(s.distance_to(Point3::ORIGIN), 0.0, 1e-15);
@@ -741,7 +721,7 @@ fn surface_setters() {
 fn line_surface_intersections() {
     let ray = Line3D::create(p3(-10.0, 0.0, 0.5), p3(10.0, 0.0, 0.5)).unwrap();
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
-    let h = ray.intersect_with_surface(&t);
+    let h = ray.intersect_with_surface(&t).unwrap();
     assert_eq!(h.len(), 4);
     let x = 0.75_f64.sqrt();
     let expect = [-3.0 - x, -3.0 + x, 3.0 - x, 3.0 + x];
@@ -751,13 +731,17 @@ fn line_surface_intersections() {
     let ec = Surface::EllipticalCylinder(
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap(),
     );
-    let h = ray.intersect_with_surface(&ec);
+    let h = ray.intersect_with_surface(&ec).unwrap();
     assert_eq!(h.len(), 2);
     close3(h[0], p3(-2.0, 0.0, 0.5));
     let short = Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
-    assert!(short.intersect_with_surface(&ec).is_empty());
+    assert!(short.intersect_with_surface(&ec).unwrap().is_empty());
     assert_eq!(
-        short.as_infinite_line().intersect_with_surface(&ec).len(),
+        short
+            .as_infinite_line()
+            .intersect_with_surface(&ec)
+            .unwrap()
+            .len(),
         2
     );
 }
@@ -777,11 +761,8 @@ fn plane_surface_sections() {
     }
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 1.0).unwrap());
     let touch = Plane::create(p3(0.0, 0.0, 1.0), Vector3::Z).unwrap();
-    let h = touch.intersect_with_surface(&s).unwrap();
-    assert_eq!(
-        h.as_slice(),
-        &[SurfaceIntersection::Point(p3(0.0, 0.0, 1.0))]
-    );
+    // A point contact is never returned.
+    assert!(touch.intersect_with_surface(&s).unwrap().is_empty());
     let side = Plane::create(p3(1.0, 0.0, 0.0), Vector3::X).unwrap();
     let h = side.intersect_with_surface(&cyl).unwrap();
     assert_eq!(h.len(), 1);
@@ -887,9 +868,8 @@ fn as_nurbs_curve_matches_the_curve() {
 }
 
 /// The line→NURBS form is degree 1 with knots `[0, 0, L, L]` (`L` the segment length) and
-/// the two end points as control points — while the segment itself spans `[0, 1]`, a
-/// genuine Fusion asymmetry (probes: line2d (0, 0)→(1, 1) gives `[0, 0, √2, √2]`, line3d
-/// (0, 0, 0)→(1, 1, 1) gives `[0, 0, √3, √3]`).
+/// the two end points as control points, while the segment itself spans `[0, 1]`: line2d
+/// (0, 0)→(1, 1) gives `[0, 0, √2, √2]`, line3d (0, 0, 0)→(1, 1, 1) gives `[0, 0, √3, √3]`.
 #[test]
 fn line_as_nurbs_curve_spans_the_segment_length() {
     let l2 = Line2D::create(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();
@@ -921,11 +901,11 @@ fn line_as_nurbs_curve_spans_the_segment_length() {
     );
 }
 
-/// The polyline types: the chord-length parameterisation and its probe fixtures, the
+/// The polyline types: the chord-length parameterisation and its fixtures, the
 /// validation messages, the repeated-vertex rule and the NURBS layout.
 #[test]
 fn polylines() {
-    // Polyline3D probe: the vertices (0, 0, 0), (1, 0, 0), (1, 1, 0) span `[0, 2]`;
+    // Polyline3D: the vertices (0, 0, 0), (1, 0, 0), (1, 1, 0) span `[0, 2]`;
     // getPointAtParameter(0.0) = (0, 0, 0), getPointAtParameter(2.0) = (1, 1, 0).
     let pts = vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
     let pl = Polyline3D::create(pts.clone()).unwrap();
@@ -954,7 +934,7 @@ fn polylines() {
         assert!(pl.point_at(back).unwrap().distance_to(q) < 1e-12, "{t}");
     }
     // asNurbsCurve: degree 1, non-rational, the vertices as control points, the
-    // chord-length knots with the ends doubled: [0, 0, 1, 2, 2] (probe).
+    // chord-length knots with the ends doubled: [0, 0, 1, 2, 2].
     let n = pl.as_nurbs_curve().unwrap();
     assert_eq!(n.degree(), 1);
     assert!(!n.is_rational());
@@ -965,7 +945,7 @@ fn polylines() {
         assert!(n.point_at(t).unwrap().distance_to(pl.point_at(t).unwrap()) < 1e-12);
     }
 
-    // Polyline2D probe: the 3+4 chain spans `[0, 7]`, the tangent at zero is X and the
+    // Polyline2D: the 3+4 chain spans `[0, 7]`, the tangent at zero is X and the
     // point at parameter 1 is (1, 0).
     let chain = Polyline2D::create(vec![p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]).unwrap();
     assert_eq!(chain.parameter_range(), Interval::new(0.0, 7.0));
@@ -1017,11 +997,37 @@ fn polylines() {
     }
 
     // Repeated vertices are accepted (two and three copies of the same point succeed);
-    // a fully degenerate polyline has no NURBS form (knot multiplicity above the degree).
+    // a fully degenerate polyline still converts: all three vertices take part in the
+    // interpolation, whose system is singular, so every control point is NaN; the knots
+    // are the clamped zero parameters.
     let rep = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
     assert_eq!(rep.point_count(), 3);
     assert!((rep.length()).abs() < 1e-15);
-    assert!(rep.as_nurbs_curve().is_err());
+    let n = rep.as_nurbs_curve().unwrap();
+    assert_eq!(n.degree(), 1);
+    assert_eq!(n.knots(), vec![0.0; 5]);
+    let cps = n.control_points();
+    assert_eq!(cps.len(), 3);
+    assert!(
+        cps.iter()
+            .all(|q| q.x.is_nan() && q.y.is_nan() && q.z.is_nan()),
+        "{cps:?}"
+    );
+    // Without repeated vertices the control points are the vertices and the knots the
+    // chord lengths with the ends doubled.
+    let plain = Polyline3D::create(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+        p3(3.0, 4.0, 0.0),
+    ])
+    .unwrap()
+    .as_nurbs_curve()
+    .unwrap();
+    assert_eq!(
+        plain.control_points(),
+        vec![p3(0.0, 0.0, 0.0), p3(3.0, 0.0, 0.0), p3(3.0, 4.0, 0.0)]
+    );
+    assert_eq!(plain.knots(), vec![0.0, 0.0, 3.0, 7.0, 7.0]);
 
     // transformBy translates every vertex and rebuilds the knots.
     let mut pl = Polyline3D::create(pts).unwrap();
@@ -1040,4 +1046,76 @@ fn polylines() {
     let c2 = Curve2D::Polyline(Polyline2D::create(vec![p2(0.0, 0.0), p2(1.0, 0.0)]).unwrap());
     assert_eq!(c2.curve_type(), Curve2DType::Polyline2D);
     assert_eq!(c2.parameter_range(), Interval::new(0.0, 1.0));
+}
+
+/// Lengths and the parameters found back from them on an eccentric elliptical arc, as the
+/// reference reports them. The lengths match to the bit. The search for a parameter at a
+/// length takes Newton steps on the speed at the current point and stops after 24, so for the
+/// first length it oscillates across the arc and ends near its start; the reference returns
+/// the same. The parameters are matched to 1e-9: the speed comes from sines and cosines, which
+/// the reference's runtime does not round correctly.
+#[test]
+fn eccentric_arc_length_search_does_not_invert() {
+    let e = EllipticalArc3D::create(
+        Point3::ORIGIN,
+        -Vector3::Z,
+        -Vector3::Y,
+        0.5,
+        0.1696634521778879,
+        -0.42978670654393686,
+        5.3520522947147775,
+    )
+    .unwrap();
+    let c = Curve3D::EllipticalArc(e);
+    let t0 = -0.1406947564810011;
+    for (t, len, back) in [
+        (1.5757461888339936, 0.5854026788672759, -0.13161440099266608),
+        (0.7265810937078061, 0.20299207406617722, 0.7265810936196626),
+        (2.4611327940854206, 0.9789299335564998, 2.461132794176136),
+        (4.195684494463035, 1.451497656101531, 4.195684494658619),
+    ] {
+        assert_eq!(c.length_between(t0, t).unwrap(), len);
+        let got = c.parameter_at_length(t0, len).unwrap();
+        assert!((got - back).abs() <= 1e-9, "{got} vs {back}");
+    }
+}
+
+/// A rational curve keeps its control points weighted, so reading them back divides by the
+/// weight again: the fourth point, given as `x = 3` with weight 1.9, reads back one unit in the
+/// last place below 3. The reference reports exactly these values, before and after the curve
+/// has been evaluated; knots and weights come back as given.
+#[test]
+fn rational_curve_reads_back_weighted_control_points() {
+    use cw_geom::NurbsCurve3;
+    let pc = [
+        (0.0, 0.0, 0.0),
+        (1.0, 2.0, 0.5),
+        (2.5, -1.0, 1.0),
+        (3.0, 0.3, -0.7),
+        (4.2, 1.1, 0.2),
+        (5.0, -0.4, 0.9),
+    ]
+    .map(|(x, y, z)| cw_math::Point3::new(x, y, z));
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+    let weights = [1.0, 1.3, 0.7, 1.9, 1.1, 1.0];
+    let c = NurbsCurve3::create_rational(&pc, 3, &knots, &weights, false).unwrap();
+    let got: Vec<[u64; 3]> = c
+        .control_points()
+        .iter()
+        .map(|q| [q.x, q.y, q.z].map(f64::to_bits))
+        .collect();
+    let want: Vec<[u64; 3]> = [
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.5],
+        [2.5, -1.0, 1.0],
+        [2.9999999999999996, 0.3, -0.7],
+        [4.2, 1.1, 0.2],
+        [5.0, -0.4, 0.9],
+    ]
+    .iter()
+    .map(|p| p.map(f64::to_bits))
+    .collect();
+    assert_eq!(got, want);
+    assert_eq!(c.weights().unwrap(), weights.to_vec());
+    assert_eq!(c.knots(), &knots[..]);
 }

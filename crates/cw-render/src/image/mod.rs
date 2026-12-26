@@ -18,10 +18,6 @@ use cw_math::{Point3, Vector3};
 
 use crate::host::{EntityRef, OccurrencePath};
 
-/// Default length of an image axis, in cm per image pixel, for both canvases and decals
-/// (`UNCERTAIN.md` U-IMG-1, U-IMG-3).
-pub const DEFAULT_CM_PER_PIXEL: f64 = 0.01;
-
 /// A plane with its in-plane axes (unit vectors) in model space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneFrame {
@@ -35,6 +31,19 @@ pub struct PlaneFrame {
     pub normal: Vector3,
 }
 
+/// The modeller's absolute resolution (cm): how far a point may lie from a face and still
+/// be on it.
+pub const FACE_POINT_TOLERANCE: f64 = 1e-6;
+
+/// A face's frame at a point, as [`ImageGeometryHost::face_frame_at`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFrame {
+    /// Unit normal.
+    pub normal: Vector3,
+    /// Unit first-parameter direction, or zero.
+    pub u_direction: Vector3,
+}
+
 /// What image features need from the design.
 pub trait ImageGeometryHost {
     /// The plane of a planar face or construction plane; `None` when the entity is not
@@ -42,22 +51,47 @@ pub trait ImageGeometryHost {
     fn planar_entity_plane(&self, entity: &EntityRef) -> Option<PlaneFrame>;
     /// Whether the entity is a live B-Rep face.
     fn is_face(&self, entity: &EntityRef) -> bool;
-    /// The face's outward normal at a point on it; `None` when the point is not on it.
-    fn face_normal_at(&self, face: &EntityRef, point: Point3) -> Option<Vector3>;
-    /// Whether every face is connected to the first, directly or through the others.
-    fn faces_connected(&self, faces: &[EntityRef]) -> bool;
+    /// Whether a point lies on the face, within the modeller's absolute resolution
+    /// [`FACE_POINT_TOLERANCE`].
+    fn is_point_on_face(&self, face: &EntityRef, point: Point3) -> bool;
+    /// The face's frame at a point on it: the unit surface normal there (reversed when the
+    /// face is reversed on its surface) and the surface's unit first-parameter direction at
+    /// the point's parameters (zero where it vanishes, also reversed for a reversed face);
+    /// `None` when the surface cannot be evaluated there.
+    fn face_frame_at(&self, face: &EntityRef, point: Point3) -> Option<FaceFrame>;
+    /// The length of the diagonal of the face's bounding box; `None` when the box cannot be
+    /// computed.
+    fn face_box_diagonal(&self, face: &EntityRef) -> Option<f64>;
     /// Whether an occurrence path resolves.
     fn occurrence_valid(&self, path: &OccurrencePath) -> bool;
     /// Whether the design records history.
     fn is_parametric(&self) -> bool;
 }
 
-/// The default name of an image feature: the image file's stem (`UNCERTAIN.md`
-/// U-RND-IMG-NAME).
+/// The name an image feature takes from its file: the file name after the last `/` or `\`,
+/// cut at its last `.` (so `a.b.png` gives `a.b` and `.png` gives the empty name).
 #[must_use]
-pub fn default_feature_name(image: &EmbeddedImage) -> String {
-    std::path::Path::new(&image.filename)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+pub fn image_base_name(image: &EmbeddedImage) -> String {
+    let name = image
+        .filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    match name.rfind('.') {
+        Some(i) => name[..i].to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+/// A name made unique among `taken`: `base` itself when free, else `base 1`, `base 2`, …
+/// (compared exactly).
+#[must_use]
+pub fn unique_name<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let mut candidate = base.to_owned();
+    let mut n = 0_u32;
+    while taken.clone().any(|t| t == candidate) {
+        n += 1;
+        candidate = format!("{base} {n}");
+    }
+    candidate
 }

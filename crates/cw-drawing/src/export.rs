@@ -5,8 +5,9 @@
 //! [`draw_picture`] paints one display list on a PDF page and [`crate::dxf`] writes one as
 //! DXF. Both are public so that other producers (translators) can reuse them.
 //!
-//! DWG output is a proprietary binary format; writing it belongs to the translators layer,
-//! and executing DWG options here fails as not implemented.
+//! DWG output is written by the translators layer, which owns the DWG writer: the caller
+//! supplies it as a [`DwgWriter`] to [`Drawing::execute_export_with`]. Executing DWG
+//! options without one fails.
 
 use std::path::{Path, PathBuf};
 
@@ -207,6 +208,13 @@ impl DxfExportOptions {
         self.filename = check_export_filename(name)?;
         Ok(())
     }
+}
+
+/// The writer of a drawing's DWG file, supplied by the layer that owns the DWG format.
+pub trait DwgWriter {
+    /// Writes the drawing as the options ask (file, flavour), the file whole or not at
+    /// all.
+    fn write_dwg(&self, drawing: &Drawing, options: &DwgExportOptions) -> DrawingResult<()>;
 }
 
 /// Any export options.
@@ -428,17 +436,23 @@ impl Drawing {
         })
     }
 
-    /// The sheets a PDF export writes, in sheet order for every mode but a range (which
-    /// keeps its own order).
+    /// The sheets a PDF export writes, always in sheet order. `Selected` names no sheets,
+    /// which exports every sheet like `All`; `Current` is the active sheet; a range lists its
+    /// sheets once each, skipping numbers past the current sheet count.
     pub fn pdf_export_sheets(&self, options: &PdfExportOptions) -> DrawingResult<Vec<SheetId>> {
         let ids = self.sheet_ids();
         Ok(match options.sheets_to_export {
-            PDFSheetsExport::All => ids,
-            PDFSheetsExport::Current | PDFSheetsExport::Selected => vec![self.active_sheet()],
-            PDFSheetsExport::Range => parse_sheet_range(&options.sheet_range, ids.len())?
-                .into_iter()
-                .map(|i| ids[i])
-                .collect(),
+            PDFSheetsExport::All | PDFSheetsExport::Selected => ids,
+            PDFSheetsExport::Current => vec![self.active_sheet()],
+            PDFSheetsExport::Range => {
+                let mut picked: Vec<usize> = parse_sheet_range(&options.sheet_range, usize::MAX)?
+                    .into_iter()
+                    .filter(|i| *i < ids.len())
+                    .collect();
+                picked.sort_unstable();
+                picked.dedup();
+                picked.into_iter().map(|i| ids[i]).collect()
+            }
         })
     }
 
@@ -458,9 +472,29 @@ impl Drawing {
             .map_err(|_| DrawingError::bad_call("the export failed"))
     }
 
-    /// Runs an export. Restricted drawings refuse every export; the file is written whole
-    /// or not at all.
+    /// The length unit of DXF and DWG files: millimetres for ISO drawings, inches for ASME
+    /// drawings.
+    #[must_use]
+    pub fn export_units(&self) -> crate::dxf::DxfUnits {
+        match self.standard() {
+            crate::enums::DrawingStandardTypes::Iso => crate::dxf::DxfUnits::Millimeters,
+            crate::enums::DrawingStandardTypes::Asme => crate::dxf::DxfUnits::Inches,
+        }
+    }
+
+    /// Runs an export without a DWG writer (DWG options fail); see
+    /// [`Drawing::execute_export_with`].
     pub fn execute_export(&self, options: Option<&DrawingExportOptions>) -> DrawingResult<bool> {
+        self.execute_export_with(options, None)
+    }
+
+    /// Runs an export, DWG through `dwg`. Restricted drawings refuse every export; the
+    /// file is written whole or not at all.
+    pub fn execute_export_with(
+        &self,
+        options: Option<&DrawingExportOptions>,
+        dwg: Option<&dyn DwgWriter>,
+    ) -> DrawingResult<bool> {
         let options =
             options.ok_or_else(|| DrawingError::bad_call("the export options are missing"))?;
         if self.export_restricted {
@@ -483,17 +517,34 @@ impl Drawing {
                 Ok(true)
             }
             DrawingExportOptions::Dxf(o) => {
+                // The active sheet only, flattened into model space; ASME drawings are
+                // written in inches. Image files are copied next to the DXF, replacing files
+                // of the same name.
                 let pic = self.render_sheet(self.active_sheet())?;
+                let units = self.export_units();
                 let text = crate::dxf::write_dxf(
                     &pic,
                     &crate::dxf::DxfOptions {
                         splines_as_splines: o.export_splines_as_splines,
+                        units,
+                        line_type_scale: self.settings.line_width_settings.line_type_scale(),
                     },
                 );
                 std::fs::write(&o.filename, text).map_err(|_| failed())?;
+                let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
+                for (name, data) in crate::dxf::image_files(&pic) {
+                    // A source that cannot be written is skipped.
+                    let _ = std::fs::write(folder.join(name), data.as_slice());
+                }
                 Ok(true)
             }
-            DrawingExportOptions::Dwg(_) => Err(DrawingError::unimplemented("DWG export")),
+            DrawingExportOptions::Dwg(o) => {
+                let writer = dwg.ok_or_else(|| {
+                    DrawingError::bad_call("no DWG writer was supplied for the export")
+                })?;
+                writer.write_dwg(self, o)?;
+                Ok(true)
+            }
         }
     }
 }
@@ -546,6 +597,29 @@ mod tests {
         assert_eq!(o.sheets_to_export(), PDFSheetsExport::Range);
         assert!(o.set_sheets_to_export(4).is_err());
         assert_eq!(d.pdf_export_sheets(&o).unwrap().len(), 2);
+        // Ranges come out in sheet order and skip sheets deleted since.
+        let ids = d.sheet_ids();
+        o.set_sheet_range(&d, Some("3,1-2")).unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), ids);
+        let mut gone = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        gone.add_sheet(&SheetInput::default()).unwrap();
+        let last = gone.add_sheet(&SheetInput::default()).unwrap();
+        let mut g = gone.create_pdf_export_options(file.to_str()).unwrap();
+        g.set_sheet_range(&gone, Some("3,1")).unwrap();
+        gone.delete_sheet(last).unwrap();
+        assert_eq!(
+            gone.pdf_export_sheets(&g).unwrap(),
+            vec![gone.sheet_ids()[0]]
+        );
+        o.set_sheet_range(&d, Some("2")).unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), vec![ids[1]]);
+        o.set_sheets_to_export(PDFSheetsExport::Selected.to_raw())
+            .unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), ids);
+        o.set_sheets_to_export(PDFSheetsExport::Current.to_raw())
+            .unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), vec![d.active_sheet()]);
+        o.set_sheet_range(&d, Some("1,3")).unwrap();
         assert!(d.execute_export(None).is_err());
         assert!(
             d.execute_export(Some(&DrawingExportOptions::Pdf(o.clone())))
@@ -566,13 +640,35 @@ mod tests {
         assert!(w.set_format(2).is_err());
         w.set_format(0).unwrap();
         assert!(
-            d.execute_export(Some(&DrawingExportOptions::Dwg(w)))
+            d.execute_export(Some(&DrawingExportOptions::Dwg(w.clone())))
                 .is_err()
         );
+        struct Recorder(std::cell::RefCell<Vec<DWGFormats>>);
+        impl DwgWriter for Recorder {
+            fn write_dwg(&self, _: &Drawing, o: &DwgExportOptions) -> DrawingResult<()> {
+                self.0.borrow_mut().push(o.format());
+                Ok(())
+            }
+        }
+        let rec = Recorder(std::cell::RefCell::new(Vec::new()));
+        assert!(
+            d.execute_export_with(Some(&DrawingExportOptions::Dwg(w.clone())), Some(&rec))
+                .unwrap()
+        );
+        assert_eq!(*rec.0.borrow(), [DWGFormats::Simplified]);
         d.set_export_restricted(true);
         assert!(
             d.execute_export(Some(&DrawingExportOptions::Pdf(o)))
                 .is_err()
+        );
+        assert!(
+            d.execute_export_with(Some(&DrawingExportOptions::Dwg(w)), Some(&rec))
+                .is_err()
+        );
+        assert_eq!(
+            rec.0.borrow().len(),
+            1,
+            "a restricted drawing writes nothing"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

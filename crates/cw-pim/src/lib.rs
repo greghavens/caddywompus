@@ -9,29 +9,38 @@
 //! - [`properties`]: component product properties and default part numbers;
 //! - [`configuration`]: configured-design tables loaded from the design itself;
 //! - [`pim_blob`]: the product-data blob part of a design archive, which saves drop;
-//! - [`forge`]: product-data asset JSON;
 //! - [`export`]: the assembly-relationship export of the active document, with its hashes;
 //! - [`json_text`]: JSON text byte-exact with the original's JSON library;
 //! - [`schema`]: product-data schema records and JSON Schema validation;
-//! - [`fremont`]: recognizing the original's per-user product-data cache, which this
-//!   product leaves untouched.
+//! - [`cjson`]: decimal numbers read as C `strtod` reads them.
 //!
-//! Cloud product data (item numbers, releases, change orders, bills of materials, sync) has
-//! no local effect and is not part of this crate.
+//! Cloud product data (item numbers, releases, change orders, bills of materials, sync,
+//! asset JSON and the cloud store's local cache) has no local effect and is not part of this
+//! crate.
 
 #![warn(missing_docs)]
 
+pub mod asm_interface;
+pub mod asm_operation_context;
+pub mod attrib_edit;
 pub mod cjson;
 pub mod configuration;
+pub mod copy_callback;
+pub mod duplicate_tags;
 pub mod enums;
 pub mod export;
-pub mod forge;
-pub mod fremont;
-pub mod js_sort;
 pub mod json_text;
+pub mod legacy_recipe;
+pub mod match_context;
 pub mod pim_blob;
 pub mod properties;
+pub mod recipe;
+pub mod recipe_data;
+pub mod restore_context;
 pub mod schema;
+pub mod tag_info;
 pub mod tagging;
 pub mod tags;
 pub mod topology;
+pub mod tracking;
+pub mod uv_data;

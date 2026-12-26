@@ -14,32 +14,33 @@ pub fn digit(byte: u8) -> Option<u32> {
     ALPHABET.iter().position(|&c| c == byte).map(|p| p as u32)
 }
 
+/// The decoded value that means "no string": it resolves to empty text rather than to a
+/// table entry. Six `z` digits (and the canonical encoding of `u32::MAX`) decode to it.
+pub const NO_STRING: u32 = u32::MAX;
+
 /// Decode an atom reference to its index.
 ///
-/// Errors when any byte is outside the alphabet, or when the reference does not fit the
-/// positional arithmetic: every step is checked, so a long reference padded with zero digits
-/// cannot overflow `u64` (which would panic in checked builds and silently mis-resolve in
-/// wrapping builds). The defined rule is that the running `scale` must stay representable:
-/// references longer than ten digits are always rejected, and shorter ones must decode to at
-/// most `u32::MAX` (atom table indices observed in the shipped libraries are far below this;
-/// an out-of-range reference is a container error, see the reader's handling in
-/// [`crate::spd`]). Canonical references from [`encode`] never pad beyond the minimum width.
+/// The reference is read from its last character to its first, each step computing
+/// `value * 64 + digit` in 32-bit wrapping arithmetic, which is the same as the
+/// little-endian positional value modulo 2^32: references longer than six digits wrap
+/// silently instead of failing. An empty reference decodes to 0 (atom 0). An ASCII byte
+/// outside the alphabet counts as digit value 255 (it corrupts the higher digits rather than
+/// failing). A non-ASCII byte is an error. Whether the index is inside the table is the document layer's check; [`NO_STRING`]
+/// is the one out-of-table value with a meaning.
 pub fn decode(reference: &[u8]) -> Result<u32, DecodeError> {
-    let mut value: u64 = 0;
-    let mut scale: u64 = 1;
-    for &byte in reference {
-        let d = digit(byte).ok_or(DecodeError::BadSymbol(byte))?;
-        let term = u64::from(d)
-            .checked_mul(scale)
-            .ok_or(DecodeError::OutOfRange)?;
-        value = value.checked_add(term).ok_or(DecodeError::OutOfRange)?;
-        scale = scale.checked_mul(64).ok_or(DecodeError::OutOfRange)?;
-        if value > u32::MAX as u64 {
-            return Err(DecodeError::OutOfRange);
+    let mut value: u32 = 0;
+    for &byte in reference.iter().rev() {
+        if !byte.is_ascii() {
+            return Err(DecodeError::BadSymbol(byte));
         }
+        let d = digit(byte).unwrap_or(INVALID_DIGIT);
+        value = value.wrapping_mul(64).wrapping_add(d);
     }
-    Ok(value as u32)
+    Ok(value)
 }
+
+/// The digit value an ASCII byte outside the alphabet decodes as.
+pub const INVALID_DIGIT: u32 = 255;
 
 /// Encode an atom index as its reference bytes (first character least significant).
 pub fn encode(index: u32) -> Vec<u8> {
@@ -97,19 +98,16 @@ pub fn xml_unescape(text: &str) -> String {
 /// Errors that can occur while decoding an atom reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
-    /// A byte outside the alphabet.
+    /// A non-ASCII byte.
     BadSymbol(u8),
-    /// The decoded index exceeds `u32::MAX`.
-    OutOfRange,
 }
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DecodeError::BadSymbol(b) => {
-                write!(f, "atom reference contains non-alphabet byte {b:#04x}")
+                write!(f, "atom reference contains non-ASCII byte {b:#04x}")
             }
-            DecodeError::OutOfRange => write!(f, "atom reference decodes beyond u32::MAX"),
         }
     }
 }
@@ -162,32 +160,37 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_symbols() {
-        assert_eq!(decode(b"a b"), Err(DecodeError::BadSymbol(b' ')));
-        assert_eq!(decode(b"!"), Err(DecodeError::BadSymbol(b'!')));
+    fn invalid_ascii_is_digit_255_and_non_ascii_is_rejected() {
+        assert_eq!(decode(b"!"), Ok(255));
+        // `a b` read last to first: 'b' (39), ' ' (255), 'a' (38): (39*64 + 255)*64 + 38.
+        assert_eq!(decode(b"a b"), Ok((39 * 64 + 255) * 64 + 38));
+        assert_eq!(decode(b"\x80"), Err(DecodeError::BadSymbol(0x80)));
+        assert_eq!(decode(b"z\xff"), Err(DecodeError::BadSymbol(0xff)));
     }
 
     #[test]
-    fn rejects_out_of_range() {
-        // 6 sixes = 64^6 - 1 > u32::MAX
-        assert_eq!(decode(b"zzzzzz"), Err(DecodeError::OutOfRange));
+    fn empty_reference_is_atom_zero() {
+        assert_eq!(decode(b""), Ok(0));
     }
 
     #[test]
-    fn long_references_cannot_overflow_the_scale() {
-        // Zero-digit padding (the alphabet's '0' is digit 1, '.' is digit 0) grows the scale
-        // by 64 per digit; the old unchecked `scale *= 64` panicked at 64^11 in checked
-        // builds and mis-resolved in wrapping builds.
+    fn six_top_digits_are_the_no_string_value() {
+        // 64^6 - 1 wraps to 0xFFFFFFFF in 32-bit arithmetic.
+        assert_eq!(decode(b"zzzzzz"), Ok(NO_STRING));
+        assert_eq!(decode(&encode(u32::MAX)), Ok(NO_STRING));
+    }
+
+    #[test]
+    fn long_references_wrap_silently() {
+        // Leading (least significant) digits beyond the sixth still count, modulo 2^32.
         let ten_zeros = vec![b'.'; 10];
-        assert_eq!(decode(&ten_zeros), Ok(0), "ten digits still fit the scale");
-        let eleven_zeros = vec![b'.'; 11];
-        assert_eq!(
-            decode(&eleven_zeros),
-            Err(DecodeError::OutOfRange),
-            "an eleventh digit pushes the scale past u64"
-        );
-        // A long reference with a significant top digit is out of range as well.
-        assert_eq!(decode(b"zzzzzzzzzzz"), Err(DecodeError::OutOfRange));
+        assert_eq!(decode(&ten_zeros), Ok(0));
+        // `.` x 6 then `0` (digit 1) is 64^6 = 2^36, which wraps to 0.
+        assert_eq!(decode(b"......0"), Ok(0));
+        // `0` (digit 1) at position 5 is 64^5 = 2^30; doubled by `1` (digit 2) it is 2^31.
+        assert_eq!(decode(b".....1"), Ok(1 << 31));
+        // Eleven top digits: (64^11 - 1) mod 2^32 = 0xFFFFFFFF.
+        assert_eq!(decode(b"zzzzzzzzzzz"), Ok(NO_STRING));
         // The largest canonical width (u32::MAX, six digits) still decodes.
         assert_eq!(decode(&encode(u32::MAX)).unwrap(), u32::MAX);
     }

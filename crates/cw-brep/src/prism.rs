@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-use cw_geom::{Arc3D, Circle3D, Curve3D, Cylinder, Line3D, Plane, Surface};
+use cw_geom::{Arc3D, Circle3D, Curve3D, Cylinder, GeomError, Line3D, Plane, Surface};
 use cw_math::{Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
 
@@ -710,7 +710,7 @@ fn cap_curve(
     let start = topo.vertex(edge.start)?.point;
     let end = topo.vertex(edge.end)?.point;
     let (s, e) = if forward { (start, end) } else { (end, start) };
-    match &edge.curve {
+    match edge.curve.as_ref()? {
         Curve3D::Line(_) => Some(Curve2::Line {
             a: frame.to2(s),
             b: frame.to2(e),
@@ -989,7 +989,7 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
             let normal = frame.e1 * normal2.0 + frame.e2 * normal2.1;
             let origin = frame.to3(Carrier::Line { t, offset }.point(0.0), 0.0);
             (
-                Surface::Plane(Plane::create(origin, normal)?),
+                Surface::Plane(face_plane(origin, normal)?),
                 !group.material_left,
                 false,
             )
@@ -997,7 +997,7 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
         Carrier::Circle { c, r } => {
             let inside_material = group.material_left;
             (
-                Surface::Cylinder(Cylinder::create(frame.to3(c, 0.0), frame.d, r)?),
+                Surface::Cylinder(face_cylinder(frame.to3(c, 0.0), frame.d, r)?),
                 !inside_material,
                 !inside_material,
             )
@@ -1018,10 +1018,16 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |acc, p| {
                     (acc.0.min(p.1), acc.1.max(p.1))
                 });
+            // Intervening slab boundaries can subdivide the two vertical
+            // edges of a complete band. Only the rims survive on the cylinder.
             smax - smin >= TAU - 1e-9
-                && pts
-                    .iter()
-                    .all(|p| (p.1 - hmin).abs() <= TOL || (p.1 - hmax).abs() <= TOL)
+                && region[0].iter().all(|edge| {
+                    let (a, b) = (edge.start(), edge.end());
+                    let on_boundary = |u: f64, v: f64, low: f64, high: f64| {
+                        (u - v).abs() <= TOL && ((u - low).abs() <= TOL || (u - high).abs() <= TOL)
+                    };
+                    on_boundary(a.0, b.0, smin, smax) || on_boundary(a.1, b.1, hmin, hmax)
+                })
         };
         if full_ring {
             // A whole band: its two rims as loops, no seam (the cylinder is periodic).
@@ -1146,12 +1152,19 @@ fn frame_of(d: Vector3) -> Frame {
     }
 }
 
-/// The boolean of two prismatic operands (see the module documentation).
-///
-/// # Errors
-/// An internal error (code 2) when an operand is not prismatic along a common direction,
-/// or when the result cannot be assembled.
-pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outcome, BRepError> {
+/// The shared layout of two prismatic operands: the frame, the cap heights and slabs, the
+/// arrangement of every cap boundary with its cells, and which operand holds material in
+/// each cell per slab (`[target, tool]`).
+struct Prepared {
+    frame: Frame,
+    levels: Vec<f64>,
+    slabs: usize,
+    arr: Arr2,
+    cells: Cells,
+    occupancy: Vec<Vec<[bool; 2]>>,
+}
+
+fn prepare(target: &BRepBody, tool: &BRepBody) -> Result<Prepared, BRepError> {
     let d = direction([target, tool])
         .ok_or_else(|| BRepError::internal("prism engine: no cylinder gives a direction"))?;
     let frame = frame_of(d);
@@ -1167,7 +1180,6 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
     levels.dedup_by(|a, b| (*a - *b).abs() <= TOL);
     let slabs = levels.len().saturating_sub(1);
 
-    // The arrangement of every cap boundary, and each cell's result per slab.
     let curves: Vec<Curve2> = caps
         .iter()
         .flatten()
@@ -1175,26 +1187,169 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
         .collect();
     let arr = Arr2::build(&curves);
     let cells = cells_of(&arr)?;
-    let mut result: Vec<Vec<bool>> = vec![vec![false; slabs]; cells.points.len()];
+    let mut occupancy = vec![vec![[false; 2]; slabs]; cells.points.len()];
     for (ci, &q) in cells.points.iter().enumerate() {
         for (k, &level) in levels.iter().take(slabs).enumerate() {
-            let inside = |side: usize| {
+            for side in 0..2 {
                 let mut count = 0i32;
                 for cap in &caps[side] {
                     if cap.h <= level + TOL && rings_contain(&cap.rings, q) {
                         count += if cap.up { -1 } else { 1 };
                     }
                 }
-                count > 0
-            };
-            let (x, y) = (inside(0), inside(1));
-            result[ci][k] = match op {
-                Op::Union => x || y,
-                Op::Intersect => x && y,
-                Op::Subtract => x && !y,
-            };
+                occupancy[ci][k][side] = count > 0;
+            }
         }
     }
+    Ok(Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    })
+}
+
+/// Where two prismatic operands touch without sharing material: the faces of the
+/// target that lie on a face of the tool facing the other way, as an open sheet with the
+/// target's outward normals. The sheet is empty when the operands do not touch over an
+/// area. Each connected piece of the sheet is its own lump.
+///
+/// # Errors
+/// An internal error (code 2) as for [`boolean`].
+pub(crate) fn contact(target: &BRepBody, tool: &BRepBody) -> Result<Outcome, BRepError> {
+    let Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    } = prepare(target, tool)?;
+    let state = |cell: Option<usize>, k: Option<usize>| match (cell, k) {
+        (Some(c), Some(k)) if k < slabs => occupancy[c][k],
+        _ => [false, false],
+    };
+    // Only one operand, and which one.
+    let only = |s: [bool; 2], side: usize| s[side] && !s[1 - side];
+
+    let mut faces: Vec<PFace> = Vec::new();
+    // Caps: one operand ends at the height and the other starts there.
+    for (k, &h) in levels.iter().enumerate() {
+        let below = k.checked_sub(1);
+        for up in [true, false] {
+            let kept = |c: usize| {
+                let (b, a) = (state(Some(c), below), state(Some(c), Some(k)));
+                // The target's outward normal points up when the target is below.
+                if up {
+                    only(b, 0) && only(a, 1)
+                } else {
+                    only(b, 1) && only(a, 0)
+                }
+            };
+            for region in merged(&arr, &cells, &kept) {
+                let mut loops: Vec<Vec<(Point3, Span)>> =
+                    region.iter().map(|ring| lift(&frame, ring, h)).collect();
+                if !up {
+                    for lp in &mut loops {
+                        reverse_loop(lp, &frame);
+                    }
+                }
+                let normal = if up { frame.d } else { -frame.d };
+                faces.push(PFace {
+                    surface: Surface::Plane(face_plane(frame.to3((0.0, 0.0), h), normal)?),
+                    reversed: false,
+                    loops,
+                });
+            }
+        }
+    }
+
+    // Sides: a piece with the target alone on one side and the tool alone on the other.
+    let mut groups: Vec<SideGroup> = Vec::new();
+    for (pi, (_, _, curve)) in arr.pieces.iter().enumerate() {
+        let (l, r) = (cells.left[2 * pi], cells.left[2 * pi + 1]);
+        let carrier = Carrier::of(curve);
+        let increasing = match (carrier, *curve) {
+            (Carrier::Line { t, .. }, Curve2::Line { a, b }) => {
+                t.0 * (b.0 - a.0) + t.1 * (b.1 - a.1) > 0.0
+            }
+            (_, Curve2::Arc { sweep, .. }) => sweep > 0.0,
+            _ => true,
+        };
+        for k in 0..slabs {
+            let (sl, sr) = (state(l, Some(k)), state(r, Some(k)));
+            let target_left = if only(sl, 0) && only(sr, 1) {
+                true
+            } else if only(sl, 1) && only(sr, 0) {
+                false
+            } else {
+                continue;
+            };
+            let material_left = target_left == increasing;
+            let index = match groups
+                .iter()
+                .position(|g| g.carrier.same(&carrier) && g.material_left == material_left)
+            {
+                Some(i) => i,
+                None => {
+                    groups.push(SideGroup {
+                        carrier,
+                        material_left,
+                        pieces: Vec::new(),
+                    });
+                    groups.len() - 1
+                }
+            };
+            groups[index]
+                .pieces
+                .push((*curve, levels[k], levels[k + 1]));
+        }
+    }
+    for group in &groups {
+        faces.extend(side_faces(&frame, group)?);
+    }
+
+    merge_two_edge_vertices(&mut faces, &frame);
+    // Every shell of the sheet is a piece of its own; none bounds material.
+    let next = std::cell::Cell::new(0usize);
+    let mut outcome = assemble(faces, &frame, &|_| {
+        next.set(next.get() + 1);
+        Some(next.get())
+    })?;
+    for shell in &mut outcome.topology.parts_mut().shells {
+        shell.closed = false;
+    }
+    Ok(outcome)
+}
+
+/// The boolean of two prismatic operands (see the module documentation).
+///
+/// # Errors
+/// An internal error (code 2) when an operand is not prismatic along a common direction,
+/// or when the result cannot be assembled.
+pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outcome, BRepError> {
+    let Prepared {
+        frame,
+        levels,
+        slabs,
+        arr,
+        cells,
+        occupancy,
+    } = prepare(target, tool)?;
+    let result: Vec<Vec<bool>> = occupancy
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&[x, y]| match op {
+                    Op::Union => x || y,
+                    Op::Intersect => x && y,
+                    Op::Subtract => x && !y,
+                })
+                .collect()
+        })
+        .collect();
     let material = |cell: Option<usize>, k: Option<usize>| match (cell, k) {
         (Some(c), Some(k)) if k < slabs => result[c][k],
         _ => false,
@@ -1219,7 +1374,7 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
                 }
                 let normal = if up { frame.d } else { -frame.d };
                 faces.push(PFace {
-                    surface: Surface::Plane(Plane::create(frame.to3((0.0, 0.0), h), normal)?),
+                    surface: Surface::Plane(face_plane(frame.to3((0.0, 0.0), h), normal)?),
                     reversed: false,
                     loops,
                 });
@@ -1398,6 +1553,27 @@ fn merge_two_edge_vertices(faces: &mut [PFace], frame: &Frame) {
             })
             .map(|(v, _)| *v)
             .collect();
+        // Collapse the same independent set on both faces of an edge.
+        // Otherwise one loop can close into a circle while its neighbour
+        // still needs two arcs at the seam of a partial cylindrical wall.
+        let mut removable = removable;
+        removable.sort_unstable();
+        let mut blocked = vec![false; points.len()];
+        removable.retain(|&v| {
+            if blocked[v] {
+                return false;
+            }
+            let other = |key: EdgeKey| if key.lo == v { key.hi } else { key.lo };
+            let edges = &at[&v];
+            let a = other(edges[0].0);
+            let b = other(edges[1].0);
+            if a == b && at[&a].len() > 2 {
+                return false;
+            }
+            blocked[a] = true;
+            blocked[b] = true;
+            true
+        });
         if removable.is_empty() {
             return;
         }
@@ -1442,10 +1618,47 @@ fn merge_two_edge_vertices(faces: &mut [PFace], frame: &Frame) {
     }
 }
 
+/// Every coordinate of `p` is finite.
+fn finite_point(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Every component of `v` is finite.
+fn finite_vector(v: Vector3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// The plane of a face. The geometry factory accepts non-finite input; a face plane
+/// needs a finite origin and a finite, non-zero normal.
+fn face_plane(origin: Point3, normal: Vector3) -> Result<Plane, BRepError> {
+    if !finite_point(origin) {
+        return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+    }
+    if !finite_vector(normal) {
+        return Err(GeomError::InvalidArgument("argument normal is invalid").into());
+    }
+    Ok(Plane::create(origin, normal)?)
+}
+
+/// The cylinder of a face. The geometry factory accepts non-finite input and any axis; a
+/// face cylinder needs a finite origin, a finite, non-zero axis and a finite radius of at
+/// least 0.
+fn face_cylinder(origin: Point3, axis: Vector3, radius: f64) -> Result<Cylinder, BRepError> {
+    if !finite_point(origin) {
+        return Err(GeomError::InvalidArgument("argument origin is invalid").into());
+    }
+    if !finite_vector(axis) || axis.is_zero_length() {
+        return Err(GeomError::InvalidArgument("argument axis is invalid").into());
+    }
+    if !(radius.is_finite() && radius >= 0.0) {
+        return Err(GeomError::InternalValidation("radius must not be negative").into());
+    }
+    Ok(Cylinder::create(origin, axis, radius)?)
+}
 /// The curve of one edge from `p` to `end` along `span`.
 fn edge_curve(p: Point3, span: Span, end: Point3, frame: &Frame) -> Result<Curve3D, BRepError> {
     Ok(match span {
-        Span::Line => Curve3D::Line(Line3D::create(p, end)?),
+        Span::Line => Curve3D::Line(Line3D::create_proper(p, end)?),
         Span::Arc { center, sweep } => {
             let w = p - center;
             let radius = w.length();
@@ -1453,9 +1666,9 @@ fn edge_curve(p: Point3, span: Span, end: Point3, frame: &Frame) -> Result<Curve
             // A whole circle always runs counter-clockwise about the direction, from its
             // parameter-0 point; the co-edges give the sense.
             if sweep.abs() >= TAU - 1e-9 {
-                Curve3D::Circle(Circle3D::create_by_center(center, frame.d, radius)?)
+                Curve3D::Circle(Circle3D::create_proper(center, frame.d, radius)?)
             } else {
-                Curve3D::Arc(Arc3D::create_by_center(
+                Curve3D::Arc(Arc3D::create_proper(
                     center,
                     normal,
                     w.normalized(),

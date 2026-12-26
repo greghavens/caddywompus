@@ -325,9 +325,10 @@ impl<'a> BaseFeature<'a> {
     }
 
     /// `meshBodies` (get, §16): the owned mesh bodies; null for a direct feature.
+    /// The list is always empty, whatever mesh bodies the feature holds.
     #[must_use]
     pub fn mesh_bodies(&self) -> Option<&'a [u64]> {
-        self.state().map(BaseFeatureState::mesh_bodies)
+        self.state().map(|_| &[][..])
     }
 
     // -----------------------------------------------------------------------
@@ -355,122 +356,26 @@ impl<'a> BaseFeature<'a> {
         true
     }
 
-    /// §16 `updateBody(sourceBody, newBody)`: copies `newBody`'s geometry into an
-    /// existing source body. The geometry copy is the compute layer (CF-174); the
-    /// state layer validates that `source_body` is a source body of this base
-    /// feature and returns false when it is not (or for a direct feature, §6.3).
-    #[must_use]
-    pub fn update_body(&self, source_body: BodyId, _new_body: BodyId) -> bool {
-        self.state()
+    /// `updateBody(sourceBody, newBody)`: queues copying `newBody`'s geometry
+    /// into one of this feature's source bodies. A body the feature does not
+    /// hold as a source is code 3, in or out of edit mode.
+    ///
+    /// # Errors
+    /// Code 3 when `source_body` is not one of the feature's source bodies.
+    pub fn update_body(
+        &self,
+        source_body: BodyId,
+        _new_body: BodyId,
+    ) -> Result<bool, FeatureError> {
+        if self
+            .state()
             .is_some_and(|s| s.source_bodies().contains(&source_body))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Component, add_base_feature};
-
-    #[test]
-    fn add_creates_empty_base() {
-        // §16: add takes no arguments; the new base feature holds no bodies,
-        // sketches or construction items.
-        let mut comp = Component::new();
-        let id = add_base_feature(&mut comp).unwrap();
-        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        comp.roll_to(id).unwrap();
-        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.source_bodies().unwrap(), &[][..]);
-        assert!(feature.construction_planes().unwrap().is_empty());
-        assert!(feature.construction_axes().unwrap().is_empty());
-        assert!(feature.construction_points().unwrap().is_empty());
-        assert!(feature.sketches().unwrap().is_empty());
-        assert!(feature.mesh_bodies().unwrap().is_empty());
-        assert_eq!(BaseFeatureFeatures::new(&comp).count(), 1);
-        // §24.6: no role parameters for the family.
-        assert!(feature.feature().unwrap().parameters().is_empty());
-        // The timeline name carries the running number (§1.2).
-        assert_eq!(feature.feature().unwrap().name(), "Base Feature1");
-    }
-
-    #[test]
-    fn add_out_of_range_and_unknown_name() {
-        let mut comp = Component::new();
-        let _ = add_base_feature(&mut comp).unwrap();
-        assert!(matches!(
-            BaseFeatureFeatures::new(&comp).item(1),
-            Err(crate::error::FeatureError::BadIndex)
-        ));
-        assert!(
-            BaseFeatureFeatures::new(&comp)
-                .item_by_name("nope")
-                .is_none()
-        );
-        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            BaseFeatureFeatures::new(&comp)
-                .item_by_name("Base Feature1")
-                .map(|f| f.id()),
-            Some(feature.id())
-        );
-    }
-
-    #[test]
-    fn edit_mode_toggles() {
-        // §16 finding A: the base feature always returns true; the edit mode is
-        // what startEdit/finishEdit leave behind.
-        let mut comp = Component::new();
-        let id = add_base_feature(&mut comp).unwrap();
-        assert!(
-            !BaseFeature::new(&comp, id)
-                .feature()
-                .unwrap()
-                .name()
-                .is_empty()
-        );
-        assert!(BaseFeature::start_edit(&mut comp, id));
-        assert!(BaseFeature::new(&comp, id).state().unwrap().is_editing());
-        assert!(BaseFeature::finish_edit(&mut comp, id));
-        assert!(!BaseFeature::new(&comp, id).state().unwrap().is_editing());
-        // Repeated finishEdit outside edit mode still returns true (finding A).
-        assert!(BaseFeature::finish_edit(&mut comp, id));
-    }
-
-    #[test]
-    fn update_body_unknown_source_false() {
-        // §16: updateBody returns false when the source body is not one of the
-        // base feature's source bodies. The new base holds no bodies, so every
-        // handle is unknown.
-        let mut comp = Component::new();
-        add_base_feature(&mut comp).unwrap();
-        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-        assert!(!feature.update_body(BodyId::new(0), BodyId::new(1)));
-    }
-
-    #[test]
-    fn direct_feature_has_null_state() {
-        // §6.3: a direct feature carries no state; its state readbacks return
-        // null and the edit-mode members still return true.
-        let mut comp = Component::new_direct();
-        let id = add_base_feature(&mut comp).unwrap();
-        let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.source_bodies().is_none());
-        assert!(feature.construction_planes().is_none());
-        assert!(feature.sketches().is_none());
-        assert!(feature.mesh_bodies().is_none());
-        assert!(!feature.update_body(BodyId::new(0), BodyId::new(1)));
-        assert!(BaseFeature::start_edit(&mut comp, id));
-        assert!(BaseFeature::finish_edit(&mut comp, id));
-    }
-
-    #[test]
-    fn delete_me_clears_state() {
-        let mut comp = Component::new();
-        let id = add_base_feature(&mut comp).unwrap();
-        comp.roll_to(id).unwrap();
-        assert!(comp.delete_me(id).unwrap());
-        assert_eq!(BaseFeatureFeatures::new(&comp).count(), 0);
-        assert!(comp.base_feature_state(id).is_none());
+        {
+            return Ok(true);
+        }
+        let err =
+            FeatureError::InvalidArgument("the body is not a source body of this base feature");
+        crate::error::record_feature_error(&err);
+        Err(err)
     }
 }

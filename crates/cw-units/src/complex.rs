@@ -7,12 +7,11 @@ use crate::error::UnitError;
 use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
-/// Maximum number of distinct factors in a [`ComplexUnit`].
-pub const MAX_FACTORS: usize = 16;
-
 /// Largest magnitude of a factor's power. Powers lie in `-MAX_POWER..=MAX_POWER`, so negating
-/// a power (inverting a unit) can never overflow.
-pub const MAX_POWER: i8 = i8::MAX;
+/// a power (inverting a unit) can never overflow. A power is held as a 32-bit integer; the
+/// canonical text prints it narrowed to 16 bits, as the reference does (`m^32768` prints as
+/// `m^-32768`, `m^65536` as `m^0`, while the unit keeps its whole power for conversions).
+pub const MAX_POWER: i32 = i32::MAX;
 
 /// How a factor was written in the source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -35,7 +34,7 @@ pub struct UnitFactor {
     /// Optional magnitude prefix.
     pub prefix: Option<Prefix>,
     /// Power (never 0, magnitude at most [`MAX_POWER`]).
-    pub power: i8,
+    pub power: i32,
     /// How the factor was written.
     pub spelling: Spelling,
 }
@@ -58,21 +57,14 @@ impl UnitFactor {
     }
 }
 
-const EMPTY_FACTOR: UnitFactor = UnitFactor {
-    unit: SimpleUnit::Meter,
-    prefix: None,
-    power: 0,
-    spelling: Spelling::Symbol,
-};
-
 /// A product of simple units with integer powers, held as one ordered list in which positive
 /// powers form the numerator and negative powers the denominator. Repeated factors of the same
 /// (prefixed) unit on the same side collapse into one factor with a summed power; a numerator
-/// factor and a denominator factor of the same unit are kept apart (no cancellation).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// factor and a denominator factor of the same unit are kept apart (no cancellation). The list
+/// has no length limit.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ComplexUnit {
-    factors: [UnitFactor; MAX_FACTORS],
-    len: u8,
+    factors: Vec<UnitFactor>,
 }
 
 impl fmt::Debug for ComplexUnit {
@@ -90,37 +82,35 @@ impl Default for ComplexUnit {
 impl ComplexUnit {
     /// The unitless (empty) unit.
     pub const UNITLESS: Self = Self {
-        factors: [EMPTY_FACTOR; MAX_FACTORS],
-        len: 0,
+        factors: Vec::new(),
     };
 
     /// A single simple unit to the first power.
     #[inline]
     #[must_use]
-    pub const fn simple(unit: SimpleUnit) -> Self {
+    pub fn simple(unit: SimpleUnit) -> Self {
         Self::prefixed(unit, None)
     }
 
     /// A single, optionally prefixed, simple unit to the first power.
     #[inline]
     #[must_use]
-    pub const fn prefixed(unit: SimpleUnit, prefix: Option<Prefix>) -> Self {
-        let mut u = Self::UNITLESS;
-        u.factors[0] = UnitFactor {
-            unit,
-            prefix,
-            power: 1,
-            spelling: Spelling::Symbol,
-        };
-        u.len = 1;
-        u
+    pub fn prefixed(unit: SimpleUnit, prefix: Option<Prefix>) -> Self {
+        Self {
+            factors: vec![UnitFactor {
+                unit,
+                prefix,
+                power: 1,
+                spelling: Spelling::Symbol,
+            }],
+        }
     }
 
     /// The factors in order.
     #[inline]
     #[must_use]
     pub fn factors(&self) -> &[UnitFactor] {
-        &self.factors[..self.len as usize]
+        &self.factors
     }
 
     /// The numerator factors (positive powers).
@@ -133,12 +123,12 @@ impl ComplexUnit {
         self.factors().iter().filter(|f| f.power < 0)
     }
 
-    /// Multiplies by one factor (merging with an existing factor of the same unit, prefix and
-    /// side).
+    /// Multiplies by one factor (merging with the last factor on its side when that factor has
+    /// the same unit and prefix).
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] when the factor list is full or a power leaves
-    /// `-MAX_POWER..=MAX_POWER`; the unit is then unchanged.
+    /// [`UnitError::TooComplex`] when a power leaves `-MAX_POWER..=MAX_POWER`; the unit is
+    /// then unchanged.
     pub fn push(&mut self, f: UnitFactor) -> Result<(), UnitError> {
         if f.power == 0 {
             return Ok(());
@@ -146,22 +136,23 @@ impl ComplexUnit {
         if f.power < -MAX_POWER {
             return Err(UnitError::TooComplex);
         }
-        let n = self.len as usize;
-        for e in &mut self.factors[..n] {
-            if e.same_base(&f) && (e.power > 0) == (f.power > 0) {
-                let p = e.power.checked_add(f.power).ok_or(UnitError::TooComplex)?;
-                if p < -MAX_POWER {
-                    return Err(UnitError::TooComplex);
-                }
-                e.power = p;
-                return Ok(());
+        // Repeats of a unit are kept in order: a factor merges only with the last factor on
+        // its side, so `m*kg*m` keeps three factors while `m*m*kg` has two.
+        if let Some(e) = self
+            .factors
+            .iter_mut()
+            .rev()
+            .find(|e| (e.power > 0) == (f.power > 0))
+            && e.same_base(&f)
+        {
+            let p = e.power.checked_add(f.power).ok_or(UnitError::TooComplex)?;
+            if p < -MAX_POWER {
+                return Err(UnitError::TooComplex);
             }
+            e.power = p;
+            return Ok(());
         }
-        if n == MAX_FACTORS {
-            return Err(UnitError::TooComplex);
-        }
-        self.factors[n] = f;
-        self.len += 1;
+        self.factors.push(f);
         Ok(())
     }
 
@@ -170,7 +161,7 @@ impl ComplexUnit {
     /// # Errors
     /// [`UnitError::TooComplex`] on overflow; the unit is then unchanged.
     pub fn multiply_by(&mut self, other: &ComplexUnit) -> Result<(), UnitError> {
-        let mut r = *self;
+        let mut r = self.clone();
         for f in other.factors() {
             r.push(*f)?;
         }
@@ -183,15 +174,15 @@ impl ComplexUnit {
     /// # Errors
     /// [`UnitError::TooComplex`] on overflow; the unit is then unchanged.
     pub fn divide_by(&mut self, other: &ComplexUnit) -> Result<(), UnitError> {
-        let mut inv = *other;
+        let mut inv = other.clone();
         inv.invert();
         self.multiply_by(&inv)
     }
 
     /// Swaps numerator and denominator.
     pub fn invert(&mut self) {
-        for f in &mut self.factors[..self.len as usize] {
-            // Powers never reach `i8::MIN`, so this cannot overflow.
+        for f in &mut self.factors {
+            // Powers never reach `i32::MIN`, so this cannot overflow.
             f.power = f.power.saturating_neg();
         }
     }
@@ -207,13 +198,13 @@ impl ComplexUnit {
             *self = Self::UNITLESS;
             return Ok(());
         }
-        let mut r = *self;
-        for f in &mut r.factors[..r.len as usize] {
+        let mut r = self.clone();
+        for f in &mut r.factors {
             let p = i64::from(f.power) * i64::from(n);
             if p.abs() > i64::from(MAX_POWER) {
                 return Err(UnitError::TooComplex);
             }
-            f.power = p as i8;
+            f.power = p as i32;
         }
         *self = r;
         Ok(())
@@ -223,14 +214,14 @@ impl ComplexUnit {
     #[inline]
     #[must_use]
     pub fn is_unitless(&self) -> bool {
-        self.len == 0
+        self.factors.is_empty()
     }
 
     /// Whether the unit is one simple unit to the first power (prefix allowed).
     #[inline]
     #[must_use]
     pub fn is_simple_unit(&self) -> bool {
-        self.len == 1 && self.factors[0].power == 1
+        self.factors.len() == 1 && self.factors[0].power == 1
     }
 
     /// The single simple unit, when [`is_simple_unit`](Self::is_simple_unit).
@@ -263,7 +254,7 @@ impl ComplexUnit {
             u.factors()
                 .iter()
                 .filter(|g| g.same_base(f))
-                .map(|g| i32::from(g.power))
+                .map(|g| g.power)
                 .sum()
         };
         self.factors()
@@ -279,24 +270,25 @@ impl ComplexUnit {
         self.factors() == other.factors()
     }
 
-    /// Internal units per one of this unit: the product of each factor's (prefixed) conversion
-    /// value raised to its power.
+    /// Internal units per one of this unit: starting at 1, multiplied by each numerator
+    /// unit's (prefixed) conversion value in order, once per power, then divided by each
+    /// denominator unit's the same way.
     #[must_use]
     pub fn conversion_factor(&self) -> f64 {
-        let mut num = 1.0;
-        for f in self.factors() {
+        let mut v = 1.0;
+        for f in self.numerator() {
             let b = f.base_factor();
-            let mut p = 1.0;
-            for _ in 0..f.power.unsigned_abs() {
-                p *= b;
-            }
-            if f.power > 0 {
-                num *= p;
-            } else {
-                num /= p;
+            for _ in 0..f.power {
+                v *= b;
             }
         }
-        num
+        for f in self.denominator() {
+            let b = f.base_factor();
+            for _ in 0..f.power.unsigned_abs() {
+                v /= b;
+            }
+        }
+        v
     }
 
     /// The offset to internal units: non-zero only when the unit is a single unprefixed simple
@@ -343,64 +335,71 @@ impl ComplexUnit {
 #[inline]
 #[must_use]
 pub fn offset_applies(u: &ComplexUnit) -> bool {
-    u.len == 1 && u.factors[0].power == 1 && u.factors[0].prefix.is_none()
+    u.factors.len() == 1 && u.factors[0].power == 1 && u.factors[0].prefix.is_none()
 }
 
-/// Separator between numerator factors in canonical text. The recorded `formatUnits` runs
-/// (`cm^3 / s`, `m^3 / s`, `mm / s`, `in^2`, `m / s^2`) confirm the ` / ` spacing and the `^n`
-/// power form with the exponent omitted when 1; none of the recorded outputs contains this
-/// separator, so the ` * ` spacing, the paren form of a multi-factor denominator and the
-/// empty-numerator form are unrecorded (UNCERTAIN.md item 5).
-pub const CANONICAL_MULTIPLY: &str = " * ";
+/// Separator between units in canonical text.
+pub const CANONICAL_MULTIPLY: &str = " ";
 /// Separator between numerator and denominator in canonical text.
 pub const CANONICAL_DIVIDE: &str = " / ";
 
-fn write_factor<W: fmt::Write>(out: &mut W, f: &UnitFactor) -> fmt::Result {
-    if let Some(p) = f.prefix {
-        out.write_str(p.short())?;
+/// One side of a unit in canonical order: derived units first, then base units (each group in
+/// written order), as `(factor, count)` runs of the same prefixed unit.
+fn side_runs(factors: &[UnitFactor]) -> Vec<(UnitFactor, u32)> {
+    let derived = factors.iter().filter(|f| !f.unit.def().base);
+    let base = factors.iter().filter(|f| f.unit.def().base);
+    let mut runs: Vec<(UnitFactor, u32)> = Vec::new();
+    for f in derived.chain(base) {
+        let (f, n) = (*f, f.power.unsigned_abs());
+        match runs.last_mut() {
+            Some((g, m)) if g.same_base(&f) => *m += n,
+            _ => runs.push((f, n)),
+        }
     }
-    out.write_str(f.unit.abbreviation())?;
-    let p = f.power.unsigned_abs();
-    if p != 1 {
-        write!(out, "^{p}")?;
+    runs
+}
+
+fn write_runs<W: fmt::Write>(out: &mut W, runs: &[(UnitFactor, u32)]) -> fmt::Result {
+    for (i, (f, n)) in runs.iter().enumerate() {
+        if i > 0 {
+            out.write_str(CANONICAL_MULTIPLY)?;
+        }
+        if let Some(p) = f.prefix {
+            out.write_str(p.short())?;
+        }
+        out.write_str(f.unit.abbreviation())?;
+        if *n > 1 {
+            // The reference prints the count narrowed to 16 bits.
+            write!(out, "^{}", *n as i16)?;
+        }
     }
     Ok(())
 }
 
-/// Canonical layout: `a * b^2 / c` for one denominator factor, `a / (c * d)` for several,
-/// `1 / s` when the numerator is empty, empty text for the unitless unit.
+/// Canonical layout: units joined by blanks, derived units before base units, repeats next to
+/// each other collapsed to `^n`; then ` / ` and the denominator, in parentheses when it has
+/// more than one distinct unit: `N m / s^2`, `kg / (m s)`. An empty numerator leaves `/ s`;
+/// the unitless unit is empty text.
 fn write_canonical<W: fmt::Write>(u: &ComplexUnit, out: &mut W) -> fmt::Result {
-    let mut first = true;
-    for f in u.numerator() {
-        if !first {
-            out.write_str(CANONICAL_MULTIPLY)?;
-        }
-        write_factor(out, f)?;
-        first = false;
-    }
-    let den = u.denominator().count();
-    if den == 0 {
+    let num: Vec<UnitFactor> = u.numerator().copied().collect();
+    let num = side_runs(&num);
+    write_runs(out, &num)?;
+    let den: Vec<UnitFactor> = u.denominator().copied().collect();
+    let den = side_runs(&den);
+    if den.is_empty() {
         return Ok(());
     }
-    if first {
-        out.write_char('1')?;
+    if !num.is_empty() {
+        out.write_char(' ')?;
     }
-    out.write_str(CANONICAL_DIVIDE)?;
-    if den > 1 {
+    out.write_str("/ ")?;
+    if den.len() > 1 {
         out.write_char('(')?;
+        write_runs(out, &den)?;
+        out.write_char(')')
+    } else {
+        write_runs(out, &den)
     }
-    let mut first = true;
-    for f in u.denominator() {
-        if !first {
-            out.write_str(CANONICAL_MULTIPLY)?;
-        }
-        write_factor(out, f)?;
-        first = false;
-    }
-    if den > 1 {
-        out.write_char(')')?;
-    }
-    Ok(())
 }
 
 impl fmt::Display for ComplexUnit {

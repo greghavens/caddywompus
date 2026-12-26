@@ -231,6 +231,65 @@ pub struct StackLayer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerStackup {
     layers: Vec<StackLayer>,
+    via_types: Vec<ViaType>,
+}
+
+/// One via type of the stack-up: the copper layers it drills between, the name it
+/// is listed under, whether it is mirrored, and its kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViaType {
+    /// The name.
+    pub name: String,
+    /// The first copper layer.
+    pub first_layer: u16,
+    /// The last copper layer.
+    pub last_layer: u16,
+    /// A second layer pair the type also stands for; used only when both layers are
+    /// above zero.
+    pub alternate: Option<(u16, u16)>,
+    /// Whether the pair is mirrored.
+    pub mirror: bool,
+    /// The kind.
+    pub kind: ViaKind,
+}
+
+/// The kind of a via type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaKind {
+    /// Drilled through every layer.
+    Through,
+    /// Reaching one outer layer.
+    Blind,
+    /// Reaching no outer layer.
+    Buried,
+    /// A micro via.
+    Micro,
+}
+
+impl ViaKind {
+    /// The kind's stored code: 1 through, 2 blind, 3 buried, 4 micro.
+    #[must_use]
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Through => 1,
+            Self::Blind => 2,
+            Self::Buried => 3,
+            Self::Micro => 4,
+        }
+    }
+
+    /// The kind a stored code names; `None` for any other code, which is no kind
+    /// (none of the four kind tests holds).
+    #[must_use]
+    pub fn from_code(code: i32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Through),
+            2 => Some(Self::Blind),
+            3 => Some(Self::Buried),
+            4 => Some(Self::Micro),
+            _ => None,
+        }
+    }
 }
 
 impl LayerStackup {
@@ -259,7 +318,35 @@ impl LayerStackup {
             });
             elevation += thickness;
         }
-        Ok(Self { layers })
+        Ok(Self {
+            layers,
+            via_types: Vec::new(),
+        })
+    }
+
+    /// The via types, in order.
+    #[must_use]
+    pub fn via_types(&self) -> &[ViaType] {
+        &self.via_types
+    }
+
+    /// Replaces the via types.
+    pub fn set_via_types(&mut self, types: Vec<ViaType>) {
+        self.via_types = types;
+    }
+
+    /// The via types as the scope rules read them: each type's layer pair, its
+    /// second pair, and whether it is a micro via, in order.
+    #[must_use]
+    pub fn scope_via_pairs(&self) -> Vec<crate::scope::ViaPair> {
+        self.via_types
+            .iter()
+            .map(|t| crate::scope::ViaPair {
+                pair: (t.first_layer, t.last_layer),
+                alternate: t.alternate,
+                micro: t.kind == ViaKind::Micro,
+            })
+            .collect()
     }
 
     /// The layers, top to bottom.
@@ -364,6 +451,40 @@ pub fn chain_outline(segments: &[OutlineSegment]) -> Vec<OutlineSegment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn via_kind_codes_are_fixed() {
+        for (c, k) in [
+            (1, ViaKind::Through),
+            (2, ViaKind::Blind),
+            (3, ViaKind::Buried),
+            (4, ViaKind::Micro),
+        ] {
+            assert_eq!(ViaKind::from_code(c), Some(k));
+            assert_eq!(k.code(), c);
+        }
+        assert_eq!(ViaKind::from_code(0), None);
+        assert_eq!(ViaKind::from_code(5), None);
+    }
+
+    #[test]
+    fn via_types_feed_the_scope_rules_in_order() {
+        let mut s = LayerStackup::default();
+        assert!(s.via_types().is_empty());
+        let t = |first, last, kind| ViaType {
+            name: String::new(),
+            first_layer: first,
+            last_layer: last,
+            alternate: None,
+            mirror: false,
+            kind,
+        };
+        s.set_via_types(vec![t(1, 2, ViaKind::Micro), t(1, 16, ViaKind::Through)]);
+        let pairs = s.scope_via_pairs();
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs[0].micro && pairs[0].joins(2, 1));
+        assert!(!pairs[1].micro && pairs[1].joins(1, 16));
+    }
 
     #[test]
     fn lengths_and_units() {

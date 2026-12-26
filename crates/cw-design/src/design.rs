@@ -16,22 +16,23 @@ use std::fmt;
 
 use cw_expr::is_valid_parameter_name;
 use cw_features::{Component, FeatureClass, FeatureId};
-use cw_units::{DEFAULT_DISTANCE, DistanceUnits, MassUnits, UnitContext, UnitSystem};
+use cw_units::{DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
 use crate::components::NewComponentKind;
-use crate::error::{DesignError, DesignResult, api};
+use crate::error::{DesignError, DesignResult, ErrorCode, api};
 use crate::events::{DesignEvent, EventBus, SubscriptionId};
 use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
 use crate::params::{ParamOwner, ParamStore, is_text, request_error};
 use crate::recompute::{
-    DEP_INPUT, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
+    DEP_INPUT, DefaultComputer, FeatureComputer, compute_all, compute_minimum,
+    compute_time_in_theory, sort_entries, would_cycle,
 };
-use crate::state::{EntryData, State};
+use crate::state::{EntryData, Node, State};
 use crate::types::{
-    DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
-    ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
-    next_design_uid,
+    ComponentKey, DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState,
+    OccurrenceKey, ParamKey, ParameterValueType, SketchDimensionKind, Transform, ValueInput,
+    VisibilityFlag, next_design_uid,
 };
 use crate::units::{DefaultUnitsPreferences, check_unit_system};
 
@@ -70,12 +71,41 @@ pub struct Design {
     seed: Seed,
     journal: Vec<Transaction>,
     redo: Vec<Transaction>,
+    /// The open transaction groups, innermost last: the journal length and the redo
+    /// stack when each was begun.
+    groups: Vec<(usize, Vec<Transaction>)>,
+    /// The undo label of the outermost open group.
+    group_label: String,
     computer: Box<dyn FeatureComputer>,
     catalog: Box<dyn MessageCatalog>,
     events: EventBus,
     /// Colours taken from the cycle for components that store none, by component.
     pub(crate) lazy_colors:
         std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
+    /// `isFirstComponentGroundToParent` of the product preferences in effect.
+    pub(crate) first_ground_to_parent: bool,
+    /// Whether the design was loaded from a file holding a configuration table (that
+    /// makes it a configured design for good).
+    pub(crate) config_loaded: bool,
+}
+
+impl Design {
+    /// Applies the product preferences that govern new design objects.
+    pub fn set_product_preferences(
+        &mut self,
+        preferences: &crate::preferences::ProductPreferences,
+    ) {
+        self.first_ground_to_parent = preferences.is_first_component_ground_to_parent;
+    }
+
+    /// Whether a new component's first occurrence placed in `parent` is grounded to its
+    /// parent: the preference is on, the occurrence will be the only one `parent` holds,
+    /// and the component is an ordinary (not a referenced) one.
+    pub(crate) fn new_ground_to_parent(&self, parent: u64, kind: &NewComponentKind) -> bool {
+        self.first_ground_to_parent
+            && !matches!(kind, NewComponentKind::Reference { .. })
+            && self.state.child_occurrences(parent).is_empty()
+    }
 }
 
 impl fmt::Debug for Design {
@@ -134,10 +164,15 @@ impl Design {
             seed,
             journal: Vec::new(),
             redo: Vec::new(),
+            groups: Vec::new(),
+            group_label: String::new(),
             computer: Box::new(DefaultComputer),
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
             lazy_colors: std::cell::RefCell::default(),
+            first_ground_to_parent: crate::preferences::ProductPreferences::default()
+                .is_first_component_ground_to_parent,
+            config_loaded: false,
         };
         design.set_root_id(crate::document::random_guid());
         design
@@ -164,6 +199,7 @@ impl Design {
         d.computer = computer;
         d.journal = journal;
         d.rebuild()?;
+        d.config_loaded = d.state.configs.top().is_some();
         Ok(d)
     }
 
@@ -216,6 +252,26 @@ impl Design {
         if let Err(e) = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events) {
             self.rebuild()?;
             return Err(e);
+        }
+        // Configuration rules follow every change: their corrections and statuses are
+        // part of the same step.
+        let follow = self.rules_follow_up();
+        let mut ops = ops;
+        if !follow.is_empty() {
+            for op in &follow {
+                match self.state.apply(op) {
+                    Ok(ev) => events.extend(ev),
+                    Err(e) => {
+                        self.rebuild()?;
+                        return Err(e);
+                    }
+                }
+            }
+            if let Err(e) = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events) {
+                self.rebuild()?;
+                return Err(e);
+            }
+            ops.extend(follow);
         }
         self.journal.push(Transaction {
             label: label.to_owned(),
@@ -271,12 +327,70 @@ impl Design {
         Ok(())
     }
 
+    /// Begins a transaction group: every transaction committed until the group ends
+    /// becomes one transaction under `label`, so the whole group is one undo step.
+    /// Groups nest; only the outermost one merges.
+    pub fn begin_transaction(&mut self, label: &str) {
+        self.groups.push((self.journal.len(), self.redo.clone()));
+        if self.groups.len() == 1 {
+            self.group_label = label.to_owned();
+        }
+    }
+
+    /// Ends the innermost transaction group and keeps its changes. The outermost group's
+    /// transactions are merged into one, undoable when any of them is. A group that
+    /// committed nothing leaves no transaction. False when no group is open.
+    pub fn commit_transaction(&mut self) -> bool {
+        let Some((mark, _)) = self.groups.pop() else {
+            return false;
+        };
+        if self.groups.is_empty() && self.journal.len() > mark {
+            let parts: Vec<Transaction> = self.journal.drain(mark..).collect();
+            let undoable = parts.iter().any(|t| t.undoable);
+            let ops = parts.into_iter().flat_map(|t| t.ops).collect();
+            self.journal.push(Transaction {
+                label: std::mem::take(&mut self.group_label),
+                undoable,
+                ops,
+            });
+        }
+        true
+    }
+
+    /// Ends the innermost transaction group and withdraws every transaction committed in
+    /// it: the design and the redo history return to the state the group began in.
+    ///
+    /// # Errors
+    /// Code 2 when the remaining history does not replay.
+    pub fn abort_transaction(&mut self) -> DesignResult<bool> {
+        let Some((mark, redo)) = self.groups.pop() else {
+            return Ok(false);
+        };
+        self.redo = redo;
+        if self.journal.len() > mark {
+            self.journal.truncate(mark);
+            self.rebuild()?;
+        }
+        Ok(true)
+    }
+
+    /// Whether a transaction group is open.
+    #[must_use]
+    pub fn in_transaction(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
     /// Undoes the latest undoable transaction. False when there is nothing to undo.
     ///
     /// # Errors
     /// Code 2 when the remaining history does not replay.
     pub fn undo(&mut self) -> DesignResult<bool> {
         api(|| {
+            if self.in_transaction() {
+                return Err(DesignError::bad_call(
+                    "undo is not possible inside a transaction",
+                ));
+            }
             let Some(i) = self.journal.iter().rposition(|t| t.undoable) else {
                 return Ok(false);
             };
@@ -295,6 +409,11 @@ impl Design {
     /// The transaction's own failure when it no longer applies.
     pub fn redo(&mut self) -> DesignResult<bool> {
         api(|| {
+            if self.in_transaction() {
+                return Err(DesignError::bad_call(
+                    "redo is not possible inside a transaction",
+                ));
+            }
             let Some(t) = self.redo.pop() else {
                 return Ok(false);
             };
@@ -330,8 +449,22 @@ impl Design {
         self.events.unsubscribe(id)
     }
 
+    /// Subscribes a handler to the notice a document sends before it writes a save; the
+    /// handler may cancel the save.
+    pub fn subscribe_document_saving(
+        &mut self,
+        handler: impl FnMut(&mut crate::events::DocumentSaving) + 'static,
+    ) -> SubscriptionId {
+        self.events.subscribe_saving(Box::new(handler))
+    }
+
     pub(crate) fn deliver(&mut self, events: &[DesignEvent]) {
         self.events.deliver(events);
+    }
+
+    /// Sends the saving notice; true when a handler cancelled the save.
+    pub(crate) fn notify_saving(&mut self, is_save_as: bool) -> bool {
+        self.events.saving(is_save_as)
     }
 
     // =================================================================== handle checks
@@ -375,7 +508,7 @@ impl Design {
     }
 
     /// `Design.timeline` availability: a direct design has no timeline (code 3).
-    fn timeline_check(&self) -> DesignResult<()> {
+    pub(crate) fn timeline_check(&self) -> DesignResult<()> {
         if self.state.parametric() {
             Ok(())
         } else {
@@ -802,6 +935,10 @@ impl Design {
                     id: Some(crate::document::random_guid()),
                     kind: NewComponentKind::Local,
                     color: Some(crate::components::next_cycle_color()),
+                    ground_to_parent: self.new_ground_to_parent(
+                        self.state.active_component(),
+                        &NewComponentKind::Local,
+                    ),
                 }],
             )?;
             Ok(self.state.occurrence_key(before))
@@ -1598,7 +1735,10 @@ impl Design {
                 doomed.push(g);
                 self.commit("delete", true, vec![Op::DeleteEntries(doomed)])?;
             } else {
-                self.commit("ungroup", true, vec![Op::Ungroup(g)])?;
+                // A configured group hands its suppression column to its members.
+                let mut ops = self.ungroup_configuration_ops(g);
+                ops.push(Op::Ungroup(g));
+                self.commit("ungroup", true, ops)?;
             }
             Ok(true)
         })
@@ -1871,7 +2011,88 @@ impl Design {
         })
     }
 
-    /// `Design.findEntityByToken`: the entries whose feature carries the token.
+    /// The minimum compute: recomputes the nodes still flagged edited and everything
+    /// that depends on them. A direct design clears the flags and computes nothing.
+    ///
+    /// # Errors
+    /// A dependency cycle among the entries to compute.
+    pub fn compute_minimum(&mut self) -> DesignResult<()> {
+        let mut events = Vec::new();
+        let result = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events);
+        self.events.deliver(&events);
+        result
+    }
+
+    /// The nodes still flagged for recompute: timeline entries and parameters, entries
+    /// first in timeline order, then parameters.
+    #[must_use]
+    pub fn edited_nodes(&self) -> Vec<EditedNode> {
+        let mut entries = Vec::new();
+        let mut params = Vec::new();
+        for node in &self.state.edited {
+            match node {
+                Node::Entry(index) => entries.push(EditedNode::Entry(self.state.entry_key(*index))),
+                Node::Param(index) => {
+                    params.push(EditedNode::Parameter(self.state.param_key(*index)))
+                }
+            }
+        }
+        entries.extend(params);
+        entries
+    }
+
+    /// Whether the dependency sort of the entries is current: the entries sort without
+    /// a cycle.
+    #[must_use]
+    pub fn sort_is_current(&self) -> bool {
+        sort_entries(&self.state).is_ok()
+    }
+
+    /// The seconds the last compute of the entry took; `None` before its first compute.
+    ///
+    /// # Errors
+    /// A stale or foreign key.
+    pub fn entry_compute_time(&self, key: EntryKey) -> DesignResult<Option<f64>> {
+        let index = self.entry_index(key)?;
+        Ok(self
+            .state
+            .results
+            .get(&index)
+            .filter(|r| r.computations > 0)
+            .map(|r| r.compute_seconds))
+    }
+
+    /// The entries the last compute computed, in compute order.
+    #[must_use]
+    pub fn last_computed_entries(&self) -> Vec<EntryKey> {
+        self.state
+            .last_computed
+            .iter()
+            .filter(|i| self.state.entry(**i).is_some())
+            .map(|i| self.state.entry_key(*i))
+            .collect()
+    }
+
+    /// The predicted serial and parallel compute times in seconds with `cores` workers,
+    /// from the last compute times; `None` for a direct design. Nothing is computed.
+    #[must_use]
+    pub fn compute_time_in_theory(&self, cores: usize) -> Option<(f64, f64)> {
+        compute_time_in_theory(&self.state, cores)
+    }
+
+    /// Whether nodes that project faces are computed as early as their inputs allow.
+    #[must_use]
+    pub const fn compute_earliest_for_project_face(&self) -> bool {
+        self.state.compute_earliest_for_project_face
+    }
+
+    /// Sets whether nodes that project faces are computed as early as their inputs allow.
+    pub fn set_compute_earliest_for_project_face(&mut self, on: bool) {
+        self.state.compute_earliest_for_project_face = on;
+    }
+
+    /// `Design.findEntityByToken`: the entries whose `entityToken` is the token — a
+    /// feature's own token, or the token of a sketch, construction or other entry.
     ///
     /// # Errors
     /// Code 3 for a null or empty token.
@@ -1890,11 +2111,71 @@ impl Design {
                         .component
                         .feature(fid)
                         .is_some_and(|f| f.entity_token() == token),
-                    _ => false,
+                    _ => entry_token_of(e.index) == token,
                 })
                 .map(|e| self.state.entry_key(e.index))
                 .collect())
         })
+    }
+
+    /// `entityToken` of any timeline entry: a feature's own token, or for a sketch,
+    /// construction or other entry a token naming the entry. `None` for a stale handle.
+    #[must_use]
+    pub fn entry_token(&self, key: EntryKey) -> Option<String> {
+        if let Some(token) = self.entity_token(key) {
+            return Some(token);
+        }
+        self.entry_index(key).ok().map(entry_token_of)
+    }
+
+    /// `Component.entityToken`. `None` for a component that no longer exists.
+    #[must_use]
+    pub fn component_token(&self, component: ComponentKey) -> Option<String> {
+        self.component_index(component)
+            .ok()
+            .map(|index| format!("component-{index}"))
+    }
+
+    /// Whether `token` names a live design entity: a timeline entry, a component or a
+    /// profile of a placed sketch. B-rep tokens are not the design's to answer.
+    #[must_use]
+    pub fn is_design_token_live(&self, token: &str) -> bool {
+        if !self
+            .find_entity_by_token(Some(token))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .all_components()
+            .into_iter()
+            .any(|c| self.component_token(c).as_deref() == Some(token))
+        {
+            return true;
+        }
+        let Some((sketch, index)) = token.rsplit_once("/profile-") else {
+            return false;
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
+        self.find_entity_by_token(Some(sketch))
+            .unwrap_or_default()
+            .into_iter()
+            .any(|key| {
+                self.sketch_profile_count(key)
+                    .is_ok_and(|count| index < count)
+                    && self.sketch_profile_token(key, index).as_deref() == Some(token)
+            })
+    }
+
+    /// `Profile.entityToken` of the sketch's profile at `index`. `None` for a stale
+    /// sketch handle.
+    #[must_use]
+    pub fn sketch_profile_token(&self, sketch: EntryKey, index: usize) -> Option<String> {
+        self.entry_token(sketch)
+            .map(|token| format!("{token}/profile-{index}"))
     }
 
     /// The entity token of a feature entry.
@@ -1909,7 +2190,7 @@ impl Design {
 
     // =================================================================== parameters
 
-    fn params(&self) -> &ParamStore {
+    pub(crate) fn params(&self) -> &ParamStore {
         &self.state.params
     }
 
@@ -2012,19 +2293,28 @@ impl Design {
                     return Err(DesignError::bad_call("a boolean value is not supported"));
                 }
                 ValueInput::Real(v) => UserParamSource::Value(*v),
+                // Empty units: the text is passed on as typed, neither parsed nor evaluated
+                // here; the new parameter reads it as a unitless value.
+                ValueInput::Expression(text) if units.is_empty() => {
+                    UserParamSource::Expression(text.clone())
+                }
+                // With units, the text is standardized in them (parsed, then evaluated); a
+                // failure of either step is an expression error.
                 ValueInput::Expression(text) => {
-                    let std_units = if units.is_empty() {
-                        DEFAULT_DISTANCE
-                    } else {
-                        units
-                    };
                     let standardized = cw_expr::standardize_expression(
                         text,
-                        std_units,
+                        units,
                         &self.state.units.context(),
                         self.params().table(),
                     )
-                    .map_err(|e| DesignError::bad_call(e.to_string()))?;
+                    .map_err(|e| {
+                        let code = if text.is_empty() {
+                            ErrorCode::BadApiCall
+                        } else {
+                            ErrorCode::Expression
+                        };
+                        DesignError::new(code, e.to_string())
+                    })?;
                     UserParamSource::Expression(standardized)
                 }
             };
@@ -2032,7 +2322,10 @@ impl Design {
             let mut probe = self.params().clone();
             probe
                 .add_user(u64::MAX, 0, name, &source, units, comment)
-                .map_err(|e| request_error(&e))?;
+                .map_err(|e| {
+                    let code = ErrorCode::from_value(e.add_api_code(units));
+                    DesignError::new(code, e.to_string())
+                })?;
             let before = self.state.next_index;
             self.commit(
                 "add parameter",
@@ -2110,13 +2403,14 @@ impl Design {
         })
     }
 
-    /// `Parameter.expression` setter: bare numbers take the design's default unit of the
-    /// parameter's unit type; dependents recompute.
+    /// `Parameter.expression` setter; dependents recompute. The text is only parsed here: text
+    /// that parses but does not evaluate (a division by zero, a value outside a function's
+    /// domain) is accepted, and the parameter keeps its last good value until it evaluates.
     ///
     /// # Errors
-    /// Code 3 for every failure: an expression that does not parse, has the wrong unit,
-    /// refers back to the parameter, or evaluates to a non-finite number, and a stale
-    /// parameter. Nothing changes on failure.
+    /// Code 3 for an expression that does not parse, has the wrong unit, names an unknown
+    /// parameter or refers back to the parameter, and for a stale parameter. Nothing changes
+    /// on failure.
     pub fn set_parameter_expression(
         &mut self,
         key: ParamKey,
@@ -2419,7 +2713,9 @@ impl Design {
     /// return true.
     ///
     /// # Errors
-    /// As above; a failing batch is code 3.
+    /// As above. Every expression is checked before anything changes: one that does not
+    /// standardize in its parameter's unit is code 6, one that then does not evaluate is code
+    /// 3; a failing batch request is code 3.
     pub fn modify_parameters(
         &mut self,
         parameters: &[Option<ParamKey>],
@@ -2442,6 +2738,9 @@ impl Design {
                     .ok_or_else(|| DesignError::bad_call("null value"))?;
                 let text = self.params().param(p.index).is_some_and(is_text);
                 let edit = match v {
+                    ValueInput::Expression(e) if !text => {
+                        ParamEdit::Expression(self.checked_batch_expression(p.index, e)?)
+                    }
                     ValueInput::Expression(e) => ParamEdit::Expression(e.clone()),
                     ValueInput::Real(r) if text => ParamEdit::Text(format!("{r}")),
                     ValueInput::Real(r) => ParamEdit::Value(*r),
@@ -2456,6 +2755,39 @@ impl Design {
             self.commit("modify parameters", true, vec![Op::ModifyParameters(edits)])?;
             Ok(true)
         })
+    }
+
+    /// The up-front check of one numeric expression edit of a batch, before anything changes:
+    /// with a unit text, the text is standardized in that unit (parsed and evaluated; a
+    /// failure is an expression error, 6); with an empty unit text it passes unchanged. The
+    /// resulting text is then evaluated in the unit (no expected unit when it is empty; a
+    /// failure is a bad call, 3). Returns the resulting text.
+    fn checked_batch_expression(&self, index: u64, text: &str) -> DesignResult<String> {
+        let units = self.params().unit_text(index).unwrap_or_default();
+        let context = self.state.units.context();
+        let table = self.params().table();
+        let expected = if units.is_empty() {
+            cw_expr::Expected::Any
+        } else {
+            cw_expr::expected_from_units(&units, &context)
+                .map_err(|e| DesignError::new(ErrorCode::Expression, e.to_string()))?
+        };
+        let opts = cw_expr::CompileOptions {
+            context,
+            expected,
+            ..cw_expr::CompileOptions::default()
+        };
+        let standardized = if units.is_empty() {
+            text.to_owned()
+        } else {
+            cw_expr::Expression::compile(text, &opts, table)
+                .and_then(|e| e.evaluate_value(table).map(|_| e.standardized()))
+                .map_err(|e| DesignError::new(ErrorCode::Expression, e.to_string()))?
+        };
+        cw_expr::Expression::compile(&standardized, &opts, table)
+            .and_then(|e| e.evaluate_value(table))
+            .map_err(|e| DesignError::bad_call(e.to_string()))?;
+        Ok(standardized)
     }
 
     /// Commits operations built by another module of the crate (CSV import).
@@ -2481,4 +2813,18 @@ impl Design {
         }
         self.state.params.record(key.index).map(|r| r.number)
     }
+}
+
+/// A node still flagged for recompute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditedNode {
+    /// A timeline entry.
+    Entry(EntryKey),
+    /// A parameter.
+    Parameter(ParamKey),
+}
+
+/// The `entityToken` of a non-feature timeline entry: it names the entry.
+fn entry_token_of(index: u64) -> String {
+    format!("entry-{index}")
 }

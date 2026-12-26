@@ -184,7 +184,8 @@ pub fn frame_times(storyboard_end: f64) -> Vec<f64> {
 
 impl AnimationManager {
     /// `publishVideo(videoInput)`: validates the request in the original's order and
-    /// returns the render plan.
+    /// returns the render plan. With a user interface whose Animation workspace is not the
+    /// active workspace nothing is published and the call returns `Ok(None)` (false).
     ///
     /// # Errors
     /// Code 3 for a missing input, an empty file name, a data folder that is not an
@@ -192,7 +193,7 @@ impl AnimationManager {
     pub fn publish_video(
         &self,
         input: Option<&AnimationVideoInput>,
-    ) -> ApiResult<VideoPublishPlan> {
+    ) -> ApiResult<Option<VideoPublishPlan>> {
         let Some(input) = input else {
             return Err(ApiError::bad_call("the video input is missing"));
         };
@@ -212,6 +213,9 @@ impl AnimationManager {
                 "the video publishing utility is not available",
             ));
         }
+        if !self.animation_workspace_active() {
+            return Ok(None);
+        }
         let folder = if input.local_folder.is_empty() {
             input.data_folder.clone().unwrap_or_default()
         } else {
@@ -226,13 +230,13 @@ impl AnimationManager {
             let s = self.active_storyboard();
             vec![(s.id().to_owned(), frame_times(s.end()))]
         };
-        Ok(VideoPublishPlan {
+        Ok(Some(VideoPublishPlan {
             path: folder.join(&input.file_name),
             width: input.width as i32,
             height: input.height as i32,
             fps: VIDEO_FPS,
             storyboards,
-        })
+        }))
     }
 }
 
@@ -292,15 +296,17 @@ mod tests {
         v.set_data_folder(None);
         v.set_local_folder("out");
         assert_eq!(m.publish_video(Some(&v)).unwrap_err().code_value(), 3);
-        m.set_playback_host(Some(Box::new(TestUi(Rc::new(RefCell::new(
-            UiLog::default(),
-        ))))));
-        let plan = m.publish_video(Some(&v)).unwrap();
+        let log = Rc::new(RefCell::new(UiLog::default()));
+        m.set_playback_host(Some(Box::new(TestUi(log.clone()))));
+        // Outside the Animation workspace nothing is published.
+        assert_eq!(m.publish_video(Some(&v)).unwrap(), None);
+        log.borrow_mut().active = true;
+        let plan = m.publish_video(Some(&v)).unwrap().unwrap();
         assert_eq!(plan.path, PathBuf::from("out").join("clip"));
         assert_eq!(plan.storyboards.len(), 1);
         assert_eq!((plan.width, plan.height), (1024, 768));
         v.set_video_resolution(1, (1usize << 31) + 5, 10, None)
             .unwrap();
-        assert!(m.publish_video(Some(&v)).unwrap().width < 0);
+        assert!(m.publish_video(Some(&v)).unwrap().unwrap().width < 0);
     }
 }

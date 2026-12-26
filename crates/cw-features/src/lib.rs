@@ -34,14 +34,20 @@
 //!   feature-side views (§14.3/§14.5/§14.6, U-LO6 reorder safety) and the
 //!   [`loft::LoftFeatures`] collection (§14.1, §24.6 role parameters);
 //! - [`hole_tables`]: the shipped thread tables (§14.4): the 24 families, their sizes,
-//!   designations and entries, in the reader's map order.
+//!   designations and entries, in the reader's map order;
+//! - [`ruled_surface`], [`scale`], [`revolve`], [`rib`], [`shell`]: the
+//!   sketch-driven families (M-Z §9), with [`polyhedral`] holding the planar
+//!   geometry their computes share and [`sketch_driven`] their state table.
 //!
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
 
 pub mod assembly;
 pub mod base_feature;
+pub mod body_ops;
+pub mod boss;
 pub mod boundary_fill;
+pub(crate) mod brep_build;
 pub mod chamfer;
 pub mod circular_pattern;
 pub mod clearance;
@@ -49,46 +55,71 @@ pub mod collections;
 pub mod combine;
 pub mod component;
 pub mod compute;
+pub(crate) mod copy_ops;
 pub mod copy_paste;
+pub(crate) mod csg;
 pub mod custom_feature;
 pub mod delete_face;
 pub mod derive;
 pub mod direct_edit;
 pub mod draft;
+mod draft_compute;
 pub mod emboss;
 pub mod error;
 pub mod extend;
+mod extend_compute;
 pub mod extent;
 pub mod extrude;
 pub mod extrude_add;
+pub(crate) mod extrude_solid;
+pub(crate) mod face_split;
 pub mod feature;
 pub mod fillet;
 pub mod form;
+pub(crate) mod heal;
 pub mod hole;
 pub mod hole_add;
+pub(crate) mod hole_geometry;
 pub mod hole_tables;
+pub mod lip;
 pub mod loft;
 pub mod mirror;
 pub mod r#move;
 pub mod offset;
+pub(crate) mod offset_ops;
 pub mod parameter;
 pub mod patch;
+pub(crate) mod path_eval;
 pub mod path_pattern;
 pub mod paths;
 pub mod pattern_elements;
 pub mod pipe;
+pub(crate) mod polyhedral;
 pub mod primitives;
+pub(crate) mod ray;
 pub mod rectangular_pattern;
+pub mod rest;
+pub mod revolve;
+pub mod rib;
 pub mod rollback;
+pub mod ruled_surface;
+pub mod scale;
+pub mod shell;
+pub mod sketch_driven;
+pub mod snap_fit;
 pub mod sphere_torus;
 pub mod split;
+pub(crate) mod split_compute;
 pub mod stitch;
 pub mod surface_delete_face;
+pub(crate) mod surface_ops;
 pub mod sweep;
 pub mod thicken;
 pub mod thread;
 pub mod thread_add;
+pub(crate) mod topology_query;
 pub mod trim;
+pub(crate) mod tweak;
 pub mod unstitch;
 pub mod untrim;
 pub mod volumetric;
@@ -126,12 +157,15 @@ pub use custom_feature::{
     CustomFeatureEvent, CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatureInput,
     CustomFeatureParameter, CustomFeatureParameters, CustomFeatureState, CustomFeatures,
     CustomNamedValues, CustomParameterSpec, add_custom, claim_ui_thread, compute_custom_timeline,
-    compute_status_to_health, dispatch_custom_compute, is_ui_thread,
+    compute_status_to_health, dispatch_custom_compute, is_ui_thread, register_command_definition,
+    set_add_in_folder, unregister_command_definition,
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{
-    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState, LineageId,
-    LinkStatus, add_derive, bind_design_lineage, design_lineage, record_source_version,
+    DeriveEntity, DeriveFeature, DeriveFeatureInput, DeriveFeatures, DeriveState,
+    DocumentReference, LineageId, LinkStatus, add_derive, bind_design_lineage,
+    derive_would_close_cycle, design_lineage, record_source_version, register_source_design,
+    register_source_entity, set_source_design_available,
 };
 pub use direct_edit::{
     MergeFacesFeatureInput, MergeFacesFeatures, OffsetFacesFeature, OffsetFacesFeatureInput,
@@ -139,6 +173,7 @@ pub use direct_edit::{
     ReplaceFaceFeature, ReplaceFaceFeatureInput, ReplaceFaceFeatures, ReplaceFaceState,
     ReplaceFaceTarget, ReverseNormalFeature, ReverseNormalFeatures, ReverseNormalState,
     add_merge_faces, add_offset_faces, add_remove, add_replace_face, add_reverse_normal,
+    add_reverse_normal_raw,
 };
 pub use draft::{
     DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,
@@ -224,7 +259,31 @@ pub use rectangular_pattern::{
     RectangularPatternFeatureInput, RectangularPatternFeatures, RectangularPatternState,
     add_rectangular_pattern,
 };
+pub use revolve::{
+    RevolveAxis, RevolveComputed, RevolveExtentInput, RevolveExtentState, RevolveFeature,
+    RevolveFeatureInput, RevolveFeatures, RevolveProfileItem, RevolveState, RevolveToEntity,
+    add_revolve, compute_revolve, create_revolve_input,
+};
+pub use rib::{
+    RibComputed, RibCurve, RibFeature, RibFeatureInput, RibFeatures, RibPullDirection, RibState,
+    add_rib, compute_rib, create_rib_input,
+};
 pub use rollback::RollBackState;
+pub use ruled_surface::{
+    BRepEdgeRef, RuledSurfaceComputed, RuledSurfaceCornerTypes, RuledSurfaceDirection,
+    RuledSurfaceFeature, RuledSurfaceFeatureInput, RuledSurfaceFeatures, RuledSurfaceProfile,
+    RuledSurfaceState, RuledSurfaceTypes, add_ruled_surface, compute_ruled_surface,
+    create_ruled_surface_input,
+};
+pub use scale::{
+    ScaleComputed, ScaleFeature, ScaleFeatureInput, ScaleFeatures, ScaleInputEntity, ScalePoint,
+    ScaleState, ScaledBody, add_scale, compute_scale, create_scale_input,
+};
+pub use shell::{
+    ShellComputed, ShellFeature, ShellFeatureInput, ShellFeatures, ShellInputEntity, ShellState,
+    ShellTypes, ShelledBody, SortedShellInput, add_shell, compute_shell, create_shell_input,
+    sort_shell_input,
+};
 pub use sphere_torus::{SphereFeature, SphereFeatures, TorusFeature, TorusFeatures};
 pub use split::{
     SplitBodyFeature, SplitBodyFeatureInput, SplitBodyFeatures, SplitBodyState, SplitFaceDirection,

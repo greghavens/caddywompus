@@ -90,20 +90,6 @@ fn curves(c: &mut Criterion) {
     c.bench_function("curve/cubic/length", |b| {
         b.iter(|| black_box(&curve).length_between(0.0, 1.0))
     });
-    c.bench_function("curve/cubic/insert_knot", |b| {
-        b.iter_batched(
-            || curve.clone(),
-            |mut k| k.insert_knot(0.5123, 2),
-            BatchSize::SmallInput,
-        )
-    });
-    c.bench_function("curve/cubic/elevate_degree", |b| {
-        b.iter_batched(
-            || curve.clone(),
-            |mut k| k.elevate_degree(1),
-            BatchSize::SmallInput,
-        )
-    });
     c.bench_function("curve/cubic/extract", |b| {
         b.iter(|| black_box(&curve).extract(0.2, 0.7))
     });

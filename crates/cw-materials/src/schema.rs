@@ -1,7 +1,7 @@
 //! Schema knowledge from the observed libraries (spec sections 3.5, 4, 5, 6).
 //!
 //! Static tables: the 22 class-template records, common appearance metadata, the Prism lobe
-//! models, the texture sub-asset schema and the converter's choice-identifier maps.
+//! models, the texture sub-asset schema and the MaterialX choice-identifier maps.
 
 /// The 22 classes with a template record in `library.spdc` (section 3.5): a record whose asset
 /// name equals the class name, carrying only `category`, `keyword`, `version` and `revision`.
@@ -40,7 +40,7 @@ pub fn is_template_class(class: &str) -> bool {
 }
 
 /// Texture sub-asset classes reached only through a link (section 2): `UnifiedBitmap`,
-/// `BumpMap`, `Noise`, `Tile`, plus the converter-only classes.
+/// `BumpMap`, `Noise`, `Tile`, plus the MaterialX-only classes.
 pub const TEXTURE_CLASSES: &[&str] = &[
     "UnifiedBitmap",
     "BumpMap",
@@ -86,9 +86,9 @@ pub const COMMON_METADATA_PROPERTIES: &[&str] = &[
 /// Template records carry only these four properties (section 3.5).
 pub const TEMPLATE_PROPERTIES: &[&str] = &["category", "keyword", "version", "revision"];
 
-/// Prism lobe selection: `interior_model` selects the lobe set (section 5). Value 4 is the
-/// wood lobe set (`wood_*`), settled from the renderer's dispatch and per-model default
-/// registration (U-AL-6); no shipped sample stores it.
+/// Prism lobe selection: `interior_model` selects the lobe set (section 5). The valid
+/// stored domain is 0..=5; value 4 is the wood lobe set (`wood_*`), which no shipped
+/// sample stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteriorModel {
     /// 0: opaque (`opaque_*`).
@@ -99,8 +99,7 @@ pub enum InteriorModel {
     Layered,
     /// 3: transparent (`transparent_*`).
     Transparent,
-    /// 4: wood (`wood_*`). Settled from the renderer binary (U-AL-6); not observed in any
-    /// shipped sample.
+    /// 4: wood (`wood_*`); not stored by any shipped sample.
     Wood,
     /// 5: glazing (`glazing_*`).
     Glazing,
@@ -229,12 +228,12 @@ pub fn sampled_uv(
     (ru / s, rv / s)
 }
 
-/// One entry of a converter choice map (section 6.2): the choice identifier string and the
+/// One entry of a MaterialX choice map (section 6.2): the choice identifier string and the
 /// integer written into the MaterialX `legacy_*` input. The emitted integer is not in general
 /// the position in the list.
 pub type ChoiceEntry = (&'static str, i64);
 
-/// The converter's choice maps (section 6.2), one per property. The converter reads the
+/// The MaterialX choice maps (section 6.2), one per property. The conversion reads the
 /// property as a choice identifier string and looks it up in the map for the property.
 pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
     (
@@ -497,7 +496,7 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
     ),
 ];
 
-/// Look up the converter output integer for one property and choice identifier (section 6.2).
+/// Look up the MaterialX output integer for one property and choice identifier (section 6.2).
 /// `None` when the property has no map (`plasticvinyl_bump`, `plasticvinyl_pattern`,
 /// `bumpmap_Type`, `noise_Type` are identifier comparisons, not maps) or the identifier is not
 /// in the map — an identifier that is not in the property's map adds no input, so the node
@@ -536,9 +535,59 @@ pub fn gradient_type_identifier(code: i64) -> Option<&'static str> {
     }
 }
 
+/// The `legacy_gradient` node's `type` input (the ten shader modes, 0 Linear Horiz, 1 Linear
+/// Vert, 2 Four Corners, 3 Box, 4 Diagonal, 5 Pong, 6 Radial, 7 Spiral, 8 Sweep, 9 Tartan)
+/// for a stored `gradient_type` code: the mode that draws the gradient the way the
+/// renderer evaluates that code. The renderer has formulas for the eight drawable codes
+/// (4corner, box, diagonal, pong, radial, spiral, sweep, tartan); every other code —
+/// linear (4, the default), lighting (3), mapped (5), normal (6) and any value outside
+/// 0..=11 — evaluates as the plain U coordinate, a horizontal linear ramp. Linear Vert is
+/// never produced.
+#[must_use]
+pub fn legacy_gradient_mode(code: i64) -> u8 {
+    match code {
+        0 => 2,  // 4corner -> Four Corners
+        1 => 3,  // box -> Box
+        2 => 4,  // diagonal -> Diagonal
+        7 => 5,  // pong -> Pong
+        8 => 6,  // radial -> Radial
+        9 => 7,  // spiral -> Spiral
+        10 => 8, // sweep -> Sweep
+        11 => 9, // tartan -> Tartan
+        _ => 0,  // linear, lighting, mapped, normal, out of range -> Linear Horiz
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_gradient_mode_follows_the_renderer() {
+        let table = [
+            (0, 2),
+            (1, 3),
+            (2, 4),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (6, 0),
+            (7, 5),
+            (8, 6),
+            (9, 7),
+            (10, 8),
+            (11, 9),
+        ];
+        for (code, mode) in table {
+            assert_eq!(legacy_gradient_mode(code), mode, "gradient_type {code}");
+        }
+        // Out-of-range codes draw as the horizontal ramp too.
+        for code in [-1, 12, 99, i64::MIN, i64::MAX] {
+            assert_eq!(legacy_gradient_mode(code), 0, "gradient_type {code}");
+        }
+        // Linear Vert (1) is never produced.
+        assert!((-1..=12).all(|code| legacy_gradient_mode(code) != 1));
+    }
 
     #[test]
     fn template_classes() {

@@ -2,12 +2,13 @@
 //! header checks, the integer-format detection of the magics that do not fix it, and what the
 //! full version decides (header block, history bit, magic, marker word).
 
+use cw_sab::format::MAGIC_LEN;
 use cw_sab::header::{
     CURRENT_FORMAT_REVISION, FALLBACK_HISTORY_UNITS, HISTORY_FLAG, Header, REVISION_MASK,
     format_revision_for_major, format_revision_for_version, full_version, history_units,
     save_version,
 };
-use cw_sab::{Endian, ErrorKind, Format, Magic, SabFile, Token, Writer};
+use cw_sab::{Endian, ErrorKind, Format, Magic, Restore, SabFile, Token, Writer};
 
 /// Writes the header `Header::fusion` builds for `kernel` and returns the serialized version,
 /// flags and units fields, read straight from the bytes (`ASM BinaryFile4` layout: version at
@@ -123,13 +124,16 @@ fn writer_header_fields_follow_the_target_kernel() {
 
 #[test]
 fn old_kernels_take_the_legacy_magic_and_drop_what_their_version_lacks() {
-    // 210: revision 2 already (version 21000 carries one), legacy magic, `ACIS` markers.
+    // 210: version 21000 carries revision 2, but a save for it writes no revision bits (the
+    // save version, 2,100,000, is not above the threshold); legacy magic, `ACIS` markers.
     let h = Header::fusion("ASM 210.4.0 NT", "", 1, true).unwrap();
-    assert_eq!((h.magic, h.version, h.flags), (Magic::Legacy, 21000, 5));
+    assert_eq!((h.magic, h.version, h.flags), (Magic::Legacy, 21000, 1));
+    let plain = Header::fusion("ASM 210.0.0.0 NT", "", 1, false).unwrap();
+    assert_eq!(plain.flags, 0);
     let bytes = Writer::for_header(&h).unwrap().into_inner();
     assert_eq!(&bytes[..15], b"ACIS BinaryFile");
     assert_eq!(&bytes[15..19], &[0x08, 0x52, 0, 0]);
-    assert_eq!(&bytes[27..31], &[5, 0, 0, 0]);
+    assert_eq!(&bytes[27..31], &[1, 0, 0, 0]);
     assert_eq!(h.marker_word(), b"ACIS");
     // 218: legacy magic but `ASM` markers; 219: the `ASM` magic.
     let h = Header::fusion("ASM 218.0.0 NT", "", 1, false).unwrap();
@@ -164,7 +168,7 @@ fn old_kernels_take_the_legacy_magic_and_drop_what_their_version_lacks() {
         bytes[31], 0x0d,
         "the first record follows the four integers"
     );
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     assert!(!file.header().has_block());
     assert_eq!(file.header().product_id.bytes, b"");
     assert_eq!(file.to_vec().unwrap(), bytes);
@@ -279,7 +283,7 @@ fn raw_header(magic: &[u8], format: Format, ints: [i64; 4]) -> Vec<u8> {
         out.extend_from_slice(&b);
     }
     let mut w = Writer::with_buffer(out, format);
-    for s in ["Autodesk Neutron", "ASM 227.3.1.65535 NT", ""] {
+    for s in ["caddywompus", "ASM 227.3.1.65535 NT", ""] {
         w.token(&Token::Str(s.into())).unwrap();
     }
     for v in [10.0, 1e-6, 1e-10] {
@@ -311,32 +315,60 @@ fn the_header_integers_must_pass_the_kernel_checks() {
         [21900, 0, 1, 1],
     ))
     .unwrap();
-    // On 8-byte streams each integer must fit 32 bits.
+    // On 8-byte streams each integer must fit 32 bits, or the header fails.
     let e = Header::parse(&raw_header(
         b"ASM BinaryFile8",
         Format::LE8,
         [1 << 32, 0, 1, 4],
     ))
     .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::IntegerOutOfRange(1 << 32));
+    assert_eq!(
+        (e.kind, e.offset),
+        (
+            ErrorKind::BadHeader("header integer outside the 32-bit range"),
+            MAGIC_LEN
+        )
+    );
+    assert_eq!(e.kind.restore_code(), Some(58000));
 }
 
 #[test]
 fn the_full_version_must_be_one_the_kernel_reads() {
-    for (ints, full) in [
-        // Newer than the current kernel.
-        ([23209, 0, 1, 4], 2_320_902),
-        ([23300, 0, 1, 2], 2_330_001),
-        // Between the old releases and 208.
-        ([800, 0, 1, 0], 80_000),
-        ([20799, 0, 1, 0], 2_079_900),
-        // Too old.
-        ([104, 0, 1, 0], 10_400),
-        // Without a record count, 1.05 is too old as well.
-        ([105, 0, 1, 0], 10_500),
+    // Each failure has its own code: too old, then the old range the kernel does not read,
+    // then newer than the kernel.
+    for (ints, kind, code) in [
+        (
+            [23209, 0, 1, 4],
+            ErrorKind::SaveVersionTooNew(2_320_902),
+            65005,
+        ),
+        (
+            [23300, 0, 1, 2],
+            ErrorKind::SaveVersionTooNew(2_330_001),
+            65005,
+        ),
+        (
+            [800, 0, 1, 0],
+            ErrorKind::IncompatibleSaveVersion(80_000),
+            65006,
+        ),
+        (
+            [20799, 0, 1, 0],
+            ErrorKind::IncompatibleSaveVersion(2_079_900),
+            65006,
+        ),
+        ([104, 0, 1, 0], ErrorKind::SaveVersionTooOld(10_400), 65003),
+        ([1, 0, 1, 0], ErrorKind::SaveVersionTooOld(100), 65003),
+        // Without a record count, 1.05 fails the header: it wrote no end marker.
+        (
+            [105, 0, 1, 0],
+            ErrorKind::BadHeader("no record count before version 1.06"),
+            58000,
+        ),
     ] {
         let e = Header::parse(&raw_header(b"ASM BinaryFile4", Format::LE4, ints)).unwrap_err();
-        assert_eq!(e.kind, ErrorKind::UnsupportedVersion(full), "{ints:?}");
+        assert_eq!(e.kind, kind, "{ints:?}");
+        assert_eq!(e.kind.restore_code(), Some(code), "{ints:?}");
     }
     for ints in [
         [23200, 0, 1, 3],
@@ -394,12 +426,9 @@ fn magics_without_a_digit_detect_their_integer_format() {
         back.extend_from_slice(&w.to_le_bytes());
     }
     let e = Header::parse(&back).unwrap_err();
-    // 4-byte: (21900, 0, 1, 0), whose block then starts with the word 3: not a string.
-    assert!(matches!(
-        e.kind,
-        ErrorKind::BadHeaderToken { .. } | ErrorKind::UnknownTag(_)
-    ));
-    assert_eq!(e.offset, 31);
+    // 4-byte: (21900, 0, 1, 0), whose block then starts with the byte 3, the tag of a short
+    // integer: the product id's string read fails with the integer mismatch.
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingInteger, 31));
     // An 8-byte value whose high word is set reads as -1 and fails the check, so the 4-byte
     // reading stands here too.
     let mut high = b"ACIS BinaryFile".to_vec();
@@ -418,6 +447,54 @@ fn magics_without_a_digit_detect_their_integer_format() {
     ));
     assert_eq!(
         Header::parse(b"ACIS BinaryFile\x01\x02").unwrap_err().kind,
-        ErrorKind::UnexpectedEof
+        ErrorKind::BadHeader("data ends inside the header")
     );
+}
+
+#[test]
+fn resolutions_other_than_the_kernels_warn() {
+    let h = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false).unwrap();
+    assert!(!h.tolerance_mismatch());
+    // Exactly the limit away does not warn; more does, for either resolution.
+    let limit = cw_sab::header::TOLERANCE_MISMATCH_LIMIT;
+    for (resabs, resnor, warns) in [
+        (h.resabs + 1e-12, h.resnor, false),
+        (h.resabs + 2e-11, h.resnor, true),
+        (h.resabs, h.resnor - 2e-11, true),
+        (h.resabs, h.resnor + limit / 2.0, false),
+    ] {
+        let other = Header {
+            resabs,
+            resnor,
+            ..h
+        };
+        assert_eq!(other.tolerance_mismatch(), warns, "{resabs:e} {resnor:e}");
+    }
+    assert_eq!(cw_sab::header::TOLERANCE_MISMATCH_CODE, 65014);
+    // Without the block there is nothing to compare.
+    let old = Header {
+        version: 199,
+        flags: 0,
+        ..h
+    };
+    assert!(!old.has_block());
+    assert!(!Header { resabs: 1.0, ..old }.tolerance_mismatch());
+}
+
+#[test]
+fn save_dates_take_the_local_time_and_stop_after_the_year_3000() {
+    use cw_sab::header::{LAST_DATED_TIME, save_date};
+    assert_eq!(save_date(0, 0), "Thu Jan 01 00:00:00 1970");
+    assert_eq!(save_date(951_782_400, 0), "Tue Feb 29 00:00:00 2000");
+    assert_eq!(save_date(1_798_000_000, 0), "Wed Dec 23 04:26:40 2026");
+    // Five hours west of UTC: the local time is earlier, the day changes.
+    assert_eq!(
+        save_date(1_798_000_000, -18_000),
+        "Tue Dec 22 23:26:40 2026"
+    );
+    assert_eq!(save_date(LAST_DATED_TIME, 0), "Wed Dec 31 23:59:59 3000");
+    assert_eq!(save_date(LAST_DATED_TIME, 0).len(), 24);
+    // Times that cannot be formatted give an empty date.
+    assert_eq!(save_date(-1, 0), "");
+    assert_eq!(save_date(LAST_DATED_TIME + 1, 0), "");
 }

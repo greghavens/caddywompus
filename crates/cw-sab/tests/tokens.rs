@@ -4,12 +4,12 @@ mod common;
 
 use common::history::{delta_state_fields, history_stream_fields};
 use cw_sab::format::{LEGACY_MAGIC, MAGIC_LEN};
-use cw_sab::header::FUSION_PRODUCT_ID;
+use cw_sab::header::PRODUCT_ID;
 use cw_sab::record::{BEGIN_HISTORY_MARKER, END_HISTORY_MARKER, END_MARKER};
-use cw_sab::token::{MAX_WIDE_LEN, tag};
+use cw_sab::token::{MAX_WIDE_LEN, tag, written_len};
 use cw_sab::{
-    Endian, ErrorKind, Format, Header, Item, Magic, Marker, SabFile, Section, Str, StrForm, Token,
-    Tokenizer, Writer, encode_token,
+    Endian, ErrorKind, Format, Header, Item, Magic, Marker, Problems, Restore, SabFile, Section,
+    Str, StrForm, Token, Tokenizer, Writer, encode_token,
 };
 
 const BE4: Format = Format::new(4, Endian::Big).unwrap();
@@ -177,11 +177,22 @@ fn doubles_keep_their_bit_patterns() {
         1,
     ] {
         let token = Token::Double(f64::from_bits(bits));
+        let finite = f64::from_bits(bits).is_finite();
         for f in FORMATS {
             let bytes = encode(token, f);
-            let back = decode_one(&bytes, f);
+            // Carrying on past problems, a non-finite value is kept as read.
+            let mut t = Tokenizer::new(&bytes, f).with_problems(Problems::Continue);
+            let back = t.next_token().unwrap().unwrap();
             assert!(back.bit_eq(&token), "{bits:x}");
             assert_eq!(encode(back, f), bytes);
+            // Stopping on them, it is inconsistent data.
+            let stopped = Tokenizer::new(&bytes, f).next_token();
+            if finite {
+                assert!(stopped.unwrap().unwrap().bit_eq(&token));
+            } else {
+                let e = stopped.unwrap_err();
+                assert_eq!(e.kind.restore_code(), Some(75015), "{bits:x}");
+            }
         }
     }
 }
@@ -244,7 +255,7 @@ fn header_layout() {
     assert_eq!(&bytes[23..27], &3i32.to_le_bytes());
     assert_eq!(&bytes[27..31], &4i32.to_le_bytes());
     assert_eq!(bytes[31], tag::STR_SHORT);
-    assert_eq!(usize::from(bytes[32]), FUSION_PRODUCT_ID.len());
+    assert_eq!(usize::from(bytes[32]), PRODUCT_ID.len());
     assert_eq!(bytes.len(), h.encoded_len());
     let (back, len) = Header::parse(&bytes).unwrap();
     assert_eq!(len, bytes.len());
@@ -298,51 +309,50 @@ fn header_errors() {
     let bytes = Writer::for_header(&sample_header(false))
         .unwrap()
         .into_inner();
+    // Data that ends inside the magic or the header integers fails the header itself; the
+    // restore reports its general failure code.
+    for cut in [&b"ASM Binary"[..], &bytes[..MAGIC_LEN + 2]] {
+        let e = Header::parse(cut).unwrap_err();
+        assert!(matches!(e.kind, ErrorKind::BadHeader(_)), "{e}");
+        assert_eq!(e.kind.restore_code(), Some(58000));
+    }
+    let e = Header::parse(b"NOT A BODY FILE AT ALL").unwrap_err();
     assert_eq!(
-        Header::parse(b"ASM Binary").unwrap_err().kind,
-        ErrorKind::UnexpectedEof
+        (e.kind, e.kind.restore_code()),
+        (ErrorKind::BadMagic, Some(58000))
     );
-    assert_eq!(
-        Header::parse(b"NOT A BODY FILE AT ALL").unwrap_err().kind,
-        ErrorKind::BadMagic
-    );
-    for cut in [MAGIC_LEN + 2, 31, 40, bytes.len() - 1] {
+    // The block after the integers is read token by token: running out there is a token read
+    // running out.
+    for cut in [31, 40, bytes.len() - 1] {
         assert_eq!(
             Header::parse(&bytes[..cut]).unwrap_err().kind,
             ErrorKind::UnexpectedEof,
             "cut at {cut}"
         );
     }
+    // A header string read meets another tag: the integer mismatch.
     let mut wrong = bytes.clone();
     wrong[31] = tag::DOUBLE;
     let e = Header::parse(&wrong).unwrap_err();
-    assert_eq!(
-        e.kind,
-        ErrorKind::BadHeaderToken {
-            field: "product id",
-            tag: tag::DOUBLE
-        }
-    );
-    assert_eq!(e.offset, 31);
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingInteger, 31));
+    assert_eq!(e.kind.restore_code(), Some(75005));
+    // A header double read meets another tag: the real mismatch.
     let mut wrong = bytes;
     let n = wrong.len();
     wrong[n - 9] = tag::INT;
-    assert!(matches!(
-        Header::parse(&wrong).unwrap_err().kind,
-        ErrorKind::BadHeaderToken {
-            field: "resnor",
-            ..
-        }
-    ));
+    let e = Header::parse(&wrong).unwrap_err();
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingReal, n - 9));
+    assert_eq!(e.kind.restore_code(), Some(75007));
 }
 
 #[test]
 fn tokenizer_errors_point_at_the_token() {
     let f = Format::LE4;
+    // A byte that is no token tag is a token of its own.
     let mut t = Tokenizer::new(&[0x0a, 0x99, 0x0b], f);
     assert_eq!(t.next(), Some(Ok(Token::Bool(true))));
-    let e = t.next().unwrap().unwrap_err();
-    assert_eq!((e.kind, e.offset), (ErrorKind::UnknownTag(0x99), 1));
+    assert_eq!(t.next(), Some(Ok(Token::Unknown(0x99))));
+    assert_eq!(t.next(), Some(Ok(Token::Bool(false))));
     assert_eq!(t.next(), None);
 
     for bad in [
@@ -375,18 +385,71 @@ fn tokenizer_errors_point_at_the_token() {
     }
     for t in [0x00, 0x18, 0x20, 0xff] {
         assert_eq!(
-            Tokenizer::new(&[t], f).next_token().unwrap_err().kind,
-            ErrorKind::UnknownTag(t)
+            Tokenizer::new(&[t], f).next_token(),
+            Ok(Some(Token::Unknown(t)))
         );
+        assert!(tag::ends_record(t));
     }
-    // Lengths are signed: a negative 2-byte or stream-width length is an error.
-    for (bad, len) in [
-        (&[0x08, 0x00, 0x80][..], -32_768),
-        (&[0x09, 0xff, 0xff, 0xff, 0xff][..], -1),
-        (&[0x12, 0xfe, 0xff, 0xff, 0xff][..], -2),
+    // A string token read whole bounds its length plus one: -1 passes that bound and fails
+    // as an over-long identifier, -2 and below and 1,000,000,000 and above are inconsistent.
+    for (bad, kind, code) in [
+        (
+            &[0x08, 0x00, 0x80][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
+        (
+            &[0x08, 0xfe, 0xff][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
+        (&[0x08, 0xff, 0xff][..], ErrorKind::IdentifierTooLong, 75001),
+        (
+            &[0x09, 0xff, 0xff, 0xff, 0xff][..],
+            ErrorKind::IdentifierTooLong,
+            75001,
+        ),
+        (
+            &[0x09, 0x00, 0x00, 0x00, 0x80][..],
+            ErrorKind::Inconsistent("negative string length"),
+            75015,
+        ),
+        (
+            &[0x09, 0x00, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::Inconsistent("string length too large"),
+            75015,
+        ),
     ] {
         let e = Tokenizer::new(bad, f).next_token().unwrap_err();
-        assert_eq!((e.kind, e.offset), (ErrorKind::NegativeLength(len), 1));
+        assert_eq!((e.kind, e.offset), (kind, 1), "{bad:02x?}");
+        assert_eq!(e.kind.restore_code(), Some(code));
+    }
+    // 999,999,999 passes the bound: the data then runs out.
+    let e = Tokenizer::new(&[0x09, 0xff, 0xc9, 0x9a, 0x3b], f)
+        .next_token()
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::UnexpectedEof);
+    // A text block bounds the length itself: negative is inconsistent, 1,000,000,000 passes.
+    for (bad, kind) in [
+        (
+            &[0x12, 0xff, 0xff, 0xff, 0xff][..],
+            ErrorKind::Inconsistent("negative text block length"),
+        ),
+        (
+            &[0x12, 0xfe, 0xff, 0xff, 0xff][..],
+            ErrorKind::Inconsistent("negative text block length"),
+        ),
+        (
+            &[0x12, 0x01, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::Inconsistent("text block length too large"),
+        ),
+        (
+            &[0x12, 0x00, 0xca, 0x9a, 0x3b][..],
+            ErrorKind::UnexpectedEof,
+        ),
+    ] {
+        let e = Tokenizer::new(bad, f).next_token().unwrap_err();
+        assert_eq!(e.kind, kind, "{bad:02x?}");
     }
     // A text block is not a string: its bytes are kept as a text block.
     assert_eq!(
@@ -474,34 +537,71 @@ fn writer_errors_leave_the_buffer_unchanged() {
     );
     assert!(w8.is_empty());
     w8.token(&Token::Int64(1 << 40)).unwrap();
+    // Values are 32-bit and sign-extended to the 8-byte width; 2^31 does not fit.
+    let mut w8 = Writer::new(Format::LE8);
+    for t in [Token::Int(-1), Token::Pointer(-1), Token::Enum(-1)] {
+        w8.token(&t).unwrap();
+    }
+    assert_eq!(
+        w8.as_bytes(),
+        [
+            [&[tag::INT][..], &[0xFF; 8]].concat(),
+            [&[tag::POINTER][..], &[0xFF; 8]].concat(),
+            [&[tag::ENUM][..], &[0xFF; 8]].concat(),
+        ]
+        .concat()
+    );
+    assert_eq!(
+        w8.token(&Token::Pointer(1 << 31)).unwrap_err().kind,
+        ErrorKind::IntegerOutOfRange(1 << 31)
+    );
 }
 
 #[test]
 fn string_forms() {
-    assert_eq!(StrForm::for_len(0), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(254), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(255), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(32_766), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(32_767), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(MAX_WIDE_LEN), Some(StrForm::Long));
-    assert_eq!(StrForm::for_len(MAX_WIDE_LEN + 1), None);
-    // The reader refuses a stream-width length above the kernel's limit.
-    for t in [tag::STR_LONG, tag::TEXT] {
+    assert_eq!(StrForm::for_len(0), StrForm::Short);
+    assert_eq!(StrForm::for_len(254), StrForm::Short);
+    assert_eq!(StrForm::for_len(255), StrForm::Medium);
+    assert_eq!(StrForm::for_len(32_766), StrForm::Medium);
+    assert_eq!(StrForm::for_len(32_767), StrForm::Long);
+    // The writer has no limit: a length above the reader's bound still takes the wide form.
+    assert_eq!(StrForm::for_len(MAX_WIDE_LEN + 1), StrForm::Long);
+    assert_eq!(
+        StrForm::Long.written_count(MAX_WIDE_LEN + 1),
+        Some(MAX_WIDE_LEN + 1)
+    );
+    // From 2^31 bytes on the writer works with the low 32 bits of the length, as a signed
+    // value: the form follows that value and only that many bytes are written; a negative
+    // value takes the 1-byte form and the write fails.
+    let gib = 1usize << 30;
+    for (len, form, written, count) in [
+        (4 * gib + 3, StrForm::Short, 3, Some(3)),
+        (4 * gib + 300, StrForm::Medium, 300, Some(300)),
+        (4 * gib + 40_000, StrForm::Long, 40_000, Some(40_000)),
+        (2 * gib, StrForm::Short, i32::MIN, None),
+        (3 * gib + 5, StrForm::Short, i32::MIN + gib as i32 + 5, None),
+        (2 * gib - 1, StrForm::Long, i32::MAX, Some(2 * gib - 1)),
+    ] {
+        assert_eq!(written_len(len), written, "{len}");
+        assert_eq!(StrForm::for_len(len), form, "{len}");
+        assert_eq!(form.written_count(len), count, "{len}");
+    }
+    // A form other than the writer's that cannot hold the length fails.
+    assert_eq!(StrForm::Short.written_count(256), None);
+    assert_eq!(StrForm::Medium.written_count(4 * gib + 3), None);
+    // The reader refuses a stream-width length above the kernel's limit: the data is
+    // inconsistent.
+    for (t, why) in [
+        (tag::STR_LONG, "string length too large"),
+        (tag::TEXT, "text block length too large"),
+    ] {
         let mut bytes = vec![t];
         bytes.extend_from_slice(&1_000_000_001i32.to_le_bytes());
         let e = Tokenizer::new(&bytes, Format::LE4)
             .next_token()
             .unwrap_err();
-        assert_eq!(
-            (e.kind, e.offset),
-            (
-                ErrorKind::StringTooLong {
-                    tag: t,
-                    len: 1_000_000_001
-                },
-                1
-            )
-        );
+        assert_eq!((e.kind, e.offset), (ErrorKind::Inconsistent(why), 1));
+        assert_eq!(e.kind.restore_code(), Some(75015));
     }
     assert_eq!(StrForm::Medium.max_len(), 32_767);
     // A new string takes the kernel's form for its length.
@@ -566,7 +666,7 @@ fn small_stream(format: Format) -> Vec<u8> {
         [&b"ATTRIB_CUSTOM"[..], b"attrib"],
         [
             Token::SubtypeOpen,
-            Token::Ident(b"nubs"),
+            Token::Ident(b"nullbs"),
             Token::SubtypeClose,
             Token::Pointer(1),
         ],
@@ -591,7 +691,7 @@ fn small_stream(format: Format) -> Vec<u8> {
 fn records_markers_and_index_spaces() {
     for format in FORMATS {
         let bytes = small_stream(format);
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         assert!(file.has_history_section());
         assert_eq!(file.entity_record_count(), 4);
         assert_eq!(file.history_record_count(), 2);
@@ -633,7 +733,7 @@ fn records_markers_and_index_spaces() {
             attrib.fields().map(Result::unwrap).collect::<Vec<_>>(),
             [
                 Token::SubtypeOpen,
-                Token::Ident(b"nubs"),
+                Token::Ident(b"nullbs"),
                 Token::SubtypeClose,
                 Token::Pointer(1)
             ]
@@ -671,47 +771,58 @@ fn marker_constants_match_the_written_markers() {
 #[test]
 fn stream_structure_errors() {
     let bytes = small_stream(Format::LE4);
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     let end = file.end_marker_offset().unwrap();
 
     // Missing end marker.
-    let e = SabFile::parse(&bytes[..end]).unwrap_err();
+    let e = SabFile::parse(&bytes[..end], Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(e.kind, ErrorKind::UnexpectedEof);
     // Truncated end marker: the name stops early.
     assert_eq!(
-        SabFile::parse(&bytes[..bytes.len() - 1]).unwrap_err().kind,
+        SabFile::parse(&bytes[..bytes.len() - 1], Restore::FUSION_HISTORY)
+            .unwrap_err()
+            .kind,
         ErrorKind::UnexpectedEof
     );
-    // Data after the end marker.
+    // Data after the end marker is never read: it is kept as the ignored tail.
     let mut trailing = bytes.clone();
-    trailing.push(tag::END_RECORD);
-    let e = SabFile::parse(&trailing).unwrap_err();
-    assert_eq!((e.kind, e.offset), (ErrorKind::TrailingData, bytes.len()));
+    trailing.extend_from_slice(&[tag::END_RECORD, 0x99, tag::INT]);
+    let file2 = SabFile::parse(&trailing, Restore::FUSION_HISTORY).unwrap();
+    assert_eq!(file2.body_end(), bytes.len());
+    assert_eq!(file2.ignored_tail(), [tag::END_RECORD, 0x99, tag::INT]);
+    assert_eq!(file2.to_vec().unwrap(), trailing);
     // A record that does not start with a name.
     let mut no_name = bytes[..file.body_offset()].to_vec();
     no_name.push(tag::TRUE);
-    let e = SabFile::parse(&no_name).unwrap_err();
+    let e = SabFile::parse(&no_name, Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(
         (e.kind, e.offset),
         (ErrorKind::MissingTypeName, file.body_offset())
     );
     // A record without its end-of-record token.
     let mut open = bytes[..file.body_offset()].to_vec();
-    open.extend_from_slice(&[tag::IDENT, 1, b'x', tag::TRUE]);
+    open.extend_from_slice(&[tag::IDENT, 4, b'b', b'o', b'd', b'y', tag::TRUE]);
     assert_eq!(
-        SabFile::parse(&open).unwrap_err().kind,
+        SabFile::parse(&open, Restore::FUSION_HISTORY)
+            .unwrap_err()
+            .kind,
         ErrorKind::UnexpectedEof
     );
     // An error inside a record's fields.
     let mut bad = bytes[..file.body_offset()].to_vec();
-    bad.extend_from_slice(&[tag::IDENT, 1, b'x', 0x42, tag::END_RECORD]);
-    let e = SabFile::parse(&bad).unwrap_err();
+    bad.extend_from_slice(&[tag::IDENT, 4, b'b', b'o', b'd', b'y', tag::INT, 1]);
+    let e = SabFile::parse(&bad, Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(
         (e.kind, e.offset),
-        (ErrorKind::UnknownTag(0x42), file.body_offset() + 3)
+        (ErrorKind::UnexpectedEof, file.body_offset() + 6)
     );
     // The items iterator stops after its first error.
-    let mut items = cw_sab::Items::new(&bad, file.body_offset(), file.header());
+    let mut items = cw_sab::Items::new(
+        &bad,
+        file.body_offset(),
+        file.header(),
+        Restore::FUSION_HISTORY,
+    );
     assert!(items.next().unwrap().is_err());
     assert!(items.next().is_none());
 }
@@ -741,23 +852,121 @@ fn the_marker_word_follows_the_full_version() {
         end.extend_from_slice(word);
         end.extend_from_slice(b"\x0d\x04data");
         assert!(bytes.ends_with(&end));
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         assert_eq!(file.entity_record_count(), 1);
         assert_eq!(file.to_vec().unwrap(), bytes);
         // The other word is not a marker: it reads as a record name without its fields.
         let other: &[u8] = if word == b"ASM" { b"ACIS" } else { b"ASM" };
         let mut w = Writer::for_header(&header).unwrap();
         w.end_marker(other).unwrap();
-        assert!(SabFile::parse(&w.into_inner()).is_err());
+        assert!(SabFile::parse(&w.into_inner(), Restore::FUSION_HISTORY).is_err());
     }
 }
 
 #[test]
 fn errors_display_their_offset() {
-    let e = Tokenizer::new(&[0x99], Format::LE4)
-        .next_token()
+    let e = Tokenizer::new(&[0x0a, tag::INT, 1], Format::LE4)
+        .nth(1)
+        .unwrap()
         .unwrap_err();
-    assert_eq!(e.to_string(), "unknown token tag 0x99 at byte offset 0");
+    assert_eq!(e.to_string(), "unexpected end of data at byte offset 1");
     let io: std::io::Error = e.into();
     assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn the_root_types_are_sorted_for_lookup() {
+    use cw_sab::restore::{ROOT_TYPES, is_root_type};
+    assert!(
+        ROOT_TYPES
+            .windows(2)
+            .all(|w| w[0].as_bytes() < w[1].as_bytes())
+    );
+    for t in ROOT_TYPES {
+        assert!(is_root_type(t.as_bytes()));
+    }
+    for t in [
+        "history_stream",
+        "delta_state",
+        "Section",
+        "data",
+        "at_mesh_convert",
+        "Body",
+    ] {
+        assert!(!is_root_type(t.as_bytes()), "{t}");
+    }
+}
+
+#[test]
+fn text_block_lengths_carried_on_past() {
+    let f = Format::LE4;
+    // Stopping on problems, a negative or oversized length is inconsistent data; carrying
+    // on, a negative one is an over-long identifier and an oversized one is read as it is.
+    let negative = [0x12, 0xfe, 0xff, 0xff, 0xff];
+    let large = [0x12, 0x01, 0xca, 0x9a, 0x3b];
+    let stop = |b: &[u8]| Tokenizer::new(b, f).next_token().unwrap_err().kind;
+    let carry = |b: &[u8]| {
+        Tokenizer::new(b, f)
+            .with_problems(Problems::Continue)
+            .next_token()
+            .unwrap_err()
+            .kind
+    };
+    assert_eq!(stop(&negative).restore_code(), Some(75015));
+    assert_eq!(stop(&large).restore_code(), Some(75015));
+    assert_eq!(carry(&negative), ErrorKind::IdentifierTooLong);
+    assert_eq!(carry(&large), ErrorKind::UnexpectedEof);
+    // The same for string tokens read whole.
+    let negative = [0x09, 0xfe, 0xff, 0xff, 0xff];
+    let large = [0x09, 0x00, 0xca, 0x9a, 0x3b];
+    assert_eq!(stop(&negative).restore_code(), Some(75015));
+    assert_eq!(carry(&negative), ErrorKind::IdentifierTooLong);
+    assert_eq!(stop(&large).restore_code(), Some(75015));
+    assert_eq!(carry(&large), ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn header_text_carries_into_the_first_name() {
+    // The product id and the rest of the block come from one text block; text left after
+    // the block's last double cannot be the first record's name.
+    let mut bytes = b"ASM BinaryFile4".to_vec();
+    for v in [22700i32, 0, 1, 4] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let text = |extra: &str| {
+        let block = format!("2 id 3 ver 4 date 10 1e-6 1e-10{extra}");
+        let mut b = vec![tag::TEXT];
+        b.extend_from_slice(&(block.len() as i32).to_le_bytes());
+        b.extend_from_slice(block.as_bytes());
+        b
+    };
+    let mut ok = bytes.clone();
+    ok.extend(text("  "));
+    let (h, end) = Header::parse(&ok).unwrap();
+    assert_eq!(h.product_id.bytes, b"id");
+    assert_eq!((h.units, h.resnor), (10.0, 1e-10));
+    assert_eq!(end, ok.len());
+    let mut bad = bytes;
+    bad.extend(text(" body"));
+    let e = Header::parse(&bad).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::MissingTypeName);
+    assert_eq!(e.kind.restore_code(), Some(75005));
+}
+
+#[test]
+fn text_blocks_above_the_stop_limit_round_trip_when_carrying_on() {
+    let len = 1_000_000_001usize;
+    let mut bytes = Vec::with_capacity(len + 5);
+    bytes.push(tag::TEXT);
+    bytes.extend_from_slice(&(len as i32).to_le_bytes());
+    bytes.resize(len + 5, b' ');
+    let token = Tokenizer::new(&bytes, Format::LE4)
+        .with_problems(Problems::Continue)
+        .next_token()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(token, Token::Text(t) if t.len() == len));
+    let mut w = Writer::with_buffer(Vec::with_capacity(len + 5), Format::LE4);
+    w.token(&token).unwrap();
+    assert!(w.as_bytes() == bytes.as_slice());
 }

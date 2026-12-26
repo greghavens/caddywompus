@@ -57,11 +57,11 @@ impl Dimensions {
     /// `self + other * power`, saturating (saturation needs exponents far beyond any unit).
     #[inline]
     #[must_use]
-    pub const fn add_scaled(self, other: Self, power: i8) -> Self {
+    pub const fn add_scaled(self, other: Self, power: i32) -> Self {
         let mut d = self.0;
         let mut i = 0;
         while i < Self::COUNT {
-            d[i] = d[i].saturating_add(other.0[i].saturating_mul(power as i32));
+            d[i] = d[i].saturating_add(other.0[i].saturating_mul(power));
             i += 1;
         }
         Self(d)

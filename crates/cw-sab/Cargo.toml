@@ -5,6 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+# Kernel geometry and topology for the ACIS entity layer (bodies to records and back).
+cw-math = { path = "../cw-math" }
+cw-geom = { path = "../cw-geom" }
+cw-nurbs = { path = "../cw-nurbs" }
+cw-topology = { path = "../cw-topology" }
+
 [dev-dependencies]
 criterion = "0.8.2"
 cw-zip = { path = "../cw-zip" }

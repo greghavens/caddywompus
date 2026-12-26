@@ -1,126 +1,139 @@
-//! Building a body from a subset of another body's faces: the shared step of unstitch,
-//! surface delete face and the healing operations, which all hand back bodies made of
-//! faces taken, in order, from their inputs.
+//! Extract face subsets without losing face handles, edge metadata or loop trims.
+use crate::BRepBody;
+use cw_topology::{EdgeId, FaceId, FaceSides, LumpId, ShellId, Topology, TopologyParts, VertexId};
 
-use std::collections::HashMap;
-
-use cw_topology::{EdgeId, FaceId, Topology, VertexId};
-
-use crate::body::BRepBody;
-use crate::error::BRepError;
-
-/// The source→copy maps of one extraction.
-#[derive(Default)]
-pub(crate) struct ExtractMap {
-    /// Source vertex slot → copied vertex.
-    pub(crate) vertices: HashMap<VertexId, VertexId>,
-    /// Source edge slot → copied edge.
-    pub(crate) edges: HashMap<EdgeId, EdgeId>,
-    /// Source face slot → copied face.
-    pub(crate) faces: HashMap<FaceId, FaceId>,
-}
-
-/// One shell of an extracted body: its faces (topology slots of the source body) and
-/// whether it is marked closed.
-pub(crate) struct ShellSpec {
-    /// The faces, in the order they go into the shell.
-    pub(crate) faces: Vec<FaceId>,
-    /// The stored closed flag of the shell.
-    pub(crate) closed: bool,
-}
-
-/// Builds a new temporary body with one lump per entry of `lumps`, each holding its
-/// shells in order. Faces keep their surfaces, loops, co-edge order and directions, their
-/// double-sided and reversed marks; edges and vertices are copied in the order the faces
-/// first reach them, an edge or vertex reached twice copied once. Faces are topology
-/// slots of `body`.
-///
-/// # Errors
-/// An internal error (code 2) when a face, loop, co-edge, edge or vertex does not
-/// resolve in the source.
-pub(crate) fn extract(
-    body: &BRepBody,
-    lumps: &[Vec<ShellSpec>],
-) -> Result<(BRepBody, ExtractMap), BRepError> {
-    let src = body.topology();
-    let mut out = Topology::new();
-    let out_body = out.add_body();
-    let mut map = ExtractMap::default();
-    let fail = || BRepError::internal("the faces to copy do not resolve");
-    let mut reversed = Vec::new();
-    let mut double_sided = Vec::new();
-    for shells in lumps {
-        let lump = out.add_lump(out_body).map_err(|_| fail())?;
-        for spec in shells {
-            let shell = out.add_shell(lump, spec.closed).map_err(|_| fail())?;
-            for &face in &spec.faces {
-                let rec = src.face(face).ok_or_else(fail)?;
-                let new_face = out
-                    .add_face(rec.surface.clone(), shell)
-                    .map_err(|_| fail())?;
-                map.faces.insert(face, new_face);
-                if body.slot_is_param_reversed(face) {
-                    reversed.push(new_face);
-                }
-                if body.slot_is_double_sided(face) {
-                    double_sided.push(new_face);
-                }
-                for &loop_id in &rec.loops {
-                    let loop_rec = src.loop_(loop_id).ok_or_else(fail)?;
-                    let new_loop = out.add_loop(new_face).map_err(|_| fail())?;
-                    for &coedge in &loop_rec.coedges {
-                        let c = src.coedge(coedge).ok_or_else(fail)?;
-                        let edge = copy_edge(src, c.edge, &mut out, &mut map).ok_or_else(fail)?;
-                        out.add_coedge(edge, new_loop, c.forward)
-                            .map_err(|_| fail())?;
-                    }
-                }
-            }
+/// A body holding the faces `keep` of `body` (face handles of `body`), in
+/// their shells and lumps. With `open` every kept shell becomes an open
+/// sheet (its faces material on neither side). Unused edges and vertices,
+/// and shells and lumps left without faces, are dropped.
+#[must_use]
+pub fn keep_faces(body: &BRepBody, keep: &[FaceId], open: bool) -> BRepBody {
+    let mut out = body.clone();
+    let remove: Vec<FaceId> = body
+        .faces()
+        .into_iter()
+        .filter(|f| !keep.contains(f))
+        .collect();
+    if !remove.is_empty() {
+        out.remove_faces(&remove);
+    }
+    if open {
+        let parts = out.topology_mut().parts_mut();
+        for shell in &mut parts.shells {
+            shell.closed = false;
+            shell.void = false;
+        }
+        for face in &mut parts.faces {
+            face.sides = FaceSides::Sheet;
         }
     }
-    let extent =
-        crate::extent::topology_extent(&out, &|f: FaceId| reversed.contains(&f));
-    let mut result = BRepBody::from_topology(out, extent);
-    for face in reversed {
-        result.mark_param_reversed(face);
-    }
-    for face in double_sided {
-        result.mark_double_sided(face);
-    }
-    result.set_assembly_transform(body.assembly_transform());
-    Ok((result, map))
+    compact(out)
 }
 
-/// Copies `edge` (and its vertices) from `src` into `out` once.
-pub(crate) fn copy_edge(
-    src: &Topology,
-    edge: EdgeId,
-    out: &mut Topology,
-    map: &mut ExtractMap,
-) -> Option<EdgeId> {
-    if let Some(&id) = map.edges.get(&edge) {
-        return Some(id);
+/// Drops the edges and vertices no co-edge uses, and the shells and lumps
+/// without faces or wires, keeping the face slots (and so the face handles)
+/// of `body`.
+#[must_use]
+pub fn compact(body: BRepBody) -> BRepBody {
+    let old = body.topology().parts();
+    // Shells and lumps that still hold something.
+    let shell_live: Vec<bool> = old
+        .shells
+        .iter()
+        .map(|s| !s.faces.is_empty() || !s.wires.is_empty())
+        .collect();
+    let mut shell_map = vec![None; old.shells.len()];
+    let mut lump_map = vec![None; old.lumps.len()];
+    let mut parts = TopologyParts::default();
+    for (li, lump) in old.lumps.iter().enumerate() {
+        let shells: Vec<usize> = lump
+            .shells
+            .iter()
+            .map(|s| s.index() as usize)
+            .filter(|s| shell_live.get(*s).copied().unwrap_or(false))
+            .collect();
+        if shells.is_empty() {
+            continue;
+        }
+        let new_lump = LumpId::new(parts.lumps.len() as u32);
+        lump_map[li] = Some(new_lump);
+        let mut kept = lump.clone();
+        kept.shells = Vec::new();
+        for s in shells {
+            let new_shell = ShellId::new(parts.shells.len() as u32);
+            shell_map[s] = Some(new_shell);
+            kept.shells.push(new_shell);
+            let mut shell = old.shells[s].clone();
+            shell.lump = new_lump;
+            parts.shells.push(shell);
+        }
+        parts.lumps.push(kept);
     }
-    let rec = src.edge(edge)?;
-    let start = copy_vertex(src, rec.start, out, map)?;
-    let end = copy_vertex(src, rec.end, out, map)?;
-    let id = out.add_edge(rec.curve.clone(), start, end).ok()?;
-    map.edges.insert(edge, id);
-    Some(id)
-}
-
-/// Copies `vertex` from `src` into `out` once.
-pub(crate) fn copy_vertex(
-    src: &Topology,
-    vertex: VertexId,
-    out: &mut Topology,
-    map: &mut ExtractMap,
-) -> Option<VertexId> {
-    if let Some(&id) = map.vertices.get(&vertex) {
-        return Some(id);
+    for body_entity in &old.bodies {
+        let mut kept = body_entity.clone();
+        kept.lumps = body_entity
+            .lumps
+            .iter()
+            .filter_map(|l| lump_map.get(l.index() as usize).copied().flatten())
+            .collect();
+        parts.bodies.push(kept);
     }
-    let point = src.vertex(vertex)?.point;
-    let id = out.add_vertex(point);
-    map.vertices.insert(vertex, id);
-    Some(id)
+    // Faces keep their slots; their shells are renumbered.
+    parts.faces = old.faces.clone();
+    for face in &mut parts.faces {
+        if let Some(Some(s)) = shell_map.get(face.shell.index() as usize) {
+            face.shell = *s;
+        }
+    }
+    parts.loops = old.loops.clone();
+    parts.coedges = old.coedges.clone();
+    parts.wires = old.wires.clone();
+    // Edges used by a co-edge, and vertices used by a kept edge.
+    let mut edge_used = vec![false; old.edges.len()];
+    for c in &old.coedges {
+        if let Some(u) = edge_used.get_mut(c.edge.index() as usize) {
+            *u = true;
+        }
+    }
+    let mut edge_map = vec![None; old.edges.len()];
+    let mut vertex_map = vec![None; old.vertices.len()];
+    for (ei, edge) in old.edges.iter().enumerate() {
+        if !edge_used[ei] {
+            continue;
+        }
+        edge_map[ei] = Some(EdgeId::new(parts.edges.len() as u32));
+        for v in [edge.start, edge.end] {
+            let vi = v.index() as usize;
+            if vertex_map[vi].is_none() {
+                vertex_map[vi] = Some(VertexId::new(parts.vertices.len() as u32));
+                parts.vertices.push(old.vertices[vi].clone());
+            }
+        }
+        let mut kept = edge.clone();
+        kept.start = vertex_map[edge.start.index() as usize].unwrap_or(edge.start);
+        kept.end = vertex_map[edge.end.index() as usize].unwrap_or(edge.end);
+        parts.edges.push(kept);
+    }
+    for c in &mut parts.coedges {
+        if let Some(Some(e)) = edge_map.get(c.edge.index() as usize) {
+            c.edge = *e;
+        }
+    }
+    for v in &mut parts.vertices {
+        v.edges = v
+            .edges
+            .iter()
+            .filter_map(|e| edge_map.get(e.index() as usize).copied().flatten())
+            .collect();
+    }
+    for wire in &mut parts.wires {
+        if let cw_topology::WireOwner::Shell(s) = wire.owner
+            && let Some(Some(n)) = shell_map.get(s.index() as usize)
+        {
+            wire.owner = cw_topology::WireOwner::Shell(*n);
+        }
+    }
+    // Rebuild the cached extent and face senses together with the adjacency
+    // indices. A sheet subset need not span the original solid's bounds.
+    body.with_edited_topology(Topology::from_parts(parts))
 }

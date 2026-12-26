@@ -6,9 +6,10 @@
 //! a topology edit is visible the next time it is read (§4.7: the limit surface,
 //! `smoothGeometry` and `patches` all update).
 //!
-//! The evaluation rules are this crate's model of the limit surface, not the
-//! reference kernel's (UNCERTAIN-73 for the edge direction; the exact kernel
-//! surface is compared against reference fixtures):
+//! The evaluation rules are this crate's model of the limit surface: on a
+//! regular quad grid they are the cubic B-spline limit; elsewhere they are
+//! approximations of the cubic T-spline surface. Edge curves run from the
+//! edge's start vertex to its end vertex:
 //!
 //! * **Vertex.** A smooth vertex of valence *n* lands at
 //!   `(n²·v + 4·Σ neighbours + Σ opposite)/(n·(n + 5))`, where the opposite term

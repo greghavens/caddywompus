@@ -229,6 +229,15 @@ pub struct MeshSettings {
     unit_type: Option<DistanceUnits>,
 }
 
+impl MeshSettings {
+    /// The `unitType` the options hold themselves: `None` until one is set (STL then
+    /// reads the design's length unit, and its writer keeps its own default settings).
+    #[must_use]
+    pub const fn stored_unit_type(&self) -> Option<DistanceUnits> {
+        self.unit_type
+    }
+}
+
 /// The members of `DXFSketchExportOptions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DxfSketchSettings {

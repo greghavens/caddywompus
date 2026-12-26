@@ -468,7 +468,9 @@ impl CurveGeometry {
     /// The evaluable curve.
     pub(crate) fn curve(&self) -> Option<Curve3D> {
         Some(match self {
-            Self::Line { start, end } => Curve3D::Line(Line3D::create(p3(*start), p3(*end)).ok()?),
+            Self::Line { start, end } => {
+                Curve3D::Line(Line3D::create_proper(p3(*start), p3(*end)).ok()?)
+            }
             Self::Arc {
                 center,
                 normal,
@@ -477,7 +479,7 @@ impl CurveGeometry {
                 start_angle,
                 end_angle,
             } => Curve3D::Arc(
-                Arc3D::create_by_center(
+                Arc3D::create_proper(
                     p3(*center),
                     v3(*normal),
                     v3(*reference),
@@ -493,7 +495,7 @@ impl CurveGeometry {
                 reference,
                 radius,
             } => Curve3D::Arc(
-                Arc3D::create_by_center(
+                Arc3D::create_proper(
                     p3(*center),
                     v3(*normal),
                     v3(*reference),
@@ -512,7 +514,7 @@ impl CurveGeometry {
                 start_angle,
                 end_angle,
             } => Curve3D::EllipticalArc(
-                EllipticalArc3D::create(
+                EllipticalArc3D::create_proper(
                     p3(*center),
                     v3(*normal),
                     v3(*major_axis),
@@ -953,7 +955,7 @@ impl SurfaceGeometry {
         }
     }
 
-    fn nurbs(&self) -> Option<NurbsSurface> {
+    pub(crate) fn nurbs(&self) -> Option<NurbsSurface> {
         let Self::Nurbs {
             degree_u,
             degree_v,

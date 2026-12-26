@@ -30,22 +30,6 @@ fn need_color(c: Option<Color>) -> ApiResult<Color> {
     c.ok_or_else(|| ApiError::bad_call("the colour is missing"))
 }
 
-fn finite_point(p: Point3) -> ApiResult<Point3> {
-    if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-        Ok(p)
-    } else {
-        Err(ApiError::bad_call("invalid point"))
-    }
-}
-
-fn finite_point2(p: Point2) -> ApiResult<Point2> {
-    if p.x.is_finite() && p.y.is_finite() {
-        Ok(p)
-    } else {
-        Err(ApiError::bad_call("invalid point"))
-    }
-}
-
 /// Phong material values of a basic material effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BasicMaterial {
@@ -96,7 +80,7 @@ impl ColorEffect {
     /// specular to white, emissive to black.
     ///
     /// # Errors
-    /// Code 3 for a missing diffuse colour (`UNCERTAIN.md` U-CG-10), glossiness outside
+    /// Code 3 for a missing diffuse colour, glossiness outside
     /// 0..128 or opacity outside 0..1.
     pub fn basic_material(
         diffuse: Option<Color>,
@@ -204,17 +188,17 @@ impl ColorEffect {
 pub struct BillBoard {
     /// `billBoardStyle`.
     pub style: BillBoardStyle,
-    axis: Vector3,
+    axis: Option<Vector3>,
 }
 
 impl BillBoard {
-    /// `create(anchorPoint)`: the anchor is ignored. The axis starts as +Z
-    /// (`UNCERTAIN.md` U-RND-CG-AXIS).
+    /// `create(anchorPoint)`: the anchor is ignored; the style is the screen style and no
+    /// axis is set.
     #[must_use]
     pub const fn create(_anchor: Option<Point3>) -> Self {
         Self {
             style: BillBoardStyle::Screen,
-            axis: Vector3::Z,
+            axis: None,
         }
     }
 
@@ -229,32 +213,28 @@ impl BillBoard {
         true
     }
 
-    /// `axis`.
+    /// `axis`: `None` until one is set.
     #[must_use]
-    pub const fn axis(&self) -> Vector3 {
+    pub const fn axis(&self) -> Option<Vector3> {
         self.axis
     }
 
-    /// `axis` (set).
+    /// `axis` (set): any vector is stored as given.
     ///
     /// # Errors
-    /// Code 3 for a non-finite or zero-length vector.
-    pub fn set_axis(&mut self, v: Vector3) -> ApiResult<bool> {
-        if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) || v.length_squared() == 0.0 {
-            return Err(ApiError::bad_call("invalid axis"));
-        }
-        self.axis = v;
+    /// Code 3 for a missing vector.
+    pub fn set_axis(&mut self, v: Option<Vector3>) -> ApiResult<bool> {
+        self.axis = Some(v.ok_or_else(|| ApiError::bad_call("the axis is missing"))?);
         Ok(true)
     }
 
-    /// The axis the graphics turn about: `axis` for the axial style, otherwise the view's X
-    /// axis.
+    /// The axis the graphics turn about: the set axis for the axial style, otherwise (or
+    /// without one) the view's X axis.
     #[must_use]
     pub fn effective_axis(&self, view_x: Vector3) -> Vector3 {
-        if self.style == BillBoardStyle::Axial {
-            self.axis
-        } else {
-            view_x
+        match self.axis {
+            Some(a) if self.style == BillBoardStyle::Axial => a,
+            _ => view_x,
         }
     }
 }
@@ -268,16 +248,14 @@ pub struct ViewPlacement {
 }
 
 impl ViewPlacement {
-    /// `create(anchorPoint, viewCorner, viewPoint)`.
-    ///
-    /// # Errors
-    /// Code 3 for a non-finite point.
-    pub fn create(anchor: Point3, corner: ViewCorner, view_point: Point2) -> ApiResult<Self> {
-        Ok(Self {
-            anchor: finite_point(anchor)?,
+    /// `create(anchorPoint, viewCorner, viewPoint)`: the points are stored as given.
+    #[must_use]
+    pub const fn create(anchor: Point3, corner: ViewCorner, view_point: Point2) -> Self {
+        Self {
+            anchor,
             corner,
-            view_point: finite_point2(view_point)?,
-        })
+            view_point,
+        }
     }
 
     /// `anchorPoint`.
@@ -286,13 +264,10 @@ impl ViewPlacement {
         self.anchor
     }
 
-    /// `anchorPoint` (set).
-    ///
-    /// # Errors
-    /// Code 3 for a non-finite point.
-    pub fn set_anchor_point(&mut self, p: Point3) -> ApiResult<bool> {
-        self.anchor = finite_point(p)?;
-        Ok(true)
+    /// `anchorPoint` (set): stored as given.
+    pub fn set_anchor_point(&mut self, p: Point3) -> bool {
+        self.anchor = p;
+        true
     }
 
     /// `viewCorner`.
@@ -317,13 +292,10 @@ impl ViewPlacement {
         self.view_point
     }
 
-    /// `viewPoint` (set).
-    ///
-    /// # Errors
-    /// Code 3 for a non-finite point.
-    pub fn set_view_point(&mut self, p: Point2) -> ApiResult<bool> {
-        self.view_point = finite_point2(p)?;
-        Ok(true)
+    /// `viewPoint` (set): stored as given.
+    pub fn set_view_point(&mut self, p: Point2) -> bool {
+        self.view_point = p;
+        true
     }
 
     /// The anchor's position in viewport pixels (origin upper left, +y down) for a viewport
@@ -348,7 +320,7 @@ pub struct ViewScale {
 }
 
 fn valid_scale(v: f64) -> ApiResult<f64> {
-    if v.is_finite() && v > 0.0 {
+    if v > 0.0 {
         Ok(v)
     } else {
         Err(ApiError::bad_call("the pixel scale must be positive"))
@@ -356,15 +328,15 @@ fn valid_scale(v: f64) -> ApiResult<f64> {
 }
 
 impl ViewScale {
-    /// `create(pixelScale, anchorPoint)`: a scale that is not positive and finite is
-    /// refused (`UNCERTAIN.md` U-RND-CG-SCALE).
+    /// `create(pixelScale, anchorPoint)`: the scale must be above 0 (infinity included);
+    /// the anchor is stored as given.
     ///
     /// # Errors
-    /// Code 3 for an invalid scale or point.
+    /// Code 3 for a scale that is not above 0.
     pub fn create(pixel_scale: f64, anchor: Point3) -> ApiResult<Self> {
         Ok(Self {
             pixel_scale: valid_scale(pixel_scale)?,
-            anchor: finite_point(anchor)?,
+            anchor,
         })
     }
 
@@ -389,13 +361,10 @@ impl ViewScale {
         self.anchor
     }
 
-    /// `anchorPoint` (set).
-    ///
-    /// # Errors
-    /// Code 3 for a non-finite point.
-    pub fn set_anchor_point(&mut self, p: Point3) -> ApiResult<bool> {
-        self.anchor = finite_point(p)?;
-        Ok(true)
+    /// `anchorPoint` (set): stored as given.
+    pub fn set_anchor_point(&mut self, p: Point3) -> bool {
+        self.anchor = p;
+        true
     }
 }
 
@@ -436,8 +405,10 @@ mod tests {
         assert_eq!(b.style, BillBoardStyle::Screen);
         b.set_anchor_point(Point3::new(5.0, 5.0, 5.0));
         assert_eq!(b.anchor_point(), Point3::ORIGIN);
-        assert!(b.set_axis(Vector3::ZERO).is_err());
-        b.set_axis(Vector3::Y).unwrap();
+        assert!(b.set_axis(None).is_err());
+        b.set_axis(Some(Vector3::ZERO)).unwrap();
+        assert_eq!(b.axis(), Some(Vector3::ZERO));
+        b.set_axis(Some(Vector3::Y)).unwrap();
         assert_eq!(b.effective_axis(Vector3::X), Vector3::X);
         b.style = BillBoardStyle::Axial;
         assert_eq!(b.effective_axis(Vector3::X), Vector3::Y);
@@ -445,26 +416,25 @@ mod tests {
             Point3::ORIGIN,
             ViewCorner::LowerRight,
             Point2::new(10.0, 20.0),
-        )
-        .unwrap();
-        assert_eq!(p.screen_position(800.0, 600.0), Point2::new(790.0, 580.0));
-        assert!(
-            ViewPlacement::create(
-                Point3::new(f64::NAN, 0.0, 0.0),
-                ViewCorner::UpperLeft,
-                Point2::new(0.0, 0.0)
-            )
-            .is_err()
         );
+        assert_eq!(p.screen_position(800.0, 600.0), Point2::new(790.0, 580.0));
+        let odd = ViewPlacement::create(
+            Point3::new(f64::NAN, 0.0, 0.0),
+            ViewCorner::UpperLeft,
+            Point2::new(0.0, 0.0),
+        );
+        assert!(odd.anchor_point().x.is_nan());
         let mut v = ViewScale::create(2.0, Point3::ORIGIN).unwrap();
-        assert!(v.set_pixel_scale(f64::INFINITY).is_err());
+        assert!(v.set_pixel_scale(f64::NAN).is_err());
+        assert!(v.set_pixel_scale(-1.0).is_err());
         assert_eq!(v.pixel_scale(), 2.0);
+        v.set_pixel_scale(f64::INFINITY).unwrap();
+        assert_eq!(v.pixel_scale(), f64::INFINITY);
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn basic_material_needs_a_diffuse_colour() {
-        // U-CG-10: an emissive-only material is refused.
+        // A missing diffuse colour is refused even when the others are given.
         assert_eq!(
             ColorEffect::basic_material(None, None, None, Some(Color::WHITE), 5.0, 1.0)
                 .unwrap_err()
@@ -474,10 +444,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
     fn placement_helper_defaults() {
-        // U-RND-CG-AXIS and U-RND-CG-SCALE.
-        assert_eq!(BillBoard::create(None).axis(), Vector3::Z);
-        assert!(ViewScale::create(0.0, Point3::ORIGIN).is_err());
+        // A new billboard has no axis; a view scale must be above 0.
+        assert_eq!(BillBoard::create(None).axis(), None);
+        assert_eq!(
+            ViewScale::create(0.0, Point3::ORIGIN)
+                .unwrap_err()
+                .code_value(),
+            3
+        );
     }
 }

@@ -1578,6 +1578,7 @@ impl Design {
                 centroid: *centroid,
                 axial_extent: *axial_extent,
                 edge_ids: edge_ids.clone(),
+                boundary: Vec::new(),
                 context: context.clone(),
             }),
             RefSpec::Edge {

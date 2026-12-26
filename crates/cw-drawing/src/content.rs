@@ -19,6 +19,9 @@ pub struct SheetContent {
     /// Dimensions.
     #[serde(default)]
     pub(crate) dimensions: Vec<crate::dimension::Dimension>,
+    /// Automatic dimensions the user deleted: auto-dimension never adds them again.
+    #[serde(default)]
+    pub(crate) deleted_automatic: Vec<crate::dimension::Dimension>,
     /// Tables.
     #[serde(default)]
     pub(crate) tables: Vec<crate::table::Table>,
@@ -93,6 +96,9 @@ impl crate::drawing::Drawing {
         }
         for d in &mut sheet.content.dimensions {
             d.id = EntityId(self.next());
+            d.remap_view(&map_view);
+        }
+        for d in &mut sheet.content.deleted_automatic {
             d.remap_view(&map_view);
         }
         for t in &mut sheet.content.tables {

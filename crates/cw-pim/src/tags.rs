@@ -8,6 +8,13 @@
 //!
 //! All lengths are in centimetres, the body files' model unit.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::asm_interface::TextIn;
+use crate::restore_context::RestoreContext;
+use crate::tag_info::TagInfo;
+
 use cw_math::Point3;
 
 /// Type name of the feature-face tag definition.
@@ -190,8 +197,11 @@ pub enum TagError {
     IntOutOfRange,
     /// A value in a text block could not be read.
     BadText,
-    /// A subtype was not closed before the record ended.
-    UnclosedSubtype,
+    /// A subtype reference names no restored subtype: negative, past the end of the
+    /// stream's subtype table, or a slot whose subtype is still being read.
+    BadSubtypeRef(i32),
+    /// A subtype that must close here (a null subtype or a reference) has no end byte.
+    MissingSubtypeEnd,
     /// A feature-face tag names a payload type this reader does not know. The original
     /// crashes on such a record; it is rejected here.
     UnknownPayload(Vec<u8>),
@@ -231,8 +241,14 @@ pub enum TagItem {
     /// An identifier or sub-identifier token, with its tag byte (written back through the
     /// identifier writer, which splits it at every `-`).
     Token(u8, Vec<u8>),
-    /// A nested subtype and its items.
-    Subtype(Vec<TagItem>),
+    /// A subtype object. A reference read from the stream points at the same object as
+    /// the subtype it refers to.
+    Subtype(Rc<Subtype>),
+    /// A null subtype (its name starts with `null`). Written back as start, `null`, end.
+    NullSubtype,
+    /// A subtype end that closed the list it was read in. Saves skip it: the subtype writer
+    /// writes its own end.
+    SubtypeEnd,
     /// A literal text block (a stray subtype end is kept as the text `}`).
     Text(Vec<u8>),
     /// A position.
@@ -247,11 +263,25 @@ pub enum TagItem {
     Int64(i64),
 }
 
-/// A writer for the binary item encoding.
+/// A subtype whose name has no reader here: its name and the items read for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subtype {
+    /// The subtype name (an identifier, sub-identifier parts joined by `-`).
+    pub name: Vec<u8>,
+    /// Its items, read by the same list routine as a record's items.
+    pub items: Vec<TagItem>,
+}
+
+/// The longest subtype identifier a reader accepts.
+pub const MAX_SUBTYPE_ID_BYTES: usize = 256;
+
+/// A writer for the binary item encoding. One writer is one save: the subtypes it has
+/// written are numbered in write order, and writing one again writes a reference.
 #[derive(Clone, Debug)]
 pub struct TagWriter {
     buf: Vec<u8>,
     format: StreamFormat,
+    subtypes: Vec<Rc<Subtype>>,
 }
 
 impl Default for TagWriter {
@@ -271,6 +301,7 @@ impl TagWriter {
         Self {
             buf: Vec::new(),
             format,
+            subtypes: Vec::new(),
         }
     }
 
@@ -391,13 +422,29 @@ impl TagWriter {
             TagItem::Token(tag, s) => {
                 self.write_identifier(s, if *tag == TAG_ID { 1 } else { 2 })?
             }
-            TagItem::Subtype(items) => {
+            TagItem::Subtype(subtype) => {
                 self.buf.push(TAG_SUBTYPE_START);
-                for i in items {
-                    self.write_item(i)?;
+                match self.subtypes.iter().position(|s| Rc::ptr_eq(s, subtype)) {
+                    Some(index) => {
+                        self.write_identifier(b"ref", 1)?;
+                        self.write_int(index as i32);
+                    }
+                    None => {
+                        self.subtypes.push(Rc::clone(subtype));
+                        self.write_identifier(&subtype.name, 1)?;
+                        for i in &subtype.items {
+                            self.write_item(i)?;
+                        }
+                    }
                 }
                 self.buf.push(TAG_SUBTYPE_END);
             }
+            TagItem::NullSubtype => {
+                self.buf.push(TAG_SUBTYPE_START);
+                self.write_identifier(b"null", 1)?;
+                self.buf.push(TAG_SUBTYPE_END);
+            }
+            TagItem::SubtypeEnd => {}
             TagItem::Text(t) => {
                 let t = until_zero(t);
                 self.buf.push(TAG_TEXT);
@@ -548,8 +595,7 @@ pub fn scan_double(s: &[u8]) -> Option<(f64, usize)> {
     {
         return Some((signed(v), sign_len + 2 + used));
     }
-    let (v, used) = crate::cjson::strtod_prefix(body)?;
-    Some((signed(v), sign_len + used))
+    crate::cjson::strtod_prefix(s)
 }
 
 fn scan_hex(s: &[u8]) -> Option<(f64, usize)> {
@@ -607,12 +653,16 @@ fn scan_hex(s: &[u8]) -> Option<(f64, usize)> {
 /// A reader for the binary item encoding. Typed reads also accept values from a literal
 /// text block (tag 0x12) that precedes them: blank blocks are skipped, and a non-blank
 /// block feeds the following typed reads until it is used up.
+///
+/// One reader is one restore: it keeps the table of subtypes restored so far, which
+/// references (`ref` subtypes) index.
 #[derive(Clone, Debug)]
 pub struct TagReader<'a> {
     buf: &'a [u8],
     pos: usize,
     format: StreamFormat,
     text: Option<TextBlock>,
+    subtypes: Vec<Option<Rc<Subtype>>>,
 }
 
 impl<'a> TagReader<'a> {
@@ -628,6 +678,7 @@ impl<'a> TagReader<'a> {
             pos: 0,
             format,
             text: None,
+            subtypes: Vec::new(),
         }
     }
 
@@ -837,9 +888,70 @@ impl<'a> TagReader<'a> {
         })
     }
 
-    /// Reads one item of the generic reader. `None` when the byte ends the item list: the
-    /// end-of-record byte or any byte the reader does not know (0 or above 0x17), which is
-    /// consumed all the same.
+    /// Reads an identifier: sub-identifier parts joined by `-`, ending with an identifier.
+    /// Longer than [`MAX_SUBTYPE_ID_BYTES`] fails.
+    fn read_id(&mut self) -> Result<Vec<u8>, TagError> {
+        let mut id = Vec::new();
+        loop {
+            let tag = self.tag()?;
+            if tag != TAG_ID && tag != TAG_SUB_ID {
+                return Err(TagError::UnexpectedTag {
+                    expected: TAG_ID,
+                    got: tag,
+                });
+            }
+            let len = usize::from(self.take(1)?[0]);
+            id.extend_from_slice(until_zero(self.take(len)?));
+            if id.len() > MAX_SUBTYPE_ID_BYTES {
+                return Err(TagError::TokenTooLong);
+            }
+            if tag == TAG_ID {
+                return Ok(id);
+            }
+            id.push(b'-');
+        }
+    }
+
+    fn subtype_end(&mut self) -> Result<(), TagError> {
+        match self.tag()? {
+            TAG_SUBTYPE_END => Ok(()),
+            _ => Err(TagError::MissingSubtypeEnd),
+        }
+    }
+
+    /// Reads the subtype after a start byte: a `null` name closes at once and yields no
+    /// object; `ref` reads an index into this restore's subtype table and closes; any other
+    /// name reserves the next table slot, then reads its items with the list routine (which
+    /// reads no separate end).
+    fn dispatch_subtype(&mut self) -> Result<TagItem, TagError> {
+        let name = self.read_id()?;
+        if name.starts_with(b"null") {
+            self.subtype_end()?;
+            return Ok(TagItem::NullSubtype);
+        }
+        if name == b"ref" {
+            let index = self.read_int()?;
+            self.subtype_end()?;
+            let found = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.subtypes.get(i))
+                .and_then(Option::clone);
+            return found
+                .map(TagItem::Subtype)
+                .ok_or(TagError::BadSubtypeRef(index));
+        }
+        let slot = self.subtypes.len();
+        self.subtypes.push(None);
+        let items = self.read_list()?;
+        let subtype = Rc::new(Subtype { name, items });
+        self.subtypes[slot] = Some(Rc::clone(&subtype));
+        Ok(TagItem::Subtype(subtype))
+    }
+
+    /// Reads one item. `None` when the byte ends the item list: the end-of-record byte or
+    /// any byte the reader does not know (0 or above 0x17), which is consumed all the same.
+    /// A subtype end is returned as [`TagItem::SubtypeEnd`]; the list routine decides what
+    /// it means.
     fn generic_item(&mut self) -> Result<Option<TagItem>, TagError> {
         let tag = self.tag()?;
         Ok(Some(match tag {
@@ -857,24 +969,8 @@ impl<'a> TagReader<'a> {
                 let len = usize::from(self.take(1)?[0]);
                 TagItem::Token(tag, until_zero(self.take(len)?).to_vec())
             }
-            TAG_SUBTYPE_START => {
-                let mut items = Vec::new();
-                loop {
-                    match self.peek_tag() {
-                        Some(TAG_SUBTYPE_END) => {
-                            self.pos += 1;
-                            break;
-                        }
-                        None => return Err(TagError::UnclosedSubtype),
-                        Some(_) => match self.generic_item()? {
-                            Some(i) => items.push(i),
-                            None => return Err(TagError::UnclosedSubtype),
-                        },
-                    }
-                }
-                TagItem::Subtype(items)
-            }
-            TAG_SUBTYPE_END => TagItem::Text(b"}".to_vec()),
+            TAG_SUBTYPE_START => self.dispatch_subtype()?,
+            TAG_SUBTYPE_END => TagItem::SubtypeEnd,
             TAG_TEXT => TagItem::Text(until_zero(&self.text_block()?).to_vec()),
             TAG_POSITION => TagItem::Position(self.triple()?),
             TAG_VECTOR => TagItem::Vector(self.triple()?),
@@ -890,20 +986,39 @@ impl<'a> TagReader<'a> {
         self.generic_item()
     }
 
-    /// Reads every item up to the byte that ends the list (the end-of-record byte or an
-    /// unknown byte) and consumes that byte.
-    pub fn read_items_to_end(&mut self) -> Result<Vec<TagItem>, TagError> {
-        self.text = None;
+    /// The list routine: reads items until the byte that ends the list (the end-of-record
+    /// byte or an unknown byte, consumed). It counts the subtype starts and ends it meets:
+    /// an end that does not outnumber the starts is kept as [`TagItem::SubtypeEnd`] and
+    /// stops the list; any other end becomes the text `}` and reading goes on.
+    fn read_list(&mut self) -> Result<Vec<TagItem>, TagError> {
         let mut items = Vec::new();
+        let (mut starts, mut ends) = (0usize, 0usize);
         loop {
             if self.peek_tag().is_none() {
                 return Err(TagError::MissingEnd);
             }
-            match self.read_item()? {
-                Some(item) => items.push(item),
+            if self.peek_tag() == Some(TAG_SUBTYPE_START) {
+                starts += 1;
+            }
+            match self.generic_item()? {
                 None => return Ok(items),
+                Some(TagItem::SubtypeEnd) => {
+                    ends += 1;
+                    if ends <= starts {
+                        items.push(TagItem::SubtypeEnd);
+                        return Ok(items);
+                    }
+                    items.push(TagItem::Text(b"}".to_vec()));
+                }
+                Some(item) => items.push(item),
             }
         }
+    }
+
+    /// Reads a record's remaining items with the list routine.
+    pub fn read_items_to_end(&mut self) -> Result<Vec<TagItem>, TagError> {
+        self.text = None;
+        self.read_list()
     }
 }
 
@@ -1505,7 +1620,10 @@ impl MaterialAttribDef {
 // ---------------------------------------------------------------------------
 
 /// One naming entry of a naming tag.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Equality compares the stored ids and operations; the partial-matching mark is not
+/// part of it.
+#[derive(Clone, Debug, Default)]
 pub struct TagData {
     /// The name bytes as kept: never past the first zero byte of what was read.
     pub primary_id: Vec<u8>,
@@ -1518,6 +1636,56 @@ pub struct TagData {
     pub operation_ids: Vec<i32>,
     /// The approach id.
     pub approach_id: i32,
+    /// Set on a survivor entry when an optimised pattern merge folds a partial match into
+    /// it. It lives only in memory: copies carry it, but it is never saved, restored,
+    /// compared or ordered on, and nothing reads it.
+    pub partial_matching: bool,
+}
+
+/// The process-wide reparent operation ids naming entries are compared with.
+static REPARENT_OPERATION_IDS: std::sync::RwLock<BTreeSet<u64>> =
+    std::sync::RwLock::new(BTreeSet::new());
+
+impl PartialEq for TagData {
+    /// Equal secondary ids, approach ids and names, and either equal operation lists or
+    /// one reparent operation id present (as a non-negative id) in both lists.
+    fn eq(&self, other: &Self) -> bool {
+        if self.secondary_id != other.secondary_id
+            || self.approach_id != other.approach_id
+            || self.primary_id_len != other.primary_id_len
+            || self.primary_id != other.primary_id
+        {
+            return false;
+        }
+        if self.operation_ids == other.operation_ids {
+            return true;
+        }
+        let reparent = REPARENT_OPERATION_IDS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let holds = |ops: &[i32], id: u64| ops.iter().any(|&op| op >= 0 && op as u64 == id);
+        reparent
+            .iter()
+            .any(|&id| holds(&self.operation_ids, id) && holds(&other.operation_ids, id))
+    }
+}
+
+/// Sets the reparent operation ids for as long as it lives, and clears them when dropped.
+#[derive(Debug)]
+pub struct ReparentOperationIdsScope(());
+
+impl ReparentOperationIdsScope {
+    /// Sets the reparent operation ids to `ids`.
+    pub fn new(ids: &BTreeSet<u64>) -> Self {
+        TagData::set_reparent_operation_ids(ids);
+        Self(())
+    }
+}
+
+impl Drop for ReparentOperationIdsScope {
+    fn drop(&mut self) {
+        TagData::clear_reparent_operation_ids();
+    }
 }
 
 /// Converts the version-1 double form of a primary id to its integer: truncation toward
@@ -1552,7 +1720,165 @@ impl TagData {
             secondary_id,
             operation_ids,
             approach_id,
+            partial_matching: false,
         }
+    }
+
+    /// Replaces the process-wide reparent operation ids.
+    pub fn set_reparent_operation_ids(ids: &BTreeSet<u64>) {
+        *REPARENT_OPERATION_IDS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ids.clone();
+    }
+
+    /// Clears the process-wide reparent operation ids.
+    pub fn clear_reparent_operation_ids() {
+        REPARENT_OPERATION_IDS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Whether any reparent operation ids are set.
+    pub fn has_reparent_operation_ids() -> bool {
+        !REPARENT_OPERATION_IDS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// The primary id.
+    pub fn get_primary_id(&self) -> &[u8] {
+        &self.primary_id
+    }
+
+    /// Replaces the primary id; the stored length becomes its length.
+    pub fn set_primary_id(&mut self, id: &[u8]) {
+        self.primary_id = id.to_vec();
+        self.primary_id_len = id.len() as i32;
+    }
+
+    /// The secondary id.
+    pub fn get_secondary_id(&self) -> i32 {
+        self.secondary_id
+    }
+
+    /// Sets the secondary id.
+    pub fn set_secondary_id(&mut self, id: i32) {
+        self.secondary_id = id;
+    }
+
+    /// The approach id.
+    pub fn get_approach_id(&self) -> i32 {
+        self.approach_id
+    }
+
+    /// Sets the approach id.
+    pub fn set_approach_id(&mut self, id: i32) {
+        self.approach_id = id;
+    }
+
+    /// The operation ids.
+    pub fn get_operation_ids(&self) -> &[i32] {
+        &self.operation_ids
+    }
+
+    /// Replaces the operation ids.
+    pub fn set_operation_id(&mut self, ids: &[i32]) {
+        self.operation_ids = ids.to_vec();
+    }
+
+    /// Whether the partial-matching mark is set.
+    pub fn is_partial_matching_on(&self) -> bool {
+        self.partial_matching
+    }
+
+    /// Sets the partial-matching mark.
+    pub fn set_partial_matching(&mut self, on: bool) {
+        self.partial_matching = on;
+    }
+
+    /// Adds an operation id at the end of the list (despite the name).
+    pub fn prepend_operation_id(&mut self, id: i32) {
+        self.operation_ids.push(id);
+    }
+
+    /// Removes the first occurrence of an operation id.
+    pub fn strip_operation_id(&mut self, id: i32) {
+        if let Some(i) = self.operation_ids.iter().position(|&op| op == id) {
+            self.operation_ids.remove(i);
+        }
+    }
+
+    /// Replaces every occurrence of `from` with `to`.
+    pub fn update_operation_id(&mut self, from: i32, to: i32) {
+        for op in &mut self.operation_ids {
+            if *op == from {
+                *op = to;
+            }
+        }
+    }
+
+    /// Maps each operation id by its magnitude, keeping its sign; ids with no mapping are
+    /// left as they are.
+    pub fn update_operation_ids(&mut self, map: &BTreeMap<i32, i32>) {
+        for op in &mut self.operation_ids {
+            if let Some(&to) = map.get(&op.wrapping_abs()) {
+                *op = if *op < 0 { to.wrapping_neg() } else { to };
+            }
+        }
+    }
+
+    /// Replaces the primary id with `to` when it equals `from`.
+    pub fn update_primary_id(&mut self, from: &[u8], to: &[u8]) {
+        if self.primary_id_len as usize == from.len() && self.primary_id == from {
+            self.set_primary_id(to);
+        }
+    }
+
+    /// Replaces the primary id by the first pair whose first part equals it.
+    pub fn update_primary_id_pairs(&mut self, pairs: &[(Vec<u8>, Vec<u8>)]) {
+        let len = self.primary_id_len as usize;
+        if let Some((_, to)) = pairs
+            .iter()
+            .find(|(from, _)| from.len() == len && *from == self.primary_id)
+        {
+            self.set_primary_id(&to.clone());
+        }
+    }
+
+    /// The entry order: name length, the name's bytes as signed values, the secondary id,
+    /// the approach id, the operation-id count, then the operation ids in turn.
+    pub fn less_than(&self, other: &Self) -> bool {
+        if self.primary_id_len != other.primary_id_len {
+            return (self.primary_id_len as u32) < (other.primary_id_len as u32);
+        }
+        for (x, y) in self.primary_id.iter().zip(&other.primary_id) {
+            if (*x as i8) != (*y as i8) {
+                return (*x as i8) < (*y as i8);
+            }
+        }
+        if self.secondary_id != other.secondary_id {
+            return self.secondary_id < other.secondary_id;
+        }
+        if self.approach_id != other.approach_id {
+            return self.approach_id < other.approach_id;
+        }
+        let (a, b) = (&self.operation_ids, &other.operation_ids);
+        if a.len() != b.len() {
+            return a.len() < b.len();
+        }
+        for (x, y) in a.iter().zip(b) {
+            if x != y {
+                return x < y;
+            }
+        }
+        false
+    }
+
+    /// Neither equal nor ordered before.
+    pub fn greater_than(&self, other: &Self) -> bool {
+        self != other && !self.less_than(other)
     }
 
     /// Writes the stored primary id length, the primary id (up to its first zero byte),
@@ -1606,59 +1932,187 @@ impl TagData {
         Ok(tag)
     }
 
-    /// Writes the entry in the tracking-recipe form (not used in body files): the primary id
-    /// as a length and that many raw bytes, the secondary id, the operation-id count and the
-    /// ids as one raw block, then the approach id when the recipe version is above 2. Raw
-    /// blocks are little-endian.
-    pub fn save_recipe(&self, out: &mut Vec<u8>, recipe_version: i32) {
-        out.extend_from_slice(&(self.primary_id.len() as i32).to_le_bytes());
-        out.extend_from_slice(&self.primary_id);
-        out.extend_from_slice(&self.secondary_id.to_le_bytes());
-        out.extend_from_slice(&(self.operation_ids.len() as i32).to_le_bytes());
-        for id in &self.operation_ids {
-            out.extend_from_slice(&id.to_le_bytes());
-        }
-        if recipe_version > 2 {
-            out.extend_from_slice(&self.approach_id.to_le_bytes());
-        }
+    /// A diagnostic description: the primary id, secondary id, approach id and operation
+    /// ids, one per line.
+    pub fn debug(&self) -> String {
+        let ops: Vec<String> = self.operation_ids.iter().map(i32::to_string).collect();
+        format!(
+            "\tprimary id: {}\n\tsecondary id: {}\n\tapproach id: {}\n\toperations: [ {} ]\n",
+            String::from_utf8_lossy(&self.primary_id),
+            self.secondary_id,
+            self.approach_id,
+            ops.join(" ")
+        )
     }
 
-    /// Reads the tracking-recipe form; a primary id length or operation count of zero or
-    /// below reads nothing. Returns the entry and the bytes consumed.
-    pub fn restore_recipe(bytes: &[u8], recipe_version: i32) -> Result<(Self, usize), TagError> {
-        let mut pos = 0usize;
-        let int = |pos: &mut usize| -> Result<i32, TagError> {
-            let b = bytes.get(*pos..*pos + 4).ok_or(TagError::Truncated)?;
-            *pos += 4;
-            Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let len = int(&mut pos)?.max(0) as usize;
-        let primary_id = bytes
-            .get(pos..pos + len)
-            .ok_or(TagError::Truncated)?
-            .to_vec();
-        pos += len;
-        let secondary_id = int(&mut pos)?;
-        let count = int(&mut pos)?.max(0);
-        let mut operation_ids = Vec::new();
-        for _ in 0..count {
-            operation_ids.push(int(&mut pos)?);
+    /// Appends a one-line description: the primary id's bytes, the secondary id, the
+    /// approach id and each operation id followed by a comma, ending in a line break.
+    pub fn debug_output(&self, out: &mut String) {
+        out.push_str("primary=");
+        out.push_str(&String::from_utf8_lossy(&self.primary_id));
+        out.push_str(&format!(
+            " secondary={} approach={} ops=[",
+            self.secondary_id, self.approach_id
+        ));
+        for op in &self.operation_ids {
+            out.push_str(&format!("{op},"));
         }
-        let approach_id = if recipe_version > 2 {
-            int(&mut pos)?
+        out.push_str("]\n");
+    }
+
+    /// Appends the text form: the name length, each name byte as it is, the secondary id,
+    /// the operation-id count, each operation id, then the approach id, every value led
+    /// by a space. Always succeeds.
+    pub fn save_to_string(&self, out: &mut Vec<u8>) -> bool {
+        out.extend_from_slice(format!(" {}", self.primary_id.len()).as_bytes());
+        for &b in &self.primary_id {
+            out.push(b' ');
+            out.push(b);
+        }
+        out.extend_from_slice(
+            format!(" {} {}", self.secondary_id, self.operation_ids.len()).as_bytes(),
+        );
+        for op in &self.operation_ids {
+            out.extend_from_slice(format!(" {op}").as_bytes());
+        }
+        out.extend_from_slice(format!(" {}", self.approach_id).as_bytes());
+        true
+    }
+
+    /// Reads the text form written with a format version into this entry, by the rules of
+    /// a C++ input stream.
+    ///
+    /// - version 1: an unsigned 64-bit id, whose decimal text becomes the name, then the
+    ///   secondary id;
+    /// - otherwise: a name length (starting from the current one; a negative length is an
+    ///   error), that many bytes, each after skipped whitespace, then the secondary id;
+    /// - an operation-id count (starting from the current one) and, when above zero, that
+    ///   many ids. When the context asks for repair, an id below 300 in magnitude marks
+    ///   the context and is joined with the next separator and number as `id × 1000 +
+    ///   number`;
+    /// - version 1 then reads and drops one integer; version 3 and up read the approach id.
+    ///
+    /// Always succeeds otherwise.
+    pub fn restore_from_string(
+        &mut self,
+        t: &mut TextIn<'_>,
+        version: i32,
+        ctx: &mut RestoreContext,
+    ) -> Result<bool, TagError> {
+        if version == 1 {
+            let mut id = 0u64;
+            t.read_u64(&mut id);
+            t.read_i32(&mut self.secondary_id);
+            self.set_primary_id(id.to_string().as_bytes());
         } else {
-            0
-        };
-        Ok((
-            Self {
-                primary_id_len: primary_id.len() as i32,
-                primary_id,
-                secondary_id,
-                operation_ids,
-                approach_id,
-            },
-            pos,
-        ))
+            let mut len = self.primary_id.len() as i32;
+            t.read_i32(&mut len);
+            let len = usize::try_from(len).map_err(|_| TagError::NegativeCount)?;
+            self.primary_id.resize(len, 0);
+            self.primary_id_len = len as i32;
+            let mut c = 0u8;
+            for slot in &mut self.primary_id {
+                t.read_char(&mut c);
+                *slot = c;
+            }
+            t.read_i32(&mut self.secondary_id);
+        }
+        let mut count = self.operation_ids.len() as i32;
+        t.read_i32(&mut count);
+        if count > 0 {
+            self.operation_ids.resize(count as usize, 0);
+            for slot in &mut self.operation_ids {
+                let mut op = 0i32;
+                t.read_i32(&mut op);
+                if ctx.need_repair_oper_id_on_load() && op.wrapping_abs() < 300 {
+                    ctx.set_detected_bad_oper_id(true);
+                    let mut sep = 0u8;
+                    t.read_char(&mut sep);
+                    let mut low = 0i32;
+                    t.read_i32(&mut low);
+                    op = op.wrapping_mul(1000).wrapping_add(low);
+                }
+                *slot = op;
+            }
+        }
+        if version == 1 {
+            let mut dropped = 0i32;
+            t.read_i32(&mut dropped);
+        } else if version >= 3 {
+            t.read_i32(&mut self.approach_id);
+        }
+        Ok(true)
+    }
+
+    /// Writes the entry to a recipe stream: the name length, the name as raw bytes, the
+    /// secondary id, the operation-id count, the operation ids as one raw block
+    /// (little-endian, only when there are any), then the approach id.
+    pub fn save_recipe(&self, stream: &mut dyn IRecipeStream) {
+        stream.write_int(self.primary_id.len() as i32);
+        stream.write_bytes(&self.primary_id);
+        stream.write_int(self.secondary_id);
+        let count = self.operation_ids.len() as i32;
+        stream.write_int(count);
+        if count > 0 {
+            let raw: Vec<u8> = self
+                .operation_ids
+                .iter()
+                .flat_map(|id| id.to_le_bytes())
+                .collect();
+            stream.write_bytes(&raw);
+        }
+        stream.write_int(self.approach_id);
+    }
+
+    /// Reads the entry from a recipe stream into this one: a name length (zero or below
+    /// reads an empty name) and that many raw bytes, the secondary id, the operation-id
+    /// count (zero or below clears the list) and that many ids as one raw block, then the
+    /// approach id when the stream's version is above 2.
+    pub fn restore_recipe(&mut self, stream: &mut dyn IRecipeStream) {
+        let mut len = 0i32;
+        stream.read_int(&mut len);
+        let len = len.max(0) as usize;
+        self.primary_id = vec![0; len];
+        stream.read_bytes(&mut self.primary_id);
+        self.primary_id_len = len as i32;
+        stream.read_int(&mut self.secondary_id);
+        let mut count = 0i32;
+        stream.read_int(&mut count);
+        if count < 1 {
+            self.operation_ids.clear();
+        } else {
+            let mut raw = vec![0u8; count as usize * 4];
+            stream.read_bytes(&mut raw);
+            self.operation_ids = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c))
+                .collect();
+        }
+        if stream.version() > 2 {
+            stream.read_int(&mut self.approach_id);
+        }
+    }
+}
+
+/// The stream tracking recipes are saved to and restored from. The design data model
+/// supplies it; each read leaves its target unchanged when it fails.
+pub trait IRecipeStream {
+    /// Reads a signed 32-bit value.
+    fn read_int(&mut self, value: &mut i32);
+    /// Writes a signed 32-bit value.
+    fn write_int(&mut self, value: i32);
+    /// Reads raw bytes into the buffer; whether all were read.
+    fn read_bytes(&mut self, buf: &mut [u8]) -> bool;
+    /// Writes raw bytes; whether all were written.
+    fn write_bytes(&mut self, bytes: &[u8]) -> bool;
+    /// The version of the recipe being read.
+    fn version(&self) -> u32;
+    /// Reads a version value.
+    fn read_version(&mut self, version: &mut i32) -> bool {
+        self.read_int(version);
+        true
     }
 }
 
@@ -1675,7 +2129,7 @@ pub struct GenericTagAttribDef {
     /// The shared string; `None` until set or generated.
     pub shared_string: Option<Vec<u8>>,
     /// The naming entries.
-    pub tag_info: Vec<TagData>,
+    pub tag_info: TagInfo,
 }
 
 impl Default for GenericTagAttribDef {
@@ -1684,12 +2138,95 @@ impl Default for GenericTagAttribDef {
             version: GENERIC_TAG_ATTRIB_DEF_VERSION,
             base_tag_id: -1,
             shared_string: None,
-            tag_info: Vec::new(),
+            tag_info: TagInfo::new(),
         }
     }
 }
 
 impl GenericTagAttribDef {
+    /// The definition's type name.
+    pub fn name() -> &'static str {
+        GENERIC_TAG_ATTRIB_DEF
+    }
+
+    /// The version a new or restored definition carries.
+    pub fn get_latest_version() -> i32 {
+        GENERIC_TAG_ATTRIB_DEF_VERSION
+    }
+
+    /// The check sum: the version plus the base tag id.
+    pub fn check_sum(&self) -> i32 {
+        self.version.wrapping_add(self.base_tag_id)
+    }
+
+    /// The naming information.
+    pub fn get_tag_info(&self) -> &TagInfo {
+        &self.tag_info
+    }
+
+    /// Replaces the naming information.
+    pub fn set_tag_info(&mut self, info: TagInfo) {
+        self.tag_info = info;
+    }
+
+    /// The first entry's primary id; empty without entries.
+    pub fn get_first_primary_id(&self) -> Vec<u8> {
+        self.tag_info
+            .first()
+            .map(|e| e.primary_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// The first entry's primary id, secondary id, approach id and operation ids. Without
+    /// entries only the secondary id is set, to −1; the others keep what they held.
+    pub fn get_first_ids(
+        &self,
+        primary_id: &mut Vec<u8>,
+        secondary_id: &mut i32,
+        approach_id: &mut i32,
+        operation_ids: &mut Vec<i32>,
+    ) {
+        *secondary_id = -1;
+        if let Some(e) = self.tag_info.first() {
+            primary_id.clone_from(&e.primary_id);
+            *secondary_id = e.secondary_id;
+            *approach_id = e.approach_id;
+            operation_ids.clone_from(&e.operation_ids);
+        }
+    }
+
+    /// Adds `id` (negated with `negate`) at the end of every entry's operation ids;
+    /// `false`, changing nothing, unless `id` is positive.
+    pub fn prepend_operation_id(&mut self, id: i32, negate: bool) -> bool {
+        if id < 1 {
+            return false;
+        }
+        self.tag_info
+            .prepend_operation_id(if negate { -id } else { id });
+        true
+    }
+
+    /// Whether the tag is copied when the kernel copies its owner; the installed copy
+    /// callback decides, and without one it is.
+    pub fn copyable(&self) -> bool {
+        crate::copy_callback::naming_tag_copyable()
+    }
+
+    /// Moves each of `ids` to the end of every entry's operation ids, negated first when
+    /// `negate` is set. `false` when `ids` is empty.
+    pub fn prepend_operation_ids(&mut self, ids: &[i32], negate: bool) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        if negate {
+            let negated: Vec<i32> = ids.iter().map(|id| id.wrapping_neg()).collect();
+            self.tag_info.prepend_operation_ids(&negated);
+        } else {
+            self.tag_info.prepend_operation_ids(ids);
+        }
+        true
+    }
+
     /// Sets the shared string to [`GENERIC_TAG_SHARED_STRING`] when it is missing or empty;
     /// an existing shared string is kept.
     pub fn generate_shared_string(&mut self) {
@@ -1713,11 +2250,7 @@ impl GenericTagAttribDef {
         writer.write_int(self.version);
         writer.write_int(self.base_tag_id);
         writer.write_str(self.shared_string_for_save())?;
-        writer.write_int(self.tag_info.len() as i32);
-        for tag in &self.tag_info {
-            tag.save(writer)?;
-        }
-        Ok(())
+        self.tag_info.save(writer)
     }
 
     /// Reads the base part and the entries, keeping the shared string exactly as stored
@@ -1727,11 +2260,8 @@ impl GenericTagAttribDef {
         let _stored_version = reader.read_int()?;
         let base_tag_id = reader.read_int()?;
         let shared_string = Some(reader.read_str()?);
-        let count = usize::try_from(reader.read_int()?).map_err(|_| TagError::NegativeCount)?;
-        let mut tag_info = Vec::new();
-        for _ in 0..count {
-            tag_info.push(TagData::restore(reader, outer_version)?);
-        }
+        let mut tag_info = TagInfo::new();
+        tag_info.restore(reader, outer_version)?;
         Ok(Self {
             version: GENERIC_TAG_ATTRIB_DEF_VERSION,
             base_tag_id,
@@ -1923,6 +2453,15 @@ impl CustomAttribute {
     /// The association tag cannot be written (a body save leaves it out).
     pub fn write(&self, writer: &mut TagWriter) -> Result<(), TagError> {
         let mut body = TagWriter::with_format(writer.format);
+        body.subtypes = std::mem::take(&mut writer.subtypes);
+        let result = self.write_body(&mut body);
+        writer.subtypes = std::mem::take(&mut body.subtypes);
+        result?;
+        writer.buf.extend_from_slice(body.as_slice());
+        Ok(())
+    }
+
+    fn write_body(&self, body: &mut TagWriter) -> Result<(), TagError> {
         match self {
             Self::Association(_) => return Err(TagError::NotSavable),
             Self::Unregistered { name, items } => {
@@ -1935,18 +2474,17 @@ impl CustomAttribute {
                 body.write_str(registered.type_name())?;
                 body.write_int(registered.outer_version().unwrap_or_default());
                 match registered {
-                    Self::Feature(d) => d.save(&mut body)?,
-                    Self::Pattern(d) => d.save(&mut body),
-                    Self::Material(d) => d.save(&mut body)?,
-                    Self::GenericTag(d) => d.save(&mut body)?,
-                    Self::Timestamp(d) => d.save(&mut body),
-                    Self::Tracked(d) => d.save(&mut body),
+                    Self::Feature(d) => d.save(body)?,
+                    Self::Pattern(d) => d.save(body),
+                    Self::Material(d) => d.save(body)?,
+                    Self::GenericTag(d) => d.save(body)?,
+                    Self::Timestamp(d) => d.save(body),
+                    Self::Tracked(d) => d.save(body),
                     Self::Association(_) | Self::Unregistered { .. } => {}
                 }
             }
         }
         body.end();
-        writer.buf.extend_from_slice(body.as_slice());
         Ok(())
     }
 
@@ -1974,7 +2512,7 @@ impl CustomAttribute {
                 reader.read_int()?;
                 Self::Material(MaterialAttribDef::restore(reader)?)
             }
-            GENERIC_TAG_ATTRIB_DEF => {
+            _ if GenericTagAttribDefSavres::is_registered(&name) => {
                 let outer = reader.read_int()?;
                 Self::GenericTag(GenericTagAttribDef::restore(reader, outer)?)
             }
@@ -2003,9 +2541,78 @@ impl CustomAttribute {
     }
 }
 
+/// The names the naming-tag reader is registered under, beyond its own type name, which
+/// the interface registers at start-up.
+static SAVRES_NAMES: std::sync::Mutex<BTreeSet<Vec<u8>>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The reader and writer of naming tags in body files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenericTagAttribDefSavres;
+
+impl GenericTagAttribDefSavres {
+    /// Registers the naming-tag reader under `name`; earlier names stay registered.
+    pub fn set_savres_def(name: &[u8]) {
+        SAVRES_NAMES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_vec());
+    }
+
+    /// Whether the naming-tag reader is registered under `name`.
+    pub fn is_registered(name: &[u8]) -> bool {
+        name == GENERIC_TAG_ATTRIB_DEF.as_bytes()
+            || SAVRES_NAMES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(name)
+    }
+
+    /// Restores a naming tag for the attribute on `owner` and reports it as added. Without
+    /// an owning attribute nothing is read and the answer is `None`.
+    pub fn restore(
+        reader: &mut TagReader<'_>,
+        outer_version: i32,
+        owner: Option<crate::topology::EntityId>,
+        notify: &mut dyn crate::topology::TagNotifications,
+    ) -> Result<Option<GenericTagAttribDef>, TagError> {
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let def = GenericTagAttribDef::restore(reader, outer_version)?;
+        notify.naming_added(owner, Some(&def));
+        Ok(Some(def))
+    }
+
+    /// Saves `attribute` when it is a naming tag; `false`, writing nothing, otherwise.
+    pub fn save(attribute: &CustomAttribute, writer: &mut TagWriter) -> Result<bool, TagError> {
+        match attribute {
+            CustomAttribute::GenericTag(def) => {
+                def.save(writer)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_partial_matching_mark_is_not_compared_or_saved() {
+        let plain = TagData::new(b"7", 2, vec![1, -3], 0);
+        let mut marked = plain.clone();
+        marked.partial_matching = true;
+        assert_eq!(plain, marked);
+        assert!(marked.clone().partial_matching, "copies carry the mark");
+        let bytes = |t: &TagData| {
+            let mut w = TagWriter::new();
+            t.save(&mut w).unwrap();
+            w.into_bytes()
+        };
+        assert_eq!(bytes(&plain), bytes(&marked));
+    }
 
     fn ints(values: &[i32]) -> Vec<u8> {
         let mut w = TagWriter::new();
@@ -2242,6 +2849,9 @@ mod tests {
         assert!(scan_double(b"nan(abc)").unwrap().0.is_nan());
         assert_eq!(scan_double(b"nan(abc)").unwrap().1, 8);
         assert_eq!(scan_double(b"x"), None);
+        // Only one sign is accepted.
+        assert_eq!(scan_double(b"--5"), None);
+        assert_eq!(scan_double(b"+-5"), None);
     }
 
     #[test]
@@ -2255,7 +2865,6 @@ mod tests {
         input.extend_from_slice(&[TAG_ENTITY_PTR, 5, 0, 0, 0]);
         input.extend_from_slice(&[TAG_ID, 3, b'a', b'-', b'b']);
         input.extend_from_slice(&[TAG_SUB_ID, 1, b'c']);
-        input.extend_from_slice(&[TAG_SUBTYPE_START, TAG_INT, 4, 0, 0, 0, TAG_SUBTYPE_END]);
         input.extend_from_slice(&[TAG_TEXT, 2, 0, 0, 0, b'h', b'i']);
         input.push(TAG_VECTOR);
         for d in [1.0f64, 2.0, 3.0] {
@@ -2276,7 +2885,7 @@ mod tests {
             panic!("not kept")
         };
         assert_eq!(name, b"x");
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 14);
 
         let mut expected = vec![TAG_SHORT_STR, 1, b'x'];
         expected.extend_from_slice(&[TAG_BYTE, 0x80]);
@@ -2287,7 +2896,6 @@ mod tests {
         expected.extend_from_slice(&[TAG_ENTITY_PTR, 5, 0, 0, 0]);
         expected.extend_from_slice(&[TAG_SUB_ID, 1, b'a', TAG_ID, 1, b'b']);
         expected.extend_from_slice(&[TAG_SUB_ID, 1, b'c']);
-        expected.extend_from_slice(&[TAG_SUBTYPE_START, TAG_INT, 4, 0, 0, 0, TAG_SUBTYPE_END]);
         expected.extend_from_slice(&[TAG_TEXT, 2, 0, 0, 0, b'h', b'i']);
         expected.push(TAG_VECTOR);
         for d in [1.0f64, 2.0, 3.0] {
@@ -2303,6 +2911,126 @@ mod tests {
         expected.extend_from_slice(&[TAG_SHORT_STR, 3, b'a', b'b', b'c']);
         expected.push(TAG_END);
         assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    fn id(name: &[u8]) -> Vec<u8> {
+        let mut w = TagWriter::new();
+        w.write_identifier(name, 1).unwrap();
+        w.into_bytes()
+    }
+
+    #[test]
+    fn a_named_subtype_reads_its_items_with_the_list_routine() {
+        // Its own end outnumbers the starts in its list, so it becomes the text `}` and
+        // the subtype's list runs on to the record end, which it consumes.
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        bytes.extend(id(b"cone-surface"));
+        bytes.extend(ints(&[4]));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.extend(ints(&[5]));
+        bytes.push(TAG_END);
+        bytes.push(TAG_END);
+        let back = CustomAttribute::from_bytes(&bytes).unwrap();
+        let CustomAttribute::Unregistered { items, .. } = &back else {
+            panic!("not kept")
+        };
+        let [TagItem::Subtype(sub)] = items.as_slice() else {
+            panic!("{items:?}")
+        };
+        assert_eq!(sub.name, b"cone-surface");
+        assert_eq!(
+            sub.items,
+            vec![
+                TagItem::Int(4),
+                TagItem::Text(b"}".to_vec()),
+                TagItem::Int(5)
+            ]
+        );
+        // Written back: start, name, items (the `}` as a text item), end.
+        let mut expected = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        expected.extend(id(b"cone-surface"));
+        expected.extend(ints(&[4]));
+        expected.extend_from_slice(&[TAG_TEXT, 1, 0, 0, 0, b'}']);
+        expected.extend(ints(&[5]));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    #[test]
+    fn an_end_matching_a_start_closes_the_list_and_is_skipped_on_save() {
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        bytes.extend(id(b"null"));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.extend(ints(&[9]));
+        let mut r = TagReader::new(&bytes);
+        let back = CustomAttribute::read(&mut r).unwrap();
+        let CustomAttribute::Unregistered { items, .. } = &back else {
+            panic!()
+        };
+        assert_eq!(items, &vec![TagItem::NullSubtype, TagItem::SubtypeEnd]);
+        assert_eq!(r.read_int().unwrap(), 9);
+        let mut expected = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        expected.extend(id(b"null"));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    #[test]
+    fn references_index_the_restore_and_renumber_on_save() {
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'a', TAG_SUBTYPE_START];
+        bytes.extend(id(b"s1"));
+        bytes.extend(ints(&[7]));
+        bytes.push(TAG_END);
+        bytes.push(TAG_END);
+        bytes.extend_from_slice(&[TAG_SHORT_STR, 1, b'b', TAG_SUBTYPE_START]);
+        bytes.extend(id(b"ref"));
+        bytes.extend(ints(&[0]));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.push(TAG_END);
+        let mut r = TagReader::new(&bytes);
+        let first = CustomAttribute::read(&mut r).unwrap();
+        let second = CustomAttribute::read(&mut r).unwrap();
+        let (
+            CustomAttribute::Unregistered { items: a, .. },
+            CustomAttribute::Unregistered { items: b, .. },
+        ) = (&first, &second)
+        else {
+            panic!()
+        };
+        let (TagItem::Subtype(x), TagItem::Subtype(y)) = (&a[0], &b[0]) else {
+            panic!()
+        };
+        assert!(Rc::ptr_eq(x, y));
+
+        // One save: the second occurrence is written as a reference to save index 0.
+        let mut w = TagWriter::new();
+        first.write(&mut w).unwrap();
+        let split = w.as_slice().len();
+        second.write(&mut w).unwrap();
+        let mut expected = vec![TAG_SHORT_STR, 1, b'b', TAG_SUBTYPE_START];
+        expected.extend(id(b"ref"));
+        expected.extend(ints(&[0]));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(&w.as_slice()[split..], &expected[..]);
+
+        // A reference past the table fails the load.
+        let mut bad = vec![TAG_SHORT_STR, 1, b'c', TAG_SUBTYPE_START];
+        bad.extend(id(b"ref"));
+        bad.extend(ints(&[3]));
+        bad.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(
+            CustomAttribute::from_bytes(&bad),
+            Err(TagError::BadSubtypeRef(3))
+        );
+        // A null subtype without its end byte fails too.
+        let mut open = vec![TAG_SHORT_STR, 1, b'c', TAG_SUBTYPE_START];
+        open.extend(id(b"null"));
+        open.extend(ints(&[1]));
+        assert_eq!(
+            CustomAttribute::from_bytes(&open),
+            Err(TagError::MissingSubtypeEnd)
+        );
     }
 
     #[test]
@@ -2368,7 +3096,7 @@ mod tests {
         });
         let generic = GenericTagAttribDef {
             shared_string: Some(GENERIC_TAG_SHARED_STRING.as_bytes().to_vec()),
-            tag_info: vec![TagData::new(b"4", 0, vec![313], 0)],
+            tag_info: vec![TagData::new(b"4", 0, vec![313], 0)].into(),
             ..Default::default()
         };
         let mut user = UserDefinedData::default();
@@ -2717,24 +3445,123 @@ mod tests {
         assert_eq!(double_to_primary_id(two_63 * 4.0), i64::MIN);
     }
 
+    /// A recipe stream over bytes: values little-endian, bytes as they are.
+    #[derive(Default)]
+    struct ByteRecipe {
+        bytes: Vec<u8>,
+        pos: usize,
+        version: u32,
+    }
+
+    impl IRecipeStream for ByteRecipe {
+        fn read_int(&mut self, value: &mut i32) {
+            if let Some(b) = self.bytes.get(self.pos..self.pos + 4) {
+                *value = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                self.pos += 4;
+            }
+        }
+        fn write_int(&mut self, value: i32) {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> bool {
+            match self.bytes.get(self.pos..self.pos + buf.len()) {
+                Some(b) => {
+                    buf.copy_from_slice(b);
+                    self.pos += buf.len();
+                    true
+                }
+                None => false,
+            }
+        }
+        fn write_bytes(&mut self, bytes: &[u8]) -> bool {
+            self.bytes.extend_from_slice(bytes);
+            true
+        }
+        fn version(&self) -> u32 {
+            self.version
+        }
+    }
+
     #[test]
-    fn recipe_form_round_trips_and_omits_approach_id_below_version_3() {
+    fn recipe_form_always_writes_the_approach_id_and_reads_it_from_version_3() {
         let tag = TagData::new(b"17", 2, vec![5, 6], 9);
-        let mut v3 = Vec::new();
-        tag.save_recipe(&mut v3, 3);
-        assert_eq!(v3.len(), 4 + 2 + 4 + 4 + 8 + 4);
-        assert_eq!(
-            TagData::restore_recipe(&v3, 3).unwrap(),
-            (tag.clone(), v3.len())
-        );
-        let mut v2 = Vec::new();
-        tag.save_recipe(&mut v2, 2);
-        let (back, used) = TagData::restore_recipe(&v2, 2).unwrap();
-        assert_eq!(used, v2.len());
-        assert_eq!(back.approach_id, 0);
-        let negative = [0xffu8, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0];
-        let (empty, _) = TagData::restore_recipe(&negative, 2).unwrap();
+        let mut out = ByteRecipe::default();
+        tag.save_recipe(&mut out);
+        assert_eq!(out.bytes.len(), 4 + 2 + 4 + 4 + 8 + 4);
+        let mut v3 = ByteRecipe {
+            bytes: out.bytes.clone(),
+            version: 3,
+            ..Default::default()
+        };
+        let mut back = TagData::default();
+        back.restore_recipe(&mut v3);
+        assert_eq!(back, tag);
+        let mut v2 = ByteRecipe {
+            bytes: out.bytes,
+            version: 2,
+            ..Default::default()
+        };
+        let mut old = TagData::default();
+        old.restore_recipe(&mut v2);
+        assert_eq!(old.approach_id, 0);
+        assert_eq!(v2.pos, 4 + 2 + 4 + 4 + 8);
+        let mut negative = ByteRecipe {
+            bytes: vec![0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let mut empty = TagData::new(b"x", 0, vec![4], 0);
+        empty.restore_recipe(&mut negative);
         assert!(empty.primary_id.is_empty());
+        assert!(empty.operation_ids.is_empty());
+        assert_eq!(empty.secondary_id, 1);
+    }
+
+    #[test]
+    fn naming_entries_match_through_a_shared_reparent_operation_id() {
+        let a = TagData::new(b"3", 1, vec![10, 987_654], 0);
+        let b = TagData::new(b"3", 1, vec![30, 987_654], 0);
+        let c = TagData::new(b"3", 1, vec![30, -987_654], 0);
+        assert_ne!(a, b);
+        {
+            let _scope = ReparentOperationIdsScope::new(&BTreeSet::from([987_654]));
+            assert!(TagData::has_reparent_operation_ids());
+            assert_eq!(a, b);
+            assert_ne!(a, c);
+        }
+        assert!(!TagData::has_reparent_operation_ids());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn naming_entry_order_and_edits() {
+        let a = TagData::new(b"12", 0, vec![], 0);
+        let b = TagData::new(b"3", 9, vec![], 0);
+        assert!(b.less_than(&a));
+        assert!(a.greater_than(&b));
+        assert!(!a.less_than(&a) && !a.greater_than(&a));
+        let hi = TagData::new(&[0x80], 0, vec![], 0);
+        let lo = TagData::new(b"1", 0, vec![], 0);
+        assert!(hi.less_than(&lo));
+        let mut ops = TagData::new(b"1", 0, vec![1], 0);
+        let more = TagData::new(b"1", 0, vec![1, 0], 0);
+        assert!(ops.less_than(&more));
+
+        ops.set_operation_id(&[4, -7, 4]);
+        ops.prepend_operation_id(9);
+        assert_eq!(ops.get_operation_ids(), &[4, -7, 4, 9]);
+        ops.strip_operation_id(4);
+        assert_eq!(ops.get_operation_ids(), &[-7, 4, 9]);
+        ops.update_operation_id(4, 5);
+        ops.update_operation_ids(&BTreeMap::from([(7, 70), (9, 90)]));
+        assert_eq!(ops.get_operation_ids(), &[-70, 5, 90]);
+        ops.update_primary_id(b"2", b"x");
+        assert_eq!(ops.get_primary_id(), b"1");
+        ops.update_primary_id_pairs(&[
+            (b"1".to_vec(), b"44".to_vec()),
+            (b"1".to_vec(), b"z".to_vec()),
+        ]);
+        assert_eq!(ops.get_primary_id(), b"44");
+        assert_eq!(ops.primary_id_len, 2);
     }
 
     #[test]
@@ -2865,5 +3692,114 @@ mod tests {
         fn write_raw_ints(&mut self, values: &[i32]) {
             values.iter().for_each(|v| self.write_int(*v));
         }
+    }
+
+    #[test]
+    fn naming_definition_accessors_follow_the_first_entry() {
+        assert_eq!(GenericTagAttribDef::name(), "generic_tag_attrib_def");
+        assert_eq!(
+            GenericTagAttribDef::get_latest_version(),
+            GENERIC_TAG_ATTRIB_DEF_VERSION
+        );
+        let mut d = GenericTagAttribDef::default();
+        assert_eq!(d.check_sum(), GENERIC_TAG_ATTRIB_DEF_VERSION - 1);
+        d.base_tag_id = i32::MAX;
+        assert_eq!(
+            d.check_sum(),
+            i32::MAX.wrapping_add(GENERIC_TAG_ATTRIB_DEF_VERSION)
+        );
+        assert!(d.get_first_primary_id().is_empty());
+        let (mut p, mut s, mut a, mut o) = (b"keep".to_vec(), 5, 6, vec![7]);
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"keep"[..], -1, 6, &[7][..])
+        );
+        d.set_tag_info(TagInfo::from(vec![
+            TagData::new(b"12", 3, vec![1, 2], 4),
+            TagData::new(b"13", 9, vec![], 0),
+        ]));
+        assert_eq!(d.get_first_primary_id(), b"12");
+        d.get_first_ids(&mut p, &mut s, &mut a, &mut o);
+        assert_eq!(
+            (p.as_slice(), s, a, o.as_slice()),
+            (&b"12"[..], 3, 4, &[1, 2][..])
+        );
+        assert!(!d.prepend_operation_id(0, false));
+        assert!(d.prepend_operation_id(5, true));
+        assert_eq!(d.get_tag_info()[1].operation_ids, vec![-5]);
+    }
+
+    #[test]
+    fn the_naming_reader_serves_every_registered_name_and_reports_restores() {
+        let def = GenericTagAttribDef {
+            tag_info: TagInfo::from(vec![TagData::new(b"5", 1, vec![2], 0)]),
+            shared_string: Some(GENERIC_TAG_SHARED_STRING.as_bytes().to_vec()),
+            ..GenericTagAttribDef::default()
+        };
+        let bytes = CustomAttribute::GenericTag(def.clone()).to_bytes().unwrap();
+        let mut own_name = TagWriter::new();
+        own_name
+            .write_str(GENERIC_TAG_ATTRIB_DEF.as_bytes())
+            .unwrap();
+        let body = &bytes[own_name.into_bytes().len()..];
+        let alias = b"naming_alias_for_test";
+        let mut aliased = TagWriter::new();
+        aliased.write_str(alias).unwrap();
+        let mut aliased = aliased.into_bytes();
+        aliased.extend_from_slice(body);
+        assert!(matches!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::Unregistered { .. }
+        ));
+        GenericTagAttribDefSavres::set_savres_def(alias);
+        assert!(GenericTagAttribDefSavres::is_registered(alias));
+        assert_eq!(
+            CustomAttribute::from_bytes(&aliased).unwrap(),
+            CustomAttribute::GenericTag(def.clone())
+        );
+
+        #[derive(Default)]
+        struct Seen(Vec<(u64, bool)>);
+        impl crate::topology::TagNotifications for Seen {
+            fn naming_added(&mut self, entity: u64, tag: Option<&GenericTagAttribDef>) {
+                self.0.push((entity, tag.is_some()));
+            }
+        }
+        let mut seen = Seen::default();
+        let mut payload = TagWriter::new();
+        def.save(&mut payload).unwrap();
+        let payload = payload.into_bytes();
+        let mut r = TagReader::new(&payload);
+        assert_eq!(
+            GenericTagAttribDefSavres::restore(
+                &mut r,
+                GENERIC_TAG_ATTRIB_DEF_VERSION,
+                None,
+                &mut seen
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(r.remaining(), payload.len());
+        let mut r = TagReader::new(&payload);
+        let back = GenericTagAttribDefSavres::restore(
+            &mut r,
+            GENERIC_TAG_ATTRIB_DEF_VERSION,
+            Some(9),
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(back, Some(def.clone()));
+        assert_eq!(seen.0, vec![(9, true)]);
+
+        let mut w = TagWriter::new();
+        let material = CustomAttribute::Material(MaterialAttribDef::new(b"G"));
+        assert!(!GenericTagAttribDefSavres::save(&material, &mut w).unwrap());
+        assert!(w.as_slice().is_empty());
+        assert!(
+            GenericTagAttribDefSavres::save(&CustomAttribute::GenericTag(def), &mut w).unwrap()
+        );
+        assert_eq!(w.into_bytes(), payload);
     }
 }

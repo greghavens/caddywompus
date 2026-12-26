@@ -16,7 +16,8 @@
 
 use cw_math::{BoundingBox3, Matrix4};
 use cw_topology::{
-    BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, TopologyError, VertexId,
+    BodyId, CoEdgeId, CoEdgeOwner, EdgeId, FaceId, FaceSides, LoopId, LumpId, ShellId, Topology,
+    TopologyError, VertexId,
 };
 
 /// A temporary B-Rep body (§8): topology, transient flags and assembly-context transform.
@@ -74,6 +75,48 @@ impl BRepBody {
         }
     }
 
+    /// A temporary body over a built topology whose slot 0 is the body: each
+    /// face marked reversed in the topology runs opposite its surface's
+    /// normal (`isParamReversed`), each sheet face is double-sided, and the
+    /// extent is the exact extent of the geometry.
+    #[must_use]
+    pub fn from_built_topology(topo: Topology) -> Self {
+        let mut body = Self::from_topology(topo, BoundingBox3::EMPTY);
+        for (slot, face) in body.topo.parts().faces.iter().enumerate() {
+            let slot = FaceId::new(slot as u32);
+            if face.reversed {
+                body.param_reversed.push(slot);
+            }
+            if face.sides == FaceSides::Sheet {
+                body.double_sided.push(slot);
+            }
+        }
+        body.extent = crate::extent::body_extent(&body);
+        body
+    }
+
+    /// The body over `topo`, an edit of this body's topology that kept every
+    /// face in its slot and appended any new face: the existing faces keep
+    /// their handles, each new face takes the next unused handle, and the
+    /// reversed and double-sided marks are read from the topology as
+    /// [`BRepBody::from_built_topology`] does.
+    #[must_use]
+    pub fn with_edited_topology(&self, topo: Topology) -> Self {
+        let kept = self.topo.parts().faces.len();
+        let mut body = Self::from_built_topology(topo);
+        if let Some(slots) = &self.face_slots {
+            let mut slots = slots.clone();
+            for slot in kept..body.topo.parts().faces.len() {
+                slots.push(Some(FaceId::new(slot as u32)));
+            }
+            body.face_slots = Some(slots);
+        }
+        body.is_transient = self.is_transient;
+        body.is_temporary = self.is_temporary;
+        body.assembly_transform = self.assembly_transform;
+        body
+    }
+
     /// Replaces the whole topology (an operation that rebuilds the body): the face
     /// handles start over from the new topology's slots and the double-sided marks are
     /// dropped.
@@ -96,7 +139,7 @@ impl BRepBody {
     }
 
     /// The handle of the face in topology slot `slot`.
-    fn handle_of(&self, slot: FaceId) -> Option<FaceId> {
+    pub(crate) fn handle_of(&self, slot: FaceId) -> Option<FaceId> {
         match &self.face_slots {
             None => Some(slot),
             Some(slots) => slots
@@ -111,6 +154,8 @@ impl BRepBody {
         if !self.double_sided.contains(&slot) {
             self.double_sided.push(slot);
         }
+        // The topology's checker reads the face's sides: a free sheet face.
+        let _ = self.topo.set_face_sides(slot, FaceSides::Sheet);
     }
 
     /// Marks the face in topology slot `slot` as running opposite its surface's normal.
@@ -118,6 +163,31 @@ impl BRepBody {
         if !self.param_reversed.contains(&slot) {
             self.param_reversed.push(slot);
         }
+        // The topology's checker reads the face's own sense.
+        let _ = self.topo.set_face_reversed(slot, true);
+    }
+
+    /// Turns a face over (handle): its normal runs the other way, so its
+    /// `isParamReversed` flag flips and each of its loops runs the other way
+    /// round. The surface is unchanged. Returns whether the handle resolved.
+    pub fn reverse_face_sense(&mut self, face: FaceId) -> bool {
+        let Some(slot) = self.face_slot(face) else {
+            return false;
+        };
+        let reversed = self.param_reversed.contains(&slot);
+        if reversed {
+            self.param_reversed.retain(|s| *s != slot);
+        } else {
+            self.param_reversed.push(slot);
+        }
+        let _ = self.topo.set_face_reversed(slot, !reversed);
+        let loops = self.topo.face_loops(slot).to_vec();
+        for l in loops {
+            cw_topology::repair::reverse_loop(&mut self.topo, l);
+        }
+        let parts = self.topo.parts().clone();
+        self.topo = Topology::from_parts(parts);
+        true
     }
 
     /// True when the face in topology slot `slot` runs opposite its surface's normal.
@@ -297,7 +367,8 @@ impl BRepBody {
 
     /// Removes the listed faces without healing (§8 `deleteFaces`): the faces, their loops
     /// and their co-edges go; the edges and vertices survive as free entities. The shells
-    /// and lumps survive too (emptied where their faces went) — nothing is healed. The
+    /// and lumps survive too (emptied where their faces went, and open where a shell lost
+    /// a face) — nothing is healed. The
     /// handles of the surviving faces keep naming the same faces, the handles of the
     /// removed faces stop resolving, and edge and vertex ids are unchanged. Handles that
     /// do not resolve are ignored. Returns the new topology.
@@ -339,16 +410,67 @@ impl BRepBody {
             kept.face = FaceId::new(new_face);
             parts.loops.push(kept);
         }
-        for coedge in &old.coedges {
-            let new_loop = loop_map
-                .get(coedge.in_loop.index() as usize)
-                .copied()
-                .filter(|m| *m != u32::MAX);
-            let Some(new_loop) = new_loop else { continue };
+        // Wires survive untouched apart from their renumbered co-edges.
+        let mut coedge_map = vec![u32::MAX; old.coedges.len()];
+        for (index, coedge) in old.coedges.iter().enumerate() {
+            let owner = match coedge.owner {
+                CoEdgeOwner::Loop(l) => {
+                    let new_loop = loop_map
+                        .get(l.index() as usize)
+                        .copied()
+                        .filter(|m| *m != u32::MAX);
+                    let Some(new_loop) = new_loop else { continue };
+                    CoEdgeOwner::Loop(LoopId::new(new_loop))
+                }
+                CoEdgeOwner::Wire(w) => CoEdgeOwner::Wire(w),
+            };
+            coedge_map[index] = parts.coedges.len() as u32;
             let mut kept = coedge.clone();
-            kept.in_loop = LoopId::new(new_loop);
+            kept.owner = owner;
             parts.coedges.push(kept);
         }
+        // The kept loops name their co-edges by the new numbering, and every edge's
+        // stored first co-edge follows it (or is cleared when its co-edge went).
+        let remap_coedge = |c: CoEdgeId| -> Option<CoEdgeId> {
+            let m = coedge_map.get(c.index() as usize).copied()?;
+            (m != u32::MAX).then(|| CoEdgeId::new(m))
+        };
+        for face in &mut parts.faces {
+            face.loops = face
+                .loops
+                .iter()
+                .filter_map(|l| {
+                    let m = loop_map.get(l.index() as usize).copied()?;
+                    (m != u32::MAX).then(|| LoopId::new(m))
+                })
+                .collect();
+        }
+        for loop_ in &mut parts.loops {
+            loop_.coedges = loop_
+                .coedges
+                .iter()
+                .filter_map(|c| remap_coedge(*c))
+                .collect();
+        }
+        for edge in &mut parts.edges {
+            edge.coedge = edge.coedge.and_then(remap_coedge);
+        }
+        parts.wires = old
+            .wires
+            .iter()
+            .map(|wire| {
+                let mut kept = wire.clone();
+                kept.coedges = wire
+                    .coedges
+                    .iter()
+                    .filter_map(|c| {
+                        let m = coedge_map.get(c.index() as usize).copied()?;
+                        (m != u32::MAX).then(|| CoEdgeId::new(m))
+                    })
+                    .collect();
+                kept
+            })
+            .collect();
         // Shells: keep every shell (even emptied — the body opens up where faces went),
         // filtering the dead faces out of each.
         let mut shell_map = vec![u32::MAX; old.shells.len()];
@@ -363,6 +485,9 @@ impl BRepBody {
                     (m != u32::MAX).then(|| FaceId::new(m))
                 })
                 .collect();
+            // A shell that lost a face is open (the reference's body is no
+            // longer solid after deleteFaces).
+            kept.closed = shell.closed && kept.faces.len() == shell.faces.len();
             parts.shells.push(kept);
         }
         // Lumps and bodies: kept, filtering the dead children out.

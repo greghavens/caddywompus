@@ -4,11 +4,10 @@
 //! the drawing when it is inserted, so the drawing does not depend on the source file
 //! afterwards. PNG and JPEG files are supported.
 //!
-//! Size: with `r` the pixel aspect ratio (width over height) and `S` the scale, the image
-//! fits a box `S` wide and `S / B` high (drawing length units), with `B` = 1.568 on ISO
-//! drawings and 1.498 on ASME drawings: an image no wider than `B` gets height `S / B`,
-//! a wider one gets width `S`. The position is the lower-left corner, and the image turns
-//! about it by the rotation angle.
+//! Size: an inserted image is `D * S` wide (drawing length units), `S` being the scale and
+//! `D` the default insert width (58 mm on ISO drawings, 2.62007874015748 in on ASME
+//! drawings), and as high as its pixel aspect ratio makes it. The position is the lower-left
+//! corner, and the image turns about it by the rotation angle.
 
 use std::sync::Arc;
 
@@ -20,10 +19,10 @@ use crate::enums::DrawingStandardTypes;
 use crate::error::{DrawingError, DrawingResult};
 use crate::render::{Primitive, SheetPicture, layers};
 
-/// Aspect bound of the default image box on ISO drawings.
-pub const ISO_IMAGE_ASPECT_BOUND: f64 = 1.568;
-/// Aspect bound of the default image box on ASME drawings.
-pub const ASME_IMAGE_ASPECT_BOUND: f64 = 1.498;
+/// Default insert width of an image on ISO drawings (mm).
+pub const ISO_IMAGE_WIDTH: f64 = 58.0;
+/// Default insert width of an image on ASME drawings (inches).
+pub const ASME_IMAGE_WIDTH: f64 = 2.620_078_740_157_48;
 
 /// Input of an image insertion.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +86,9 @@ pub struct SheetImage {
     /// Image y-axis on the sheet (full height, mm).
     #[serde(with = "crate::serde_util::v2")]
     pub(crate) v: Vector2,
+    /// The file name (no folder) the image was inserted from.
+    #[serde(default)]
+    pub(crate) file_name: String,
 }
 
 /// The pixel size of an encoded PNG or JPEG image.
@@ -96,8 +98,9 @@ pub fn image_pixel_size(data: &[u8]) -> Option<(u32, u32)> {
     doc.image_size(id)
 }
 
-/// The default sheet size (drawing length units) of an image of pixel size `w` x `h` at a
-/// scale.
+/// The sheet size (drawing length units) of an image of pixel size `w` x `h` inserted at a
+/// scale: the standard's default width times the scale, and the height that keeps the
+/// pixel aspect ratio.
 #[must_use]
 pub fn default_image_size(
     standard: DrawingStandardTypes,
@@ -105,22 +108,11 @@ pub fn default_image_size(
     h: f64,
     scale: f64,
 ) -> (f64, f64) {
-    let b = match standard {
-        DrawingStandardTypes::Iso => ISO_IMAGE_ASPECT_BOUND,
-        DrawingStandardTypes::Asme => ASME_IMAGE_ASPECT_BOUND,
-    };
-    let r = w / h;
-    let (nw, nh) = if r <= b {
-        let height = scale / b;
-        (height * r, height)
-    } else {
-        (scale, scale / r)
-    };
-    if nw < w || nh < h || w == 1.0 || h == 1.0 {
-        (nw, nh)
-    } else {
-        (w, h)
-    }
+    let width = match standard {
+        DrawingStandardTypes::Iso => ISO_IMAGE_WIDTH,
+        DrawingStandardTypes::Asme => ASME_IMAGE_WIDTH,
+    } * scale;
+    (width, width / (w / h))
 }
 
 impl Drawing {
@@ -159,6 +151,10 @@ impl Drawing {
             origin,
             u: dir * (w * unit),
             v: dir.perp() * (h * unit),
+            file_name: std::path::Path::new(&input.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
         self.sheet_mut(sheet)?.content.images.push(image);
         Ok(true)
@@ -179,10 +175,11 @@ impl Drawing {
                 origin: i.origin,
                 u: i.u,
                 v: i.v,
+                name: i.file_name.clone(),
             })
             .collect();
         if !out.is_empty() {
-            pic.layer(layers::IMAGES).extend(out);
+            pic.layer(layers::ZERO).extend(out);
         }
         Ok(())
     }
@@ -244,16 +241,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn default_size_follows_the_aspect_bound() {
-        let (w, h) = default_image_size(DrawingStandardTypes::Iso, 200.0, 100.0, 50.0);
-        assert!((w - 50.0).abs() < 1e-12 && (h - 25.0).abs() < 1e-12);
-        let (w, h) = default_image_size(DrawingStandardTypes::Iso, 100.0, 100.0, 50.0);
-        assert!((h - 50.0 / 1.568).abs() < 1e-12 && (w - h).abs() < 1e-12);
-        // Small images keep their pixel size unless a side is exactly one.
+    fn default_size_is_the_standard_width_times_the_scale() {
         assert_eq!(
-            default_image_size(DrawingStandardTypes::Asme, 2.0, 2.0, 50.0),
-            (2.0, 2.0)
+            default_image_size(DrawingStandardTypes::Iso, 400.0, 100.0, 20.0),
+            (1160.0, 290.0)
         );
+        assert_eq!(
+            default_image_size(DrawingStandardTypes::Iso, 400.0, 100.0, 1.0),
+            (58.0, 14.5)
+        );
+        assert_eq!(
+            default_image_size(DrawingStandardTypes::Iso, 200.0, 100.0, 2.0),
+            (116.0, 58.0)
+        );
+        let (w, h) = default_image_size(DrawingStandardTypes::Asme, 100.0, 100.0, 3.0);
+        assert!((w - 7.860_236_220_472_44).abs() < 1e-12 && (h - w).abs() < 1e-12);
     }
 
     #[test]
@@ -276,13 +278,12 @@ pub(crate) mod tests {
         assert!(d.insert_image(s, Some(&input)).unwrap());
         let img = &d.sheet(s).unwrap().content.images[0];
         assert_eq!(img.origin, Point2::new(10.0, 20.0));
-        // 2 x 1 pixels: the box is 40 x 20 mm, which grows the image, so the pixel size stays
-        // unless a side is one pixel: the height is, so the box size is taken.
-        assert!((img.u.x - 40.0).abs() < 1e-9 && (img.v.y - 20.0).abs() < 1e-9);
+        // 2 x 1 pixels at scale 40: 58 * 40 = 2320 mm wide, half as high.
+        assert!((img.u.x - 2320.0).abs() < 1e-9 && (img.v.y - 1160.0).abs() < 1e-9);
         input.set_image_file_path(Some(dir.join("missing.png").to_str().unwrap()));
         assert!(d.insert_image(s, Some(&input)).is_err());
         let pic = d.render_sheet(s).unwrap();
-        assert!(pic.layers.iter().any(|l| l.name == layers::IMAGES));
+        assert!(pic.layers.iter().any(|l| l.name == layers::ZERO));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

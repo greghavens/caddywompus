@@ -5,16 +5,14 @@ use cw_math::eval::{
 };
 use cw_math::{Interval, Matrix3, Point2, Vector2};
 
-use crate::conventions::line_points_are_valid;
-use crate::error::{GeomError, invalid};
+use crate::error::GeomError;
 use crate::segment::segment_common;
 use crate::types::Curve2DType;
-use crate::util::check_affine3;
 
 /// A 2D line segment (Fusion's `Line2D`).
 ///
 /// Parameterisation: `C(t) = start + t·(end − start)` for `t ∈ [0, 1]`, so the parameter is
-/// not arc length. The two end points may not coincide.
+/// not arc length. The end points may coincide (a segment of zero length).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line2D {
     start: Point2,
@@ -26,7 +24,6 @@ segment_common!(
     Point2,
     Vector2,
     Matrix3,
-    check_affine3,
     Curve2DType::Line2D,
     Curve2DType
 );
@@ -51,12 +48,9 @@ mod tests {
         assert_eq!(l.parameter_at_length(0.5, 3.0).unwrap(), 1.0);
         assert_eq!(l.parameter_at_length(0.5, 0.1).unwrap(), 0.0);
         assert_eq!(l.length_between(0.5, 0.0).unwrap(), 2.5);
-        assert!(l.set_end_point(Point2::new(1.0, 1.0)).is_err());
-        assert_eq!(l.end_point(), Point2::new(4.0, 5.0));
-        assert_eq!(
-            Line2D::create(Point2::ORIGIN, Point2::ORIGIN).unwrap_err(),
-            GeomError::InvalidArgument("argument endPoint is invalid")
-        );
+        let z = Line2D::create(Point2::new(1.0, 2.0), Point2::new(1.0, 2.0)).unwrap();
+        assert_eq!(z.point_at(0.5).unwrap(), Point2::new(1.0, 2.0));
+        assert!(Line2D::create(Point2::ORIGIN, Point2::new(f64::NAN, 0.0)).is_ok());
         let m = Matrix3::from_translation(Vector2::new(1.0, 0.0));
         l.transform_by(&m).unwrap();
         assert_eq!(l.get_data(), (Point2::new(2.0, 1.0), Point2::new(5.0, 5.0)));

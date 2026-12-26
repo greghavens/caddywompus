@@ -1,0 +1,18 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 46;
+	objects = {
+		0A0000000000000000000001 /* DEFAULT.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* DEFAULT.cpp */; };
+		0A0000000000000000000002 /* DEFAULT.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = DEFAULT.cpp; sourceTree = "<group>"; };
+		0A0000000000000000000003 /* DEFAULT.dylib */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.dylib"; includeInIndex = 0; path = DEFAULT.dylib; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000000000000000000004 = {isa = PBXGroup; children = (0A0000000000000000000002 /* DEFAULT.cpp */, 0A0000000000000000000003 /* DEFAULT.dylib */, ); sourceTree = "<group>"; };
+		0A0000000000000000000005 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (0A0000000000000000000001 /* DEFAULT.cpp in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		0A0000000000000000000006 /* DEFAULT */ = {isa = PBXNativeTarget; buildConfigurationList = 0A0000000000000000000009; buildPhases = (0A0000000000000000000005 /* Sources */, ); name = DEFAULT; productName = DEFAULT; productReference = 0A0000000000000000000003 /* DEFAULT.dylib */; productType = "com.apple.product-type.library.dynamic"; };
+		0A0000000000000000000007 /* Project object */ = {isa = PBXProject; buildConfigurationList = 0A000000000000000000000A; mainGroup = 0A0000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (0A0000000000000000000006 /* DEFAULT */, ); };
+		0A0000000000000000000008 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CONFIGURATION_BUILD_DIR = "$SRCROOT"; EXECUTABLE_PREFIX = ""; HEADER_SEARCH_PATHS = "$SRCROOT/../include"; LIBRARY_SEARCH_PATHS = "$SRCROOT/../lib"; OTHER_LDFLAGS = ("-lcore", "-lfusion", ); PRODUCT_NAME = DEFAULT; }; name = Release; };
+		0A0000000000000000000009 /* Target configurations */ = {isa = XCConfigurationList; buildConfigurations = (0A0000000000000000000008 /* Release */, ); defaultConfigurationName = Release; };
+		0A000000000000000000000A /* Project configurations */ = {isa = XCConfigurationList; buildConfigurations = (0A0000000000000000000008 /* Release */, ); defaultConfigurationName = Release; };
+	};
+	rootObject = 0A0000000000000000000007 /* Project object */;
+}

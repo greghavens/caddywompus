@@ -279,7 +279,7 @@ pub(crate) fn transform_shape(s: &Shape, t: &Transform) -> Shape {
 }
 
 /// A resolved input carried by a placement.
-fn transform_geo(g: Geo, t: &Transform) -> Geo {
+pub(crate) fn transform_geo(g: Geo, t: &Transform) -> Geo {
     match g {
         Geo::Plane(f) => Geo::Plane(f.transformed(t)),
         Geo::Axis(a) => Geo::Axis(a.transformed(t)),

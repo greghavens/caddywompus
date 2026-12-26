@@ -35,9 +35,13 @@ const NURBS_GRID: usize = 24;
 /// Samples per coedge when mapping a loop into the surface's parameter plane.
 const LOOP_SAMPLES: usize = 48;
 
-/// The exact extent of a body, its reversed faces taken into account.
+/// The exact extent of a body, its reversed faces taken into account: those the body
+/// marks reversed and those its topology marks reversed.
 pub(crate) fn body_extent(body: &BRepBody) -> BoundingBox3 {
-    topology_extent(body.topology(), &|f| body.slot_is_param_reversed(f))
+    let topo = body.topology();
+    topology_extent(topo, &|f| {
+        body.slot_is_param_reversed(f) || topo.face(f).is_some_and(|face| face.reversed)
+    })
 }
 
 /// The exact extent of every vertex, edge and face of `topo`; the empty box for a
@@ -48,10 +52,10 @@ pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool
     let mut points: Vec<Point3> = parts.vertices.iter().map(|v| v.point).collect();
     let mut extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     for edge in &parts.edges {
-        if edge.is_degenerate() {
+        let Some(curve) = edge.curve.as_ref() else {
             continue;
-        }
-        extent.combine(&curve_extent(&edge.curve));
+        };
+        extent.combine(&curve_extent(curve));
     }
     points.clear();
     for index in 0..parts.faces.len() {
@@ -60,6 +64,43 @@ pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool
     }
     if let Some(faces) = BoundingBox3::from_points(&points) {
         extent.combine(&faces);
+    }
+    extent
+}
+
+/// The exact extent of one face: its edges and the interior extremes of its surface
+/// inside its loops. `None` for a face whose geometry has no extent (no loops on an
+/// unbounded surface).
+pub(crate) fn face_extent(
+    topo: &Topology,
+    face_id: FaceId,
+    reversed: bool,
+) -> Option<BoundingBox3> {
+    let mut extent: Option<BoundingBox3> = None;
+    let mut add = |b: BoundingBox3| match &mut extent {
+        Some(e) => e.combine(&b),
+        None => extent = Some(b),
+    };
+    for &loop_id in topo.face_loops(face_id) {
+        for &c in topo.loop_coedges(loop_id) {
+            let Some(edge) = topo.coedge(c).and_then(|c| topo.edge(c.edge)) else {
+                continue;
+            };
+            for v in [edge.start, edge.end] {
+                if let Some(vertex) = topo.vertex(v) {
+                    add(BoundingBox3 {
+                        min: vertex.point,
+                        max: vertex.point,
+                    });
+                }
+            }
+            if let Some(curve) = &edge.curve {
+                add(curve_extent(curve));
+            }
+        }
+    }
+    if let Some(b) = BoundingBox3::from_points(&face_interior_extremes(topo, face_id, reversed)) {
+        add(b);
     }
     extent
 }
@@ -300,18 +341,23 @@ impl<'a> FaceRegion<'a> {
             for &coedge_id in topo.loop_coedges(loop_id) {
                 let coedge = topo.coedge(coedge_id)?;
                 let edge = topo.edge(coedge.edge)?;
-                if edge.is_degenerate() {
+                let Some(curve) = edge.curve.as_ref() else {
                     if let Some(v) = topo.vertex(edge.start) {
                         pts3.push(v.point);
                     }
                     continue;
-                }
-                let range = edge.curve.parameter_range();
+                };
+                // The part of the curve the edge uses, run the way the co-edge
+                // goes: along the curve when its sense and the edge's agree.
+                let Some(range) = edge.parameter_range() else {
+                    continue;
+                };
+                let along = coedge.forward != edge.reversed;
                 for k in 0..LOOP_SAMPLES {
                     let f = k as f64 / LOOP_SAMPLES as f64;
-                    let f = if coedge.forward { f } else { 1.0 - f };
+                    let f = if along { f } else { 1.0 - f };
                     let t = range.start + (range.end - range.start) * f;
-                    if let Ok(der) = edge.curve.evaluate(t, 0) {
+                    if let Ok(der) = curve.evaluate(t, 0) {
                         pts3.push(der.point);
                     }
                 }
@@ -352,7 +398,15 @@ impl<'a> FaceRegion<'a> {
         }
         let ur = surface.u_range();
         let vr = surface.v_range();
-        let mid = Point2::new(finite_mid(ur.start, ur.end), finite_mid(vr.start, vr.end));
+        // The orientation sample: the middle of a bounded range, one unit inside a range
+        // bounded on one side only (its bound can be a point where the surface collapses,
+        // such as a cone apex, where the parameter plane has no orientation).
+        let inner = |a: f64, b: f64| match (a.is_finite(), b.is_finite()) {
+            (true, false) => a + 1.0,
+            (false, true) => b - 1.0,
+            _ => finite_mid(a, b),
+        };
+        let mid = Point2::new(inner(ur.start, ur.end), inner(vr.start, vr.end));
         let orientation = surface
             .evaluate(mid, 1)
             .ok()
@@ -510,6 +564,16 @@ fn winding_number(points: &[Point2], q: Point2) -> i32 {
         }
     }
     w
+}
+
+impl BRepBody {
+    /// The exact axis-aligned extent of the body's geometry, computed afresh
+    /// (the stored [`BRepBody::bounding_box`] is the extent an operation last
+    /// recorded).
+    #[must_use]
+    pub fn exact_extent(&self) -> BoundingBox3 {
+        body_extent(self)
+    }
 }
 
 #[cfg(test)]

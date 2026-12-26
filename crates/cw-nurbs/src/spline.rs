@@ -13,8 +13,9 @@
     clippy::explicit_counter_loop
 )]
 
-use crate::basis::{knot_multiplicity, knot_vector_is_valid};
-use crate::point::{Homogeneous, blend, norm4, scale, sub};
+use crate::basis::knot_multiplicity;
+use crate::curve::KNOT_TOLERANCE;
+use crate::point::{Homogeneous, blend, scale};
 
 /// A homogeneous B-spline: degree, knot vector and weighted control points.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,12 +26,6 @@ pub(crate) struct Spline {
 }
 
 impl Spline {
-    /// Parameter range `[knots[degree], knots[n]]`.
-    #[inline]
-    pub fn domain(&self) -> (f64, f64) {
-        (self.knots[self.degree], self.knots[self.cps.len()])
-    }
-
     /// Index of the last knot `<= u` (with at least one knot after it).
     fn last_index_le(&self, u: f64) -> usize {
         let idx = self.knots.partition_point(|&k| k <= u);
@@ -81,138 +76,6 @@ impl Spline {
         r
     }
 
-    /// Tries to remove the knot `u` up to `num` times, keeping the curve within `tol`
-    /// (homogeneous distance, scaled for rational curves). Returns the number of removals
-    /// (Piegl & Tiller A5.8).
-    pub fn remove_knot(&mut self, u: f64, num: usize, tol: f64) -> usize {
-        let p = self.degree;
-        let s = knot_multiplicity(&self.knots, u);
-        if s == 0 || num == 0 {
-            return 0;
-        }
-        let n = self.cps.len() - 1;
-        // Only interior knots can be removed.
-        if !(u > self.knots[p] && u < self.knots[n + 1]) {
-            return 0;
-        }
-        // r: index of the last occurrence of u. Removing at most s times keeps every index
-        // below in range.
-        let r = self.knots.partition_point(|&k| k <= u) - 1;
-        let num = num.min(s);
-        let ord = p + 1;
-        let tol = self.removal_tolerance(tol);
-        let fout = (2 * r - s - p) / 2;
-        let mut last = r as isize - s as isize;
-        let mut first = r as isize - p as isize;
-        let knots = &self.knots;
-        let pw = &mut self.cps;
-        let mut temp = vec![[0.0f64; 4]; 2 * p + 3];
-        let mut t = 0usize;
-        while t < num {
-            let off = first - 1;
-            temp[0] = pw[off as usize];
-            temp[(last + 1 - off) as usize] = pw[(last + 1) as usize];
-            let (mut i, mut j) = (first, last);
-            let (mut ii, mut jj) = (1isize, last - off);
-            while j - i > t as isize {
-                let (iu, ju) = (i as usize, j as usize);
-                let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
-                let alfj = (u - knots[ju - t]) / (knots[ju + ord] - knots[ju - t]);
-                temp[ii as usize] = scale(
-                    1.0 / alfi,
-                    sub(pw[iu], scale(1.0 - alfi, temp[(ii - 1) as usize])),
-                );
-                temp[jj as usize] = scale(
-                    1.0 / (1.0 - alfj),
-                    sub(pw[ju], scale(alfj, temp[(jj + 1) as usize])),
-                );
-                i += 1;
-                ii += 1;
-                j -= 1;
-                jj -= 1;
-            }
-            let removable = if j - i < t as isize {
-                norm4(sub(temp[(ii - 1) as usize], temp[(jj + 1) as usize])) <= tol
-            } else {
-                let iu = i as usize;
-                let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
-                let cand = blend(
-                    alfi,
-                    temp[(ii + t as isize + 1) as usize],
-                    temp[(ii - 1) as usize],
-                );
-                norm4(sub(pw[iu], cand)) <= tol
-            };
-            if !removable {
-                break;
-            }
-            let (mut i, mut j) = (first, last);
-            while j - i > t as isize {
-                pw[i as usize] = temp[(i - off) as usize];
-                pw[j as usize] = temp[(j - off) as usize];
-                i += 1;
-                j -= 1;
-            }
-            first -= 1;
-            last += 1;
-            t += 1;
-        }
-        if t == 0 {
-            return 0;
-        }
-        let m = self.knots.len() - 1;
-        for k in r + 1..=m {
-            self.knots[k - t] = self.knots[k];
-        }
-        self.knots.truncate(m + 1 - t);
-        let mut j = fout;
-        let mut i = j;
-        for k in 1..t {
-            if k % 2 == 1 {
-                i += 1;
-            } else {
-                j -= 1;
-            }
-        }
-        for k in i + 1..=n {
-            self.cps[j] = self.cps[k];
-            j += 1;
-        }
-        self.cps.truncate(n + 1 - t);
-        t
-    }
-
-    /// Tolerance for knot removal in homogeneous space: `tol` for non-rational splines,
-    /// `tol · wmin / (1 + |P|max)` for rational ones (Piegl & Tiller, eq. 5.30).
-    fn removal_tolerance(&self, tol: f64) -> f64 {
-        let mut wmin = f64::INFINITY;
-        let mut wmax = f64::NEG_INFINITY;
-        let mut pmax: f64 = 0.0;
-        for h in &self.cps {
-            wmin = wmin.min(h[3]);
-            wmax = wmax.max(h[3]);
-            let inv = 1.0 / h[3];
-            let len = ((h[0] * inv).powi(2) + (h[1] * inv).powi(2) + (h[2] * inv).powi(2)).sqrt();
-            pmax = pmax.max(len);
-        }
-        if wmin == 1.0 && wmax == 1.0 {
-            tol
-        } else {
-            tol * wmin / (1.0 + pmax)
-        }
-    }
-
-    /// True when the spline is a valid definition: a knot vector accepted by
-    /// [`knot_vector_is_valid`], finite control points and positive weights. Editing results
-    /// are checked with this before they replace a curve or surface.
-    pub fn is_valid(&self) -> bool {
-        knot_vector_is_valid(&self.knots, self.degree, self.cps.len())
-            && self
-                .cps
-                .iter()
-                .all(|h| h.iter().all(|x| x.is_finite()) && h[3] > 0.0)
-    }
-
     /// The same spline with every homogeneous control point multiplied by `s > 0` (the
     /// geometry is unchanged).
     pub fn reweighted(mut self, s: f64) -> Spline {
@@ -250,58 +113,6 @@ impl Spline {
             knots,
             cps: s.cps[cp0..=cp1].to_vec(),
         }
-    }
-
-    /// A wrapped periodic spline unrolled over `periods` periods (non-periodic, same geometry,
-    /// parameter range extended by `(periods − 1)` periods past the end).
-    pub fn unrolled(&self, periods: usize) -> Spline {
-        let p = self.degree;
-        let n = self.cps.len();
-        let unique = n - p;
-        let (a, b) = self.domain();
-        let period = b - a;
-        let total = n + unique * (periods - 1);
-        let mut cps = Vec::with_capacity(total);
-        for i in 0..total {
-            cps.push(self.cps[i % unique]);
-        }
-        let mut knots = self.knots.clone();
-        while knots.len() < total + p + 1 {
-            let k = knots[knots.len() - unique] + period;
-            knots.push(k);
-        }
-        Spline {
-            degree: p,
-            knots,
-            cps,
-        }
-    }
-
-    /// True when the spline is in the wrapped periodic layout that [`unrolled`] needs: its
-    /// knot spacing repeats with the period (`knots[i + N − degree] − knots[i]` equals the
-    /// period) and its last `degree` control points repeat its first `degree` (within
-    /// `tol`, Cartesian, with equal weights).
-    ///
-    /// [`unrolled`]: Spline::unrolled
-    pub fn is_wrapped_periodic(&self, tol: f64) -> bool {
-        let p = self.degree;
-        let n = self.cps.len();
-        if n <= 2 * p {
-            return false;
-        }
-        let unique = n - p;
-        let (a, b) = self.domain();
-        let period = b - a;
-        let knot_tol = 1e-12 * a.abs().max(b.abs()).max(1.0);
-        let knots_wrap = (0..self.knots.len() - unique)
-            .all(|i| ((self.knots[i + unique] - self.knots[i]) - period).abs() <= knot_tol);
-        knots_wrap
-            && (0..p).all(|i| {
-                let (x, y) = (self.cps[i], self.cps[unique + i]);
-                let (wx, wy) = (x[3], y[3]);
-                let d2: f64 = (0..3).map(|k| (x[k] / wx - y[k] / wy).powi(2)).sum();
-                d2 <= tol * tol && (wx - wy).abs() <= 1e-12 * wx.abs().max(wy.abs())
-            })
     }
 
     /// The reversed spline: control points in reverse order and knots mirrored with
@@ -543,6 +354,258 @@ impl Spline {
             cps: qw,
         }
     }
+
+    /// The knot span used by insertion and trimming: a bisection over knot indices
+    /// `[lo, hi]` that stops at `knots[mid] <= t < knots[mid + 1]`, moving `lo` to `mid + 1`
+    /// while `knots[mid] <= t` and `hi` to `mid − 1` otherwise, then clamped to
+    /// `[0, K − 2]`.
+    pub fn search_span(&self, t: f64, lo: usize, hi: usize) -> usize {
+        let k = &self.knots;
+        let kc = k.len() as isize;
+        let (mut lo, mut hi) = (lo as isize, hi as isize);
+        let mut mid = (lo + hi) / 2;
+        while lo < hi {
+            let m = mid.clamp(0, kc - 1) as usize;
+            let here = k[m] <= t;
+            if here && k.get(m + 1).is_some_and(|&next| t < next) {
+                break;
+            }
+            if here {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+            mid = (lo + hi) / 2;
+        }
+        mid.clamp(0, (kc - 2).max(0)) as usize
+    }
+
+    /// The span-search bounds: `[degree, K − degree − 1]` for a non-periodic spline, the
+    /// whole knot vector `[0, K − 1]` for a periodic one in its compact layout.
+    pub fn search_bounds(&self, periodic: bool) -> (usize, usize) {
+        let kc = self.knots.len();
+        if periodic {
+            (0, kc.saturating_sub(1))
+        } else {
+            (self.degree, kc.saturating_sub(self.degree + 1))
+        }
+    }
+
+    /// Number of neighbouring knots around index `idx` within [`KNOT_TOLERANCE`] of each
+    /// other, `idx` included.
+    pub fn multiplicity_at(&self, idx: usize) -> usize {
+        let k = &self.knots;
+        let v = k[idx];
+        let mut c = 1;
+        let mut j = idx;
+        while j > 0 && (k[j - 1] - v).abs() < KNOT_TOLERANCE {
+            c += 1;
+            j -= 1;
+        }
+        let mut j = idx;
+        while j + 1 < k.len() && (k[j + 1] - v).abs() < KNOT_TOLERANCE {
+            c += 1;
+            j += 1;
+        }
+        c
+    }
+
+    /// Inserts the knot value `t` up to `requested` times, raising its multiplicity to at
+    /// most `degree + 1`. `periodic` selects the compact periodic layout (`N` knots `t₀ … t_L`
+    /// and `N` control points, the last one a copy of the first), which stays periodic and in
+    /// that layout. Returns the number of knot copies inserted.
+    ///
+    /// The span is found by [`search_span`](Self::search_span). A knot within
+    /// [`KNOT_TOLERANCE`] (inclusive) of `t` at either end of the span counts as an existing
+    /// copy; `t` itself is used as given, never snapped to it. On a periodic spline a
+    /// parameter after the last knot, or within the knot tolerance of it, is moved to the
+    /// first knot. A request that would insert `degree + 1` copies inserts `degree` and then
+    /// repeats the control point at the span together with one more knot copy.
+    ///
+    /// The new control points come from the de Boor triangle over the `degree + 1` control
+    /// points of the span. They are read and written back after `r` new entries, filled
+    /// with the value −133 until computed, have been put into the array after the span; on a
+    /// periodic spline the reads and writes before index 0 wrap to the end of the array. With
+    /// at least `degree + 2` periodic control points this is exact knot insertion; with fewer
+    /// the wrapped read reaches the new entries, whose fill value then enters the result.
+    /// Divisions by a zero knot width follow IEEE arithmetic. Finally a periodic spline's
+    /// first control point is copied over the last one.
+    pub fn insert(&mut self, t: f64, requested: usize, periodic: bool, rational: bool) -> usize {
+        let p = self.degree;
+        let n = p + 1;
+        let kc = self.knots.len();
+        if kc < 2 || requested == 0 {
+            return 0;
+        }
+        let l = kc - 1;
+        let mut t = t;
+        if periodic {
+            let last = self.knots[l];
+            if t > last || (t - last).abs() < KNOT_TOLERANCE {
+                t = self.knots[0];
+            }
+        }
+        let (lo, hi) = self.search_bounds(periodic);
+        let i = self.search_span(t, lo, hi);
+        let g = if (t - self.knots[i]).abs() <= KNOT_TOLERANCE {
+            self.multiplicity_at(i)
+        } else if (t - self.knots[i + 1]).abs() <= KNOT_TOLERANCE {
+            self.multiplicity_at(i + 1)
+        } else {
+            0
+        };
+        if g >= n {
+            return 0;
+        }
+        let total = requested.min(n - g);
+        let r = total.min(p);
+        let s = i as isize - p as isize;
+        if !periodic && (s < 0 || i + p >= kc || i >= self.cps.len()) {
+            return 0;
+        }
+        let fill: Homogeneous = [-133.0, -133.0, -133.0, if rational { -133.0 } else { 1.0 }];
+        let old = self.knots.clone();
+        let at = (i + 1).min(self.cps.len());
+        for _ in 0..r {
+            self.cps.insert(at, fill);
+        }
+        let w = (l + r) as isize;
+        let len = self.cps.len();
+        let position = |k: usize| -> Option<usize> {
+            let pos = if s >= 0 {
+                s as usize + k
+            } else {
+                let first = (s + w) as usize;
+                let tail = (-s) as usize;
+                if k < tail { first + k } else { k - tail }
+            };
+            (pos < len).then_some(pos)
+        };
+        // Local knots around the span.
+        let mut lk: Vec<f64> = Vec::with_capacity(2 * p + 1);
+        if periodic {
+            let (k0, kl) = (old[0], old[l]);
+            if s < 0 {
+                for idx in (l as isize + s)..(l as isize) {
+                    lk.push(old[idx.max(0) as usize] + k0 - kl);
+                }
+            }
+            let from = s.max(0) as usize;
+            let to = ((s + 2 * p as isize).min(l as isize)).max(0) as usize;
+            if from <= to {
+                lk.extend_from_slice(&old[from..=to]);
+            }
+            if s + 2 * p as isize > l as isize {
+                for j in 1..=((s + 2 * p as isize - l as isize) as usize) {
+                    lk.push(old[j.min(l)] - k0 + kl);
+                }
+            }
+        } else {
+            let from = s as usize;
+            lk.extend_from_slice(&old[from..=(from + 2 * p).min(l)]);
+        }
+        let last_lk = *lk.last().unwrap_or(&t);
+        while lk.len() < 2 * p + 1 {
+            lk.push(last_lk);
+        }
+        // De Boor triangle.
+        let mut tri = vec![vec![[0.0f64; 4]; n]; r + 1];
+        for (c, cell) in tri[0].iter_mut().enumerate() {
+            *cell = position(c).map_or(fill, |q| self.cps[q]);
+        }
+        for j in 1..=r {
+            for c in j..n {
+                let a = (t - lk[c]) / (lk[c + n - j] - lk[c]);
+                let (x, y) = (tri[j - 1][c - 1], tri[j - 1][c]);
+                let mut v = [0.0; 4];
+                for d in 0..4 {
+                    v[d] = (1.0 - a) * x[d] + a * y[d];
+                }
+                tri[j][c] = v;
+            }
+        }
+        let mut seq: Vec<Homogeneous> = Vec::with_capacity(n + r);
+        for j in 0..r {
+            seq.push(tri[j][j]);
+        }
+        for c in r..n - 1 {
+            seq.push(tri[r][c]);
+        }
+        for j in (0..=r).rev() {
+            seq.push(tri[j][n - 1]);
+        }
+        for (k, h) in seq.iter().enumerate() {
+            if let Some(pos) = position(k) {
+                self.cps[pos] = *h;
+            }
+        }
+        for _ in 0..r {
+            self.knots.insert(i + 1, t);
+        }
+        let mut inserted = r;
+        if total > r && i < self.cps.len() {
+            // The last copy: repeat the control point at the span.
+            let h = self.cps[i];
+            self.cps.insert(i + 1, h);
+            self.knots.insert(i + 1, t);
+            inserted += 1;
+        }
+        if periodic {
+            let first = self.cps[0];
+            if let Some(lst) = self.cps.last_mut() {
+                *lst = first;
+            }
+        }
+        inserted
+    }
+
+    /// Cuts the spline at a parameter where [`insert`](Self::insert) just inserted knots:
+    /// with `j` the span of `t + KNOT_TOLERANCE`, keeping the part after it drops knots and
+    /// control points `0 ..= j − degree − 1`; keeping the part before it keeps knots
+    /// `0 ..= j` and control points `0 ..= j − degree − 1`.
+    pub fn cut(&mut self, t: f64, keep_after: bool, periodic: bool) {
+        let p = self.degree as isize;
+        let (lo, hi) = self.search_bounds(periodic);
+        let j = self.search_span(t + KNOT_TOLERANCE, lo, hi) as isize;
+        let c = j - (p + 1);
+        if keep_after {
+            if c >= 0 {
+                let c = c as usize;
+                self.knots.drain(..=c.min(self.knots.len() - 1));
+                self.cps
+                    .drain(..=c.min(self.cps.len().saturating_sub(1)).min(self.cps.len()));
+            }
+        } else {
+            self.knots.truncate((j + 1).max(0) as usize);
+            self.cps.truncate((j - p).max(0) as usize);
+        }
+    }
+
+    /// The clamped non-periodic form of a periodic spline in its compact layout: the first
+    /// knot is inserted up to multiplicity `degree + 1` (see [`insert`](Self::insert)), `degree` copies of the last knot are
+    /// appended and the last control point is dropped.
+    pub fn opened_periodic(&self, rational: bool) -> Spline {
+        let mut s = self.clone();
+        let p = s.degree;
+        let t0 = s.knots[0];
+        s.insert(t0, p + 1, true, rational);
+        let last = *s.knots.last().expect("knots");
+        s.knots.extend(std::iter::repeat_n(last, p));
+        s.cps.pop();
+        s
+    }
+
+    /// Closes a clamped spline into the compact periodic layout: the last `degree` knots are
+    /// dropped and the first control point is repeated at the end.
+    pub fn closed_periodic(&self) -> Spline {
+        let p = self.degree;
+        let mut s = self.clone();
+        let m = s.knots.len();
+        s.knots.truncate(m.saturating_sub(p));
+        let first = s.cps[0];
+        s.cps.push(first);
+        s
+    }
 }
 
 /// Binomial coefficient as `f64`.
@@ -556,42 +619,4 @@ pub(crate) fn binomial(n: usize, k: usize) -> f64 {
         r = r * (n - i) as f64 / (i + 1) as f64;
     }
     r.round()
-}
-
-/// The parts of periodic splines (one per control-point line, all with the same knots) from
-/// `s` to `e`, both already wrapped into the parameter range `[a, b)`. An end at or before
-/// the start runs through the seam (equal parameters give one full period).
-///
-/// When every line is in the wrapped layout ([`Spline::is_wrapped_periodic`]) the lines are
-/// unrolled over two periods and cut, which keeps the continuity across the seam. Otherwise
-/// (periodic input that does not wrap) the part before the seam and the part after it are
-/// joined with a junction knot of full multiplicity, which reproduces exactly what the wrapped
-/// evaluation gives, including the jump at the seam.
-pub(crate) fn periodic_parts(lines: &[Spline], s: f64, e: f64, tol: f64) -> Vec<Spline> {
-    let (a, b) = lines[0].domain();
-    if e > s {
-        return lines.iter().map(|l| l.sub_spline(s, e)).collect();
-    }
-    if lines.iter().all(|l| l.is_wrapped_periodic(tol)) {
-        let period = b - a;
-        return lines
-            .iter()
-            .map(|l| l.unrolled(2).sub_spline(s, e + period))
-            .collect();
-    }
-    lines
-        .iter()
-        .map(|l| {
-            let before = l.sub_spline(s, b);
-            if e <= a {
-                return before;
-            }
-            let mut after = l.sub_spline(a, e);
-            // Shift the part after the seam by one period, mapping `a` exactly onto `b`.
-            for k in &mut after.knots {
-                *k = (*k - a) + b;
-            }
-            Spline::concat_full_multiplicity(&before, &after)
-        })
-        .collect()
 }

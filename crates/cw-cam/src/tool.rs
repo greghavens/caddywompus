@@ -82,7 +82,7 @@ tool_types! {
     TurningCustom = 26, "turning custom";
     Probe = 27, "probe";
     Wire = 28, "wire";
-    WaterJet = 29, "water jet";
+    WaterJet = 29, "waterjet";
     LaserCutter = 30, "laser cutter";
     Welder = 31, "welder";
     Grinder = 32, "grinder";
@@ -109,6 +109,14 @@ impl ToolType {
     #[must_use]
     pub fn is_turning(self) -> bool {
         (22..=26).contains(&self.value())
+    }
+
+    /// True for the tools that spin about their own axis: every mill (including thread mills,
+    /// form mills and the circle-segment and corner-chamfer cutters) and every hole tool
+    /// (drills, taps, reamer, boring bar, counter bore and counter sink).
+    #[must_use]
+    pub fn is_spinning(self) -> bool {
+        matches!(self.value(), 1..=20 | 33 | 38 | 42..=46)
     }
 
     /// True only for the probe.
@@ -1006,6 +1014,21 @@ impl ToolLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spinning_types_are_mills_and_hole_tools() {
+        let spinning: Vec<i32> = (0..=48)
+            .filter_map(ToolType::from_value)
+            .filter(|t| t.is_spinning())
+            .map(ToolType::value)
+            .collect();
+        let mut want: Vec<i32> = (1..=20).collect();
+        want.extend([33, 38, 42, 43, 44, 45, 46]);
+        assert_eq!(spinning, want);
+        assert!(!ToolType::TurningGeneral.is_spinning());
+        assert!(!ToolType::Probe.is_spinning());
+        assert!(!ToolType::Holder.is_spinning());
+    }
     use crate::error::ErrorCode;
 
     #[test]

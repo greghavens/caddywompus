@@ -1,8 +1,8 @@
 //! The enumerations of this area with their API ordinals and API spellings.
 //!
 //! Every enumeration converts to and from its integer value (`value` / `from_value`) and
-//! reports the API spelling of each value (`api_name`), so bindings and the differential
-//! harness can round-trip them. Enumerations without explicit initializers count from 0;
+//! reports the API spelling of each value (`api_name`), so bindings can
+//! round-trip them. Enumerations without explicit initializers count from 0;
 //! `CustomGraphicsBillBoardStyles` starts at 1. The feature health enumeration is shared with
 //! the feature layer (`cw_features::FeatureHealthState`).
 

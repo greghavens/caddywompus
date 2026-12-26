@@ -416,6 +416,51 @@ impl Design {
         })
     }
 
+    /// `Feature.bodies`: the bodies a timeline entry produced that exist at the marker,
+    /// in order.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle.
+    pub fn feature_bodies(&self, feature: EntryKey) -> DesignResult<Vec<BodyKey>> {
+        api(|| {
+            let index = self.entry_index(feature)?;
+            Ok(self
+                .state
+                .bodies()
+                .into_iter()
+                .filter(|b| b.source == index)
+                .map(|b| self.body_key(b.source, b.ordinal))
+                .collect())
+        })
+    }
+
+    /// `BRepBody.name`: `Body` and the body's position among its component's bodies,
+    /// counting from 1.
+    ///
+    /// # Errors
+    /// Code 3 for a body of another design or one that no longer exists.
+    pub fn body_name(&self, body: BodyKey) -> DesignResult<String> {
+        api(|| {
+            if body.design != self.state.uid {
+                return Err(DesignError::bad_call(
+                    "the object belongs to another design",
+                ));
+            }
+            let bodies = self.state.bodies();
+            let component = bodies
+                .iter()
+                .find(|b| b.source == body.source && b.ordinal == body.ordinal)
+                .map(|b| b.component)
+                .ok_or_else(|| DesignError::bad_call("the body no longer exists"))?;
+            let n = bodies
+                .iter()
+                .filter(|b| b.component == component)
+                .position(|b| b.source == body.source && b.ordinal == body.ordinal)
+                .map_or(0, |p| p + 1);
+            Ok(format!("Body{n}"))
+        })
+    }
+
     /// `Component.occurrences`: the native occurrences the component holds, in creation
     /// order.
     ///
@@ -607,6 +652,7 @@ impl Design {
                 transform,
                 parent: p,
                 id: Some(random_guid()),
+                ground_to_parent: self.new_ground_to_parent(p, &kind),
                 kind,
                 color: Some(next_cycle_color()),
             }],
@@ -827,6 +873,14 @@ impl Design {
             let name = file
                 .file_stem()
                 .map(|s| strip_version_suffix(&s.to_string_lossy()).to_owned());
+            // A reference to a configured design shows its active configuration.
+            let shown_row = (mode == InsertMode::Referenced)
+                .then(|| {
+                    source
+                        .configuration_top_table()
+                        .map(|_| source.configs().active.clone())
+                })
+                .flatten();
             let as_bodies = mode == InsertMode::Referenced || !self.state.parametric();
             let mut tree = source
                 .state
@@ -840,18 +894,23 @@ impl Design {
                 },
                 InsertMode::Embedded => PasteMode::Embed,
             };
-            let occurrence = self.state.next_index + 1;
-            self.commit(
-                "insert",
-                true,
-                vec![Op::PasteTree {
-                    parent: p,
-                    transform,
-                    tree,
-                    mode,
-                }],
-            )
-            .map_err(|e| DesignError::bad_call(e.message()))?;
+            let component = self.state.next_index;
+            let occurrence = component + 1;
+            let mut ops = vec![Op::PasteTree {
+                parent: p,
+                transform,
+                tree,
+                mode,
+            }];
+            if let Some(row) = shown_row {
+                ops.push(Op::Config(
+                    crate::configurations::apply::ConfigOp::Reference(
+                        crate::configurations::insert::ReferenceOp::Row { component, row },
+                    ),
+                ));
+            }
+            self.commit("insert", true, ops)
+                .map_err(|e| DesignError::bad_call(e.message()))?;
             Ok(self.native_key(occurrence))
         })
     }
@@ -923,7 +982,23 @@ impl Design {
                     "an occurrence of a referenced design cannot be deleted",
                 ));
             }
-            self.commit("delete", true, vec![Op::DeleteOccurrence(leaf)])?;
+            // The joints and constraints that reference the occurrence go with it.
+            let mut ops = Vec::new();
+            let mut entries = Vec::new();
+            for r in self.state.relations_referencing(leaf) {
+                if self.state.entry(r).is_some() {
+                    entries.push(r);
+                } else {
+                    ops.push(Op::Assembly(crate::assemblies::record::AssemblyOp::Delete(
+                        r,
+                    )));
+                }
+            }
+            if !entries.is_empty() {
+                ops.push(Op::DeleteEntries(entries));
+            }
+            ops.push(Op::DeleteOccurrence(leaf));
+            self.commit("delete", true, ops)?;
             Ok(true)
         })
     }
@@ -1459,7 +1534,7 @@ impl Design {
 }
 
 /// Opens a local design file: a `.f3d` archive or a native design file.
-fn open_design_file(path: &Path) -> DesignResult<Design> {
+pub(crate) fn open_design_file(path: &Path) -> DesignResult<Design> {
     let is_f3d = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));

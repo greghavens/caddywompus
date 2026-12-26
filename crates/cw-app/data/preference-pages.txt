@@ -1,0 +1,925 @@
+# Preferences pages described by data. See src/pref_pages.rs for the format.
+
+# Feature Rule: one string option holding the rule set.
+page Design/Feature Rule
+text FeatRules - Feature Rules
+
+# Preview Features: the preview feature packs, each feature a check box. Cloud-only
+# features are left out.
+page Preview Features
+heading Design
+bool enable-pmi-dimension 0 Fusion PMI Dimension (Future Extension Capability)
+bool enable-pmi-gdt 0 Fusion PMI Geometric Tolerance (Future Extension Capability)
+bool browser-organization 1 Organize Browser
+bool show-component-constrained-state 1 Show Constrained State
+bool design-pmi-generalnote 0 Fusion PMI General Note (Future Extension Capability)
+heading General
+bool new-one-fusion-global-ui 0 One Fusion Experience
+bool command-shortcuts-manager 0 Command Shortcuts Manager
+heading Manufacture
+bool machine-configurations 0 Machine Configurations
+bool additive 0 Additive Manufacturing
+heading Weave
+bool legacy-toolbar 1 Application Toolbar (Legacy)
+bool qml-toolbar 0 Application Toolbar (QML)
+bool legacy-command-dialogs 1 Command Dialogs (Legacy)
+bool qml-command-dialogs 0 Command Dialogs (QML)
+bool qml-modal-dialogs 0 Modal Dialogs
+
+# Render: the default scene settings of new designs.
+page General/Render
+heading Environment
+choice Environment Sharp_Highlights Environment
+item Sharp_Highlights Sharp Highlights
+item Rim_Highlights Rim Highlights
+item Grid_Light Grid Light
+item Cool_Light Cool Light
+item Warm_Light Warm Light
+item Soft_Light Soft Light
+double Brightness 1000 0 100000 1 Brightness (lx)
+choice Background SolidColor Background
+item Environment Environment
+item SolidColor Solid Color
+text Color 178,_178,_178 Color (R, G, B)
+heading Ground Plane
+bool GroundPlane 1 Ground Plane
+bool FlattenGround 0 Flatten Ground
+bool Reflections 0 Reflections
+double Roughness 0.1 0 1 0.1 Roughness
+heading Camera
+int FocalLength 90 10 200 Focal Length (mm)
+double Exposure 9.5 -15 25 0.1 Exposure (EV)
+choice AspectRatio Viewport_aspect_ratio Aspect Ratio
+item Viewport_aspect_ratio Viewport aspect ratio
+item 1:1_Square 1:1 Square
+item 4:3_Presentation 4:3 Presentation
+item 16:9_Widescreen 16:9 Widescreen
+item 5:4_Landscape 5:4 Landscape
+item 4:5_Portrait 4:5 Portrait
+item Custom_Aspect_Ratio Custom Aspect Ratio
+int AspectRatioWidth 0 0 100000 Width
+int AspectRatioHeight 0 0 100000 Height
+int DefaultCameraProjection 2 1 3 Camera Projection
+bool PerspWithOrthoFaces 0 Perspective with Ortho Faces
+bool DepthFieldEnabled 0 Depth of Field Enabled
+double LensRadius 0 0 2 0.1 Lens Radius
+
+# Drawing: the defaults of drawings created from scratch.
+page General/Drawing
+choice FusionDocAnnotationFormat IFD Standard
+item IFD Inherit From Design
+item ANSI ASME
+item ISO ISO
+choice FusionDocDrawingUnits IFD Units
+item IFD Inherit From Design
+item in in
+item mm mm
+unless FusionDocAnnotationFormat IFD
+choice FusionDocDefaultSheetSize B_Landscape Sheet Size
+itemif FusionDocAnnotationFormat=ISO A0_Landscape A0 (1189mm x 841mm)
+itemif FusionDocAnnotationFormat=ISO A1_Landscape A1 (841mm x 594mm)
+itemif FusionDocAnnotationFormat=ISO A2_Landscape A2 (594mm x 420mm)
+itemif FusionDocAnnotationFormat=ISO A3_Landscape A3 (420mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Portrait A4 (210mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Landscape A4 (297mm x 210mm)
+itemif FusionDocAnnotationFormat=ANSI A_Portrait A (8.5in x 11in)
+itemif FusionDocAnnotationFormat=ANSI A_Landscape A (11in x 8.5in)
+itemif FusionDocAnnotationFormat=ANSI B_Landscape B (17in x 11in)
+itemif FusionDocAnnotationFormat=ANSI C_Landscape C (22in x 17in)
+itemif FusionDocAnnotationFormat=ANSI D_Landscape D (34in x 22in)
+itemif FusionDocAnnotationFormat=ANSI E_Landscape E (44in x 34in)
+when FusionDocAnnotationFormat IFD
+label FusionDocDefaultSheetSizeIFDOnly Based_on_Standard Sheet Size
+choice FusionDocDefaultDelimiter Decimal Delimiter
+item Decimal Decimal
+item Comma Comma
+choice EdgeMajoritySymbolType FullList Edge
+item Full_List FullList
+item Simplified_List SimplifiedList
+choice SurfTextMajoritySymbolType FullList Surface texture
+item Full_List FullList
+item Simplified_List SimplifiedList
+bool FusionDocOverrideFormatDefaults 0 Override or Restore Format Defaults Below
+> bool FusionDocIncludeMesh 1 Include Mesh Bodies
+> bool FusionDocIncludeSurface 1 Include Surface Bodies
+> choice FusionDocViewProjectionDir 3rd_Angle Projection Angle
+item 1st_Angle First Angle
+item 3rd_Angle Third Angle
+> choice FusionDocTextHeightGroup Medium Text Height Group
+item Small Small
+item Medium Medium
+item Large Large
+item Custom Custom
+unless FusionDocTextHeightGroup Custom
+> label FusionDocSmallTextHeight 0.1in Small Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocMediumTextHeight 0.12in Medium Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocLargeTextHeight 0.24in Large Text Height
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomSmallTextHeight 0.1in Small Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomMediumTextHeight 0.12in Medium Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomLargeTextHeight 0.24in Large Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+> choice FusionDocFont Arial Font
+item Arial Arial
+> choice FusionDocLinearUnitFormat Decimal Dimension Format
+item Decimal Decimal
+item Fractional Fractional
+item Engineering Engineering
+item Architectural Architectural
+> choice FusionDocLinearDimensionPrecision 2 Linear Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> choice FusionDocAngularDimensionPrecision 2 Angular Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> bool FusionDocUnitDisplay 0 Display Dimension Units
+> bool FusionDocTrailingZero 0 Display Trailing Zeros
+> bool FusionDocLeadingZero 0 Display Leading Zeros
+> choice FusionDocLineWidthGroup Medium Line Width Group
+item VeryThin Very Thin
+item Thin Thin
+item Medium Medium
+item Thick Thick
+item VeryThick Very Thick
+item Custom Custom
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThinLineWidth 0.25mm Thin Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocMediumLineWidth 0.35mm Medium Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThickLineWidth 0.50mm Thick Line Width
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThin 0.25 Thin Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthMedium 0.35 Medium Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThick 0.50 Thick Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+bool FusionDocDisplayLineWidth 0 Display Line Widths
+
+# Material: the default physical material and appearance of new designs. The categories
+# and names are listed from the material libraries (`catalog <id> <list> <default> <label>`).
+page Material
+choice PhysicalMaterialLibraryID Fusion_Material_Library Physical Material Library
+item Fusion_Material_Library Fusion Material Library
+item Fusion_Nonlinear_Material_Library Fusion Nonlinear Material Library
+catalog PhysicalMaterialCategoryID material-category - Physical Material Category
+catalog PhysicalMaterialIDID material-name PrismMaterial-018 Physical Material Name
+bool VisualNotAsMaterialID 0 Apply a different appearance
+> choice VisualMaterialLibraryID Fusion_Appearance_Library Appearance Material Library
+item Fusion_Appearance_Library Fusion Appearance Library
+> catalog VisualMaterialCategoryID appearance-category - Appearance Category
+> catalog VisualMaterialIDID appearance-name Prism-256 Material Name
+double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
+
+# Simulation. The study types offered are those the product lists with its development
+# studies off and its retired studies left out; the Generative Design study type is hidden.
+page General/Simulation
+choice SimDefaultSimStudyType PromptSimStudyType Default Simulation Study Type
+item PromptSimStudyType Prompt
+item SimCaseLSS Static Stress
+item SimCaseModalFrequencies Modal Frequencies
+item SimCaseThermalSteady Thermal
+item SimCaseThermalStress Thermal Stress
+item SimCaseStructuralBuckling Structural Buckling
+item SimCaseFluidDynamics Electronics Cooling
+item InjectionMoldingCase Injection Molding Simulation
+choice SimDefaultLoadSymbolStyle SimLoadScreenSize Load Glyph Graphics
+item SimLoadScreenSize Screen Size
+item SimLoadModelSize Model Size
+int SimDefaultLoadSymbolRelativeSize 100 20 300 Load Glyph Relative Size Scale (%)
+bool SimWarnInvisibleGeometry 1 Warn before solving a model with hidden bodies or components
+bool SimWarnInvisibleSettings 1 Warn before solving a model with hidden settings
+
+# Default units for Simulation and Generative Design.
+page Default Units/Simulation and Generative Design
+choice SimUnitId CustomUnitSystem Default units
+item SIMetric Metric (SI)
+item InchImperial English (in)
+item CustomUnitSystem Custom
+# Custom unit of each quantity, offered while the unit set is Custom; the defaults are the
+# product's custom unit set.
+when SimUnitId CustomUnitSystem
+choice SimUnitsLengthID mm Length
+item m m
+item mm mm
+item cm cm
+item micron micron
+item in in
+item ft ft
+item mil mil
+when SimUnitId CustomUnitSystem
+choice SimUnitsMassID kg Mass
+item g g
+item kg kg
+item slug slug
+item lbmass lbmass
+item ouncemass ouncemass
+item tonmass tonmass
+when SimUnitId CustomUnitSystem
+choice SimUnitsTimeID s Time
+item s s
+item min min
+item hr hr
+when SimUnitId CustomUnitSystem
+choice SimUnitsForceID N Force
+item N N
+item dyne dyne
+item lbforce lbforce
+item ounceforce ounceforce
+item tonforce tonforce
+when SimUnitId CustomUnitSystem
+choice SimUnitsPressureID MPa Pressure
+item Pa Pa
+item MPa MPa
+item psi psi
+item ksi ksi
+item bar bar
+when SimUnitId CustomUnitSystem
+choice SimUnitsTemperatureID C Temperature
+item K K
+item C C
+item F F
+when SimUnitId CustomUnitSystem
+choice SimUnitsEnergyID J Energy
+item J J
+item erg erg
+item calorie calorie
+item Btu Btu
+when SimUnitId CustomUnitSystem
+choice SimUnitsPowerID W Power
+item W W
+item hp hp
+item J_/_s J / s
+item Btu_/_s Btu / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsAccelerationID m_/_s^2 Acceleration
+item mm_/_s^2 mm / s^2
+item cm_/_s^2 cm / s^2
+item m_/_s^2 m / s^2
+item in_/_s^2 in / s^2
+item ft_/_s^2 ft / s^2
+when SimUnitId CustomUnitSystem
+choice SimUnitsVolumeFlowRateID CMH Flow Rate
+item CCS CCS
+item CIS CIS
+item CFM CFM
+item CMH CMH
+item GPM GPM
+item LPH LPH
+when SimUnitId CustomUnitSystem
+choice SimUnitsAngleID deg Angle
+item rad rad
+item deg deg
+item grad grad
+when SimUnitId CustomUnitSystem
+choice SimUnitsVelocityID m_/_s Velocity
+item mm_/_s mm / s
+item cm_/_s cm / s
+item m_/_s m / s
+item in_/_s in / s
+item ft_/_s ft / s
+when SimUnitId CustomUnitSystem
+choice SimUnitsViscosityID N_s_/_m^2 Viscosity
+item N_s_/_m^2 N s / m^2
+item lbforce_s_/_ft^2 lbforce s / ft^2
+item g_/_(cm_s) g / (cm s)
+item mPa_s mPa s
+
+# Unit and Value Display for Simulation and Generative Design: its own precision settings,
+# used instead of the general ones while the first box is on.
+page Unit and Value Display/Simulation and Generative Design
+bool SimDifferentSettingsId 1 Set precision preferences for simulation and generative design studies
+> choice UnitScientificPrecisionId 3 Scientific notation precision
+item 0 1E+04
+item 1 1.1E+04
+item 2 1.12E+04
+item 3 1.123E+04
+item 4 1.1234E+04
+item 5 1.12345E+04
+item 6 1.123456E+04
+item 7 1.1234567E+04
+item 8 1.12345678E+04
+item 9 1.123456789E+04
+> choice UnitDisplayscientificNotationAboveThresholdId 999999.9999 Use scientific notation above
+item 9.9999 9.9999
+item 99.9999 99.9999
+item 999.9999 999.9999
+item 9999.9999 9999.9999
+item 99999.9999 99999.9999
+item 999999.9999 999999.9999
+item 9999999.9999 9999999.9999
+item 99999999.9999 99999999.9999
+> choice UnitDisplayscientificNotationBelowThresholdId 0.001 Use scientific notation below
+item 0.1 0.1
+item 0.01 0.01
+item 0.001 0.001
+item 0.0001 0.0001
+item 0.00001 0.00001
+item 0.000001 0.000001
+item 0.0000001 0.0000001
+item 0.00000001 0.00000001
+> bool UnitDisplayHideTrailingZeroesId 1 Hide trailing zeroes
+
+# Manufacture: the general manufacturing settings, then each group in the product's order.
+# Options the product hides, and its cloud library switch, are left out.
+page General/Manufacture
+text CAMExternalEditorId - Post processor editor
+text CAMExternalNCEditorId - NC file editor
+choice DefaultWorkspaceTab LastUsed Default workspace tab
+item LastUsed Last Used
+item MillingTab Milling
+item TurningTab Turning
+item AdditiveTab Additive
+item ProbingTab Inspection
+item FabricationTab Fabrication
+choice DefaultOperationType FromActiveTab Default operation type
+item FromActiveTab From Active Tab
+item LastUsed Last Used
+item Milling Milling
+item Turning Turning
+item Cutting Cutting
+item Additive Additive
+choice DefaultOperationTool LastToolInSetup Default operation tool
+item LastToolInSetup From previous operation
+item MostRecentlyUsedTool From last used operation
+heading Browser Display Properties
+bool ShowToolNumber 1 Show tool number
+bool ShowToolCompensationOffsets 0 Show tool compensation offsets
+bool ShowMachiningTime 0 Show operation machining time
+bool ShowToolDescription 0 Show tool description
+bool ShowSetupWorkOffsetsAndSpindle 0 Show setup work offset and spindle
+bool ShowCycleType 1 Show cycle type
+bool ShowManualNC 1 Show manual NC
+bool ShowPatternType 1 Show pattern type
+bool ToolpathHighlighting 1 Highlight toolpaths in canvas
+bool ShowToolpathWhenEditing 0 Show toolpath when editing
+bool ShowNcProgramToolpaths 0 Show toolpaths in NC Program
+heading Prompts
+bool AskBeforeGeneratingValid 1 Confirm generation when already valid
+bool GenerateOnChange 1 Automatically generate toolpath on operation change
+bool ShowXRefOverrideParameterObjects 1 Show overridden parameters after reference document update
+bool EnableSaveAs 0 Show the Save As dialog when posting from NC Programs
+heading Additive
+bool GenerateAdditiveArrangeOnChange 1 Generate Additive Arrange on creation or edit
+bool GenerateSupportsOnChange 1 Generate Supports on creation or edit
+bool GenerateAdditiveToolpathsOnChange 1 Generate Additive Toolpaths on print setting edit
+bool GenerateOrientationOnChange 1 Generate Optimized Orientations on creation or edit
+bool GenerateAdditiveToolpathsOnSetupCreation 0 Generate Additive Toolpath on Setup creation
+bool GenerateInterferenceAnalysisOnChange 1 Generate Interference Analysis on creation or edit
+heading Inspection Results
+bool UseInspectionProjection 1 Use project-to-CAD calculation
+double ProjectionSearchDistance 1 -1e300 1e300 0.1 Projection search distance (mm)
+choice ResultsDisplayType cylinder Results display type
+item confetti Confetti
+item cylinder Cylinder
+heading Colors
+choice ToleranceColors manufacturingColors Tolerance Colors (above upper tolerance / below lower tolerance)
+item manufacturingColors Blue (above) / Red (below) Default
+item inspectionColors Red (above) / Blue (below)
+heading Tool Library
+bool EnableLogging 0 Enable logging
+bool EnableSnapToHome 0 Reset 3D tool preview
+bool EnableToolValidationErrors 0 Show validation errors and warnings in tool list
+heading Manufacturing Model
+bool EnableComponentSources 0 Enable component sources
+heading Turning
+bool DiameterProgramming 0 Diameter Programming
+heading IPS and Remaining Stock
+choice IpsGenerationMode MachineWorksGeneration Processing Mode
+item MachineWorksGeneration Standard (computer processor)
+item GpuGeneration Faster (graphics processor)
+when IpsGenerationMode MachineWorksGeneration
+bool TurningIpsAndRestSafeMode 0 Safe mode for turning
+bool MeshCheckSafety 1 In-Process Stock - Mesh Check Safety
+choice IpsGenerationGpuMode GpuRefineOff GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+choice RestGenerationGpuMode GpuRefineEdge GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+bool UseMachineWorksGpuForIpsAndRest 0 Use MachineWorks GPU for IPS and rest stock generation
+heading Simulation
+bool SimulationStockSafeMode 0 Stock safe mode
+heading CAM Data
+bool ImportLinkedCAMData 1 Enable CAM data import
+
+# Default units for Manufacture. The product names the units in full when unit
+# abbreviations are turned off; they are shown abbreviated, the default.
+page Default Units/Manufacture
+choice UnitGeneralUnitsId 0 Default units
+item 0 mm
+item 1 in
+
+# Electronics: the electronics engine's own settings window, tab by tab (Colors, Misc,
+# Grid, Defaults, Drill Legend). Colours are AARRGGBB; lengths in the Defaults lists are in
+# mil, the default 2D PCB grid unit the engine shows them in.
+page General/Electronics
+tab Colors
+heading Theme
+color Theme.Dark.Board FF414141 Dark: Board
+color Theme.Dark.GridDots 64666666 Dark: Grid Dots
+color Theme.Dark.GridLines 64666666 Dark: Grid Lines
+color Theme.Dark.Canvas FFD9D9D9 Dark: Canvas
+color Theme.Dark.Dimmed CCC8C8C8 Dark: Dimmed
+color Theme.Dark.Indicator B462D986 Dark: Indicator
+color Theme.Light.Board FFFFFFFF Light: Board
+color Theme.Light.GridDots CC282828 Light: Grid Dots
+color Theme.Light.GridLines 48C0C0C0 Light: Grid Lines
+color Theme.Light.Canvas B4B4B4B4 Light: Canvas
+color Theme.Light.Dimmed BB808080 Light: Dimmed
+color Theme.Light.Indicator B462D986 Light: Indicator
+int HighlightIntensity 128 1 255 Highlight (Darker – Brighter)
+int HighlightHue -175 -200 200 Hue:
+bool Option.HighContrast 0 High Contrast
+heading PCB Constraints and Routing
+bool UsePendingRouteFillStyle 1 Use different fill style for unfinished routes
+> choice PendingRouteFillStyle 0 Fill style of unfinished routes
+item 0 Empty
+item 1 Solid
+item 2 Line
+item 3 LtSlash
+item 4 Slash
+item 5 BkSlash
+item 6 LtBkSlash
+item 7 Hatch
+item 8 XHatch
+item 9 Interleave
+item 10 WideDot
+item 11 CloseDot
+item 12 Stipple1
+item 13 Stipple2
+item 14 Stipple3
+item 15 Stipple4
+choice DrcFillStyle 3 Fill style of error polygons
+item 0 Empty
+item 1 Solid
+item 2 Line
+item 3 LtSlash
+item 4 Slash
+item 5 BkSlash
+item 6 LtBkSlash
+item 7 Hatch
+item 8 XHatch
+item 9 Interleave
+item 10 WideDot
+item 11 CloseDot
+item 12 Stipple1
+item 13 Stipple2
+item 14 Stipple3
+item 15 Stipple4
+tab Misc
+bool Option.Beep 1 Beep
+bool CheckConnects 1 Check connects
+bool Option.Optimizing 1 Optimizing
+bool Option.PolygonRatsnest 0 Ratsnest processes polygons
+bool Option.MultithreadedCopperPouring 0 Multi-threaded copper pouring
+bool Option.PadNames 1 Display pad names
+bool Option.SignalNamesOnPads 1 Display signal names on pads
+bool Option.SignalNamesOnTraces 1 Display signal names on traces
+bool Option.ViaLength 1 Display via lengths
+bool Option.DisplayMode 1 Display drills
+bool Option.AutoEndNet 1 Auto end net and bus
+bool Option.AutoJunction 1 Auto set junction
+bool Option.GroupDefault 1 Group command default on
+bool Option.EnableGPURendering 1 Enable GPU rendering
+int Option.MinTextSize 3 0 100 Min. visible text size (pixel)
+int Option.MinGridSize 5 0 100 Min. visible grid size (pixel)
+double Option.CatchFactor 5 0 100 1 Catch factor (%)
+double Option.SelectFactor 2 0 100 1 Select factor (%)
+double Option.SnapLength 20 0 1000 1 Snap length (mil)
+text Option.XrefLabelFormat %F%N/%S.%C%R Xref label format
+text Option.XrefPartFormat /%S.%C%R Xref part format
+tab Grid
+heading Schematic & Symbols
+bool Option.Defaults.SchematicGrid.Display 0 Display Grid for Schematic
+bool Option.Defaults.SymbolsGrid.Display 1 Display Grid for Symbols
+double Option.Defaults.SchGrid.Size 0.1 0 1000000 0.001 Size
+choice Option.Defaults.SchGrid.SizeUnit inch Size unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+int Option.Defaults.SchGrid.Multiple 1 1 2147483647 Multiple
+double Option.Defaults.SchGrid.Alt 0.01 0 1000000 0.001 Alt
+choice Option.Defaults.SchGrid.AltUnit inch Alt unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+heading 2D PCB & Footprints
+bool Option.Defaults.2D PCBGrid.Display 0 Display Grid for 2D PCB
+bool Option.Defaults.FootprintsGrid.Display 1 Display Grid for Footprints
+double Option.Defaults.BrdGrid.Size 50 0 1000000 0.001 Size
+choice Option.Defaults.BrdGrid.SizeUnit mil Size unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+int Option.Defaults.BrdGrid.Multiple 1 1 2147483647 Multiple
+double Option.Defaults.BrdGrid.Alt 5 0 1000000 0.001 Alt
+choice Option.Defaults.BrdGrid.AltUnit mil Alt unit
+item mic mic
+item mm mm
+item mil mil
+item inch inch
+bool Sch.ResetDefaultGrid 1 When opening Schematic documents
+tab Defaults
+heading Design Layers
+bool Option.UILayerIds 1 Display layer IDs
+bool Option.Vias&PadsAsCopperColors 0 Display vias and pads in their respective routable layers
+heading Routing
+choice Defaults.traceroutewidth 6 Trace Width (mil)
+item 3 3
+item 4 4
+item 5 5
+item 5.90551 5.90551
+item 6 6
+item 7.87402 7.87402
+item 8 8
+item 10 10
+item 12 12
+item 16 16
+item 20 20
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 100 100
+choice Defaults.routeviadrill 13.77953 Via Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading Unrouted Vias
+choice Defaults.viadiameter auto Diameter (mil)
+item auto auto
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 37.40157 37.40157
+item 39.37008 39.37008
+item 41.33858 41.33858
+item 43.30709 43.30709
+item 45.27559 45.27559
+item 47.24409 47.24409
+item 51.1811 51.1811
+choice Defaults.viadrill 13.77953 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading Lines
+choice Defaults.wirewidth 6 Width (mil)
+item 3 3
+item 4 4
+item 5 5
+item 5.90551 5.90551
+item 6 6
+item 7.87402 7.87402
+item 8 8
+item 10 10
+item 12 12
+item 16 16
+item 20 20
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 100 100
+heading Hole (NPTH)
+choice Defaults.holedrill 13.77953 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading PTH Pad
+choice Defaults.paddiameter auto Diameter (mil)
+item auto auto
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 254 254
+choice Defaults.paddrill 23.62205 Drill Sizes (mil)
+item 7.87402 7.87402
+item 9.84252 9.84252
+item 11.81102 11.81102
+item 13.77953 13.77953
+item 15.74803 15.74803
+item 17.71654 17.71654
+item 19.68504 19.68504
+item 21.65354 21.65354
+item 23.62205 23.62205
+item 25.59055 25.59055
+item 27.55906 27.55906
+item 29.52756 29.52756
+item 31.49606 31.49606
+item 33.46457 33.46457
+item 35.43307 35.43307
+item 39.37008 39.37008
+item 41.33858 41.33858
+heading SMD Pad
+choice Defaults.smdsize 50_x_25 Size (mil)
+item 10_x_6 10 x 6
+item 12_x_6 12 x 6
+item 16_x_8 16 x 8
+item 24_x_12 24 x 12
+item 32_x_16 32 x 16
+item 40_x_20 40 x 20
+item 50_x_25 50 x 25
+item 50_x_26 50 x 26
+item 56_x_28 56 x 28
+item 66_x_32 66 x 32
+item 70_x_36 70 x 36
+item 76_x_38 76 x 38
+item 86_x_42 86 x 42
+item 100_x_50 100 x 50
+item 150_x_76 150 x 76
+item 200_x_100 200 x 100
+item 254_x_128 254 x 128
+int Defaults.smdroundness 0 0 100 Roundness (%)
+heading Polygons
+choice Defaults.polygonisolate 0 Isolate (mil)
+item 0 0
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 254 254
+choice Defaults.polygonspacing 50 Spacing (mil)
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 200 200
+item 254 254
+heading Miter
+choice Defaults.miterradius 0 Radius (mil)
+item 0 0
+item 10 10
+item 12.5 12.5
+item 25 25
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 98.4252 98.4252
+item 100 100
+item 196.85039 196.85039
+item 295.27559 295.27559
+item 393.70079 393.70079
+heading Text
+choice Defaults.textsize 70 Size (mil)
+item 10 10
+item 12 12
+item 16 16
+item 24 24
+item 32 32
+item 40 40
+item 50 50
+item 56 56
+item 66 66
+item 70 70
+item 76 76
+item 86 86
+item 100 100
+item 150 150
+item 200 200
+item 254 254
+heading Dimension
+choice Defaults.dimensionlinewidth 5.11811 Line Width (mil)
+item 0 0
+item 3.93701 3.93701
+item 5 5
+item 5.11811 5.11811
+item 10 10
+item 10.23622 10.23622
+choice Defaults.dimensionextensionlinewidth auto Extension Width (mil)
+item auto auto
+item 3.93701 3.93701
+item 5 5
+item 5.11811 5.11811
+item 10 10
+item 10.23622 10.23622
+choice Defaults.dimensionextensionlinelength auto Extension Length (mil)
+item auto auto
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 100 100
+item 118.11024 118.11024
+choice Defaults.dimensionextensionlineoffset auto Extension Offset (mil)
+item auto auto
+item 39.37008 39.37008
+item 50 50
+item 78.74016 78.74016
+item 100 100
+item 118.11024 118.11024
+tab Drill Legend
+heading Symbol Assignments
+label Option.Drill.Symbol.Nr.0 0.2_mm_(7.87402_mil) Symbol 1
+label Option.Drill.Symbol.Nr.1 0.25_mm_(9.84252_mil) Symbol 2
+label Option.Drill.Symbol.Nr.2 0.3_mm_(11.81102_mil) Symbol 3
+label Option.Drill.Symbol.Nr.3 0.35_mm_(13.77953_mil) Symbol 4
+label Option.Drill.Symbol.Nr.4 0.4_mm_(15.74803_mil) Symbol 5
+label Option.Drill.Symbol.Nr.5 0.45_mm_(17.71654_mil) Symbol 6
+label Option.Drill.Symbol.Nr.6 0.5_mm_(19.68504_mil) Symbol 7
+label Option.Drill.Symbol.Nr.7 0.55_mm_(21.65354_mil) Symbol 8
+label Option.Drill.Symbol.Nr.8 0.6_mm_(23.62205_mil) Symbol 9
+label Option.Drill.Symbol.Nr.9 0.65_mm_(25.59055_mil) Symbol 10
+label Option.Drill.Symbol.Nr.10 0.7_mm_(27.55906_mil) Symbol 11
+label Option.Drill.Symbol.Nr.11 0.75_mm_(29.52756_mil) Symbol 12
+label Option.Drill.Symbol.Nr.12 0.8_mm_(31.49606_mil) Symbol 13
+label Option.Drill.Symbol.Nr.13 0.85_mm_(33.46457_mil) Symbol 14
+label Option.Drill.Symbol.Nr.14 0.9_mm_(35.43307_mil) Symbol 15
+label Option.Drill.Symbol.Nr.15 1_mm_(39.37008_mil) Symbol 16
+label Option.Drill.Symbol.Nr.16 1.05_mm_(41.33858_mil) Symbol 17
+heading Symbol Appearance
+double Option.Drill.Symbol.Diameter 80 0 100000 1 Diameter (mil)
+double Option.Drill.Symbol.Width 1 0 100000 1 Width (mil)

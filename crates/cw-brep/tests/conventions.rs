@@ -276,8 +276,14 @@ fn helix_conventions() {
     };
     let end_of = |body: &cw_brep::BRepBody| -> Point3 {
         let edge = body.edge(body.edges()[0]).expect("the edge resolves");
-        let range = edge.curve.parameter_range();
+        let range = edge
+            .curve
+            .as_ref()
+            .expect("the edge has a curve")
+            .parameter_range();
         edge.curve
+            .as_ref()
+            .expect("the edge has a curve")
             .evaluate(range.end, 0)
             .expect("the curve evaluates")
             .point
@@ -287,16 +293,32 @@ fn helix_conventions() {
     // The quarter turn: parameter range [0, π/2]; interior points on the exact helix.
     let body = helix(1.0, 0.25, 0.0).expect("the helix builds");
     let edge = body.edge(body.edges()[0]).expect("the edge resolves");
-    let range = edge.curve.parameter_range();
+    let range = edge
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     assert!(range.start.abs() < 1e-15);
     assert!((range.end - FRAC_PI_2).abs() < 1e-15);
     for k in 1..16 {
         let t = FRAC_PI_2 * k as f64 / 16.0;
-        let p = edge.curve.evaluate(t, 0).expect("evaluates").point;
+        let p = edge
+            .curve
+            .as_ref()
+            .expect("the edge has a curve")
+            .evaluate(t, 0)
+            .expect("evaluates")
+            .point;
         let exact = Point3::new(t.cos(), t.sin(), t / std::f64::consts::TAU);
         assert!(close(p, exact), "t {t}: {p:?} vs {exact:?}");
     }
-    let mid = edge.curve.evaluate(FRAC_PI_4, 0).expect("evaluates").point;
+    let mid = edge
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .evaluate(FRAC_PI_4, 0)
+        .expect("evaluates")
+        .point;
     assert!(close(
         mid,
         Point3::new(FRAC_PI_4.cos(), FRAC_PI_4.sin(), 0.125)
@@ -316,7 +338,11 @@ fn helix_conventions() {
         )
         .expect("the raised helix builds");
     let edge = raised.edge(raised.edges()[0]).expect("the edge resolves");
-    let range = edge.curve.parameter_range();
+    let range = edge
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     assert!((range.start - std::f64::consts::PI).abs() < 1e-15);
     assert!(close(end_of(&raised), Point3::new(0.0, 1.0, 0.75)));
 
@@ -371,7 +397,7 @@ fn plane_intersection_section_conventions() {
     let mut on_plus_y = 0;
     for id in section.edges() {
         let edge = section.edge(id).expect("the edge resolves");
-        let Curve3D::Line(line) = &edge.curve else {
+        let Some(Curve3D::Line(line)) = &edge.curve else {
             panic!("every box section edge is a line");
         };
         let (a, b) = (line.start_point(), line.end_point());
@@ -402,9 +428,15 @@ fn plane_intersection_section_conventions() {
     assert_eq!(section.edges().len(), 1);
     assert!(section.faces().is_empty());
     let edge = section.edge(section.edges()[0]).expect("the edge");
-    let range = edge.curve.parameter_range();
+    let range = edge
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     let d = edge
         .curve
+        .as_ref()
+        .expect("the edge has a curve")
         .evaluate(range.start, 1)
         .expect("the circle evaluates");
     let radial = d.point - Point3::new(0.0, 0.0, 0.5);
@@ -563,9 +595,15 @@ fn silhouette_tolerance_and_order() {
         .expect("the silhouette builds");
     assert_eq!(out.edges().len(), 2);
     let first = out.edge(out.edges()[0]).expect("the first edge");
-    let range = first.curve.parameter_range();
+    let range = first
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     let first_start = first
         .curve
+        .as_ref()
+        .expect("the edge has a curve")
         .evaluate(range.start, 0)
         .expect("evaluates")
         .point;
@@ -581,9 +619,15 @@ fn silhouette_tolerance_and_order() {
         .expect("the −X view builds");
     assert_eq!(neg.edges().len(), 2);
     let first = neg.edge(neg.edges()[0]).expect("the first edge");
-    let range = first.curve.parameter_range();
+    let range = first
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     let start = first
         .curve
+        .as_ref()
+        .expect("the edge has a curve")
         .evaluate(range.start, 0)
         .expect("evaluates")
         .point;
@@ -610,7 +654,12 @@ fn silhouette_tolerance_and_order() {
         .edges()
         .iter()
         .map(|&e| {
-            let c = &cone_out.edge(e).expect("edge").curve;
+            let c = cone_out
+                .edge(e)
+                .expect("edge")
+                .curve
+                .as_ref()
+                .expect("the edge has a curve");
             let r = c.parameter_range();
             (
                 c.evaluate(r.start, 0).expect("evaluates").point,
@@ -633,9 +682,17 @@ fn silhouette_tolerance_and_order() {
     let mut radii: Vec<f64> = torus_out
         .edges()
         .iter()
-        .map(|&e| match &torus_out.edge(e).expect("edge").curve {
-            cw_geom::Curve3D::Circle(c) => c.radius(),
-            other => panic!("expected a circle, got {other:?}"),
+        .map(|&e| {
+            match torus_out
+                .edge(e)
+                .expect("edge")
+                .curve
+                .as_ref()
+                .expect("the edge has a curve")
+            {
+                cw_geom::Curve3D::Circle(c) => c.radius(),
+                other => panic!("expected a circle, got {other:?}"),
+            }
         })
         .collect();
     radii.sort_by(f64::total_cmp);
@@ -1323,9 +1380,15 @@ fn edges_are_bounded_by_their_vertices() {
     let body = def.create_body().expect("the build succeeds");
     assert!(def.outcome_info().is_empty());
     let bottom = body.edge(body.edges()[0]).expect("the bottom edge");
-    let r = bottom.curve.parameter_range();
+    let r = bottom
+        .curve
+        .as_ref()
+        .expect("the edge has a curve")
+        .parameter_range();
     let len = bottom
         .curve
+        .as_ref()
+        .expect("the edge has a curve")
         .length_between(r.start, r.end)
         .expect("the length");
     assert!((len - 1.0).abs() < 1e-12);

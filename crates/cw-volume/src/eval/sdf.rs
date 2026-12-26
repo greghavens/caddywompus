@@ -1,16 +1,13 @@
 //! The five SDF primitive evaluators.
 //!
 //! Sign convention: every built-in SDF node is **negative inside and positive outside**.
-//! The individual expressions of the cylinder's cap-style branches are the crate's own
-//! (`UNCERTAIN.md` item 5), and the `PlaneSDF` formula differs from Fusion's for non-unit
-//! normals (`UNCERTAIN.md` item 15, pinned by `uncertain_plane_sdf`).
 //!
-//! The crate treats all lengths as centimetres; how Fusion scales the node values is not
-//! confirmed.
+//! All lengths are in the internal unit (centimetres); the node values are not rescaled.
 
 use crate::types::Point3D;
 
-/// `SphereSDF`: value `|p − center| − radius`. Defaults: `radius` 1, `center` (0, 0, 0).
+/// `SphereSDF`: value `sqrt((dy² + dx²) + dz²) − radius` with `d = p − center`. Defaults:
+/// `radius` 1, `center` (0, 0, 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SphereSdf {
     /// The sphere radius (default 1).
@@ -32,28 +29,39 @@ impl SphereSdf {
     /// Evaluates `|p − center| − radius`.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
-        (p - self.center).length() - self.radius
+        let (dx, dy, dz) = (
+            p.x - self.center.x,
+            p.y - self.center.y,
+            p.z - self.center.z,
+        );
+        (dy * dy + dx * dx + dz * dz).sqrt() - self.radius
     }
 }
 
-/// `BoxSDF`: with per-axis excess `d = |p − center| − h` (`h` half of `dimensions`), the
-/// value is `length(max(d, 0)) + min(max(dx, dy, dz), 0) − radius`, so `radius` rounds and
-/// grows the box. Defaults: `radius` 0, `center` (0.5, 0.5, 0.5), `dimensions` (1, 1, 1),
-/// `wireframe` false, `edge thickness` 0.1.
+/// `BoxSDF`. Defaults: `radius` 0, `center` (0.5, 0.5, 0.5), `dimensions` (1, 1, 1),
+/// `wireframe` false, `edge thickness` 0.1. With `h` half of `dimensions`:
 ///
-/// The settled formula uses neither `wireframe` nor `edge thickness`; the crate stores them
-/// and leaves their effect (rendering-side, presumably) open.
+/// - solid (`wireframe` false): per axis `q = |p − center| − (h − radius)`, the value is
+///   `length(max(q, 0)) + min(max(qx, qy, qz), 0) − radius` — the box keeps its dimensions
+///   and `radius` rounds its edges;
+/// - `wireframe`: the edges of the box as square bars of `edge thickness`; `radius` is not
+///   used. Per axis `q = |p − center| − h` and `w = |q + e| − e` (`e` the edge thickness);
+///   the value is the least of the three bar terms over `(wx, wy, qz)`, `(wx, qy, wz)` and
+///   `(qx, wy, wz)`, each `length(max(v, 0)) + min(max(v), 0)`.
+///
+/// The positive parts are summed x, y, z in order, NaN components count as not positive, and a
+/// NaN maximum gives a zero inner term.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxSdf {
     /// The box radius (default 0): rounds and grows the box.
     pub radius: f64,
     /// The box centre (default (0.5, 0.5, 0.5)).
     pub center: Point3D,
-    /// The box dimensions (default (1, 1, 1)); `h` is half of it [I].
+    /// The box dimensions (default (1, 1, 1)); `h` is half of it.
     pub dimensions: crate::types::Vector3D,
-    /// The wireframe flag (default false); no effect on the settled formula.
+    /// The wireframe flag (default false): the distance to the box edges.
     pub wireframe: bool,
-    /// The edge thickness (default 0.1); no effect on the settled formula.
+    /// The edge thickness (default 0.1) of the wireframe bars.
     pub edge_thickness: f64,
 }
 
@@ -70,23 +78,57 @@ impl Default for BoxSdf {
 }
 
 impl BoxSdf {
-    /// Evaluates the settled box formula.
+    /// Evaluates the box distance.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
-        let h = self.dimensions * 0.5;
-        let dx = (p.x - self.center.x).abs() - h.x;
-        let dy = (p.y - self.center.y).abs() - h.y;
-        let dz = (p.z - self.center.z).abs() - h.z;
-        let outside =
-            (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0) + dz.max(0.0) * dz.max(0.0))
-                .sqrt();
-        let inside = dx.max(dy).max(dz).min(0.0);
-        outside + inside - self.radius
+        let d = [
+            (p.x - self.center.x).abs(),
+            (p.y - self.center.y).abs(),
+            (p.z - self.center.z).abs(),
+        ];
+        let h = [
+            self.dimensions.x * 0.5,
+            self.dimensions.y * 0.5,
+            self.dimensions.z * 0.5,
+        ];
+        if !self.wireframe {
+            let r = self.radius;
+            let q = [d[0] - (h[0] - r), d[1] - (h[1] - r), d[2] - (h[2] - r)];
+            return box_term(q) - r;
+        }
+        let e = self.edge_thickness;
+        let q = [d[0] - h[0], d[1] - h[1], d[2] - h[2]];
+        let w = [
+            (e + q[0]).abs() - e,
+            (e + q[1]).abs() - e,
+            (e + q[2]).abs() - e,
+        ];
+        let a = box_term([w[0], w[1], q[2]]);
+        let b = box_term([w[0], q[1], w[2]]);
+        let c = box_term([q[0], w[1], w[2]]);
+        let bc = if c <= b { c } else { b };
+        if bc <= a { bc } else { a }
     }
 }
 
-/// `TorusSDF`: the axis is local Z; `q = sqrt(dx² + dy²) − ring radius`, value
-/// `sqrt(q² + dz²) − tube radius`. Defaults: `center` (0, 0, 0), `ring radius` 0.4,
+/// `length(max(v, 0)) + min(max(v), 0)`: the positive parts summed x, y, z (a NaN component
+/// counts as not positive), the maximum taken as `vz ≤ vy ? vy : vz`, then `vx < m ? m : vx`,
+/// and the inner term `m ≤ 0 ? m : 0`.
+fn box_term(v: [f64; 3]) -> f64 {
+    let mut sum = 0.0;
+    for c in v {
+        if 0.0 < c {
+            sum += c * c;
+        }
+    }
+    let m1 = if v[2] <= v[1] { v[1] } else { v[2] };
+    let m = if v[0] < m1 { m1 } else { v[0] };
+    let inner = if m <= 0.0 { m } else { 0.0 };
+    sum.sqrt() + inner
+}
+
+/// `TorusSDF`: the axis is local Z; `q = sqrt(dy² + dx²) − ring radius`, value
+/// `sqrt(dz² + q²) − tube radius` (summed in that order). Defaults: `center` (0, 0, 0), `ring radius` 0.4,
 /// `tube radius` 0.1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TorusSdf {
@@ -109,21 +151,20 @@ impl Default for TorusSdf {
 }
 
 impl TorusSdf {
-    /// Evaluates the settled torus formula (axis local Z).
+    /// Evaluates the torus distance (axis local Z).
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let d = p - self.center;
-        let q = (d.x * d.x + d.y * d.y).sqrt() - self.ring_radius;
-        (q * q + d.z * d.z).sqrt() - self.tube_radius
+        let q = (d.y * d.y + d.x * d.x).sqrt() - self.ring_radius;
+        (d.z * d.z + q * q).sqrt() - self.tube_radius
     }
 }
 
 /// `PlaneSDF`: defaults `origin` (0, 0, 0), `normal` (0, 0, 1).
 ///
-/// Fusion's plane distance is the raw dot product `dot(p − origin, normal)` with no
-/// normalization (`UNCERTAIN.md` item 15). The crate normalizes,
-/// `dot(p − origin, normal/|normal|)`, so it matches Fusion only for unit normals. A
-/// zero-length normal is not refused by the crate; the division yields NaN (Fusion gives 0).
+/// The value is the signed distance `dot(p − origin, n′)` with `n′ = normal · (1/|normal|)`,
+/// positive on the side the normal points to. A zero-length normal gives `n′ = 0`, so the
+/// value is exactly 0; a NaN normal gives NaN.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneSdf {
     /// The plane origin (default (0, 0, 0)).
@@ -142,43 +183,47 @@ impl Default for PlaneSdf {
 }
 
 impl PlaneSdf {
-    /// Evaluates the crate's signed plane distance (normalized; see `UNCERTAIN.md` item 15).
+    /// Evaluates the signed plane distance along the normalised normal.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
-        let d = p - self.origin;
         let n = self.normal;
-        let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
-        if len == 0.0 {
-            return f64::NAN;
-        }
-        (d.x * n.x + d.y * n.y + d.z * n.z) / len
+        let len = ((n.y * n.y + n.x * n.x) + n.z * n.z).sqrt();
+        let (nx, ny, nz) = if len != 0.0 {
+            let inv = 1.0 / len;
+            (n.x * inv, n.y * inv, n.z * inv)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        ((p.y - self.origin.y) * ny + (p.x - self.origin.x) * nx) + (p.z - self.origin.z) * nz
     }
 }
 
 /// The cylinder cap styles of the `cap style` property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CapStyle {
-    /// No caps (style 0): its own expression (the crate's own, `UNCERTAIN.md` item 5).
-    NoCaps = 0,
-    /// Flat caps (style 1): clamp t and combine a cap distance and a cone distance.
-    FlatCaps = 1,
-    /// Round caps (style 2): three region expressions selected from the unclamped t.
-    RoundCaps = 2,
+    /// No caps (style 0): the side distance with the unclamped blend radius.
+    Open = 0,
+    /// Flat caps (style 1): a cone distance and a cap distance combined.
+    Flat = 1,
+    /// Round caps (style 2 and any other value): spherical end regions.
+    Round = 2,
 }
 
-/// `CylinderSDF`: the crate projects the point onto the axis (parameter t, 0 at the start
-/// point and 1 at the end point), blends the two radii linearly and then branches on
-/// `cap style`. Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
+/// `CylinderSDF`. Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
 /// 0.1, `cap style` 2 (round).
 ///
-/// The individual expressions are the crate's own (`UNCERTAIN.md` item 5):
+/// With `L = |end − start|`, the unit axis `u = (end − start)/L`, `d = p − start`, the axial
+/// length `t = d·u`, the axis fraction `s = t/L`, the radial distance `radial = |d − u·t|` and
+/// the blend `blend(x) = (1 − x)·start radius + x·end radius`:
 ///
-/// - **round caps (2)**: `t < 0` → `|p − start| − start radius` (start cap region);
-///   `0 ≤ t ≤ 1` → the side `radial − blended radius`; `t > 1` → `|p − end| − end radius`.
-/// - **flat caps (1)**: the cone distance and the axial excess beyond the slab (negative
-///   inside the slab), combined as the Euclidean norm of the two when
-///   both are positive, otherwise their maximum.
-/// - **no caps (0)**: the side expression with the clamped blend radius.
+/// - **no caps (0)**: `radial − blend(s)` (s not clamped);
+/// - **flat caps (1)**: `sc` is `s` clamped to `[0, 1]` (NaN becomes 1), the cone distance
+///   `radial − blend(sc)` and the cap distance `(|s − 0.5| − 0.5)·L`; when both are positive
+///   the value is their Euclidean norm, otherwise the larger (a tie gives the cone distance);
+/// - **round caps (any other style)**: `t < 0` → `|d| − start radius`; `t > L` →
+///   `|p − end| − end radius`; otherwise `radial − blend(s)`.
+///
+/// A degenerate axis (`start == end`) gives NaN.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CylinderSdf {
     /// The start point (default (0, 0, 0)).
@@ -200,64 +245,46 @@ impl Default for CylinderSdf {
             end: Point3D::new(0.0, 0.0, 1.0),
             start_radius: 0.1,
             end_radius: 0.1,
-            cap_style: CapStyle::RoundCaps,
+            cap_style: CapStyle::Round,
         }
     }
 }
 
 impl CylinderSdf {
-    /// Evaluates the projected-point expression for the configured cap style.
+    /// Evaluates the cylinder distance for the configured cap style.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let axis = self.end - self.start;
-        let axis_sq = axis.length_squared();
-        // Projection parameter: 0 at the start point, 1 at the end point. A degenerate
-        // axis (start == end) projects to t = 0.
-        let t = if axis_sq == 0.0 {
-            0.0
-        } else {
-            ((p - self.start).x * axis.x
-                + (p - self.start).y * axis.y
-                + (p - self.start).z * axis.z)
-                / axis_sq
-        };
-        let axis_len = axis_sq.sqrt();
-        let radial_point = Point3D::new(
-            self.start.x + t * axis.x,
-            self.start.y + t * axis.y,
-            self.start.z + t * axis.z,
-        );
-        let radial = (p - radial_point).length();
-        let blend = |tc: f64| self.start_radius + (self.end_radius - self.start_radius) * tc;
+        let len = axis.length();
+        let u = axis * (1.0 / len);
+        let d = p - self.start;
+        let t = d.dot(u);
+        let s = t / len;
+        let radial = (d - u * t).length();
+        let blend = |x: f64| (1.0 - x) * self.start_radius + x * self.end_radius;
         match self.cap_style {
-            CapStyle::RoundCaps => {
+            CapStyle::Open => radial - blend(s),
+            CapStyle::Flat => {
+                let sc = if s.is_nan() { 1.0 } else { s.clamp(0.0, 1.0) };
+                let cone = radial - blend(sc);
+                let cap = ((s - 0.5).abs() - 0.5) * len;
+                if cap > 0.0 && cone > 0.0 {
+                    (cap * cap + cone * cone).sqrt()
+                } else if cap > cone {
+                    cap
+                } else {
+                    cone
+                }
+            }
+            CapStyle::Round => {
                 if t < 0.0 {
-                    (p - self.start).length() - self.start_radius
-                } else if t > 1.0 {
+                    d.length() - self.start_radius
+                } else if t > len {
                     (p - self.end).length() - self.end_radius
                 } else {
-                    radial - blend(t)
+                    radial - blend(s)
                 }
             }
-            CapStyle::FlatCaps => {
-                let tc = t.clamp(0.0, 1.0);
-                let cone = radial - blend(tc);
-                let cap = if t < 0.0 {
-                    -t * axis_len
-                } else if t > 1.0 {
-                    (t - 1.0) * axis_len
-                } else {
-                    // Inside the slab the cap distance is a stand-in that always loses
-                    // to the cone distance (`UNCERTAIN.md` item 5).
-                    cone - 1.0 - radial
-                };
-                if cone > 0.0 && cap > 0.0 {
-                    (cone * cone + cap * cap).sqrt()
-                } else {
-                    cone.max(cap)
-                }
-            }
-            CapStyle::NoCaps => radial - blend(t.clamp(0.0, 1.0)),
         }
     }
 }
@@ -278,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn box_defaults_and_settled_formula() {
+    fn box_defaults_and_formula() {
         let b = BoxSdf::default();
         assert_eq!(b.radius, 0.0);
         assert_eq!(b.center, Point3D::new(0.5, 0.5, 0.5));
@@ -289,10 +316,39 @@ mod tests {
         assert_eq!(b.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.5);
         // Along +x beyond the face: excess 1.5 on x only.
         assert_eq!(b.evaluate(Point3D::new(2.5, 0.5, 0.5)), 1.5);
-        // Radius grows the box.
-        let mut grown = b;
-        grown.radius = 0.25;
-        assert_eq!(grown.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.75);
+        // The radius rounds the edges and keeps the dimensions.
+        let mut rounded = b;
+        rounded.radius = 0.25;
+        assert_eq!(rounded.evaluate(Point3D::new(0.5, 0.5, 0.5)), -0.5);
+        assert_eq!(rounded.evaluate(Point3D::new(2.5, 0.5, 0.5)), 1.5);
+        assert_eq!(
+            rounded.evaluate(Point3D::new(1.5, 1.5, 0.5)),
+            1.125f64.sqrt() - 0.25
+        );
+        // NaN coordinates count as not positive and give a zero inner term.
+        assert_eq!(b.evaluate(Point3D::new(f64::NAN, 0.5, 0.5)), 0.0);
+    }
+
+    #[test]
+    fn wireframe_box_measures_to_the_edge_bars() {
+        let mut b = BoxSdf {
+            wireframe: true,
+            ..BoxSdf::default()
+        };
+        // The centre: every bar term is length(w, w, 0) with w = |0.1 − 0.5| − 0.1.
+        let w = (0.1f64 - 0.5).abs() - 0.1;
+        assert_eq!(
+            b.evaluate(Point3D::new(0.5, 0.5, 0.5)),
+            (w * w + w * w).sqrt()
+        );
+        // On an edge.
+        assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
+        // Inside a bar: the depth to its nearest side.
+        let inside = b.evaluate(Point3D::new(0.0625, 0.0625, 0.5));
+        assert!((inside - (-0.0625)).abs() < 1e-15, "{inside}");
+        // The radius is not used.
+        b.radius = 0.3;
+        assert_eq!(b.evaluate(Point3D::new(0.0, 0.0, 0.5)), 0.0);
     }
 
     #[test]
@@ -314,7 +370,7 @@ mod tests {
         let p = PlaneSdf::default();
         assert_eq!(p.origin, Point3D::new(0.0, 0.0, 0.0));
         assert_eq!(p.normal, crate::types::Vector3D::new(0.0, 0.0, 1.0));
-        // Crate stand-in: signed distance along the normal.
+        // Signed distance along the normal.
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, 3.0)), 3.0);
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, -3.0)), -3.0);
         // A tilted normal is normalised.
@@ -330,7 +386,7 @@ mod tests {
         assert_eq!(c.end, Point3D::new(0.0, 0.0, 1.0));
         assert_eq!(c.start_radius, 0.1);
         assert_eq!(c.end_radius, 0.1);
-        assert_eq!(c.cap_style, CapStyle::RoundCaps);
+        assert_eq!(c.cap_style, CapStyle::Round);
         // On the axis inside: side distance −radius.
         assert_eq!(c.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
         // Radially outside at mid height.
@@ -346,7 +402,7 @@ mod tests {
         // Flat caps: inside → cone distance; beyond the start cap along the axis → cap
         // distance; the corner region → Euclidean norm (both positive).
         let c = CylinderSdf {
-            cap_style: CapStyle::FlatCaps,
+            cap_style: CapStyle::Flat,
             ..CylinderSdf::default()
         };
         assert_eq!(c.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
@@ -361,39 +417,94 @@ mod tests {
         );
         // No caps: the side expression only.
         let nocaps = CylinderSdf {
-            cap_style: CapStyle::NoCaps,
+            cap_style: CapStyle::Open,
             ..CylinderSdf::default()
         };
         assert_eq!(nocaps.evaluate(Point3D::new(0.0, 0.0, 0.5)), -0.1);
-        // Degenerate axis (start == end): t = 0, radial from the point.
+        // Degenerate axis (start == end): NaN.
         let base = CylinderSdf::default();
         let deg = CylinderSdf {
             end: base.start,
             ..base
         };
-        let dv = deg.evaluate(Point3D::new(0.3, 0.0, 0.0));
-        assert!((dv - 0.2).abs() < 1e-9, "{dv}");
+        assert!(deg.evaluate(Point3D::new(0.3, 0.0, 0.0)).is_nan());
     }
 
     #[test]
-    fn uncertain_plane_sdf() {
-        // `UNCERTAIN.md` item 15: Fusion uses the raw dot product dot(p − origin, normal);
-        // the crate normalizes, so the two agree for unit normals and diverge otherwise.
+    fn cylinder_cap_style_table() {
+        // (point, [cap 0, cap 1, cap 2] for radii 0.1/0.1, then for radii 0.1/0.3).
+        let rows: [(Point3D, [f64; 3], [f64; 3]); 4] = [
+            (
+                Point3D::new(0.0, 0.0, 1.5),
+                [-0.1, 0.5, 0.4],
+                [-0.4, 0.5, 0.2],
+            ),
+            (
+                Point3D::new(0.3, 0.0, -0.4),
+                [0.2, 0.4472135954999579, 0.4],
+                [0.28, 0.4472135954999579, 0.4],
+            ),
+            (
+                Point3D::new(0.05, 0.0, 0.02),
+                [-0.05, -0.02, -0.05],
+                [-0.054, -0.02, -0.054],
+            ),
+            (
+                Point3D::new(0.3, 0.0, 1.2),
+                [0.2, 0.28284271247461895, 0.26055512754639887],
+                [-0.04, 0.2, 0.06055512754639891],
+            ),
+        ];
+        let styles = [CapStyle::Open, CapStyle::Flat, CapStyle::Round];
+        for (p, equal, tapered) in rows {
+            for (k, style) in styles.into_iter().enumerate() {
+                let c = CylinderSdf {
+                    cap_style: style,
+                    ..CylinderSdf::default()
+                };
+                let v = c.evaluate(p);
+                assert!((v - equal[k]).abs() < 1e-12, "{p:?} {style:?}: {v}");
+                let c = CylinderSdf {
+                    end_radius: 0.3,
+                    ..c
+                };
+                let v = c.evaluate(p);
+                assert!(
+                    (v - tapered[k]).abs() < 1e-12,
+                    "{p:?} {style:?} tapered: {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plane_normal_is_normalised_and_zero_normal_gives_zero() {
         let p = PlaneSdf::default();
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, 3.0)), 3.0);
         let mut tilted = p;
         tilted.normal = crate::types::Vector3D::new(1.0, 0.0, 0.0);
-        // Crate: dot((1,2,3),(1,0,0))/1 = 1.
         assert_eq!(tilted.evaluate(Point3D::new(1.0, 2.0, 3.0)), 1.0);
-        // Divergence: a non-unit normal is used as-is by Fusion (raw dot product),
-        // normalised by the crate.
+        // A non-unit normal is normalised.
         let mut scaled = p;
         scaled.normal = crate::types::Vector3D::new(0.0, 2.0, 0.0);
         assert_eq!(scaled.evaluate(Point3D::new(0.0, 5.0, 0.0)), 5.0);
-        // Divergence: a zero-length normal yields the raw dot product 0 in Fusion;
-        // the crate divides by the zero length and yields NaN.
+        let mut oblique = p;
+        oblique.normal = crate::types::Vector3D::new(3.0, 0.0, 4.0);
+        assert_eq!(
+            oblique.evaluate(Point3D::new(1.0, 1.0, 1.0)),
+            1.4000000000000001
+        );
+        let mut diagonal = p;
+        diagonal.normal = crate::types::Vector3D::new(1.0, 1.0, 1.0);
+        assert!(
+            (diagonal.evaluate(Point3D::new(1.0, 2.0, 3.0)) - 3.4641016151377553).abs() < 1e-15
+        );
+        // A zero-length normal gives exactly 0; a NaN normal gives NaN.
         let mut zero = p;
         zero.normal = crate::types::Vector3D::new(0.0, 0.0, 0.0);
-        assert!(zero.evaluate(Point3D::new(1.0, 2.0, 3.0)).is_nan());
+        assert_eq!(zero.evaluate(Point3D::new(1.0, 2.0, 3.0)), 0.0);
+        let mut nan = p;
+        nan.normal = crate::types::Vector3D::new(f64::NAN, 0.0, 1.0);
+        assert!(nan.evaluate(Point3D::new(1.0, 2.0, 3.0)).is_nan());
     }
 }

@@ -11,8 +11,8 @@ use common::build::{
 use cw_f3d::design::RecordHeader;
 use cw_f3d::preview::{PreviewPatterns, PreviewSize};
 use cw_f3d::{
-    Design, DocumentRule, F3dDocument, MetaHeader, MetaStream, RecordData, SaveOptions, Segment,
-    TypeEntry,
+    Design, DocumentRule, F3dDocument, MetaHeader, MetaStream, RecordData, SaveOptions, SaveStamp,
+    Segment, TypeEntry,
 };
 use cw_zip::{DosDateTime, Method, WriterOptions, ZipArchive, ZipWriter};
 
@@ -20,8 +20,9 @@ use cw_zip::{DosDateTime, Method, WriterOptions, ZipArchive, ZipWriter};
 fn a_built_document_is_well_formed_and_saved_in_fusion_order() {
     let doc = document(&[BODY]);
     assert!(doc.check().is_empty(), "{:?}", doc.check());
+    let modified = DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap();
     let options = SaveOptions {
-        modified: Some(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
+        stamp: SaveStamp::At(modified),
         reencode: false,
     };
     let bytes = doc.save(&options).unwrap();
@@ -49,20 +50,19 @@ fn a_built_document_is_well_formed_and_saved_in_fusion_order() {
             "FusionAssetName[Active]/Previews/small.png",
         ]
     );
-    assert!(
-        archive
-            .entries()
-            .iter()
-            .all(|e| e.modified() == options.modified.unwrap())
-    );
+    assert!(archive.entries().iter().all(|e| e.modified() == modified));
 
     let again = F3dDocument::open(&bytes).unwrap();
     assert!(again.check().is_empty());
-    assert_eq!(again.save(&SaveOptions::default()).unwrap(), bytes);
+    let kept = SaveOptions {
+        stamp: SaveStamp::Kept,
+        reencode: false,
+    };
+    assert_eq!(again.save(&kept).unwrap(), bytes);
     let reencoded = again
         .save(&SaveOptions {
             reencode: true,
-            ..SaveOptions::default()
+            ..kept
         })
         .unwrap();
     assert_eq!(reencoded, bytes);
@@ -215,7 +215,7 @@ fn save_time() -> DosDateTime {
 
 fn saved(doc: &F3dDocument<'_>) -> Vec<u8> {
     doc.save(&SaveOptions {
-        modified: Some(save_time()),
+        stamp: SaveStamp::At(save_time()),
         reencode: false,
     })
     .unwrap()
@@ -280,10 +280,11 @@ fn verify_archive(bytes: &[u8]) {
             assert_eq!(e.method(), Some(Method::Stored));
             assert_eq!((e.size(), e.crc32(), e.version_needed()), (0, 0, 10));
         } else {
+            // Fusion compresses by size alone, with zstd, whatever the grammar.
             let want = if e.size() <= 4 {
                 Method::Stored
             } else {
-                Method::Deflated
+                Method::Zstd
             };
             assert_eq!(e.method(), Some(want), "{:?}", e.name());
             assert_eq!(e.version_needed(), 20);
@@ -737,5 +738,113 @@ fn flags_the_writer_cannot_honour_are_not_carried_over() {
             .entries()
             .iter()
             .all(|e| e.flags() == 0)
+    );
+}
+
+/// Previews are opaque bytes: any content, PNG or not, loads, is returned unchanged and is
+/// saved unchanged; only the layout check reports a preview that is not the stored layout.
+#[test]
+fn previews_are_never_decoded_or_rejected() {
+    let name = format!("{FOLDER}/Previews/small.png");
+    for content in [
+        b"not an image at all".to_vec(),
+        // A truncated PNG: the signature and part of a header.
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0".to_vec(),
+    ] {
+        let mut doc = document(&[BODY]);
+        doc.set_member(&name, content.clone()).unwrap();
+        let bytes = doc.save(&SaveOptions::default()).unwrap();
+        let opened = F3dDocument::open(&bytes).unwrap();
+        opened.parse_all().unwrap();
+        assert_eq!(opened.preview().unwrap(), Some(&content[..]));
+        assert!(
+            opened
+                .check()
+                .iter()
+                .any(|i| i.rule == DocumentRule::PreviewLayout)
+        );
+        let resaved = opened.save(&SaveOptions::default()).unwrap();
+        let again = F3dDocument::open(&resaved).unwrap();
+        assert_eq!(again.preview().unwrap(), Some(&content[..]));
+    }
+}
+
+/// A save writes Fusion's archive metadata on every entry: the UTC save time, flags 0,
+/// version made by Unix 4.6, version needed 2.0 for files and 1.0 for folders, internal
+/// attributes 0, modes `0100664` and `040775` (with the MS-DOS directory bit), no extra field.
+/// Members of at most 4 bytes are stored and larger ones are zstd frames with a checksum, no
+/// content size and a 2 MiB window, also for a document in the older grammar.
+#[test]
+fn a_save_writes_fusions_archive_metadata() {
+    let mut doc = document(&[BODY]);
+    assert_ne!(doc.manifest().unwrap().format_constant, 0xFFFF_FFFF);
+    doc.set_member("four.bin", b"1234".to_vec()).unwrap();
+    doc.set_member("five.bin", b"12345".to_vec()).unwrap();
+    let before = DosDateTime::from_system_time(std::time::SystemTime::now());
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let after = DosDateTime::from_system_time(std::time::SystemTime::now());
+    let archive = ZipArchive::new(&bytes).unwrap();
+    for e in archive.entries() {
+        let name = e.decoded_name();
+        assert_eq!(e.flags(), 0, "{name}");
+        assert_eq!(e.version_made_by(), 0x032E, "{name}");
+        assert_eq!(e.internal_attributes(), 0, "{name}");
+        assert!(e.extra().is_empty(), "{name}");
+        assert!(before <= e.modified() && e.modified() <= after, "{name}");
+        if e.is_dir() {
+            assert_eq!(e.version_needed(), 10, "{name}");
+            assert_eq!(e.external_attributes(), 0x41FD_0010, "{name}");
+            assert_eq!(e.method(), Some(Method::Stored), "{name}");
+        } else {
+            assert_eq!(e.version_needed(), 20, "{name}");
+            assert_eq!(e.external_attributes(), 0x81B4_0000, "{name}");
+            let want = if e.size() <= 4 {
+                Method::Stored
+            } else {
+                Method::Zstd
+            };
+            assert_eq!(e.method(), Some(want), "{name}");
+            if want == Method::Zstd {
+                let raw = archive.raw_data(e).unwrap();
+                assert_eq!(raw[..4], [0x28, 0xB5, 0x2F, 0xFD], "{name}");
+                assert_eq!(raw[4], 0x04, "{name}: checksum, no content size");
+                assert_eq!(raw[5], 0x58, "{name}: 2 MiB window");
+            }
+        }
+    }
+    assert_eq!(
+        archive.by_name("four.bin").unwrap().method(),
+        Some(Method::Stored)
+    );
+    assert_eq!(
+        archive.by_name("five.bin").unwrap().method(),
+        Some(Method::Zstd)
+    );
+}
+
+/// An explicit method replaces Fusion's rule for that member, and replacing the member's
+/// content restores the rule.
+#[test]
+fn a_member_can_keep_another_compression_method() {
+    let mut doc = document(&[BODY]);
+    doc.set_member("data.bin", vec![7; 100]).unwrap();
+    assert_eq!(doc.member_method("data.bin"), None);
+    assert!(doc.set_member_method("data.bin", Some(Method::Deflated)));
+    assert!(!doc.set_member_method("missing.bin", Some(Method::Deflated)));
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let opened = F3dDocument::open(&bytes).unwrap();
+    assert_eq!(opened.member_method("data.bin"), Some(Method::Deflated));
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(
+        archive.read(archive.by_name("data.bin").unwrap()).unwrap()[..],
+        [7; 100]
+    );
+    doc.set_member("data.bin", vec![8; 100]).unwrap();
+    assert_eq!(doc.member_method("data.bin"), None);
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    assert_eq!(
+        archive.by_name("data.bin").unwrap().method(),
+        Some(Method::Zstd)
     );
 }

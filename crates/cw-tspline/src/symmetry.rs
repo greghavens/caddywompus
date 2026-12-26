@@ -9,8 +9,7 @@
 //! geometrically — a partner of `v` under `S` is the vertex at `S(v)` — so the
 //! relation survives topology edits that keep the cage symmetric.
 //!
-//! Propagation rules (model choices; reference behaviour is pinned in
-//! UNCERTAIN-14):
+//! Propagation rules:
 //! * a partner that was itself moved explicitly keeps its explicit move;
 //! * any other partner `p = S(v)` moves to `S(v')`;
 //! * a vertex that is its own partner (it lies on a mirror plane or the

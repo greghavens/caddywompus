@@ -1,0 +1,327 @@
+//! The Python host end to end: the embedded interpreter, the `cw` package built from the
+//! class table, and programs run through the script manager.
+//!
+//! The interpreter is process-wide, so everything runs in one test, in order.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use cw_addins::api::Scripts;
+use cw_addins::core_api::{HostSession, core_schema, install_session};
+use cw_addins::dispatch::install_schema;
+use cw_addins::enums::HostType;
+use cw_addins::hosts::ModuleLoader;
+use cw_addins::manager::{ScriptManager, SharedManager};
+use cw_addins::manifest::ReaderSettings;
+use cw_addins::paths::HostPaths;
+use cw_addins::python::{self, PythonLayout, PythonLoader};
+use pyo3::prelude::*;
+
+fn write_program(root: &Path, name: &str, kind: &str, source: &str) -> std::path::PathBuf {
+    let folder = root.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{name}.py")), source).unwrap();
+    std::fs::write(
+        folder.join(format!("{name}.manifest")),
+        format!(r#"{{"product": "Fusion", "type": "{kind}", "supportedOS": "windows|mac"}}"#),
+    )
+    .unwrap();
+    folder
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn python_programs_run_against_the_class_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layout = PythonLayout::development(dir.path());
+    layout.argv = vec!["caddywompus".to_owned(), "--flag".to_owned()];
+    python::start(&layout).unwrap();
+    assert_eq!(python::running_version(), python::PYTHON_VERSION);
+
+    let paths = HostPaths::under(dir.path());
+    let mut loaders: HashMap<HostType, Rc<dyn ModuleLoader>> = HashMap::new();
+    loaders.insert(HostType::Python, Rc::new(PythonLoader));
+    let manager: SharedManager = Rc::new(RefCell::new(ScriptManager::new(
+        paths,
+        ReaderSettings::default(),
+        loaders,
+    )));
+    install_schema(core_schema());
+    install_session(HostSession::new(Rc::clone(&manager), "1.0.0"));
+    let console = manager.borrow().console().clone();
+    python::native::set_report(Some(Rc::new(move |text: &str| console.write(text))));
+
+    let out = dir.path().join("out.json");
+    let out_text = out.to_string_lossy().replace('\\', "/");
+    let programs = dir.path().join("linked");
+    let probe = write_program(
+        &programs,
+        "Probe",
+        "script",
+        &format!(
+            r#"
+import json, sys, os
+import cw, cw.core, cw.fusion
+REC = {{}}
+REC['name'] = __name__
+REC['path'] = __path__
+REC['in_modules'] = __name__ in sys.modules
+REC['sys_path'] = list(sys.path)
+REC['argv'] = list(sys.argv)
+REC['ignore_environment'] = sys.flags.ignore_environment
+REC['tcl'] = os.environ.get('TCL_LIBRARY')
+REC['ssl'] = os.environ.get('SSL_CERT_FILE')
+REC['stdout'] = type(sys.stdout).__name__
+REC['auto_initial'] = cw.autoTerminate()
+app = cw.core.Application.get()
+REC['app_repr'] = repr(app)
+REC['object_type'] = app.objectType
+REC['class_type'] = cw.core.ObjectCollection.classType()
+def err(fn):
+    try:
+        return ['ok', repr(fn())]
+    except Exception as e:
+        return [type(e).__name__, str(e)]
+REC['ctor'] = err(lambda: cw.core.ObjectCollection())
+REC['auto_int'] = err(lambda: cw.autoTerminate(0))
+oc = cw.core.ObjectCollection.create()
+REC['add'] = oc.add(app)
+REC['add2'] = oc.add(app)
+REC['len'] = len(oc)
+REC['neg5'] = err(lambda: oc[-5])
+REC['item10'] = repr(oc.item(10))
+REC['find'] = oc.find(app, 1)
+REC['as_array'] = type(oc.asArray()).__name__
+REC['with_vector'] = err(lambda: cw.core.ObjectCollection.createWithArray(oc.asArray()))
+REC['cast'] = [repr(cw.core.Base.cast(app)), repr(cw.core.Scripts.cast(app))]
+REC['eq'] = [app == cw.core.Application.get(), cw.core.Base.__eq__(app, oc)]
+REC['bad_index'] = err(lambda: app.scripts.item(99))
+REC['last_error'] = app.getLastError()
+REC['scripts_by_name'] = type(app.scripts.itemsByName('Probe')).__name__
+REC['register_empty'] = err(lambda: app.registerCustomEvent(''))
+REC['enum'] = cw.core.ProgrammingLanguages.TypeScriptProgrammingLanguage
+ev = app.registerCustomEvent('probeEvent')
+got = []
+class H(cw.core.CustomEventHandler):
+    def __init__(self):
+        super().__init__()
+    def notify(self, args):
+        got.append([args.additionalInfo, args.firingEvent.eventId, cw.autoTerminate()])
+h = H()
+REC['add_handler'] = ev.add(h)
+REC['annotation'] = ev.add.__annotations__['handler']
+REC['fire'] = app.fireCustomEvent('probeEvent', 'payload')
+dropped = H()
+ev.add(dropped)
+del dropped
+cw.autoTerminate(False)
+cw.doEvents()
+REC['notified'] = list(got)
+print('printed by the probe')
+
+def run(context):
+    REC['context'] = context
+    with open('{out_text}', 'w') as f:
+        json.dump(REC, f)
+
+def stop(context):
+    REC['stop_context'] = context
+    with open('{out_text}', 'w') as f:
+        json.dump(REC, f)
+"#
+        ),
+    );
+    let script = Scripts::new(Rc::clone(&manager))
+        .add_existing(Some(&probe.to_string_lossy()))
+        .unwrap();
+    assert!(script.run(true).unwrap());
+    assert!(out.exists(), "{:?}", manager.borrow().console().lines());
+    let rec = read_json(&out);
+    let entry = probe.join("Probe.py");
+    assert_eq!(
+        rec["name"],
+        cw_addins::hosts::sandbox_module_name(&entry.to_string_lossy())
+    );
+    assert_eq!(rec["path"][0], probe.to_string_lossy().as_ref());
+    assert_eq!(rec["in_modules"], true);
+    let sys_path: Vec<String> = serde_json::from_value(rec["sys_path"].clone()).unwrap();
+    let expected: Vec<String> = layout
+        .search_path()
+        .iter()
+        .chain(layout.appended_paths().iter())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    // The four configured entries come first, in order (after the folder `sys.argv`
+    // names, when it names one); the three appended ones come last.
+    let start = sys_path
+        .iter()
+        .position(|entry| *entry == expected[0])
+        .expect("the standard library is on the path");
+    assert_eq!(sys_path[start..start + 4], expected[..4], "{sys_path:?}");
+    assert!(sys_path.ends_with(&expected[4..]), "{sys_path:?}");
+    assert_eq!(rec["argv"], serde_json::json!(["caddywompus", "--flag"]));
+    assert_eq!(rec["ignore_environment"], 1);
+    assert_eq!(rec["stdout"], "StdOutputRedirect");
+    assert_eq!(rec["auto_initial"], true);
+    assert_eq!(rec["app_repr"], "<class 'cw.core.Application'>");
+    assert_eq!(rec["object_type"], "cw::core::Application");
+    assert_eq!(rec["class_type"], "cw::core::ObjectCollection");
+    assert_eq!(
+        rec["ctor"],
+        serde_json::json!(["AttributeError", "No constructor defined"])
+    );
+    assert_eq!(rec["auto_int"][0], "TypeError");
+    assert_eq!(rec["add"], true);
+    assert_eq!(rec["add2"], true);
+    assert_eq!(rec["len"], 2);
+    assert_eq!(
+        rec["neg5"],
+        serde_json::json!(["IndexError", "The index (-3) is out of range."])
+    );
+    assert_eq!(rec["item10"], "None");
+    assert_eq!(rec["find"], 1);
+    assert_eq!(rec["as_array"], "BaseVector");
+    assert_eq!(rec["with_vector"][0], "TypeError");
+    assert_eq!(
+        rec["cast"],
+        serde_json::json!(["<class 'cw.core.Application'>", "None"])
+    );
+    assert_eq!(rec["eq"], serde_json::json!([true, false]));
+    assert_eq!(rec["bad_index"][0], "RuntimeError");
+    assert!(rec["bad_index"][1].as_str().unwrap().starts_with("3 : "));
+    assert_eq!(rec["last_error"][0], 3);
+    assert_eq!(rec["scripts_by_name"], "ScriptVector");
+    assert_eq!(rec["register_empty"][0], "RuntimeError");
+    assert_eq!(rec["enum"], 3);
+    assert_eq!(rec["add_handler"], true);
+    assert_eq!(rec["annotation"], "CustomEventHandler");
+    assert_eq!(rec["fire"], false);
+    assert_eq!(
+        rec["notified"],
+        serde_json::json!([["payload", "probeEvent", false]])
+    );
+    assert_eq!(
+        rec["context"],
+        serde_json::json!({"IsApplicationStartup": false})
+    );
+    assert!(
+        manager
+            .borrow()
+            .console()
+            .lines()
+            .iter()
+            .any(|line| line == "printed by the probe")
+    );
+    // A script that turned auto-terminate off keeps running until stopped.
+    assert!(script.is_running().unwrap());
+    assert!(script.stop().unwrap());
+    let rec = read_json(&out);
+    assert_eq!(
+        rec["stop_context"],
+        serde_json::json!({"IsApplicationClosing": false})
+    );
+    let name = cw_addins::hosts::sandbox_module_name(&entry.to_string_lossy());
+    let still_loaded = pyo3::Python::attach(|py| {
+        py.import("sys")
+            .unwrap()
+            .getattr("modules")
+            .unwrap()
+            .contains(name.as_str())
+            .unwrap()
+    });
+    assert!(!still_loaded);
+
+    // A raising run is reported with its traceback and the program does not run.
+    let failing = write_program(
+        &programs,
+        "Failing",
+        "addin",
+        "def run(context):\n    raise ValueError('broken')\n",
+    );
+    let failing = Scripts::new(Rc::clone(&manager))
+        .add_existing(Some(&failing.to_string_lossy()))
+        .unwrap();
+    failing.run(true).unwrap();
+    assert!(!failing.is_running().unwrap());
+    let lines = manager.borrow().console().lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("ValueError: broken") && line.contains("Traceback")),
+        "{lines:?}"
+    );
+
+    // The text commands run scripts directly, and a script can run text commands itself.
+    let processor = cw_textcmd::TextCommandProcessor::new();
+    cw_addins::textcmd::register(&processor, &manager, std::time::Duration::from_millis(1));
+    let scratch = dir.path().join("scratch");
+    python::commands::register(
+        &processor,
+        python::commands::RunScriptFolders {
+            scripts: vec![dir.path().join("scripts")],
+            ..Default::default()
+        },
+        scratch,
+    );
+    let scripts = dir.path().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        scripts.join("direct.py"),
+        "import json\nprint('body', __name__.startswith('__main__'))\n\
+         def run(context):\n    print('run', json.dumps(context, sort_keys=True))\n",
+    )
+    .unwrap();
+    std::fs::write(scripts.join("args.json"), r#"{"a": 1}"#).unwrap();
+    std::fs::write(scripts.join("broken.py"), "raise KeyError('k')\n").unwrap();
+    let run = |line: &str| processor.execute(line, cw_textcmd::Origin::External);
+    let result = run("Python.RunScript direct.py");
+    assert!(result.is_ok(), "{}", result.text);
+    assert_eq!(
+        result.text,
+        "body True\nrun {\"IsApplicationStartup\": false}\n"
+    );
+    let json = scripts.join("args.json");
+    let result = run(&format!(
+        "Python.RunScript direct.py \"{}\"",
+        json.display()
+    ));
+    assert!(result.text.contains("\"a\": 1"), "{}", result.text);
+    let result = run("Python.RunScript broken.py");
+    assert!(!result.is_ok());
+    assert!(result.text.contains("KeyError"), "{}", result.text);
+    assert!(run("Python.RunScript broken.py /ignoreError").is_ok());
+    assert!(!run("Python.RunScript").is_ok());
+    assert!(!run("Python.RunScript nowhere.py").is_ok());
+    // Palette-only commands are refused from outside the palette.
+    assert!(!run("Python.Stats").is_ok());
+    let palette = |line: &str| processor.execute(line, cw_textcmd::Origin::Palette);
+    assert!(palette("Python.Background /On").text.contains("enabled"));
+    assert!(palette("Python.Stats").text.contains("created 0"));
+    // A script calls a text command through the application object.
+    std::fs::write(
+        scripts.join("nested.py"),
+        "import cw.core\ndef run(context):\n    \
+         print(cw.core.Application.get().executeTextCommand('APIDebug.RecordType 9'))\n",
+    )
+    .unwrap();
+    let mut session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    let weak = Rc::downgrade(&processor);
+    session.text_commands = Some(Rc::new(move |line: &str| {
+        let processor = weak.upgrade().unwrap();
+        let result = processor.execute(line, cw_textcmd::Origin::External);
+        if result.is_ok() {
+            Ok(result.text)
+        } else {
+            Err(cw_addins::error::AddinError::bad_call(result.text))
+        }
+    }));
+    install_session(session);
+    let result = run("Python.RunScript nested.py");
+    assert!(result.is_ok(), "{}", result.text);
+    assert_eq!(cw_addins::textcmd::recorded_type(), Some(9));
+}
