@@ -57,9 +57,13 @@ impl Perimeter {
                 })? - len,
             ));
         }
-        let goals = if self.flat() {
+        let goals = if self.kind() == "oscillator_j" {
+            ipc::OSCILLATOR_JLEAD
+        } else if self.kind() == "oscillator_l" {
+            ipc::OSCILLATOR_LBEND
+        } else if self.flat() {
             ipc::NOLEAD
-        } else if self.kind() == "soj" {
+        } else if matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
             ipc::SOJ
         } else if u.f("verticalPinPitch")? > ipc::GULLWING_PITCH_TH {
             ipc::GULLWING_GT
@@ -74,14 +78,14 @@ impl Perimeter {
         );
         let span = self.span(second);
         let (a, b) = (u.f(&format!("{span}Min"))?, u.f(&format!("{span}Max"))?);
-        let (c, d) = if self.kind() == "soj" {
+        let (c, d) = if matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
             let center = u.f("terminalCenterToCenterDistance")?;
             (a - center, b - center)
         } else {
             (u.f("padWidthMin")?, u.f("padWidthMax")?)
         };
         let (e, f) = (u.f("padHeightMin")?, u.f("padHeightMax")?);
-        if self.flat() || self.kind() == "soj" {
+        if self.flat() || matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
             smd_data(u, a, b, c, d, e, f, toe, heel, side)
         } else {
             smd_data1(
@@ -227,7 +231,7 @@ impl Calculator for Perimeter {
             u.f("bodyLengthMax")?,
             stroke,
         );
-        build_footprint_text_default(&mut out, Some(0.))?;
+        build_footprint_text_default(&mut out, (self.kind() != "oscillator_l").then_some(0.))?;
         Ok(out)
     }
     fn model_data(&mut self) -> GenResult<Record> {
@@ -235,7 +239,7 @@ impl Calculator for Perimeter {
         let mut model = Record::new();
         model.set("type", self.kind());
         let fields: &[(&str, &str)] = match self.kind() {
-            "soj" => &[
+            "soj" | "oscillator_j" | "oscillator_l" => &[
                 ("A", "bodyHeightMax"),
                 ("A1", "bodyOffsetMin"),
                 ("E", "horizontalLeadToLeadSpanMax"),
@@ -275,10 +279,13 @@ impl Calculator for Perimeter {
             ],
         };
         for &(k, v) in fields {
+            if k == "A1" && self.kind() == "oscillator_l" {
+                continue;
+            }
             model.set(k, u.req(v)?.clone())
         }
         model.set("e", u.req("verticalPinPitch")?.clone());
-        if self.kind() != "soj" {
+        if !matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
             model.set(
                 "L",
                 if self.kind() == "son" {
@@ -309,6 +316,11 @@ impl Calculator for Perimeter {
         let mut md = base_metadata(self, false)?;
         let u = &self.0.ui;
         let (n, m) = self.counts()?;
+        if self.kind().starts_with("oscillator_") {
+            md.set("ipcFamily", "OSCIL");
+            md.set("pins", (n * 2).to_string());
+            return Ok(md);
+        }
         md.set("ipcFamily", self.kind().to_uppercase());
         md.set("pitch", r4(Num::Float(u.f("verticalPinPitch")? * 10.)));
         md.set(
@@ -336,6 +348,26 @@ impl Calculator for Perimeter {
         let size = |x: f64| (x * 1000.) as i64;
         let dim = |key| nominal(u, key).map(size);
         name.push_str(&format!("{}P", size(u.f("verticalPinPitch")?)));
+        if self.kind().starts_with("oscillator_") {
+            let kind = if self.kind() == "oscillator_l" {
+                "OSCL"
+            } else {
+                "OSCJ"
+            };
+            let level = if u.b("hasCustomFootprint")? {
+                ""
+            } else {
+                density_level_for_smd(u.i("densityLevel")?)
+            };
+            return Ok(format!(
+                "{kind}{}P{}X{}X{}-{}{level}",
+                size(u.f("verticalPinPitch")?),
+                dim("bodyLength")?,
+                dim("bodyWidth")?,
+                size(u.f("bodyHeightMax")?),
+                n * 2
+            ));
+        }
         if self.flat() || self.quad() {
             name.push_str(&format!("{}X", dim(self.span(self.kind() != "son"))?))
         }

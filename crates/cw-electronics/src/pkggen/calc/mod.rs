@@ -580,7 +580,9 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         "crystal_hc49" | "axial_resistor" | "radial_ecap" | "radial_dipped_rectangle" => {
             Box::new(pair::Pair(b))
         }
-        "soic" | "soj" | "son" | "qfp" | "qfn" => Box::new(perimeter::Perimeter(b)),
+        "oscillator_j" | "oscillator_l" | "soic" | "soj" | "son" | "qfp" | "qfn" => {
+            Box::new(perimeter::Perimeter(b))
+        }
         "chip" | "chip_led" | "moldedbody" | "melf" | "sodfl" => Box::new(discrete::Discrete(b)),
         "dfn2" | "dfn3" | "dfn4" => Box::new(dfn::Dfn(b)),
         "bga" => Box::new(bga::Bga(b)),
