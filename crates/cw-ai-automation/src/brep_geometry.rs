@@ -47,6 +47,33 @@ impl BrepGeometry {
         Self { bodies }
     }
 
+    /// Collect the current solid results once per component definition.
+    /// Only associate names if feature outputs can be paired with history bodies.
+    pub(crate) fn from_design(design: &cw_design::Design) -> Self {
+        let solids = design.solid_bodies();
+        let owners = design.solid_body_components();
+        let mut bodies = Vec::with_capacity(solids.len());
+        for component in design.all_components() {
+            let keys = design.component_bodies(component).unwrap_or_default();
+            let local = solids
+                .iter()
+                .zip(&owners)
+                .filter(|(_, owner)| **owner == component);
+            let paired = local.clone().count() == keys.len();
+            for (i, (body, _)) in local.enumerate() {
+                let name = paired
+                    .then(|| design.body_name(keys[i]).ok())
+                    .flatten()
+                    .unwrap_or_else(|| format!("Body{}", i + 1));
+                bodies.push(NamedBody {
+                    name,
+                    body: body.clone(),
+                });
+            }
+        }
+        Self::new(bodies)
+    }
+
     /// The token of the body at `index`.
     #[must_use]
     pub fn body_token(index: usize) -> String {

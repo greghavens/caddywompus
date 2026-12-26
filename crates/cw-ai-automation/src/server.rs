@@ -221,6 +221,25 @@ impl Server {
         }
     }
 
+    // Rebuild under the document lock since earlier queued requests can
+    // change the geometry. Explicit host backends retain precedence.
+    fn geometry_for(
+        &self,
+        design: &cw_design::Design,
+        kind: Option<&str>,
+    ) -> Option<Arc<dyn GeometrySeam>> {
+        if let Some(custom) = &self.state.geometry {
+            return Some(Arc::clone(custom));
+        }
+        match kind? {
+            "volume" | "area" | "length" | "edges" | "centroid" | "similar" | "faces"
+            | "bodies" | "edgesByType" | "selectionSets" | "selectionSet" => Some(Arc::new(
+                crate::brep_geometry::BrepGeometry::from_design(design),
+            )),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, arguments: &Value) -> Value {
         if arguments.get("queryType").and_then(Value::as_str) == Some("apiDocumentation") {
             return crate::apidoc::run(arguments, &self.state.api_catalog);
@@ -233,7 +252,8 @@ impl Server {
             return read::document_query(&document, arguments);
         }
         let design = document.design();
-        let geometry = self.state.geometry.as_deref();
+        let geometry =
+            self.geometry_for(design, arguments.get("queryType").and_then(Value::as_str));
         // The graphics seam (§3.10) is borrowed mutably for the screenshot query; the
         // `Box` derefs to the `dyn GraphicsView` the capture methods need. The seam is
         // 'static-owned, so the borrow carries the `'static` object bound.
@@ -242,7 +262,7 @@ impl Server {
             arguments,
             &mut self.state.tokens,
             &mut self.state.buffers,
-            geometry,
+            geometry.as_deref(),
             self.state.graphics.as_deref_mut(),
         )
     }
@@ -256,13 +276,17 @@ impl Server {
         };
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
+        let geometry = self.geometry_for(
+            document.design(),
+            arguments.get("featureType").and_then(Value::as_str),
+        );
         document.design_mut().begin_transaction(LABEL_CREATE);
         let value = create::run_with_geometry(
             document.design_mut(),
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
-            self.state.geometry.as_deref(),
+            geometry.as_deref(),
         );
         end_transaction(document.design_mut(), value["success"] == true);
         self.track_new_transactions(document.design(), before);
@@ -286,6 +310,7 @@ impl Server {
         let mut document = document.lock().expect("design lock poisoned");
         let before = document.design().undo_labels().len();
         let feature_type = arguments.get("featureType").and_then(Value::as_str);
+        let geometry = self.geometry_for(document.design(), feature_type);
         let grouped = !feature_type.is_some_and(|t| UPDATE_UNGROUPED.contains(&t));
         if grouped {
             document.design_mut().begin_transaction(LABEL_UPDATE);
@@ -295,7 +320,7 @@ impl Server {
             arguments,
             &mut self.state.tokens,
             &self.state.buffers,
-            self.state.geometry.as_deref(),
+            geometry.as_deref(),
         );
         // The update tool keeps what a call did whether or not it succeeded.
         if grouped {
@@ -477,6 +502,39 @@ mod tests {
         // The manager reports a running URL when the server is on (§2.2).
         server.state.listener.running_port = Some(server.settings.port);
         server
+    }
+
+    #[test]
+    fn read_rebuilds_measurements_after_design_changes() {
+        use cw_design::geometry::{PrimitiveShape, SketchPlane};
+        let mut server = test_server();
+        let doc = server.state.design.clone().unwrap();
+        for n in 0..=2 {
+            if n > 0 {
+                doc.lock()
+                    .unwrap()
+                    .design_mut()
+                    .add_primitive(
+                        PrimitiveShape::Box,
+                        SketchPlane::XY,
+                        &["2 cm", "3 cm", "4 cm"],
+                        3,
+                    )
+                    .unwrap();
+            }
+            let volume = server.dispatch(registry::TOOL_READ, &json!({"queryType":"volume"}));
+            assert!((volume["volume"].as_f64().unwrap() - 24. * n as f64).abs() < 1e-8);
+            let list = server.dispatch(registry::TOOL_READ, &json!({"queryType":"bodies"}));
+            assert_eq!(list["bodies"].as_array().unwrap().len(), n);
+            if n > 0 {
+                let token = &list["bodies"][0]["entityToken"];
+                let single = server.dispatch(
+                    registry::TOOL_READ,
+                    &json!({"queryType":"volume","entityToken":token}),
+                );
+                assert!((single["volume"].as_f64().unwrap() - 24.).abs() < 1e-8);
+            }
+        }
     }
 
     #[test]
