@@ -3066,6 +3066,31 @@ mod sweep_compute {
         c
     }
     #[test]
+    fn guide_rail_edits() {
+        use cw_features::{SweepExtentTypes, SweepFeature, SweepProfileScalingOptions as Scaling};
+        let line = Curve3D::Line(
+            Line3D::create(Point3::new(0., 0., -2.), Point3::new(0., 0., 3.)).unwrap(),
+        );
+        let mut c = sweep(vec![line]);
+        let id = SweepFeatures::new(&c).item(0).unwrap().id();
+        let rail = Curve3D::Line(
+            Line3D::create(Point3::new(0.75, 0., 1.5), Point3::new(0.25, 0., -1.5)).unwrap(),
+        );
+        let guide = Path::from_entities(vec![PathEntity::SketchCurve(c.add_sketch_curve(rail))]);
+        c.roll_to(id).unwrap();
+        SweepFeature::set_guide_rail(&mut c, id, Some(guide)).unwrap();
+        let volume = |c: &Component| bodies(c)[0].1.volume;
+        assert!((volume(&c) - 2.375).abs() < TOL);
+        SweepFeature::set_extent(&mut c, id, SweepExtentTypes::FullExtents).unwrap();
+        assert!((volume(&c) - 4.75).abs() < TOL);
+        SweepFeature::set_profile_scaling(&mut c, id, Scaling::Stretch).unwrap();
+        assert!((volume(&c) - 3.75).abs() < TOL);
+        SweepFeature::set_is_direction_flipped(&mut c, id, false).unwrap();
+        assert!((volume(&c) - 1.5).abs() < TOL);
+        SweepFeature::set_profile_scaling(&mut c, id, Scaling::NoScaling).unwrap();
+        check(&bodies(&c)[0].1, true, 2., 10., [6, 12, 8]);
+    }
+    #[test]
     fn twisted_square() {
         let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
         let mut c = sweep(vec![line]);
