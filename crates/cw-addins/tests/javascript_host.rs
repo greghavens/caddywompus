@@ -65,7 +65,7 @@ fn javascript_programs_run_against_the_class_table() {
 import { core } from '@cw/fusion';
 import cwDefault from '@cw/fusion';
 import { twice } from './util.js';
-const record = {};
+const record: Record<string, any> = {};
 function attempt(f) {
     try { return ['ok', String(f())]; } catch (e) { return [e.constructor.name, e.message]; }
 }
@@ -104,7 +104,10 @@ export function run(context) {
 }
 "#,
             ),
-            ("util.js", "export function twice(n) { return n * 2; }\n"),
+            (
+                "util.ts",
+                "export function twice(n: number): number { return n * 2; }\n",
+            ),
         ],
     );
     let failing = write_program(
@@ -113,7 +116,7 @@ export function run(context) {
         "script",
         &[(
             "Failing.ts",
-            "export function run(context) {\n    null.x;\n}\n",
+            "export function run(context) {\n    (null as any).x;\n}\n",
         )],
     );
 
@@ -121,7 +124,11 @@ export function run(context) {
     let script = scripts
         .add_existing(Some(&probe.to_string_lossy()))
         .unwrap();
-    assert!(ScriptManager::run_shared(&manager, script.entry()));
+    assert!(
+        ScriptManager::run_shared(&manager, script.entry()),
+        "{:?}",
+        manager.borrow().console().lines()
+    );
     // Events fired with `fireCustomEvent` are delivered at the next idle turn.
     ScriptManager::process_idle_shared(&manager);
     let record: serde_json::Value = serde_json::from_str(
@@ -160,6 +167,34 @@ export function run(context) {
         lines.borrow()
     );
     assert!(manager.borrow().is_running(script.entry()));
+
+    let invalid = write_program(
+        &programs,
+        "Invalid",
+        "script",
+        &[
+            (
+                "Invalid.ts",
+                "import {value} from './bad'; cw.log('unexpected evaluation'); export function run() { cw.log(value); }",
+            ),
+            ("bad.ts", "export const value: number = 'wrong';"),
+        ],
+    );
+    let invalid = scripts
+        .add_existing(Some(&invalid.to_string_lossy()))
+        .unwrap();
+    assert!(!ScriptManager::run_shared(&manager, invalid.entry()));
+    let diagnostics = manager.borrow().console().lines().join("\n");
+    assert!(
+        diagnostics.contains("bad.ts (1,") && diagnostics.contains("TS2322"),
+        "{diagnostics}"
+    );
+    assert!(
+        !lines
+            .borrow()
+            .iter()
+            .any(|text| text == "unexpected evaluation")
+    );
 
     let failing = scripts
         .add_existing(Some(&failing.to_string_lossy()))

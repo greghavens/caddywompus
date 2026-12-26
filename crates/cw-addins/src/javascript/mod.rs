@@ -1356,17 +1356,19 @@ mod tests {
     #[test]
     fn relative_specifiers_resolve_against_the_importing_file() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("util.js"), "").unwrap();
+        let util = dir.path().join("util.js");
+        std::fs::write(&util, "export const value=1;").unwrap();
         let main = dir.path().join("main.js");
-        assert_eq!(
-            resolve_file(&main, "./util").unwrap(),
-            dir.path().join("util.js")
-        );
-        assert_eq!(
-            resolve_file(&main, "./sub/../util.js").unwrap(),
-            dir.path().join("util.js")
-        );
-        assert!(resolve_file(&main, "./missing").is_err());
-        assert!(resolve_file(&main, "lodash").is_err());
+        std::fs::write(
+            &main,
+            "import './util'; import './sub/../util.js'; import './missing'; import 'lodash';",
+        )
+        .unwrap();
+        let output = compiler::compile(&main);
+        let imports = &output.links[&main];
+        assert_eq!(imports["./util"], util);
+        assert_eq!(imports["./sub/../util.js"], util);
+        assert!(!imports.contains_key("./missing"));
+        assert!(!imports.contains_key("lodash"));
     }
 }
