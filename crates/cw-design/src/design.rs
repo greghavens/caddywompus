@@ -1017,6 +1017,23 @@ impl Design {
             .collect()
     }
 
+    /// Timeline entries owned by a component, in timeline order.
+    pub fn component_entries(
+        &self,
+        component: crate::types::ComponentKey,
+    ) -> DesignResult<Vec<EntryKey>> {
+        api(|| {
+            let c = self.component_index(component)?;
+            Ok(self
+                .state
+                .entries
+                .iter()
+                .filter(|e| e.component == c)
+                .map(|e| self.state.entry_key(e.index))
+                .collect())
+        })
+    }
+
     /// What an entry is.
     #[must_use]
     pub fn entry_kind(&self, key: EntryKey) -> Option<EntryKind> {

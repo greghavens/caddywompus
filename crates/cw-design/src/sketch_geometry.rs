@@ -937,6 +937,26 @@ impl Design {
         })
     }
 
+    /// Live curves in creation order, with stable id, creation index, kind and construction flag.
+    pub fn sketch_curves(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<Vec<(EntityId, usize, cw_sketch::CurveKind, bool)>> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            Ok(g.curves
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &id)| {
+                    let SketchEntity::Curve(curve) = g.sketch.entity_by_id(id)? else {
+                        return None;
+                    };
+                    Some((id, index, curve.kind(), curve.is_construction()))
+                })
+                .collect())
+        })
+    }
+
     /// The number of curves a sketch holds.
     ///
     /// # Errors
