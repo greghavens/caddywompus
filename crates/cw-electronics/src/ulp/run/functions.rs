@@ -275,26 +275,20 @@ impl Vm<'_> {
                 let col = if matches!(v[2], Value::Str(_)) {
                     rows.first()
                         .and_then(|r| {
-                            r.bytes()
-                                .split(|b| *b == sep)
-                                .position(|k| k == v[2].bytes())
+                            fields(r.bytes(), sep)
+                                .iter()
+                                .position(|s| s == v[2].bytes())
                         })
                         .unwrap_or(usize::MAX)
                 } else {
-                    start(2)
+                    i(2) as usize
                 };
-                let mut found = &[][..];
-                for row in rows {
-                    let mut cells = row.bytes().split(|b| *b == sep);
-                    if cells.next() == Some(v[1].bytes()) {
-                        found = if col == 0 {
-                            v[1].bytes()
-                        } else {
-                            cells.nth(col - 1).unwrap_or_default()
-                        };
-                        break;
-                    }
-                }
+                let found = rows
+                    .iter()
+                    .map(|row| fields(row.bytes(), sep))
+                    .find(|cells| v[1].bytes().is_empty() || cells[0] == v[1].bytes())
+                    .and_then(|cells| cells.into_iter().nth(col))
+                    .unwrap_or_default();
                 Value::string(found)
             }
             B::UrnBase | B::UrnVersion => {
@@ -361,5 +355,36 @@ impl Vm<'_> {
             B::Status => Value::Void,
             _ => return self.io(b, v, refs, pos),
         })
+    }
+}
+
+fn fields(row: &[u8], sep: u8) -> Vec<Vec<u8>> {
+    let mut cells = Vec::new();
+    let mut field = Vec::new();
+    let mut it = row.iter().copied().peekable();
+    let mut quoted = false;
+    while let Some(byte) = it.next() {
+        if byte == b'"' {
+            if quoted && it.next_if_eq(&b'"').is_some() {
+                field.push(byte)
+            } else {
+                quoted = !quoted
+            }
+        } else if !quoted && byte == sep {
+            cells.push(std::mem::take(&mut field))
+        } else {
+            field.push(byte)
+        }
+    }
+    cells.push(field);
+    cells
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lookup_fields() {
+        let result=run("table",br#"string rows[]={"Key;Value","A;\"two;three\"","B;\"a\"\"b\""};printf("%s %s %s",lookup(rows,"",1,';'),lookup(rows,"A","Value",';'),lookup(rows,"B",1,';'));"#,&mut Environment::default()).unwrap();
+        assert_eq!(result.stdout, br#"Value two;three a"b"#)
     }
 }

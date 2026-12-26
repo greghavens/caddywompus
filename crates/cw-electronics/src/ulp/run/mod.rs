@@ -15,6 +15,9 @@ use drawing::{Drawing, Handle};
 use std::{collections::BTreeMap, rc::Rc};
 use value::Value;
 
+/// File or directory request with its title, initial path and filter.
+pub type PathChooser = fn(B, &str, &str, &str) -> String;
+
 /// Inputs exposed to a script.
 #[derive(Debug, Default)]
 pub struct Environment {
@@ -32,7 +35,7 @@ pub struct Environment {
     /// Without a handler, take the cancel action.
     pub message_box: Option<fn(&str, &[String]) -> usize>,
     /// Choose a directory or file from a title, starting path and filter.
-    pub choose_path: Option<fn(B, &str, &str, &str) -> String>,
+    pub choose_path: Option<PathChooser>,
     /// Execution limit in statements and expressions. Zero selects ten million.
     pub step_limit: u64,
 }
