@@ -791,7 +791,9 @@ bends and full circles. Polygon sections also follow open mitered polylines.
 Section orientation and wall offsets need reference checks for polygon pipes.
 Straight sweeps support one-sided taper and twist on perpendicular closed
 polygons and taper on circles. Twisted rails use polynomial spans of at
-most a quarter turn. Guided and curved-path variants remain open.
+most a quarter turn. Straight coplanar guide rails use their radial distance
+for scale or stretch. The extent convention for unequal lengths is inferred.
+Curved guides, surface guides and solid sweeps remain open.
 
 See `tests/compute_reference.rs` and `unresolved_paths_leave_sweep_and_pipe_without_geometry`.
 
