@@ -8,9 +8,8 @@
 //! [`solve_mode::SKIP_FIXED_CHECK`] bit a constraint between two grounded bodies is left
 //! to the solve instead.
 //!
-//! A body counts as fixed here when it is grounded and carries no variable radius. The
-//! product's test also weighs the body's freedom analysis and the constraints on it; that
-//! part is not modelled yet.
+//! Only bodies with no pose variables and no variable radius are fixed here.
+//! A body constrained by other equations can still move to satisfy them.
 //!
 //! [`solve_mode::SKIP_FIXED_CHECK`]: super::solve_mode::SKIP_FIXED_CHECK
 
@@ -43,8 +42,10 @@ impl ConstraintSystem {
 
     /// Whether a body counts as fixed for the pre-solve check.
     fn fixed_for_solve(&self, b: usize) -> bool {
-        self.bodies.get(b).is_some_and(|body| body.grounded)
-            && !self.radius_variable.get(b).copied().unwrap_or(false)
+        self.bodies.get(b).is_some_and(|body| {
+            let state = body.state();
+            state.translation_dof == 0 && state.rotation_dof == 0 && !self.is_radius_variable(b)
+        })
     }
 
     /// The pre-solve check: [`SolverError::Inconsistent`] (no iterations) when an active
@@ -123,6 +124,28 @@ mod tests {
         );
         let b = s.body(2).unwrap();
         assert_eq!((b.x, b.y), (5.0, 5.0));
+    }
+
+    #[test]
+    fn driven_pose_is_fixed_but_the_grounded_pair_exception_does_not_apply() {
+        let mut s = stuck();
+        let body = s.body_mut(1).unwrap();
+        body.set_grounded(false);
+        body.externally_driven = true;
+        s.set_solve_mode(solve_mode::SKIP_FIXED_CHECK);
+        assert_eq!(
+            s.solve().unwrap_err(),
+            SolverError::Inconsistent { iterations: 0 }
+        );
+        assert_eq!(s.body(2).unwrap().x, 5.);
+        s.set_radius_variable(1, true).unwrap();
+        assert!(!s.fixed_for_solve(1));
+        s.set_radius_variable(1, false).unwrap();
+        let body = s.body_mut(1).unwrap();
+        body.externally_driven = false;
+        body.rotation_locked = true;
+        assert!(!s.fixed_for_solve(1));
+        assert!(s.solve().is_ok());
     }
 
     #[test]
