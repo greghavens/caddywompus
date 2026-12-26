@@ -35,10 +35,10 @@ impl Gap {
             |key| Ok::<_, GenError>((u.f(&format!("{key}Min"))?, u.f(&format!("{key}Max"))?));
         if corner {
             let pair = |span, gap| -> GenResult<(f64, f64)> {
-                let (a, b) = bounds(span)?;
+                let (a, _) = bounds(span)?;
                 let (c, d) = bounds(gap)?;
                 let excess = 2. * pick(&ipc::OSCILLATOR_CORNERCONCAVE.toe, density)?;
-                let outer = a + (b - a).hypot(tol) + excess;
+                let outer = a + tol + excess;
                 let inner = d
                     - (d - c).hypot(tol)
                     - 2. * pick(&ipc::OSCILLATOR_CORNERCONCAVE.heel, density)?;
