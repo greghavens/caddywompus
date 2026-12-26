@@ -2752,6 +2752,7 @@ mod tests {
 
     #[test]
     fn facing_targets_model_top_and_links_each_level() {
+        use crate::params::ParameterValue;
         use crate::toolpath::{MoveKind, movement};
         let (mut doc, model, s) = doc_with_box();
         let id = op(&mut doc, s, "face", &model);
