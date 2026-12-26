@@ -1553,6 +1553,27 @@ fn merge_two_edge_vertices(faces: &mut [PFace], frame: &Frame) {
             })
             .map(|(v, _)| *v)
             .collect();
+        // Collapse the same independent set on both faces of an edge.
+        // Otherwise one loop can close into a circle while its neighbour
+        // still needs two arcs at the seam of a partial cylindrical wall.
+        let mut removable = removable;
+        removable.sort_unstable();
+        let mut blocked = vec![false; points.len()];
+        removable.retain(|&v| {
+            if blocked[v] {
+                return false;
+            }
+            let other = |key: EdgeKey| if key.lo == v { key.hi } else { key.lo };
+            let edges = &at[&v];
+            let a = other(edges[0].0);
+            let b = other(edges[1].0);
+            if a == b && at[&a].len() > 2 {
+                return false;
+            }
+            blocked[a] = true;
+            blocked[b] = true;
+            true
+        });
         if removable.is_empty() {
             return;
         }
