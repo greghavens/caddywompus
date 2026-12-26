@@ -565,6 +565,7 @@ mod bga;
 mod dfn;
 mod dip;
 mod discrete;
+mod header;
 mod pair;
 mod perimeter;
 pub mod sod;
@@ -582,6 +583,13 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         "dfn2" | "dfn3" | "dfn4" => Box::new(dfn::Dfn(b)),
         "bga" => Box::new(bga::Bga(b)),
         "sot143" | "sot223" | "sot23" | "sotfl" => Box::new(sot::Sot(b)),
+        "header_straight"
+        | "header_right_angle"
+        | "header_straight_socket"
+        | "header_right_angle_socket"
+        | "surface_mount_header_female"
+        | "surface_mount_pin_header_straight"
+        | "surface_mount_pin_header_right_angle" => Box::new(header::Header(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
