@@ -289,3 +289,78 @@ impl Stack {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SQUARE: [f64; 8] = [0., 0., 2., 0., 2., 2., 0., 2.];
+    fn settings() -> Settings {
+        Settings {
+            spiral_vase_enabled: true,
+            num_bottom_shells: 1,
+            extrusion_width: 0.04,
+            sparse_infill_density: 20,
+            angle: 0.,
+        }
+    }
+    #[test]
+    fn input_channels_and_spacing() {
+        let mut stack = Stack::default();
+        assert_eq!(stack.calculate(None), Err(Error::MissingSettings));
+        assert_eq!(
+            stack.calculate(Some(&settings())),
+            Err(Error::MissingSlices)
+        );
+        assert_eq!(stack.add_polyline(0, None), Err(Error::Interface(2)));
+        assert_eq!(
+            stack.add_polyline(0, Some(&[0.; 5])),
+            Err(Error::Interface(11))
+        );
+        assert_eq!(
+            stack.add_polyline(0, Some(&SQUARE)),
+            Err(Error::Interface(5))
+        );
+        stack.start_slice(0.1);
+        for k in [1, 2, 3, 8] {
+            stack
+                .add_polyline(k, Some(&[0., 0., 2., 0., 1., 1., 7.]))
+                .unwrap();
+        }
+        for l in stack.layer(0).unwrap() {
+            assert_eq!(l.toolpaths[0].num_points(), 3);
+            assert_eq!(l.toolpaths[0].points()[0].z, 0.1);
+        }
+        assert_eq!(stack.check_spacing(0.1), Err(Error::Spacing));
+        for z in [0.1, 0.3] {
+            stack.start_slice(z);
+            stack.add_polyline(0, Some(&SQUARE)).unwrap();
+        }
+        assert_eq!(stack.count(), 3);
+        assert!(stack.check_spacing(0.2).is_ok());
+        assert_eq!(stack.check_spacing(0.199), Err(Error::Spacing));
+        assert!((Tile::Auxetic.pitch(20, 0.4) - 2.55).abs() < 1e-10);
+        assert_eq!(Tile::Star.pitch(0, 0.), 0.);
+    }
+    #[test]
+    fn vase_unions_overlaps_but_refuses_disconnected_walls() {
+        let mut stack = Stack::default();
+        let other = [3., 0., 4., 0., 4., 1., 3., 1.];
+        stack.start_slice(0.1);
+        stack.add_polyline(0, Some(&SQUARE)).unwrap();
+        stack.add_polyline(0, Some(&other)).unwrap();
+        stack.start_slice(0.2);
+        stack.add_polyline(0, Some(&SQUARE)).unwrap();
+        stack
+            .add_polyline(0, Some(&[1., 0., 2.5, 0., 2.5, 2., 1., 2.]))
+            .unwrap();
+        let result = stack.calculate(Some(&settings())).unwrap();
+        assert!(result[0].toolpaths.len() > 2);
+        assert_eq!(result[1].toolpaths.len(), 1);
+        let pts = result[1].toolpaths[0].points();
+        assert_eq!(pts[0].z, 0.1);
+        assert_eq!(pts.last().unwrap().z, 0.2);
+        assert!(pts.windows(2).all(|p| p[0].z < p[1].z));
+        stack.add_polyline(0, Some(&other)).unwrap();
+        assert_eq!(stack.calculate(Some(&settings())), Err(Error::Vase));
+    }
+}
