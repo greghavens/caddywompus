@@ -562,6 +562,7 @@ pub fn two_digits(v: i64) -> String {
 }
 
 mod dip;
+mod discrete;
 mod pair;
 mod perimeter;
 pub mod sod;
@@ -574,6 +575,7 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
             Box::new(pair::Pair(b))
         }
         "soic" | "soj" | "son" | "qfp" | "qfn" => Box::new(perimeter::Perimeter(b)),
+        "chip" | "chip_led" | "moldedbody" | "melf" | "sodfl" => Box::new(discrete::Discrete(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
