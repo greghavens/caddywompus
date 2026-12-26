@@ -2266,6 +2266,9 @@ dependencies = [
  "cw-topology",
  "cw-units",
  "cw-zip",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
  "xml-rs",
 ]
 

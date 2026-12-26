@@ -154,6 +154,44 @@ impl MeshBody {
         query::bounding_box(&nodes, &query::triangles(&self.mesh))
     }
 
+    /// `silhouette(plane)` (§7.3): the outline of the mesh, placed by the body transform,
+    /// projected onto `plane`, as closed polylines (first point repeated last), each running
+    /// anticlockwise about the plane normal around the area it bounds, listed and started
+    /// as [`crate::silhouette`] describes. The plane's origin and unit normal are narrowed
+    /// to single precision, and the points come back at single precision, as the reference
+    /// keeps the outline. A mesh seen edge-on has no outline (an empty list).
+    ///
+    /// # Errors
+    /// An internal error (code 3) for a mesh without triangles or an outline whose edges do
+    /// not close into loops; the reference fails both without a recorded code.
+    pub fn silhouette(
+        &self,
+        plane: &cw_geom::Plane,
+    ) -> Result<Vec<Vec<cw_math::Point3>>, MeshError> {
+        let nodes = query::placed_nodes(&self.mesh, self.transform.as_ref());
+        let tris = query::triangles(&self.mesh);
+        let o = plane.origin();
+        let n = plane.normal();
+        #[allow(clippy::cast_possible_truncation)]
+        let loops = crate::silhouette::outline(
+            &nodes,
+            &tris,
+            [o.x as f32, o.y as f32, o.z as f32],
+            [n.x as f32, n.y as f32, n.z as f32],
+        )
+        .ok_or_else(|| MeshError::internal("compute_outline"))?;
+        Ok(loops
+            .iter()
+            .map(|pl| {
+                pl.iter()
+                    .map(|p| {
+                        cw_math::Point3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
     /// `orientedMinimumBoundingBox` (§7.3): the approximate minimum-surface
     /// box of every mesh node placed by the body transform. The box block
     /// runs from minus to plus the half extents in the fitted frame; its edge

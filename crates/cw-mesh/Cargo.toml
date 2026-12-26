@@ -17,6 +17,11 @@ cw-zip = { path = "../cw-zip" }
 # 3MF model XML (§7.1 step 8): xml-rs is already in the workspace lock graph (via
 # gl_generator), so this adds a dependency edge only.
 xml-rs = "0.8"
+# Exact arithmetic for the projected outline (silhouette): num-bigint and its
+# companions are already in the workspace lock graph.
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
 
 [lints]
 workspace = true

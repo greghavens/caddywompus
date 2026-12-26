@@ -40,6 +40,7 @@ pub(crate) mod octree;
 pub mod parameters;
 pub mod query;
 pub mod readers;
+pub mod silhouette;
 
 pub use body::{DisplayOverride, MeshBodies, MeshBody, MeshBodyList};
 /// The triangle mesh calculator: faceting belongs to the B-Rep layer.
