@@ -66,6 +66,7 @@ import { core, cw as named } from '@cw/fusion';
 import cwDefault from '@cw/fusion';
 import { twice } from 'helpers/util.js';
 const record: Record<string, any> = {};
+record.awaited = await new Promise(resolve => setTimeout(resolve, 2, 'ready'));
 function attempt(f) {
     try { return ['ok', String(f())]; } catch (e) { return [e.constructor.name, e.message]; }
 }
@@ -114,6 +115,16 @@ export function run(context) {
     globalThis.handler = new Handler();
     record.addHandler = ev.add(globalThis.handler);
     app.fireCustomEvent('jsEvent', 'payload');
+    record.badTimer = attempt(() => setTimeout('invalid', 0));
+    const gone = setTimeout(() => cw.log('timer canceled'), 0);
+    clearInterval(gone);
+    const interval = setInterval(() => {
+        clearInterval(interval);
+        cw.log('timer interval');
+        setTimeout(() => cw.log('timer nested'), 0);
+    }, -1);
+    setTimeout(x => cw.log('timer ' + x), NaN, 'once');
+    setTimeout(() => cw.log('timer late'), 60000);
     cw.result = JSON.stringify(record);
     cw.log(JSON.stringify(record));
     cw.autoTerminate = false;
@@ -149,8 +160,25 @@ export function run(context) {
         "{:?}",
         manager.borrow().console().lines()
     );
+    let timers = || {
+        lines
+            .borrow()
+            .iter()
+            .filter(|line| line.starts_with("timer "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        javascript::next_timer_delay(&manager),
+        Some(std::time::Duration::ZERO)
+    );
+    assert!(timers().is_empty());
     // Events fired with `fireCustomEvent` are delivered at the next idle turn.
     ScriptManager::process_idle_shared(&manager);
+    assert_eq!(timers(), ["timer interval", "timer once"]);
+    ScriptManager::process_idle_shared(&manager);
+    assert_eq!(timers(), ["timer interval", "timer once", "timer nested"]);
+    assert!(javascript::next_timer_delay(&manager).unwrap().as_secs() > 0);
     let record: serde_json::Value = serde_json::from_str(
         lines
             .borrow()
@@ -159,6 +187,8 @@ export function run(context) {
             .expect("the record was logged"),
     )
     .unwrap();
+    assert_eq!(record["awaited"], "ready");
+    assert_eq!(record["badTimer"][0], "TypeError");
     assert_eq!(record["objectType"], "cw::core::Application");
     assert_eq!(record["sameDefault"], true);
     assert_eq!(record["classType"], "cw::core::ObjectCollection");
@@ -284,4 +314,5 @@ export async function run(){
     );
 
     assert!(ScriptManager::stop_shared(&manager, script.entry()));
+    assert_eq!(javascript::next_timer_delay(&manager), None);
 }
