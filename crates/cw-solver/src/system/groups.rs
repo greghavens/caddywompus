@@ -347,8 +347,19 @@ impl ConstraintSystem {
         false
     }
 
-    /// Whether pattern `gi` must be (re)built now; may update its first member and its
-    /// helper's scaling on the way.
+    /// A fixed centre and member determine the radius before the first
+    /// solve. Keep the slot origin unchanged for driven angular offsets.
+    fn radius_member(&self, g: &CircularPattern) -> usize {
+        if Self::scale_allowed(g)
+            && self.fixed_body(g.centre.0)
+            && let Some(k) = g.members.iter().position(|&(b, _)| self.fixed_body(b))
+        {
+            return k;
+        }
+        g.first
+    }
+
+    /// Whether pattern `gi` needs a fresh helper or slot radius.
     fn pattern_needs_build(&mut self, gi: usize) -> bool {
         let g = self.patterns[gi].clone();
         if !g.built {
@@ -366,17 +377,12 @@ impl ConstraintSystem {
         if !radii_fixed || !Self::scale_allowed(&g) {
             return false;
         }
-        let first_fixed = g.members.iter().position(|&(b, _)| self.fixed_body(b));
-        if let Some(f) = first_fixed
-            && self.fixed_body(g.centre.0)
-        {
-            let lin = self.tol.linear_tolerance();
+        let f = self.radius_member(&g);
+        if self.fixed_body(g.members[f].0) && self.fixed_body(g.centre.0) {
             let c = self.world_point(g.centre.0, g.centre.1);
-            let p = self.world_point(g.members[f].0, g.members[f].1);
-            if lin <= (g.radius - p.minus(c).len()).abs() {
-                self.patterns[gi].first = f;
-                return true;
-            }
+            let (body, local) = g.members[f];
+            let p = self.world_point(body, local);
+            return (g.radius - p.minus(c).len()).abs() >= self.tol.linear_tolerance();
         }
         false
     }
@@ -414,7 +420,7 @@ impl ConstraintSystem {
             return;
         };
         let c = self.world_point(g.centre.0, g.centre.1);
-        let (fb, fl) = g.members[g.first];
+        let (fb, fl) = g.members[self.radius_member(&g)];
         let p = self.world_point(fb, fl);
         let d = {
             let e = c.minus(p);
@@ -786,7 +792,8 @@ impl ConstraintSystem {
         self.helpers.retain(|h| h.owner != owner);
         let g = self.patterns[gi].clone();
         let c = self.world_point(g.centre.0, g.centre.1);
-        let (fb, fl) = g.members[g.first];
+        let first = self.radius_member(&g);
+        let (fb, fl) = g.members[first];
         let p = self.world_point(fb, fl);
         let u = p.minus(c);
         let d = u.len();
@@ -799,7 +806,7 @@ impl ConstraintSystem {
         } else {
             u.unit()
         };
-        let k0 = f64::from(g.order[g.first]);
+        let k0 = f64::from(g.order[first]);
         let slots: Vec<V2<f64>> = g
             .order
             .iter()
