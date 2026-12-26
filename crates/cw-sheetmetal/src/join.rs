@@ -642,7 +642,7 @@ impl JoinByBendFeatures {
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
             let name = format!(
-                "JoinByBend{}",
+                "Join by bend{}",
                 self.timeline.take_name_number(NameClass::Join)
             );
             let record = Rc::new(RefCell::new(JoinRecord {
@@ -723,16 +723,16 @@ mod tests {
         let first = features.add(input).unwrap();
         assert_eq!(first.edge_one(), one);
         assert_eq!(first.edge_two(), two);
-        assert_eq!(first.name(), "JoinByBend1");
+        assert_eq!(first.name(), "Join by bend1");
         assert_eq!(first.id(), JoinBendId::new(0));
         let (one, two) = crate::testing::join_pair(&timeline, 20.0);
         let input = features
             .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         let second = features.add(input).unwrap();
-        assert_eq!(second.name(), "JoinByBend2");
+        assert_eq!(second.name(), "Join by bend2");
         assert_eq!(features.count(), 2);
-        assert!(features.item_by_name("JoinByBend2").is_some());
+        assert!(features.item_by_name("Join by bend2").is_some());
         // The edge setters need the roll-back.
         let (one, two) = crate::testing::join_pair(&timeline, 40.0);
         let feature = features
@@ -1134,7 +1134,7 @@ mod tests {
             crate::testing::loose_edge(9)
         );
         assert_eq!(
-            features.item_by_name("JoinByBend1").unwrap().edge_two(),
+            features.item_by_name("Join by bend1").unwrap().edge_two(),
             crate::testing::loose_edge(9)
         );
     }
