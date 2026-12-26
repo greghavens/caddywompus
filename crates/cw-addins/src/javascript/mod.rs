@@ -27,8 +27,12 @@
 
 mod compiler;
 mod files;
+mod timers;
 mod web;
 use files::native_file;
+pub use timers::next_timer_delay;
+pub(crate) use timers::poll_timers;
+use timers::{cancel, schedule};
 use web::{decode, encode, url};
 
 use std::cell::{Cell, RefCell};
@@ -121,6 +125,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    timers: timers::Timers,
     decoders: RefCell<HashMap<u32, encoding_rs::Decoder>>,
     files: files::Files,
     output: Rc<compiler::Output>,
@@ -1115,6 +1120,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                timers: timers::Timers::default(),
                 decoders: RefCell::default(),
                 files: files::Files::new(entry.parent().unwrap_or(Path::new("."))),
                 output: Rc::new(compiler::compile(&entry)),
@@ -1154,6 +1160,7 @@ impl JavaScriptProgram {
 
         let native = v8::Object::new(scope);
         install_natives!(scope, native,
+            "schedule"=>schedule, "cancel"=>cancel,
             "encode"=>encode, "decode"=>decode, "url"=>url,
             "file" => native_file,
             "schema" => native_schema,
@@ -1270,12 +1277,13 @@ impl JavaScriptProgram {
         let Some(promise) = evaluated else {
             return Err(describe_exception(scope, Some(&self.state.output)));
         };
-        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(promise)
-            && promise.state() == v8::PromiseState::Rejected
-        {
-            let reason = promise.result(scope);
-            scope.throw_exception(reason);
-            return Err(describe_exception(scope, Some(&self.state.output)));
+        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(promise) {
+            timers::settle(scope, &self.state, promise)?;
+            if promise.state() == v8::PromiseState::Rejected {
+                let reason = promise.result(scope);
+                scope.throw_exception(reason);
+                return Err(describe_exception(scope, Some(&self.state.output)));
+            }
         }
         let namespace = module
             .get_module_namespace()
@@ -1398,6 +1406,7 @@ impl ProgramModule for JavaScriptProgram {
     ) -> Result<bool, ProgramFailure> {
         *self.state.runtime.borrow_mut() = Some(Rc::clone(runtime));
         let outcome = cw_features::error::outside_member_calls(|| self.call_entry("stop", context));
+        self.state.timers.clear();
         *self.state.hooks.borrow_mut() = None;
         match outcome {
             Ok(_) => Ok(true),

@@ -882,6 +882,7 @@ impl ScriptManager {
         }
         let events = Rc::clone(&manager.borrow().custom_events);
         ran += events.process_idle();
+        ran += crate::javascript::poll_timers(manager);
         Self::stop_terminated_shared(manager);
         ran
     }

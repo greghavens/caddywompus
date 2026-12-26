@@ -1,5 +1,10 @@
 (function(native) {
   'use strict';
+  const timer = repeat => (callback, delay, ...args) =>
+    native.schedule(typeof callback === 'function' ? () => callback(...args) : callback, delay, repeat);
+  globalThis.setTimeout = timer(false);
+  globalThis.setInterval = timer(true);
+  globalThis.clearTimeout = globalThis.clearInterval = id => native.cancel(id);
   class TextEncoder {
     get encoding() { return 'utf-8'; }
     encode(text = '') { return native.encode(String(text)); }
