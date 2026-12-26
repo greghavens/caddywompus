@@ -87,7 +87,7 @@ fn rectangle(source: &NestSource, quantity: i32) -> Result<RectPart, String> {
         quantity,
         priority: 1,
         may_turn: true,
-        group: 0,
+        group: 1,
     })
 }
 fn new_nest(material_id: &str, s: &StudyRecord) -> NestRecord {
@@ -259,7 +259,8 @@ impl NestingAsset {
                 length: p.length as f32,
                 width: p.width as f32,
                 kerf: gap as f32,
-                frame: (frame - gap * 0.5) as f32,
+                // The solver expands parts by a gap and shrinks stock by a gap.
+                frame: (frame - gap) as f32,
                 strategy: b'1',
                 min_remnant_length: 1.,
                 min_remnant_width: 1.,
