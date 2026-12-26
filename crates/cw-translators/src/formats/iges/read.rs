@@ -16,9 +16,11 @@ use cw_nurbs::Direction;
 
 use super::file::{Colour, Entity, Param, parse, resolve};
 use super::geom::{Geo, ISurf, UvMap, join_curves};
+use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfNode, NodeId, RenderStyle, Rgba, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::{FileErrorCode, Result, TranslatorError};
+use crate::ext::dwg_iges::{EntityFlags, Group};
 use crate::formats::construct;
 use crate::formats::exchange::{
     XBody, XCoedge, XEdge, XFace, XShell, face_walk, to_body, trim_curve,
@@ -558,6 +560,21 @@ impl Reader<'_> {
         let (visible, colour) = (e.status.blank == 0, e.colour);
         let mut n = AtfNode::new(name, data);
         n.visible = visible;
+
+        if self.options.want_iges_drawing.is_some() {
+            let st = e.status;
+            n.extensions.push(
+                EntityFlags {
+                    usage: st.use_flag,
+                    hierarchy: st.hierarchy,
+                    subordinate: st.subordinate,
+                }
+                .to_content(),
+            );
+            if e.kind == 402 && matches!(e.form, 1 | 7 | 14 | 15) {
+                n.extensions.push(Group(e.form).to_content());
+            }
+        }
         n.style = self.style(u, colour);
         n
     }

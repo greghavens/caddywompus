@@ -12,9 +12,11 @@ use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::{NurbsCurve3, NurbsSurface};
 
 use super::file::{Colour, Entity, Global, IgesFile, Param};
+use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::Result;
+use crate::ext::dwg_iges::{EntityFlags, Group};
 use crate::formats::construct;
 use crate::formats::exchange::{
     XBody, XCoedge, XEdge, XFace, edge_span, from_body, surface_as_nurbs, trim_curve,
@@ -1143,10 +1145,18 @@ impl Ctx<'_> {
     }
 }
 
+fn group_form(node: &crate::atf::model::AtfNode) -> Result<i64> {
+    node.extension(Group::TYPE_ID)
+        .map_or(Ok(7), |e| Ok(Group::from_content(e)?.0))
+}
+
 /// Writes the content of a container; returns the entities made at its top.
 fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)> {
     let node = c.u.node(id);
     let mut top = Vec::new();
+    let drawing = w.options.want_dwg_drawing.as_ref();
+    let mut emitted = HashMap::new();
+    let mut groups = Vec::new();
     let mut depth = 0;
     let mut stack: Vec<NodeId> = node.data.children().iter().rev().copied().collect();
     while let Some(ch) = stack.pop() {
@@ -1309,6 +1319,12 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                     made.push(w.add(Entity::new(116, 0, pp)));
                 }
             }
+            AtfData::Group { members }
+                if drawing.is_some_and(|opts| opts.group_mapping != 0) && c.writes(ch) =>
+            {
+                groups.push((child, members));
+                continue;
+            }
             AtfData::GeometricSet { children } => {
                 if !c.writes(ch) {
                     continue;
@@ -1342,7 +1358,12 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                     }
                     let mut gp = vec![Param::Int(members.len() as i64)];
                     gp.extend(members.iter().map(|m| Param::Ptr(*m)));
-                    let g = w.add(Entity::new(402, 7, gp));
+                    let form = if drawing.is_some() {
+                        group_form(child)?
+                    } else {
+                        7
+                    };
+                    let g = w.add(Entity::new(402, form, gp));
                     w.named(g, &child.name);
                     made.push(g);
                 }
@@ -1359,7 +1380,40 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                 w.f.entities[m].status.blank = 1;
             }
         }
+        if drawing.is_some() {
+            if let Some(flags) = child.extension(EntityFlags::TYPE_ID) {
+                let flags = EntityFlags::from_content(flags)?;
+                for &i in &made {
+                    let status = &mut w.f.entities[i].status;
+                    status.hierarchy = flags.hierarchy;
+                    status.use_flag = flags.usage;
+                }
+            }
+            emitted.insert(ch, made.clone());
+        }
         top.extend(made);
+    }
+    // Groups refer to siblings by id and may precede those siblings.
+    for (node, ids) in groups {
+        let members: Vec<_> = ids
+            .iter()
+            .filter_map(|id| emitted.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let mut params = vec![Param::Int(members.len() as i64)];
+        for m in members {
+            w.f.entities[m].status.subordinate |= LOGICALLY_DEPENDENT;
+            params.push(Param::Ptr(m));
+        }
+        let mut group = Entity::new(402, group_form(node)?, params);
+        group.status.blank = u8::from(!node.visible);
+        let i = w.add(group);
+        w.named(i, &node.name);
+        top.push(i);
     }
     Ok((top, depth))
 }

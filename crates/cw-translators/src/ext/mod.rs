@@ -2,6 +2,7 @@
 //! the per-format payloads attached to neutral-model objects.
 
 pub mod boost;
+pub mod dwg_iges;
 pub mod fdx;
 pub mod geolocation;
 pub mod physical_material;
