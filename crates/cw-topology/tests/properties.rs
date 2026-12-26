@@ -153,6 +153,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                             range: None,
                             coedge: None,
                             convexity: cw_topology::convexity::EdgeConvexity::Unknown,
+                            stored_parameters: None,
                         })
                         .collect(),
                     coedges,
@@ -305,6 +306,7 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             range: None,
             coedge: None,
             convexity: cw_topology::convexity::EdgeConvexity::Unknown,
+            stored_parameters: None,
         }],
         coedges: vec![
             CoEdge::in_loop_of(EdgeId::new(0), LoopId::new(0), true),

@@ -404,9 +404,11 @@ impl Build<'_, '_> {
             None
         };
         let ev = c.ptr()?;
-        if self.rd.v.has_edge_params() {
-            c.real()?;
-        }
+        let end_param = if self.rd.v.has_edge_params() {
+            Some(c.real()?)
+        } else {
+            None
+        };
         let _coedge = c.ptr()?;
         let curve = c.ptr()?;
         let reversed = c.logical("forward", "reversed")?;
@@ -420,6 +422,7 @@ impl Build<'_, '_> {
                 start: s,
                 end: e,
                 degenerate: true,
+                params: None,
             });
             (self.x.edges.len() - 1, true)
         } else {
@@ -448,6 +451,10 @@ impl Build<'_, '_> {
                 start: a,
                 end: b,
                 degenerate: false,
+                // The stored parameters run in the edge's own sense, from `sv` to `ev`.
+                params: start_param
+                    .zip(end_param)
+                    .map(|(t0, t1)| if reversed { (t1, t0) } else { (t0, t1) }),
             });
             (self.x.edges.len() - 1, !reversed)
         };

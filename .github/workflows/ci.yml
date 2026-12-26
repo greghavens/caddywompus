@@ -22,10 +22,11 @@ jobs:
       - run: scripts/build-cpython.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The sample-design corpus is not public, so CI runs every test except the ten that
-      # read it; they fail on purpose without it (a skip must never read as a pass) and run
-      # locally with CW_TEST_F3D_DIR and CW_TEST_F3D_ORIGINALS_DIR set (see README.md).
-      - name: cargo test (excluding the ten corpus tests)
+      # The sample-design corpus and the recorded render meshes are not public, so CI runs
+      # every test except the eleven that read them; they fail on purpose without them (a
+      # skip must never read as a pass) and run locally with CW_TEST_F3D_DIR,
+      # CW_TEST_F3D_ORIGINALS_DIR and CW_TEST_RENDER_MESH_DIR set (see README.md).
+      - name: cargo test (excluding the eleven private-data tests)
         run: >-
           cargo test --workspace --
           --exact
@@ -39,3 +40,4 @@ jobs:
           --skip migrated_records_match_the_reference_resave
           --skip corpus_bodies_build
           --skip corpus_closed_bodies_facet_watertight
+          --skip bodies_mesh_as_the_recorded_render_meshes

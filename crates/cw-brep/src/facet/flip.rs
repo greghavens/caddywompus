@@ -5,9 +5,13 @@
 //! the normal resolution. A flip stacks the four outer edges again. Edges on the box, on
 //! a seam or on the outside are never flipped, nor, when the grid is kept, grid-line edges.
 
-use super::boundary::RESNOR;
+use cw_math::{Point2, Vector3};
+
+use super::boundary::{RESABS, RESNOR};
 use super::degenerate::{PositionFn, mark_short_edges};
-use super::mesh::{BIT23, BIT25, DELETED, MARK, OUTSIDE, SEAM_SIDE, UseId, UseSet};
+use super::mesh::{
+    BIT23, BIT25, DELETED, MARK, ON_BOX, OUTSIDE, SEAM_SIDE, SINGULAR, UseId, UseSet,
+};
 use super::seam::splice;
 
 /// Flags that keep an edge from flipping.
@@ -55,6 +59,21 @@ pub fn aspect_ratios(p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), p4: (f64, f
     let before = if q2 <= q1 { q2 } else { q1 };
     let after = if q4 <= q3 { q4 } else { q3 };
     (before / EQUILATERAL, after / EQUILATERAL)
+}
+
+/// The surface normal at a use's parameters.
+pub type NormalFn<'a> = &'a dyn Fn(Point2) -> Vector3;
+
+/// What a working face's flips read besides the parameters.
+#[allow(missing_debug_implementations)]
+pub struct FaceFlip<'a> {
+    /// The surface point at a use's parameters.
+    pub position: PositionFn<'a>,
+    /// The surface normal at a use's parameters.
+    pub normal: NormalFn<'a>,
+    /// Whether the face is planar: its normals never decide a flip, and its diagonals are
+    /// first flipped as a bare use set's are.
+    pub planar: bool,
 }
 
 struct Flipper<'a> {
@@ -133,6 +152,94 @@ impl Flipper<'_> {
         }
     }
 
+    /// Flips the edge of `u` when the kernel's working-face rule would (see
+    /// [`flip_face_triangles`]). Returns whether it did.
+    fn try_flip_face(&mut self, u: UseId, min_len2: f64, face: &FaceFlip<'_>) -> bool {
+        let m = &*self.mesh;
+        let n = m.get(u).next;
+        let e = m.get(n).mate;
+        let n2 = m.get(n).next;
+        let e1 = m.get(e).next;
+        let e2 = m.get(e1).next;
+        let fl = |x: UseId| m.get(x).flags;
+        if m.get(e2).next != e || m.get(n2).next != u || fl(u) & FIXED != 0 || fl(e) & FIXED != 0 {
+            return false;
+        }
+        let singular = |x: UseId| fl(x) & SINGULAR != 0;
+        let old_singular = singular(u) || singular(e);
+        let new_singular = singular(n2) || singular(e2);
+        if old_singular && new_singular {
+            return false;
+        }
+        if [n, n2, e1, e2, u, e].iter().any(|&x| fl(x) & ON_BOX != 0) {
+            return false;
+        }
+        let quad = [e, e1, e2, u, n, n2];
+        if 0.0 < min_len2 {
+            let d = |a: UseId, b: UseId| {
+                let (p, q) = (m.get(a).position, m.get(b).position);
+                (p.x - q.x).powi(2) + (p.y - q.y).powi(2) + (p.z - q.z).powi(2)
+            };
+            if d(u, e) < min_len2 && min_len2 < d(e2, n2) {
+                self.flip(quad);
+                return true;
+            }
+        }
+        let (before, after) = aspect_ratios(self.map(u), self.map(e2), self.map(e), self.map(n2));
+        if after < RESNOR && RESNOR + after < before {
+            return false;
+        }
+        if before < RESNOR && RESNOR + before < after {
+            self.flip(quad);
+            return true;
+        }
+        let better = RESNOR + before < after;
+        if old_singular || new_singular {
+            // A singular corner weighs its diagonal's ratio twice.
+            let w_old = if old_singular { 2.0 } else { 1.0 };
+            let w_new = if new_singular { 2.0 } else { 1.0 };
+            if w_old * after < w_new * before {
+                return false;
+            }
+            if w_new * before < w_old * after {
+                self.flip(quad);
+                return true;
+            }
+            if !better {
+                return false;
+            }
+        } else {
+            if !better {
+                return false;
+            }
+            // A triangle with two sides on the boundary flips at once only when the other
+            // diagonal is more than 128 times better.
+            let outside = |x: UseId| fl(self.partner(x)) & OUTSIDE != 0;
+            let corner = (outside(n) && outside(n2)) || (outside(e1) && outside(e2));
+            if corner && before * 128.0 < after {
+                self.flip(quad);
+                return true;
+            }
+        }
+        if !face.planar {
+            // The new diagonal's ends must lie off each other's tangent planes no more than
+            // the old diagonal's do.
+            let pos = |x: UseId| m.get(x).position;
+            let off = |a: UseId, b: UseId, at: UseId| {
+                let (p, q, nn) = (pos(a), pos(b), (face.normal)(m.get(at).uv));
+                (p.x - q.x) * nn.x + (p.y - q.y) * nn.y + (p.z - q.z) * nn.z
+            };
+            let (a, b) = (off(n2, e2, e2), off(n2, e2, n2));
+            let new = if a.abs() <= b.abs() { b.abs() } else { a.abs() };
+            let old = off(u, e, e).abs().max(off(u, e, u).abs());
+            if new >= RESABS + old {
+                return false;
+            }
+        }
+        self.flip(quad);
+        true
+    }
+
     /// The kernel's flip of the edge shared by the triangles `u, n, n2` and `e, e1, e2`.
     fn flip(&mut self, [e, e1, e2, u, n, n2]: [UseId; 6]) {
         splice(self.mesh, e, n);
@@ -195,6 +302,62 @@ pub fn flip_triangles(
         f.mesh.set_flag(u, MARK, false);
         f.mesh.set_flag(e, MARK, false);
         if f.try_flip(u, min_len2) {
+            flips += 1;
+        }
+    }
+    flips
+}
+
+/// Flips a working face's diagonals the way the kernel's faceter does for a face: a planar
+/// face's are first flipped as a bare use set's are ([`flip_triangles`]); then every inside
+/// edge between two triangles is stacked again, the positions are brought up to date and
+/// the edges with no model length flagged (see [`mark_short_edges`]), and each edge taken
+/// off the stack flips under the working-face rule. That rule adds to the bare one: no
+/// flip when a side of either triangle has no model length (its uses flagged [`ON_BOX`]
+/// by that marking), or when both diagonals have a singular end; a singular end weighs its diagonal's ratio twice; a triangle with two
+/// sides on the boundary flips when the other diagonal is more than 128 times better; and
+/// on a curved face the new diagonal's ends must lie off each other's tangent planes no
+/// more than the old diagonal's do. (The kernel's further checks for a working face that refines at its
+/// vertices are not used: the render's faces do not.) Returns the number of flips.
+pub fn flip_face_triangles(
+    mesh: &mut UseSet,
+    keep_grid: bool,
+    scale: (f64, f64),
+    min_edge: f64,
+    face: &FaceFlip<'_>,
+) -> u32 {
+    let mut flips = 0;
+    if face.planar {
+        flips += flip_triangles(mesh, keep_grid, scale, min_edge, None);
+    }
+    let n = mesh.uses.len();
+    let mut f = Flipper {
+        mesh,
+        keep_grid,
+        scale,
+        stack: Vec::new(),
+    };
+    for u in 0..n {
+        if f.mesh.get(u).flags & DELETED == 0 {
+            f.mesh.set_flag(u, MARK, false);
+        }
+    }
+    for u in 0..n {
+        if f.mesh.get(u).flags & DELETED == 0 {
+            f.push(u);
+        }
+    }
+    mark_short_edges(f.mesh, face.position);
+    let rounds = 4 * f.stack.len();
+    let min_len2 = min_edge * min_edge;
+    for _ in 0..rounds {
+        let Some(u) = f.stack.pop() else {
+            break;
+        };
+        let e = f.partner(u);
+        f.mesh.set_flag(u, MARK, false);
+        f.mesh.set_flag(e, MARK, false);
+        if f.try_flip_face(u, min_len2, face) {
             flips += 1;
         }
     }

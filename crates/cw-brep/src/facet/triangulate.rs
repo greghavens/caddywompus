@@ -10,7 +10,7 @@
 //! by a diagonal to the highest point swept between the chains around it.
 
 use super::boundary::{RESABS, RESNOR};
-use super::mesh::{AT_VERTEX, BIT25, DELETED, Link, MARK, OUTSIDE, UseId, UseSet};
+use super::mesh::{AT_VERTEX, BIT25, DELETED, Link, MARK, ON_BOX, OUTSIDE, UseId, UseSet};
 use super::seam::join;
 use super::smooth::loops_near_boundary;
 
@@ -1225,7 +1225,9 @@ pub fn polygon_starts(mesh: &UseSet, order: SearchOrder) -> Vec<UseId> {
     let mut reached = vec![false; n_uses];
     let mut starts = Vec::new();
     for u in 0..n_uses {
-        if mesh.get(u).flags & DELETED != 0 || reached[u] {
+        // A use already reached still starts a search: it can lead to a neighbour the
+        // walk has not reached.
+        if mesh.get(u).flags & DELETED != 0 {
             continue;
         }
         let mut start = polygon_start(mesh, u, &reached);
@@ -1244,7 +1246,14 @@ pub fn polygon_starts(mesh: &UseSet, order: SearchOrder) -> Vec<UseId> {
             for &r in &ring {
                 reached[r] = true;
             }
-            let n = ring.len() as i32;
+            // Corners whose side has no model length (flagged [`ON_BOX`] when the
+            // positions were brought up to date) are not handed on, and a polygon with
+            // one ends its strip.
+            let boxed = ring
+                .iter()
+                .filter(|&&r| mesh.get(r).flags & ON_BOX != 0)
+                .count();
+            let n = (ring.len() - boxed) as i32;
             if n != previous {
                 stepped = -1;
             }
@@ -1259,7 +1268,7 @@ pub fn polygon_starts(mesh: &UseSet, order: SearchOrder) -> Vec<UseId> {
             // The strip goes on from the last corner taken.
             let last = ring[ring.len() - 1];
             start = last;
-            if n > 2 {
+            if boxed == 0 && n > 2 {
                 let fs = |x: UseId| mesh.get(x).next;
                 let vs = |x: UseId| mesh.get(x).mate;
                 match order {

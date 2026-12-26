@@ -160,12 +160,15 @@ impl<'a> WorkingFace<'a> {
         self.forward(uv)
     }
 
-    /// The working parameters of a point on the surface.
+    /// The working parameters of a point on the surface. A spline surface takes its
+    /// closest point: an edge on it (a loft's profile, say) may lie off the surface by up
+    /// to the fit tolerance.
     pub fn uv_of(&self, p: Point3) -> Point2 {
-        let uv = self
-            .surface
-            .parameter_at_point(p)
-            .unwrap_or(Point2::new(0.0, 0.0));
+        let uv = match self.surface {
+            Surface::Nurbs(n) => Some(n.closest_parameters(p)),
+            s => s.parameter_at_point(p).ok(),
+        }
+        .unwrap_or(Point2::new(0.0, 0.0));
         self.forward(adjust_periodic(self, uv))
     }
 

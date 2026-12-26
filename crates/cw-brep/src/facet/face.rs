@@ -2,8 +2,8 @@
 //! boundary is walked into a working mesh, cut by its grid, triangulated and handed on
 //! as triangles.
 //!
-//! Only faces whose grid comes from an analytic surface are driven here; a spline face
-//! (whose grid is built from its knots) reports [`FaceFacetError::Unsupported`].
+//! A face's grid comes from its analytic surface's scale record or, on a spline surface,
+//! from its knots and control net ([`spline_face_grid`]).
 
 use std::collections::HashMap;
 
@@ -15,14 +15,15 @@ use cw_topology::{EdgeId, FaceId};
 use super::boundary::{BoundaryCoedge, WorkingFace, build_boundary};
 use super::degenerate::{mark_degenerate_loops, mark_short_edges};
 use super::edge::{EdgeFacetSettings, EdgePoint, facet_edge};
-use super::flip::flip_triangles;
+use super::flip::{FaceFlip, flip_face_triangles};
 use super::grid::{Direction, GridSettings, analytic_scale, face_grid};
 use super::grid_lines::build_grids;
 use super::grid_split::{GridLadder, update_boundary};
-use super::mesh::{DELETED, OUTSIDE, UseId, UseSet};
+use super::mesh::{DELETED, ON_BOX, UseId, UseSet};
 use super::refinement::Refinement;
+use super::spline_grid::{SplineFaceSettings, spline_face_grid};
 use super::triangulate::{
-    NoTopology, SearchOrder, TriangulateError, fan_polygons, fringe, join_holes, triangulate,
+    NoTopology, SearchOrder, TriangulateError, fringe, join_holes, polygon_starts, triangulate,
 };
 use super::unsplit::{LooseSource, remove_loose_splits};
 use crate::BRepBody;
@@ -158,12 +159,16 @@ fn edge_points(
         } else {
             facet_edge(curve, t0, t1, &es).map_err(|_| FaceFacetError::Evaluation)?
         };
-        // The kernel parameterizes a straight edge by length along it; a line here runs
-        // over [0, 1] from end to end.
+        // A line here runs over [0, 1] from end to end. The kernel numbers a straight
+        // edge's points by the parameters the stored body gives its vertices (a line may
+        // run over its length or over 0 to 1), and by length along it otherwise.
         if let cw_geom::Curve3D::Line(l) = curve {
-            let len = l.start_point().distance_to(l.end_point());
-            for q in &mut pts {
-                q.parameter *= len;
+            let (s0, s1) = e
+                .stored_parameters
+                .unwrap_or((0.0, l.start_point().distance_to(l.end_point())));
+            let span = t1 - t0;
+            for q in pts.iter_mut().filter(|_| span != 0.0) {
+                q.parameter = s0 + (s1 - s0) * (q.parameter - t0) / span;
             }
         }
         if let Some(first) = pts.first_mut() {
@@ -256,6 +261,11 @@ fn facet_face(
     let surface: &Surface = &f.surface;
     let planar = matches!(surface, Surface::Plane(_));
     let r = refinement(s, planar);
+    // The volume of the body's box (each side at least 1 when the box is flat that way).
+    let bb = body.bounding_box();
+    let side = |d: f64| if d.abs() < 1e-6 { 1.0 } else { d.abs() };
+    let body_volume =
+        side(bb.max.x - bb.min.x) * side(bb.max.y - bb.min.y) * side(bb.max.z - bb.min.z);
     let loops = boundary_loops(body, face, points, edge_index)?;
     let mut wf = WorkingFace::new(surface, f.reversed, r);
     wf.needs_grid = r.grid_mode() != 0;
@@ -264,28 +274,59 @@ fn facet_face(
     let mut ladders = Vec::new();
     if wf.needs_grid {
         let b = wf.uv_box;
-        let g = analytic_scale(surface, &b)
-            .map_err(|_| FaceFacetError::Evaluation)?
-            .ok_or(FaceFacetError::Unsupported("a spline face's grid"))?;
-        let gs = GridSettings {
-            surface_tol: s.surface_tol,
-            max_edge_length: s.max_edge_length,
-            normal_tol: s.normal_tol,
-            max_grid_lines: r.max_grid_lines(),
-            min_u_lines: 0,
-            min_v_lines: 0,
-            min_edge_length: r.min_edge_length(),
-        };
-        let aspect = if planar { 0.0 } else { s.grid_aspect_ratio };
-        let grid = face_grid(&b, &g, &gs, aspect);
-        scale = grid.scale;
-        let v = GridLadder::equal(Direction::V, grid.v);
-        let u = GridLadder::equal(Direction::U, grid.u);
-        ladders = if r.min_edge_length() <= 0.0 {
-            vec![v, u]
+        if let Surface::Nurbs(n) = surface {
+            // The grid is made over the surface's own parameters: a reversed face runs its
+            // u backwards, and the lines come back in the face's direction.
+            let reversed = wf.sense < 0;
+            let ru = if reversed {
+                (-b.u1, -b.u0)
+            } else {
+                (b.u0, b.u1)
+            };
+            let ss = SplineFaceSettings {
+                surface_tolerance: s.surface_tol,
+                normal_tolerance: s.normal_tol,
+                max_grid_lines: f64::from(r.max_grid_lines()),
+                max_edge_length: s.max_edge_length,
+                min_edge_length: r.min_edge_length(),
+                refine_points: true,
+                body_volume,
+            };
+            let g = spline_face_grid(n, ru, (b.v0, b.v1), reversed, false, &ss).ok_or(
+                FaceFacetError::Unsupported("a spline face without grid lines"),
+            )?;
+            scale = g.cell_scale.unwrap_or((1.0, 1.0));
+            let v = GridLadder::listed(Direction::V, g.v, &b);
+            let u = GridLadder::listed(Direction::U, g.u, &b);
+            ladders = if r.min_edge_length() <= 0.0 {
+                vec![v, u]
+            } else {
+                vec![u, v]
+            };
         } else {
-            vec![u, v]
-        };
+            let g = analytic_scale(surface, &b)
+                .map_err(|_| FaceFacetError::Evaluation)?
+                .ok_or(FaceFacetError::Unsupported("a grid for this surface"))?;
+            let gs = GridSettings {
+                surface_tol: s.surface_tol,
+                max_edge_length: s.max_edge_length,
+                normal_tol: s.normal_tol,
+                max_grid_lines: r.max_grid_lines(),
+                min_u_lines: 0,
+                min_v_lines: 0,
+                min_edge_length: r.min_edge_length(),
+            };
+            let aspect = if planar { 0.0 } else { s.grid_aspect_ratio };
+            let grid = face_grid(&b, &g, &gs, aspect);
+            scale = grid.scale;
+            let v = GridLadder::equal(Direction::V, grid.v);
+            let u = GridLadder::equal(Direction::U, grid.u);
+            ladders = if r.min_edge_length() <= 0.0 {
+                vec![v, u]
+            } else {
+                vec![u, v]
+            };
+        }
         update_boundary(&mut wf, &ladders, true);
     }
     // The kernel joins a face's holes to the loops around them before laying its grid,
@@ -329,18 +370,34 @@ fn facet_face(
             )?;
         }
         let min = r.min_edge_length();
-        flip_triangles(&mut wf.mesh, true, scale, min, Some(&position));
+        let normal = |uv: Point2| {
+            let uv = if sense < 0 {
+                Point2::new(-uv.x, uv.y)
+            } else {
+                uv
+            };
+            surf.normal_at_parameter(uv)
+                .unwrap_or(Vector3::new(0.0, 0.0, 0.0))
+        };
+        let flips = FaceFlip {
+            position: &position,
+            normal: &normal,
+            planar,
+        };
+        flip_face_triangles(&mut wf.mesh, true, scale, min, &flips);
     }
     // Before the mesh is handed on: positions current, collapsed edges flagged.
     mark_short_edges(&mut wf.mesh, &position);
     mark_degenerate_loops(&mut wf.mesh);
     // The indexed mesh the render reads takes the polygons in strips and each is
     // split into a fan from the corner it starts at.
-    fan_polygons(&mut wf.mesh, SearchOrder::Strips);
     output(&wf, surface, f.reversed)
 }
 
-/// The triangles of the working mesh, one vertex per point.
+/// The triangles of the working mesh, one vertex per point, as the render's indexed mesh
+/// takes them: the polygons in the order the kernel hands them on (in strips), each split
+/// into a fan from the corner it is handed on from, over its corners whose side has model
+/// length.
 fn output(
     wf: &WorkingFace<'_>,
     surface: &Surface,
@@ -350,21 +407,14 @@ fn output(
     let vertex = vertex_of(mesh);
     let mut index: HashMap<UseId, u32> = HashMap::new();
     let mut out = FaceMesh::default();
-    let mut seen = vec![false; mesh.uses.len()];
-    for id in 0..mesh.uses.len() {
-        let fl = mesh.get(id).flags;
-        if seen[id] || fl & DELETED != 0 || fl & OUTSIDE != 0 {
-            continue;
-        }
-        let ring = mesh.ring(id);
-        for &u in &ring {
-            seen[u] = true;
-        }
-        if ring.len() != 3 {
-            continue;
-        }
-        let mut t = [0u32; 3];
-        for (k, &u) in ring.iter().enumerate() {
+    for start in polygon_starts(mesh, SearchOrder::Strips) {
+        let corners: Vec<UseId> = mesh
+            .ring(start)
+            .into_iter()
+            .filter(|&u| mesh.get(u).flags & ON_BOX == 0)
+            .collect();
+        let mut ids = Vec::with_capacity(corners.len());
+        for &u in &corners {
             let v = vertex[u];
             let next = out.positions.len() as u32;
             let i = *index.entry(v).or_insert(next);
@@ -380,9 +430,11 @@ fn output(
                 out.normals.push(if reversed { -n } else { n });
                 out.uvs.push(uv);
             }
-            t[k] = i;
+            ids.push(i);
         }
-        out.triangles.push(t);
+        for k in 1..ids.len().saturating_sub(1) {
+            out.triangles.push([ids[0], ids[k], ids[k + 1]]);
+        }
     }
     Ok(out)
 }

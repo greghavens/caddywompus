@@ -2,6 +2,7 @@
 
 pub mod boundary;
 pub mod calculator;
+pub mod cell_grid;
 pub mod closure;
 pub mod degenerate;
 pub mod discontinuity;

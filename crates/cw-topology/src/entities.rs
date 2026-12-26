@@ -75,6 +75,10 @@ pub struct Edge {
     /// The convexity class the edge stores; [`EdgeConvexity::Unknown`]
     /// until one is set, when queries compute it from the faces.
     pub convexity: EdgeConvexity,
+    /// The parameters a stored body gives the edge's start and end vertex, when it was
+    /// read from one: the faceter numbers points along a straight edge by these (a line
+    /// may run over its length or over 0 to 1). `None` otherwise.
+    pub stored_parameters: Option<(f64, f64)>,
 }
 
 impl Edge {
@@ -90,6 +94,7 @@ impl Edge {
             range: None,
             coedge: None,
             convexity: EdgeConvexity::Unknown,
+            stored_parameters: None,
         }
     }
 
@@ -104,6 +109,7 @@ impl Edge {
             range: None,
             coedge: None,
             convexity: EdgeConvexity::Unknown,
+            stored_parameters: None,
         }
     }
 

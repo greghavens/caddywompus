@@ -27,6 +27,7 @@ fn lines(vertices: Vec<Point3>, edges: &[(usize, usize)]) -> XBody {
             start: a,
             end: b,
             degenerate: false,
+            params: None,
         })
         .collect();
     XBody {
@@ -354,12 +355,14 @@ fn a_reversed_cone_with_its_tip_builds() {
                 start: 0,
                 end: 0,
                 degenerate: true,
+                params: None,
             },
             XEdge {
                 curve: rim_curve,
                 start: 1,
                 end: 1,
                 degenerate: false,
+                params: None,
             },
         ],
         lumps: vec![vec![XShell {
@@ -404,4 +407,31 @@ fn a_negative_cosine_cone_narrows_along_its_axis() {
     assert!((half - std::f64::consts::FRAC_PI_6).abs() < 1e-12, "{half}");
     let (_, half) = ConeSense::new(-0.5, c).kernel_axis_and_half_angle(axis);
     assert!((half + std::f64::consts::FRAC_PI_6).abs() < 1e-12, "{half}");
+}
+
+/// The parameters a stored edge gives its vertices are kept on the built edge (the faceter
+/// numbers a straight edge's points by them) and written back out with it.
+#[test]
+fn stored_edge_parameters_are_kept() {
+    let mut x = lines(square(), &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    x.edges[0].params = Some((0.0, 1.0));
+    x.edges[1].params = Some((4.0, 0.0));
+    sheet(
+        &mut x,
+        vec![vec![run(&[(0, true), (1, true), (2, true), (3, true)])]],
+    );
+    let b = to_topology(&x).expect("builds");
+    let stored: Vec<Option<(f64, f64)>> = b
+        .topology
+        .parts()
+        .edges
+        .iter()
+        .map(|e| e.stored_parameters)
+        .collect();
+    assert_eq!(stored, vec![Some((0.0, 1.0)), Some((4.0, 0.0)), None, None]);
+    let back =
+        cw_sab::acis::entities::topology::from_topology(&b.topology, b.body).expect("writes");
+    let mut params: Vec<Option<(f64, f64)>> = back.edges.iter().map(|e| e.params).collect();
+    params.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(params, vec![None, None, Some((0.0, 1.0)), Some((4.0, 0.0))]);
 }

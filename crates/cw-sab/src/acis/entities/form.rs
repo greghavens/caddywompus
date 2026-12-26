@@ -23,6 +23,9 @@ pub struct XEdge {
     pub end: usize,
     /// A zero-length pole edge (the curve is a stand-in).
     pub degenerate: bool,
+    /// The parameters the stored edge gives its `start` and `end` vertex, when the
+    /// file records them.
+    pub params: Option<(f64, f64)>,
 }
 
 /// One use of an edge in a loop.

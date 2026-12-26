@@ -64,12 +64,14 @@ fn tube() -> BRepBody {
         start: v,
         end: v,
         degenerate: false,
+        params: None,
     };
     let line = |a: usize, b: usize| XEdge {
         curve: Curve3D::Line(Line3D::create(vertices[a], vertices[b]).unwrap()),
         start: a,
         end: b,
         degenerate: false,
+        params: None,
     };
     let edges = vec![
         closed(circle(0.0, 2.0), 0),
@@ -425,6 +427,7 @@ fn half_turn_cylinder() -> BRepBody {
             start: v,
             end: v,
             degenerate: false,
+            params: None,
         }
     };
     let edges = vec![
@@ -435,6 +438,7 @@ fn half_turn_cylinder() -> BRepBody {
             start: 0,
             end: 1,
             degenerate: false,
+            params: None,
         },
     ];
     let c = |edge: usize, forward: bool| XCoedge { edge, forward };

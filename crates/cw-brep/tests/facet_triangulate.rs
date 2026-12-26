@@ -343,3 +343,56 @@ fn edges_with_no_model_length_are_flagged() {
     }
     assert!(short > 0);
 }
+
+/// A working face's flips: a lone quadrilateral P (1, 0.5 − `dip`), B (2, 0), C (2, 1),
+/// D (0, 1), which the triangulation cuts along B–D with P just below that diagonal, so
+/// its two triangles each have two sides on the boundary. `lift` raises the surface
+/// (z = lift·(u + 2v − 2)², zero along B–D), which takes the other diagonal's end C off
+/// the tangent planes; `collapse` maps the side B–C to one model point. Returns whether
+/// it flipped.
+fn face_flip(dip: f64, lift: f64, collapse: bool, planar: bool) -> bool {
+    use cw_brep::facet::flip::{FaceFlip, flip_face_triangles};
+    let s = plane();
+    let mut wf = face(&s, &[(1.0, 0.5 - dip), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]);
+    let made = triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
+    assert_eq!(made.len(), 1);
+    let ends = [
+        wf.mesh.get(made[0]).uv,
+        wf.mesh.get(wf.mesh.get(made[0]).next).uv,
+    ];
+    assert!(ends.contains(&Point2::new(2.0, 0.0)) && ends.contains(&Point2::new(0.0, 1.0)));
+    let position = |uv: Point2| {
+        let y = if collapse { uv.y * (2.0 - uv.x) } else { uv.y };
+        Point3::new(uv.x, y, lift * (uv.x + 2.0 * uv.y - 2.0).powi(2))
+    };
+    let normal = |_: Point2| Vector3::Z;
+    let f = FaceFlip {
+        position: &position,
+        normal: &normal,
+        planar,
+    };
+    flip_face_triangles(&mut wf.mesh, false, (1.0, 1.0), 0.0, &f) == 1
+}
+
+/// The working-face rule: the other diagonal must be better and lie off the tangent
+/// planes no more, unless a triangle with two boundary sides gains more than 128 times; no
+/// side of either triangle may have no model length; a planar face's normals never decide.
+#[test]
+fn a_working_face_flips_by_the_face_rule() {
+    use cw_brep::facet::flip::aspect_ratios;
+    let (b, c, d) = ((2.0, 0.0), (2.0, 1.0), (0.0, 1.0));
+    // A thin sliver: the other diagonal is more than 128 times better.
+    let (before, after) = aspect_ratios(b, c, d, (1.0, 0.4995));
+    assert!(before * 128.0 < after, "{before} {after}");
+    assert!(face_flip(0.0005, 0.01, false, false));
+    // A wider sliver: better, but not 128 times.
+    let (before, after) = aspect_ratios(b, c, d, (1.0, 0.45));
+    assert!(
+        1e-10 + before < after && after <= before * 128.0,
+        "{before} {after}"
+    );
+    assert!(!face_flip(0.05, 0.01, false, false));
+    assert!(face_flip(0.05, 0.0, false, false));
+    assert!(!face_flip(0.05, 0.0, true, false));
+    assert!(face_flip(0.05, 0.01, false, true));
+}
