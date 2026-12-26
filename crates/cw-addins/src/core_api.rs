@@ -12,7 +12,8 @@
 //! turn that `doEvents` runs).
 
 mod design;
-pub type ActiveDocument = Rc<RefCell<Option<std::sync::Arc<std::sync::Mutex<cw_design::Document>>>>;
+pub type ActiveDocument =
+    Rc<RefCell<Option<std::sync::Arc<std::sync::Mutex<cw_design::Document>>>>>;
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt;
@@ -77,7 +78,7 @@ impl HostSession {
             .to_string_lossy()
             .into_owned();
         Self {
-            document:Rc::default(),
+            document: Rc::default(),
             manager,
             api_preferences: Rc::new(RefCell::new(ApiPreferences::new(default_path))),
             version: version.into(),
@@ -1475,8 +1476,12 @@ fn application_class() -> ClassDef {
         APPLICATION,
         Some(BASE),
         vec![
-            prop("activeProduct","cw.core.Product",|_|design::active(false)),
-            prop("activeDocument","cw.core.Document",|_|design::active(true)),
+            prop("activeProduct", "cw.core.Product", |_| {
+                design::active(false)
+            }),
+            prop("activeDocument", "cw.core.Document", |_| {
+                design::active(true)
+            }),
             static_fn("get", vec![], "cw.core.Application", |_| {
                 Ok(ApiValue::object(session().map(|_| application())))
             }),
