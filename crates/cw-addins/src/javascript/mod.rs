@@ -30,7 +30,9 @@ use auth::auth;
 mod compiler;
 mod crypto;
 use crypto::crypto;
+mod fetch;
 mod files;
+use fetch::fetch;
 mod secrets;
 use secrets::secret;
 mod timers;
@@ -62,6 +64,8 @@ const PRELUDE: &str = concat!(
     include_str!("web.js"),
     ")(args[0]);(",
     include_str!("crypto.js"),
+    ")(args[0]);(",
+    include_str!("fetch.js"),
     ")(args[0]);return (",
     include_str!("prelude.js"),
     ")(...args);})"
@@ -133,6 +137,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    fetches: fetch::Fetches,
     auth: auth::Auth,
     secrets: secrets::Store,
     timers: timers::Timers,
@@ -1132,6 +1137,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                fetches: fetch::Fetches::default(),
                 auth: auth::Auth::default(),
                 secrets: secrets::Store::new(&entry),
                 timers: timers::Timers::default(),
@@ -1189,6 +1195,7 @@ impl JavaScriptProgram {
             "secret" => secret,
             "auth" => auth,
             "crypto" => crypto,
+            "fetch" => fetch,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,
