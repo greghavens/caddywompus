@@ -823,7 +823,12 @@ impl Design {
             let g = state.sketches.sketches.get(&index)?;
             Some((g.frame.into(), profiles_of(&g.sketch)))
         };
-        let mut components: Vec<u64> = Vec::new();
+        let mut components: Vec<u64> = state
+            .derived_solids
+            .keys()
+            .copied()
+            .filter(|c| state.component_live(*c))
+            .collect();
         for (c, _) in &live {
             if !components.contains(c) {
                 components.push(*c);
@@ -837,7 +842,12 @@ impl Design {
                 .filter(|(owner, _)| *owner == c)
                 .map(|(_, f)| f.clone())
                 .collect();
-            for b in build_bodies(&features, &lookup) {
+            let base = state
+                .derived_solids
+                .get(&c)
+                .map(|s| s.build())
+                .unwrap_or_default();
+            for b in build_bodies(base, &features, &lookup) {
                 all.push(b);
                 owners.push(c);
             }

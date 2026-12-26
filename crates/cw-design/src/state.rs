@@ -330,6 +330,8 @@ pub(crate) struct State {
     /// The number of operations applied.
     pub op_count: u64,
     /// The geometric inputs of feature entries, by entry index.
+    pub derived_solids: BTreeMap<u64, crate::geometry::DerivedSolids>,
+    /// Local feature inputs.
     pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
     /// A process-wide unique number that changes with every applied operation.
     pub revision: u64,
@@ -526,6 +528,7 @@ impl State {
             root_name: UNSAVED_ROOT_NAME.to_owned(),
             op_digest: 0,
             op_count: 0,
+            derived_solids: BTreeMap::new(),
             feature_geometry: BTreeMap::new(),
             revision: next_revision(),
             browser_groups: BTreeMap::new(),

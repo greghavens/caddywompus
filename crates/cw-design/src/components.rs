@@ -896,6 +896,9 @@ impl State {
                         self.apply_sketch_dimension(sketch, kind, expr, events)?;
                     }
                 }
+                CopiedEntry::Solids(solids) => {
+                    self.derived_solids.insert(component, solids.clone());
+                }
                 CopiedEntry::Body(extent) => {
                     let source = self.alloc();
                     let body = DirectBody {

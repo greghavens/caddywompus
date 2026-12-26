@@ -142,7 +142,7 @@ pub struct SketchShapes {
 }
 
 /// One closed loop of a profile, in sketch space.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ProfileLoop {
     /// A polygon through the points, in loop order.
     Polygon(Vec<[f64; 2]>),
@@ -183,7 +183,7 @@ const CIRCLE_POINTS: usize = 64;
 /// `from` to angle `to` (`from` < `to`) anticlockwise about its normal, which is the
 /// sketch's +z when `normal_up` and −z otherwise; its frame's second axis is the normal
 /// crossed with the first.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ProfileSpan {
     /// A straight span from `start` to where the next span starts.
     Line {
@@ -404,7 +404,7 @@ fn reversed_spans(spans: &[ProfileSpan]) -> Vec<ProfileSpan> {
 }
 
 /// A profile of a sketch: the outer loop and the void loops inside it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SketchProfile {
     /// The outer loop.
     pub outer: ProfileLoop,
@@ -1015,13 +1015,53 @@ pub(crate) struct LiveFeature<'a> {
     pub parameters: Vec<(String, f64)>,
 }
 
+/// Independent source geometry in a derived component. Each layer uses its own
+/// feature and sketch indices, including when deriving from another working model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DerivedSolids {
+    pub(crate) layers: Vec<SolidLayer>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SolidLayer {
+    pub features: Vec<(u64, FeatureGeometry, Vec<(String, f64)>)>,
+    pub sketches: std::collections::BTreeMap<u64, (SketchPlane, Vec<SketchProfile>)>,
+    pub selected: Option<Vec<usize>>,
+}
+
+impl DerivedSolids {
+    pub(crate) fn build(&self) -> Vec<BRepBody> {
+        let mut bodies = Vec::new();
+        for layer in &self.layers {
+            let features: Vec<_> = layer
+                .features
+                .iter()
+                .map(|(index, geometry, parameters)| LiveFeature {
+                    index: *index,
+                    geometry,
+                    parameters: parameters.clone(),
+                })
+                .collect();
+            bodies = build_bodies(bodies, &features, &|i| layer.sketches.get(&i).cloned());
+            if let Some(indices) = &layer.selected {
+                bodies = bodies
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| indices.binary_search(&i).is_ok().then_some(b))
+                    .collect();
+            }
+        }
+        bodies
+    }
+}
+
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
 /// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
 pub(crate) fn build_bodies<'a>(
+    mut bodies: Vec<BRepBody>,
     features: &[LiveFeature<'a>],
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
 ) -> Vec<BRepBody> {
-    let mut bodies: Vec<BRepBody> = Vec::new();
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
         match f.geometry {

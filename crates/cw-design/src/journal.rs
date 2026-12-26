@@ -128,6 +128,8 @@ pub enum CopiedEntry {
     /// A body without history (a direct body or a body of a referenced design), with
     /// its size box when known.
     Body(Option<[f64; 6]>),
+    /// Solid geometry accompanying the derived body records.
+    Solids(crate::geometry::DerivedSolids),
 }
 
 /// A child occurrence of a copied tree.
