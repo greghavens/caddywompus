@@ -124,8 +124,7 @@ impl Package {
     fn archive(&mut self, metadata: Value, views: Vec<Value>) -> Result<()> {
         let mut zip = ZipWriter::new(Vec::new(), WriterOptions::default());
         for folder in ["scene/", "geometry/", "material/"] {
-            zip.add_file_with_method(folder, &[], Method::Stored)
-                .map_err(failed)?;
+            zip.add_directory(folder).map_err(failed)?;
         }
         let metadata = serde_json::to_vec(&metadata).map_err(failed)?;
         let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());

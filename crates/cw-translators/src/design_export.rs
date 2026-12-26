@@ -1,5 +1,5 @@
 //! The design exporter: the translator a design's export manager calls for every format
-//! written on this machine (STEP, IGES, SAT, SMT, USD, STL, OBJ, 3MF and the DXF sketch).
+//! written on this machine (STEP, IGES, SAT, SMT, USD, STL, OBJ, 3MF, SVF and the DXF sketch).
 //!
 //! The export manager resolves the geometry into the bodies to write, each with its
 //! component and its placement in the exported space. The exporter rebuilds that as a
@@ -94,6 +94,7 @@ impl<S: SolidSource> ExportTranslator for DesignExporter<S> {
                 | ExportFormat::Stl
                 | ExportFormat::Obj
                 | ExportFormat::ThreeMf
+                | ExportFormat::Svf
                 | ExportFormat::DxfSketch
         )
     }
@@ -104,6 +105,18 @@ impl<S: SolidSource> ExportTranslator for DesignExporter<S> {
         let prefs = &self.preferences;
         let single = |ok: bool| ok.then(|| written(vec![path.clone()]));
         Ok(match options.format() {
+            ExportFormat::Svf => {
+                let design = self.local_design(request);
+                if design.body_occurrences(true).is_empty() {
+                    return Ok(None);
+                }
+                let files = crate::formats::svf::write(&design, &path)
+                    .map_err(|e| DesignError::bad_call(e.to_string()))?;
+                Some(ExportWritten {
+                    files,
+                    manifest: Some("bubble.json".into()),
+                })
+            }
             ExportFormat::DxfSketch => write_sketch_dxf(request, &path)?,
             ExportFormat::Stl | ExportFormat::Obj | ExportFormat::ThreeMf => {
                 let design = self.local_design(request);
@@ -639,6 +652,86 @@ mod tests {
         assert!(!t.recalc_tessellation_in_export_request && t.mesh.user_unit == 0);
         assert_eq!(user_unit_code(DistanceUnits::Yard), None);
         assert_eq!(centimeters_per(DistanceUnits::Inch), 2.54);
+    }
+
+    #[test]
+    fn svf_export_links_the_scene_geometry_and_properties() {
+        use serde_json::Value;
+        use std::io::Read;
+        let dir = scratch("svf");
+        let (d, _) = design();
+        let mut options = d
+            .create_svf_export_options(dir.to_str().unwrap(), None)
+            .unwrap();
+        assert!(run(&d, &mut options));
+        assert_eq!(options.manifest_filename(), "bubble.json");
+        let names = options.output_filenames();
+        assert_eq!(names.len(), 22);
+        assert!(
+            names
+                .windows(2)
+                .all(|pair| pair[0].to_lowercase() < pair[1].to_lowercase())
+        );
+        for name in names {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        let bubble: Value = serde_json::from_slice(&read("bubble.json")).unwrap();
+        assert_eq!(
+            bubble["children"][0]["children"][0]["children"][0]["urn"],
+            "$file$/1/model.svf"
+        );
+        let bytes = read("1/model.svf");
+        let zip = cw_zip::ZipArchive::new(&bytes).unwrap();
+        let member = |name: &str| zip.read(zip.by_name(name).unwrap()).unwrap();
+        let manifest: Value = serde_json::from_slice(&member("manifest.json")).unwrap();
+        assert_eq!(manifest["assets"].as_array().unwrap().len(), 19);
+        for asset in manifest["assets"].as_array().unwrap() {
+            let uri = asset["URI"].as_str().unwrap();
+            if let Some(name) = uri.strip_prefix("embed:/") {
+                assert_eq!(asset["usize"], member(name).len());
+                continue;
+            }
+            let bytes = read(&format!("1/{uri}"));
+            assert_eq!(asset["size"], bytes.len());
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut raw)
+                .unwrap();
+            if uri.ends_with(".gz") {
+                serde_json::from_slice::<Value>(&raw).unwrap();
+            } else {
+                assert_eq!(asset["usize"], raw.len());
+                let word = |i| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap()) as usize;
+                let table = word(raw.len() - 8);
+                let types = word(raw.len() - 4);
+                assert!(types <= table && table < raw.len() - 8);
+                if matches!(uri, "FragmentList.pack" | "0.pf" | "GeometryMetadata.pf") {
+                    assert_eq!(raw[table], 2);
+                    for i in 0..2 {
+                        let at = word(table + 1 + 4 * i);
+                        assert!(at < types);
+                        if uri == "0.pf" {
+                            assert_eq!(&raw[at + 4..at + 8], b"OCTM");
+                            assert!(word(at + 20) >= 12);
+                        }
+                    }
+                }
+            }
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            dir.join("1/properties.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM _objects_id", [], |row| row
+                .get::<_, i32>(0))
+                .unwrap(),
+            4
+        );
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
