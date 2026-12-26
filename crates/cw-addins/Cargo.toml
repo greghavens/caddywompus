@@ -10,6 +10,7 @@ links = "cw_python"
 
 [dependencies]
 cw-design = { path = "../cw-design" }
+cw-math = { path = "../cw-math" }
 cw-features = { path = "../cw-features" }
 cw-textcmd = { path = "../cw-textcmd" }
 encoding_rs = "0.8.44"

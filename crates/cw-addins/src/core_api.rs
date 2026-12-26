@@ -12,6 +12,7 @@
 //! turn that `doEvents` runs).
 
 mod design;
+mod geometry;
 pub type ActiveDocument =
     Rc<RefCell<Option<std::sync::Arc<std::sync::Mutex<cw_design::Document>>>>>;
 use std::any::Any;
@@ -1627,6 +1628,7 @@ pub fn core_classes() -> Vec<ClassDef> {
     classes.push(script_class());
     classes.push(script_input_class());
     classes.extend(preferences_classes());
+    classes.extend(geometry::classes());
     classes.extend(design::classes());
     classes.push(application_class());
     classes.extend(enum_classes());
