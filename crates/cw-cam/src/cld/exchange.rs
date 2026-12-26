@@ -434,3 +434,100 @@ impl CamDocument {
         Ok(dest.into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{enums::OperationTypes, model::InMemoryModel};
+    use cw_math::Point3;
+    #[test]
+    fn generated_and_imported_face() {
+        let mut m = InMemoryModel::new();
+        let body = m.add_box_body("part", Point3::new(0., 0., 0.), Point3::new(6., 4., 2.));
+        let mut d = CamDocument::new();
+        let mut i = d.create_setup_input(OperationTypes::MillingOperation);
+        i.models = vec![body];
+        let s = d.add_setup(i).unwrap();
+        let mut input = d.create_operation_input("face").unwrap();
+        let mut tool = Tool::new("tool", ToolType::FlatEndMill);
+        tool.geometry.cutter_diameter = 1.2;
+        tool.geometry.holder_sections = vec![
+            Segment {
+                lower_diameter: 1.,
+                upper_diameter: 2.,
+                height: 2.,
+            },
+            Segment {
+                lower_diameter: 2.,
+                upper_diameter: 2.,
+                height: 1.,
+            },
+        ];
+        input.set_tool(tool);
+        let op = d.add_operation(s, input, &m).unwrap();
+        let dest = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        assert!(d.export_cld(op, &dest).is_err());
+        d.generate_toolpath(&[s], &m).unwrap();
+        let file = d.export_cld(op, &dest).unwrap();
+        assert_eq!(file.extension().unwrap(), super::super::FILE_TYPE);
+        assert!(d.import_cld(op, &file, &m).is_err());
+        let id = d.import_cld(s, &file, &m).unwrap()[0];
+        let obj = d.object(id).unwrap();
+        assert_eq!(obj.strategy, "cldToolpath");
+        assert_eq!(obj.name, d.object(op).unwrap().name);
+        assert_eq!(
+            obj.tool.as_ref().unwrap().geometry.holder_sections,
+            d.object(op)
+                .unwrap()
+                .tool
+                .as_ref()
+                .unwrap()
+                .geometry
+                .holder_sections
+        );
+        let first = d.toolpath(id).unwrap().clone();
+        assert!((first.feed_distance() - d.toolpath(op).unwrap().feed_distance()).abs() < 1e-5);
+        d.clear_toolpath(&[id]).unwrap();
+        d.generate_toolpath(&[id], &m).unwrap();
+        assert_eq!(d.toolpath(id).unwrap(), &first);
+        let bytes = fs::read_to_string(&file).unwrap();
+        assert_eq!(d.export_cld(id, &file).unwrap(), file);
+        assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+        fs::write(
+            &file,
+            bytes + "OPERATION BEGIN\nLINE TO(NaN,0,0)\nOPERATION END\n",
+        )
+        .unwrap();
+        assert!(d.import_cld(s, &file, &m).is_err());
+        assert_eq!(d.all_operations(Some(s)), [op, id]);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn tilted_arc_in_shifted_frame() {
+        let op = Operation {
+            records: vec![
+                Record::Workplane {
+                    x_axis: [0., 1., 0.],
+                    z_axis: Z,
+                    origin: [10., 20., 30.],
+                },
+                Record::Line([10., 0., 0.]),
+                Record::Feed {
+                    movement: "CUTTING".into(),
+                    value: 500.,
+                },
+                Record::Movement("FINISH_CUTTING".into()),
+                Record::Arc {
+                    to: [0., 0., -10.],
+                    center: [0.; 3],
+                    normal: [0., 1., 0.],
+                },
+            ],
+        };
+        let path = op.to_toolpath().unwrap();
+        assert_eq!(path.start, [1., 3., 3.]);
+        assert_eq!(path.moves.last().unwrap().target, [1., 2., 2.]);
+        assert_eq!(path.moves.last().unwrap().feed, 500.);
+        assert!((path.feed_distance() - std::f64::consts::FRAC_PI_2).abs() < 0.0001);
+    }
+}
