@@ -563,6 +563,7 @@ pub fn two_digits(v: i64) -> String {
 
 mod dip;
 mod pair;
+mod perimeter;
 pub mod sod;
 
 /// The calculator of a package type.
@@ -572,6 +573,7 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         "crystal_hc49" | "axial_resistor" | "radial_ecap" | "radial_dipped_rectangle" => {
             Box::new(pair::Pair(b))
         }
+        "soic" | "soj" | "son" | "qfp" | "qfn" => Box::new(perimeter::Perimeter(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
