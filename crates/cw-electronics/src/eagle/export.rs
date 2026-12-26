@@ -15,6 +15,7 @@ use std::{
 };
 
 /// Export manager for a loaded electronics drawing.
+#[derive(Debug, Clone, Copy)]
 pub struct ExportManager<'a>(&'a EagleFile);
 /// The destination is validated at execution time.
 #[derive(Debug, Clone)]
@@ -65,7 +66,17 @@ impl ExportManager<'_> {
             ));
         }
         let doc = converted(self.0, options.kind)?;
-        let text = doc.write("\n");
+        let text = doc
+            .write("\n")
+            .split_inclusive('\n')
+            .map(|line| {
+                if line.starts_with("<drill diameter=") && line.ends_with("/>\n") {
+                    line.replace("/>", " />")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<String>();
         std::fs::write(&options.output_path, text).map_err(|e| {
             EcadError::engine(EngineStatus::GenericException as i32, Some(&e.to_string()))
         })?;
@@ -111,7 +122,7 @@ fn layer_name(n: usize) -> Option<&'static str> {
         _ => None,
     }
 }
-fn layers(e: &mut Element) {
+fn layers(e: &mut Element, legacy: bool) {
     let extended = e
         .children_named("layer")
         .any(|l| l.attr("number") == Some("304"));
@@ -125,6 +136,17 @@ fn layers(e: &mut Element) {
         if n == 304 {
             n = 16;
             layer.set_attr("number", "16")
+        }
+        if legacy && matches!(n, 2..=15 | 18 | 20 | 29 | 30 | 49 | 50) {
+            layer.set_attr("color", palette_index(n).to_string());
+            layer.set_attr(
+                "fill",
+                match n {
+                    29 => "3",
+                    30 => "6",
+                    _ => "1",
+                },
+            );
         }
         if layer.attr("blackcolor").is_none() {
             continue;
@@ -151,6 +173,17 @@ fn layers(e: &mut Element) {
             .insert(at, ("color".into(), palette_index(n).to_string()));
     }
     if extended {
+        if !e.elements().any(|l| l.attr("number") == Some("255")) {
+            e.children.push(Node::Element(
+                Element::new("layer")
+                    .with_attr("number", "255")
+                    .with_attr("name", "Undefined")
+                    .with_attr("color", "7")
+                    .with_attr("fill", "1")
+                    .with_attr("visible", "yes")
+                    .with_attr("active", "yes"),
+            ));
+        }
         e.children.sort_by_key(|n| match n {
             Node::Element(e) => e
                 .attr("number")
@@ -242,6 +275,7 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
         "package" | "symbol" | "deviceset" | "package3d" => {
             e.remove_attr("use_placeholder");
             e.remove_attr("wip_urn");
+            e.remove_attr("footprint_synced");
         }
         "polygonshape" => {
             let Some(points) = e
@@ -255,6 +289,9 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
                 .with_attr("layer", e.attr("layer").unwrap_or("0"))
                 .with_attr("pour", "solid");
             p.children.clone_from(&points.children);
+            if p.children.len() > 1 && p.children.first() == p.children.last() {
+                p.children.pop();
+            }
             *e = p;
         }
         "polygon" if e.attr("pour").is_none() => e.set_attr("pour", "solid"),
@@ -299,11 +336,35 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
         .root
         .child_mut("drawing")
         .ok_or_else(|| EcadError::validation("missing drawing"))?;
+    let legacy = src
+        .version()
+        .split('.')
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v < 8);
     if let Some(l) = d.child_mut("layers") {
-        layers(l)
+        layers(l, legacy)
     }
     let table = d.child("board").map(drill_table);
     if let Some(settings) = d.child_mut("settings") {
+        settings
+            .children
+            .retain(|n| !matches!(n,Node::Element(c) if c.attr("extendedlayers").is_some()));
+        if legacy {
+            for item in settings.elements_mut() {
+                if item.attr("alwaysvectorfont").is_some() {
+                    item.set_attr("alwaysvectorfont", "no")
+                }
+            }
+            if !settings
+                .elements()
+                .any(|e| e.attr("keepoldvectorfont").is_some())
+            {
+                settings.children.push(Node::Element(
+                    Element::new("setting").with_attr("keepoldvectorfont", "yes"),
+                ));
+            }
+        }
         if !settings
             .elements()
             .any(|a| a.attr("verticaltext").is_some())
@@ -322,6 +383,34 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
     if kind == DrawingKind::Board
         && let Some(rules) = d.path_mut(&["board", "designrules"])
     {
+        if legacy {
+            rules.children.retain(|n|!matches!(n,Node::Element(e) if matches!(e.attr("name"),Some("checkGrid"|"checkFont"))));
+            for (name, v) in [
+                ("checkStop", "0"),
+                ("checkValues", "0"),
+                ("checkNames", "1"),
+                ("checkWireStubs", "1"),
+                ("checkPolygonWidth", "0"),
+            ] {
+                if !rules.elements().any(|p| p.attr("name") == Some(name)) {
+                    let at = rules
+                        .children
+                        .iter()
+                        .position(
+                            |n| matches!(n,Node::Element(e) if e.attr("name")==Some("useDiameter")),
+                        )
+                        .unwrap_or(rules.children.len());
+                    rules.children.insert(
+                        at,
+                        Node::Element(
+                            Element::new("param")
+                                .with_attr("name", name)
+                                .with_attr("value", v),
+                        ),
+                    );
+                }
+            }
+        }
         let param = |name| {
             rules
                 .children_named("param")
@@ -350,6 +439,30 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
                 ),
             );
         }
+    }
+    if let Some(board) = d.child_mut("board")
+        && board.child("mfgpreviewcolors").is_none()
+    {
+        let mut colors = Element::new("mfgpreviewcolors");
+        for (name, color) in [
+            ("soldermaskcolor", "0xC8008000"),
+            ("silkscreencolor", "0xFFFEFEFE"),
+            ("backgroundcolor", "0xFF282828"),
+            ("coppercolor", "0xFFFFBF00"),
+            ("substratecolor", "0xFF786E46"),
+        ] {
+            colors = colors.with_child(
+                Element::new("mfgpreviewcolor")
+                    .with_attr("name", name)
+                    .with_attr("color", color),
+            );
+        }
+        let at = board
+            .children
+            .iter()
+            .position(|n| matches!(n,Node::Element(e) if e.name=="errors"))
+            .unwrap_or(board.children.len());
+        board.children.insert(at, Node::Element(colors));
     }
     convert_nodes(d, stop)?;
     Ok(doc)
