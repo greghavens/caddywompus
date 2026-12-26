@@ -151,8 +151,15 @@ impl HoleManagerOptions {
                 "includePartialHoles" => opts.include_partial_holes = flag()?,
                 "limitHoleDiameter" => opts.limit_hole_diameter = flag()?,
                 "maximumHoleDiameter" => {
-                    opts.maximum_hole_diameter = evaluate_str(text, Some(Unit::Mm))
-                        .as_f64()
+                    // Preserve literal millimetres exactly across repeated saves.
+                    opts.maximum_hole_diameter = text
+                        .trim()
+                        .strip_suffix("mm")
+                        .unwrap_or(text)
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .or_else(|| evaluate_str(text, Some(Unit::Mm)).as_f64())
                         .filter(|d| d.is_finite())
                         .ok_or_else(|| ModificationError::Number(text.into()))?
                 }
