@@ -5,6 +5,7 @@ pub mod cad;
 pub mod construct;
 pub mod drawing;
 pub mod drawing_cad;
+pub mod drawing_read;
 pub mod dwg;
 pub mod dwg_read;
 pub mod dxf;
