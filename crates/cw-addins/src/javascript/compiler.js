@@ -24,7 +24,15 @@
     }
     function source(path) {
         path = ts.normalizePath(path);
-        if (!cache.has(path) && (!worker || path.startsWith('/lib/'))) cache.set(path, read(path));
+        if (!cache.has(path) && (!worker || path.startsWith('/lib/'))) {
+            let contents = read(path);
+            if (worker && path === '/lib/lib.webworker.d.ts' && contents) {
+                // The host does not expose nested workers or script imports.
+                contents = contents.replace(/^declare var Worker: \{[^}]+\};/m, '')
+                    .replace(/^declare function importScripts\(.*$/m, '');
+            }
+            cache.set(path, contents);
+        }
         return cache.get(path);
     }
     const config = worker ? undefined : read('/work/tsconfig.json');
