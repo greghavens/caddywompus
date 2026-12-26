@@ -36,7 +36,7 @@ pub(super) fn wrap<T: Geometry>(x: T) -> ApiValue {
 fn cell<T: Geometry>(o: &ObjRef) -> BindingResult<&Cell<T>> {
     Ok(&downcast::<Transient<T>>(o, T::CLASS)?.0)
 }
-fn get<T: Geometry>(o: &ObjRef) -> BindingResult<T> {
+pub(super) fn get<T: Geometry>(o: &ObjRef) -> BindingResult<T> {
     Ok(cell::<T>(o)?.get())
 }
 pub(super) fn arg<T: Geometry>(v: &ApiValue) -> BindingResult<T> {
@@ -44,7 +44,7 @@ pub(super) fn arg<T: Geometry>(v: &ApiValue) -> BindingResult<T> {
         .as_object()
         .ok_or_else(|| BindingError::Type(T::CLASS.into()))?)
 }
-fn change<T: Geometry>(o: &ObjRef, f: impl FnOnce(&mut T)) -> BindingResult<ApiValue> {
+pub(super) fn change<T: Geometry>(o: &ObjRef, f: impl FnOnce(&mut T)) -> BindingResult<ApiValue> {
     let slot = cell::<T>(o)?;
     let mut x = slot.get();
     f(&mut x);
