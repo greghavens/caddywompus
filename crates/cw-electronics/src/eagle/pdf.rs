@@ -311,3 +311,48 @@ impl PdfExportOptions {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits_and_unlimited_tiles() {
+        let f=EagleFile::parse(r#"<eagle><drawing><board><plain><wire x1="0" y1="0" x2="540" y2="400" layer="20"/></plain></board></drawing></eagle>"#).unwrap();
+        let mut o = f
+            .export_manager()
+            .create_pdf_export_options("board.pdf")
+            .unwrap();
+        for v in [0., 0.00099, 1000.1, f64::NAN] {
+            assert!(o.set_scale_factor(v).is_err())
+        }
+        assert!(o.set_page_limit(-1).is_err());
+        assert_eq!((o.scale_factor(), o.page_limit()), (1., 1));
+        assert_eq!(o.render(&f).unwrap().page_count(), 1);
+        o.show_caption = false;
+        o.set_page_limit(0).unwrap();
+        assert_eq!(o.render(&f).unwrap().page_count(), 6);
+        o.is_landscape = true;
+        let d = o.render(&f).unwrap();
+        assert_eq!(d.page_count(), 4);
+        assert!(d.to_bytes().unwrap().starts_with(b"%PDF-"));
+        o.set_page_limit(2).unwrap();
+        assert!(o.render(&f).unwrap().page_count() <= 2);
+        o.set_scale_factor(0.001).unwrap();
+        assert_eq!(o.render(&f).unwrap().page_count(), 1);
+    }
+    #[test]
+    fn module_sheets_and_hidden_layers() {
+        let f=EagleFile::parse(r#"<eagle><drawing><layers><layer number="93" visible="no"/></layers><schematic><modules><module><sheets><sheet/></sheets></module></modules><sheets><sheet/><sheet><plain><wire x1="0" x2="2000" layer="93"/></plain></sheet></sheets></schematic></drawing></eagle>"#).unwrap();
+        let mut o = f
+            .export_manager()
+            .create_pdf_export_options("circuit.pdf")
+            .unwrap();
+        o.set_page_limit(0).unwrap();
+        assert_eq!(o.render(&f).unwrap().page_count(), 3);
+        o.all_sheets = false;
+        o.active_sheet = 2;
+        assert_eq!(o.render(&f).unwrap().page_count(), 1);
+        o.active_sheet = 3;
+        assert!(o.render(&f).is_err());
+    }
+}
