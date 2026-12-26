@@ -2,6 +2,9 @@
   'use strict';
   const Bytes = Uint8Array;
   const freeze = Object.freeze;
+  const define = Object.defineProperties;
+  const byteLength = Function.call.bind(Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(Bytes.prototype), 'byteLength').get);
   const material = new WeakMap();
   const store = material.set.bind(material), lookup = material.get.bind(material);
   const has = Function.call.bind(Array.prototype.includes);
@@ -24,10 +27,12 @@
       if (id !== token) throw new TypeError('Illegal constructor');
       const list = [...usages];
       if (!list.length || list.some(item => item !== 'encrypt' && item !== 'decrypt')) fail('SyntaxError');
-      this.type = 'secret';
-      this.algorithm = freeze({name:'AES-GCM', length:data.byteLength * 8});
-      this.extractable = !!extractable;
-      this.usages = freeze(list);
+      define(this, {
+        type: {value:'secret'},
+        algorithm: {value:freeze({name:'AES-GCM', length:byteLength(data) * 8})},
+        extractable: {value:!!extractable},
+        usages: {value:freeze(list)}
+      });
       store(this, data);
       freeze(this);
     }
@@ -60,7 +65,7 @@
     async importKey(format, input, algorithm, extractable, usages) {
       if (format !== 'raw' || algorithmName(algorithm) !== 'AES-GCM') fail('NotSupportedError');
       const data = new Bytes(bytes(input));
-      if (data.byteLength !== 16 && data.byteLength !== 32) fail('DataError');
+      if (byteLength(data) !== 16 && byteLength(data) !== 32) fail('DataError');
       return new CryptoKey(token, data, extractable, usages);
     },
     async exportKey(format, key) {
@@ -75,6 +80,7 @@
     subtle,
     getRandomValues(view) {
       if (!ArrayBuffer.isView(view) || view instanceof DataView ||
+          (typeof Float16Array !== "undefined" && view instanceof Float16Array) ||
           view instanceof Float32Array || view instanceof Float64Array) fail('TypeMismatchError');
       const data = bytes(view);
       if (data.byteLength > 65536) fail('QuotaExceededError');

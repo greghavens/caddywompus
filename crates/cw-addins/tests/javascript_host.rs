@@ -238,6 +238,29 @@ export function run(context) {
 import fs from 'fs';
 import {readFile, writeFile, rename, unlink, rmdir} from 'fs/promises';
 export async function run(){
+    const subtle = crypto.subtle;
+    const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), n=>n.toString(16).padStart(2,"0")).join("");
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode("abc"));
+    if (hex(digest)!=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") throw Error("digest");
+    const raw = new Uint8Array(18);
+    const key = await subtle.importKey("raw",raw.subarray(1,17),"AES-GCM",true,["encrypt","decrypt"]);
+    raw.fill(9);
+    if (!(key instanceof CryptoKey) || hex(await subtle.exportKey("raw",key))!=="00".repeat(16)) throw Error("raw");
+    const params = {name:"AES-GCM",iv:new Uint8Array(12)};
+    const encrypted = await subtle.encrypt(params,key,new Uint8Array(16));
+    if (hex(encrypted)!=="0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf") throw Error("GCM");
+    if (hex(await subtle.decrypt(params,key,encrypted))!=="00".repeat(16)) throw Error("decrypt");
+    const privateKey = await subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+    try { await subtle.exportKey("raw",privateKey); throw Error("export"); }
+    catch (e) { if (e.name!=="InvalidAccessError") throw e; }
+    const random = crypto.getRandomValues(new Uint8Array(12));
+    const extra = {...params,iv:random,additionalData:new Uint8Array([1]),tagLength:128};
+    const seal = await subtle.encrypt(extra,privateKey,new Uint8Array());
+    if ((await subtle.decrypt(extra,privateKey,seal)).byteLength!==0) throw Error("empty");
+    extra.additionalData[0]=2;
+    try { await subtle.decrypt(extra,privateKey,seal); throw Error("aad"); }
+    catch (e) { if (e.name!=="OperationError") throw e; }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID())) throw Error("uuid");
     try { await cw.auth.authorize({grantType:"invalid"}); throw Error("accepted"); }
     catch (e) { if (typeof e !== "string") throw e; }
     const options = {grantType:"pkce", clientId:"test", scopes:"read", openBrowser:false,
