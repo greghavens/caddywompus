@@ -97,3 +97,47 @@ fn calculators_match_recorded_outputs() {
     eprintln!("oracle: {ok} match, {bad} differ, {skipped} without calculator");
     assert_eq!(bad, 0);
 }
+
+#[test]
+fn dual_inline_numbering_and_custom_drilling() {
+    use super::footprint::Elem;
+    let mut ui = Record::new();
+    ui.set("horizontalPadCount", 6_i64);
+    ui.set("densityLevel", 1_i64);
+    ui.set("hasCustomFootprint", true);
+    ui.set("padShape", "Square");
+    ui.set("silkscreenMappingTypeToBody", "Maximum");
+    for (k, v) in [
+        ("bodyLengthMax", 0.9),
+        ("bodyLengthMin", 0.86),
+        ("bodyWidthMax", 0.5),
+        ("bodyWidthMin", 0.48),
+        ("terminalWidth", 0.04),
+        ("terminalThickness", 0.02),
+        ("verticalPinPitch", 0.2),
+        ("leadSpan", 0.7),
+        ("customPadDiameter", 0.13),
+        ("customHoleDiameter", 0.08),
+    ] {
+        ui.set(k, v)
+    }
+    let mut c = calculator("dip").unwrap();
+    c.set_ui_input(ui.clone());
+    let pads: Vec<_> = c
+        .footprint()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| if let Elem::Pad(p) = e { Some(p) } else { None })
+        .collect();
+    assert_eq!(pads.len(), 6);
+    assert_eq!((pads[0].x, pads[0].y), (-0.35, 0.2));
+    assert_eq!((pads[3].x, pads[3].y), (0.35, -0.2));
+    assert_eq!(pads[5].name, "6");
+    assert!(
+        pads.iter()
+            .all(|p| p.drill == 0.08 && p.diameter == 0.13 && p.shape == "Square")
+    );
+    ui.set("horizontalPadCount", 5_i64);
+    c.set_ui_input(ui);
+    assert!(c.footprint().is_err());
+}
