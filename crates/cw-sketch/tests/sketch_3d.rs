@@ -323,3 +323,56 @@ fn a_mixed_sketch_resizes_away_from_the_shared_endpoint() {
         assert_eq!(l.end(), p(4., 0., 0.));
     }
 }
+
+#[test]
+fn spatial_angle_keeps_the_original_plane() {
+    let mut s = sketch();
+    let a = s
+        .add_line_by_two_points(raw(Point3::ORIGIN), raw(p(3., 1., 0.)))
+        .unwrap();
+    let b = s
+        .add_line_by_two_points(raw(Point3::ORIGIN), raw(p(1., 2., 2.)))
+        .unwrap();
+    let angle = s.add_angular_dimension(a, b, p(1., 1., 0.), true).unwrap();
+    assert!((angle.value() - f64::from_bits(0x3ff0403498849211)).abs() < 1e-12);
+    s.set_dimension_value(angle.id(), std::f64::consts::FRAC_PI_2)
+        .unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(b) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+        panic!()
+    };
+    let d = l.direction();
+    assert!((d.length() - 3.).abs() < 1e-9);
+    assert!((3. * d.x + d.y).abs() < 1e-9);
+    assert!((2. * d.x - 6. * d.y + 5. * d.z).abs() < 1e-9);
+    assert!(d.z > 0.);
+}
+
+#[test]
+fn angular_drive_preserves_a_vertical_shared_axis() {
+    use cw_sketch::SketchPointHandle;
+    let mut s = sketch();
+    let z = s
+        .add_line_by_two_points(raw(Point3::ORIGIN), raw(p(0., 0., 2.)))
+        .unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(z) else {
+        panic!()
+    };
+    let joint = SketchPointHandle::new(s.id(), c.point_refs()[0], Point3::ORIGIN);
+    let b = s
+        .add_line_by_two_points(Some(PointArg::Handle(joint)), raw(p(0., 1., 1.)))
+        .unwrap();
+    let angle = s.add_angular_dimension(z, b, Point3::ORIGIN, true).unwrap();
+    s.set_dimension_value(angle.id(), std::f64::consts::FRAC_PI_2)
+        .unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(b) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+        panic!()
+    };
+    assert_eq!(l.start(), Point3::ORIGIN);
+    assert!(l.end().distance_to(p(0., 2f64.sqrt(), 0.)) < 1e-9);
+}

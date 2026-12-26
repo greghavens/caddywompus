@@ -89,6 +89,20 @@ fn perp(d: Vector3) -> Vector3 {
     Vector3::Z.cross(d).normalized()
 }
 
+/// The direction in the two lines' plane pointing toward the second
+/// line and perpendicular to the first. Parallel lines need a stable plane.
+fn spatial_perp(axis: Vector3, other: Vector3) -> Vector3 {
+    let d = other.normalized();
+    let projected = d - axis * d.dot(axis);
+    if projected.length() > SOLVE_TOL {
+        projected.normalized()
+    } else if axis.cross(Vector3::Z).length() > SOLVE_TOL {
+        (axis * axis.z - Vector3::Z).normalized()
+    } else {
+        Vector3::X
+    }
+}
+
 /// The sine of the angle between two directions.
 fn sin_between(a: Vector3, b: Vector3) -> f64 {
     a.cross(b).length() / (a.length() * b.length())
@@ -374,15 +388,7 @@ impl Sketch {
                         let dir = if !b.is2d()
                             || !crate::entity::line_is_in_sketch_plane(a.start(), a.end())
                         {
-                            let d = l.direction().normalized();
-                            let projected = d - axis * d.dot(axis);
-                            if projected.length() > SOLVE_TOL {
-                                projected.normalized()
-                            } else if axis.cross(Vector3::Z).length() > SOLVE_TOL {
-                                (axis * axis.z - Vector3::Z).normalized()
-                            } else {
-                                Vector3::X
-                            }
+                            spatial_perp(axis, l.direction())
                         } else {
                             aligned(perp(axis), l)
                         };
@@ -842,17 +848,32 @@ impl Sketch {
                 let a = self.planned_line(&plan, *line_one).ok_or(conflict())?;
                 let b = self.planned_line(&plan, *line_two).ok_or(conflict())?;
                 let da = a.direction().normalized();
-                let turn = if da.cross(b.direction()).z < 0.0 {
-                    -1.0
+                let spatial = !crate::entity::line_is_in_sketch_plane(a.start(), a.end())
+                    || !crate::entity::line_is_in_sketch_plane(b.start(), b.end());
+                let across = if spatial {
+                    spatial_perp(da, b.direction())
+                } else if da.cross(b.direction()).z < 0. {
+                    -perp(da)
                 } else {
-                    1.0
+                    perp(da)
                 };
-                let dir = da * value.cos() + perp(da) * (turn * value.sin());
-                self.plan_reshape(
-                    &mut plan,
-                    *line_two,
-                    CurveGeometry::Line(line_along(&b, dir)),
-                )?;
+                let dir = da * value.cos() + across * value.sin();
+                let mut turned = line_along(&b, dir);
+                if spatial {
+                    let first = self.planned_curve(&plan, *line_one).ok_or(conflict())?;
+                    let second = self.planned_curve(&plan, *line_two).ok_or(conflict())?;
+                    let held = |id: &EntityId| {
+                        first.point_refs.contains(id)
+                            || self.entity_by_id(*id).is_some_and(SketchEntity::is_fixed)
+                    };
+                    let delta = dir * b.direction().length();
+                    if second.point_refs.first().is_some_and(held) {
+                        turned = SketchLine::new(b.start(), b.start() + delta);
+                    } else if second.point_refs.get(1).is_some_and(held) {
+                        turned = SketchLine::new(b.end() - delta, b.end());
+                    }
+                }
+                self.plan_reshape(&mut plan, *line_two, CurveGeometry::Line(turned))?;
             }
             DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } => {
                 let curve = self.planned_curve(&plan, *entity).ok_or(conflict())?;
