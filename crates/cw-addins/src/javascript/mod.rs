@@ -27,6 +27,8 @@
 
 mod compiler;
 mod files;
+mod secrets;
+use secrets::secret;
 mod timers;
 mod web;
 use files::native_file;
@@ -125,6 +127,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    secrets: secrets::Store,
     timers: timers::Timers,
     decoders: RefCell<HashMap<u32, encoding_rs::Decoder>>,
     files: files::Files,
@@ -1122,6 +1125,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                secrets: secrets::Store::new(&entry),
                 timers: timers::Timers::default(),
                 decoders: RefCell::default(),
                 files: files::Files::new(entry.parent().unwrap_or(Path::new("."))),
@@ -1173,6 +1177,7 @@ impl JavaScriptProgram {
             "schedule"=>schedule, "cancel"=>cancel,
             "encode"=>encode, "decode"=>decode, "url"=>url,
             "file" => native_file,
+            "secret" => secret,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,

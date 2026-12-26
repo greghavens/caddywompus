@@ -180,6 +180,18 @@
   cw.fsPromises = Object.freeze(promises);
   files.promises = cw.fsPromises;
   cw.fs = Object.freeze(files);
+  const secret = (op, key, value = "") => {
+    if (typeof key !== "string" || typeof value !== "string") throw new TypeError("Expected a string");
+    return native.secret(op, key, value);
+  };
+  cw.secrets = Object.freeze({
+    async get(key) { return secret("get", key); },
+    async set(key, value) {
+      if (typeof value !== "string") throw new TypeError("Expected a string");
+      return secret("set", key, value);
+    },
+    async delete(key) { return secret("delete", key); }
+  });
 
   globalThis.cw = cw;
   globalThis.process = Object.freeze({

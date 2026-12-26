@@ -238,6 +238,10 @@ export function run(context) {
 import fs from 'fs';
 import {readFile, writeFile, rename, unlink, rmdir} from 'fs/promises';
 export async function run(){
+    for (const op of [cw.secrets.get("blocked"), cw.secrets.set("blocked","x"), cw.secrets.delete("blocked")]) {
+        try { await op; throw Error("unexpected access"); }
+        catch (e) { if (e.message !== "Secret access denied") throw e; }
+    }
     fs.mkdirSync('work/sub');
     await writeFile('work/sub/data', new Uint8Array([65,66]));
     fs.appendFileSync('work/sub/data', 'é');

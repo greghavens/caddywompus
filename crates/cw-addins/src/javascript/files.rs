@@ -21,7 +21,7 @@ impl FileAccessPrompt for NoPrompt {
 
 pub(super) struct Files {
     root: PathBuf,
-    policy: PermissionPolicy,
+    pub(super) policy: PermissionPolicy,
 }
 
 fn denied() -> io::Error {
