@@ -128,7 +128,7 @@ impl Calculator for Perimeter {
             let (len, width, span) = if rotated { second } else { first };
             let sign = if side < 2 { 1. } else { -1. };
             for i in 0..count {
-                let v = sign * (0.5 * (count - 1) as f64 - i as f64) * pitch;
+                let v = sign * (0.5 * (count - 1) as f64 - i as f64) * pitch + 0.;
                 let (x, y) = if rotated {
                     (-v, -sign * span / 2.)
                 } else {
@@ -337,11 +337,11 @@ impl Calculator for Perimeter {
         let dim = |key| nominal(u, key).map(size);
         name.push_str(&format!("{}P", size(u.f("verticalPinPitch")?)));
         if self.flat() || self.quad() {
-            name.push_str(&format!("{}X", dim(self.span(true))?))
+            name.push_str(&format!("{}X", dim(self.span(self.kind() != "son"))?))
         }
         name.push_str(&format!(
             "{}X{}-{}",
-            dim(self.span(false))?,
+            dim(self.span(self.kind() == "son"))?,
             size(u.f("bodyHeightMax")?),
             (n + m) * 2 + i64::from(self.thermal())
         ));
