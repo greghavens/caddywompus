@@ -89,6 +89,86 @@ const OPTIONS: Options = Options {
     para_mesh_version: None,
 };
 
+// A mesh re-save assigns fresh geometry and local material identifiers and
+// measures rebuild time. Check these before comparing all remaining members.
+#[derive(Default)]
+struct MeshSave {
+    materials: BTreeMap<String, String>,
+    geometries: BTreeSet<String>,
+}
+
+impl MeshSave {
+    fn normalize(&mut self, t: &str, a: &mut [Value], b: &[Value], c: &Creation) {
+        use cw_f3d::meta::canonical_uuid;
+        match t {
+            "A8338A26-5436-433C-8BAC-C3CF024AD595" => {
+                let Value::Narrow(uuid) = &a[4] else {
+                    panic!("missing geometry UUID")
+                };
+                let uuid = canonical_uuid(&uuid.to_string()).unwrap();
+                assert!(self.geometries.insert(uuid.clone()));
+                let property = format!("fusion_uuid\x1a${uuid}");
+                assert_eq!(
+                    c.blobs
+                        .iter()
+                        .filter(|blob| blob
+                            .data
+                            .windows(property.len())
+                            .any(|w| w == property.as_bytes()))
+                        .count(),
+                    1
+                );
+                a[4].clone_from(&b[4]);
+            }
+            "EA90DA22-556C-4C61-89BB-20C2681B7A9D" => {
+                if let (Value::Object(x), Value::Object(y)) = (&mut a[18], &b[18]) {
+                    for ((key, v), (_, w)) in x.members.iter_mut().zip(&y.members) {
+                        if *key == "asset_reference" && v != w {
+                            let (Value::Wide(old), Value::Wide(new)) = (&*v, w) else {
+                                panic!("invalid material reference")
+                            };
+                            let old = canonical_uuid(&old.to_string()).unwrap();
+                            let new = canonical_uuid(&new.to_string()).unwrap();
+                            assert_eq!(
+                                self.materials.entry(old).or_insert_with(|| new.clone()),
+                                &new
+                            );
+                            assert_eq!(
+                                self.materials.values().collect::<BTreeSet<_>>().len(),
+                                self.materials.len()
+                            );
+                            v.clone_from(w);
+                        }
+                    }
+                }
+            }
+            "E8BDB9D4-2E39-405C-B05E-E2206AD3F125" => {
+                assert!(
+                    matches!(a[1],Value::F64(n) if f64::from_bits(n).is_finite() && f64::from_bits(n)>=0.)
+                );
+                a[1].clone_from(&b[1]);
+            }
+            "6CCF41D5-40BE-48ED-A834-18F3EAED6C57" => {
+                let stamp = a[5].clone();
+                assert!(matches!(stamp, Value::U64(1..)));
+                let owner = a[4].clone();
+                if let Value::Seq(inputs) = &mut a[3] {
+                    for input in inputs {
+                        if let Value::Pair(k, v) = input
+                            && **k == owner
+                        {
+                            assert_eq!(**v, stamp);
+                            **v = b[5].clone();
+                        }
+                    }
+                }
+                a[5].clone_from(&b[5]);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The objects created after load are the reference re-save's, with the same ids, roots and
 /// members, except the triggers' random blob part names; the reserved ids hold no object of ours
 /// and the reference's next object id is the creation's.
@@ -102,6 +182,8 @@ fn check_created(
 ) {
     const TRIGGER: &str = "130A0711-4E92-4FCD-AADE-B9C82238BB27";
     let name = original.display();
+    let mut mesh = MeshSave::default();
+    let has_mesh = c.blobs.iter().any(|b| b.name.ends_with(".paramesh"));
     for o in &c.created {
         let Some(sr) = sdz.record_by_id(ids.get(&o.id).copied().unwrap_or(o.id)) else {
             failures.push(format!(
@@ -126,7 +208,7 @@ fn check_created(
                 )
             })
             .collect();
-        let ours: Vec<(String, Vec<_>)> = o
+        let mut ours: Vec<(String, Vec<_>)> = o
             .record
             .parts
             .iter()
@@ -139,7 +221,10 @@ fn check_created(
             failures.push(format!("{name}: object {} has other type parts", o.id));
             continue;
         }
-        for ((t, a), (_, b)) in ours.iter().zip(&theirs) {
+        for ((t, a), (_, b)) in ours.iter_mut().zip(&theirs) {
+            if has_mesh {
+                mesh.normalize(t, a, b, c);
+            }
             if t == TRIGGER {
                 continue;
             }
@@ -645,6 +730,21 @@ fn migrated_records_match_the_reference_resave() {
                 continue;
             }
         };
+        for blob in creation
+            .blobs
+            .iter()
+            .filter(|b| b.name.ends_with(".paramesh"))
+        {
+            let mesh = cw_f3d::paramesh::ParaMesh::parse(&blob.data).unwrap();
+            assert!(
+                ssa.blobs()
+                    .iter()
+                    .any(|part| part.kind == cw_f3d::BlobKind::ParaMesh
+                        && ssa.para_mesh(part).unwrap() == mesh),
+                "unmatched geometry in {}",
+                original.display()
+            );
+        }
         let mut changed = BTreeMap::new();
         for c in creation
             .created
