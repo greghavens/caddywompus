@@ -35,6 +35,7 @@ pub mod occurrences;
 pub(crate) mod params;
 pub mod preferences;
 pub mod properties;
+pub mod recipe;
 pub mod recompute;
 pub mod selection_sets;
 pub mod sketch_edits;
