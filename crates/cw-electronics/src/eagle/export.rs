@@ -283,8 +283,6 @@ fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
         return Err(bad());
     }
     let mut clip = Clipper::new(0);
-    clip.add_path(&path, PolyType::Subject, true)
-        .map_err(|_| bad())?;
     // Align each circular cap with its segment. A single pen orientation
     // changes the stroke width on diagonal edges.
     let pair = |q: IntPoint| -> Result<(i32, i32), EcadError> {
@@ -309,29 +307,26 @@ fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
             .into_iter()
             .map(|(x, y)| IntPoint::new(x.into(), y.into()))
             .collect();
-        clip.add_path(&ring, PolyType::Clip, true)
+        clip.add_path(&ring, PolyType::Subject, true)
             .map_err(|_| bad())?;
     }
     let paths = clip
         .execute(
-            ClipType::Difference,
+            ClipType::Union,
             PolyFillType::NonZero,
             PolyFillType::NonZero,
         )
         .map_err(|_| bad())?
         .ok_or_else(bad)?;
-    let mut rings = paths.into_iter();
+    let mut rings = paths
+        .into_iter()
+        .filter(|p| !crate::clipper::orientation(p));
     let mut inner = rings.next().ok_or_else(bad)?;
     if rings.next().is_some() {
         return Err(bad());
     }
-    let pos = inner
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, q)| (q.y, q.x))
-        .map(|(i, _)| i)
-        .ok_or_else(bad)?;
-    inner.rotate_left(pos);
+    // Preserve the first point of the inner contour when reversing winding.
+    inner[1..].reverse();
     p.children.clear();
     for q in inner {
         let mm = |v| i32::try_from(v).map(units_to_mm_text).map_err(|_| bad());
@@ -365,6 +360,13 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
             e.remove_attr("use_placeholder");
             e.remove_attr("wip_urn");
             e.remove_attr("footprint_synced");
+            if e.name == "deviceset" {
+                e.attrs.sort_by_key(|(k, _)| match k.as_str() {
+                    "name" => 0,
+                    "urn" => 1,
+                    _ => 2,
+                });
+            }
         }
         "polygonshape" => {
             let Some(points) = e
@@ -589,6 +591,23 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
         && let Some(target) = d.child_mut(&source.name)
     {
         legacy_labels(source, target)
+    }
+    if kind == DrawingKind::Library
+        && let Some(grid) = d.child_mut("grid")
+    {
+        for (k, v) in [
+            ("distance", "0.1"),
+            ("unitdist", "inch"),
+            ("unit", "inch"),
+            ("style", "lines"),
+            ("multiple", "1"),
+            ("display", "no"),
+            ("altdistance", "0.01"),
+            ("altunitdist", "inch"),
+            ("altunit", "inch"),
+        ] {
+            grid.set_attr(k, v);
+        }
     }
     if let Some(l) = d.child_mut("layers") {
         layers(l, legacy)
