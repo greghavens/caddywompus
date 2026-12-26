@@ -1190,6 +1190,7 @@ fn blob_name_issue(b: &BlobPart<'_>, data: &[u8]) -> Option<String> {
     let (prefix, lower_case) = match b.kind {
         BlobKind::Body | BlobKind::BodyHistory => (BODY_PREFIX, true),
         BlobKind::Protein => (PROTEIN_PREFIX, false),
+        BlobKind::ParaMesh => ("ParaMeshGeometry", false),
         BlobKind::Physmat | BlobKind::Image | BlobKind::DesignConfiguration | BlobKind::Other => {
             return None;
         }
@@ -1327,14 +1328,27 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         self.doc.design_at(i)
     }
 
-    /// The design segment (`Design1`, the folder of segment 0, the first segment named
-    /// `Design`).
+    /// The design segment: the folder of segment 0 of the sub-asset manifest. It is named
+    /// `Design` in most documents (folder `Design1`), but some name it after its type
+    /// (folder `FusionDesignSegmentType1`). A sub-asset whose manifest cannot be read or
+    /// lists no segment 0 uses `Design1`.
     ///
     /// # Errors
     ///
     /// As [`Self::design_in`].
     pub fn design(&self) -> Result<&'d Design<'a>> {
-        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT, 1))
+        let folder = self
+            .manifest()
+            .ok()
+            .and_then(|m| {
+                let folders = m.segment_folders();
+                m.segments
+                    .iter()
+                    .position(|s| s.index == 0)
+                    .and_then(|i| folders.into_iter().nth(i))
+            })
+            .unwrap_or_else(|| segment_folder(crate::manifest::DESIGN_SEGMENT, 1));
+        self.design_in(&folder)
     }
 
     /// The blob parts, in archive order.
@@ -1418,6 +1432,14 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     /// Extraction or body format errors.
     pub fn body(&self, part: &BlobPart<'_>) -> Result<SabFile<'d>> {
         parse_body(self.blob_data(part)?, part.kind)
+    }
+
+    /// Decode the vertices and triangle indices of a ParaMesh blob.
+    ///
+    /// # Errors
+    /// Extraction or mesh format errors.
+    pub fn para_mesh(&self, part: &BlobPart<'_>) -> Result<crate::paramesh::ParaMesh> {
+        crate::paramesh::ParaMesh::parse(self.blob_data(part)?)
     }
 
     /// Name of the stored small preview member, if present.

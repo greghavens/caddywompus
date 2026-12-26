@@ -120,6 +120,7 @@ pub fn sub_asset_manifest(modules: ModuleVersions) -> SubAssetManifest {
         base_asset_type: "Neutron3DAssetType".into(),
         flag: 0,
         sub_type: "".into(),
+        physical_change_guid: None,
         dependencies: Vec::new(),
         counter: 13,
         extended: None,

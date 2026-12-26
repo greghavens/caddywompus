@@ -609,6 +609,9 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                         return Err(format!("{} is not the empty object", b.path));
                     }
                 }
+                BlobKind::ParaMesh => {
+                    sub.para_mesh(b).map_err(s)?;
+                }
                 BlobKind::Image | BlobKind::Other => {
                     return Err(format!("unexpected blob part {}", b.path));
                 }

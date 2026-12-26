@@ -427,6 +427,8 @@ pub struct SubAssetManifest {
     pub flag: u8,
     /// Asset sub-type (empty, or for example `FlatPatternAssetSubType`).
     pub sub_type: NarrowString,
+    /// The physical change identifier stored by 2707 after converting legacy meshes.
+    pub physical_change_guid: Option<WideString>,
     /// Assets this one depends on.
     pub dependencies: Vec<Dependency>,
     /// A counter (meaning not known): the first of the two words that follow the dependency
@@ -445,6 +447,8 @@ pub struct SubAssetManifest {
     /// The segments, each stored in its own folder (see [`Segment::folder`]).
     pub segments: Vec<Segment>,
 }
+
+const PHYSICAL_CHANGE_GUID: &str = "physicalChangeGuid";
 
 impl SubAssetManifest {
     /// The folder of every segment, in [`Self::segments`] order (see [`segment_folders`]).
@@ -486,6 +490,18 @@ impl SubAssetManifest {
         let flag = r.u8()?;
         let sub_type = r.narrow()?;
         let n = r.count(20)?;
+        // In converted mesh documents the single entry here is a named property,
+        // with a narrow key and a wide GUID, instead of an asset dependency.
+        let physical_change_guid = if format_constant == FORMAT_CONSTANT_2707
+            && n == 1
+            && r.clone().narrow_bytes().ok() == Some(PHYSICAL_CHANGE_GUID.as_bytes())
+        {
+            r.narrow_bytes()?;
+            Some(r.wide()?)
+        } else {
+            None
+        };
+        let n = if physical_change_guid.is_some() { 0 } else { n };
         let mut dependencies = Vec::with_capacity(capacity_for::<Dependency>(n));
         for _ in 0..n {
             dependencies.push(Dependency {
@@ -542,6 +558,7 @@ impl SubAssetManifest {
             base_asset_type,
             flag,
             sub_type,
+            physical_change_guid,
             dependencies,
             counter,
             extended,
@@ -567,7 +584,20 @@ impl SubAssetManifest {
         put_narrow(out, &self.base_asset_type, SUB)?;
         out.push(self.flag);
         put_narrow(out, &self.sub_type, SUB)?;
-        put_count(out, self.dependencies.len(), SUB)?;
+        if let Some(guid) = &self.physical_change_guid {
+            if self.format_constant != FORMAT_CONSTANT_2707 || !self.dependencies.is_empty() {
+                return Err(F3dError::invalid(
+                    SUB,
+                    None,
+                    "physical change GUID requires a 2707 manifest without dependencies",
+                ));
+            }
+            put_u32(out, 1);
+            put_narrow(out, &PHYSICAL_CHANGE_GUID.into(), SUB)?;
+            put_wide(out, guid, SUB)?;
+        } else {
+            put_count(out, self.dependencies.len(), SUB)?;
+        }
         for d in &self.dependencies {
             put_u32(out, d.kind);
             put_wide(out, &d.asset_id, SUB)?;
@@ -729,6 +759,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: vec![Dependency {
                 kind: 0,
                 asset_id: "c".into(),
@@ -816,6 +847,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 0,
             extended: None,
@@ -836,6 +868,12 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
+        let mut converted = m.clone();
+        converted.physical_change_guid = Some("f74a5c21-8cc1-44fd-907f-66b44ea34630".into());
+        let encoded = converted.to_vec().unwrap();
+        assert_eq!(SubAssetManifest::parse(&encoded).unwrap(), converted);
+        converted.dependencies.push(Dependency::default());
+        assert!(converted.to_vec().is_err());
         let folders = m.segment_folders();
         assert_eq!(
             folders,
@@ -867,6 +905,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -946,6 +985,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -989,6 +1029,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: None,
