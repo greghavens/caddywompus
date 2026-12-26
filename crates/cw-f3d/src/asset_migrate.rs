@@ -430,7 +430,7 @@ fn same_occurrence_state(a: &Value, b: &Value) -> bool {
 
 /// The transform a 3-D transform value holds: the identity when its flag is set, otherwise its
 /// sixteen entries, row by row.
-fn transform(v: Option<&Value>) -> Option<cw_math::Matrix4> {
+pub(crate) fn transform(v: Option<&Value>) -> Option<cw_math::Matrix4> {
     let Some(Value::Object(o)) = v else {
         return None;
     };

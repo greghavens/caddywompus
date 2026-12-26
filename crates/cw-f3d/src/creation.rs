@@ -33,10 +33,12 @@
 //! 7. The document migrators the document's module versions call for: in a document whose
 //!    ParaMesh module version is below [`PARA_MESH_MIGRATOR_VERSION`] (or missing), the
 //!    migrator of the legacy mesh bodies takes one id, without an object, unless the segment's
-//!    highest-id object is a document transactor entity ([`Creation::skipped`]). (A segment
-//!    with legacy mesh bodies, which it converts, is reported as unsupported.)
+//!    highest-id object is a document transactor entity ([`Creation::skipped`]). When legacy bodies exist,
+//!    they become ParaMesh bodies with separate geometry blobs and replacement base features.
 //! 8. The default context of each assembly contexts collection made in step 1, which the
 //!    collection lists.
+
+mod legacy;
 
 use std::collections::BTreeMap;
 
@@ -652,14 +654,9 @@ pub fn create_after_load(
         .para_mesh_version
         .is_none_or(|v| v < PARA_MESH_MIGRATOR_VERSION)
     {
-        if let Some(r) = design.records().find(|r| {
-            design
-                .type_of(r.id())
-                .is_some_and(|t| t.id.as_bytes() == LEGACY_MESH_BODY.as_bytes())
-        }) {
-            return Err(unsupported(format!("legacy mesh body {}", r.id())));
-        }
-        if highest_object_type(design, records, &out).as_deref() != Some(DOC_TRANSACTOR) {
+        if records.values().any(|r| r.part(LEGACY_MESH_BODY).is_some()) {
+            legacy::convert(records, &mut take, &mut out)?;
+        } else if highest_object_type(design, records, &out).as_deref() != Some(DOC_TRANSACTOR) {
             out.skipped.push(take());
         }
     }
@@ -993,14 +990,6 @@ fn highest_object_type(
         .chain(unsaved)
         .max_by_key(|(id, _)| *id)
         .and_then(|(_, t)| t)
-}
-
-fn unsupported(what: String) -> F3dError {
-    F3dError::invalid(
-        "creation",
-        None,
-        format!("{what}: the objects its migration creates are not supported"),
-    )
 }
 
 /// Whether type `type_id` is `ancestor` or derives from it.

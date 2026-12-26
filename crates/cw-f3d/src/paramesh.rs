@@ -1,6 +1,8 @@
 //! Indexed triangle geometry in version 2 ParaMesh blob parts. The original blob,
 //! including its attribute streams, stays in the document for lossless saving.
 
+mod geometry;
+
 use crate::asset_migrate::MigratedRecord;
 use crate::creation::LEGACY_MESH_BODY;
 use crate::error::{F3dError, Result};
