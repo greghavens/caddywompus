@@ -352,17 +352,63 @@ impl LawData {
         Rc::ptr_eq(&self.token, &other.token)
     }
 
-    /// The item's own law form, wrapped in its domain: for a curve item, the curve written as
-    /// a law when the kernel can write it so (a straight, an ellipse, a degenerate curve and
-    /// some intersection curves).
+    /// A straight or ellipse as a vector expression over the item's domain.
+    /// Other curves keep their geometry evaluator.
     ///
     /// # Errors
-    /// The curve itself is not carried by the item yet.
+    /// A curve item must carry geometry to construct its expression.
     pub fn law_form(&self) -> crate::Result<Option<Law>> {
-        match self.kind {
-            DataKind::Curve => Err(crate::LawError::Unported("the law form of a curve item")),
-            _ => Ok(None),
+        use crate::Class;
+        use crate::build::{konst, multi, plus, times, un, vector, x};
+        if self.kind != DataKind::Curve {
+            return Ok(None);
         }
+        let Some(Geometry::Curve(curve)) = self.geometry() else {
+            return Err(crate::LawError::Crash("a curve item has no geometry"));
+        };
+        let components = match curve.as_ref() {
+            KernelCurve::Straight {
+                root,
+                direction,
+                scale,
+                ..
+            } => {
+                let t = times(x(0), konst(*scale));
+                [
+                    (root.x, direction.x),
+                    (root.y, direction.y),
+                    (root.z, direction.z),
+                ]
+                .map(|(r, d)| plus(times(t.clone(), konst(d)), konst(r)))
+            }
+            KernelCurve::Ellipse {
+                centre,
+                normal,
+                major,
+                ratio,
+                ..
+            } => {
+                let m = [major.x, major.y, major.z];
+                let n = [normal.x, normal.y, normal.z];
+                let minor = crate::frame::cross(n, m);
+                let origin = [centre.x, centre.y, centre.z];
+                let cos = un(Class::Cos, x(0));
+                let sin = un(Class::Sin, x(0));
+                std::array::from_fn(|i| {
+                    let radial = plus(
+                        times(cos.clone(), konst(m[i])),
+                        times(sin.clone(), konst(minor[i] * ratio)),
+                    );
+                    plus(radial, konst(origin[i]))
+                })
+            }
+            _ => return Ok(None),
+        };
+        let (a, b) = self.range;
+        Ok(Some(multi(
+            Class::Domain,
+            vec![vector(components.into()), konst(a), konst(b)],
+        )))
     }
 
     /// The law of a law item.

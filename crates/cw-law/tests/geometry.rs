@@ -394,3 +394,37 @@ fn pattern_transforms_use_the_last_axis_as_the_fast_index() {
     assert!(LawData::with_pattern(vec![2, 3], vec![]).is_none());
     assert!(LawData::with_pattern(vec![i32::MAX, 2], vec![]).is_none());
 }
+
+#[test]
+fn analytic_curve_forms_drive_frenet_normals() {
+    let ellipse = LawData::with_curve(
+        DataKind::Curve,
+        KernelCurve::Ellipse {
+            centre: Point3::new(3., -1., 5.),
+            normal: Vector3::X,
+            major: Vector3::new(0., 4., 0.),
+            ratio: 0.25,
+            subset: KInterval::new(0., 3.),
+        },
+        0.,
+        3.,
+    );
+    for item in [line(), circle(), ellipse] {
+        let analytic = item.law_form().unwrap().unwrap();
+        let direct = law_over("CUR(EDGE1)", item);
+        let derivative = analytic.derivative(&mut { Session::STOP }, 0).unwrap();
+        let direct_derivative = direct.derivative(&mut { Session::STOP }, 0).unwrap();
+        for (a, b) in [(analytic, direct), (derivative, direct_derivative)] {
+            for t in [0., 0.25, 1.5, 2.99] {
+                let expected = evaluate(&b, &[t], None).unwrap();
+                let got = evaluate(&a, &[t], None).unwrap();
+                assert!(
+                    got.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-12),
+                    "{t} {got:?}"
+                );
+            }
+        }
+    }
+    let normal = law_over("FRENET(CUR(EDGE1))", circle());
+    assert_eq!(evaluate(&normal, &[0.], None).unwrap(), [-1., 0., 0.]);
+}
