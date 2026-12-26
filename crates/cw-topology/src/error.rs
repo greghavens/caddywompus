@@ -218,8 +218,8 @@ pub enum TopologyError {
         index: u32,
     },
     /// A vertex farther from the ends of its edges' curves, or from the
-    /// surfaces of its faces, than the modelling resolution
-    /// ([`validity::RESOLUTION`](crate::validity::RESOLUTION)): its tolerance
+    /// surfaces of its faces, than its working tolerance
+    /// (at least [`validity::RESOLUTION`](crate::validity::RESOLUTION)): its tolerance
     /// is too small for its neighbours. Crate-owned slug
     /// `vertex-tolerance-too-small`.
     VertexToleranceTooSmall {

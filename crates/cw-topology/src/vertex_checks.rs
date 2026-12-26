@@ -20,12 +20,12 @@ fn finite(p: Point3) -> bool {
     p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
 }
 
-/// Every vertex used by a co-edge must lie within the resolution of the
+/// Every vertex used by a co-edge must lie within its tolerance of the
 /// curve end of every such edge at that vertex (the curve evaluated at the
 /// edge's own parameter there; a curve-less edge ends exactly at its
 /// vertex) and of the surface of every face such a co-edge bounds. The
 /// vertex is reported once, in the given order; it passes when its largest
-/// gap, less a slack of 1e-11, is within the resolution.
+/// gap, less a slack of 1e-11, is within its working tolerance.
 pub(crate) fn check_vertex_tolerances(topo: &Topology, order: &[VertexId]) -> Vec<TopologyError> {
     let parts = topo.parts();
     let mut gaps: Vec<Option<f64>> = vec![None; parts.vertices.len()];

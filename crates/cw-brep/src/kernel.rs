@@ -180,11 +180,28 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     if *matrix == Matrix4::IDENTITY {
         return Ok(());
     }
+    // Bound the squared stretch by the largest absolute row sum of MᵀM.
+    // This is exact for orthogonal columns, and encloses a sheared tolerance ball.
+    let axes = [Vector3::X, Vector3::Y, Vector3::Z].map(|v| matrix.transform_vector(v));
+    let stretch = axes
+        .iter()
+        .map(|a| axes.iter().map(|b| a.dot(*b).abs()).sum::<f64>())
+        .fold(0.0, f64::max)
+        .sqrt();
+    let scaled = |r: f64| {
+        if (stretch - 1.).abs() <= 8. * f64::EPSILON {
+            r
+        } else {
+            r * stretch
+        }
+    };
     let mut parts = body.topology().parts().clone();
     for vertex in &mut parts.vertices {
         vertex.point = vertex.point.transformed(matrix);
+        vertex.tolerance = vertex.tolerance.map(scaled);
     }
     for edge in &mut parts.edges {
+        edge.tolerance = edge.tolerance.map(scaled);
         if let Some(curve) = &mut edge.curve {
             curve.transform_by(matrix)?;
         }
@@ -4650,6 +4667,8 @@ fn copy_vertex(
         .map(|v| v.point)
         .unwrap_or(Point3::ORIGIN);
     let id = out.add_vertex(point);
+    out.parts_mut().vertices[id.index() as usize].tolerance =
+        src.vertex(vertex).and_then(|v| v.tolerance);
     map.vertices.insert(vertex.index() as usize, id);
     id
 }
@@ -5588,6 +5607,29 @@ mod tests {
         let obb = OrientedBoundingBox3::new(center, Vector3::X, Vector3::Y, size.0, size.1, size.2)
             .expect("valid box");
         build_box(&obb).expect("the box builds")
+    }
+
+    #[test]
+    fn copied_geometry_keeps_and_scales_its_tolerances() {
+        let mut body = box_topology(Point3::ORIGIN, (2., 2., 2.));
+        let edge = body.edges()[0];
+        let start = body.edge(edge).unwrap().start;
+        let parts = body.topology_mut().parts_mut();
+        parts.edges[edge.index() as usize].tolerance = Some(0.01);
+        parts.vertices[start.index() as usize].tolerance = Some(0.02);
+        let mut wire = copy_edge_entity(&body, edge).unwrap();
+        let scale = Matrix4::from_rows([
+            [2., 0., 0., 1.],
+            [0., 2., 0., 2.],
+            [0., 0., 2., 3.],
+            [0., 0., 0., 1.],
+        ]);
+        transform_body(&mut wire, &scale).unwrap();
+        let copied = wire.edge(wire.edges()[0]).unwrap();
+        assert_eq!(copied.tolerance, Some(0.02));
+        assert_eq!(wire.vertex(copied.start).unwrap().tolerance, Some(0.04));
+        assert_eq!(wire.vertex(copied.end).unwrap().tolerance, None);
+        assert_eq!(body.vertex(start).unwrap().tolerance, Some(0.02));
     }
 
     /// The recorded §16.1a probe: intersecting the 2×4×6 box at the origin
