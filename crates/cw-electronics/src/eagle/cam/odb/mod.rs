@@ -8,6 +8,7 @@
 pub mod job;
 pub mod names;
 
+mod eda;
 mod features;
 
 use super::{E, Point, Result, drill, err, gerber};
@@ -142,6 +143,7 @@ fn automatic(board: &E) -> Vec<OdbLayerConfig> {
 fn product(board: &E, j: &OdbJob) -> Result<Files> {
     let h = &j.header;
     let mut files = Files::new();
+    eda::write(board, j, &mut files)?;
     let mut matrix = String::from("STEP {\n COL=1\n NAME=pcb\n}\n");
     let mut uid = 0;
     let plot = crate::eagle::plot::flatten(board, board, board);
