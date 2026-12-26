@@ -1,5 +1,6 @@
 //! Local CAM jobs. Resolve every path before writing the first output.
 mod assembly;
+mod drawing;
 mod drill;
 mod gerber;
 mod tokens;
@@ -50,7 +51,7 @@ impl Format {
     fn unit(&self) -> f64 {
         if self.inch { 25.4 } else { 1. }
     }
-    fn coord(&self, (mut x, mut y): Point, o: &Value) -> String {
+    fn point(&self, (mut x, mut y): Point, o: &Value) -> Point {
         let a = &o["advanced_options"];
         if a["rotate"] == true {
             (x, y) = (-y, x)
@@ -61,11 +62,18 @@ impl Format {
         if a["upside_down"] == true {
             y = -y
         }
-        let scale = 10f64.powi(self.decimal as i32) / self.unit();
+        (
+            (x + a["offset_x"].as_f64().unwrap_or_default()) / self.unit(),
+            (y + a["offset_y"].as_f64().unwrap_or_default()) / self.unit(),
+        )
+    }
+    fn coord(&self, p: Point, o: &Value) -> String {
+        let (x, y) = self.point(p, o);
+        let scale = 10f64.powi(self.decimal as i32);
         format!(
             "X{}Y{}",
-            ((x + a["offset_x"].as_f64().unwrap_or_default()) * scale).round() as i64,
-            ((y + a["offset_y"].as_f64().unwrap_or_default()) * scale).round() as i64
+            (x * scale).round() as i64,
+            (y * scale).round() as i64
         )
     }
 }
@@ -230,6 +238,14 @@ impl ExportManager<'_> {
                                 }
                             }
                         }
+                    }
+                    "DXF" | "dxf" => {
+                        let path = if path.to_ascii_lowercase().ends_with(".dxf") {
+                            path
+                        } else {
+                            format!("{path}.dxf")
+                        };
+                        files.push((relative(&path)?, drawing::render(board, &fmt, o)?))
                     }
                     "gerber_layer" => files.push((
                         relative(&path)?,

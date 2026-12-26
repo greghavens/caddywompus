@@ -2193,6 +2193,8 @@ dependencies = [
  "chrono",
  "cw-clipper",
  "cw-drawing",
+ "cw-math",
+ "cw-translators",
  "cw-zip",
  "fancy-regex",
  "roxmltree",
