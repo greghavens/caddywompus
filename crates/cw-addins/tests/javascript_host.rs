@@ -83,6 +83,10 @@ export function run(context) {
     width.expression = '12 mm';
     record.design = [design.objectType, design.allComponents.count, design.rootComponent.bRepBodies.count,
         design.timeline.markerPosition,design.allParameters.itemByName('width').value,design.userParameters.item(0).comment];
+    const attrs = design.rootComponent.attributes;
+    const attribute = attrs.add('impact','sample','old');
+    attribute.value = 'new';
+    record.attrs = [attrs.count,attrs.itemByName('impact','sample').value,design.findAttributes('impact','sample')[0].name,attribute.deleteMe(),attrs.count];
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -199,6 +203,10 @@ export function run(context) {
     )
     .unwrap();
     assert_eq!(record["awaited"], "ready");
+    assert_eq!(
+        record["attrs"],
+        serde_json::json!([1, "new", "sample", true, 0])
+    );
     let mut values = record["design"].as_array().unwrap().clone();
     assert!((values.remove(4).as_f64().unwrap() - 1.2).abs() < 1e-12);
     assert_eq!(

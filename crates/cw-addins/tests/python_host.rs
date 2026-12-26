@@ -90,6 +90,10 @@ width = design.userParameters.add('width',cw.core.ValueInput.createByString('5 m
 width.expression = '12 mm'
 REC['design'] = [design.objectType, design.allComponents.count, design.rootComponent.bRepBodies.count,
                  design.timeline.markerPosition,design.allParameters.itemByName('width').value,design.userParameters.item(0).comment]
+attrs = design.rootComponent.attributes
+attribute = attrs.add('impact','sample','old')
+attribute.value = 'new'
+REC['attrs'] = [attrs.count, attrs.itemByName('impact','sample').value, design.findAttributes('impact','sample')[0].name, attribute.deleteMe(), attrs.count]
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -153,6 +157,10 @@ def stop(context):
     assert!(script.run(true).unwrap());
     assert!(out.exists(), "{:?}", manager.borrow().console().lines());
     let rec = read_json(&out);
+    assert_eq!(
+        rec["attrs"],
+        serde_json::json!([1, "new", "sample", true, 0])
+    );
     let mut values = rec["design"].as_array().unwrap().clone();
     assert!((values.remove(4).as_f64().unwrap() - 1.2).abs() < 1e-12);
     assert_eq!(
