@@ -72,6 +72,8 @@ pub(super) struct RectPattern {
     pub vars: [Option<DimVar>; 2],
     /// Whether it was ever built.
     pub built: bool,
+    /// Solver spacing columns of the two-axis pattern.
+    steps: Option<[usize; 2]>,
     /// The signed angle between the directions at the last rigid build.
     pub angle: f64,
     /// The helper key, while built.
@@ -477,8 +479,8 @@ impl ConstraintSystem {
     /// direction within the angular tolerance of zero length or a spacing within the
     /// linear tolerance of zero.
     ///
-    /// Not modelled yet: the build that lets the spacings scale (scaling helpers); such a
-    /// pattern is built rigid.
+    /// Separate direction bodies can turn independently when scaling is
+    /// enabled and the members span both axes.
     #[allow(clippy::too_many_arguments)]
     pub fn add_rectangular_point_pattern(
         &mut self,
@@ -530,6 +532,7 @@ impl ConstraintSystem {
             vars,
             built: false,
             angle: 1e9,
+            steps: None,
             helper: None,
             children: Vec::new(),
         });
@@ -597,6 +600,74 @@ impl ConstraintSystem {
         }
     }
 
+    /// Two frames share the first member's position. Their directions
+    /// follow the two source bodies, so an oblique grid may change angle.
+    fn build_scaling_grid(&mut self, ri: usize, owner: usize, g: &RectPattern) {
+        let (d1, d2) = self.rect_dirs(g);
+        let origin = self.world_point(g.members[0].0, g.members[0].1);
+        let steps = g.steps.unwrap_or_else(|| {
+            let i = self.aux.len();
+            self.aux.extend(g.spacing);
+            [i, i + 1]
+        });
+        let zero = Local::pt(0., 0.);
+        let stands: Vec<_> = g.members.iter().map(|m| m.0).collect();
+        let mut children = Vec::new();
+        let mut axes = [0; 2];
+        let dirs = [Local::dir(d1.x, d1.y), Local::dir(d2.x, d2.y)];
+        for (k, (body, dir)) in [g.dir1, g.dir2].into_iter().enumerate() {
+            let key = self.new_helper_at(owner, false, origin);
+            self.set_stands_for(key, &stands);
+            if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
+                h.group = true;
+            }
+            axes[k] = HELPER_BASE + key;
+            let pair = |b| BodyPair {
+                body_a: Some(b),
+                body_b: Some(axes[k]),
+            };
+            self.next_seq += 1;
+            children.push((
+                self.next_seq,
+                Constraint2D::CoincidentPoints {
+                    geom: pair(g.members[0].0),
+                    local1: g.members[0].1,
+                    local2: zero,
+                },
+            ));
+            self.next_seq += 1;
+            children.push((
+                self.next_seq,
+                Constraint2D::angle(pair(body), dir, dirs[k], 0, 0., 0),
+            ));
+        }
+        let (i0, j0) = g.cells[0];
+        for (&(body, point), &(i, j)) in g.members.iter().zip(&g.cells).skip(1) {
+            self.next_seq += 1;
+            children.push((
+                self.next_seq,
+                Constraint2D::PatternAxesSlot {
+                    geom: BodyPair {
+                        body_a: Some(body),
+                        body_b: Some(axes[0]),
+                    },
+                    second: axes[1],
+                    point,
+                    dirs,
+                    cell: [f64::from(i) - f64::from(i0), f64::from(j) - f64::from(j0)],
+                    vars: g.vars,
+                    aux: steps,
+                },
+            ));
+        }
+        let g = &mut self.rect_patterns[ri];
+        g.steps = Some(steps);
+        g.helper = Some(axes[0] - HELPER_BASE);
+        g.angle = angle_to(d1, d2, self.tol.linear_tolerance());
+        g.built = true;
+        g.children = children;
+    }
+
     /// (Re)builds rectangular pattern `ri` rigid: one helper; each member coincident with
     /// its cell on the helper (or, with a spacing variable, at its cell `P₀ + Δi·s₁·d₁ +
     /// Δj·s₂·d₂` with each driven spacing read from its variable; a member in the first
@@ -606,6 +677,10 @@ impl ConstraintSystem {
         let owner = GROUP_BASE + usize::MAX / 16 + ri;
         self.helpers.retain(|h| h.owner != owner);
         let g = self.rect_patterns[ri].clone();
+        if Self::rect_scale_allowed(&g) {
+            self.build_scaling_grid(ri, owner, &g);
+            return;
+        }
         let lin = self.tol.linear_tolerance();
         let (d1, d2) = self.rect_dirs(&g);
         let p0 = self.world_point(g.members[0].0, g.members[0].1);
@@ -977,6 +1052,37 @@ mod tests {
     }
 
     const CELLS: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+
+    #[test]
+    fn free_grid_steps_follow_two_fixed_oblique_spans() {
+        let mut s = four_points();
+        let mut second = RigidBody::new(5, 0., 0., 0.);
+        second.set_grounded(true);
+        s.add_body(second);
+        for (id, x, y) in [(1, 1., 1.), (2, 5., 1.), (3, 4., 5.)] {
+            let b = s.body_mut(id).unwrap();
+            b.x = x;
+            b.y = y;
+            b.set_grounded(true);
+        }
+        s.add_rectangular_point_pattern(
+            &grid_members(),
+            (0, Local::dir(1., 0.)),
+            (5, Local::dir(3., 4.)),
+            [2., 3.],
+            &CELLS,
+            true,
+            [None, None],
+        )
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y) = world(&s, 4);
+        assert!((x - 8.).abs() < 1e-6 && (y - 5.).abs() < 1e-6, "{x} {y}");
+        assert_eq!(s.helpers.len(), 2);
+        s.body_mut(2).unwrap().x = 6.;
+        s.solve().unwrap();
+        assert!((world(&s, 4).0 - 9.).abs() < 1e-6);
+    }
 
     #[test]
     fn a_rectangular_pattern_puts_each_member_in_its_cell() {

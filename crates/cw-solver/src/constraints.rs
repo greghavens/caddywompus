@@ -554,6 +554,17 @@ pub enum Constraint2D {
         radius: f64,
         var: DimVar,
     },
+    /// A grid cell on two separately oriented axes. Both helpers have the
+    /// same origin. Each spacing is either a dimension or a free unknown.
+    PatternAxesSlot {
+        geom: BodyPair,
+        second: usize,
+        point: Local,
+        dirs: [Local; 2],
+        cell: [f64; 2],
+        vars: [Option<DimVar>; 2],
+        aux: [usize; 2],
+    },
     /// Point `point` on body A at a grid cell on body B (a pattern helper):
     /// `origin + cell[0]·s₁·dir1 + cell[1]·s₂·dir2`, each spacing `s` read from its
     /// variable when `vars` names one, else `spacing`. Two equation rows, the point minus
@@ -943,6 +954,7 @@ impl Constraint2D {
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
             | Self::PatternSlot { geom, .. }
+            | Self::PatternAxesSlot { geom, .. }
             | Self::PatternGridSlot { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
@@ -1029,6 +1041,7 @@ impl Constraint2D {
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
             | Self::PatternSlot { .. }
+            | Self::PatternAxesSlot { .. }
             | Self::PatternGridSlot { .. }
             | Self::PointOnCurve { .. } => 2,
             Self::PerpendicularLineBSpline { .. } => 3,
@@ -1133,7 +1146,9 @@ impl Constraint2D {
     #[must_use]
     pub fn reads_dim(&self, id: DimVar) -> bool {
         match self {
-            Self::PatternGridSlot { vars, .. } => vars.contains(&Some(id)),
+            Self::PatternAxesSlot { vars, .. } | Self::PatternGridSlot { vars, .. } => {
+                vars.contains(&Some(id))
+            }
             _ => self.dim_var() == Some(id),
         }
     }
@@ -1149,7 +1164,9 @@ impl Constraint2D {
             | Self::CircleVarDistance { var, .. }
             | Self::OffsetCirclesVar { var, .. }
             | Self::PatternSlot { var, .. } => Some(*var),
-            Self::PatternGridSlot { vars, .. } => vars[0].or(vars[1]),
+            Self::PatternAxesSlot { vars, .. } | Self::PatternGridSlot { vars, .. } => {
+                vars[0].or(vars[1])
+            }
             _ => None,
         }
     }
@@ -1158,6 +1175,7 @@ impl Constraint2D {
     #[must_use]
     pub fn aux_ids(&self) -> &[usize] {
         match self {
+            Self::PatternAxesSlot { aux, .. } => aux,
             Self::SignedCircleDistance { sqrt, .. } => sqrt,
             Self::PerpendicularLineEllipse { aux, .. } | Self::TangentLineEllipse { aux, .. } => {
                 aux
@@ -1251,6 +1269,7 @@ impl Constraint2D {
             Self::PointOnPolyline { .. }
             | Self::PointOnBSpline { .. }
             | Self::PatternSlot { .. }
+            | Self::PatternAxesSlot { .. }
             | Self::PatternGridSlot { .. }
             | Self::PointOnCurve { .. }
             | Self::PerpendicularLineEllipse { .. }
@@ -1374,6 +1393,7 @@ impl Constraint2D {
             Self::PointOnBSpline { .. } => "PointOnBSpline",
             Self::PatternSlot { .. } => "PatternSlot",
             Self::PatternGridSlot { .. } => "PatternGridSlot",
+            Self::PatternAxesSlot { .. } => "PatternAxesSlot",
             Self::PointOnCurve { .. } => "PointOnCurve",
             Self::PerpendicularLineEllipse { .. } => "PerpendicularLineEllipse",
             Self::TangentLineEllipse { .. } => "TangentLineEllipse",
@@ -1418,6 +1438,11 @@ impl Constraint2D {
                 out.push(*point_body);
                 out.push(*line1_body);
                 out.push(*line2_body);
+            }
+            Self::PatternAxesSlot { geom, second, .. } => {
+                out.extend(geom.body_a);
+                out.extend(geom.body_b);
+                out.push(*second);
             }
             Self::MirroredPoints {
                 geom,
@@ -1517,6 +1542,7 @@ impl Constraint2D {
             | Self::PointOnPolyline { geom, .. }
             | Self::PointOnBSpline { geom, .. }
             | Self::PatternSlot { geom, .. }
+            | Self::PatternAxesSlot { geom, .. }
             | Self::PatternGridSlot { geom, .. }
             | Self::PointOnCurve { geom, .. }
             | Self::PerpendicularLineEllipse { geom, .. }
@@ -1568,6 +1594,7 @@ impl Constraint2D {
                 *line1_body = f(*line1_body);
                 *line2_body = f(*line2_body);
             }
+            Self::PatternAxesSlot { second, .. } => *second = f(*second),
             Self::EqualPointLineDistances {
                 point1_body,
                 line1_body,
@@ -2306,6 +2333,32 @@ impl Constraint2D {
                 let (s, co) = (a.sin(), a.cos());
                 let r = R::c(*radius);
                 let q = c.plus(x.scale(co * r)).plus(x.perp().scale(s * r));
+                let d = p.minus(q);
+                if equations {
+                    out[0] = d.x;
+                    out[1] = d.y;
+                } else {
+                    out[0] = d.len();
+                }
+            }
+            Self::PatternAxesSlot {
+                geom,
+                second,
+                point,
+                dirs,
+                cell,
+                vars,
+                aux,
+            } => {
+                let p = pt(geom.body_a.unwrap(), *point);
+                let first = ctx.pose(geom.body_b.unwrap());
+                let step = |i: usize| {
+                    R::c(cell[i]) * vars[i].map_or_else(|| ctx.aux(aux[i]), |v| ctx.dim(v, 1.))
+                };
+                let q = first
+                    .origin()
+                    .plus(first.dir(dirs[0]).scale(step(0)))
+                    .plus(ctx.pose(*second).dir(dirs[1]).scale(step(1)));
                 let d = p.minus(q);
                 if equations {
                     out[0] = d.x;

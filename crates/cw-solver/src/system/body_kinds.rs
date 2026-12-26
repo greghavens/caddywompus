@@ -160,7 +160,10 @@ pub(super) fn type_code(c: &Constraint2D) -> Option<u16> {
         C::PerpendicularLineCurve { .. } => code::PERPENDICULAR_LINE_CURVE,
         C::TangentLineCurve { .. } => code::TANGENT_LINE_CURVE,
         C::EqualPointLineDistances { .. } => code::EQUAL_POINT_LINE,
-        C::RadiusDistance { .. } | C::PatternSlot { .. } | C::PatternGridSlot { .. } => {
+        C::RadiusDistance { .. }
+        | C::PatternSlot { .. }
+        | C::PatternAxesSlot { .. }
+        | C::PatternGridSlot { .. } => {
             return None;
         }
     })

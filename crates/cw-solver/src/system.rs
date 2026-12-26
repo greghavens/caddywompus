@@ -2341,6 +2341,14 @@ impl ConstraintSystem {
         }
         for item in &rows {
             let RowItem::Con(i) = *item else { continue };
+            if let Constraint2D::PatternAxesSlot { vars, aux, .. } = &cons[i] {
+                for (&id, var) in aux.iter().zip(vars) {
+                    if var.is_none() && id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id))
+                    {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
             if !cons[i].uses_radius() {
                 continue;
             }
@@ -3112,6 +3120,7 @@ impl ConstraintSystem {
                     | Constraint2D::PointOnPolyline { .. }
                     | Constraint2D::PointOnBSpline { .. }
                     | Constraint2D::PatternSlot { .. }
+                    | Constraint2D::PatternAxesSlot { .. }
                     | Constraint2D::PatternGridSlot { .. }
                     | Constraint2D::PointOnCurve { .. }
                     | Constraint2D::PerpendicularLineEllipse { .. }
@@ -3634,6 +3643,7 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointOnPolyline { geom, .. }
         | Constraint2D::PointOnBSpline { geom, .. }
         | Constraint2D::PatternSlot { geom, .. }
+        | Constraint2D::PatternAxesSlot { geom, .. }
         | Constraint2D::PatternGridSlot { geom, .. }
         | Constraint2D::PointOnCurve { geom, .. }
         | Constraint2D::PerpendicularLineEllipse { geom, .. }
@@ -3900,6 +3910,22 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
                 args.push(JournalArg::Number(v.y));
             }
             args.push(JournalArg::Flag(polyline.closed));
+        }
+        Constraint2D::PatternAxesSlot {
+            geom,
+            second,
+            point,
+            dirs,
+            cell,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*second));
+            for v in [
+                point.x, point.y, dirs[0].x, dirs[0].y, dirs[1].x, dirs[1].y, cell[0], cell[1],
+            ] {
+                args.push(JournalArg::Number(v));
+            }
         }
         Constraint2D::PatternGridSlot {
             geom,
