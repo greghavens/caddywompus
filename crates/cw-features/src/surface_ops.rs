@@ -452,24 +452,16 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                 b.reverse_face(fid)?;
             }
         }
-        let mut topo = b.finish()?;
-        // Only the seams that actually moved need a stored radius. The
-        // requested search distance is not a tolerance for the entire part.
-        let parts = topo.parts_mut();
+        // Only the seams that actually moved need a stored radius.
         for (&v, &gap) in vids.iter().zip(&vertex_gaps) {
-            if gap > cw_topology::validity::RESOLUTION {
-                let r = &mut parts.vertices[v.index() as usize].tolerance;
-                *r = Some(r.unwrap_or(0.).max(gap));
-            }
+            b.vertex_gap(v, gap);
         }
         for (&e, k) in eids.iter().zip(&edges) {
             if k.uses > 1 {
-                let gap = k.gap.max(vertex_gaps[k.a]).max(vertex_gaps[k.b]);
-                if gap > cw_topology::validity::RESOLUTION {
-                    parts.edges[e.index() as usize].tolerance = Some(gap);
-                }
+                b.edge_gap(e, k.gap.max(vertex_gaps[k.a]).max(vertex_gaps[k.b]));
             }
         }
+        let mut topo = b.finish()?;
         if !closed {
             for f in &mut topo.parts_mut().faces {
                 f.sides = FaceSides::Sheet;

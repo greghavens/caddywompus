@@ -165,6 +165,20 @@ impl BodyBuilder {
         &self.topo
     }
 
+    /// Record the radius needed by a merged seam before checking the body.
+    pub(crate) fn vertex_gap(&mut self, vertex: VertexId, gap: f64) {
+        if gap > validity::RESOLUTION {
+            let radius = &mut self.topo.parts_mut().vertices[vertex.index() as usize].tolerance;
+            *radius = Some(radius.unwrap_or(0.).max(gap));
+        }
+    }
+
+    pub(crate) fn edge_gap(&mut self, edge: EdgeId, gap: f64) {
+        if gap > validity::RESOLUTION {
+            self.topo.parts_mut().edges[edge.index() as usize].tolerance = Some(gap);
+        }
+    }
+
     /// Marks `face` as running against its surface's normal.
     pub(crate) fn reverse_face(&mut self, face: FaceId) -> Result<(), FeatureError> {
         self.topo
