@@ -43,6 +43,8 @@ pub(crate) mod state;
 pub(crate) mod timeline;
 pub mod types;
 pub mod units;
+pub mod working_model;
+pub use working_model::WorkingModel;
 
 pub use assembly::InsertMode;
 pub use components::NewComponentKind;

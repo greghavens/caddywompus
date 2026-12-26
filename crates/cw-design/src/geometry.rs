@@ -1024,10 +1024,12 @@ pub struct DerivedSolids {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SolidLayer {
-    pub features: Vec<(u64, FeatureGeometry, Vec<(String, f64)>)>,
+    pub features: Vec<DerivedFeature>,
     pub sketches: std::collections::BTreeMap<u64, (SketchPlane, Vec<SketchProfile>)>,
     pub selected: Option<Vec<usize>>,
 }
+
+type DerivedFeature = (u64, FeatureGeometry, Vec<(String, f64)>);
 
 impl DerivedSolids {
     pub(crate) fn build(&self) -> Vec<BRepBody> {
