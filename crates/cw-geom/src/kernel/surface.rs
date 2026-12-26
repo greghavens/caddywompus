@@ -819,6 +819,24 @@ impl<'a> KernelSurface<'a> {
         }
     }
 
+    /// Parameters of the perpendicular foot. On splines keep the parameters
+    /// from the iteration itself, including its choice of side at a seam.
+    pub fn point_perp_param(&self, pos: V, guess: Option<[f64; 2]>) -> Option<[f64; 2]> {
+        match self {
+            Self::Spline { surface } => Some(
+                super::spline_surface_foot::spline_point_perp(
+                    surface,
+                    surface.singularity(),
+                    pos,
+                    guess,
+                )?
+                .uv,
+            ),
+            Self::Plane { .. } => Some(self.param(pos, None)),
+            _ => Some(self.param(self.point_perp(pos, guess)?.0, guess)),
+        }
+    }
+
     /// The foot of the perpendicular from `pos` to the surface and the unit normal there,
     /// choosing among several feet the one near `guess` when given. A spline's foot is the
     /// kernel's iteration on the spline itself, with its recorded edge singularities; `None`

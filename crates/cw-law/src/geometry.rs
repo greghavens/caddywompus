@@ -169,18 +169,9 @@ pub(crate) fn surface_point_perp(
     guess: Option<[f64; 2]>,
 ) -> Result<[f64; 2]> {
     let s = surface_of(item)?;
-    let mut uv = match s {
-        KernelSurface::Spline { .. } => {
-            return Err(LawError::Unported(
-                "the foot of a perpendicular on a spline surface",
-            ));
-        }
-        KernelSurface::Plane { .. } => s.param(pos, None),
-        _ => {
-            let (foot, _) = s.point_perp(pos, guess).ok_or(SURFACE_NOT_EVALUATED)?;
-            s.param(foot, guess)
-        }
-    };
+    let mut uv = s
+        .point_perp_param(pos, guess)
+        .ok_or(SURFACE_NOT_EVALUATED)?;
     if guess.is_none() {
         let (mut u, mut v) = (uv[0], uv[1]);
         into_item_range(

@@ -428,3 +428,29 @@ fn analytic_curve_forms_drive_frenet_normals() {
     let normal = law_over("FRENET(CUR(EDGE1))", circle());
     assert_eq!(evaluate(&normal, &[0.], None).unwrap(), [-1., 0., 0.]);
 }
+
+#[test]
+fn surface_perp_uses_the_spline_foot_and_respects_item_bounds() {
+    use cw_law::interval::Interval;
+    use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
+    let open = NurbsSurfaceProperties::OPEN;
+    let knots = [0., 0., 1., 1.];
+    let net = [
+        Point3::new(0., 0., 1.),
+        Point3::new(0., 4., 1.),
+        Point3::new(2., 0., 3.),
+        Point3::new(2., 4., 3.),
+    ];
+    let surface = NurbsSurface::create(1, 1, 2, 2, &net, &knots, &knots, &[], open, open).unwrap();
+    let interval = Interval::new(0.3, 0.6);
+    let item = LawData::with_surface(Surface::Nurbs(surface), interval, interval);
+    // Orthogonal projection onto z = x + 1 gives (0.5, 3, 1.5) at (0.25, 0.75).
+    let fit = law_over("SURFPERP(SURF1,VEC(-0.5,3,2.5))", item.clone());
+    let near = law_over("SURFPERP(SURF1,VEC(-0.5,3,2.5),VEC(0.2,0.7))", item);
+    assert_eq!(evaluate(&fit, &[0.], None).unwrap(), [0.3, 0.6]);
+    let uv = evaluate(&near, &[0.], None).unwrap();
+    assert!(
+        (uv[0] - 0.25).abs() < 1e-10 && (uv[1] - 0.75).abs() < 1e-10,
+        "{uv:?}"
+    );
+}
