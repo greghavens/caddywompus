@@ -70,6 +70,13 @@ pub struct WireEdge {
     pub scale: f64,
 }
 
+/// A rectangular pattern's shape and resolved transformations.
+#[derive(Debug, Clone)]
+pub struct PatternData {
+    counts: Vec<i32>,
+    transforms: Vec<Transf>,
+}
+
 /// The geometry a curve, wire or surface item holds.
 #[derive(Debug, Clone)]
 pub enum Geometry {
@@ -78,7 +85,7 @@ pub enum Geometry {
     /// Spline-valued law data.
     Spline(Rc<SplineData>),
     /// Pattern axis counts and resolved transforms, last axis varying fastest.
-    Pattern(Rc<[i32]>, Rc<[Transf]>),
+    Pattern(Rc<PatternData>),
     /// Edges ordered by increasing wire parameter.
     Wire(Rc<[WireEdge]>),
     /// Curve in the surface parameter plane.
@@ -184,26 +191,31 @@ impl LawData {
         }
         let size = i32::try_from(counts.len()).ok()?;
         Some(Self {
-            geometry: Some(Geometry::Pattern(counts.into(), transforms.into())),
+            geometry: Some(Geometry::Pattern(Rc::new(PatternData {
+                counts,
+                transforms,
+            }))),
             ..Self::pattern(size)
         })
     }
 
     pub(crate) fn pattern_domain(&self, term: i32) -> crate::Result<Option<Interval>> {
-        let Some(Geometry::Pattern(counts, _)) = self.geometry() else {
+        let Some(Geometry::Pattern(pattern)) = self.geometry() else {
             return Err(crate::LawError::Crash(
                 "a pattern without data is asked its range",
             ));
         };
-        Ok(counts
+        Ok(pattern
+            .counts
             .get(term as usize)
             .map(|n| Interval::new(0., f64::from(n - 1))))
     }
 
     pub(crate) fn pattern_transform(&self, x: &[f64]) -> crate::Result<Transf> {
-        let Some(Geometry::Pattern(counts, transforms)) = self.geometry() else {
+        let Some(Geometry::Pattern(pattern)) = self.geometry() else {
             return Err(crate::LawError::Crash("a pattern has no transforms"));
         };
+        let PatternData { counts, transforms } = pattern.as_ref();
         let inputs = x
             .get(..counts.len())
             .ok_or(crate::LawError::Crash("a pattern index is missing"))?;

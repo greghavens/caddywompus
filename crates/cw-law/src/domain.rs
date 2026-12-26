@@ -358,3 +358,23 @@ pub fn in_domain(p: &mut dyn Problems, law: &Law, x: &[f64]) -> Result<bool> {
         _ => Ok(true),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Session, str_to_law, transf::Transf};
+    #[test]
+    fn pattern_inputs_have_separate_index_ranges() {
+        let mut session = Session::STOP;
+        let data = LawData::with_pattern(vec![2, 3], vec![Transf::IDENTITY; 6]);
+        let law = str_to_law(b"PATTRANS(PAT1)", &[data], &mut session)
+            .unwrap()
+            .unwrap();
+        let mut r = Interval::EMPTY;
+        for term in [0, 1] {
+            assert!(term_domain(&mut session, &law, term, &mut r).unwrap());
+            assert_eq!(r, Interval::new(0., f64::from(term + 1)));
+        }
+        assert!(!term_domain(&mut session, &law, 2, &mut r).unwrap());
+    }
+}
