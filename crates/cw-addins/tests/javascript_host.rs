@@ -96,6 +96,17 @@ export function run(context) {
     const point = core.Point3D.create();
     point.transformBy(proxy.transform2);
     record.placement = [point.x, point.y, point.z, proxy.nativeObject.transform2.translation.x, design.rootComponent.allOccurrences.count];
+    const manager = cw.fusion.TemporaryBRepManager.get();
+    const bounds = core.OrientedBoundingBox3D.create(core.Point3D.create(),core.Vector3D.create(1,0,0),core.Vector3D.create(0,1,0),4,4,4);
+    const block = manager.createBox(bounds);
+    bounds.length = 2;
+    bounds.width = 2;
+    bounds.height = 2;
+    const tool = manager.createBox(bounds);
+    manager.booleanOperation(block,tool,cw.fusion.BooleanTypes.DifferenceBooleanType);
+    const moved = manager.copy(block);
+    manager.transform(moved,matrix);
+    record.volume = [block.volume,tool.volume,moved.boundingBox.maxPoint.z,block.boundingBox.maxPoint.z];
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -216,6 +227,10 @@ export function run(context) {
         record["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let measured: [f64; 4] = serde_json::from_value(record["volume"].clone()).unwrap();
+    for (v, want) in measured.into_iter().zip([56., 8., 8., 2.]) {
+        assert!((v - want).abs() < 1e-6, "{measured:?}");
+    }
     let coords: Vec<f64> = serde_json::from_value(record["placement"].clone()).unwrap();
     assert_eq!(coords, [5., 7., 9., 4., 2.]);
     let mut values = record["design"].as_array().unwrap().clone();

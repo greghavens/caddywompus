@@ -103,6 +103,17 @@ proxy = parent.childOccurrences.item(0)
 point = cw.core.Point3D.create()
 point.transformBy(proxy.transform2)
 REC['placement'] = [point.x, point.y, point.z, proxy.nativeObject.transform2.translation.x, design.rootComponent.allOccurrences.count]
+manager = cw.fusion.TemporaryBRepManager.get()
+bounds = cw.core.OrientedBoundingBox3D.create(cw.core.Point3D.create(),cw.core.Vector3D.create(1,0,0),cw.core.Vector3D.create(0,1,0),4,4,4)
+block = manager.createBox(bounds)
+bounds.length = 2
+bounds.width = 2
+bounds.height = 2
+tool = manager.createBox(bounds)
+manager.booleanOperation(block,tool,cw.fusion.BooleanTypes.DifferenceBooleanType)
+moved = manager.copy(block)
+manager.transform(moved,matrix)
+REC['volume'] = [block.volume,tool.volume,moved.boundingBox.maxPoint.z,block.boundingBox.maxPoint.z]
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -170,6 +181,10 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let measured: [f64; 4] = serde_json::from_value(rec["volume"].clone()).unwrap();
+    for (v, want) in measured.into_iter().zip([56., 8., 8., 2.]) {
+        assert!((v - want).abs() < 1e-6, "{measured:?}");
+    }
     let coords: Vec<f64> = serde_json::from_value(rec["placement"].clone()).unwrap();
     assert_eq!(coords, [5., 7., 9., 4., 2.]);
     let mut values = rec["design"].as_array().unwrap().clone();
