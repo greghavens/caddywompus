@@ -53,11 +53,27 @@ impl DataKind {
     }
 }
 
-/// The geometry a curve or surface item holds.
+/// A wire edge with its starting wire parameter, local curve range and signed
+/// rate of change of curve parameter per unit of wire parameter.
+#[derive(Debug, Clone)]
+pub struct WireEdge {
+    /// Curve traversed by the wire.
+    pub curve: KernelCurve,
+    /// Wire parameter at this edge's start.
+    pub start: f64,
+    /// Local parameter at the start and end, decreasing for a reversed edge.
+    pub range: (f64, f64),
+    /// Signed derivative of local parameter with respect to wire parameter.
+    pub scale: f64,
+}
+
+/// The geometry a curve, wire or surface item holds.
 #[derive(Debug, Clone)]
 pub enum Geometry {
     /// A curve.
     Curve(Rc<KernelCurve>),
+    /// Edges ordered by increasing wire parameter.
+    Wire(Rc<[WireEdge]>),
     /// A surface.
     Surface(Rc<Surface>),
 }
@@ -167,6 +183,46 @@ impl LawData {
             geometry: Some(Geometry::Curve(Rc::new(curve))),
             ..Self::curve(kind, start, end)
         }
+    }
+
+    /// Makes a wire from ordered edge mappings. Empty, non-finite, stationary or
+    /// backward mappings do not define a wire interval.
+    pub fn with_wire(edges: Vec<WireEdge>) -> Option<Self> {
+        let start = edges.first()?.start;
+        let mut end = start;
+        for (i, edge) in edges.iter().enumerate() {
+            if !edge.start.is_finite()
+                || !edge.scale.is_finite()
+                || edge.scale == 0.0
+                || (i > 0 && edge.start <= edges[i - 1].start)
+            {
+                return None;
+            }
+            end = edge.start + (edge.range.1 - edge.range.0) / edge.scale;
+            if !end.is_finite() || end <= edge.start {
+                return None;
+            }
+        }
+        Some(Self {
+            geometry: Some(Geometry::Wire(edges.into())),
+            ..Self::curve(DataKind::Wire, start, end)
+        })
+    }
+
+    pub(crate) fn edges(&self) -> crate::Result<&[WireEdge]> {
+        match self.geometry() {
+            Some(Geometry::Wire(edges)) if !edges.is_empty() => Ok(edges),
+            _ => Err(crate::LawError::Crash("a wire item has no edges")),
+        }
+    }
+
+    /// Exact joins belong to the following edge. Outside the wire use the first
+    /// or last mapping without clamping its local parameter.
+    pub(crate) fn wire_edge(&self, t: f64) -> crate::Result<(&WireEdge, f64)> {
+        let edges = self.edges()?;
+        let index = edges[1..].partition_point(|edge| edge.start <= t);
+        let edge = &edges[index];
+        Ok((edge, (t - edge.start) * edge.scale + edge.range.0))
     }
 
     /// A surface item holding `surface` over the parameter intervals `u` and `v`.

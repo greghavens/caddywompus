@@ -188,11 +188,11 @@ fn unary_data(
     use crate::geometry as g;
     let item = data.ok_or(NO_DATA)?;
     match class {
-        Class::Curve | Class::MinrotRail if item.kind() != DataKind::Wire => {
+        Class::Curve | Class::MinrotRail | Class::Wire => {
             Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
         }
         Class::Curvature => Ok(vec![g::path_curvature(item, input(x, 0)?)?]),
-        Class::DistanceI | Class::IntersectI if item.kind() != DataKind::Wire => {
+        Class::DistanceI | Class::IntersectI => {
             let (a, b) = (input(x, 0)?, input(x, 1)?);
             let p = g::curve_eval(item, a, 0, side_of(side))?;
             let q = g::curve_eval(item, b, 0, side_of(side))?;
@@ -256,7 +256,7 @@ fn multiple_data(
     let item = data.first().ok_or(NO_DATA)?;
     let held = |i: usize| -> Result<&Law> { data.get(i).and_then(LawData::held_law).ok_or(NO_LAW) };
     match class {
-        Class::Dcurve if item.kind() != DataKind::Wire => {
+        Class::Dcurve | Class::Dwire => {
             let which = truncate(eval1(p, held(1)?, 1.0)?);
             Ok(g::curve_eval(item, input(x, 0)?, which, side_of(side))?.to_vec())
         }

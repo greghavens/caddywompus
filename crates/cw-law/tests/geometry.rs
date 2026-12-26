@@ -243,3 +243,57 @@ fn feet_on_ellipse_items() {
     let t = evaluate(&perp, &[0.6], None).unwrap();
     assert!((t[0] - 0.6).abs() < 1e-9, "{t:?}");
 }
+
+#[test]
+fn wire_joins_and_reversed_edge_derivatives() {
+    use cw_law::data::WireEdge;
+    let line = WireEdge {
+        curve: KernelCurve::Straight {
+            root: Point3::new(0., 0., 0.),
+            direction: Vector3::X,
+            scale: 1.,
+            subset: KInterval::new(0., 2.),
+        },
+        start: 1.,
+        range: (0., 2.),
+        scale: 2.,
+    };
+    let arc = WireEdge {
+        curve: KernelCurve::Ellipse {
+            centre: Point3::new(0., 0., 0.),
+            normal: Vector3::Z,
+            major: Vector3::new(2., 0., 0.),
+            ratio: 1.,
+            subset: KInterval::new(-3., 0.),
+        },
+        start: 2.,
+        range: (0., -3.),
+        scale: -3.,
+    };
+    assert!(LawData::with_wire(vec![]).is_none());
+    assert!(LawData::with_wire(vec![arc.clone(), line.clone()]).is_none());
+    let item = LawData::with_wire(vec![line, arc]).unwrap();
+    assert_eq!(item.range(), (1., 3.));
+    let wire = law_over("WIRE(WIRE1)", item.clone());
+    let first = wire.derivative(&mut { Session::STOP }, 0).unwrap();
+    let second = first.derivative(&mut { Session::STOP }, 0).unwrap();
+    assert_eq!(evaluate(&wire, &[1.5], None).unwrap(), [1., 0., 0.]);
+    assert_eq!(evaluate(&first, &[1.5], None).unwrap(), [2., 0., 0.]);
+    assert_eq!(evaluate(&wire, &[2.], None).unwrap(), [2., 0., 0.]);
+    assert_eq!(evaluate(&first, &[2.], None).unwrap(), [0., -6., 0.]);
+    assert_eq!(evaluate(&second, &[2.], None).unwrap(), [-18., 0., 0.]);
+    let joins = cw_law::singular::singularities(&mut { Session::STOP }, &wire, 1., 3.).unwrap();
+    assert_eq!(joins.at[0], [2.]);
+    assert_eq!(joins.kind[0], [1]);
+    let curvature = str_to_law(b"CURC(WIRE1)", &[Some(item.clone())], &mut {
+        Session::CARRY_ON
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(evaluate(&curvature, &[1.5], None).unwrap(), [0.]);
+    assert_eq!(evaluate(&curvature, &[2.], None).unwrap(), [0.5]);
+    assert_eq!(
+        evaluate(&law_over("DWIRE(WIRE1,3)", item), &[1.5], None),
+        Err(LawError::Hard(0x1771f))
+    );
+}

@@ -49,6 +49,27 @@ fn surface_of(item: &LawData) -> Result<KernelSurface<'_>> {
 
 /// The point (`which` 0) or derivative `which` (1 or 2) of a curve item at `t`, from `side`.
 pub(crate) fn curve_eval(item: &LawData, t: f64, which: i32, side: i32) -> Result<[f64; 3]> {
+    if item.kind() == DataKind::Wire {
+        let (edge, local) = item.wire_edge(t)?;
+        if !(0..=2).contains(&which) {
+            return Err(LawError::Hard(0x1771f));
+        }
+        let v = edge
+            .curve
+            .evaluate(local, which as usize, 0)
+            .ok_or(CURVE_NOT_EVALUATED)?;
+        if which == 0 {
+            return Ok(v.point);
+        }
+        let mut d = *v
+            .derivs
+            .get(which as usize - 1)
+            .ok_or(CURVE_NOT_EVALUATED)?;
+        for _ in 0..which {
+            d = d.map(|x| x * edge.scale);
+        }
+        return Ok(d);
+    }
     let curve = curve_of(item)?;
     match which {
         0 => curve.eval_position(t).ok_or(CURVE_NOT_EVALUATED),
@@ -184,14 +205,15 @@ const NO_PCURVE_CURVATURE: LawError = LawError::Hard(0x1773c);
 
 /// The curvature of a path item at `t`.
 pub(crate) fn path_curvature(item: &LawData, t: f64) -> Result<f64> {
-    match item.kind() {
-        DataKind::Pcurve => Err(NO_PCURVE_CURVATURE),
-        DataKind::Wire => Err(LawError::Unported("the curvature of a wire item")),
-        _ => {
-            let k = curve_of(item)?.eval_curvature(t);
-            Ok((k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt())
+    let k = match item.kind() {
+        DataKind::Pcurve => return Err(NO_PCURVE_CURVATURE),
+        DataKind::Wire => {
+            let (edge, local) = item.wire_edge(t)?;
+            edge.curve.eval_curvature(local)
         }
-    }
+        _ => curve_of(item)?.eval_curvature(t),
+    };
+    Ok((k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt())
 }
 
 /// The point and the first and second derivatives of a surface item at `uv`.

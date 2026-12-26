@@ -157,7 +157,14 @@ pub fn singularities(p: &mut dyn Problems, law: &Law, lo: f64, hi: f64) -> Resul
 fn item(data: &LawData, inputs: usize) -> Result<Singularities> {
     match data.kind() {
         DataKind::Curve | DataKind::Pcurve => Ok(Singularities::none(inputs)),
-        DataKind::Wire => Err(LawError::Unported("the joins of a wire item")),
+        DataKind::Wire => {
+            let mut s = Singularities::none(inputs);
+            for edge in &data.edges()?[1..] {
+                s.at[0].push(edge.start);
+                s.kind[0].push(1);
+            }
+            Ok(s)
+        }
         DataKind::Spline => Err(LawError::Unported("the knots of a spline item")),
         _ => Err(LawError::Crash(
             "an item that is not a path is asked its singularities",
