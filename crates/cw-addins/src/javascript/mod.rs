@@ -516,9 +516,11 @@ fn native_director(
         return;
     };
     let target = Rc::new(v8::Weak::new(scope, instance));
-    let owner = Rc::clone(&state);
+    let owner = Rc::downgrade(&state);
     let director = Rc::new(Director::new(move |event_args| {
-        deliver(&owner, &target, event_args);
+        if let Some(owner) = owner.upgrade() {
+            deliver(&owner, &target, event_args);
+        }
     }));
     let Some(template) = state
         .hooks
@@ -1137,6 +1139,14 @@ impl ModuleLoader for JavaScriptLoader {
 /// One loaded JavaScript program.
 struct JavaScriptProgram {
     state: Rc<ProgramState>,
+}
+
+impl Drop for JavaScriptProgram {
+    fn drop(&mut self) {
+        // An idle batch can still hold the context when another callback stops it.
+        self.state.timers.clear();
+        self.state.hooks.borrow_mut().take();
+    }
 }
 
 impl JavaScriptProgram {
