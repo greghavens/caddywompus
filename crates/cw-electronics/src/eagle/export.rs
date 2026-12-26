@@ -257,6 +257,61 @@ fn library(lib: &mut Element) {
         }
     }
 }
+// A polygon shape stores the outer boundary, whereas the exchange polygon
+// is drawn with a finite stroke centred on its vertices.
+fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
+    use super::number::units_to_mm_text;
+    use crate::clipper::{IntPoint, minkowski_sum, orientation};
+    let bad = || EcadError::caller("cannot represent polygon as a single stroked boundary");
+    let width = p.attr("width").and_then(mm_text_to_units).ok_or_else(bad)?;
+    if width <= 0 {
+        return Ok(());
+    }
+    let path = p
+        .children_named("vertex")
+        .map(|v| {
+            let read = |k| {
+                v.attr(k)
+                    .and_then(mm_text_to_units)
+                    .map(i64::from)
+                    .ok_or_else(bad)
+            };
+            Ok(IntPoint::new(read("x")?, read("y")?))
+        })
+        .collect::<Result<Vec<_>, EcadError>>()?;
+    if path.len() < 3 {
+        return Err(bad());
+    }
+    let pen = crate::outline::circle(0, 0, width, 0, 0., 16)
+        .points
+        .into_iter()
+        .map(|(x, y)| IntPoint::new(x.into(), y.into()))
+        .collect();
+    let band = minkowski_sum(&pen, &path, true).map_err(|_| bad())?;
+    let mut holes = band.into_iter().filter(|r| !orientation(r));
+    let mut inner = holes.next().ok_or_else(bad)?;
+    if holes.next().is_some() {
+        return Err(bad());
+    }
+    inner.reverse();
+    let pos = inner
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, q)| (q.y, q.x))
+        .map(|(i, _)| i)
+        .ok_or_else(bad)?;
+    inner.rotate_left(pos);
+    p.children.clear();
+    for q in inner {
+        let mm = |v| i32::try_from(v).map(units_to_mm_text).map_err(|_| bad());
+        p.children.push(Node::Element(
+            Element::new("vertex")
+                .with_attr("x", mm(q.x)?)
+                .with_attr("y", mm(q.y)?),
+        ));
+    }
+    Ok(())
+}
 fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
     if e.attr("layer") == Some("304") {
         e.set_attr("layer", "16")
@@ -294,6 +349,9 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
             p.children.clone_from(&points.children);
             if p.children.len() > 1 && p.children.first() == p.children.last() {
                 p.children.pop();
+            }
+            if points.name == "polygonoutlinesegments" {
+                inset_stroke(&mut p)?
             }
             *e = p;
         }
