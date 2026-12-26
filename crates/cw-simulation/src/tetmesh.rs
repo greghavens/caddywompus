@@ -726,13 +726,27 @@ pub(crate) fn radial_mesh(surface: &Surface, size: f64) -> Option<Result<BodyMes
             return None;
         }
         for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            if edges.insert((u, v), ()).is_some() {
+            if edges.insert((u, v), triangles.len()).is_some() {
                 return None;
             }
         }
         triangles.push((tri, tag));
     }
     if triangles.is_empty() || edges.keys().any(|&(i, j)| !edges.contains_key(&(j, i))) {
+        return None;
+    }
+    // Every triangle must belong to one connected shell. Two nested
+    // outward-wound shells would otherwise fill the same volume twice.
+    let mut visited = vec![false; triangles.len()];
+    let mut stack = vec![0];
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut visited[i], true) {
+            continue;
+        }
+        let [a, b, c] = triangles[i].0;
+        stack.extend([edges[&(b, a)], edges[&(c, b)], edges[&(a, c)]]);
+    }
+    if !visited.into_iter().all(|seen| seen) {
         return None;
     }
     let layers = ((radius / size).round() as usize).max(1);
@@ -952,6 +966,39 @@ mod tests {
             closest_on_triangle([0.5, -1.0, 0.0], a, b, c),
             [0.5, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn radial_layers_share_faces_and_reject_open_or_nested_shells() {
+        let mut outer = box_surface([-1.; 3], [1.; 3]);
+        let m = radial_mesh(&outer, 0.3).unwrap().unwrap();
+        let key = |mut t: [usize; 3]| {
+            t.sort_unstable();
+            t
+        };
+        let actual = boundary_faces(&m.mesh)
+            .into_iter()
+            .map(key)
+            .collect::<BTreeSet<_>>();
+        let expected = m
+            .boundary
+            .iter()
+            .map(|&(t, _)| key(t))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected);
+        let v: f64 = (0..m.mesh.tets.len()).map(|i| m.mesh.volume(i)).sum();
+        assert!((v - 8.).abs() < 1e-9);
+        let mut open = outer.clone();
+        open.triangles.pop();
+        assert!(radial_mesh(&open, 0.3).is_none());
+        let inner = box_surface([-0.5; 3], [0.5; 3]);
+        let offset = outer.vertices.len();
+        outer.vertices.extend(inner.vertices);
+        outer
+            .triangles
+            .extend(inner.triangles.iter().map(|t| t.map(|v| v + offset)));
+        outer.face_of.extend(inner.face_of);
+        assert!(radial_mesh(&outer, 0.3).is_none());
     }
 
     #[test]
