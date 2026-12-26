@@ -97,18 +97,21 @@ fn union_box(bodies: &[SizedBody<'_>]) -> ([f64; 3], [f64; 3]) {
 /// The short-edge reduction of the average size: while the edges hold, in
 /// total, fewer whole elements than half their count, divide by √2.
 fn reduce_for_short_edges(mut size: f64, lengths: &[f64]) -> f64 {
-    if lengths.is_empty() || size <= 0.0 {
+    if !lengths.iter().any(|&l| l > 0.) || !size.is_normal() || size <= 0.0 {
         return size;
     }
     let half = lengths.len() / 2;
     // The first count truncates; the recounts round.
-    let mut count: usize = lengths.iter().map(|l| (l / size) as usize).sum();
-    while count < half {
+    let mut count: usize = lengths
+        .iter()
+        .map(|l| (l / size) as usize)
+        .fold(0, usize::saturating_add);
+    while count < half && size.is_normal() {
         size /= std::f64::consts::SQRT_2;
         count = lengths
             .iter()
             .map(|l| (l / size + 0.5).floor() as usize)
-            .sum();
+            .fold(0, usize::saturating_add);
     }
     size
 }
@@ -201,9 +204,14 @@ pub fn body_size(body: &SizedBody<'_>, average: f64, s: &SizeSettings) -> Result
     }
     let lengths = edge_lengths(body.brep)?;
     let n = lengths.len();
-    let count = |size: f64| lengths.iter().map(|l| (l / size) as usize).sum::<usize>();
+    let count = |size: f64| {
+        lengths
+            .iter()
+            .map(|l| (l / size) as usize)
+            .fold(0, usize::saturating_add)
+    };
     let mut c = count(size);
-    while n > 0 && c < n / 2 {
+    while c < n / 2 && size.is_normal() && lengths.iter().any(|&l| l > 0.) {
         let calculated = (c as f64 * 2.0) / n as f64;
         let mut adj = std::f64::consts::FRAC_1_SQRT_2;
         if better {
@@ -268,6 +276,12 @@ mod tests {
         let a = average_size(&[body], &settings()).unwrap();
         assert!((a - 1.0).abs() < 1e-12, "{a}");
         assert!((body_size(&body, a, &settings()).unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn degenerate_edges_do_not_loop_or_overflow() {
+        assert_eq!(reduce_for_short_edges(1., &[0., 0.]), 1.);
+        assert_eq!(reduce_for_short_edges(1e-30, &[1., 2.]), 1e-30);
     }
 
     #[test]

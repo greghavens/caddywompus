@@ -110,6 +110,9 @@ pub fn discretise_edge(
     limit: impl FnOnce(&[f64]) -> Result<f64, EvalError>,
 ) -> Result<Vec<f64>, EvalError> {
     let h = p.size;
+    if !h.is_finite() || h <= 0. || !t0.is_finite() || !t1.is_finite() || t0 == t1 {
+        return Err(EvalError::InvalidTolerance);
+    }
     let length = edge_length(curve, t0, t1)?;
     let mut n = if segments == 0 {
         // The truncated `L/h + 0.5`, at least one.
@@ -118,6 +121,9 @@ pub fn discretise_edge(
     } else {
         segments
     };
+    if n > crate::tetmesh::MAX_LATTICE_NODES {
+        return Err(EvalError::NoSolution);
+    }
     if p.even_segments && n % 2 == 1 {
         n += 1;
     }
@@ -128,6 +134,9 @@ pub fn discretise_edge(
     loop {
         let last = *ts.last().expect("walk starts with t0");
         let next = last + dt;
+        if next == last || !next.is_finite() {
+            return Err(EvalError::NoSolution);
+        }
         ts.push(next);
         let probe = next + dt * 0.5;
         let more = if dt >= 0.0 { probe < t1 } else { t1 < probe };
@@ -205,6 +214,9 @@ pub fn discretise_edge(
                 };
             }
             if do_split {
+                if ts.len() >= crate::tetmesh::MAX_LATTICE_NODES {
+                    return Err(EvalError::NoSolution);
+                }
                 ts.insert(i, tm);
                 split = true;
                 i += 2;
@@ -349,6 +361,8 @@ mod tests {
             Line3D::create(Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)).unwrap(),
         );
         let r = line.parameter_range();
+        assert!(discretise_edge(&line, r.start, r.start, &params(1.), 0, |_| Ok(-1.)).is_err());
+        assert!(discretise_edge(&line, r.start, r.end, &params(1e-30), 0, |_| Ok(-1.)).is_err());
         let ts = discretise_edge(&line, r.start, r.end, &params(1.0), 0, |_| Ok(-1.0)).unwrap();
         assert_eq!(ts.len(), 11);
         for (i, t) in ts.iter().enumerate() {
