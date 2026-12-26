@@ -566,6 +566,7 @@ mod bga;
 mod dfn;
 mod dip;
 mod discrete;
+mod dpak;
 mod gap;
 mod hardware;
 mod header;
@@ -602,6 +603,7 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
             Box::new(array::Array(b))
         }
         "crystal" | "ecap" | "cornerconcave" => Box::new(gap::Gap(b)),
+        "dpak" => Box::new(dpak::Dpak(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
