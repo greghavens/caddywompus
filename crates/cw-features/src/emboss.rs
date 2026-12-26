@@ -40,6 +40,7 @@
 
 use cw_topology::FaceId;
 
+mod compute;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
@@ -465,16 +466,18 @@ fn create_emboss(
         return Err(FeatureError::NullArgument("depth"));
     }
 
-    // Whether the profile can be placed on the input faces. A direct design
-    // builds the emboss at once: when no attempt (as given, flipped, and both
-    // again without developable wrapping) can place the profile, `add` fails
-    // with code 3 and creates nothing. The flip and the wrapping mode do not
-    // change where the profile lands, so one placement test decides all four.
-    let placeable = emboss_placeable(comp, input);
-    if !comp.is_parametric_component() && !placeable {
-        return Err(FeatureError::RequestFailed(
-            "the emboss profile does not land on the input faces",
-        ));
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let mut state = EmbossState::new(input);
+    let planned = match compute::plan(comp, &inputs, &state) {
+        Ok(None) if !emboss_placeable(comp, input) => {
+            Err(FeatureError::RequestFailed(EMBOSS_NOT_PLACED))
+        }
+        result => result,
+    };
+    if !comp.is_parametric_component()
+        && let Err(err) = &planned
+    {
+        return Err(err.clone());
     }
 
     // The request executes: the §24.6 role parameters are allocated in the fixed
@@ -487,9 +490,17 @@ fn create_emboss(
 
     // A parametric emboss is created whatever its geometry: a profile that
     // cannot be placed leaves an error on the feature's health.
-    if !placeable && let Some(f) = comp.feature_mut(id) {
-        f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
-        f.error_or_warning_message = EMBOSS_NOT_PLACED.to_owned();
+    match planned {
+        Ok(outcome) => crate::body_ops::apply_planned(comp, id, outcome)?,
+        Err(err) => {
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = crate::feature::FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = match err {
+                    FeatureError::RequestFailed(message) => message.to_owned(),
+                    _ => err.message(),
+                };
+            }
+        }
     }
 
     // The state is stored on parametric designs only (the §6.3 state
@@ -504,12 +515,31 @@ fn create_emboss(
                 ));
             }
         };
-        let mut state = EmbossState::new(input);
+        for (pid, value) in param_ids.iter().zip([
+            &input.depth,
+            &input.horizontal_distance,
+            &input.vertical_distance,
+            &input.rotation_angle,
+        ]) {
+            if let Some(v) = value {
+                comp.write_value(*pid, v);
+            }
+        }
+        comp.set_feature_inputs(id, inputs);
         state.set_param_ids(param_ids);
         comp.set_emboss_state(id, state);
     }
 
     Ok(id)
+}
+
+pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.emboss_state(id) else {
+            return Ok(None);
+        };
+        compute::plan(comp, inputs, state)
+    });
 }
 
 /// The health message of an emboss whose profile does not land on its faces.
@@ -755,6 +785,7 @@ impl<'a> EmbossFeature<'a> {
         if let Some(s) = comp.emboss_state_mut(feature) {
             s.profiles = profiles;
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -782,6 +813,7 @@ impl<'a> EmbossFeature<'a> {
         if let Some(s) = comp.emboss_state_mut(feature) {
             s.input_faces = faces;
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -798,6 +830,7 @@ impl<'a> EmbossFeature<'a> {
         if let Some(s) = comp.emboss_state_mut(feature) {
             s.is_tangent_chain = is_tangent_chain;
         }
+        recompute(comp, feature);
         Ok(())
     }
 }
